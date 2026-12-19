@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theseus TUI 디자인</title>
+<meta name="claude:search" content="Theseus 터미널 UI의 시각 디자인 시안. 거대한 달 앞을 지나는 그리스 갤리선을 검은 실루엣으로 그린 고대비 텍스트 아트로, 점자 디더링·블록·명암 아스키·실루엣 네 가지 렌더러로 바꿔 볼 수 있다. 파도와 달빛이 움직이고, Genesis 단계에 따라 배가 지어진다. 팔레트 스트립, 메인 화면 목업, 디자인 규칙이 이어진다. 아스키 아트, 브라유 아트, 터미널 테마.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Noto+Sans+Symbols+2&family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--pg:light-dark(#f2f0ec,#07090d);--pink:light-dark(#121418,#e9ebef);--soft:light-dark(#5a6070,#9aa1ae);--rule:light-dark(#d6d3cd,#20242c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--pg);color:var(--pink);font:16px/1.6 "IBM Plex Sans KR","Apple SD Gothic Neo",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.6vw,48px);line-height:1.05;margin:0 0 10px}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.15;margin:0 0 8px}
+h3{font-size:18px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:72ch}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em}
+.term{--bg:#05070c;--sf:#10141d;--p:#e8352f;--i:#eef1f6;background:var(--bg);color:var(--i)}
+.hero h1,.hero p,.hero label{color:var(--i)}
+.hero p{opacity:.78}
+pre.art{font:12px/1 "JetBrains Mono","DejaVu Sans Mono","Noto Sans Mono",ui-monospace,monospace;margin:0;white-space:pre;color:var(--i);letter-spacing:0}
+.p{color:var(--p)}.i{color:var(--i)}
+.frame{border:1px solid color-mix(in srgb,var(--i) 18%,transparent);border-radius:10px;overflow:hidden;background:var(--bg)}
+.frame .bar{display:flex;gap:7px;align-items:center;padding:9px 12px;background:var(--sf);font:12.5px "JetBrains Mono",monospace;color:color-mix(in srgb,var(--i) 65%,transparent)}
+.frame .bar i{width:10px;height:10px;border-radius:50%;background:color-mix(in srgb,var(--i) 22%,transparent);display:inline-block}
+.frame .bar span{margin-left:8px}
+.screen{overflow-x:auto;padding:22px 10px 22px}
+.screen canvas{display:block;margin:0 auto;max-width:100%;height:auto}
+canvas{display:block}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0 10px}
+.ctrl .lbl{font-size:14px;opacity:.7;margin-right:4px;min-width:3.5em}
+.ctrl button{font:inherit;font-size:14.5px;min-height:44px;padding:0 15px;border-radius:999px;border:1px solid color-mix(in srgb,var(--i) 32%,transparent);background:transparent;color:var(--i);cursor:pointer;display:inline-flex;gap:8px;align-items:center}
+.ctrl button b{width:12px;height:12px;border-radius:50%;display:inline-block}
+.ctrl button[aria-pressed=true]{background:var(--i);color:var(--bg);border-color:var(--i);font-weight:700}
+.ctrl button:focus-visible,.gen input:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+.gen{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-top:16px}
+.gen input{width:min(320px,100%);accent-color:var(--p);height:44px}
+.gen output{font-weight:700;color:var(--i)}
+.strips{display:grid;grid-template-columns:repeat(5,minmax(214px,1fr));gap:10px;overflow-x:auto;padding-bottom:6px}
+.strip{border-radius:8px;overflow:hidden;display:flex;flex-direction:column}
+.strip .top{padding:20px 16px 10px}
+.strip .top h3{font-size:30px;line-height:1.05;margin:0 0 4px;color:var(--i)}
+.strip .top p{font-size:13.5px;opacity:.72;margin:0;color:var(--i)}
+.strip canvas{margin:6px auto 16px;max-width:calc(100% - 20px);height:auto}
+.sw{display:flex;justify-content:space-between;align-items:baseline;padding:14px 16px;font-size:14px}
+.sw code{font-size:12.5px}
+.mock{font:13px/1.35 "JetBrains Mono",ui-monospace,monospace;color:var(--i)}
+.mock .hd{display:grid;grid-template-columns:auto minmax(0,1fr);gap:18px;align-items:center;padding:4px 6px 12px;border-bottom:1px solid color-mix(in srgb,var(--i) 16%,transparent)}
+.mock .hd canvas{width:224px;height:auto}
+.mock .tabs span{margin-right:14px}
+.mock .tabs .on{color:var(--bg);background:var(--i);padding:0 6px}
+.mock .body{display:grid;grid-template-columns:minmax(0,34ch) minmax(0,1fr);border-bottom:1px solid color-mix(in srgb,var(--i) 16%,transparent)}
+.mock .body > div{padding:10px 12px;white-space:pre}
+.mock .body > div + div{border-left:1px solid color-mix(in srgb,var(--i) 16%,transparent)}
+.mock .con{padding:10px 12px;white-space:pre}
+.dim{opacity:.55}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:26px 40px;margin-top:16px}
+.rule h3::before{content:"";display:inline-block;width:18px;height:3px;background:#e8352f;margin-right:10px;vertical-align:5px}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:10px;margin-top:14px}
+.modes div{border-top:2px solid var(--pink);padding-top:8px;font-size:14.5px}
+.modes b{display:block;font-size:16px}
+.modes code{font-size:15px}
+.stages{list-style:none;padding:0;margin:12px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px}
+.stages li{border-top:2px solid var(--pink);padding-top:8px;font-size:14.5px}
+.stages b{display:block;font-size:16px}
+@media (max-width:700px){.mock .body{grid-template-columns:1fr}.mock .body > div + div{border-left:0;border-top:1px solid color-mix(in srgb,var(--i) 16%,transparent)}}
+</style>
+</head>
+<body>
+
+<section class="band term hero" id="hero">
+<div class="wrap">
+<h1>달을 가르는 검은 돛</h1>
+<p>Theseus TUI의 얼굴이다. 거대한 달 앞을 지나는 갤리선을 순수한 실루엣으로 그린다. 중간 톤은 달빛과 바다의 반사에만 쓰고, 배는 끝까지 검게 남긴다. 같은 밝기 필드를 네 가지 텍스트 렌더러로 그릴 수 있다.</p>
+
+<div class="ctrl" role="group" aria-label="렌더러">
+<span class="lbl">렌더러</span>
+<button type="button" id="m-braille" data-m="braille" aria-pressed="true">점자 ⣿</button>
+<button type="button" id="m-block" data-m="block" aria-pressed="false">블록 ▀▄</button>
+<button type="button" id="m-ascii" data-m="ascii" aria-pressed="false">명암 @</button>
+<button type="button" id="m-sil" data-m="sil" aria-pressed="false">실루엣 █</button>
+</div>
+<div class="ctrl" role="group" aria-label="팔레트">
+<span class="lbl">팔레트</span>
+<button type="button" id="pal-aegean" data-p="aegean" aria-pressed="true"><b style="background:#e8352f"></b>Aegean</button>
+<button type="button" id="pal-labyrinth" data-p="labyrinth" aria-pressed="false"><b style="background:#d08a3c"></b>Labyrinth</button>
+<button type="button" id="pal-minotaur" data-p="minotaur" aria-pressed="false"><b style="background:#ff2d3f"></b>Minotaur</button>
+<button type="button" id="pal-ariadne" data-p="ariadne" aria-pressed="false"><b style="background:#c8202f"></b>Ariadne</button>
+<button type="button" id="pal-athena" data-p="athena" aria-pressed="false"><b style="background:#d9b44a"></b>Athena</button>
+<button type="button" id="motion" aria-pressed="true">움직임</button>
+</div>
+
+<div class="frame">
+<div class="bar"><i></i><i></i><i></i><span>theseus — 출항</span></div>
+<div class="screen"><canvas id="splash" role="img" aria-label="수평선에 반쯤 잠긴 거대한 달 앞을 지나는 그리스 갤리선의 검은 실루엣. 돛에는 붉은 미궁 문양이 있고, 바다에는 달빛이 길게 반사된다. 아래에 블록 글자로 THESEUS와 붉은 실 한 줄"></canvas></div>
+</div>
+
+<div class="gen">
+<label for="stage">Genesis 진행</label>
+<input type="range" id="stage" min="0" max="6" step="1" value="6">
+<output id="stageOut" for="stage">6 · 비준: 달이 차오르고 문양에 불이 켜진다</output>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>다섯 팔레트, 하나의 실루엣</h2>
+<p>대비가 정체성이다. 팔레트는 배경, 표면, 잉크, 그리고 붉은 실 하나만 가진다. 잉크는 달빛과 글자, 붉은 실은 미궁 문양과 지금 가장 중요한 것 하나에만 쓴다.</p>
+<div class="strips" id="strips"></div>
+</div>
+</section>
+
+<section class="band term" id="mainsec">
+<div class="wrap">
+<h2 style="color:var(--i)">출항 뒤에는 달과 배가 헤더로 물러난다</h2>
+<p style="color:var(--i);opacity:.75">작업 화면에서는 장식을 줄인다. 헤더의 작은 달과 배만 남고, 나머지는 잉크와 붉은 실 두 색으로 정보를 나른다.</p>
+<div class="frame">
+<div class="bar"><i></i><i></i><i></i><span>theseus — world: acme-saas</span></div>
+<div class="screen"><div class="mock" style="width:max-content;min-width:100%">
+<div class="hd"><canvas id="mini" aria-hidden="true"></canvas>
+<div><b style="font-size:15px;letter-spacing:.3em">THESEUS</b>  <span class="dim">world</span> acme-saas  <span class="dim">자율</span> L1 Pilot  <span class="dim">모드</span> yolo
+<span class="dim">예산</span> ████████▓▓▒▒░░░░░░░░ 42%   <span class="p">⚑ 2 petitions</span>
+<span class="tabs"><span class="on">1 World</span><span>2 Thread</span><span>3 Deck</span><span>4 Log</span></span></div></div>
+<div class="body"><div><span class="dim">Philosophy</span>
+ █ 단순함이 기능 수보다 우선
+ █ 사용자 데이터는 사용자 것
+<span class="dim">Thread</span>
+ █ Vision  소규모 팀의 운영 자동화
+ ├ █ Epoch  첫 유료 고객 10곳  <span class="p">◀</span>
+ │ ├ ▒ Voyage 온보딩 개편
+ │ └ ▒ Voyage 가격 실험  <span class="p">⚑</span>
+ └ <span class="dim">░ Epoch  셀프서브 전환</span>
+<span class="dim">Ontology</span>  14 kinds · 212 concepts
+<span class="dim">Specs</span>     █ 2 verified  <span class="dim">░ 1 draft</span></div><div><b>첫 유료 고객 10곳 확보</b>
+<span class="dim">epoch · active · due 03-31</span>
+
+serves         █ Vision: 소규모 팀의 운영 자동화
+embodies       █ 단순함이 기능 수보다 우선
+threatened_by  <span class="p">█ Risk: 온보딩 이탈률</span>
+
+paying_customers   ██████▓▒░░░░░░░░░░░░  3 / 10
+
+<span class="dim">Crew</span>  █ 정찰×2 running  ▒ 조선공 review  <span class="dim">░ 논리학자 idle</span></div></div>
+<div class="con"><span class="p">theseus ›</span> 온보딩 개편 Voyage의 이탈 원인 조사를 정찰 둘에게 맡겼습니다.
+          가격 실험안이 '단순함' 원칙과 충돌해서 Petition을 올렸어요.
+<span class="dim">you ›</span> _</div>
+</div></div>
+</div>
+<p style="color:var(--i);opacity:.55;font-size:14px;margin-top:10px">화면 속 World 내용은 예시다.</p>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>디자인 규칙</h2>
+<div class="rules">
+<div class="rule"><h3>배는 끝까지 검다</h3>
+<p>실루엣이 정체성이다. 배에는 중간 톤을 쓰지 않는다. 밝은 달과 달빛 반사 앞에서 형태만으로 읽혀야 한다. 유일한 예외는 돛의 붉은 미궁 문양이다.</p></div>
+<div class="rule"><h3>밝기 필드 하나, 렌더러 넷</h3>
+<p>장면은 좌표마다 밝기 0~1을 돌려주는 함수 하나다. 렌더러가 그 밝기를 글자로 바꾼다. Rust에서는 <code>theseus-tui::art</code>가 같은 함수를 구현하고, 터미널 크기에 맞춰 매 프레임 다시 그린다.</p></div>
+<div class="rule"><h3>장엄함은 크기와 느림에서 온다</h3>
+<p>달은 화면 높이의 절반을 차지한다. 움직이는 것은 달빛 물결, 별, 노뿐이고 초당 10프레임 이하로 천천히 움직인다. <code>ui.motion = false</code>로 설정하면 정지 화면만 그린다.</p></div>
+<div class="rule"><h3>색은 셋, 강조는 하나</h3>
+<p>배경, 잉크, 붉은 실. 붉은 실은 미궁 문양, Petition, 위험처럼 지금 가장 중요한 것 하나에만 쓴다. 상태 표시는 블록 농도로 한다: █ active · ▒ review · ░ done/idle.</p></div>
+</div>
+
+<h3 style="margin-top:36px">렌더러</h3>
+<div class="modes">
+<div><b>점자 <code>⣿⣶⣀⠀</code></b>출항 화면의 기본값. 한 칸에 2×4점이 들어가 해상도가 가장 높고, 밝기는 4×4 정렬 디더링으로 표현한다. 달이 하프톤 판화처럼 보인다.</div>
+<div><b>블록 <code>▀▄█▓▒░</code></b>헤더와 작은 화면의 기본값. 반 칸 블록으로 세로 해상도를 두 배로 올린다. 윤곽이 가장 날카롭고, 점자 글꼴이 약한 터미널에서도 깨지지 않는다.</div>
+<div><b>명암 아스키 <code>@%#*+=-:.</code></b>유니코드가 없는 환경에서 쓴다. 고전적인 질감이다.</div>
+<div><b>실루엣 <code>█ </code></b>중간 톤 없이 두 값만 쓴다. 가장 극적이고, 가장 느린 터미널에서도 그릴 수 있다.</div>
+</div>
+
+<h3 style="margin-top:36px">Genesis는 배를 짓는 과정이다</h3>
+<p>세계 창조 대화가 한 단계 끝날 때마다 배의 한 부분이 지어진다. 비준하면 달이 차오른다. 위의 슬라이더로 직접 볼 수 있다.</p>
+<ol class="stages">
+<li><b>0 바다</b>희미한 달, 아직 의도만 있다</li>
+<li><b>1 의도 → 선체</b>목표가 놓일 자리</li>
+<li><b>2 세계관 → 노와 방패</b>세계의 사람과 힘</li>
+<li><b>3 철학 → 돛대와 밧줄</b>무엇이 옳은가</li>
+<li><b>4 미노타우로스 → 뱃머리의 눈</b>위험을 바라본다</li>
+<li><b>5 Vision → 돛</b>바람을 받을 방향</li>
+<li><b>6 비준 → 보름달과 붉은 문양</b>사용자가 승인하면 빛이 찬다</li>
+</ol>
+</div>
+</section>
+
+<script>
+{
+const PAL = {
+  aegean:    {name: 'Aegean',    tag: '기본 · 밤바다의 출항',   bg: '#05070c', sf: '#10141d', p: '#e8352f', i: '#eef1f6'},
+  labyrinth: {name: 'Labyrinth', tag: '청동과 돌 · 긴 항해',     bg: '#0d0a06', sf: '#1c160e', p: '#d08a3c', i: '#f1e6d2'},
+  minotaur:  {name: 'Minotaur',  tag: '경보와 위험 · 강렬함',    bg: '#0e0405', sf: '#1f0b0d', p: '#ff2d3f', i: '#fbe9e3'},
+  ariadne:   {name: 'Ariadne',   tag: '밝은 터미널 · 낮의 항해', bg: '#f4efe6', sf: '#e8e1d4', p: '#c8202f', i: '#16140f'},
+  athena:    {name: 'Athena',    tag: '올리브 밤 · 차분한 집중', bg: '#090c08', sf: '#151a13', p: '#d9b44a', i: '#ecefe4'}
+};
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16);
+
+const segD = (px, py, ax, ay, bx, by) => {
+  const vx = bx - ax, vy = by - ay;
+  const u = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)));
+  return Math.hypot(px - ax - u * vx, py - ay - u * vy);
+};
+const polyD = (px, py, pts) => {
+  let m = 1e9;
+  for (let k = 0; k < pts.length - 1; k++) m = Math.min(m, segD(px, py, pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]));
+  return m;
+};
+
+// 장면 (세계 좌표: x 0~1, y는 같은 축척으로 아래로). 달은 수평선에 반쯤 잠겨 있다.
+const HZ = 0.62;
+const MOON = [0.5, 0.6, 0.4];
+const STERN = [[-0.2, -0.02], [-0.232, -0.065], [-0.25, -0.115], [-0.243, -0.158], [-0.22, -0.178], [-0.198, -0.165], [-0.196, -0.145]];
+const PROW = [[0.196, -0.03], [0.216, -0.075], [0.224, -0.112], [0.21, -0.13]];
+const CRATERS = [[-0.17, -0.2, 0.05, 0.22], [0.16, -0.12, 0.04, 0.2], [0.07, -0.27, 0.03, 0.16], [-0.25, -0.07, 0.035, 0.18], [0.26, -0.24, 0.028, 0.16]];
+const STARS = [];
+for (let n = 0; n < 60; n++) {
+  const a = Math.sin(n * 12.9898) * 43758.5453, b = Math.sin(n * 78.233) * 12345.678;
+  STARS.push([a - Math.floor(a), (b - Math.floor(b)) * 0.55, n]);
+}
+
+// 배: 'hull' 실루엣, 'red' 미궁 문양, 'eye' 뱃머리 눈, null
+function ship(x, y, t, st) {
+  const bob = 0.003 * Math.sin(t * 0.9);
+  const K = 0.86, lx = (x - 0.5) / K, ly = (y - (HZ - 0.016 + bob)) / K + 0.01 * lx;
+  if (st >= 4 && Math.hypot(lx - 0.178, ly + 0.018) < 0.009) return 'eye';
+  if (st >= 1) {
+    if (lx >= -0.21 && lx <= 0.21) {
+      const bot = 0.032 * (1 - (lx / 0.21) ** 2) + 0.004;
+      const top = -0.045 + 0.012 * (lx / 0.21) ** 2;
+      if (ly >= top && ly <= bot) return 'hull';
+    }
+    if (lx > 0.2 && lx < 0.262 && Math.abs(ly + 0.002) < 0.012 * (1 - (lx - 0.2) / 0.062)) return 'hull';
+    if (polyD(lx, ly, STERN) < 0.013) return 'hull';
+    if (polyD(lx, ly, PROW) < 0.012) return 'hull';
+  }
+  if (st >= 2) {
+    for (let n = 0; n < 8; n++) {
+      if (Math.hypot(lx - (-0.16 + n * 0.046), (ly + 0.05) * 0.9) < 0.016) return 'hull';
+    }
+    for (let n = 0; n < 12; n++) {
+      const ox = -0.17 + n * 0.031, sw = 0.012 * Math.sin(t * 1.6);
+      if (segD(lx, ly, ox, -0.01, ox - 0.05 + sw, 0.075) < 0.0045) return 'hull';
+    }
+  }
+  if (st >= 5) {
+    const top = -0.37, bot = -0.088;
+    if (ly > top && ly < bot) {
+      const f = (ly - top) / (bot - top);
+      const belly = Math.sin(Math.PI * f);
+      const xl = -0.15 - 0.012 * belly, xr = 0.15 + 0.032 * belly;
+      const hem = bot - 0.025 * Math.cos(Math.PI * lx / 0.3);
+      if (lx > xl && lx < xr && ly < hem) {
+        if (st >= 6) {
+          const r = Math.hypot(lx - 0.008, ly + 0.24);
+          if (Math.abs(r - 0.075) < 0.0075 || Math.abs(r - 0.044) < 0.0068 || r < 0.014) return 'red';
+          if (Math.abs(lx - 0.008) < 0.006 && ly > -0.32 && ly < -0.284) return 'red';
+          if (Math.abs(ly + 0.24) < 0.006 && lx > 0.05 && lx < 0.083) return 'red';
+        }
+        return 'hull';
+      }
+    }
+  }
+  if (st >= 3) {
+    if (Math.abs(lx) < 0.007 && ly > -0.44 && ly < -0.03) return 'hull';
+    if (Math.abs(ly + 0.375) < 0.007 && Math.abs(lx) < 0.178) return 'hull';
+    if (segD(lx, ly, 0, -0.44, -0.198, -0.165) < 0.0032) return 'hull';
+    if (segD(lx, ly, 0, -0.44, 0.21, -0.13) < 0.0032) return 'hull';
+    if (segD(lx, ly, -0.178, -0.375, -0.2, -0.05) < 0.0028) return 'hull';
+    if (segD(lx, ly, 0.178, -0.375, 0.205, -0.045) < 0.0028) return 'hull';
+    if (Math.abs(lx) < 0.016 && ly > -0.455 && ly < -0.43) return 'hull';
+  }
+  return null;
+}
+
+// 좌표의 밝기 0~1, 붉은 표시
+function field(x, y, t, st) {
+  const s = ship(x, y, t, st);
+  if (s === 'red') return [1, true];
+  if (s === 'eye') return [1, false];
+  if (s === 'hull') return [0, false];
+  const full = st >= 6 ? 1 : 0.5 + st * 0.06;
+  const [mx, my, R] = MOON;
+  if (y < HZ) {
+    const r = Math.hypot(x - mx, y - my);
+    if (r < R) {
+      let m = 1 - 0.3 * (r / R) ** 4;
+      for (const [cx, cy, cr, d] of CRATERS) {
+        const q = Math.hypot(x - mx - cx, y - my - cy) / cr;
+        if (q < 1) m -= d * (1 - q * q * 0.5);
+      }
+      return [m * full, false];
+    }
+    let b = 0.42 * Math.exp(-(r - R) / 0.022) * full;
+    if (st >= 6) {
+      for (const [sx, sy, n] of STARS) {
+        if (Math.hypot(sx - mx, sy - my) < R + 0.06) continue;
+        if (Math.abs(x - sx) < 0.003 && Math.abs(y - sy) < 0.003) b = Math.max(b, 0.5 + 0.5 * Math.sin(t * 0.7 + n));
+      }
+    }
+    return [b, false];
+  }
+  const dy = y - HZ;
+  if (dy < 0.036 && Math.abs(x - mx) < R * (1.05 - dy * 4)) {
+    const g = Math.sin(x * 140 + Math.sin(x * 23 + t) * 3 + dy * 300 - t * 2);
+    return [dy < 0.008 || g > -0.55 ? full : 0.3 * full, false];
+  }
+  const w = R * 0.8 * (1 - (dy - 0.03) * 2.4);
+  if (w <= 0) return [0, false];
+  const band = dy * 900 / (1 + dy * 14);
+  const rip = Math.sin(band + 1.4 * Math.sin(x * 9 + band * 0.3 + t * 0.6) - t * 1.1);
+  const wid = w * (0.55 + 0.45 * Math.sin(band * 0.5 + 1.7));
+  const lit = Math.abs(x - mx) < wid && rip > -0.1 ? 0.95 * full : 0;
+  return [lit, false];
+}
+
+// 그리드: cols×rows 칸, 칸마다 2×4 표본
+const DOT = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+const RAMP_A = ' .:-=+*#%@', RAMP_B = ' ░▒▓█';
+const qz = b => b > 0.8 ? 4 : b > 0.58 ? 3 : b > 0.34 ? 2 : b > 0.12 ? 1 : 0;
+function grid(mode, cols, rows, t, st, cx, cy, s) {
+  const out = [];
+  for (let r = 0; r < rows; r++) {
+    const row = [];
+    for (let c = 0; c < cols; c++) {
+      let bits = 0, top = 0, bot = 0, red = false;
+      for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 2; sx++) {
+        const X = cx + (c - cols / 2 + (sx + 0.5) / 2) * s;
+        const Y = cy + (r - rows / 2 + (sy + 0.5) / 4) * 2 * s;
+        const [b, rd] = field(X, Y, t, st);
+        if (sy < 2) top += b; else bot += b;
+        if (rd) red = true;
+        if (b > BAYER[((r * 4 + sy) % 4) * 4 + ((c * 2 + sx) % 4)]) bits |= DOT[sy][sx];
+      }
+      top /= 4; bot /= 4;
+      const v = (top + bot) / 2;
+      let ch;
+      if (mode === 'block') {
+        if (Math.abs(top - bot) > 0.4) ch = top > bot ? '▀' : '▄';
+        else ch = RAMP_B[qz(v)];
+      } else if (mode === 'braille') ch = String.fromCharCode(0x2800 + bits);
+      else if (mode === 'ascii') ch = RAMP_A[Math.min(9, Math.round(v * 9.4))];
+      else ch = Math.abs(top - bot) > 0.5 ? (top > bot ? '▀' : '▄') : v > 0.45 ? '█' : ' ';
+      row.push([ch, red]);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+const FONT = {
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110']
+};
+// 워드마크: 글꼴 한 픽셀 = 가로 2칸 × 세로 반 칸 (▀▄로 합친다)
+function wordmark(cols) {
+  const word = 'THESEUS', gap = 4, pw = 3;
+  const w = word.length * 5 * pw + (word.length - 1) * gap;
+  const left = Math.floor((cols - w) / 2);
+  const px = (gx, gy) => {
+    let x = gx - left;
+    if (x < 0 || x >= w || gy < 0 || gy > 6) return false;
+    const L = Math.floor(x / (5 * pw + gap)), o = x % (5 * pw + gap);
+    if (o >= 5 * pw) return false;
+    return FONT[word[L]][gy][Math.floor(o / pw)] === '1';
+  };
+  const rows = [];
+  for (let r = 0; r < 7; r++) {
+    const row = [];
+    for (let c = 0; c < cols; c++) {
+      const a = px(c, r), b = a;
+      row.push([a && b ? '█' : a ? '▀' : b ? '▄' : ' ', false]);
+    }
+    rows.push(row);
+  }
+  const blank = () => Array.from({length: cols}, () => [' ', false]);
+  rows.push(blank());
+  const line = blank();
+  for (let c = left; c < left + w; c++) line[c] = ['▀', true];
+  rows.push(line);
+  return rows;
+}
+
+// 터미널처럼 칠한다: 블록 문자는 정확한 사각형, 점자는 점, 나머지는 글자
+function paint(cv, g, cw, ch, col, extra) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = g[0].length * cw, H = g.length * ch + (extra ? extra.h : 0);
+  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.width = W + 'px'; }
+  const x = cv.getContext('2d');
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  x.fillStyle = col.bg; x.fillRect(0, 0, W, H);
+  x.font = `${Math.round(ch * 0.82)}px "JetBrains Mono", ui-monospace, monospace`;
+  x.textBaseline = 'middle'; x.textAlign = 'center';
+  const shade = {'░': 0.22, '▒': 0.45, '▓': 0.72};
+  g.forEach((row, r) => row.forEach(([c, red], k) => {
+    if (c === ' ' || c === '⠀') return;
+    const X = k * cw, Y = r * ch;
+    x.fillStyle = red ? col.p : col.i;
+    x.globalAlpha = 1;
+    if (c === '█') x.fillRect(X, Y, cw + 0.5, ch + 0.5);
+    else if (c === '▀') x.fillRect(X, Y, cw + 0.5, ch / 2 + 0.5);
+    else if (c === '▄') x.fillRect(X, Y + ch / 2, cw + 0.5, ch / 2 + 0.5);
+    else if (shade[c]) { x.globalAlpha = shade[c]; x.fillRect(X, Y, cw + 0.5, ch + 0.5); }
+    else if (c.charCodeAt(0) >= 0x2800 && c.charCodeAt(0) <= 0x28ff) {
+      const bits = c.charCodeAt(0) - 0x2800, rad = Math.min(cw, ch / 2) * 0.2;
+      for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 2; sx++) if (bits & DOT[sy][sx]) {
+        x.beginPath(); x.arc(X + cw * (sx * 0.5 + 0.25), Y + ch * (sy * 0.25 + 0.125), rad, 0, Math.PI * 2); x.fill();
+      }
+    } else x.fillText(c, X + cw / 2, Y + ch / 2 + 1);
+  }));
+  x.globalAlpha = 1;
+  if (extra) extra.draw(x, W, g.length * ch, col);
+}
+
+const colorsOf = el => {
+  const cs = getComputedStyle(el);
+  return {bg: cs.getPropertyValue('--bg').trim(), i: cs.getPropertyValue('--i').trim(), p: cs.getPropertyValue('--p').trim()};
+};
+
+const hero = document.getElementById('hero');
+const mainsec = document.getElementById('mainsec');
+const splash = document.getElementById('splash');
+const mini = document.getElementById('mini');
+const stage = document.getElementById('stage');
+const stageOut = document.getElementById('stageOut');
+const motionBtn = document.getElementById('motion');
+const STAGE_TXT = ['0 · 바다: 희미한 달, 아직 의도만 있다', '1 · 의도: 선체가 놓였다', '2 · 세계관: 노와 방패', '3 · 철학: 돛대와 밧줄', '4 · 미노타우로스: 뱃머리의 눈', '5 · Vision: 돛이 달을 가른다', '6 · 비준: 달이 차오르고 문양에 불이 켜진다'];
+const SC = 150, SR = 50, CW = 7, CH = 14;
+let t = 0, st = 6, mode = 'braille', motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+motionBtn.setAttribute('aria-pressed', String(motion));
+
+const subtitle = {h: 34, draw(x, W, y0, col) {
+  x.fillStyle = col.i; x.globalAlpha = 0.75;
+  x.font = '500 15px "IBM Plex Sans KR", sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText('세  계  를     짓  는     배', W / 2, y0 + 16);
+  x.globalAlpha = 1;
+}};
+
+function draw() {
+  const g = grid(mode, SC, SR, t, st, 0.5, 0.44, 1.05 / SC);
+  g.push(Array.from({length: SC}, () => [' ', false]), ...wordmark(SC));
+  paint(splash, g, CW, CH, colorsOf(hero), subtitle);
+  paint(mini, grid('block', 40, 12, t, 6, 0.5, 0.47, 1.0 / 40), 5.6, 11.2, colorsOf(mainsec));
+}
+function strips() {
+  const g = grid('block', 44, 22, 1.2, 6, 0.5, 0.47, 1.0 / 44);
+  const host = document.getElementById('strips');
+  host.innerHTML = Object.values(PAL).map((p, n) => {
+    const vars = `--bg:${p.bg};--sf:${p.sf};--p:${p.p};--i:${p.i}`;
+    const sw = [['Background', p.bg, p.i], ['Surface', p.sf, p.i], ['Ink', p.i, p.bg], ['Thread', p.p, '#fff']]
+      .map(([nm, h, ink]) => `<div class="sw" style="background:${h};color:${ink}"><span>${nm}</span><code>${h.toUpperCase()}</code></div>`).join('');
+    return `<div class="strip term" style="${vars}"><div class="top"><h3>${p.name}</h3><p>${p.tag}</p></div><canvas aria-hidden="true" data-n="${n}"></canvas>${sw}</div>`;
+  }).join('');
+  host.querySelectorAll('canvas').forEach((cv, n) => paint(cv, g, 4.6, 9.2, Object.values(PAL)[n]));
+}
+function setPal(k) {
+  const p = PAL[k];
+  for (const el of [hero, mainsec]) {
+    for (const [v, x] of [['--bg', p.bg], ['--sf', p.sf], ['--p', p.p], ['--i', p.i]]) el.style.setProperty(v, x);
+  }
+  document.querySelectorAll('[data-p]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.p === k)));
+  draw();
+}
+document.querySelectorAll('[data-p]').forEach(b => b.addEventListener('click', () => setPal(b.dataset.p)));
+document.querySelectorAll('[data-m]').forEach(b => b.addEventListener('click', () => {
+  mode = b.dataset.m;
+  document.querySelectorAll('[data-m]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  draw();
+}));
+motionBtn.addEventListener('click', () => { motion = !motion; motionBtn.setAttribute('aria-pressed', String(motion)); });
+stage.addEventListener('input', () => { st = +stage.value; stageOut.textContent = STAGE_TXT[st]; draw(); });
+
+strips();
+const q = new URLSearchParams(location.search);
+if (q.get('m')) document.querySelector(`[data-m="${CSS.escape(q.get('m'))}"]`)?.click();
+if (q.get('p') && PAL[q.get('p')]) setPal(q.get('p'));
+draw();
+document.fonts && document.fonts.ready.then(draw);
+setInterval(() => { if (motion && !document.hidden) { t += 0.1; draw(); } }, 120);
+}
+</script>
+
+</body>
+</html>
