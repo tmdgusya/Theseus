@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Theseus TUI 디자인</title>
-<meta name="claude:search" content="Theseus 터미널 UI의 시각 디자인 시안. 거대한 달 앞을 지나는 그리스 갤리선을 검은 실루엣으로 그린 고대비 텍스트 아트로, 점자 디더링·블록·명암 아스키·실루엣 네 가지 렌더러로 바꿔 볼 수 있다. 파도와 달빛이 움직이고, Genesis 단계에 따라 배가 지어진다. 팔레트 스트립, 메인 화면 목업, 디자인 규칙이 이어진다. 아스키 아트, 브라유 아트, 터미널 테마.">
+<title>Theseus TUI Design</title>
+<meta name="claude:search" content="Visual design mock-up for the Theseus terminal UI. High-contrast text art of a Greek galley drawn as a black silhouette passing before a giant moon, switchable between four renderers: braille dithering, blocks, shaded ASCII, and silhouette. The waves and moonlight move, and the ship is built up as Genesis progresses. Followed by palette strips, a main-screen mock-up, and design rules. ASCII art, braille art, terminal themes.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Noto+Sans+Symbols+2&family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
@@ -52,9 +52,10 @@ canvas{display:block}
 .mock{font:13px/1.35 "JetBrains Mono",ui-monospace,monospace;color:var(--i)}
 .mock .hd{display:grid;grid-template-columns:auto minmax(0,1fr);gap:18px;align-items:center;padding:4px 6px 12px;border-bottom:1px solid color-mix(in srgb,var(--i) 16%,transparent)}
 .mock .hd canvas{width:224px;height:auto}
+.mock .hd > div{white-space:pre}
 .mock .tabs span{margin-right:14px}
 .mock .tabs .on{color:var(--bg);background:var(--i);padding:0 6px}
-.mock .body{display:grid;grid-template-columns:minmax(0,34ch) minmax(0,1fr);border-bottom:1px solid color-mix(in srgb,var(--i) 16%,transparent)}
+.mock .body{display:grid;grid-template-columns:minmax(0,46ch) minmax(0,1fr);border-bottom:1px solid color-mix(in srgb,var(--i) 16%,transparent)}
 .mock .body > div{padding:10px 12px;white-space:pre}
 .mock .body > div + div{border-left:1px solid color-mix(in srgb,var(--i) 16%,transparent)}
 .mock .con{padding:10px 12px;white-space:pre}
@@ -75,119 +76,119 @@ canvas{display:block}
 
 <section class="band term hero" id="hero">
 <div class="wrap">
-<h1>달을 가르는 검은 돛</h1>
-<p>Theseus TUI의 얼굴이다. 거대한 달 앞을 지나는 갤리선을 순수한 실루엣으로 그린다. 중간 톤은 달빛과 바다의 반사에만 쓰고, 배는 끝까지 검게 남긴다. 같은 밝기 필드를 네 가지 텍스트 렌더러로 그릴 수 있다.</p>
+<h1>A black sail across the moon</h1>
+<p>This is the face of the Theseus TUI: a galley passing before a giant moon, drawn as pure silhouette. Midtones are used only for moonlight and its reflection on the sea. The ship stays black throughout. Four text renderers can draw the same brightness field.</p>
 
-<div class="ctrl" role="group" aria-label="렌더러">
-<span class="lbl">렌더러</span>
-<button type="button" id="m-braille" data-m="braille" aria-pressed="true">점자 ⣿</button>
-<button type="button" id="m-block" data-m="block" aria-pressed="false">블록 ▀▄</button>
-<button type="button" id="m-ascii" data-m="ascii" aria-pressed="false">명암 @</button>
-<button type="button" id="m-sil" data-m="sil" aria-pressed="false">실루엣 █</button>
+<div class="ctrl" role="group" aria-label="Renderer">
+<span class="lbl">Renderer</span>
+<button type="button" id="m-braille" data-m="braille" aria-pressed="true">Braille ⣿</button>
+<button type="button" id="m-block" data-m="block" aria-pressed="false">Block ▀▄</button>
+<button type="button" id="m-ascii" data-m="ascii" aria-pressed="false">Shaded @</button>
+<button type="button" id="m-sil" data-m="sil" aria-pressed="false">Silhouette █</button>
 </div>
-<div class="ctrl" role="group" aria-label="팔레트">
-<span class="lbl">팔레트</span>
+<div class="ctrl" role="group" aria-label="Palette">
+<span class="lbl">Palette</span>
 <button type="button" id="pal-aegean" data-p="aegean" aria-pressed="true"><b style="background:#e8352f"></b>Aegean</button>
 <button type="button" id="pal-labyrinth" data-p="labyrinth" aria-pressed="false"><b style="background:#d08a3c"></b>Labyrinth</button>
 <button type="button" id="pal-minotaur" data-p="minotaur" aria-pressed="false"><b style="background:#ff2d3f"></b>Minotaur</button>
 <button type="button" id="pal-ariadne" data-p="ariadne" aria-pressed="false"><b style="background:#c8202f"></b>Ariadne</button>
 <button type="button" id="pal-athena" data-p="athena" aria-pressed="false"><b style="background:#d9b44a"></b>Athena</button>
-<button type="button" id="motion" aria-pressed="true">움직임</button>
+<button type="button" id="motion" aria-pressed="true">Motion</button>
 </div>
 
 <div class="frame">
-<div class="bar"><i></i><i></i><i></i><span>theseus — 출항</span></div>
-<div class="screen"><canvas id="splash" role="img" aria-label="수평선에 반쯤 잠긴 거대한 달 앞을 지나는 그리스 갤리선의 검은 실루엣. 돛에는 붉은 미궁 문양이 있고, 바다에는 달빛이 길게 반사된다. 아래에 블록 글자로 THESEUS와 붉은 실 한 줄"></canvas></div>
+<div class="bar"><i></i><i></i><i></i><span>theseus — departure</span></div>
+<div class="screen"><canvas id="splash" role="img" aria-label="Black silhouette of a Greek galley passing before a giant moon half sunk below the horizon. The sail bears a red labyrinth emblem, and moonlight stretches long across the sea. Below, THESEUS in block letters over a single red thread"></canvas></div>
 </div>
 
 <div class="gen">
-<label for="stage">Genesis 진행</label>
+<label for="stage">Genesis progress</label>
 <input type="range" id="stage" min="0" max="6" step="1" value="6">
-<output id="stageOut" for="stage">6 · 비준: 달이 차오르고 문양에 불이 켜진다</output>
+<output id="stageOut" for="stage">6 · Ratify: the moon fills and the emblem lights up</output>
 </div>
 </div>
 </section>
 
 <section class="band">
 <div class="wrap">
-<h2>다섯 팔레트, 하나의 실루엣</h2>
-<p>대비가 정체성이다. 팔레트는 배경, 표면, 잉크, 그리고 붉은 실 하나만 가진다. 잉크는 달빛과 글자, 붉은 실은 미궁 문양과 지금 가장 중요한 것 하나에만 쓴다.</p>
+<h2>Five palettes, one silhouette</h2>
+<p>Contrast is the identity. A palette has only a background, a surface, ink, and one red thread. Ink is for moonlight and text. The red thread is only for the labyrinth emblem and the one thing that matters most right now.</p>
 <div class="strips" id="strips"></div>
 </div>
 </section>
 
 <section class="band term" id="mainsec">
 <div class="wrap">
-<h2 style="color:var(--i)">출항 뒤에는 달과 배가 헤더로 물러난다</h2>
-<p style="color:var(--i);opacity:.75">작업 화면에서는 장식을 줄인다. 헤더의 작은 달과 배만 남고, 나머지는 잉크와 붉은 실 두 색으로 정보를 나른다.</p>
+<h2 style="color:var(--i)">After departure, the moon and ship retreat into the header</h2>
+<p style="color:var(--i);opacity:.75">Work screens cut the decoration. Only the small moon and ship in the header remain. Everything else carries information in two colors: ink and the red thread.</p>
 <div class="frame">
 <div class="bar"><i></i><i></i><i></i><span>theseus — world: acme-saas</span></div>
 <div class="screen"><div class="mock" style="width:max-content;min-width:100%">
 <div class="hd"><canvas id="mini" aria-hidden="true"></canvas>
-<div><b style="font-size:15px;letter-spacing:.3em">THESEUS</b>  <span class="dim">world</span> acme-saas  <span class="dim">자율</span> L1 Pilot  <span class="dim">모드</span> yolo
-<span class="dim">예산</span> ████████▓▓▒▒░░░░░░░░ 42%   <span class="p">⚑ 2 petitions</span>
+<div><b style="font-size:15px;letter-spacing:.3em">THESEUS</b>  <span class="dim">world</span> acme-saas  <span class="dim">autonomy</span> L1 Pilot  <span class="dim">mode</span> yolo
+<span class="dim">budget</span> ████████▓▓▒▒░░░░░░░░ 42%   <span class="p">⚑ 2 petitions</span>
 <span class="tabs"><span class="on">1 World</span><span>2 Thread</span><span>3 Deck</span><span>4 Log</span></span></div></div>
 <div class="body"><div><span class="dim">Philosophy</span>
- █ 단순함이 기능 수보다 우선
- █ 사용자 데이터는 사용자 것
+ █ Simplicity over feature count
+ █ User data belongs to the user
 <span class="dim">Thread</span>
- █ Vision  소규모 팀의 운영 자동화
- ├ █ Epoch  첫 유료 고객 10곳  <span class="p">◀</span>
- │ ├ ▒ Voyage 온보딩 개편
- │ └ ▒ Voyage 가격 실험  <span class="p">⚑</span>
- └ <span class="dim">░ Epoch  셀프서브 전환</span>
+ █ Vision  Ops automation for small teams
+ ├ █ Epoch  First 10 paying customers  <span class="p">◀</span>
+ │ ├ ▒ Voyage Onboarding overhaul
+ │ └ ▒ Voyage Pricing experiment  <span class="p">⚑</span>
+ └ <span class="dim">░ Epoch  Move to self-serve</span>
 <span class="dim">Ontology</span>  14 kinds · 212 concepts
-<span class="dim">Specs</span>     █ 2 verified  <span class="dim">░ 1 draft</span></div><div><b>첫 유료 고객 10곳 확보</b>
+<span class="dim">Specs</span>     █ 2 verified  <span class="dim">░ 1 draft</span></div><div><b>Land the first 10 paying customers</b>
 <span class="dim">epoch · active · due 03-31</span>
 
-serves         █ Vision: 소규모 팀의 운영 자동화
-embodies       █ 단순함이 기능 수보다 우선
-threatened_by  <span class="p">█ Risk: 온보딩 이탈률</span>
+serves         █ Vision: Ops automation for small teams
+embodies       █ Simplicity over feature count
+threatened_by  <span class="p">█ Risk: Onboarding drop-off</span>
 
 paying_customers   ██████▓▒░░░░░░░░░░░░  3 / 10
 
-<span class="dim">Crew</span>  █ 정찰×2 running  ▒ 조선공 review  <span class="dim">░ 논리학자 idle</span></div></div>
-<div class="con"><span class="p">theseus ›</span> 온보딩 개편 Voyage의 이탈 원인 조사를 정찰 둘에게 맡겼습니다.
-          가격 실험안이 '단순함' 원칙과 충돌해서 Petition을 올렸어요.
+<span class="dim">Crew</span>  █ Scout×2 running  ▒ Shipwright review  <span class="dim">░ Logician idle</span></div></div>
+<div class="con"><span class="p">theseus ›</span> Two Scouts are looking into drop-off for the Onboarding overhaul Voyage.
+          The pricing experiment conflicts with the 'simplicity' principle, so I filed a Petition.
 <span class="dim">you ›</span> _</div>
 </div></div>
 </div>
-<p style="color:var(--i);opacity:.55;font-size:14px;margin-top:10px">화면 속 World 내용은 예시다.</p>
+<p style="color:var(--i);opacity:.55;font-size:14px;margin-top:10px">The World content on screen is an example.</p>
 </div>
 </section>
 
 <section class="band">
 <div class="wrap">
-<h2>디자인 규칙</h2>
+<h2>Design rules</h2>
 <div class="rules">
-<div class="rule"><h3>배는 끝까지 검다</h3>
-<p>실루엣이 정체성이다. 배에는 중간 톤을 쓰지 않는다. 밝은 달과 달빛 반사 앞에서 형태만으로 읽혀야 한다. 유일한 예외는 돛의 붉은 미궁 문양이다.</p></div>
-<div class="rule"><h3>밝기 필드 하나, 렌더러 넷</h3>
-<p>장면은 좌표마다 밝기 0~1을 돌려주는 함수 하나다. 렌더러가 그 밝기를 글자로 바꾼다. Rust에서는 <code>theseus-tui::art</code>가 같은 함수를 구현하고, 터미널 크기에 맞춰 매 프레임 다시 그린다.</p></div>
-<div class="rule"><h3>장엄함은 크기와 느림에서 온다</h3>
-<p>달은 화면 높이의 절반을 차지한다. 움직이는 것은 달빛 물결, 별, 노뿐이고 초당 10프레임 이하로 천천히 움직인다. <code>ui.motion = false</code>로 설정하면 정지 화면만 그린다.</p></div>
-<div class="rule"><h3>색은 셋, 강조는 하나</h3>
-<p>배경, 잉크, 붉은 실. 붉은 실은 미궁 문양, Petition, 위험처럼 지금 가장 중요한 것 하나에만 쓴다. 상태 표시는 블록 농도로 한다: █ active · ▒ review · ░ done/idle.</p></div>
+<div class="rule"><h3>The ship stays black</h3>
+<p>The silhouette is the identity. The ship gets no midtones. It must read by shape alone against the bright moon and its reflection. The only exception is the red labyrinth emblem on the sail.</p></div>
+<div class="rule"><h3>One brightness field, four renderers</h3>
+<p>The scene is one function that returns a brightness from 0 to 1 for each coordinate. A renderer turns that brightness into characters. In Rust, <code>theseus-tui::art</code> implements the same function and redraws every frame to fit the terminal size.</p></div>
+<div class="rule"><h3>Grandeur comes from size and slowness</h3>
+<p>The moon fills half the screen height. Only the moonlit ripples, the stars, and the oars move, and they move slowly, at 10 frames per second or less. Set <code>ui.motion = false</code> to draw a still frame only.</p></div>
+<div class="rule"><h3>Three colors, one accent</h3>
+<p>Background, ink, red thread. The red thread is only for the one thing that matters most right now: the labyrinth emblem, a Petition, a risk. Status is shown by block density: █ active · ▒ review · ░ done/idle.</p></div>
 </div>
 
-<h3 style="margin-top:36px">렌더러</h3>
+<h3 style="margin-top:36px">Renderers</h3>
 <div class="modes">
-<div><b>점자 <code>⣿⣶⣀⠀</code></b>출항 화면의 기본값. 한 칸에 2×4점이 들어가 해상도가 가장 높고, 밝기는 4×4 정렬 디더링으로 표현한다. 달이 하프톤 판화처럼 보인다.</div>
-<div><b>블록 <code>▀▄█▓▒░</code></b>헤더와 작은 화면의 기본값. 반 칸 블록으로 세로 해상도를 두 배로 올린다. 윤곽이 가장 날카롭고, 점자 글꼴이 약한 터미널에서도 깨지지 않는다.</div>
-<div><b>명암 아스키 <code>@%#*+=-:.</code></b>유니코드가 없는 환경에서 쓴다. 고전적인 질감이다.</div>
-<div><b>실루엣 <code>█ </code></b>중간 톤 없이 두 값만 쓴다. 가장 극적이고, 가장 느린 터미널에서도 그릴 수 있다.</div>
+<div><b>Braille <code>⣿⣶⣀⠀</code></b>Default for the departure screen. Each cell holds 2×4 dots, the highest resolution. Brightness is rendered with 4×4 ordered dithering. The moon looks like a halftone print.</div>
+<div><b>Block <code>▀▄█▓▒░</code></b>Default for the header and small screens. Half-cell blocks double the vertical resolution. Sharpest outlines, and nothing breaks on terminals with weak braille fonts.</div>
+<div><b>Shaded ASCII <code>@%#*+=-:.</code></b>For environments without Unicode. A classic texture.</div>
+<div><b>Silhouette <code>█ </code></b>Two values only, no midtones. The most dramatic, and drawable even on the slowest terminal.</div>
 </div>
 
-<h3 style="margin-top:36px">Genesis는 배를 짓는 과정이다</h3>
-<p>세계 창조 대화가 한 단계 끝날 때마다 배의 한 부분이 지어진다. 비준하면 달이 차오른다. 위의 슬라이더로 직접 볼 수 있다.</p>
+<h3 style="margin-top:36px">Genesis builds the ship</h3>
+<p>Each time a stage of the world-creation conversation finishes, one part of the ship is built. On ratification the moon fills. Try it with the slider above.</p>
 <ol class="stages">
-<li><b>0 바다</b>희미한 달, 아직 의도만 있다</li>
-<li><b>1 의도 → 선체</b>목표가 놓일 자리</li>
-<li><b>2 세계관 → 노와 방패</b>세계의 사람과 힘</li>
-<li><b>3 철학 → 돛대와 밧줄</b>무엇이 옳은가</li>
-<li><b>4 미노타우로스 → 뱃머리의 눈</b>위험을 바라본다</li>
-<li><b>5 Vision → 돛</b>바람을 받을 방향</li>
-<li><b>6 비준 → 보름달과 붉은 문양</b>사용자가 승인하면 빛이 찬다</li>
+<li><b>0 Sea</b>A faint moon. Only intent so far</li>
+<li><b>1 Intent → hull</b>Where the goals will sit</li>
+<li><b>2 Worldview → oars and shields</b>The world's people and forces</li>
+<li><b>3 Philosophy → mast and ropes</b>What is right</li>
+<li><b>4 Minotaur → eye on the prow</b>Watching for danger</li>
+<li><b>5 Vision → sail</b>Which way to catch the wind</li>
+<li><b>6 Ratify → full moon and red emblem</b>Light fills in when the user approves</li>
 </ol>
 </div>
 </section>
@@ -195,11 +196,11 @@ paying_customers   ██████▓▒░░░░░░░░░░░░ 
 <script>
 {
 const PAL = {
-  aegean:    {name: 'Aegean',    tag: '기본 · 밤바다의 출항',   bg: '#05070c', sf: '#10141d', p: '#e8352f', i: '#eef1f6'},
-  labyrinth: {name: 'Labyrinth', tag: '청동과 돌 · 긴 항해',     bg: '#0d0a06', sf: '#1c160e', p: '#d08a3c', i: '#f1e6d2'},
-  minotaur:  {name: 'Minotaur',  tag: '경보와 위험 · 강렬함',    bg: '#0e0405', sf: '#1f0b0d', p: '#ff2d3f', i: '#fbe9e3'},
-  ariadne:   {name: 'Ariadne',   tag: '밝은 터미널 · 낮의 항해', bg: '#f4efe6', sf: '#e8e1d4', p: '#c8202f', i: '#16140f'},
-  athena:    {name: 'Athena',    tag: '올리브 밤 · 차분한 집중', bg: '#090c08', sf: '#151a13', p: '#d9b44a', i: '#ecefe4'}
+  aegean:    {name: 'Aegean',    tag: 'Default · night-sea departure',         bg: '#05070c', sf: '#10141d', p: '#e8352f', i: '#eef1f6'},
+  labyrinth: {name: 'Labyrinth', tag: 'Bronze, stone · long voyages',          bg: '#0d0a06', sf: '#1c160e', p: '#d08a3c', i: '#f1e6d2'},
+  minotaur:  {name: 'Minotaur',  tag: 'Alarm and danger · intensity',          bg: '#0e0405', sf: '#1f0b0d', p: '#ff2d3f', i: '#fbe9e3'},
+  ariadne:   {name: 'Ariadne',   tag: 'Light terminal · daytime sailing',      bg: '#f4efe6', sf: '#e8e1d4', p: '#c8202f', i: '#16140f'},
+  athena:    {name: 'Athena',    tag: 'Olive night · calm focus',              bg: '#090c08', sf: '#151a13', p: '#d9b44a', i: '#ecefe4'}
 };
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16);
 
@@ -214,7 +215,7 @@ const polyD = (px, py, pts) => {
   return m;
 };
 
-// 장면 (세계 좌표: x 0~1, y는 같은 축척으로 아래로). 달은 수평선에 반쯤 잠겨 있다.
+// Scene (world coordinates: x 0-1, y downward on the same scale). The moon is half sunk below the horizon.
 const HZ = 0.62;
 const MOON = [0.5, 0.6, 0.4];
 const STERN = [[-0.2, -0.02], [-0.232, -0.065], [-0.25, -0.115], [-0.243, -0.158], [-0.22, -0.178], [-0.198, -0.165], [-0.196, -0.145]];
@@ -226,7 +227,7 @@ for (let n = 0; n < 60; n++) {
   STARS.push([a - Math.floor(a), (b - Math.floor(b)) * 0.55, n]);
 }
 
-// 배: 'hull' 실루엣, 'red' 미궁 문양, 'eye' 뱃머리 눈, null
+// Ship: 'hull' silhouette, 'red' labyrinth emblem, 'eye' prow eye, null
 function ship(x, y, t, st) {
   const bob = 0.003 * Math.sin(t * 0.9);
   const K = 0.86, lx = (x - 0.5) / K, ly = (y - (HZ - 0.016 + bob)) / K + 0.01 * lx;
@@ -280,7 +281,7 @@ function ship(x, y, t, st) {
   return null;
 }
 
-// 좌표의 밝기 0~1, 붉은 표시
+// Brightness 0-1 at a coordinate, plus a red flag
 function field(x, y, t, st) {
   const s = ship(x, y, t, st);
   if (s === 'red') return [1, true];
@@ -321,7 +322,7 @@ function field(x, y, t, st) {
   return [lit, false];
 }
 
-// 그리드: cols×rows 칸, 칸마다 2×4 표본
+// Grid: cols×rows cells, 2×4 samples per cell
 const DOT = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 const RAMP_A = ' .:-=+*#%@', RAMP_B = ' ░▒▓█';
 const qz = b => b > 0.8 ? 4 : b > 0.58 ? 3 : b > 0.34 ? 2 : b > 0.12 ? 1 : 0;
@@ -362,7 +363,7 @@ const FONT = {
   S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
   U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110']
 };
-// 워드마크: 글꼴 한 픽셀 = 가로 2칸 × 세로 반 칸 (▀▄로 합친다)
+// Wordmark: one font pixel = 2 cells wide × half a cell tall (merged with ▀▄)
 function wordmark(cols) {
   const word = 'THESEUS', gap = 4, pw = 3;
   const w = word.length * 5 * pw + (word.length - 1) * gap;
@@ -391,7 +392,7 @@ function wordmark(cols) {
   return rows;
 }
 
-// 터미널처럼 칠한다: 블록 문자는 정확한 사각형, 점자는 점, 나머지는 글자
+// Paint like a terminal: block characters as exact rectangles, braille as dots, the rest as glyphs
 function paint(cv, g, cw, ch, col, extra) {
   const dpr = window.devicePixelRatio || 1;
   const W = g[0].length * cw, H = g.length * ch + (extra ? extra.h : 0);
@@ -434,7 +435,7 @@ const mini = document.getElementById('mini');
 const stage = document.getElementById('stage');
 const stageOut = document.getElementById('stageOut');
 const motionBtn = document.getElementById('motion');
-const STAGE_TXT = ['0 · 바다: 희미한 달, 아직 의도만 있다', '1 · 의도: 선체가 놓였다', '2 · 세계관: 노와 방패', '3 · 철학: 돛대와 밧줄', '4 · 미노타우로스: 뱃머리의 눈', '5 · Vision: 돛이 달을 가른다', '6 · 비준: 달이 차오르고 문양에 불이 켜진다'];
+const STAGE_TXT = ['0 · Sea: a faint moon, only intent so far', '1 · Intent: the hull is laid', '2 · Worldview: oars and shields', '3 · Philosophy: mast and ropes', '4 · Minotaur: the eye on the prow', '5 · Vision: the sail cuts across the moon', '6 · Ratify: the moon fills and the emblem lights up'];
 const SC = 150, SR = 50, CW = 7, CH = 14;
 let t = 0, st = 6, mode = 'braille', motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
 motionBtn.setAttribute('aria-pressed', String(motion));
@@ -442,7 +443,7 @@ motionBtn.setAttribute('aria-pressed', String(motion));
 const subtitle = {h: 34, draw(x, W, y0, col) {
   x.fillStyle = col.i; x.globalAlpha = 0.75;
   x.font = '500 15px "IBM Plex Sans KR", sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.fillText('세  계  를     짓  는     배', W / 2, y0 + 16);
+  x.fillText('T H E    S H I P    T H A T    B U I L D S    W O R L D S', W / 2, y0 + 16);
   x.globalAlpha = 1;
 }};
 

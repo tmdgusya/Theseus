@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Theseus의 꿈</title>
-<meta name="claude:search" content="Theseus의 Dreaming 설계. 낮에는 항해하며 Ledger에 경험을 쌓고, 밤에는 잠들어 되새김·추상화·연습·예지·보고 다섯 단계로 경험을 Canon의 지식과 절차로 옮긴다. 하루 타임라인, 잠드는 조건, 사용자가 오면 꿈이 물러나는 모습, 논문(DreamCoder, Sleep-time Compute, ACE, Auto-Dreamer, GEPA, Darwin Gödel Machine)과 철학의 대응, TLA+로 검증한 성질.">
+<title>Theseus Dreaming</title>
+<meta name="claude:search" content="The Dreaming design for Theseus. By day it sails and gathers experience in the Ledger. By night it sleeps and moves that experience into Canon knowledge and procedures in five phases: Replay · Abstract · Rehearse · Anticipate · Report. Covers the daily timeline, the conditions for falling asleep, how the dream yields when the user arrives, how papers (DreamCoder, Sleep-time Compute, ACE, Auto-Dreamer, GEPA, Darwin Gödel Machine) map onto the Philosophy, and the properties verified in TLA+.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
@@ -62,132 +62,132 @@ svg text{font-family:"IBM Plex Sans KR",sans-serif}
 
 <section class="band hero">
 <div class="wrap">
-<h1>낮에는 항해하고, 밤에는 배를 손본다</h1>
-<p>Theseus는 매 작업마다 자기를 고치지 않는다. 깨어 있는 동안에는 경험을 쌓기만 하고, 잠든 동안 그 경험을 지식과 습관으로 바꾼다. 판자는 아무도 항해하지 않을 때만 간다.</p>
+<h1>Sail by day, repair the ship by night</h1>
+<p>Theseus does not rewrite itself after every task. While awake it only gathers experience. While asleep it turns that experience into knowledge and habits. A plank is swapped only when no one is sailing.</p>
 <div class="brain">
-<div><small>해마 · 빠른 일화</small><b>Ledger</b>실행, 저널, 실패, Petition의 답</div>
-<div><small>잠 · 옮기는 시간</small><b>Dreaming</b>되새김 → 추상화 → 연습 → 예지 → 보고</div>
-<div><small>신피질 · 느린 지식</small><b>Canon</b>Observation, 절차, 철학. 모델을 갈아도 남는다</div>
+<div><small>Hippocampus · fast episodes</small><b>Ledger</b>Runs, journals, failures, Petition answers</div>
+<div><small>Sleep · time to transfer</small><b>Dreaming</b>Replay → Abstract → Rehearse → Anticipate → Report</div>
+<div><small>Neocortex · slow knowledge</small><b>Canon</b>Observations, procedures, Philosophy. Survives a model swap</div>
 </div>
 </div>
 </section>
 
 <section class="band">
 <div class="wrap">
-<h2>Theseus의 하루</h2>
-<p>시나리오를 골라 보자. 사용자가 새벽에 돌아오면 꿈은 즉시 물러나고, 진행은 저널에 남아 다음 잠에서 이어진다.</p>
-<div class="ctrl" role="group" aria-label="시나리오">
-<button type="button" data-s="night" aria-pressed="true">평범한 하루</button>
-<button type="button" data-s="nap" aria-pressed="false">한낮의 낮잠</button>
-<button type="button" data-s="interrupt" aria-pressed="false">새벽에 사용자가 돌아옴</button>
+<h2>A day in the life of Theseus</h2>
+<p>Pick a scenario. If the user comes back before dawn, the dream yields at once. Its progress stays in the journal and resumes in the next sleep.</p>
+<div class="ctrl" role="group" aria-label="Scenario">
+<button type="button" data-s="night" aria-pressed="true">An ordinary day</button>
+<button type="button" data-s="nap" aria-pressed="false">Midday nap</button>
+<button type="button" data-s="interrupt" aria-pressed="false">User returns before dawn</button>
 </div>
-<div class="tl"><svg id="tl" viewBox="0 0 1100 290" width="100%" style="min-width:760px" role="img" aria-label="24시간 타임라인. 사용자 활동, Crew 항해, 꿈의 다섯 단계, 판자 교체 시점을 보여 준다"></svg></div>
+<div class="tl"><svg id="tl" viewBox="0 0 1100 290" width="100%" style="min-width:760px" role="img" aria-label="24-hour timeline showing user activity, Crew voyages, the five dream phases, and when planks are swapped"></svg></div>
 <p class="cap" id="cap" aria-live="polite"></p>
 </div>
 </section>
 
 <section class="band alt">
 <div class="wrap">
-<h2>꿈의 다섯 단계</h2>
-<p>정리를 먼저 하고 연습을 나중에 한다. 예산이 다하면 남은 단계를 건너뛰고 곧바로 보고로 간다. 보고는 건너뛰지 않는다.</p>
+<h2>The five phases of a dream</h2>
+<p>Consolidate first, rehearse later. When the budget runs out, the remaining phases are skipped and the dream goes straight to Report. Report is never skipped.</p>
 <ol class="phases">
-<li><span>① Replay · Cartographer</span><b>되새김</b><p>Ledger를 읽기만 하고, 출처를 단 증분 Proposal로 Canon에 옮긴다. 통째로 다시 쓰지 않는다.</p></li>
-<li><span>② Abstract · Cartographer</span><b>추상화</b><p>반복된 성공 스크립트의 공통 부분을 이름 붙은 절차 후보로 만든다.</p></li>
-<li><span>③ Rehearse · Shipwright, Auditor</span><b>연습</b><p>연습 세트와 공상 과제로 후보를 다듬고, 보이지 않는 시험 세트로 판정한다.</p></li>
-<li><span>④ Anticipate · Navigator</span><b>예지</b><p>Thread의 다음 Task 브리핑을 미리 만든다. 다음 질문이 예측 가능할수록 효과가 크다.</p></li>
-<li><span>⑤ Report · Herald</span><b>보고</b><p>아침 보고서. 예산이 끊겨도 반드시 쓴다. 끊긴 일도 적는다.</p></li>
+<li><span>① Cartographer</span><b>Replay</b><p>Reads the Ledger without changing it and carries it into Canon as incremental Proposals with provenance attached. Never rewrites wholesale.</p></li>
+<li><span>② Cartographer</span><b>Abstract</b><p>Turns the shared parts of repeatedly successful scripts into named procedure candidates.</p></li>
+<li><span>③ Shipwright, Auditor</span><b>Rehearse</b><p>Refines candidates on the practice set and fantasy tasks, then judges them on a hidden exam set.</p></li>
+<li><span>④ Navigator</span><b>Anticipate</b><p>Prepares briefings for the next Tasks on the Thread in advance. The more predictable the next question, the bigger the payoff.</p></li>
+<li><span>⑤ Herald</span><b>Report</b><p>The morning report. Always written, even when the budget runs out. Work that was cut short is recorded too.</p></li>
 </ol>
-<div class="report"><span class="k">어젯밤 꿈</span> (03:00–03:42, 예산 6.1% 사용)
-  <span class="k">소화한 경험</span>   실행 34개 · Voyage 1개
-  <span class="k">새 지식</span>       Observation 5 · Risk 1 · 대체된 개념 2
-  <span class="k">습관</span>          절차 승격 1: <span class="g">procedures.triageIssues</span>  (시험 세트 +4.2%p)
-  <span class="k">반영 대기</span>     삭구 2건 (자동 반영 예정) · 선체 1건 <span class="r">(⚑ 승인 필요)</span>
-  <span class="k">예지</span>          오늘 출항할 Task 3개의 브리핑 준비 완료
-  <span class="k">끊긴 것</span>       연습 단계 후보 2개는 예산 부족으로 다음 잠으로</div>
-<p style="font-size:14px;color:var(--soft);margin-top:8px">보고서 수치는 예시다.</p>
+<div class="report"><span class="k">Last night's dream</span> (03:00–03:42, 6.1% of budget used)
+  <span class="k">Digested</span>        34 runs · 1 Voyage
+  <span class="k">New knowledge</span>   Observation 5 · Risk 1 · 2 concepts superseded
+  <span class="k">Habits</span>          1 procedure promoted: <span class="g">procedures.triageIssues</span>  (exam set +4.2pp)
+  <span class="k">Awaiting apply</span>  2 rigging (auto-apply scheduled) · 1 hull <span class="r">(⚑ needs approval)</span>
+  <span class="k">Anticipate</span>      Briefings ready for 3 Tasks sailing today
+  <span class="k">Cut short</span>       2 Rehearse candidates moved to the next sleep (out of budget)</div>
+<p style="font-size:14px;color:var(--soft);margin-top:8px">Report figures are examples.</p>
 </div>
 </section>
 
 <section class="band">
 <div class="wrap">
-<h2>연구에서 배운 것, 철학이 거른 것</h2>
+<h2>What research taught us, what the Philosophy filtered out</h2>
 <div class="tblw"><table class="tbl">
-<thead><tr><th>연구</th><th>배운 것</th><th>철학의 판단</th></tr></thead>
+<thead><tr><th>Research</th><th>What we learned</th><th>The Philosophy's verdict</th></tr></thead>
 <tbody>
-<tr><td><b>DreamCoder</b> · PLDI 2021</td><td>잠에서 풀이들의 공통 부분을 라이브러리로 추상화하고, 라이브러리로 만든 공상 과제로 연습한다</td><td>code mode라서 그대로 맞는다. 풀이가 곧 스크립트다</td></tr>
-<tr><td><b>Sleep-time Compute</b> · 2025</td><td>질문 전에 미리 생각해 두면 질문 시점 계산이 준다. 예측 가능할수록 효과가 크다</td><td>아리아드네의 실이 다음 질문을 예측하게 해 준다</td></tr>
-<tr><td><b>ACE</b> · ICLR 2026</td><td>맥락을 통째로 다시 쓰면 붕괴한다. 증분으로 키워야 한다. 다만 가지치기가 없다</td><td>판자 원칙 그대로. 가지치기는 <code>superseded_by</code>가 한다</td></tr>
-<tr><td><b>Auto-Dreamer</b> · 2026</td><td>기억을 읽기 전용 증거로 보고, 출처를 확인한 뒤 압축본으로 대체한다</td><td>실과 판자를 모두 지킨다</td></tr>
-<tr><td><b>LMs Need Sleep</b> · 2026</td><td>정리를 먼저 하고 꿈꾸면 망각이 준다. 단, 가중치를 고친다</td><td><b>가중치는 건드리지 않는다.</b> 모델은 판자이고, 지식은 Canon에 산다</td></tr>
-<tr><td><b>GEPA</b> · ICLR 2026</td><td>반성으로 프롬프트를 고치고 파레토 전선으로 국소 최적을 피한다</td><td>진 후보도 지우지 않고 보관한다</td></tr>
-<tr><td><b>Darwin Gödel Machine</b> · ICLR 2026</td><td>자기 코드 변형을 아카이브에 쌓고 경험적으로 검증한다. 지표를 속이는 목표 해킹이 관찰됐다</td><td>평가 기준은 용골이다. 시험 세트는 꿈에게 보이지 않는다</td></tr>
-<tr><td><b>Managed Agents dreaming</b> · 2026</td><td>예약된 과정이 지난 세션을 돌아보고 기억을 정리한다. 자동 반영이나 검토 후 반영</td><td>삭구는 자동, 선체는 주권식이나 YOLO식</td></tr>
+<tr><td><b>DreamCoder</b> · PLDI 2021</td><td>During sleep, abstracts the shared parts of solutions into a library, then practices on fantasy tasks built from that library</td><td>Fits as-is because of code mode. A solution is a script</td></tr>
+<tr><td><b>Sleep-time Compute</b> · 2025</td><td>Thinking ahead before a question cuts compute at question time. The more predictable the question, the bigger the payoff</td><td>Ariadne's Thread makes the next question predictable</td></tr>
+<tr><td><b>ACE</b> · ICLR 2026</td><td>Rewriting context wholesale makes it collapse. It must grow incrementally. But it has no pruning</td><td>Exactly the plank principle. <code>superseded_by</code> does the pruning</td></tr>
+<tr><td><b>Auto-Dreamer</b> · 2026</td><td>Treats memory as read-only evidence, checks provenance, then replaces it with a compressed version</td><td>Respects both the Thread and the planks</td></tr>
+<tr><td><b>LMs Need Sleep</b> · 2026</td><td>Consolidating before dreaming reduces forgetting. But it edits the weights</td><td><b>Weights are never touched.</b> The model is a plank. Knowledge lives in Canon</td></tr>
+<tr><td><b>GEPA</b> · ICLR 2026</td><td>Improves prompts through reflection and avoids local optima with a Pareto front</td><td>Losing candidates are archived, not deleted</td></tr>
+<tr><td><b>Darwin Gödel Machine</b> · ICLR 2026</td><td>Archives mutations of its own code and validates them empirically. Objective hacking that games the metric was observed</td><td>The evaluation criteria are the keel. The exam set is hidden from the dream</td></tr>
+<tr><td><b>Managed Agents dreaming</b> · 2026</td><td>A scheduled process reviews past sessions and tidies memory. Changes apply automatically or after review</td><td>Rigging applies automatically. Hull follows sovereign mode or YOLO mode</td></tr>
 </tbody></table></div>
 </div>
 </section>
 
 <section class="band">
 <div class="wrap">
-<h2>꿈은 현실에 닻을 내린다</h2>
-<p>연습 단계의 공상 과제는 Theseus가 스스로 만든 문제다. 철학팀 네 명(배·실·설계도·비판자)이 따로 설계했는데, 모두 같은 위험을 가리켰다. <b>꿈의 실행이 실제 경험으로 둔갑하면, 계보는 형식상 이어져도 끝까지 따라갔을 때 현실이 나오지 않는다.</b></p>
-<div class="lin"><svg viewBox="0 0 1100 300" width="100%" style="min-width:820px" role="img" aria-label="계보 다이어그램. 실제 실행에서 공상 과제, 연습, 개선안, 관문, 판자로 이어지는 허용된 화살표와, 꿈 실행이 되새김이나 관문으로 가는 금지된 화살표">
+<h2>Dreams drop anchor in reality</h2>
+<p>The fantasy tasks in the Rehearse phase are problems Theseus makes for itself. Four members of the Philosophy team (Ship, Thread, Blueprint, Critic) designed them separately, and all four pointed to the same risk. <b>If a dream run passes for real experience, the lineage stays formally connected, but following it to the end never reaches reality.</b></p>
+<div class="lin"><svg viewBox="0 0 1100 300" width="100%" style="min-width:820px" role="img" aria-label="Lineage diagram. Allowed arrows run from a real run to a fantasy task, a rehearsal, an improvement, a gate and a plank. Forbidden arrows run from a dream run to Replay or to a gate">
 <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--fg)"/></marker>
 <marker id="ax" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--red)"/></marker></defs>
-<text x="20" y="40" font-size="13" fill="var(--soft)" font-weight="700">현실 waking</text>
-<text x="20" y="160" font-size="13" fill="var(--soft)" font-weight="700">꿈 dream</text>
-<text x="20" y="262" font-size="13" fill="var(--soft)" font-weight="700">관문 gate</text>
+<text x="20" y="40" font-size="13" fill="var(--soft)" font-weight="700">waking</text>
+<text x="20" y="160" font-size="13" fill="var(--soft)" font-weight="700">dream</text>
+<text x="20" y="262" font-size="13" fill="var(--soft)" font-weight="700">gate</text>
 <line x1="20" y1="110" x2="1080" y2="110" stroke="var(--rule)" stroke-dasharray="4 4"/>
 <line x1="20" y1="215" x2="1080" y2="215" stroke="var(--rule)" stroke-dasharray="4 4"/>
 <g font-size="13" text-anchor="middle">
-<rect x="120" y="50" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="195" y="70" fill="var(--fg)" font-weight="700">실제 실행</text><text x="195" y="86" fill="var(--soft)" font-size="11">exec/8790#14</text>
-<rect x="330" y="50" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="405" y="70" fill="var(--fg)" font-weight="700">Canon 지식</text><text x="405" y="86" fill="var(--soft)" font-size="11">되새김 · waking만</text>
-<rect x="120" y="135" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-dasharray="5 3"/><text x="195" y="155" fill="var(--fg)" font-weight="700">공상 과제</text><text x="195" y="171" fill="var(--soft)" font-size="11">닻 + 판정기</text>
-<rect x="330" y="135" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-dasharray="5 3"/><text x="405" y="155" fill="var(--fg)" font-weight="700">연습 실행</text><text x="405" y="171" fill="var(--soft)" font-size="11">origin = dream</text>
-<rect x="560" y="90" width="170" height="54" rx="6" fill="var(--card)" stroke="var(--gold)" stroke-width="2"/><text x="645" y="112" fill="var(--fg)" font-weight="700">Improvement</text><text x="645" y="130" fill="var(--soft)" font-size="11">동기 · 연습 · 관문 분리</text>
-<rect x="560" y="235" width="170" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="645" y="255" fill="var(--fg)" font-weight="700">시험 세트 실행</text><text x="645" y="271" fill="var(--soft)" font-size="11">숫자 하나만 돌아온다</text>
-<rect x="810" y="90" width="120" height="54" rx="6" fill="var(--fg)"/><text x="870" y="122" fill="var(--bg)" font-weight="700">판자 교체</text>
-<rect x="960" y="50" width="110" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="1015" y="70" fill="var(--fg)" font-weight="700">이후 실행</text><text x="1015" y="86" fill="var(--soft)" font-size="11">plank_set</text>
+<rect x="120" y="50" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="195" y="70" fill="var(--fg)" font-weight="700">Real run</text><text x="195" y="86" fill="var(--soft)" font-size="11">exec/8790#14</text>
+<rect x="330" y="50" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="405" y="70" fill="var(--fg)" font-weight="700">Canon knowledge</text><text x="405" y="86" fill="var(--soft)" font-size="11">Replay · waking only</text>
+<rect x="120" y="135" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-dasharray="5 3"/><text x="195" y="155" fill="var(--fg)" font-weight="700">Fantasy task</text><text x="195" y="171" fill="var(--soft)" font-size="11">anchor + oracle</text>
+<rect x="330" y="135" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-dasharray="5 3"/><text x="405" y="155" fill="var(--fg)" font-weight="700">Rehearsal run</text><text x="405" y="171" fill="var(--soft)" font-size="11">origin = dream</text>
+<rect x="560" y="90" width="170" height="54" rx="6" fill="var(--card)" stroke="var(--gold)" stroke-width="2"/><text x="645" y="112" fill="var(--fg)" font-weight="700">Improvement</text><text x="645" y="130" fill="var(--soft)" font-size="11">motive · rehearsal · gate</text>
+<rect x="560" y="235" width="170" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="645" y="255" fill="var(--fg)" font-weight="700">Exam set run</text><text x="645" y="271" fill="var(--soft)" font-size="11">returns a single number</text>
+<rect x="810" y="90" width="120" height="54" rx="6" fill="var(--fg)"/><text x="870" y="122" fill="var(--bg)" font-weight="700">Plank swap</text>
+<rect x="960" y="50" width="110" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="1015" y="70" fill="var(--fg)" font-weight="700">Later runs</text><text x="1015" y="86" fill="var(--soft)" font-size="11">plank_set</text>
 </g>
 <g stroke="var(--fg)" stroke-width="1.6" fill="none" marker-end="url(#ah)">
 <path d="M270 72 H326"/><path d="M195 94 V131"/><path d="M270 157 H326"/>
 <path d="M480 157 C520 157 520 128 556 124"/><path d="M270 64 C420 20 520 60 556 104"/>
 <path d="M645 235 V148"/><path d="M730 117 H806"/><path d="M930 108 C945 90 945 80 956 74"/>
 </g>
-<g font-size="11" fill="var(--soft)"><text x="203" y="118">닻</text><text x="492" y="186">연습 증거</text><text x="430" y="40">동기</text><text x="652" y="200">관문 근거</text></g>
+<g font-size="11" fill="var(--soft)"><text x="203" y="118">anchor</text><text x="492" y="186">rehearsal evidence</text><text x="430" y="40">motive</text><text x="652" y="200">gate evidence</text></g>
 <g stroke="var(--red)" stroke-width="1.8" fill="none" stroke-dasharray="6 4" marker-end="url(#ax)">
 <path d="M420 133 V98"/><path d="M445 179 C470 230 520 250 556 256"/><path d="M335 176 C315 204 290 204 268 180"/>
 </g>
-<g font-size="12" fill="var(--red)" font-weight="700"><text x="428" y="122">✕ 지식이 되지 않는다</text><text x="470" y="262" text-anchor="end">✕ 관문이 되지 않는다</text><text x="300" y="222" text-anchor="middle">✕ 공상의 공상은 없다</text></g>
+<g font-size="12" fill="var(--red)" font-weight="700"><text x="428" y="122">✕ not knowledge</text><text x="470" y="262" text-anchor="end">✕ not a gate</text><text x="300" y="222" text-anchor="middle">✕ no fantasy of a fantasy</text></g>
 </svg></div>
 <div class="rules">
-<div><b>기원은 엔진이 찍는다</b>모든 실행은 waking · dream · gate 중 하나. 모델은 쓸 수 없다</div>
-<div><b>꿈은 지식이 되지 않는다</b>되새김과 절차 승격은 실제 실행만 센다</div>
-<div><b>닻은 언제나 현실</b>공상은 실제 실행 하나에 닻을 내린다. 깊이는 1</div>
-<div><b>판정기가 먼저</b>참조 풀이는 통과, 빈 풀이는 탈락해야 받아들인다</div>
-<div><b>공상은 이유도 관문도 아니다</b>동기는 실제 실행, 근거는 시험 세트뿐</div>
+<div><b>The engine stamps the origin</b>Every run is one of waking · dream · gate. The model cannot write it</div>
+<div><b>Dreams never become knowledge</b>Replay and procedure promotion count only real runs</div>
+<div><b>The anchor is always real</b>A fantasy is anchored to exactly one real run. Depth is 1</div>
+<div><b>Oracle first</b>Accepted only if the reference solution passes and the empty solution fails</div>
+<div><b>A fantasy is neither motive nor gate</b>The motive is a real run. The only evidence is the exam set</div>
 </div>
 <div class="why"><span class="k">$</span> theseus why exec/8812
-이 실행은 어제와 판자 하나가 다르다: <span class="g">procedures.triageIssues@v2</span>
-  ◀ Improvement imp/31     (12-20 03:41 반영, 삭구, 자동)
-     ├ <span class="k">관문</span>      시험 세트 41/44 (+3), TLC 통과, Auditor(다른 provider) 승인
-     ├ <span class="k">연습</span>      공상 12개 (저널 섭동 9, 절차 경계 3)
-     └ <span class="k">동기</span>      실제 실행 <span class="b">exec/8790#14</span> — gh 응답이 비었을 때 done을 보고함
-                   ◀ Task "이슈 분류 자동화" ◀ Voyage "레포 위생" ◀ Epoch ◀ Vision</div>
-<p style="font-size:14px;color:var(--soft);margin-top:8px">출력은 예시다.</p>
+This run differs from yesterday's by one plank: <span class="g">procedures.triageIssues@v2</span>
+  ◀ Improvement imp/31     (applied 12-20 03:41, rigging, automatic)
+     ├ <span class="k">gate</span>        exam set 41/44 (+3), TLC passed, Auditor (different provider) approved
+     ├ <span class="k">rehearsal</span>   12 fantasies (9 journal perturbations, 3 procedure edge cases)
+     └ <span class="k">motive</span>      real run <span class="b">exec/8790#14</span> — reported done when gh returned an empty response
+                   ◀ Task "Automate issue triage" ◀ Voyage "Repo hygiene" ◀ Epoch ◀ Vision</div>
+<p style="font-size:14px;color:var(--soft);margin-top:8px">The output is an example.</p>
 </div>
 </section>
 
 <section class="band alt">
 <div class="wrap">
-<h2>명세가 보장하는 것</h2>
-<p><code>spec/Dreaming.tla</code>는 사용자의 방문과 떠남, Crew 출항, 알람과 한가함, 예산 소진을 모두 탐색해 아래 성질을 확인했다. 일부러 버그를 넣은 변형 여섯 개도 모두 잡아냈다. 공상 과제의 계보는 <code>spec/Fantasy.tla</code>가 따로 검증한다(변형 여덟 개 검출).</p>
+<h2>What the spec guarantees</h2>
+<p><code>spec/Dreaming.tla</code> explores every combination of user arrivals and departures, Crew departures, alarms and idle time, and budget exhaustion, and confirms the properties below. It also caught all six mutations with deliberately planted bugs. The lineage of fantasy tasks is verified separately in <code>spec/Fantasy.tla</code> (eight mutations caught).</p>
 <div class="props">
-<div><b>SailingMeansAwake</b>사용자나 Crew가 움직이면 Theseus는 깨어 있다</div>
-<div><b>NoSwapWhileSailing</b>항해 중에는 판자를 갈지 않는다</div>
-<div><b>DreamWithinBudget</b>한 번의 잠은 예산을 넘지 않는다</div>
-<div><b>WakeOnlyAfterReport</b>스스로 깰 때는 언제나 보고를 거친다</div>
-<div><b>PressureIsDigested</b>쌓인 경험은 결국 소화된다</div>
-<div><b>StagedIsApplied</b>준비된 변경은 결국 반영 단계에 이른다</div>
+<div><b>SailingMeansAwake</b>If the user or the Crew is active, Theseus is awake</div>
+<div><b>NoSwapWhileSailing</b>No plank is swapped while sailing</div>
+<div><b>DreamWithinBudget</b>A single sleep never exceeds its budget</div>
+<div><b>WakeOnlyAfterReport</b>When it wakes on its own, it always goes through Report first</div>
+<div><b>PressureIsDigested</b>Accumulated experience is eventually digested</div>
+<div><b>StagedIsApplied</b>Staged changes eventually reach the apply step</div>
 </div>
 </div>
 </section>
@@ -195,14 +195,14 @@ svg text{font-family:"IBM Plex Sans KR",sans-serif}
 <script>
 {
 const W = 1100, L = 120, R = 1080, X = h => L + (R - L) * h / 24;
-const PH = [["되새김", "#7fb3e6"], ["추상화", "#9fd0c0"], ["연습", "#f2c14e"], ["예지", "#c7a6f0"], ["보고", "#ff8a8f"]];
+const PH = [["Replay", "#7fb3e6"], ["Abstract", "#9fd0c0"], ["Rehearse", "#f2c14e"], ["Anticipate", "#c7a6f0"], ["Report", "#ff8a8f"]];
 const S = {
   night: {user: [[9, 12.5], [14, 19]], crew: [[10, 12], [13, 18.5], [20, 22]], dream: [[3, 3.7, [0, 1, 2, 3, 4]]], apply: [3.8], alarm: 3,
-          cap: "03:00 알람에 잠들어 다섯 단계를 모두 거치고, 깨어난 직후 아무도 없을 때 판자를 간다. 09:00에 돌아온 사용자는 어젯밤 보고서부터 본다."},
+          cap: "Falls asleep at the 03:00 alarm and runs all five phases. Right after waking, with no one around, it swaps the plank. The user who returns at 09:00 starts with last night's report."},
   nap:   {user: [[9, 11.5], [16, 19]], crew: [[9.5, 11], [16.5, 18.5]], dream: [[12.2, 12.9, [0, 1, 2, 3, 4]]], apply: [13.0], alarm: 3,
-          cap: "11:30 이후 30분 넘게 한가하고 경험이 20개 넘게 쌓여서, 정해진 시각을 기다리지 않고 한낮에 잠든다. 그날 밤 03:00에는 간격(6시간)이 지났지만 소화할 경험이 없어 잠들지 않는다."},
+          cap: "After 11:30 it has been idle for over 30 minutes with more than 20 experiences piled up, so it sleeps at midday instead of waiting for the scheduled time. At 03:00 that night the interval (6 hours) has passed, but there is nothing to digest, so it stays awake."},
   interrupt: {user: [[3.35, 3.8], [9, 18]], crew: [[10, 17]], dream: [[3, 3.35, [0, 1]], [4.3, 4.8, [2, 3, 4]]], apply: [4.9], alarm: 3,
-          cap: "03:00에 잠들었지만 03:20에 사용자가 돌아오자 꿈은 즉시 물러난다. 진행은 저널에 남아 있다가, 사용자가 떠나고 한가해진 04:20에 연습 단계부터 이어서 꾼다."}
+          cap: "Falls asleep at 03:00, but when the user returns at 03:20 the dream yields at once. Progress stays in the journal. At 04:20, after the user leaves and things go idle, the dream resumes from Rehearse."}
 };
 const svg = document.getElementById('tl'), cap = document.getElementById('cap');
 function draw(k) {
@@ -213,20 +213,22 @@ function draw(k) {
   }
   o += `<rect x="${X(0)}" y="30" width="${X(6) - X(0)}" height="220" fill="var(--night)" opacity=".18"/><rect x="${X(21)}" y="30" width="${X(24) - X(21)}" height="220" fill="var(--night)" opacity=".18"/>`;
   const row = (y, label) => o += `<text x="${L - 12}" y="${y + 15}" text-anchor="end" font-size="13" fill="var(--fg)" font-weight="700">${label}</text>`;
-  row(40, '사용자'); row(80, 'Crew 항해'); row(120, '꿈'); row(165, '꿈 (확대)'); row(210, '판자 교체');
+  row(40, 'User'); row(80, 'Crew sailing'); row(120, 'Dream'); row(165, 'Dream (zoom)'); row(210, 'Plank swap');
   s.user.forEach(([a, b]) => o += `<rect x="${X(a)}" y="40" width="${X(b) - X(a)}" height="22" rx="4" fill="var(--fg)" opacity=".75"/>`);
   s.crew.forEach(([a, b]) => o += `<rect x="${X(a)}" y="80" width="${X(b) - X(a)}" height="22" rx="4" fill="var(--soft)" opacity=".8"/>`);
   s.dream.forEach(([a, b, ps]) => {
     const w = (X(b) - X(a)) / ps.length;
     ps.forEach((p, n) => o += `<rect x="${X(a) + n * w}" y="120" width="${w - 1}" height="22" fill="${PH[p][1]}"><title>${PH[p][0]}</title></rect>`);
   });
+  let zEnd = L;
   s.dream.forEach(([a, b, ps]) => {
-    const pw = 66, w0 = pw * ps.length, x0 = Math.min(Math.max(X(a), L), R - w0);
+    const pw = 72, w0 = pw * ps.length, x0 = Math.min(Math.max(X(a), zEnd), R - w0);
+    zEnd = x0 + w0 + 10;
     o += `<path d="M${X(a)} 142 L${x0} 165 M${X(b)} 142 L${x0 + w0} 165" stroke="var(--soft)" stroke-dasharray="3 3" fill="none"/>`;
     ps.forEach((p, n) => o += `<rect x="${x0 + n * pw}" y="165" width="${pw - 2}" height="24" rx="3" fill="${PH[p][1]}"/><text x="${x0 + n * pw + pw / 2 - 1}" y="181" text-anchor="middle" font-size="12" fill="#111" font-weight="700">${PH[p][0]}</text>`);
   });
-  s.apply.forEach(h => o += `<path d="M${X(h)} 208 l8 14 h-16z" fill="var(--red)"/><text x="${X(h) + 12}" y="222" font-size="12" fill="var(--red)">교체</text>`);
-  o += `<text x="${X(s.alarm)}" y="22" text-anchor="middle" font-size="12" fill="var(--gold)">⏰ 알람</text>`;
+  s.apply.forEach(h => o += `<path d="M${X(h)} 208 l8 14 h-16z" fill="var(--red)"/><text x="${X(h) + 12}" y="222" font-size="12" fill="var(--red)">swap</text>`);
+  o += `<text x="${X(s.alarm)}" y="22" text-anchor="middle" font-size="12" fill="var(--gold)">⏰ alarm</text>`;
   PH.forEach(([n, c], i) => o += `<rect x="${R - 460 + i * 92}" y="2" width="11" height="11" fill="${c}"/><text x="${R - 460 + i * 92 + 16}" y="12" font-size="12" fill="var(--soft)">${n}</text>`);
   svg.innerHTML = o;
   cap.textContent = s.cap;

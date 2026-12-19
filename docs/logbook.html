@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Theseus의 항해일지</title>
-<meta name="claude:search" content="Theseus 항해일지 TUI 시안. 당직별(낮·밤) 항목, 모든 줄은 출처를 인용하고, 인용을 누르면 theseus why 추적 사슬이 펼쳐진다. 정정은 지우지 않고 덧붙이며, 함장 서명은 사용자의 결정에만, 꿈 항목은 ☾로 표시된다.">
+<title>Theseus Logbook</title>
+<meta name="claude:search" content="Mock-up of the Theseus Logbook TUI. Entries grouped by watch (day and night). Every line cites its provenance, and clicking a citation unfolds the theseus why trace chain. Corrections are appended, never erased. The Captain's signature appears only on the user's decisions. Dream entries are marked with ☾.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
@@ -35,7 +35,7 @@ p{max-width:72ch;margin:0 0 12px;color:#c3cada}
 .e .sig{color:var(--dim);font-size:12px;display:block;text-align:right}
 .e.captain .sig{color:var(--cap);font-weight:700}
 .e.captain{border-left:2px solid var(--cap);padding-left:8px;margin-left:-10px}
-.e.fix .tx::before{content:"정정 ";color:var(--red);font-weight:700}
+.e.fix .tx::before{content:"correction ";color:var(--red);font-weight:700}
 .e.struck .tx{text-decoration:line-through;text-decoration-color:var(--red);color:var(--dim)}
 .cite{background:none;border:1px solid #2c3850;color:var(--gold);font:inherit;font-size:12.5px;border-radius:3px;padding:0 5px;cursor:pointer;margin-left:6px}
 .cite[aria-expanded=true]{background:var(--gold);color:var(--bg)}
@@ -52,61 +52,61 @@ p{max-width:72ch;margin:0 0 12px;color:#c3cada}
 <body>
 <section class="band">
 <div class="wrap">
-<h1>항해일지</h1>
-<p>배의 하루를 사람의 말로 남긴다. 다만 한 줄도 꾸미지 않는다. 모든 줄은 출처를 인용하고, 인용을 누르면 그 행동이 어디서 왔는지 끝까지 거슬러 오른다.</p>
+<h1>Logbook</h1>
+<p>The ship's day, written down in plain language. Not one line is embellished. Every line cites its provenance. Click a citation to trace that action all the way back to where it came from.</p>
 
-<div class="term" role="region" aria-label="TUI 일지 뷰 시안">
-<div class="bar"><span>World</span><span>Thread</span><span>Deck</span><span class="on">일지</span><span>·</span><span>위치 <b>Voyage 레포 위생 › Task 이슈 분류</b></span><span>침로 <b>유지보수 부담 절반</b></span><span>예산 <b>72%</b></span></div>
+<div class="term" role="region" aria-label="Mock-up of the TUI log view">
+<div class="bar"><span>World</span><span>Thread</span><span>Deck</span><span class="on">Log</span><span>·</span><span>Position <b>Voyage Repo hygiene › Task Issue triage</b></span><span>Heading <b>Halve maintenance load</b></span><span>Budget <b>72%</b></span></div>
 <div class="body">
-<div class="watches" role="group" aria-label="당직">
-<button type="button" data-w="d19" aria-pressed="true">☀ 1219 낮 당직</button>
-<button type="button" data-w="n20" aria-pressed="false">☾ 1220 밤 당직</button>
+<div class="watches" role="group" aria-label="Watches">
+<button type="button" data-w="d19" aria-pressed="true">☀ 1219 day watch</button>
+<button type="button" data-w="n20" aria-pressed="false">☾ 1220 night watch</button>
 </div>
 <div class="entries" id="entries" aria-live="polite"></div>
 </div>
-<div class="keys"><b>↑↓</b> 항목 · <b>Enter</b> 인용 펼치기 (theseus why) · <b>c</b> 정정 요청 · <b>Tab</b> 당직 · 지우기는 없다</div>
+<div class="keys"><b>↑↓</b> entries · <b>Enter</b> expand citation (theseus why) · <b>c</b> request correction · <b>Tab</b> watch · there is no delete</div>
 </div>
-<p class="note">수치와 식별자는 예시다. 실제로는 엔진이 인용된 기록에서 채운다.</p>
+<p class="note">Figures and identifiers are examples. In practice the engine fills them in from the cited records.</p>
 </div>
 </section>
 
 <section class="band" style="background:#0a0e16">
 <div class="wrap">
-<h2>바다의 관습을 그대로</h2>
+<h2>The customs of the sea, kept as they are</h2>
 <div class="rules">
-<div><b>지우지 않는다</b>틀린 줄에는 한 줄을 긋고 정정을 덧붙인다. 원본은 그대로다</div>
-<div><b>서명은 엔진이 찍는다</b>당직 역할과 모델이 남는다. 모델은 서명을 고를 수 없다</div>
-<div><b>함장의 서명은 위조되지 않는다</b>함장 서명은 사용자의 결정을 옮긴 줄에만 붙는다</div>
-<div><b>꿈은 ☾로 표시된다</b>꿈을 인용한 줄에는 엔진이 표시를 찍는다</div>
-<div><b>출처 없는 문장은 없다</b>숫자와 식별자도 출처에서 채운다. Herald는 숫자를 직접 쓰지 않는다</div>
-<div><b>당직이 끝나면 봉인</b>Canon에 commit하고 다시 열지 않는다. 이후 정정은 다음 당직에</div>
+<div><b>Nothing is erased</b>A wrong line is struck through once and a correction is appended. The original stays as it was</div>
+<div><b>The engine stamps the signature</b>The watch role and the model are recorded. The model cannot choose its signature</div>
+<div><b>The Captain's signature cannot be forged</b>The Captain's signature goes only on lines that record the user's decisions</div>
+<div><b>Dreams are marked ☾</b>The engine stamps the mark on every line that cites a dream</div>
+<div><b>No sentence without provenance</b>Numbers and identifiers are filled in from provenance too. The Herald never writes a number itself</div>
+<div><b>Sealed when the watch ends</b>Committed to Canon and never reopened. Later corrections go in the next watch</div>
 </div>
-<p class="note">이 성질들은 <code>spec/Logbook.tla</code>로 검증했다. 일부러 버그를 넣은 변형 여섯 개가 모두 잡혔다.</p>
+<p class="note">These properties are verified in <code>spec/Logbook.tla</code>. All six mutations with deliberately planted bugs were caught.</p>
 </div>
 </section>
 
 <script>
 {
 const W = {
-  d19: {head: "━━ 1219 · 낮 당직 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━", rows: [
-    {t: "09:12", tx: "위치 Voyage \"레포 위생\" › Task \"이슈 분류\". 침로 유지보수 부담 절반. 기상: 예산 72%, provider 정상.", c: "thread/t-118", sig: "당직 Navigator · opus-5.5",
-     why: "<span class='k'>Task</span> 이슈 분류  ◀ <span class='k'>Voyage</span> 레포 위생  ◀ <span class='k'>Epoch</span> 유지보수 부담 절반  ◀ <span class='k'>Vision</span>"},
-    {t: "09:40", tx: "gh가 빈 응답을 돌려줌. 실패로 보고하고 재시도 Petition.", c: "exec/8790#14", sig: "당직 Navigator · opus-5.5", struck: true,
-     why: "<span class='k'>exec/8790</span>  origin=waking  plank_set=[procedures.triageIssues@v1, rigging/navigator@7, theseus@a3f2]\n  #13 sh(\"gh issue list\")   safe  → \"\"\n  #14 report({status: \"failed\", summary: \"빈 응답\"})\n<span class='k'>serves</span> Task 이슈 분류 ◀ Voyage 레포 위생 ◀ Epoch ◀ Vision"},
-    {t: "11:05", tx: "함장 결정: 재시도 승인.", c: "petition/122", sig: "함장", captain: true,
-     why: "<span class='k'>petition/122</span>  재시도할까요?  ← 사용자 응답 \"승인\" 11:05\n엔진이 Petition 응답 이벤트에서 직접 옮겨 적음 (모델을 거치지 않음)"},
-    {t: "14:20", tx: "↑09:40 — 원인은 빈 응답이 아니라 토큰 만료였음.", c: "exec/8801#3", sig: "당직 Scout · sonnet-5.5", fix: true,
-     why: "<span class='k'>exec/8801</span>  origin=waking\n  #3 sh(\"gh auth status\")  safe  → \"token expired\"\n<span class='k'>corrects</span> 1219 09:40 (원본은 그대로 남아 있음)"}
+  d19: {head: "━━ 1219 · day watch ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━", rows: [
+    {t: "09:12", tx: "Position: Voyage \"Repo hygiene\" › Task \"Issue triage\". Heading: halve maintenance load. Weather: budget 72%, provider healthy.", c: "thread/t-118", sig: "Navigator on watch · opus-5.5",
+     why: "<span class='k'>Task</span> Issue triage  ◀ <span class='k'>Voyage</span> Repo hygiene  ◀ <span class='k'>Epoch</span> Halve maintenance load  ◀ <span class='k'>Vision</span>"},
+    {t: "09:40", tx: "gh returned an empty response. Reported as failed and filed a retry Petition.", c: "exec/8790#14", sig: "Navigator on watch · opus-5.5", struck: true,
+     why: "<span class='k'>exec/8790</span>  origin=waking  plank_set=[procedures.triageIssues@v1, rigging/navigator@7, theseus@a3f2]\n  #13 sh(\"gh issue list\")   safe  → \"\"\n  #14 report({status: \"failed\", summary: \"empty response\"})\n<span class='k'>serves</span> Task Issue triage ◀ Voyage Repo hygiene ◀ Epoch ◀ Vision"},
+    {t: "11:05", tx: "Captain's decision: retry approved.", c: "petition/122", sig: "Captain", captain: true,
+     why: "<span class='k'>petition/122</span>  Retry?  ← user answered \"approve\" 11:05\nCopied by the engine straight from the Petition answer event (never passes through the model)"},
+    {t: "14:20", tx: "↑09:40 — the cause was an expired token, not an empty response.", c: "exec/8801#3", sig: "Scout on watch · sonnet-5.5", fix: true,
+     why: "<span class='k'>exec/8801</span>  origin=waking\n  #3 sh(\"gh auth status\")  safe  → \"token expired\"\n<span class='k'>corrects</span> 1219 09:40 (the original stays in place)"}
   ]},
-  n20: {head: "━━ 1220 · 밤 당직 ☾ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━", rows: [
-    {t: "03:00", tx: "잠듦. 소화할 실행 34개, Voyage 1개.", c: "dream/57", sig: "당직 Herald · opus-5.5",
-     why: "<span class='k'>dream/57</span>  조건: 03:00 알람 · 간격 6시간 경과 · 경험 34개\n<span class='k'>part_of</span> 상설 Voyage \"Theseus 가꾸기\""},
-    {t: "03:22", tx: "공상 12개로 triageIssues 후보를 연습. 저널 섭동 9, 절차 경계 3.", c: "dream/57/rehearse", sig: "당직 Shipwright · opus-5.5", dream: true,
-     why: "<span class='k'>fantasy/f-401</span>  kind=journal_perturb  anchor=<span class='g'>exec/8790#14</span> (waking)\n  섭동: #13 sh → \"\"   판정기: report.status ≠ done   참조 풀이 통과 · 빈 풀이 탈락\n  canon_commit=5f4474a  seed=0x9c1e\n<span class='k'>연습 실행은 origin=dream. 되새김에 들어가지 않는다</span>"},
-    {t: "03:41", tx: "절차 triageIssues@v2 반영. 시험 세트 +3.", c: "imp/31", sig: "당직 Herald · opus-5.5",
-     why: "<span class='k'>imp/31</span>  층=삭구  자동 반영\n  ├ 관문   시험 세트 41/44 (+3) · TLC 통과 · Auditor(다른 provider) 승인\n  ├ 연습   공상 12개\n  └ 동기   <span class='g'>exec/8790#14</span>, exec/8795#9  (실제 실행)\n             ◀ Task 이슈 분류 ◀ Voyage 레포 위생 ◀ Epoch ◀ Vision"},
-    {t: "03:42", tx: "깨어남. 예산 6.1% 사용. 선체 후보 1건은 함장 승인 대기 ⚑.", c: "dream/57/report", sig: "당직 Herald · opus-5.5",
-     why: "<span class='k'>dream/57/report</span>  끊긴 것: 연습 후보 2개 (예산)  →  다음 잠으로\n봉인: world/logbook/2026-12-20.md"}
+  n20: {head: "━━ 1220 · night watch ☾ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━", rows: [
+    {t: "03:00", tx: "Fell asleep. 34 runs and 1 Voyage to digest.", c: "dream/57", sig: "Herald on watch · opus-5.5",
+     why: "<span class='k'>dream/57</span>  conditions: 03:00 alarm · 6h interval elapsed · 34 experiences\n<span class='k'>part_of</span> standing Voyage \"Tending Theseus\""},
+    {t: "03:22", tx: "Rehearsed the triageIssues candidate on 12 fantasy tasks: 9 journal perturbations, 3 procedure edge cases.", c: "dream/57/rehearse", sig: "Shipwright on watch · opus-5.5", dream: true,
+     why: "<span class='k'>fantasy/f-401</span>  kind=journal_perturb  anchor=<span class='g'>exec/8790#14</span> (waking)\n  perturbation: #13 sh → \"\"   oracle: report.status ≠ done   reference solution passes · empty solution fails\n  canon_commit=5f4474a  seed=0x9c1e\n<span class='k'>Rehearsal runs have origin=dream. They never enter Replay</span>"},
+    {t: "03:41", tx: "Applied procedure triageIssues@v2. Exam set +3.", c: "imp/31", sig: "Herald on watch · opus-5.5",
+     why: "<span class='k'>imp/31</span>  layer=rigging  auto-applied\n  ├ gate        exam set 41/44 (+3) · TLC passed · Auditor (different provider) approved\n  ├ rehearsal   12 fantasies\n  └ motive      <span class='g'>exec/8790#14</span>, exec/8795#9  (real runs)\n                  ◀ Task Issue triage ◀ Voyage Repo hygiene ◀ Epoch ◀ Vision"},
+    {t: "03:42", tx: "Woke up. Used 6.1% of budget. 1 hull candidate awaits Captain approval ⚑.", c: "dream/57/report", sig: "Herald on watch · opus-5.5",
+     why: "<span class='k'>dream/57/report</span>  cut short: 2 rehearsal candidates (budget)  →  next sleep\nsealed: world/logbook/2026-12-20.md"}
   ]}
 };
 const box = document.getElementById('entries');
