@@ -2,9 +2,11 @@
 type: Design
 title: Harness Engine
 description: Theseus의 근간. provider-agnostic LLM 층, 최소한의 에이전트 루프, 그 위에 헌장을 hook으로 얹는 Crew 런타임으로 이루어진 Rust 하네스.
-status: draft
+status: stable
 tags: [harness, rust, llm, agent-loop, provider-agnostic]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: derived_from, to: ../decisions/2026-12-19-rust-provider-agnostic-harness.md}

@@ -2,9 +2,11 @@
 type: Ontology
 title: 관계 어휘
 description: World 개념 사이의 타입 있는 관계. OKF의 타입 없는 링크를 theseus 확장 키로 보강한다.
-status: draft
+status: stable
 tags: [ontology, relations, okf-extension]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: part_of, to: meta-model.md}

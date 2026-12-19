@@ -2,9 +2,11 @@
 type: Design
 title: 최상위 아키텍처
 description: 세 원리(배·실·설계도)에서 도출한 Theseus의 일곱 층 구조와 다섯 설계 법칙.
-status: draft
+status: stable
 tags: [architecture, overview]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: embodies, to: ../philosophy/ship-of-theseus.md}

@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Update: 사용자 검증(`human:owner`)으로 세계관, 철학 세 원리, 헌장, 온톨로지, 아키텍처, 하네스 결정을 stable로 올림. 미결 질문(open-questions.md)은 draft로 유지.
+
 - Update: [TUI](architecture/tui.md)에 시각 정체성 추가 — 달을 가르는 검은 돛 실루엣, 점자·블록 렌더러, 팔레트 다섯 종, Genesis가 배를 짓는 연출. 시안은 docs/tui.html.
 
 - Update: 헌장 제6조 개정 — YOLO 모드에서는 외부 행동도 확인하지 않음, `guarded` 모드는 선택. YOLO·TLA+ 결정을 사용자가 검증(stable). 형식 기반을 사용자 World에도 적용하는 것을 확인.

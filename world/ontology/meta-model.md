@@ -2,9 +2,11 @@
 type: Ontology
 title: 메타 모델
 description: 모든 World가 공유하는 핵심 타입들과, World마다 도메인 타입을 정의하는 Kind 메커니즘.
-status: draft
+status: stable
 tags: [ontology, types, schema]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: embodies, to: ../philosophy/ship-of-theseus.md}

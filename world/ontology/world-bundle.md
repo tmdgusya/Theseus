@@ -2,9 +2,11 @@
 type: Ontology
 title: World 번들 구조
 description: Theseus가 사용자 프로젝트마다 만드는 OKF 번들의 표준 디렉터리 구조.
-status: draft
+status: stable
 tags: [okf, layout]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: part_of, to: meta-model.md}

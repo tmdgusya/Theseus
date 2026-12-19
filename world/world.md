@@ -2,9 +2,11 @@
 type: World
 title: Theseus
 description: 목표를 세계관으로, 세계관을 철학으로, 철학을 온톨로지로 바꾸고, 그 위에서 프로젝트를 스스로 경영하는 에이전트.
-status: draft
+status: stable
 tags: [root, vision]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   vision: >
     사용자의 의도 하나에서 출발해, 스스로 설명 가능한 세계(World)를 짓고 유지하며,

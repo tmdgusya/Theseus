@@ -2,9 +2,11 @@
 type: Principle
 title: 다이달로스의 설계도 — 명세가 먼저다
 description: 미궁은 설계자가 먼저 그렸다. Theseus의 핵심 프로토콜은 형식 명세(TLA+)로 먼저 존재하고, 기계가 검사한 성질만 약속한다.
-status: draft
+status: stable
 tags: [formal-methods, tla, verification]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   priority: foundation
   relations:

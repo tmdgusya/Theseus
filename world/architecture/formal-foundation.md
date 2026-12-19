@@ -2,9 +2,11 @@
 type: Design
 title: 형식 기반 (TLA+)
 description: Theseus의 핵심 프로토콜을 TLA+로 먼저 명세하고 TLC로 검사하며, 구현 trace를 명세에 비추어 검증하는 방법.
-status: draft
+status: stable
 tags: [formal-methods, tla, tlc, verification]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: embodies, to: ../philosophy/daedalus-blueprint.md}

@@ -2,9 +2,11 @@
 type: Design
 title: Genesis와 경작 루프
 description: 의도에서 World를 만드는 Genesis 절차와, World를 계속 가꾸는 7단계 경작 루프.
-status: draft
+status: stable
 tags: [loop, lifecycle, goals]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: embodies, to: ../philosophy/ariadnes-thread.md}

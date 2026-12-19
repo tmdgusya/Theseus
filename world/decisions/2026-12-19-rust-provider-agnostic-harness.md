@@ -2,9 +2,11 @@
 type: Decision
 title: Rust로, provider-agnostic 하네스를 직접 만든다
 description: 구현 언어는 Rust. LLM 접근은 특정 벤더에 묶이지 않는 자체 Harness Engine(pi 계열 구조)을 통해서만 한다.
-status: draft
+status: stable
 tags: [rust, harness, llm, provider-agnostic]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   rationale: >
     Theseus의 본질은 루프, 검증, 추적 같은 오케스트레이션이다. 하네스가 곧 제품이다.

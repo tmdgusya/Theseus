@@ -2,9 +2,11 @@
 type: Principle
 title: 아리아드네의 실 — 모든 일은 의도까지 이어진다
 description: 미궁 속 어떤 작업에서 출발해도, 실을 따라가면 처음 의도와 그것을 정당화하는 철학에 닿아야 한다.
-status: draft
+status: stable
 tags: [purpose, traceability, goals]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: grounds, to: charter.md}

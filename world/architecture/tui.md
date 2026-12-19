@@ -2,9 +2,11 @@
 type: Design
 title: TUI
 description: 사용자가 Theseus와 대화하며 세계관을 보고 다듬는 터미널 인터페이스.
-status: draft
+status: stable
 tags: [tui, ux]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: embodies, to: ../philosophy/charter.md}

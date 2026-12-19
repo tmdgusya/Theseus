@@ -2,9 +2,11 @@
 type: Charter
 title: Theseus 헌장
 description: 배, 실, 설계도 세 원리에서 나온 Theseus의 작동 법칙. 각 조항은 TLA+ 불변식으로 형식화되고, 구현은 이를 어길 수 없다.
-status: draft
+status: stable
 tags: [laws, governance]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: derived_from, to: ship-of-theseus.md}

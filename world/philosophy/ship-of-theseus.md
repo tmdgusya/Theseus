@@ -2,9 +2,11 @@
 type: Principle
 title: 테세우스의 배 — 정체성은 교체를 견딘다
 description: World는 판자를 계속 갈아 끼우는 배다. 지식은 덮어쓰지 않고, 이전 판자를 남긴 채 새 판자로 교체한다.
-status: draft
+status: stable
 tags: [identity, change, provenance]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   relations:
     - {rel: grounds, to: charter.md}

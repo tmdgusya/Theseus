@@ -2,9 +2,11 @@
 type: Decision
 title: 지식 저장소 — Canon / Ledger / Index
 description: 정본은 OKF+git, 운영 상태는 SQLite Ledger, 그래프·검색·임베딩은 Canon에서 다시 만들 수 있는 Index.
-status: draft
+status: stable
 tags: [storage, database, graph]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
+verified:
+  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
 theseus:
   rationale: 사람이 읽을 수 있는 정본, 쉽게 바뀌는 운영 상태, 버려도 되는 파생 데이터를 분리해 각자 맞는 엔진에 맡긴다.
   alternatives:
