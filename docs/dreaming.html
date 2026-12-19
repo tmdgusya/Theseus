@@ -49,6 +49,13 @@ svg text{font-family:"IBM Plex Sans KR",sans-serif}
 .props{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px;margin-top:14px}
 .props div{border-top:2px solid var(--fg);padding-top:8px;font-size:14.5px}
 .props b{display:block;font-family:"JetBrains Mono",monospace;font-size:14px}
+.lin{overflow-x:auto;margin-top:14px}
+.lin svg text{font-family:"IBM Plex Sans KR",sans-serif}
+.why{background:#0b1220;color:#dfe6f2;border-radius:10px;padding:16px 18px;font:13px/1.7 "JetBrains Mono",monospace;white-space:pre;overflow-x:auto;margin-top:14px}
+.why .k{color:#7f8ba3}.why .g{color:#f2c14e}.why .b{color:#7fb3e6}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin-top:16px}
+.rules div{border-top:3px solid var(--red);padding-top:8px;font-size:14.5px}
+.rules b{display:block;font-size:16px}
 </style>
 </head>
 <body>
@@ -119,10 +126,61 @@ svg text{font-family:"IBM Plex Sans KR",sans-serif}
 </div>
 </section>
 
+<section class="band">
+<div class="wrap">
+<h2>꿈은 현실에 닻을 내린다</h2>
+<p>연습 단계의 공상 과제는 Theseus가 스스로 만든 문제다. 철학팀 네 명(배·실·설계도·비판자)이 따로 설계했는데, 모두 같은 위험을 가리켰다. <b>꿈의 실행이 실제 경험으로 둔갑하면, 계보는 형식상 이어져도 끝까지 따라갔을 때 현실이 나오지 않는다.</b></p>
+<div class="lin"><svg viewBox="0 0 1100 300" width="100%" style="min-width:820px" role="img" aria-label="계보 다이어그램. 실제 실행에서 공상 과제, 연습, 개선안, 관문, 판자로 이어지는 허용된 화살표와, 꿈 실행이 되새김이나 관문으로 가는 금지된 화살표">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--fg)"/></marker>
+<marker id="ax" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--red)"/></marker></defs>
+<text x="20" y="40" font-size="13" fill="var(--soft)" font-weight="700">현실 waking</text>
+<text x="20" y="160" font-size="13" fill="var(--soft)" font-weight="700">꿈 dream</text>
+<text x="20" y="262" font-size="13" fill="var(--soft)" font-weight="700">관문 gate</text>
+<line x1="20" y1="110" x2="1080" y2="110" stroke="var(--rule)" stroke-dasharray="4 4"/>
+<line x1="20" y1="215" x2="1080" y2="215" stroke="var(--rule)" stroke-dasharray="4 4"/>
+<g font-size="13" text-anchor="middle">
+<rect x="120" y="50" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="195" y="70" fill="var(--fg)" font-weight="700">실제 실행</text><text x="195" y="86" fill="var(--soft)" font-size="11">exec/8790#14</text>
+<rect x="330" y="50" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="405" y="70" fill="var(--fg)" font-weight="700">Canon 지식</text><text x="405" y="86" fill="var(--soft)" font-size="11">되새김 · waking만</text>
+<rect x="120" y="135" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-dasharray="5 3"/><text x="195" y="155" fill="var(--fg)" font-weight="700">공상 과제</text><text x="195" y="171" fill="var(--soft)" font-size="11">닻 + 판정기</text>
+<rect x="330" y="135" width="150" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-dasharray="5 3"/><text x="405" y="155" fill="var(--fg)" font-weight="700">연습 실행</text><text x="405" y="171" fill="var(--soft)" font-size="11">origin = dream</text>
+<rect x="560" y="90" width="170" height="54" rx="6" fill="var(--card)" stroke="var(--gold)" stroke-width="2"/><text x="645" y="112" fill="var(--fg)" font-weight="700">Improvement</text><text x="645" y="130" fill="var(--soft)" font-size="11">동기 · 연습 · 관문 분리</text>
+<rect x="560" y="235" width="170" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="645" y="255" fill="var(--fg)" font-weight="700">시험 세트 실행</text><text x="645" y="271" fill="var(--soft)" font-size="11">숫자 하나만 돌아온다</text>
+<rect x="810" y="90" width="120" height="54" rx="6" fill="var(--fg)"/><text x="870" y="122" fill="var(--bg)" font-weight="700">판자 교체</text>
+<rect x="960" y="50" width="110" height="44" rx="6" fill="var(--card)" stroke="var(--fg)" stroke-width="2"/><text x="1015" y="70" fill="var(--fg)" font-weight="700">이후 실행</text><text x="1015" y="86" fill="var(--soft)" font-size="11">plank_set</text>
+</g>
+<g stroke="var(--fg)" stroke-width="1.6" fill="none" marker-end="url(#ah)">
+<path d="M270 72 H326"/><path d="M195 94 V131"/><path d="M270 157 H326"/>
+<path d="M480 157 C520 157 520 128 556 124"/><path d="M270 64 C420 20 520 60 556 104"/>
+<path d="M645 235 V148"/><path d="M730 117 H806"/><path d="M930 108 C945 90 945 80 956 74"/>
+</g>
+<g font-size="11" fill="var(--soft)"><text x="203" y="118">닻</text><text x="492" y="186">연습 증거</text><text x="430" y="40">동기</text><text x="652" y="200">관문 근거</text></g>
+<g stroke="var(--red)" stroke-width="1.8" fill="none" stroke-dasharray="6 4" marker-end="url(#ax)">
+<path d="M420 133 V98"/><path d="M445 179 C470 230 520 250 556 256"/><path d="M335 176 C315 204 290 204 268 180"/>
+</g>
+<g font-size="12" fill="var(--red)" font-weight="700"><text x="428" y="122">✕ 지식이 되지 않는다</text><text x="470" y="262" text-anchor="end">✕ 관문이 되지 않는다</text><text x="300" y="222" text-anchor="middle">✕ 공상의 공상은 없다</text></g>
+</svg></div>
+<div class="rules">
+<div><b>기원은 엔진이 찍는다</b>모든 실행은 waking · dream · gate 중 하나. 모델은 쓸 수 없다</div>
+<div><b>꿈은 지식이 되지 않는다</b>되새김과 절차 승격은 실제 실행만 센다</div>
+<div><b>닻은 언제나 현실</b>공상은 실제 실행 하나에 닻을 내린다. 깊이는 1</div>
+<div><b>판정기가 먼저</b>참조 풀이는 통과, 빈 풀이는 탈락해야 받아들인다</div>
+<div><b>공상은 이유도 관문도 아니다</b>동기는 실제 실행, 근거는 시험 세트뿐</div>
+</div>
+<div class="why"><span class="k">$</span> theseus why exec/8812
+이 실행은 어제와 판자 하나가 다르다: <span class="g">procedures.triageIssues@v2</span>
+  ◀ Improvement imp/31     (12-20 03:41 반영, 삭구, 자동)
+     ├ <span class="k">관문</span>      시험 세트 41/44 (+3), TLC 통과, Auditor(다른 provider) 승인
+     ├ <span class="k">연습</span>      공상 12개 (저널 섭동 9, 절차 경계 3)
+     └ <span class="k">동기</span>      실제 실행 <span class="b">exec/8790#14</span> — gh 응답이 비었을 때 done을 보고함
+                   ◀ Task "이슈 분류 자동화" ◀ Voyage "레포 위생" ◀ Epoch ◀ Vision</div>
+<p style="font-size:14px;color:var(--soft);margin-top:8px">출력은 예시다.</p>
+</div>
+</section>
+
 <section class="band alt">
 <div class="wrap">
 <h2>명세가 보장하는 것</h2>
-<p><code>spec/Dreaming.tla</code>는 사용자의 방문과 떠남, Crew 출항, 알람과 한가함, 예산 소진을 모두 탐색해 아래 성질을 확인했다. 일부러 버그를 넣은 변형 여섯 개도 모두 잡아냈다.</p>
+<p><code>spec/Dreaming.tla</code>는 사용자의 방문과 떠남, Crew 출항, 알람과 한가함, 예산 소진을 모두 탐색해 아래 성질을 확인했다. 일부러 버그를 넣은 변형 여섯 개도 모두 잡아냈다. 공상 과제의 계보는 <code>spec/Fantasy.tla</code>가 따로 검증한다(변형 여덟 개 검출).</p>
 <div class="props">
 <div><b>SailingMeansAwake</b>사용자나 Crew가 움직이면 Theseus는 깨어 있다</div>
 <div><b>NoSwapWhileSailing</b>항해 중에는 판자를 갈지 않는다</div>

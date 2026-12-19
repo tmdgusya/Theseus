@@ -331,7 +331,9 @@ seq 배정 ─▶ before_effect(정책) ─▶ JournalIntent 커밋 ─▶ 효�
 Ledger 테이블:
 
 ```sql
-executions(id, run_id, turn, code, code_hash, status, started_at, ended_at)
+executions(id, run_id, turn, code, code_hash, status, started_at, ended_at,
+           origin,      -- waking | dream | gate. 엔진이 찍고 모델은 쓸 수 없다
+           plank_set)   -- 이 실행이 쓴 판자 벡터(삭구·절차 버전, 바이너리 sha). theseus why의 출발점
 journal(execution_id, seq, fn, args_hash, grade, state /* intent|done */, result, at,
         PRIMARY KEY (execution_id, seq))
 ```
