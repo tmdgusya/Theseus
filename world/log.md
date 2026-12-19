@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Update: 헌장 제6조 개정 — YOLO 모드에서는 외부 행동도 확인하지 않음, `guarded` 모드는 선택. YOLO·TLA+ 결정을 사용자가 검증(stable). 형식 기반을 사용자 World에도 적용하는 것을 확인.
+
 - Creation: 최상위 아키텍처(overview.md)와 시각화 페이지(docs/architecture.html).
 
 - Creation: 다이달로스의 설계도(형식 기반 원리), 헌장 제7조 신설, 제6조를 YOLO로 개정(사용자 지시), 조항별 TLA+ 성질 연결. `spec/AgentLoop.tla`, `spec/Canon.tla` TLC 통과. 결정: YOLO 실행, TLA+ 근간. 온톨로지에 `Specification` 타입과 `formalizes` 관계 추가. Logician Crew 추가.

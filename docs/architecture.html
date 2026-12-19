@@ -367,7 +367,7 @@ footer{font-size:14px;color:var(--soft)}
 <tr><td>3 판자</td><td>Inscribe 단일 쓰기 경로, 삭제 없음, append-only transcript</td><td><code>NoDeletion</code> · <code>DeprecationIsFinal</code> · <code>OnlyInscribeWrites</code> · <code>AppendOnly</code></td><td class="ok">TLC 통과</td></tr>
 <tr><td>4 출처</td><td>generated → 독립 verified → stable, 수정되면 검증 무효</td><td><code>StableIsIndependentlyVerified</code> · <code>NoSelfApproval</code></td><td class="ok">TLC 통과</td></tr>
 <tr><td>5 정직</td><td><code>submit_result</code>로 상태 보고, 메시지 유실 금지</td><td><code>NoLostMessages</code> · <code>DoneIsClean</code></td><td class="ok">TLC 통과</td></tr>
-<tr><td>6 절제</td><td>YOLO 실행 + 예산·중단 hook, 외부 행동만 확인</td><td><code>Terminates</code> · <code>NoStartAfterAbort</code></td><td class="ok">TLC 통과</td></tr>
+<tr><td>6 절제</td><td>YOLO 실행(외부 행동 포함, 확인 없음) + 예산·중단 hook, 모든 intent는 Ledger에</td><td><code>Terminates</code> · <code>NoStartAfterAbort</code></td><td class="ok">TLC 통과</td></tr>
 <tr><td>7 형식</td><td><code>spec/check.sh</code> CI 게이트, 이벤트 = 액션 이름</td><td>모든 명세</td><td class="todo">운영 규칙</td></tr>
 </tbody>
 </table>

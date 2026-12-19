@@ -285,7 +285,7 @@ Task 브리핑(Task, `serves` 경로, 관련 Principle, 관련 개념)은 첫 us
 |---|---|---|
 | 제1조 주권 | `before_tool_call` | Philosophy·Vision을 건드리는 Proposal은 항상 `Ask` → Petition 생성 → run은 `AwaitingApproval`로 정지(영속화) → 사용자 응답 시 재개 |
 | 제3·4조 판자·출처 | Tool 설계 | Crew에게 Canon **쓰기 tool은 없다.** `canon.read / canon.search / canon.propose`만 준다. propose는 Ledger `proposals`에 들어간다 |
-| 제6조 절제 | `before_tool_call` | `Effect::External`은 자율 수준과 상관없이 `Ask` |
+| 제6조 절제 | `before_tool_call` | `yolo` 모드(기본값): 모든 Effect를 `Allow`. `guarded` 모드: `Effect::External`만 `Ask`. 어느 쪽이든 실행 전에 intent를 Ledger에 기록 |
 | 제6조 절제 | `prepare_request` / `finish_turn` | 누적 `Usage.cost`가 예산을 넘으면 경고 SystemNote를 주입하고, 한도에 이르면 `End` |
 | 제5조 정직 | `submit_result` tool | 결과를 `done / partial / blocked / failed` 중 하나로 반드시 보고하게 한다(strict schema). 이 tool이 `terminate` |
 
