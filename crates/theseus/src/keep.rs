@@ -285,12 +285,12 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
     thread::Builder::new()
         .name("orders".into())
         .spawn(move || {
-            let mut store = match theseus_dream::Store::open(&db) {
+            let store = match theseus_dream::Store::open(&db) {
                 Ok(s) => s,
                 Err(e) => return lock(&heard).push(Err(format!("orders: {e}"))),
             };
             // An order is obeyed once: one that cannot be marked taken stops the taking.
-            let mut taken = || -> Result<(), theseus_dream::DreamError> {
+            let taken = || -> Result<(), theseus_dream::DreamError> {
                 loop {
                     thread::sleep(Duration::from_millis(300));
                     for (id, order) in store.orders()? {
@@ -298,7 +298,7 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
                             Ok(s) => s,
                             Err(s) => format!("refused: {s}"),
                         };
-                        store.took(id, order, &said)?;
+                        store.took(id, &said)?;
                         lock(&heard).push(Ok(format!(
                             "/dream {} (from another process): {said}",
                             order.as_str()

@@ -14,8 +14,8 @@ use theseus_ai::{Client, MockApi, MockTurn, Usage};
 use theseus_dream::spec::{Action, Mode, Phase};
 use theseus_dream::{
     Allowance, Applier, Cut, CutReason, Cx, Done, DreamConfig, DreamError, DreamKeeper,
-    DreamRecord, KeeperHandle, Mind, Outcome, Sailor, Step, StepEnd, StepFuture, Stepped, Store,
-    TEND,
+    DreamRecord, KeeperHandle, Mind, Order, Outcome, Sailor, Step, StepEnd, StepFuture, Stepped,
+    Store, TEND,
 };
 use theseus_host::script::ScriptError;
 use theseus_host::{Completion, Report, ReportStatus, RunOutcome};
@@ -1080,4 +1080,20 @@ fn the_keeper_loop_dreams_on_request_and_stops() {
             .all(|e| e.watch != "night" || !e.signer.contains('(')),
         "with no model, entries are signed by the role alone"
     );
+}
+
+/// `/dream off` and `/dream on` are in force in the ledger by the time they are answered, so a
+/// reader in another process never sees the answer with the old switch.
+#[test]
+fn an_answered_switch_is_already_in_the_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world(dir.path());
+    let path = dir.path().join("ledger.db");
+    Ledger::open(&path).unwrap();
+    let keeper = DreamKeeper::open(&path, &world, config(2_000_000), Utc::now()).unwrap();
+    let store = theseus_dream::Store::open(&path).unwrap();
+    assert_eq!(keeper.handle().obey(Order::Off).unwrap(), "dreaming is off");
+    assert!(store.off().unwrap());
+    assert_eq!(keeper.handle().obey(Order::On).unwrap(), "dreaming is on");
+    assert!(!store.off().unwrap());
 }

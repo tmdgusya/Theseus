@@ -11,7 +11,7 @@
 //! current-thread runtime or a `LocalSet`, as the `theseus` binary runs its loop.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -72,6 +72,8 @@ struct Shared {
     wake: Notify,
     stop: AtomicBool,
     rearm: Rearm,
+    /// The ledger, so `/dream off|on` is in force there before it is answered.
+    ledger: PathBuf,
 }
 
 impl Shared {
@@ -203,6 +205,7 @@ impl KeeperHandle {
             Order::Off => {
                 let was = self.clock().vars;
                 self.dream_off();
+                self.switch(true)?;
                 Ok(match (was.off, was.mode) {
                     (true, _) => "dreaming was already off".into(),
                     (false, Mode::Dreaming) => {
@@ -214,6 +217,7 @@ impl KeeperHandle {
             Order::On => {
                 let was = self.clock().vars.off;
                 self.dream_on();
+                self.switch(false)?;
                 Ok(if was {
                     "dreaming is on".into()
                 } else {
@@ -221,6 +225,14 @@ impl KeeperHandle {
                 })
             }
         }
+    }
+
+    /// Writes the `/dream off` switch to the ledger, so whoever reads it after the answer reads
+    /// the switch the answer says.
+    fn switch(&self, off: bool) -> Result<(), String> {
+        Store::open(&self.shared.ledger)
+            .and_then(|store| store.set_off(off))
+            .map_err(|e| format!("the switch was not written: {e}"))
     }
 
     /// The scheduler as it stands.
@@ -320,6 +332,7 @@ impl DreamKeeper {
                 }),
                 wake: Notify::new(),
                 stop: AtomicBool::new(false),
+                ledger: ledger.to_path_buf(),
                 rearm,
             }),
             night: Night {
