@@ -22,8 +22,9 @@ enum Sent {
     Correct(EntryId, String),
 }
 
+/// What the bridge was sent, and what it has to say on the next poll.
 #[derive(Clone, Default)]
-struct Recorder(Rc<RefCell<Vec<Sent>>>);
+struct Recorder(Rc<RefCell<Vec<Sent>>>, Rc<RefCell<Vec<Reply>>>);
 
 impl Bridge for Recorder {
     fn submit(&mut self, line: &str) -> Reply {
@@ -41,6 +42,9 @@ impl Bridge for Recorder {
             .borrow_mut()
             .push(Sent::Correct(entry, note.to_owned()));
         Err("corrections attach to the next watch".into())
+    }
+    fn news(&mut self) -> Vec<Reply> {
+        std::mem::take(&mut self.1.borrow_mut())
     }
 }
 
@@ -464,5 +468,90 @@ fn a_missing_ledger_is_shown_not_fatal() {
     assert!(
         !dir.path().join("none.db").exists(),
         "the TUI never creates the ledger"
+    );
+}
+
+#[test]
+fn news_from_the_engine_shows_in_the_console_at_the_next_poll() {
+    let mut h = harness(120, 40, false);
+    h.sent.1.borrow_mut().extend([
+        Ok("task/3 \"Sort the notes\": t1-1 reported done — sorted".to_owned()),
+        Err("\"Chart the reef\" did not set sail: role reefer: no such role".to_owned()),
+    ]);
+    assert!(!h.screen().contains("reported done"));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("theseus › task/3 \"Sort the notes\": t1-1 reported done — sorted"),
+        "{s}"
+    );
+    assert!(s.contains("✗ \"Chart the reef\" did not set sail"), "{s}");
+    h.tui.refresh();
+    assert_eq!(h.screen().matches("reported done").count(), 1, "heard once");
+}
+
+#[test]
+fn why_goes_to_the_record_and_never_reaches_the_bridge() {
+    let mut h = harness(120, 40, false);
+    let ids = h.fx.ids;
+    let why = |h: &mut Harness, target: &str| {
+        h.keys(&format!(":/why {target}"));
+        h.press(KeyCode::Enter);
+        h.screen()
+    };
+
+    // A log entry: the Log at its watch, its first citation unfolded.
+    let s = why(&mut h, &ids.wrong.to_string());
+    assert_eq!(h.tui.view(), View::Log);
+    assert!(
+        s.contains(&format!("{}#1 · sh · safe · done", ids.failed)),
+        "{s}"
+    );
+    assert!(s.contains("Vision Theseus"), "{s}");
+
+    // An execution: the Deck, selected, its chain on the right.
+    let s = why(&mut h, &ids.failed.to_string());
+    assert_eq!(h.tui.view(), View::Deck);
+    assert!(s.contains(&format!("{} · theseus why", ids.failed)), "{s}");
+
+    // An answered petition: the Captain's decision in the Log, the petition unfolded.
+    let s = why(&mut h, &ids.answered.to_string());
+    assert_eq!(h.tui.view(), View::Log);
+    assert!(
+        s.contains(&format!("Captain's decision on {}", ids.answered)),
+        "{s}"
+    );
+    assert!(right_pane(&s).contains("answered"), "{s}");
+
+    let _ = why(&mut h, &ids.triage.to_string());
+    assert_eq!(h.tui.view(), View::Thread);
+    let s = why(&mut h, "architecture/tui.md");
+    assert_eq!(h.tui.view(), View::World);
+    assert!(
+        s.contains(&world_title(
+            &Bundle::load(&h.fx.world).unwrap(),
+            "architecture/tui.md"
+        )),
+        "{s}"
+    );
+
+    // A refusal leaves the Console open to try again.
+    let s = why(&mut h, "exec/999");
+    assert!(s.contains("✗ exec/999 is not on the Deck"), "{s}");
+    h.keys("/why no/such/thing.md");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("✗ no/such/thing.md: no such record or concept"),
+        "{s}"
+    );
+    assert!(h.sent.0.borrow().is_empty(), "{:?}", h.sent.0.borrow());
+
+    // Every other slash command is the bridge's.
+    h.keys("/dispatch");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent.0.borrow().as_slice(),
+        [Sent::Submit("/dispatch".into())]
     );
 }

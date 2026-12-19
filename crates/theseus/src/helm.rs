@@ -1,0 +1,699 @@
+//! The engine behind `theseus tui`. What the operator does on the bridge becomes the same ledger
+//! and Canon writes the CLI makes: a goal sets sail as `theseus run` does, an answer is `theseus
+//! answer` followed by what `theseus resume` would do for that petition, `/dispatch` is `theseus
+//! dispatch`, `/log seal` is `theseus log seal`, and a correction is `log.correct`, run for the
+//! operator.
+//!
+//! Work that outlasts a key press runs on a thread of its own, with its own runtime and ledger
+//! connections, as a crew does under the dispatcher. The TUI sees it through the ledger it polls,
+//! and hears how it ended through [`Bridge::news`].
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use serde_json::Value;
+use theseus_crew::{DispatchOptions, Order, Setup};
+use theseus_host::ledger::{Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId};
+use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
+use theseus_loop::Exit;
+use theseus_tui::{Bridge, Reply};
+
+use crate::{Shared, exit_code, lock, logbook, print};
+
+/// Who signs what the engine runs at the operator's word outside any run: the scripts of `theseus
+/// exec`, and the corrections asked for on the bridge. Never the Captain: the ledger alone signs
+/// that name, on the line that records a petition's answer.
+pub const OPERATOR: &str = "operator";
+
+const HELP: &str = "a line sets a goal for the crew · /dispatch · /why <exec/N | petition/N | log/N | task/N | concept> · /log seal [YYYY-MM-DD]";
+
+/// What a goal typed in the Console becomes, and how `/dispatch` sends Tasks out.
+#[derive(Clone)]
+pub struct Orders {
+    pub role: String,
+    pub serves: Option<String>,
+    pub model: Option<String>,
+    pub max: usize,
+    pub autonomy: Autonomy,
+}
+
+pub struct Helm {
+    ctx: Context,
+    flight: Arc<Mutex<Flight>>,
+    aboard: Arc<AtomicUsize>,
+}
+
+/// What a voyage's thread takes with it. Each thread opens its own ledger and runtime.
+#[derive(Clone)]
+struct Context {
+    setup: Setup,
+    world: PathBuf,
+    sink: Shared,
+    orders: Orders,
+    /// How background work ended, oldest first, until the Console hears it.
+    news: Arc<Mutex<Vec<Reply>>>,
+}
+
+/// A line typed in the Console. `/why` never comes here: the TUI answers it by reading.
+#[derive(Debug, PartialEq, Eq)]
+enum Said<'a> {
+    Goal(&'a str),
+    Dispatch,
+    /// `None`: the newest day in the logbook.
+    Seal(Option<&'a str>),
+    Help,
+    Unknown(&'a str),
+}
+
+impl Said<'_> {
+    fn parse(line: &str) -> Said<'_> {
+        let Some(command) = line.strip_prefix('/') else {
+            return Said::Goal(line);
+        };
+        match command.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["dispatch"] => Said::Dispatch,
+            ["log", "seal"] => Said::Seal(None),
+            ["log", "seal", date] => Said::Seal(Some(date)),
+            [] | ["help"] => Said::Help,
+            _ => Said::Unknown(line),
+        }
+    }
+}
+
+/// Work that outlasts a key press.
+enum Voyage {
+    /// A goal from the Console: a new Task, sailed as `theseus run` sails it.
+    Start(Order),
+    /// A Task whose run waited on the Captain, sailed on from where its ledger record stands.
+    Sail(TaskId),
+    /// An execution outside any run whose petition was answered, run again over its journal.
+    Rerun(ExecutionId),
+    /// `theseus dispatch`.
+    Dispatch,
+}
+
+/// The dispatcher of this process. One at a time: it owns the Tasks it dispatched, and two
+/// dispatchers would sail one Task twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flight {
+    Ashore,
+    Out,
+    /// Out, and asked for again meanwhile: it goes again as soon as its crews are back.
+    Again,
+}
+
+/// One thread at work, counted while it lives.
+struct Aboard(Arc<AtomicUsize>);
+
+impl Aboard {
+    fn new(count: &Arc<AtomicUsize>) -> Aboard {
+        count.fetch_add(1, Ordering::SeqCst);
+        Aboard(count.clone())
+    }
+}
+
+impl Drop for Aboard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+impl Helm {
+    pub fn new(setup: Setup, world: &Path, sink: Shared, orders: Orders) -> Helm {
+        Helm {
+            ctx: Context {
+                setup,
+                world: world.to_path_buf(),
+                sink,
+                orders,
+                news: Arc::default(),
+            },
+            flight: Arc::new(Mutex::new(Flight::Ashore)),
+            aboard: Arc::default(),
+        }
+    }
+
+    /// How many threads are still at work. Quitting stops them where they stand, as a crash
+    /// would; `theseus resume` takes them up.
+    pub fn aboard(&self) -> Arc<AtomicUsize> {
+        self.aboard.clone()
+    }
+
+    /// Sends a voyage out on a thread of its own; says what went.
+    fn go(&self, voyage: Voyage) -> String {
+        let said = match &voyage {
+            Voyage::Start(order) => format!(
+                "a new Task for the {}: {:?}; it shows on the Deck as it sails",
+                order.role, order.goal
+            ),
+            Voyage::Sail(task) => format!("{task} sails on"),
+            Voyage::Rerun(id) => format!("{id} runs on"),
+            Voyage::Dispatch => {
+                let mut flight = lock(&self.flight);
+                if *flight != Flight::Ashore {
+                    *flight = Flight::Again;
+                    return "a dispatch is under way; another follows when its crews are back"
+                        .into();
+                }
+                *flight = Flight::Out;
+                let o = &self.ctx.orders;
+                format!(
+                    "dispatching at {}, at most {} crews at sea; the Deck shows them",
+                    o.autonomy, o.max
+                )
+            }
+        };
+        let ctx = self.ctx.clone();
+        let flight = self.flight.clone();
+        let aboard = Aboard::new(&self.aboard);
+        thread::spawn(move || {
+            let _aboard = aboard;
+            if !matches!(voyage, Voyage::Dispatch) {
+                ctx.tell(voyage.sail(&ctx));
+                return;
+            }
+            loop {
+                ctx.tell(Voyage::Dispatch.sail(&ctx));
+                let mut flight = lock(&flight);
+                if *flight != Flight::Again {
+                    *flight = Flight::Ashore;
+                    return;
+                }
+                *flight = Flight::Out;
+            }
+        });
+        said
+    }
+
+    fn order(&self, goal: &str) -> Order {
+        let o = &self.ctx.orders;
+        Order {
+            goal: goal.to_owned(),
+            serves: o.serves.clone(),
+            role: o.role.clone(),
+            model: o.model.clone(),
+        }
+    }
+
+    /// `log.correct`, run for the operator: their words, citing the entry they correct (a cite
+    /// of an entry stands for what it cites), signed [`OPERATOR`]. Logbook.tla appends a
+    /// correction only as a crew-signed entry, and `CaptainNotForged` keeps the Captain's name
+    /// to lines whose every citation is the Captain's decision. A correction cites the records an
+    /// entry got wrong, so it is not the Captain's line even when the owner asks for it.
+    fn correct(&self, entry: EntryId, note: &str) -> Result<EntryId, String> {
+        let code = format!(
+            "// The operator asked on the bridge to correct {entry}.\nreturn await log.correct({}, {{ text: {}, cites: [{}] }});\n",
+            entry.0,
+            Value::from(note),
+            Value::from(entry.to_string())
+        );
+        let mut engine = self.ctx.engine()?;
+        engine.grant = Grant::only(["log.correct"]);
+        let id = engine
+            .start(Launch {
+                code,
+                origin: Origin::Waking,
+                role: OPERATOR.into(),
+                model: None,
+                run_id: None,
+            })
+            .map_err(text)?;
+        match engine.run(id).map_err(text)? {
+            RunOutcome::Done {
+                completion: Completion::Return(v),
+                ..
+            } => v
+                .as_i64()
+                .map(EntryId)
+                .ok_or_else(|| format!("{id} returned {v}, not an entry")),
+            RunOutcome::Failed { error, .. } => Err(format!("{}: {}", error.name, error.message)),
+            other => Err(format!("{id} ended without an entry: {other:?}")),
+        }
+    }
+
+    fn seal(&self, date: Option<&str>) -> Reply {
+        let ledger = self.ctx.ledger()?;
+        let date = match date {
+            Some(d) => d.to_owned(),
+            None => ledger
+                .logbook(None)
+                .map_err(text)?
+                .last()
+                .and_then(|e| e.at.get(..10))
+                .ok_or("the logbook is empty; nothing to seal")?
+                .to_owned(),
+        };
+        logbook::seal(&ledger, &self.ctx.world, &date).map_err(text)
+    }
+}
+
+impl Context {
+    fn ledger(&self) -> Result<Ledger, String> {
+        Ledger::open(&self.setup.db).map_err(text)
+    }
+
+    fn engine(&self) -> Result<Engine, String> {
+        crate::engine(&self.setup.db, &self.world, &self.sink).map_err(text)
+    }
+
+    fn tell(&self, said: Reply) {
+        lock(&self.news).push(said);
+    }
+}
+
+/// Runs a crew future to its end on this thread. A crew holds the engine's `Rc`s, so each thread
+/// runs a single-threaded runtime of its own, as the dispatcher's crews do.
+fn block_on<F: Future>(f: F) -> Result<F::Output, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(text)?;
+    Ok(runtime.block_on(f))
+}
+
+impl Voyage {
+    /// Works the voyage to its end; says how it ended.
+    fn sail(self, ctx: &Context) -> Reply {
+        match self {
+            Voyage::Start(order) => {
+                let goal = order.goal.clone();
+                let (task, exit) = block_on(theseus_crew::start(&ctx.setup, &ctx.world, order))?
+                    .map_err(|e| format!("{goal:?} did not set sail: {e}"))?;
+                ended(&ctx.ledger()?, task, &exit)
+            }
+            Voyage::Sail(task) => {
+                let exit = block_on(theseus_crew::sail(&ctx.setup, task))?
+                    .map_err(|e| format!("{task}: {e}"))?;
+                let ledger = ctx.ledger()?;
+                theseus_crew::settle(&ctx.setup, &ledger, task)
+                    .map_err(|e| format!("{task}: {e}"))?;
+                ended(&ledger, task, &exit)
+            }
+            Voyage::Rerun(id) => match ctx.engine()?.run(id).map_err(|e| format!("{id}: {e}"))? {
+                RunOutcome::Done { .. } => Ok(format!("{id} ran to its end")),
+                RunOutcome::Parked { petition, question } => {
+                    Ok(format!("{id} asks again: {petition} {question:?}"))
+                }
+                RunOutcome::Failed { error, .. } => {
+                    Err(format!("{id} failed: {}: {}", error.name, error.message))
+                }
+                RunOutcome::Diverged { seq, .. } => {
+                    Err(format!("{id} diverged from its journal at call #{seq}"))
+                }
+            },
+            Voyage::Dispatch => {
+                let options = DispatchOptions {
+                    max: ctx.orders.max,
+                    autonomy: ctx.orders.autonomy,
+                    world: ctx.world.clone(),
+                };
+                let tally =
+                    block_on(theseus_crew::dispatch(&ctx.setup, &options))?.map_err(text)?;
+                let mut said = print::tally_lines(&ctx.ledger()?, &tally).join("; ");
+                if tally.failures.is_empty() {
+                    return Ok(said);
+                }
+                for (task, failure) in &tally.failures {
+                    said.push_str(&format!("; {task}: {failure}"));
+                }
+                Err(said)
+            }
+        }
+    }
+}
+
+/// How a Task's last run ended, in a line: an error when `theseus run` would exit failing.
+fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
+    let title = ledger.task(task).map(|t| t.title).unwrap_or_default();
+    let how = match exit {
+        Exit::Suspended { call } => match print::waiting(ledger, task, call) {
+            Some(p) => format!("waits for the Captain: {} asks {:?}", p.id, p.question),
+            None => print::ending(exit),
+        },
+        Exit::Ended(_) => print::ending(exit),
+    };
+    let said = format!("{task} {title:?}: {how}");
+    if exit_code(exit) == ExitCode::SUCCESS {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// What `theseus resume` would do for `asked`, whose petition was just answered: sail on the
+/// Task of its run, or run it again if it belongs to no run. A Task the dispatcher sent out, and
+/// a gate it asked through, go back to the dispatcher: it owns them, and one owner sails a Task.
+fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
+    if let Some(run) = ledger.run_of(asked).map_err(text)? {
+        let task = ledger.run(run).map_err(text)?.task;
+        let dispatched = !ledger.dispatches(task).map_err(text)?.is_empty();
+        return Ok(if dispatched {
+            Voyage::Dispatch
+        } else {
+            Voyage::Sail(task)
+        });
+    }
+    if ledger.dispatch_by_gate(asked).map_err(text)?.is_some() {
+        return Ok(Voyage::Dispatch);
+    }
+    Ok(Voyage::Rerun(asked))
+}
+
+impl Bridge for Helm {
+    fn submit(&mut self, line: &str) -> Reply {
+        match Said::parse(line) {
+            Said::Goal(goal) => Ok(self.go(Voyage::Start(self.order(goal)))),
+            Said::Dispatch => Ok(self.go(Voyage::Dispatch)),
+            Said::Seal(date) => self.seal(date),
+            Said::Help => Ok(HELP.into()),
+            Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
+        }
+    }
+
+    fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
+        let mut engine = self.ctx.engine()?;
+        let asked = engine.ledger.petition(petition).map_err(text)?.execution;
+        let decision = crate::answer(&mut engine, petition, answer).map_err(text)?;
+        let next = resumption(&engine.ledger, asked)?;
+        drop(engine);
+        let then = self.go(next);
+        Ok(match decision {
+            Some(entry) => {
+                format!("{petition} answered; the Captain's decision is {entry}; {then}")
+            }
+            None => format!("{petition} answered; {then}"),
+        })
+    }
+
+    fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
+        let correction = self.correct(entry, note)?;
+        Ok(format!("{correction} corrects {entry}, signed {OPERATOR}"))
+    }
+
+    fn news(&mut self) -> Vec<Reply> {
+        std::mem::take(&mut *lock(&self.ctx.news))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use serde_json::json;
+    use theseus_host::ledger::{CAPTAIN, DispatchDecision, Ref, Status, TaskStatus};
+
+    use super::*;
+    use crate::{Models, Show, Sink, observer, setup};
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    }
+
+    /// A World in git whose Voyage serves an Epoch that serves the Vision, with `crew/` docs.
+    fn world(crew: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let w = dir.path().join("world");
+        write(
+            &w,
+            "world.md",
+            "---\ntype: World\ntitle: Notes\nstatus: stable\ntheseus:\n  vision: Keep the notes tidy.\n---\n\n# Notes\n",
+        );
+        write(
+            &w,
+            "goals/epoch.md",
+            "---\ntype: Goal\ntitle: Trustworthy notes\nstatus: stable\ntheseus:\n  horizon: epoch\n  relations:\n    - {rel: serves, to: ../world.md}\n---\n\nNotes anyone can trust.\n",
+        );
+        for (name, doc) in crew {
+            write(&w, &format!("crew/{name}.md"), doc);
+        }
+        git(dir.path(), &["init", "--quiet", "--initial-branch=main"]);
+        git(dir.path(), &["config", "user.name", "Test"]);
+        git(
+            dir.path(),
+            &["config", "user.email", "test@example.invalid"],
+        );
+        git(dir.path(), &["config", "commit.gpgsign", "false"]);
+        git(dir.path(), &["add", "world"]);
+        git(dir.path(), &["commit", "--quiet", "-m", "seed"]);
+        dir
+    }
+
+    fn turns(dir: &Path, name: &str, turns: Value) -> String {
+        let path = dir.join("mocks").join(name);
+        write(dir, &format!("mocks/{name}"), &turns.to_string());
+        format!("mock:{}", path.display())
+    }
+
+    fn helm(dir: &Path, model: Option<String>, autonomy: Autonomy) -> Helm {
+        let sink: Shared = Arc::new(Mutex::new(Sink {
+            file: None,
+            stdout: false,
+            crash: None,
+            counts: BTreeMap::new(),
+        }));
+        let models = Models {
+            catalog: None,
+            max_turns: None,
+        };
+        let setup = setup(
+            &dir.join("ledger.db"),
+            models,
+            observer(&sink, Show::Nothing),
+        );
+        let orders = Orders {
+            role: "crew".into(),
+            serves: None,
+            model,
+            max: 2,
+            autonomy,
+        };
+        Helm::new(setup, &dir.join("world"), sink, orders)
+    }
+
+    /// The next thing the engine has to say about work it took up.
+    fn news(helm: &mut Helm) -> Reply {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let mut heard = helm.news();
+            if !heard.is_empty() {
+                assert_eq!(heard.len(), 1, "{heard:?}");
+                return heard.remove(0);
+            }
+            assert!(Instant::now() < deadline, "no news in 60s");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn ledger(dir: &Path) -> Ledger {
+        Ledger::open(&dir.join("ledger.db")).unwrap()
+    }
+
+    #[test]
+    fn a_goal_sails_waits_for_the_captain_and_comes_home_once_answered() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let model = turns(
+            d,
+            "crew.json",
+            json!([{ "run": ["await log.write({ kind: 'event', text: 'Looked at the notes.', cites: ['exec/1'] });\nconst a = await petition.ask({ question: 'Sort them?' });\nreport({ status: 'done', summary: `the sovereign said ${a}` });"] }]),
+        );
+        let mut helm = helm(d, Some(model), Autonomy::L1);
+
+        let said = helm.submit("Sort the notes").unwrap();
+        assert!(said.contains("a new Task for the crew"), "{said}");
+        let parked = news(&mut helm).unwrap();
+        assert!(
+            parked.contains(
+                "task/1 \"Sort the notes\": waits for the Captain: petition/1 asks \"Sort them?\""
+            ),
+            "{parked}"
+        );
+        assert_eq!(ledger(d).open_petitions().unwrap().len(), 1);
+
+        let said = helm.answer_petition(PetitionId(1), "yes").unwrap();
+        assert_eq!(
+            said,
+            "petition/1 answered; the Captain's decision is log/2; task/1 sails on"
+        );
+        let home = news(&mut helm).unwrap();
+        assert!(
+            home.contains("reported done — the sovereign said yes"),
+            "{home}"
+        );
+        let l = ledger(d);
+        assert_eq!(l.task(TaskId(1)).unwrap().status, TaskStatus::Done);
+        let decision = l.log_entry(EntryId(2)).unwrap().unwrap();
+        assert_eq!(decision.signer, CAPTAIN);
+        assert_eq!(decision.cites, [Ref::Petition(PetitionId(1))]);
+        assert!(helm.answer_petition(PetitionId(1), "again").is_err());
+    }
+
+    #[test]
+    fn a_correction_is_appended_for_the_operator_and_never_signed_captain() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let model = turns(
+            d,
+            "crew.json",
+            json!([{ "run": ["await log.write({ kind: 'event', text: 'Read three notes.', cites: ['exec/1'] });\nconst a = await petition.ask({ question: 'Sort them?' });\nreport({ status: 'done', summary: a });"] }]),
+        );
+        let mut helm = helm(d, Some(model), Autonomy::L1);
+        helm.submit("Sort the notes").unwrap();
+        news(&mut helm).unwrap();
+        helm.answer_petition(PetitionId(1), "yes").unwrap();
+        news(&mut helm).unwrap();
+
+        let said = helm
+            .request_correction(EntryId(1), "Read four notes, not three.")
+            .unwrap();
+        assert_eq!(said, "log/3 corrects log/1, signed operator");
+        let l = ledger(d);
+        let original = l.log_entry(EntryId(1)).unwrap().unwrap();
+        assert_eq!(original.text, "Read three notes.");
+        let c = l.log_entry(EntryId(3)).unwrap().unwrap();
+        assert_eq!(
+            (c.text.as_str(), c.kind.as_str(), c.signer.as_str()),
+            ("Read four notes, not three.", "event", OPERATOR)
+        );
+        assert_eq!(c.corrects, Some(EntryId(1)));
+        assert_eq!(c.cites, [Ref::Log(EntryId(1))]);
+        assert!(!c.dream);
+
+        // Correcting the Captain's own line still does not sign for the Captain.
+        helm.request_correction(EntryId(2), "The answer was yes, sort them.")
+            .unwrap();
+        let c = l.log_entry(EntryId(4)).unwrap().unwrap();
+        assert_eq!(
+            (c.signer.as_str(), c.corrects),
+            (OPERATOR, Some(EntryId(2)))
+        );
+
+        let refused = helm.request_correction(EntryId(99), "nothing").unwrap_err();
+        assert!(refused.contains("log/99"), "{refused}");
+        assert_eq!(l.logbook(None).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn the_console_seals_the_logbook_and_refuses_what_it_does_not_know() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let model = turns(
+            d,
+            "crew.json",
+            json!([{ "run": ["await log.write({ kind: 'event', text: 'Tidied.', cites: ['exec/1'] });\nreport({ status: 'done', summary: 'tidied' });"] }]),
+        );
+        let mut helm = helm(d, Some(model), Autonomy::L1);
+        assert!(helm.submit("/log seal").is_err(), "nothing to seal yet");
+        helm.submit("Tidy").unwrap();
+        assert!(news(&mut helm).unwrap().contains("reported done"));
+
+        let day = ledger(d).logbook(None).unwrap()[0].at[..10].to_owned();
+        let sealed = helm.submit("/log seal").unwrap();
+        assert!(sealed.starts_with("sealed 1 entries at "), "{sealed}");
+        let page = std::fs::read_to_string(d.join(format!("world/logbook/{day}.md"))).unwrap();
+        assert!(page.contains("Tidied."), "{page}");
+        assert!(
+            helm.submit(&format!("/log seal {day}")).is_err(),
+            "sealed once"
+        );
+
+        assert!(helm.submit("/help").unwrap().contains("/dispatch"));
+        assert!(helm.submit("/launch the boats").is_err());
+    }
+
+    #[test]
+    fn answers_go_back_to_whoever_owns_the_work_the_dispatcher_or_a_lone_execution() {
+        let crew = "---\ntype: Crew Role\ntheseus:\n  role:\n    model: mock:../mocks/worker.json\n    fallback: []\n    grant: all\n---\n";
+        let dir = world(&[("crew", crew)]);
+        let d = dir.path();
+        turns(
+            d,
+            "worker.json",
+            json!([{ "run": ["const a = await petition.ask({ question: 'Survey the east shelf too?' });\nreport({ status: 'done', summary: `surveyed; ${a}` });"] }]),
+        );
+        let parent = turns(
+            d,
+            "parent.json",
+            json!([{ "run": ["await thread.propose({ title: 'Survey the notes', role: 'crew' });\nreport({ status: 'done', summary: 'proposed a survey' });"] }]),
+        );
+        let mut helm = helm(d, Some(parent), Autonomy::L0);
+        helm.submit("Plan the survey").unwrap();
+        assert!(news(&mut helm).unwrap().contains("reported done"));
+
+        // L0 asks before it dispatches: the gate's petition, answered, goes back to the dispatcher.
+        assert!(
+            helm.submit("/dispatch")
+                .unwrap()
+                .starts_with("dispatching at L0")
+        );
+        let asked = news(&mut helm).unwrap();
+        assert!(
+            asked.contains("1 asked") && asked.contains("petition/1"),
+            "{asked}"
+        );
+        let said = helm.answer_petition(PetitionId(1), "approve").unwrap();
+        assert!(
+            said.ends_with("dispatching at L0, at most 2 crews at sea; the Deck shows them"),
+            "{said}"
+        );
+        let sailed = news(&mut helm).unwrap();
+        assert!(
+            sailed.contains("1 dispatched") && sailed.contains("petition/2"),
+            "{sailed}"
+        );
+
+        // The crew's own petition: its Task is the dispatcher's, so the dispatcher sails it on.
+        let said = helm.answer_petition(PetitionId(2), "yes").unwrap();
+        assert!(said.contains("dispatching at L0"), "{said}");
+        assert!(news(&mut helm).unwrap().contains("1 crews came back"));
+        let l = ledger(d);
+        assert_eq!(l.task(TaskId(2)).unwrap().status, TaskStatus::Done);
+        let decision = l.dispatches(TaskId(2)).unwrap().pop().unwrap().decision;
+        assert_eq!(decision, DispatchDecision::Dispatched);
+
+        // An execution outside any run is run again over its journal.
+        let mut engine =
+            crate::engine(&d.join("ledger.db"), &d.join("world"), &helm.ctx.sink).unwrap();
+        let lone = engine
+            .start(Launch {
+                code: "return await petition.ask({ question: 'Ring the bell?' });".into(),
+                origin: Origin::Waking,
+                role: OPERATOR.into(),
+                model: None,
+                run_id: None,
+            })
+            .unwrap();
+        assert!(matches!(
+            engine.run(lone).unwrap(),
+            RunOutcome::Parked { .. }
+        ));
+        let said = helm.answer_petition(PetitionId(3), "ring").unwrap();
+        assert!(said.ends_with(&format!("{lone} runs on")), "{said}");
+        assert_eq!(news(&mut helm).unwrap(), format!("{lone} ran to its end"));
+        let e = l.execution(lone).unwrap();
+        assert_eq!(e.status, Status::Done);
+        assert_eq!(e.outcome.unwrap()["completion"]["return"], "ring");
+    }
+}

@@ -4,9 +4,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use theseus_ai::Message;
+use theseus_ai::{Message, ToolCallId};
 use theseus_crew::{Crew, CrewEvent, Role, Tally};
-use theseus_host::ledger::{DispatchDecision, Ledger, TaskId};
+use theseus_host::ledger::{DispatchDecision, Ledger, Petition, TaskId};
 use theseus_host::{declarations, host_api_hash};
 use theseus_loop::{Exit, LoopEvent, StopReason};
 
@@ -72,7 +72,7 @@ pub fn loop_event(event: &LoopEvent) {
 }
 
 /// How a crew's last run ended, in a line.
-fn ending(exit: &Exit) -> String {
+pub fn ending(exit: &Exit) -> String {
     match exit {
         Exit::Ended(StopReason::Concluded { call, value }) => {
             let report = &value["report"];
@@ -146,6 +146,14 @@ pub fn crew_event(event: &CrewEvent) {
     }
 }
 
+/// The open petition that `call` of the Task's last run waits on.
+pub fn waiting(ledger: &Ledger, task: TaskId, call: &ToolCallId) -> Option<Petition> {
+    let run = ledger.runs_of(task).ok()?.pop()?;
+    let execution = ledger.call_execution(run.id, &call.0).ok().flatten();
+    let open = ledger.open_petitions().unwrap_or_default();
+    open.into_iter().find(|p| Some(p.execution) == execution)
+}
+
 /// The end of `theseus run` or of one run resumed: how the Task's last run ended.
 pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     let Some(run) = ledger.runs_of(task).ok().and_then(|mut r| r.pop()) else {
@@ -153,17 +161,13 @@ pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     };
     let run = run.id;
     match exit {
-        Exit::Suspended { call } => {
-            let execution = ledger.call_execution(run, &call.0).ok().flatten();
-            let open = ledger.open_petitions().unwrap_or_default();
-            match open.iter().find(|p| Some(p.execution) == execution) {
-                Some(p) => println!(
-                    "⏸ {run} waits for the sovereign: {} asks {:?}\n  answer with: theseus answer {} \"<answer>\", then: theseus resume",
-                    p.id, p.question, p.id.0
-                ),
-                None => println!("⏸ {run} waits on {call}"),
-            }
-        }
+        Exit::Suspended { call } => match waiting(ledger, task, call) {
+            Some(p) => println!(
+                "⏸ {run} waits for the sovereign: {} asks {:?}\n  answer with: theseus answer {} \"<answer>\", then: theseus resume",
+                p.id, p.question, p.id.0
+            ),
+            None => println!("⏸ {run} waits on {call}"),
+        },
         Exit::Ended(StopReason::Stop) => {
             println!("■ {run} ended: the model stopped without a report")
         }
@@ -172,21 +176,28 @@ pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
 }
 
 pub fn tally(ledger: &Ledger, tally: &Tally) {
+    for line in tally_lines(ledger, tally) {
+        println!("{line}");
+    }
+}
+
+/// What one dispatch did, and what waits for the sovereign after it.
+pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
     let count = |d: DispatchDecision| tally.decided.iter().filter(|(_, x)| *x == d).count();
     if tally.decided.is_empty() && tally.sailed.is_empty() {
-        println!(
+        return vec![
             "nothing to dispatch: no proposed Task is ready, and no dispatched one has work left"
-        );
-        return;
+                .into(),
+        ];
     }
-    println!(
+    let mut lines = vec![format!(
         "dispatch: {} dispatched, {} asked, {} held, {} declined; {} crews came back",
         count(DispatchDecision::Dispatched),
         count(DispatchDecision::Asked),
         count(DispatchDecision::Held),
         count(DispatchDecision::Declined),
         tally.sailed.len()
-    );
+    )];
     let waiting: Vec<String> = ledger
         .open_petitions()
         .unwrap_or_default()
@@ -194,11 +205,12 @@ pub fn tally(ledger: &Ledger, tally: &Tally) {
         .map(|p| p.id.to_string())
         .collect();
     if !waiting.is_empty() {
-        println!(
+        lines.push(format!(
             "waiting for the sovereign: {} (see: theseus petitions)",
             waiting.join(", ")
-        );
+        ));
     }
+    lines
 }
 
 /// `theseus crew <role>`: the role, then the declarations its runs get, word for word. The

@@ -9,8 +9,10 @@ rust-version.workspace = true
 [dependencies]
 theseus-ai = { path = "../theseus-ai" }
 theseus-crew = { path = "../theseus-crew" }
+theseus-fantasy = { path = "../theseus-fantasy" }
 theseus-host = { path = "../theseus-host" }
 theseus-loop = { path = "../theseus-loop" }
+theseus-tui = { path = "../theseus-tui" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

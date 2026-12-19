@@ -1,25 +1,27 @@
+mod helm;
 mod logbook;
 mod print;
 mod why;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use clap::{Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
-use theseus_crew::{Crew, DispatchOptions, Failure, Observer, Order, Setup, Signal};
+use theseus_crew::{Crew, DispatchOptions, Observer, Order, Setup, Signal};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    Autonomy, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq,
+    Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq, Status,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
+use theseus_tui::{Palette, Renderer, TuiOptions};
 
 /// Which binary this is: the `binary` plank.
 pub const BINARY: &str = env!("THESEUS_GIT_SHA");
@@ -31,8 +33,9 @@ pub const BINARY: &str = env!("THESEUS_GIT_SHA");
     about = "An agent whose every action is a journaled script that traces back to its purpose."
 )]
 struct Cli {
+    /// Without one, on a terminal: `tui`.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
     /// Append every event (loop, engine and crew) to this file as a JSON line.
     #[arg(long, global = true)]
     events: Option<PathBuf>,
@@ -131,6 +134,42 @@ enum Command {
         #[command(subcommand)]
         action: Option<LogAction>,
     },
+    /// The bridge: watch the World, the Deck and the logbook live; set goals, dispatch, answer
+    /// petitions and ask for corrections from the Console.
+    Tui(TuiArgs),
+}
+
+#[derive(Args)]
+struct TuiArgs {
+    /// The crew role that works a goal typed in the Console (see `theseus crew`).
+    #[arg(long, default_value = "crew")]
+    role: String,
+    /// The Goal those Tasks serve. Default: the World's Vision itself.
+    #[arg(long)]
+    serves: Option<String>,
+    /// One model for every run the Console starts, as for `theseus run`. Default: the role's.
+    #[arg(long)]
+    model: Option<String>,
+    #[command(flatten)]
+    models: Models,
+    /// `/dispatch`: crews at sea at once.
+    #[arg(long, default_value_t = 4)]
+    max: usize,
+    /// `/dispatch`: the autonomy level (see `theseus dispatch`).
+    #[arg(long, default_value = "L1")]
+    autonomy: Autonomy,
+    /// aegean, labyrinth, minotaur, ariadne or athena.
+    #[arg(long)]
+    palette: Option<Palette>,
+    /// How the departure splash draws the scene: braille, block, ascii or silhouette.
+    #[arg(long)]
+    renderer: Option<Renderer>,
+    /// A still picture: no waves, stars or oars moving.
+    #[arg(long)]
+    no_motion: bool,
+    /// Open on the views, without the departure splash.
+    #[arg(long)]
+    no_splash: bool,
 }
 
 #[derive(Subcommand)]
@@ -194,8 +233,10 @@ impl Sink {
 
 type Shared = Arc<Mutex<Sink>>;
 
-fn lock(sink: &Shared) -> std::sync::MutexGuard<'_, Sink> {
-    sink.lock().unwrap_or_else(PoisonError::into_inner)
+/// A lock whose holder panicked still guards whole values: each holder writes whole lines and
+/// whole entries.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What a command prints for people besides the event stream.
@@ -254,11 +295,23 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
 }
 
 fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let command = match cli.command {
+        Some(command) => command,
+        None if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
+            let defaults =
+                TuiArgs::augment_args(clap::Command::new("tui")).try_get_matches_from(["tui"])?;
+            Command::Tui(TuiArgs::from_arg_matches(&defaults)?)
+        }
+        None => {
+            Cli::command().print_help()?;
+            return Ok(ExitCode::from(2));
+        }
+    };
     if let Some(dir) = cli.db.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
     let json_out = matches!(
-        &cli.command,
+        &command,
         Command::Run { output, .. } | Command::Resume { output, .. } | Command::Dispatch { output, .. }
             if output.json
     );
@@ -275,7 +328,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    match cli.command {
+    match command {
         Command::Run {
             goal,
             serves,
@@ -344,7 +397,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let id = engine.start(Launch {
                 code,
                 origin,
-                role: "operator".into(),
+                role: helm::OPERATOR.into(),
                 model: None,
                 run_id: None,
             })?;
@@ -352,6 +405,21 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Resume { models, output } => {
+            // A fantasy's practice run is never resumed: rerun on the waking engine below, it
+            // would perform for real what it only practiced. One a crash left behind is
+            // discarded first, without effects.
+            let stranded = Ledger::open(&cli.db)?.resumable()?;
+            if theseus_fantasy::Practice::open(&cli.db)?.discard_unfinished()? > 0 {
+                let ledger = Ledger::open(&cli.db)?;
+                for id in stranded {
+                    let e = ledger.execution(id)?;
+                    if e.status == Status::Failed
+                        && let Some(outcome) = e.outcome
+                    {
+                        print(id, serde_json::from_value(outcome)?);
+                    }
+                }
+            }
             let ledger = Ledger::open(&cli.db)?;
             let show = output.show(false);
             let setup = setup(&cli.db, models, observer(&sink, show));
@@ -384,14 +452,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .map_err(|_| format!("not a petition: {petition:?}"))?,
             );
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
-            engine.answer(id, &text)?;
-            let entry = engine
-                .ledger
-                .logbook(None)?
-                .into_iter()
-                .rfind(|e| e.cites == [Ref::Petition(id)] && e.call.is_none());
-            match entry {
-                Some(e) => println!("{id} answered; the captain's decision is {}", e.id),
+            match answer(&mut engine, id, &text)? {
+                Some(entry) => println!("{id} answered; the captain's decision is {entry}"),
                 None => println!("{id} answered"),
             }
             Ok(ExitCode::SUCCESS)
@@ -437,24 +499,57 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             action: Some(LogAction::Seal { date }),
             ..
         } => {
-            let ledger = Ledger::open(&cli.db)?;
-            let entries = ledger.logbook(Some(&date))?;
-            if entries.is_empty() {
-                return Err(Box::new(Failure(format!(
-                    "no logbook entries on {date}; nothing to seal"
-                ))));
-            }
-            let markdown = logbook::markdown(&date, &entries);
-            let mut canon = Canon::open(&cli.world)?;
-            let commit = canon.seal_logbook(date.parse()?, &markdown)?;
             println!(
-                "sealed {} entries at {}/logbook/{date}.md in commit {commit}",
-                entries.len(),
-                cli.world.display()
+                "{}",
+                logbook::seal(&Ledger::open(&cli.db)?, &cli.world, &date)?
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::Tui(args) => {
+            let helm = helm::Helm::new(
+                setup(&cli.db, args.models, observer(&sink, Show::Nothing)),
+                &cli.world,
+                sink.clone(),
+                helm::Orders {
+                    role: args.role,
+                    serves: args.serves,
+                    model: args.model,
+                    max: args.max,
+                    autonomy: args.autonomy,
+                },
+            );
+            let aboard = helm.aboard();
+            let mut opts = TuiOptions::new(&cli.db, &cli.world, Box::new(helm));
+            opts.palette = args.palette.unwrap_or(opts.palette);
+            opts.renderer = args.renderer.unwrap_or(opts.renderer);
+            opts.motion = !args.no_motion;
+            opts.splash = !args.no_splash;
+            theseus_tui::run(opts)?;
+            let at_sea = aboard.load(std::sync::atomic::Ordering::SeqCst);
+            if at_sea > 0 {
+                eprintln!(
+                    "theseus: {at_sea} voyage(s) still at sea stopped where they stood; `theseus resume` sails them on"
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
     }
+}
+
+/// `theseus answer`: the sovereign's answer reaches the petition, the parked call and the
+/// logbook in one transaction, the logbook line signed by the Captain. Returns that line.
+fn answer(
+    engine: &mut Engine,
+    petition: PetitionId,
+    text: &str,
+) -> theseus_host::ledger::Result<Option<EntryId>> {
+    engine.answer(petition, text)?;
+    Ok(engine
+        .ledger
+        .logbook(None)?
+        .into_iter()
+        .rfind(|e| e.cites == [Ref::Petition(petition)] && e.call.is_none())
+        .map(|e| e.id))
 }
 
 /// A run that ended for want of budget, by a provider failure, or by abort did not finish its

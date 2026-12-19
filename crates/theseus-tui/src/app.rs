@@ -8,13 +8,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
-use theseus_ledger::{EntryId, ExecutionId, PetitionId};
+use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
 
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::model::{self, Node, WatchGroup, WorldRow};
-use crate::reader::{Cite, Reader, Snapshot, Watch};
+use crate::reader::{Cite, Reader, Signer, Snapshot, Watch};
 use crate::why;
-use crate::{Bridge, TuiOptions};
+use crate::{Bridge, Reply, TuiOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -125,7 +125,12 @@ pub struct Tui {
 
 impl Tui {
     pub fn new(opts: TuiOptions) -> io::Result<Tui> {
-        let bundle = Bundle::load(&opts.world)?;
+        let bundle = Bundle::load(&opts.world).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("the World at {}: {e}", opts.world.display()),
+            )
+        })?;
         let mut tui = Tui {
             bridge: opts.bridge,
             palette: opts.palette,
@@ -212,6 +217,9 @@ impl Tui {
         if let Some(snap) = self.reader.poll() {
             self.snap = snap;
             self.reopen_why();
+        }
+        for news in self.bridge.news() {
+            self.hear(news);
         }
     }
 
@@ -304,7 +312,7 @@ impl Tui {
         }
         let prompt = self.console.prompt;
         let (said, reply) = match prompt {
-            Prompt::Say => (text.clone(), self.bridge.submit(&text)),
+            Prompt::Say => (text.clone(), self.say(&text)),
             Prompt::Answer(p) => (
                 format!("{p} answer: {text}"),
                 self.bridge.answer_petition(p, &text),
@@ -314,13 +322,9 @@ impl Tui {
                 self.bridge.request_correction(e, &text),
             ),
         };
+        self.console.transcript.push((Speaker::You, said));
+        self.hear(reply);
         let c = &mut self.console;
-        c.transcript.push((Speaker::You, said));
-        match reply {
-            Ok(r) if r.is_empty() => {}
-            Ok(r) => c.transcript.push((Speaker::Theseus, r)),
-            Err(e) => c.transcript.push((Speaker::Refused, e)),
-        }
         c.input.clear();
         c.cursor = 0;
         c.prompt = Prompt::Say;
@@ -329,6 +333,102 @@ impl Tui {
         }
         // The engine may have written already; show it now rather than at the next poll.
         self.refresh();
+    }
+
+    fn hear(&mut self, reply: Reply) {
+        let t = &mut self.console.transcript;
+        match reply {
+            Ok(r) if r.is_empty() => {}
+            Ok(r) => t.push((Speaker::Theseus, r)),
+            Err(e) => t.push((Speaker::Refused, e)),
+        }
+    }
+
+    /// `/why` the TUI answers itself, by going to the record; every other line goes to the
+    /// bridge.
+    fn say(&mut self, line: &str) -> Reply {
+        match line.strip_prefix("/why") {
+            Some(rest) if rest.is_empty() || rest.starts_with(' ') => self.why(rest.trim()),
+            _ => self.bridge.submit(line),
+        }
+    }
+
+    /// Shows where `target` came from: an execution or an open petition on the Deck with its why
+    /// chain, a logbook entry (or the Captain's decision on an answered petition) in the Log with
+    /// its first citation unfolded, a Task on the Thread, a concept in the World.
+    fn why(&mut self, target: &str) -> Reply {
+        let usage = "/why <exec/N | petition/N | log/N | task/N | concept>";
+        if target.is_empty() {
+            return Err(usage.into());
+        }
+        self.refresh();
+        match Cite::parse(target) {
+            Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => {
+                if !self.snap.execs.iter().any(|e| e.id == id) {
+                    return Err(format!("{id} is not on the Deck"));
+                }
+                self.view = View::Deck;
+                self.deck = Some(DeckKey::Exec(id));
+            }
+            Cite::Ref(Ref::Petition(id)) => {
+                let p = self.snap.petitions.iter().find(|p| p.id == id);
+                let Some(p) = p else {
+                    return Err(format!("{id} is not in the ledger"));
+                };
+                if p.answer.is_none() {
+                    self.view = View::Deck;
+                    self.deck = Some(DeckKey::Petition(id));
+                } else {
+                    let cite = Cite::Ref(Ref::Petition(id));
+                    let decision = self.snap.log.iter().find_map(|e| {
+                        let k = e.cites.iter().position(|c| *c == cite)?;
+                        (e.signer == Signer::Captain).then_some((e.id, k))
+                    });
+                    let (entry, k) = decision
+                        .ok_or_else(|| format!("{id} is answered, but no decision cites it"))?;
+                    self.show_entry(entry, k);
+                }
+            }
+            Cite::Ref(Ref::Log(id)) => {
+                if !self.snap.log.iter().any(|e| e.id == id) {
+                    return Err(format!("{id} is not in the logbook"));
+                }
+                self.show_entry(id, 0);
+            }
+            Cite::Task(id) => self.show_task(id)?,
+            Cite::Other(id) => {
+                if self.bundle.read(&id).is_none() {
+                    return Err(format!("{id}: no such record or concept; {usage}"));
+                }
+                self.view = View::World;
+                self.go_to_concept(&id);
+            }
+        }
+        self.focus = Focus::View;
+        Ok(String::new())
+    }
+
+    fn show_task(&mut self, id: TaskId) -> Result<(), String> {
+        if self.snap.task(id).is_none() {
+            return Err(format!("{id} is not in the ledger"));
+        }
+        self.view = View::Thread;
+        self.thread = Some(Node::Task(id));
+        Ok(())
+    }
+
+    /// The Log at `id`, in its watch, with its citation `cite` unfolded.
+    fn show_entry(&mut self, id: EntryId, cite: usize) {
+        let Some(e) = self.snap.log.iter().find(|e| e.id == id) else {
+            return;
+        };
+        self.view = View::Log;
+        self.log.watch = Some((e.day().to_owned(), e.watch));
+        self.log.entry = Some(id);
+        self.log.cite = cite;
+        self.log.open = Some((id, cite));
+        self.log.scroll = 0;
+        self.reopen_why();
     }
 
     // ── World ───────────────────────────────────────────────────────────────────

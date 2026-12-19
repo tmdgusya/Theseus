@@ -245,7 +245,7 @@ impl Why<'_> {
             self.field(
                 depth,
                 "run",
-                format!("none: {id} was started outside a run (theseus exec), so it serves no Task. The thread stops here."),
+                format!("none: {id} was started outside a run (by `theseus exec`, the bridge or a dream), so it serves no Task. The thread stops here."),
             );
             return Ok(());
         };

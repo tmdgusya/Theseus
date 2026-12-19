@@ -1,9 +1,13 @@
 //! The logbook as people read it (world/architecture/logbook.md §3), and as it is sealed into the
 //! Canon. Times are the ledger's, in UTC.
 
+use std::error::Error;
 use std::fmt::Write as _;
+use std::path::Path;
 
-use theseus_host::ledger::LogEntry;
+use theseus_crew::Failure;
+use theseus_host::canon::Canon;
+use theseus_host::ledger::{Ledger, LogEntry};
 
 const WIDTH: usize = 72;
 
@@ -98,4 +102,21 @@ pub fn markdown(date: &str, entries: &[LogEntry]) -> String {
         );
     }
     out
+}
+
+/// `theseus log seal`: renders `date`'s watches and seals them at `<world>/logbook/<date>.md`, in
+/// a commit of their own. A day is sealed once.
+pub fn seal(ledger: &Ledger, world: &Path, date: &str) -> Result<String, Box<dyn Error>> {
+    let entries = ledger.logbook(Some(date))?;
+    if entries.is_empty() {
+        return Err(Box::new(Failure(format!(
+            "no logbook entries on {date}; nothing to seal"
+        ))));
+    }
+    let commit = Canon::open(world)?.seal_logbook(date.parse()?, &markdown(date, &entries))?;
+    Ok(format!(
+        "sealed {} entries at {}/logbook/{date}.md in commit {commit}",
+        entries.len(),
+        world.display()
+    ))
 }

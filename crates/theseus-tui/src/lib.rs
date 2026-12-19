@@ -3,8 +3,9 @@
 //!
 //! The TUI only reads. It opens the ledger file read-only and polls it, reloads the Canon when its
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
-//! a message from the Console, an answer to a petition, a logbook correction) goes out through a
-//! [`Bridge`]; its effect comes back through the ledger the TUI polls.
+//! a command from the Console, an answer to a petition, a logbook correction) goes out through a
+//! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
+//! say about it later through [`Bridge::news`]. `/why` stays in the TUI: it only reads.
 //!
 //! ```no_run
 //! # use theseus_tui::{Bridge, Reply, TuiOptions};
@@ -45,13 +46,20 @@ pub type Reply = Result<String, String>;
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A line typed in the Console: a goal, a message to the Captain, or a slash command.
+    /// A line typed in the Console: a goal, or a slash command other than `/why`.
     fn submit(&mut self, line: &str) -> Reply;
     /// The sovereign answers an open petition.
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
-    /// engine appends a correction that points back at `entry`.
+    /// engine appends a correction that points back at `entry`. It is never signed by the Captain
+    /// (Logbook.tla: a correction is a crew entry, and the Captain signs only decisions).
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply;
+    /// What the engine has to say since the last call, oldest first: how work it took up earlier
+    /// ended. Asked at every poll. Most of that shows in the ledger too, but work that failed
+    /// before writing anything shows only here.
+    fn news(&mut self) -> Vec<Reply> {
+        Vec::new()
+    }
 }
 
 pub struct TuiOptions {
