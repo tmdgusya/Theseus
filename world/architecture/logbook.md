@@ -20,6 +20,14 @@ theseus:
 
 > The log is never erased. A wrong line gets a single strike-through, a correction, and a signature.
 
+## Status (build)
+
+As of commit `2d68708` (2026-12-19):
+
+- Built: the Ledger `logbook` table, append-only by trigger; `log.write` and `log.correct`, which refuse an entry without citations; `{ref.field}` placeholders filled from the cited record; engine-stamped signer, watch and dream mark; the Captain's entry, written in the same transaction as the Petition answer. `theseus log` prints the log, and `theseus log seal --date <day>` or `/log seal` in the TUI seals a day. [`spec/logbook-trace-check.sh`](../../spec/logbook-trace-check.sh) replays real logbooks against `Logbook.tla`.
+- Built differently: a correction from the TUI is not a Petition. §6 has the details.
+- Not built: sealing when a watch ends (sealing is a command), Herald watch summaries, Auditor sampling of entries, and engine-written position and weather lines. The Captain signs only Petition answers, because no approval or settings command exists yet. Dream entries come from `theseus-night`, which no command runs yet.
+
 ## 0. Why it is needed
 
 Theseus already has every record that tracing needs. But all of them are for machines.
@@ -105,7 +113,8 @@ declare const log: {
 The TUI's **Log** view becomes the **Logbook** view.
 - The left side lists watches (☀ day · ☾ night); the middle shows entries.
 - Select a citation and press `Enter` to expand that source's `theseus why` chain.
-- `c` sends a correction request as a Petition. Even the user cannot erase the log, but can correct it.
+- `c` asks for the text of a correction to the selected entry. Even the user cannot erase the log, but can correct it.
+  - Status (build): the design sent this request as a Petition. The build runs `log.correct` at once as an execution of role `operator`, so the correction is a new entry signed `operator` that points to the original (commit `cac4257`). The operator's correction is never signed by the Captain, because `CaptainNotForged` in `Logbook.tla` allows the Captain's signature only on the Captain's decisions.
 - When the user returns, the first screen is the log of the last night watch (the morning report).
 
 ## 7. What goes into the log

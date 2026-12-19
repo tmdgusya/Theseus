@@ -1,18 +1,130 @@
 # Theseus
 
-> If every part is replaced, is it still the same ship? — Ship of Theseus
+> If every part is replaced, is it still the same ship? (Ship of Theseus)
 
-Theseus is an autonomous AI agent. It takes the user's goal, builds a **World** for it, sets up the **Philosophy** that holds that World up,
-and grows an **Ontology** on top.
-Theseus builds the project in constant exchange with this knowledge. It keeps creating and tracking short- and long-term goals,
-and hands work to agents (the Crew) that it launches as a swarm.
-The user talks to Theseus through a TUI, watches the World grow, and shapes it with Theseus.
+Theseus is an autonomous AI agent. You give it a goal, and it works toward that goal inside a **World**: a Markdown knowledge bundle (the Canon) that holds the project's Philosophy, Ontology and goals. The model never calls tools one by one. It writes a TypeScript script, and every host call in that script goes through a journal in SQLite (the Ledger), so a non-idempotent effect never runs twice, even across a crash. Every execution, logbook line and spend row traces back through its Task to the World's Vision. The core protocols are written in TLA+ first, and the real binary's runs are replayed against those specs.
 
-## Current stage: designing the worldview
+## Build and run
 
-Before writing code, Theseus settles its own worldview.
-The design documents live in [`world/`](world/index.md). This directory is itself an **OKF 0.3 bundle**,
-in the same format as the World that Theseus will build for each project.
+`mise.toml` pins the Rust toolchain (`stable`). The workspace needs Rust 1.100 or later (edition 2024).
+
+```bash
+mise install
+cargo build                  # the binary is target/debug/theseus
+cargo run -p theseus -- --help
+```
+
+Try a run without a model provider. The commands below assume `target/debug` is on your `PATH`. A `mock:<file>` model plays canned turns from a JSON file. Each turn lists the scripts the model sends to its one tool, `run`:
+
+```bash
+cat > /tmp/turns.json <<'EOF'
+[{"run": ["await log.write({ kind: \"note\", text: \"Said hello.\", cites: [\"exec/1\"] });\nreport({ status: \"done\", summary: \"hello\" });"]}]
+EOF
+theseus run "Say hello" --model mock:/tmp/turns.json
+theseus log           # the logbook line the script wrote, signed by the crew role
+theseus why exec/1    # the execution, its journal, its spend, its Task and the thread to the Vision
+theseus budget        # today's spend by origin, role and model
+```
+
+By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in the current directory. From the repository root, the World is Theseus's own design bundle. Change them with `--world` and `--db`.
+
+For real models, define providers, models and aliases in `~/.config/theseus/models.toml`. The bundled catalog already knows the `anthropic`, `openai`, `openrouter` and `ollama` endpoints and their key variables (for example `ANTHROPIC_API_KEY`). Roles ask for the aliases `deep` and `fast`.
+
+```toml
+[providers.anthropic.models."claude-opus-5-5"]
+context_window = 1000000
+max_output = 128000
+pricing = { input = 4.0, output = 20.0, cache_read = 0.2, cache_write = 5.0 }
+
+[aliases]
+deep = "anthropic/claude-opus-5-5"
+fast = "anthropic/claude-opus-5-5"
+```
+
+To cap spend, add a `[budget]` table to `.theseus/config.toml` (beside the Ledger, or pass `--config`). Each cap takes `tokens`, `cost` in USD, or both:
+
+```toml
+[budget]
+daily = { tokens = 2000000, cost = 20.0 }
+task = { cost = 5.0 }
+run = { tokens = 400000 }
+```
+
+## Commands
+
+Every command takes `--world`, `--db`, `--config` and `--events <file>` (every event as a JSON line). Run `theseus <command> --help` for the rest.
+
+| Command | What it does |
+|---|---|
+| `theseus tui` | Opens the bridge: the World, Thread, Deck and Log views and the Console. A bare `theseus` on a terminal does the same. In the Console, a plain line sets a goal for the crew. `/dispatch` and `/log seal [YYYY-MM-DD]` work as on the command line, and `/why <ref>` opens the record in its view. |
+| `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
+| `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy L0\|L1\|L2` (default L1). |
+| `theseus crew [role]` | Lists the roles: what each may call, its models, its turn budget, and where it is defined. |
+| `theseus petitions` | Lists the Petitions waiting for you. |
+| `theseus answer <petition> <text>` | Answers a Petition. The decision goes into the logbook, signed `captain`. |
+| `theseus resume` | Continues every run that has not ended, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
+| `theseus exec <file>` | Runs a TypeScript file as one execution, outside any run. |
+| `theseus why <ref>` | Follows `exec/N`, `exec/N#SEQ`, `petition/N` or `log/N` back to its purpose; `<plank>@vN` (e.g. `procedure/honestSh@v1`) traces an applied plank back through its improvement, gates and rehearsals to the waking runs that motivated it. |
+| `theseus budget` | Prints the budgets in force and a day's spend (`--date`) by origin, role and model. |
+| `theseus log` | Prints the logbook (`--date`). `theseus log seal --date <YYYY-MM-DD>` seals that day into `<world>/logbook/<date>.md`. |
+| `theseus dream now\|off\|on\|status` | Orders the dream keeper: sleep now (and wait for the morning report), stop or resume dreaming, or show its state, pressure and dream budget. If another process keeps the ship, the order goes to it through the ledger. |
+| `theseus watch` | Keeps the ship headless: runs the dream keeper and a dispatch round every `--every` seconds (default 600), and takes `theseus dream` orders from other processes. |
+
+## Crates
+
+- `theseus`: the binary and its commands, the TUI's `Helm` bridge, `why`, `budget` and logbook printing.
+- `theseus-ai`: the provider-agnostic LLM layer. Two streaming adapters (`anthropic-messages`, `openai-completions`) and a deterministic `mock`, a TOML model catalog, and aliases.
+- `theseus-loop`: the code-mode agent loop. The model's only tool is `run(code)`. Its semantics are `spec/AgentLoop.tla`.
+- `theseus-script`: strips TypeScript types with oxc and runs each execution in a fresh QuickJS runtime, with time and randomness routed through the journal.
+- `theseus-host`: the host API registry (one table makes both the functions and the `.d.ts` the model sees), effect grades, the journal protocol, replay, and policy.
+- `theseus-ledger`: SQLite for executions, journal, runs, Tasks, Petitions, logbook, spend and budgets. Append-only tables are enforced by triggers.
+- `theseus-canon`: parses and validates the OKF bundle, follows the Thread up to the Vision, and implements `Canon.tla`'s propose, approve, inscribe and verify.
+- `theseus-crew`: roles as Markdown data with least-privilege grants, crew runs that fall back across models, and the swarm dispatcher (`spec/Dispatch.tla`).
+- `theseus-tui`: the ratatui bridge and the black-sail art (braille, block, ASCII and silhouette renderers, five palettes).
+- `theseus-dream`: the sleep scheduler (`spec/Dreaming.tla` transcribed), the dream phases Replay, Abstract and Anticipate, and the morning report.
+- `theseus-fantasy`: practice tasks made by faulting one host result of a real execution, admitted only when their oracle discriminates (`spec/Fantasy.tla`).
+- `theseus-improve`: self-improvement as an event-sourced store with gates (canary, exam, tests, TLC, auditor), apply, watch, rollback and lineage (`spec/SelfImprove.tla`). It is keel.
+- `theseus-night`: one night. It joins dream, fantasy and improve: Rehearse proposes and gates candidates, and Apply lands them once nobody sails.
+
+## Verification
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+spec/check.sh                 # TLC on all 12 models
+spec/trace-check.sh           # the real binary against Journal.tla
+spec/logbook-trace-check.sh   # the real binary against Logbook.tla
+spec/loop-trace-check.sh      # the real binary against AgentLoop.tla
+spec/dispatch-trace-check.sh  # the real binary against Dispatch.tla
+scripts/validate-world.py     # the OKF bundle under world/
+```
+
+The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
+
+- `spec/check.sh` model-checks the 8 protocol specs and the 4 `*Trace.tla` modules with their sample traces. All 12 passed on 2026-12-19.
+- The four trace checks run the real `theseus` binary through scenarios with a crash injected at every event, export what happened as traces, and have TLC replay each trace with the spec's own actions. Every check also keeps a list of known gaps that TLC must keep rejecting. All four lists are empty now. The logbook, loop and dispatch checks each found real bugs, and those bugs are fixed. See [`spec/README.md`](spec/README.md) for what each one catches.
+- Model-based tests tie the night specs to the code. A BFS of the dream scheduler reaches exactly TLC's 1,078 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (`spec/trace-check.sh` only), and `world` (`scripts/validate-world.py`). The logbook, loop and dispatch trace checks run locally only.
+
+## Not built yet
+
+The design in [`world/`](world/index.md) is larger than the build. These parts are designed but not built:
+
+- **Keypress presence.** The dream keeper learns you are aboard from console actions (a goal, an answer, a correction) and that you left after five idle minutes, not from every keypress. Crews started by `theseus run`/`theseus dispatch`, or from a second TUI while another process keeps the ship, are not gated by the keeper.
+- **The cultivation loop.** There is no Captain state machine (the planned `theseus-captain` crate) and no Genesis conversation. Sense, Orient, Chart, Review and Inscribe do not run on their own. Dispatch runs when you call `theseus dispatch` or `/dispatch`.
+- **Inscribe.** Crews record Proposals with `canon.propose`, but no command or Console action approves or inscribes them. The only command that writes to the Canon is `theseus log seal`.
+- **The Index.** There is no derived SQLite index (graph tables, full-text search, embeddings) and no `theseus reindex`.
+- **Host API.** `web.*`, `canon.history`, `model.ask` for crews, and `procedures.*` are not bound. The `guarded` policy exists in `theseus-host`, but no option selects it.
+- **Run modes.** There is no `theseus rpc`. `--print` and `--json` are options of `run`, `dispatch` and `resume`.
+- **TUI commands.** `/genesis`, `/goal`, `/history`, `/autonomy`, `/reindex` and `/improve` are not built (`/dream now|off|on` is), and the TUI has no Proposal review.
+- **Hull mode.** Nothing sets the self-improvement hull mode yet (`/improve hull auto` or `self_improve.hull`).
+
+Each design page in `world/architecture/` has a "Status (build)" section that lists what differs from the build.
+
+## Design
+
+The design documents live in [`world/`](world/index.md). The directory is an **OKF 0.3 bundle**, in the same format as the World that Theseus builds for each project.
 
 | Area | Documents |
 |---|---|
@@ -24,10 +136,10 @@ in the same format as the World that Theseus will build for each project.
 
 ## Key decisions
 
-- **Canon = OKF bundle + git.** Markdown that people and agents read together is the source of truth. The git history becomes the record of the ship's plank replacements.
-- **Ledger = SQLite.** Fast-changing task, run, and event state stays out of Canon.
-- **Index = derived data.** Graph edges, full-text search, and embeddings can be rebuilt from Canon at any time.
+- **Canon = OKF bundle + git.** Markdown that people and agents read together is the source of truth. The git history is the record of the ship's plank replacements.
+- **Ledger = SQLite.** Fast-changing Task, run, journal and spend state stays out of the Canon.
+- **Index = derived data.** Graph edges, full-text search and embeddings can be rebuilt from the Canon at any time. Not built yet.
 - **The formal spec is the foundation.** Core protocols are written in TLA+ first, checked with TLC, then implemented. Charter articles are invariants of the spec.
-- **Execution is YOLO.** No sandbox, no per-action approval, no confirmation of external actions. Safety comes from a formally verified skeleton (budget, abort, no re-execution). For users who want confirmations there is a `guarded` mode.
-- **The Harness Engine is provider-agnostic.** It is built directly in Rust and split into `ai → agent → app` layers, like pi. The Charter is enforced through hooks.
-- **Typed relations live under the OKF extension key `theseus:`.** OKF links carry no type, so an extension key is used. OKF requires unknown keys to be preserved, so this does not break the standard.
+- **Execution is YOLO.** No sandbox, no per-action approval, no confirmation of external actions. Safety comes from a verified skeleton: budgets, abort, and no re-execution of a non-idempotent effect.
+- **The Harness Engine is provider-agnostic.** It is built in Rust and split into layers like pi: `theseus-ai`, then `theseus-loop`, then the binary. The Charter is enforced by policy on every host call.
+- **Typed relations live under the OKF extension key `theseus:`.** OKF links carry no type, so an extension key holds them. OKF requires unknown keys to be preserved, so this does not break the standard.

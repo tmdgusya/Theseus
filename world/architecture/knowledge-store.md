@@ -22,6 +22,14 @@ theseus:
 
 This is the Decision that implements the [Ship of Theseus](../philosophy/ship-of-theseus.md) and [Ariadne's Thread](../philosophy/ariadnes-thread.md).
 
+## Status (build)
+
+As of commit `2d68708` (2026-12-19):
+
+- Canon: built in `theseus-canon`. It parses and validates the bundle, follows the Thread in memory, and implements propose, approve, inscribe and verify. Verifiers come from commit trailers, so a content change voids old verifications. Only `theseus log seal` writes to the Canon from a command.
+- Index: not built. There are no `nodes`, `edges`, FTS5 or vector tables and no `theseus reindex`.
+- Ledger: built in `theseus-ledger` with different tables. The Ledger holds `tasks`, `task_deps`, `runs`, `run_calls`, `session_entries`, `executions`, `journal`, `petitions`, `proposals`, `dispatches`, `memo`, `logbook`, `spend` and `budgets`. Triggers enforce the append-only rules. There is no `events` table. Budgets cap spend per UTC day, per Task and per run, not per World or Voyage. Proposals wait in `proposals`, because nothing inscribes them yet. The night crates keep their own tables in the same file (`dream_*`, improvements, exam runs, planks, fantasies).
+
 ```
                  ┌────────────────────────────────────────────────┐
   people, LLMs ◀▶│ CANON   OKF 0.3 Markdown bundle + git          │  slow memory · source of truth

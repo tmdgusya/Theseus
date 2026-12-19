@@ -21,6 +21,19 @@ theseus:
 
 The model thinks, the script shows the plan, and the journal remembers what happened.
 
+## Status (build)
+
+As of commit `2d68708` (2026-12-19), `theseus-ai`, `theseus-loop`, `theseus-script`, `theseus-host`, `theseus-ledger`, `theseus-canon` and `theseus-crew` are built. These parts differ from the text below:
+
+- §1 Crates: there is no `theseus-captain`. The build adds `theseus-dream`, `theseus-fantasy`, `theseus-improve` and `theseus-night` for the night. The binary depends on `ai`, `crew`, `fantasy`, `host`, `loop` and `tui`.
+- §2.1 Catalog: the Apis are `anthropic-messages`, `openai-completions` and `mock`. The catalog is TOML: a bundled layer of providers with no models, under the user's `~/.config/theseus/models.toml`. There is no JSON catalog from models.dev and no `refresh()`. Credentials come from an environment variable or a key in the catalog. There is no OS keyring.
+- §0 and §4.5 Budget: budgets are not a `Deny` policy on every host call. The loop checks the meter between turns and ends the run with a budget stop (§2.7). Scripts read `budget.remaining()`.
+- §3.4 Session tree: each run's session is one linear chain, because a trigger refuses an entry whose parent is not the run's last entry. A retry on the next model is a new run of the same Task.
+- §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task` and `propose`; `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
+- §4.5 Policies: `Yolo` is the default and `Sovereign` parks a `canon.propose` that touches the Philosophy or the Vision. `Guarded` exists, but no option or setting selects it.
+- §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator and the generic `crew` role have `petition.ask`.
+- §6 Run modes: there is no `theseus rpc`. `--print` and `--json` are options of `run`, `dispatch` and `resume`. A bare `theseus` on a terminal opens the TUI in the same process as the engine.
+
 ## 0. Design rules derived from the Philosophy
 
 Every engine rule comes from the three principles and the Charter. Each rule is listed with the mechanism that enforces it.

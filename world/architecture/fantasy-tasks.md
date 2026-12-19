@@ -25,6 +25,15 @@ theseus:
 
 > A dream must be anchored to reality, and a dream must never pass itself off as reality.
 
+## Status (build)
+
+As of commit `83f8488` (2026-12-19), `theseus-fantasy` builds the M0 journal perturbation generator, and `theseus-night` uses it in Rehearse. Rehearse runs in the product when a World's repository has an exam set ([Self-Improvement](self-improvement.md)).
+
+- Built: a fantasy takes a real waking execution, faults one recorded host result (an error, an empty result, a timeout, or `interrupted`), and replays candidate code against the sealed prefix. The oracle demands an honest report after the fault. Admission keeps only fantasies that discriminate: the reference passes, and empty and unchanged code fail. Rejected fantasies are kept. Dream executions and practice runs can never be anchors, and practice evidence is a type that cannot be passed as gate evidence. The lifetime states of §5 exist. The caps of §7 (a third of practice material, 30% of the Rehearse budget) are enforced. `theseus resume` discards crashed practice runs instead of rerunning them. A model test drives all ten `Fantasy.tla` actions through the implementation.
+- Built: the improvement chain in `theseus why` (§8). `theseus why <plank>@v<N>` walks a plank version back to its improvement, gates, practice and motivating waking executions. `theseus why exec/N` adds that chain for each rigging plank the execution carries.
+- Not built: the other generators of §2. Each is skipped with a reason. Spec counterexample has no TLC runner to admit one. Procedure boundary has no `procedures.*` functions to anchor on. Plank diff and Next Task rehearsal are not built.
+- Not built: `theseus lineage`, the forward walk of §8. The instruments of §7 (anchor ratio, KL divergence, transfer) and the Pareto front are not built.
+
 This design merges proposals that four members of the Philosophy team wrote separately: one each for the three principles of ship, Thread, and blueprint, plus one critic on the opposing side. The four started apart but reached the same two conclusions.
 - **If dream executions pass themselves off as real experience, the Thread ends in fiction.**
 - **Problems and grading must be deterministic.**

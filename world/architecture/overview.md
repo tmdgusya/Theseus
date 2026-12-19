@@ -25,6 +25,15 @@ theseus:
 
 The visualization is in [`docs/architecture.html`](../../docs/architecture.html). No component exists that the principles cannot explain.
 
+## Status (build)
+
+As of commit `2d68708` (2026-12-19):
+
+- Built: Bridge (`theseus tui`, and `--print` and `--json` on `run`, `dispatch` and `resume`), Crew (roles and the dispatcher), Harness (`theseus-ai`, `theseus-loop`, `theseus-script`, `theseus-host`), Memory (Canon and Ledger), and Blueprint (12 TLC models and four trace checks that replay real runs).
+- Not built: the Captain layer. There is no cultivation-loop state machine and no `theseus-captain` crate, so Dispatch runs only when the user calls it. The Index is not built. The `rpc` mode is not built. On the Recording path, Proposals stop at the Ledger, because nothing approves or inscribes them yet.
+- Built differently: the TUI does not subscribe to an event stream. It polls the Ledger over a read-only connection, so it shares no state with the engine (commit `cec4b80`). The `--events <file>` option writes every loop, engine and crew event as a JSON line, and the trace checks export traces from test scenarios.
+- Not in the table: the night. Dreaming, fantasy practice and self-improvement are the crates `theseus-dream`, `theseus-fantasy`, `theseus-improve` and `theseus-night`. They are tested libraries that no command runs yet.
+
 ## Seven layers
 
 | Layer | What | Thread (unit of tracing) | Plank (what can be replaced) | Details |

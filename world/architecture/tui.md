@@ -17,6 +17,15 @@ theseus:
 
 The TUI has two purposes: let the user **watch the worldview grow**, and **design it together** with Theseus.
 
+## Status (build)
+
+As of commit `83f8488` (2026-12-19), `theseus tui` (or a bare `theseus` on a terminal) opens the World, Thread, Deck and Log views and the Console on the real Ledger and World.
+
+- Built: Petition cards with `y` `n` `e` `d`; the Log view by watch, with `Enter` on a citation; corrections with `c` (see [Logbook §6](logbook.md)); the departure splash with four renderers and five palettes; the emblem that moves only while work runs. The TUI reads the Ledger over a read-only connection and polls it, so it shares no state with the engine.
+- Console commands that exist: a plain line sets a goal (a new Task, run by the role from `--role`), `/dispatch`, `/why <exec/N | petition/N | log/N | task/N | concept>`, `/log seal [YYYY-MM-DD]`, `/dream` (where the keeper stands), `/dream now|off|on`, and `/help`.
+- The keeper: the TUI keeps the ship while it is open, unless another process holds the keeper lock ([Dreaming](dreaming.md)). The Console prints what the keeper says: its notes at start, a dream's waking, and a dream that gave way. When another process keeps the ship, the Console says `<holder> keeps this ship: it dreams and gates crews; /dream goes to it`, and `/dream now|off|on` is sent to that keeper as an order. Using the Console, answering a Petition, or asking for a correction tells the keeper that the sovereign is aboard. After 5 minutes with none of these, it hears that they left.
+- Not built: `/genesis`, `/goal` (a plain line does this), `/history`, `/autonomy` (use `--autonomy`), `/reindex`, Proposal review, Canon change history and git diffs in the Log view, and the Genesis sequence that builds the ship. The `ui.motion` setting is the `--no-motion` option. Since `d6e5c8b` the header meters today's spend against the daily cap (a bar only when a cap is set; dream spend marked ☾; red only when the cap is reached), and the Deck shows spend per execution, run and Task and why a run stopped for budget.
+
 ## Layout
 
 ```
@@ -47,7 +56,7 @@ The TUI has two purposes: let the user **watch the worldview grow**, and **desig
 |---|---|
 | **World** | Philosophy, Ontology (Kind tree, instances), concept details and relations. Move between concepts by following relations |
 | **Thread** | The Vision ▸ Epoch ▸ Voyage tree, progress, broken Threads, Risk markers |
-| **Deck** | Ledger: what needs you first, each Petition a card with its whole question; then running Crews, the Task queue, Proposals awaiting review. Budget joins once the ledger meters spend |
+| **Deck** | Ledger: what needs you first, each Petition a card with its whole question; then running Crews, the Task queue, Proposals awaiting review. Spend per execution, run and Task, and budget stops |
 | **Log** | [Logbook](logbook.md): entries by watch (☀ day · ☾ night). Press `Enter` on a citation to expand the `theseus why` chain. Canon change history and git diffs (plank replacements) are also shown here |
 | **Console** | Always-on chat pane at the bottom. Design and give commands in natural language |
 

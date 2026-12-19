@@ -18,11 +18,21 @@ theseus:
 
 This is how [Daedalus' Blueprint](../philosophy/daedalus-blueprint.md) is implemented. The specs live in [`spec/`](../../spec/README.md) at the repository root.
 
+## Status (build)
+
+As of commit `2d68708` (2026-12-19), `spec/check.sh` checks 12 models: the 8 specs marked passed below and 4 `*Trace.tla` modules. All 12 pass. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
+
+- Corrected in the catalog: `Dispatch.tla` was planned and is now built and checked, with 9 mutations caught (commit `69e39c5`). Its row now names Charter Articles 1 and 5, as the spec does, in place of Article 6. `AgentLoop.tla` gained `Conclude` and `SpendExhausted`, and `AgentLoop.cfg` now reaches 2,642 states. The extended-model count of 519,282 states predates both actions and was not measured again.
+- Trace validation is built differently from §3. There is no Ledger `events` table. Four scripts drive the real binary through test scenarios with a crash injected at every event, export each run as a trace, and have TLC replay it in a `*Trace.tla` module: `trace-check.sh` (Journal), `logbook-trace-check.sh`, `loop-trace-check.sh` and `dispatch-trace-check.sh`. Each keeps a list of known gaps that TLC must keep rejecting. A gap that starts to pass fails the check until its scenario moves to the passing list. The lists are empty now. The loop, logbook and dispatch checks found four real bugs, and all four are fixed.
+- `Dreaming.tla`, `Fantasy.tla` and `SelfImprove.tla` are tied to code by model-based tests instead of trace checks.
+- CI runs `spec/check.sh` and `spec/trace-check.sh` on every push. The other three trace checks run locally only.
+- `Thread.tla`, `Petition.tla` and `Ledger.tla` are still planned. The Logician role exists, but no World has used it to attach `verified: process:tlc` yet.
+
 ## 1. Spec catalog
 
 | Module | What it formalizes | Charter | Status |
 |---|---|---|---|
-| `AgentLoop.tla` | The `theseus-loop` loop (turns, result pairing, steering, abort, budget) | Articles 3·5·6 | ✅ TLC passed (base model 2,462 states, extended model 519,282 states) |
+| `AgentLoop.tla` | The `theseus-loop` loop (turns, result pairing, steering, abort, a script's report ending the loop, budget) | Articles 3·5·6 | ✅ TLC passed (2,642 states) |
 | `Journal.tla` | Code mode durable execution: intent → effect → outcome, replay after a crash, park | Articles 1·3·4·5·6 | ✅ TLC passed (17,821 states, 4 mutations caught) |
 | `Logbook.tla` | Logbook: provenance citations, dream marking, no forged Captain signatures, corrections are appended, Captain decisions recorded | Articles 1·2·3·5 | ✅ TLC passed (1,612,416 states, 6 mutations caught) |
 | `Fantasy.tla` | Fantasy tasks and lineage: real anchors, a dream never becomes knowledge, a gate, or a motive, oracle discrimination, immutable lineage | Articles 2·4·8 | ✅ TLC passed (659,749 states, 8 mutations caught) |
@@ -30,7 +40,7 @@ This is how [Daedalus' Blueprint](../philosophy/daedalus-blueprint.md) is implem
 | `SelfImprove.tla` | Self-improvement: rigging, hull, keel, gates, hull mode, regression rollback | Articles 1·3·4·7·8 | ✅ TLC passed (104,120 states, 5 mutations caught) |
 | `Canon.tla` | Proposal → approval → Inscribe → verification | Articles 1·3·4 | ✅ TLC passed (113,940 states) |
 | `Thread.tla` | Goal graph: no orphans; when a parent is deprecated, children are propagated to review | Article 2 | Planned |
-| `Dispatch.tla` | Swarm: DAG dependencies, concurrency limits, provider fallback, retries | Article 6 | Planned |
+| `Dispatch.tla` | Swarm: DAG dependencies, concurrency limits, autonomy gates, provider fallback, retries, a crash mid-swarm | Articles 1·5 | ✅ TLC passed (84,742 states, 9 mutations caught) |
 | `Petition.tla` | Pause and resume while awaiting approval, crash recovery, no lost responses | Article 1 | Planned |
 | `Ledger.tla` | Event persistence barrier, no re-execution after a crash (especially important under YOLO) | Articles 3·5 | Planned |
 

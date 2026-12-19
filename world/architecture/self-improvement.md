@@ -19,6 +19,19 @@ theseus:
 Theseus tends itself the way it tends the user's World. It treats itself as **a World called Theseus**.
 The same Canon governance, the same Ledger, and the same spec discipline apply. The only difference is the layers that decide what it may change on its own.
 
+## Status (build)
+
+As of commit `83f8488` (2026-12-19), `theseus-improve` builds the cycle, and `theseus-night` runs it inside a dream. The keeper of [Dreaming](dreaming.md) runs that dream in the product.
+
+- Built: the layer comes from the change itself. Paths are parsed as `git apply -p1` does, and the gate checks the candidate commit's touched paths again. Rigging applies after its gates as a new plank version. Hull asks the sovereign unless the hull mode is `auto`, and keel always asks. Hull and keel land on a dedicated git line, never on the sovereign's checkout. The watch compares real runs before and after, and rolls a regression back as a new plank with the history kept. `lineage()` walks a plank version back to its improvement, gates, practice and motivating executions, and `theseus why <plank>@v<N>` (such as `procedure/guard@v1`) prints it. The sovereign is asked once per gate, even across crashes.
+- Gates as built: rigging passes canary, exam and auditor. Hull and keel pass canary, exam, tests (`cargo test --workspace`), TLC (`spec/check.sh`) and auditor. The canary gate is the exam leak check of [Fantasy Tasks & Lineage §6](fantasy-tasks.md): a hit quarantines the candidate. The exam returns scalars only.
+- What the Shipyard needs: the exam set is `keel/exam/*.json` in the git repository the World lives in, and hull changes land on that repository's `theseus/hull` branch. Without the exam set, the night rehearses nothing. Without the branch, hull changes cannot be gated. The keeper says which is missing in a note at start.
+- The auditor: the crew `auditor` role reviews each candidate on the first of its models whose provider differs from the candidate author's. The review is a dream execution of its own in the dream's run, with its prompt, answer and spend in the Ledger, and the gate cites it. With no such model, the improvement's gates wait.
+- Rigging in force: applied `procedure/*` planks and the `prompt/<role>` plank of a run's role are stamped into the planks of every waking execution. The procedures' text is prepended to each crew script and to the script of `theseus exec`, and a crew's model sees it among its declarations. The `prompt/<role>` text replaces the role's own prompt. `theseus why exec/N` shows the lineage of each rigging plank an execution carries.
+- Built differently: an Improvement is not a Canon concept. It is an append-only event log in the Ledger file, folded into a stage, so that `SelfImprove.tla`'s enabling conditions live in one place (commit `322b1e6`). A 10,000-step refinement test checks that the store accepts a step exactly when the spec enables it, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- Built differently: a procedure is script text declared ahead of each script, not a `procedures.*` host function (§3).
+- Not built: anything that sets the hull mode. The store accepts only the sovereign's own act, but neither `/improve hull auto` nor `self_improve.hull` exists, so the mode stays `sovereign`. Rigging does not consume `host-api/*` planks. An improvement left waiting for an auditor is not gated again by a later night. Crews that `theseus run` or `theseus dispatch` start do not ask the keeper before they sail, and neither do crews from a second TUI while another process keeps the ship, so planks can change under them. Observation after the cultivation loop's Review does not exist, because the loop is not built.
+
 ## 1. Layers
 
 ```
