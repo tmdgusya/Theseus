@@ -1,0 +1,25 @@
+[package]
+name = "theseus-improve"
+description = "Self-improvement: Improvement records, gates, apply, watch, rollback and lineage (spec/SelfImprove.tla, spec/Fantasy.tla)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+theseus-host = { path = "../theseus-host" }
+theseus-ledger = { path = "../theseus-ledger" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[features]
+# Deliberately injected bugs for the model-based test (tests/model.rs). Each one must make that test
+# fail; `mutants.sh` checks that. Never enable them in a build.
+mutant-keel-like-hull = []
+mutant-self-promote = []
+mutant-skip-gates = []
+
+[lints]
+workspace = true

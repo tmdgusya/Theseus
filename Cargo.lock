@@ -2989,8 +2989,10 @@ dependencies = [
  "tempfile",
  "theseus-ai",
  "theseus-crew",
+ "theseus-fantasy",
  "theseus-host",
  "theseus-loop",
+ "theseus-tui",
  "tokio",
 ]
 

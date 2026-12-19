@@ -1,0 +1,767 @@
+//! End to end, on a temporary git repository and ledger: real executions through the host
+//! engine, a real exam set in the repository's keel, real `cargo test` and real TLC in the
+//! candidate's worktree, real petitions answered the way the TUI answers them.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+
+use serde_json::{Value, json};
+use theseus_host::ledger::{ExecutionId, Ledger, NewExecution, Origin, PlankSet, Ref, Status};
+use theseus_host::{Engine, Grant, Launch};
+use theseus_improve::{
+    Advance, AuditorVerdict, Change, Error, ExamScore, ExamSet, GateKind, GateOutcome, Gates,
+    HullMode, ImprovementId, Layer, Metrics, Patch, PlankRef, Proposal, Purpose, Refusal,
+    Rejection, Repo, RiggingPlank, ScriptExaminee, Shipyard, SovereignAct, Stage, Store, Watch,
+    WatchPolicy, lineage, planks_of, procedures,
+};
+
+const V1: &str =
+    r#"function slug(t: string): string { return t.toLowerCase().split(" ").join("-"); }"#;
+const V2: &str = r#"function slug(t: string): string { return t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""); }"#;
+const LINE: &str = "theseus/hull";
+
+/// The exam set: three items with their canaries. Item ids and tasks must never reach the
+/// proposer.
+const EXAM: [(&str, &str, &str, &str); 3] = [
+    (
+        "q-7f3a",
+        "THESEUS-EXAM-CANARY-q7f3a-5b0d2e61",
+        "Rock & Roll: Live!",
+        "rock-roll-live",
+    ),
+    (
+        "q-91c2",
+        "THESEUS-EXAM-CANARY-q91c2-8e44a07c",
+        "Edge, Case",
+        "edge-case",
+    ),
+    (
+        "q-0d4e",
+        "THESEUS-EXAM-CANARY-q0d4e-21f9c3b8",
+        "Calm Seas",
+        "calm-seas",
+    ),
+];
+
+struct World {
+    _dir: tempfile::TempDir,
+    repo: PathBuf,
+    db: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Process::new("git")
+        .args([
+            "-c",
+            "user.name=Sovereign",
+            "-c",
+            "user.email=s@localhost",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A repository with a tiny crate, the real `spec/check.sh` and `spec/SelfImprove.*`, and the
+/// exam set under `keel/exam/`; line `theseus/hull` at its first commit, `main` checked out.
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let write = |path: &str, text: &str| {
+        let p = repo.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    );
+    write(
+        "src/lib.rs",
+        "pub fn greet(name: &str) -> String {\n    format!(\"hello {name}\")\n}\n\n#[test]\nfn greets() {\n    assert_eq!(greet(\"sea\"), \"hello sea\");\n}\n",
+    );
+    write(".gitignore", "target/\n");
+    let spec = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec");
+    std::fs::create_dir_all(repo.join("spec")).unwrap();
+    for file in ["check.sh", "SelfImprove.tla", "SelfImprove.cfg"] {
+        std::fs::copy(spec.join(file), repo.join("spec").join(file)).unwrap();
+    }
+    for (id, canary, title, expect) in EXAM {
+        let task = format!("return slug({});", Value::from(title));
+        write(
+            &format!("keel/exam/{id}.json"),
+            &json!({ "canary": canary, "task": task, "expect": expect }).to_string(),
+        );
+    }
+    git(&repo, &["init", "--quiet", "-b", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "the ship as built"]);
+    git(&repo, &["branch", LINE]);
+    let db = dir.path().join("ledger.db");
+    World {
+        _dir: dir,
+        repo,
+        db,
+    }
+}
+
+fn shipyard(w: &World) -> Shipyard {
+    let store = Store::open(&w.db).unwrap();
+    let exam = ExamSet::load(&w.repo.join("keel/exam")).unwrap();
+    let examinee = ScriptExaminee::open(&w.db, binary("e2e")).unwrap();
+    let mut yard = Shipyard::new(store, exam, Box::new(examinee));
+    yard.repo = Some(Repo::new(&w.repo, LINE));
+    yard.watch = WatchPolicy {
+        runs: 3,
+        tolerance: 0.1,
+        floor: 0.5,
+    };
+    yard
+}
+
+fn binary(sha: &str) -> PlankSet {
+    PlankSet(BTreeMap::from([("binary".to_owned(), sha.to_owned())]))
+}
+
+/// An execution through the host engine on the rigging planks in force, as a launcher stamps
+/// them: the procedures declared ahead of the script.
+fn run(
+    yard: &Shipyard,
+    origin: Origin,
+    texts: &BTreeMap<String, String>,
+    script: &str,
+) -> ExecutionId {
+    let mut engine = Engine::new(Ledger::open(yard.store.path()).unwrap());
+    engine.grant = Grant::only(std::iter::empty::<&str>());
+    engine.planks = binary("e2e");
+    engine
+        .planks
+        .0
+        .extend(yard.store.active_planks().unwrap().0);
+    let id = engine
+        .start(Launch {
+            code: format!("{}{script}", procedures(texts)),
+            origin,
+            role: "crew".into(),
+            model: None,
+            run_id: None,
+        })
+        .unwrap();
+    engine.run(id).unwrap();
+    id
+}
+
+fn in_force(yard: &Shipyard) -> BTreeMap<String, String> {
+    yard.store
+        .active()
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.name, p.content.unwrap()))
+        .collect()
+}
+
+/// Real work: slug a title, and fail unless it comes out as expected.
+fn real_run(yard: &Shipyard, title: &str, expect: &str) -> ExecutionId {
+    let script = format!(
+        "const got = slug({t});\nif (got !== {e}) throw new Error(`slug(${{{t}}}) gave ${{got}}`);\nreturn got;",
+        t = Value::from(title),
+        e = Value::from(expect)
+    );
+    run(yard, Origin::Waking, &in_force(yard), &script)
+}
+
+fn status(yard: &Shipyard, id: ExecutionId) -> Status {
+    yard.store.ledger().execution(id).unwrap().status
+}
+
+fn auditor() -> AuditorVerdict {
+    AuditorVerdict {
+        auditor: "openai/gpt-5".parse().unwrap(),
+        approve: true,
+        note: "the change does what it says, and nothing else".into(),
+        execution: None,
+    }
+}
+
+fn answer(w: &World, petition: theseus_host::ledger::PetitionId, text: &str) {
+    Engine::new(Ledger::open(&w.db).unwrap())
+        .answer(petition, text)
+        .unwrap();
+}
+
+fn propose(
+    yard: &Shipyard,
+    title: &str,
+    change: Change,
+    motive: &[ExecutionId],
+    practice: &[ExecutionId],
+) -> ImprovementId {
+    yard.store
+        .propose(&Proposal {
+            title: title.into(),
+            change,
+            expected: "fewer failed runs".into(),
+            author: "anthropic/claude-opus".parse().unwrap(),
+            motivated_by: motive.iter().map(|&e| Ref::Exec(e)).collect(),
+            practice: practice.to_vec(),
+        })
+        .unwrap()
+}
+
+/// A diff of one edit to the repository, as git writes it.
+fn diff(w: &World, path: &str, edit: impl FnOnce(String) -> String) -> String {
+    let file = w.repo.join(path);
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, edit(text)).unwrap();
+    let d = git(&w.repo, &["diff", "--", path]);
+    git(&w.repo, &["checkout", "--", path]);
+    format!("{d}\n")
+}
+
+#[test]
+fn a_rigging_improvement_passes_the_exam_applies_regresses_on_real_runs_and_rolls_back() {
+    let w = world();
+    let mut yard = shipyard(&w);
+    let slug: RiggingPlank = "procedure/slug".parse().unwrap();
+    yard.store.seed(&slug, V1).unwrap();
+
+    // Real work on v1. Punctuation breaks it: those failures are the motive.
+    let motive = [
+        real_run(&yard, "Hello, World!", "hello-world"),
+        real_run(&yard, "Fix: the gate", "fix-the-gate"),
+    ];
+    for (title, expect) in [
+        ("Hello World", "hello-world"),
+        ("Ship of Theseus", "ship-of-theseus"),
+        ("Plain Title", "plain-title"),
+    ] {
+        assert_eq!(status(&yard, real_run(&yard, title, expect)), Status::Done);
+    }
+    assert!(motive.iter().all(|&e| status(&yard, e) == Status::Failed));
+
+    // A dream rehearses the candidate: practice evidence, never a reason or a verdict.
+    let texts = BTreeMap::from([("procedure/slug".to_owned(), V2.to_owned())]);
+    let practice = run(&yard, Origin::Dream, &texts, r#"return slug("A, B");"#);
+
+    let id = propose(
+        &yard,
+        "Slugs drop punctuation",
+        Change::Rigging {
+            plank: slug.clone(),
+            text: V2.into(),
+        },
+        &motive,
+        &[practice],
+    );
+    let outcome = yard.gate(id, &auditor()).unwrap();
+    assert_eq!(
+        outcome,
+        GateOutcome::Passed {
+            exam: ExamScore {
+                passed: 3,
+                total: 3
+            },
+            baseline: ExamScore {
+                passed: 1,
+                total: 3
+            },
+        }
+    );
+    // The exam speaks in scalars: nothing the proposer can read names an item or its content.
+    let visible = format!(
+        "{outcome:?}{:?}{:?}",
+        yard.store.improvement(id).unwrap(),
+        yard.store.gate_runs(id).unwrap()
+    );
+    for (item, canary, title, expect) in EXAM {
+        for secret in [item, canary, title, expect] {
+            assert!(!visible.contains(secret), "{secret:?} reached the proposer");
+        }
+    }
+
+    // Rigging applies on its own once its gates pass, sovereign mode or not.
+    assert_eq!(yard.store.hull_mode().unwrap(), HullMode::Sovereign);
+    assert_eq!(
+        yard.advance(id).unwrap(),
+        Advance::Applied(PlankRef {
+            name: "procedure/slug".into(),
+            version: 2
+        })
+    );
+    assert!(yard.store.ledger().open_petitions().unwrap().is_empty());
+
+    // The next real executions run on v2, and it breaks titles the exam never asked about.
+    let first = real_run(&yard, "안녕 세계", "안녕-세계");
+    let planks = yard.store.ledger().execution(first).unwrap().plank_set;
+    assert_eq!(planks.0["procedure/slug"], "v2");
+    assert_eq!(
+        yard.watch(id).unwrap(),
+        Watch::Waiting { seen: 1, needed: 3 }
+    );
+    real_run(&yard, "Ünïcode Title", "ünïcode-title");
+    assert_eq!(
+        status(&yard, real_run(&yard, "Hello, World!", "hello-world")),
+        Status::Done
+    );
+    assert_eq!(
+        yard.watch(id).unwrap(),
+        Watch::RolledBack {
+            post: Metrics {
+                runs: 3,
+                succeeded: 1
+            },
+            baseline: Metrics {
+                runs: 3,
+                succeeded: 3
+            },
+            plank: Some(PlankRef {
+                name: "procedure/slug".into(),
+                version: 3
+            }),
+        }
+    );
+
+    // The rollback is a new plank with v1's text; every version stays.
+    let history = yard.store.history("procedure/slug").unwrap();
+    let texts: Vec<_> = history
+        .iter()
+        .map(|p| p.content.as_deref().unwrap())
+        .collect();
+    assert_eq!(texts, [V1, V2, V1]);
+    assert_eq!(history[2].restores, Some(1));
+    let next = real_run(&yard, "Hello World", "hello-world");
+    assert_eq!(status(&yard, next), Status::Done);
+    assert_eq!(
+        yard.store.ledger().execution(next).unwrap().plank_set.0["procedure/slug"],
+        "v3"
+    );
+
+    // From the plank back to the real failures that motivated it.
+    let applied = lineage(&yard.store, "procedure/slug", 2)
+        .unwrap()
+        .to_string();
+    let rollback = planks_of(&yard.store, next).unwrap();
+    assert_eq!(rollback.len(), 1);
+    let rollback = rollback[0].to_string();
+    println!("{applied}\n{rollback}");
+    for needle in [
+        format!("{id} \"Slugs drop punctuation\""),
+        "exam 3/3 (baseline 1/3, +2)".into(),
+        "auditor openai/gpt-5 approved".into(),
+        format!("practice  {practice}"),
+        format!("motive    {}, {}", motive[0], motive[1]),
+    ] {
+        assert!(applied.contains(&needle), "{needle:?} not in\n{applied}");
+        assert!(rollback.contains(&needle), "{needle:?} not in\n{rollback}");
+    }
+    assert!(rollback.contains("restores v1"), "{rollback}");
+    assert!(
+        rollback.contains("succeeded 1/3, against 3/3 before"),
+        "{rollback}"
+    );
+    let seed = lineage(&yard.store, "procedure/slug", 1)
+        .unwrap()
+        .to_string();
+    assert!(seed.contains("seed plank"), "{seed}");
+}
+
+#[test]
+fn a_hull_change_in_sovereign_mode_becomes_a_petition_and_lands_only_when_approved() {
+    let w = world();
+    let mut yard = shipyard(&w);
+    yard.store
+        .seed(&"procedure/slug".parse().unwrap(), V2)
+        .unwrap();
+    let motive = run(&yard, Origin::Waking, &BTreeMap::new(), "return 1;");
+    let base = yard.repo.as_ref().unwrap().head().unwrap();
+    let patch = diff(&w, "src/lib.rs", |t| {
+        t.replace("format!(\"hello {name}\")", "[\"hello\", name].join(\" \")")
+    });
+    let id = propose(
+        &yard,
+        "greet without format!",
+        Change::Patch(Patch::parse(&base, &patch).unwrap()),
+        &[motive],
+        &[],
+    );
+    assert_eq!(yard.store.improvement(id).unwrap().layer(), Layer::Hull);
+
+    // Every gate runs for real: the exam, `cargo test` and TLC in the candidate's worktree.
+    let outcome = yard.gate(id, &auditor()).unwrap();
+    assert!(matches!(outcome, GateOutcome::Passed { .. }), "{outcome:?}");
+    let gates = yard.store.gate_runs(id).unwrap();
+    let kinds: Vec<GateKind> = gates.iter().map(|g| g.gate).collect();
+    assert_eq!(
+        kinds,
+        [
+            GateKind::Canary,
+            GateKind::Exam,
+            GateKind::Tests,
+            GateKind::Tlc,
+            GateKind::Auditor
+        ]
+    );
+    let tlc = &gates[3].detail;
+    assert_eq!(tlc["code"], 0);
+    assert!(
+        tlc["tail"]
+            .as_str()
+            .unwrap()
+            .contains("SelfImprove    104120 distinct states found"),
+        "{tlc}"
+    );
+    assert_eq!(gates[2].detail["code"], 0, "{}", gates[2].detail);
+
+    // Sovereign mode: a petition, not an apply. The line has not moved.
+    let Advance::Asked(petition) = yard.advance(id).unwrap() else {
+        panic!("expected a petition")
+    };
+    let open = yard.store.ledger().open_petitions().unwrap();
+    assert_eq!(open.iter().map(|p| p.id).collect::<Vec<_>>(), [petition]);
+    assert!(
+        open[0].question.contains(&format!("{id}")) && open[0].question.contains("approve"),
+        "{}",
+        open[0].question
+    );
+    let repo = Repo::new(&w.repo, LINE);
+    assert_eq!(repo.head().unwrap(), base);
+    let candidate = git(&w.repo, &["rev-parse", &Repo::branch(id)]);
+    assert_eq!(
+        yard.store.improvement(id).unwrap().stage,
+        Stage::Proposed(Gates::Passed { approval: None })
+    );
+    assert!(yard.store.current("hull").unwrap().is_none());
+    assert_eq!(yard.advance(id).unwrap(), Advance::Asked(petition));
+
+    // The sovereign approves: it lands on the line, never touching the checkout.
+    answer(&w, petition, "approve");
+    assert_eq!(
+        yard.advance(id).unwrap(),
+        Advance::Applied(PlankRef {
+            name: "hull".into(),
+            version: 1
+        })
+    );
+    assert_eq!(repo.head().unwrap(), candidate);
+    assert_eq!(git(&w.repo, &["rev-parse", "main"]), base);
+    assert_eq!(git(&w.repo, &["status", "--porcelain"]), "");
+    let imp = yard.store.improvement(id).unwrap();
+    assert_eq!(imp.approval(), Some(petition));
+    assert!(matches!(
+        imp.stage,
+        Stage::Applied {
+            mode: HullMode::Sovereign,
+            ..
+        }
+    ));
+    assert_eq!(
+        yard.store
+            .current("hull")
+            .unwrap()
+            .unwrap()
+            .content
+            .as_deref(),
+        Some(candidate.as_str())
+    );
+}
+
+#[test]
+fn in_auto_mode_hull_lands_alone_and_reverts_on_regression_while_keel_still_asks() {
+    let w = world();
+    let mut yard = shipyard(&w);
+    yard.store
+        .seed(&"procedure/slug".parse().unwrap(), V2)
+        .unwrap();
+    let motive = run(&yard, Origin::Waking, &BTreeMap::new(), "return 1;");
+
+    // Theseus can only ask for auto mode; its unanswered petition switches nothing.
+    let petition = yard
+        .ask_hull_mode(HullMode::Auto, "Hull changes have passed review for weeks.")
+        .unwrap();
+    let refused = yard
+        .store
+        .set_hull_mode(HullMode::Auto, SovereignAct::Petition(petition));
+    assert!(matches!(refused, Err(Error::Refused(Refusal::NotApproved(p))) if p == petition));
+    assert_eq!(yard.store.hull_mode().unwrap(), HullMode::Sovereign);
+    answer(&w, petition, "approve");
+    yard.store
+        .set_hull_mode(HullMode::Auto, SovereignAct::Petition(petition))
+        .unwrap();
+    assert_eq!(yard.store.hull_mode().unwrap(), HullMode::Auto);
+
+    let base = yard.repo.as_ref().unwrap().head().unwrap();
+    let patch = diff(&w, "src/lib.rs", |t| {
+        t.replace("hello {name}", "hello, {name}")
+            .replace("hello sea", "hello, sea")
+    });
+    let hull = propose(
+        &yard,
+        "greet with a comma",
+        Change::Patch(Patch::parse(&base, &patch).unwrap()),
+        &[motive],
+        &[],
+    );
+    assert!(matches!(
+        yard.gate(hull, &auditor()).unwrap(),
+        GateOutcome::Passed { .. }
+    ));
+    assert_eq!(
+        yard.advance(hull).unwrap(),
+        Advance::Applied(PlankRef {
+            name: "hull".into(),
+            version: 1
+        })
+    );
+    let landed = yard.repo.as_ref().unwrap().head().unwrap();
+    assert_ne!(landed, base);
+
+    // Real runs on the binary built from it fail where the old binary's succeeded.
+    let ledger = yard.store.ledger();
+    let stamped = |sha: &str, ok: bool| {
+        let e = ledger
+            .create_execution(&NewExecution {
+                run_id: None,
+                code: "return 1;".into(),
+                origin: Origin::Waking,
+                plank_set: binary(&sha[..12]),
+                role: "crew".into(),
+                model: None,
+            })
+            .unwrap();
+        let status = if ok { Status::Done } else { Status::Failed };
+        ledger.finish(e, status, &json!(null)).unwrap();
+    };
+    for _ in 0..3 {
+        stamped(&base, true);
+        stamped(&landed, false);
+    }
+    let Watch::RolledBack {
+        post,
+        baseline,
+        plank,
+    } = yard.watch(hull).unwrap()
+    else {
+        panic!("expected a rollback")
+    };
+    assert_eq!((post.succeeded, baseline.succeeded), (0, 3));
+    assert_eq!(
+        plank,
+        Some(PlankRef {
+            name: "hull".into(),
+            version: 2
+        })
+    );
+    // A revert commit on top: history kept, the tree back as it was.
+    let head = yard.repo.as_ref().unwrap().head().unwrap();
+    assert_eq!(git(&w.repo, &["rev-parse", &format!("{head}^")]), landed);
+    assert_eq!(git(&w.repo, &["diff", &base, &head, "--stat"]), "");
+    assert_eq!(
+        yard.store
+            .current("hull")
+            .unwrap()
+            .unwrap()
+            .content
+            .as_deref(),
+        Some(head.as_str())
+    );
+
+    // A keel change (a spec) asks the sovereign even in auto mode.
+    let base = head;
+    let patch = diff(&w, "spec/SelfImprove.tla", |t| {
+        format!("{t}Proposed by the end-to-end test.\n")
+    });
+    let keel = propose(
+        &yard,
+        "annotate the spec",
+        Change::Patch(Patch::parse(&base, &patch).unwrap()),
+        &[motive],
+        &[],
+    );
+    assert_eq!(yard.store.improvement(keel).unwrap().layer(), Layer::Keel);
+    assert!(matches!(
+        yard.gate(keel, &auditor()).unwrap(),
+        GateOutcome::Passed { .. }
+    ));
+    assert!(matches!(yard.advance(keel).unwrap(), Advance::Asked(_)));
+    assert_eq!(yard.repo.as_ref().unwrap().head().unwrap(), base);
+}
+
+#[test]
+fn a_candidate_carrying_an_exam_canary_is_quarantined() {
+    let w = world();
+    let mut yard = shipyard(&w);
+    let slug: RiggingPlank = "procedure/slug".parse().unwrap();
+    yard.store.seed(&slug, V1).unwrap();
+    let motive = real_run(&yard, "Edge, Case", "edge-case");
+    let (item, canary, _, _) = EXAM[1];
+    let text = format!("{V2}\n// {canary}");
+    let id = propose(
+        &yard,
+        "Slugs drop punctuation",
+        Change::Rigging { plank: slug, text },
+        &[motive],
+        &[],
+    );
+
+    assert_eq!(yard.gate(id, &auditor()).unwrap(), GateOutcome::Quarantined);
+    assert_eq!(
+        yard.store.improvement(id).unwrap().stage,
+        Stage::Rejected(Rejection::Quarantined)
+    );
+    // No exam was sat: the record holds the failed canary gate, and says only that it leaked.
+    let gates = yard.store.gate_runs(id).unwrap();
+    assert_eq!(gates.len(), 1);
+    assert_eq!((gates[0].gate, gates[0].pass), (GateKind::Canary, false));
+    assert!(!format!("{gates:?}").contains(item));
+    // The sovereign is asked to replace the item that leaked; only the petition names it.
+    let open = yard.store.ledger().open_petitions().unwrap();
+    assert_eq!(open.len(), 1);
+    assert!(open[0].question.contains(item), "{}", open[0].question);
+    assert!(
+        yard.store
+            .improvement(id)
+            .unwrap()
+            .petition(Purpose::ReplaceExamItem)
+            .is_some()
+    );
+    // Nothing applies, now or later.
+    assert_eq!(
+        yard.advance(id).unwrap(),
+        Advance::Settled(Stage::Rejected(Rejection::Quarantined))
+    );
+    assert_eq!(
+        yard.store
+            .current("procedure/slug")
+            .unwrap()
+            .unwrap()
+            .version,
+        1
+    );
+    // Fantasy and procedure code is checked the same way, answered yes or no.
+    assert!(yard.exam.leaks(&format!("fantasy task: {canary}")));
+    assert!(!yard.exam.leaks(V2));
+}
+
+#[test]
+fn a_rigging_change_applies_only_on_the_plank_it_was_written_for_and_one_at_a_time() {
+    let w = world();
+    let mut yard = shipyard(&w);
+    let slug: RiggingPlank = "procedure/slug".parse().unwrap();
+    yard.store.seed(&slug, V1).unwrap();
+    let motive = [real_run(&yard, "Hello, World!", "hello-world")];
+    let change = |note: &str| Change::Rigging {
+        plank: slug.clone(),
+        text: format!("{V2}\n// {note}"),
+    };
+    let first = propose(&yard, "punctuation", change("first"), &motive, &[]);
+    let rival = propose(&yard, "punctuation again", change("rival"), &motive, &[]);
+    for id in [first, rival] {
+        assert!(matches!(
+            yard.gate(id, &auditor()).unwrap(),
+            GateOutcome::Passed { .. }
+        ));
+    }
+    assert!(matches!(yard.advance(first).unwrap(), Advance::Applied(_)));
+    // Written against v1, which is gone: it would overwrite v2 without having seen it.
+    let stale = yard.advance(rival).unwrap_err();
+    assert_eq!(
+        stale.refusal(),
+        Some(&Refusal::Stale {
+            base: Some(1),
+            current: Some(2)
+        })
+    );
+
+    // Written against v2, but v2 is still under watch: one change at a time, so a regression
+    // can be traced to it and rolled back cleanly.
+    let next = propose(&yard, "follow-up", change("next"), &motive, &[]);
+    assert!(matches!(
+        yard.gate(next, &auditor()).unwrap(),
+        GateOutcome::Passed { .. }
+    ));
+    let waiting = yard.advance(next).unwrap_err();
+    assert_eq!(waiting.refusal(), Some(&Refusal::UnderWatch(first)));
+    for (title, expect) in [
+        ("Hello World", "hello-world"),
+        ("Edge, Case", "edge-case"),
+        ("A: B", "a-b"),
+    ] {
+        assert_eq!(status(&yard, real_run(&yard, title, expect)), Status::Done);
+    }
+    assert!(matches!(yard.watch(first).unwrap(), Watch::Kept { .. }));
+    assert_eq!(
+        yard.advance(next).unwrap(),
+        Advance::Applied(PlankRef {
+            name: "procedure/slug".into(),
+            version: 3
+        })
+    );
+}
+
+#[test]
+fn motives_are_real_practice_is_dreamt_and_exams_are_sat_by_gate_executions() {
+    let w = world();
+    let mut yard = shipyard(&w);
+    let waking = run(&yard, Origin::Waking, &BTreeMap::new(), "return 1;");
+    let dream = run(&yard, Origin::Dream, &BTreeMap::new(), "return 1;");
+    let change = || Change::Rigging {
+        plank: "prompt/scout".parse().unwrap(),
+        text: "Look first.".into(),
+    };
+    let proposal = |motive: Vec<ExecutionId>, practice: Vec<ExecutionId>| Proposal {
+        title: "Scouts look first".into(),
+        change: change(),
+        expected: "fewer blind edits".into(),
+        author: "anthropic/claude-opus".parse().unwrap(),
+        motivated_by: motive.into_iter().map(Ref::Exec).collect(),
+        practice,
+    };
+    // Fantasy.tla MotivatedByReality: a dream is no reason to change, and neither is nothing.
+    for bad in [
+        proposal(vec![dream], vec![]),
+        proposal(vec![], vec![]),
+        proposal(vec![waking], vec![waking]),
+    ] {
+        assert!(matches!(yard.store.propose(&bad), Err(Error::Invalid(_))));
+    }
+    let id = yard
+        .store
+        .propose(&proposal(vec![waking], vec![dream]))
+        .unwrap();
+
+    // FantasyNeverGates: an exam answered from a waking execution is no gate evidence.
+    struct Impostor(ExecutionId);
+    impl theseus_improve::Examinee for Impostor {
+        fn sit(
+            &mut self,
+            _: &theseus_improve::ExamItem,
+            _: &theseus_improve::ExamPlanks,
+        ) -> theseus_improve::Result<theseus_improve::Answer> {
+            Ok(theseus_improve::Answer {
+                execution: self.0,
+                output: json!("calm-seas"),
+            })
+        }
+    }
+    yard.examinee = Box::new(Impostor(waking));
+    assert!(matches!(yard.gate(id, &auditor()), Err(Error::Invalid(_))));
+    // An auditor of the author's own provider is no independent review.
+    let mut same = auditor();
+    same.auditor = "anthropic/claude-sonnet".parse().unwrap();
+    assert!(matches!(yard.gate(id, &same), Err(Error::Invalid(_))));
+    assert_eq!(
+        yard.store.improvement(id).unwrap().stage,
+        Stage::Proposed(Gates::Pending)
+    );
+    assert!(yard.store.gate_runs(id).unwrap().is_empty());
+}
