@@ -1,0 +1,21 @@
+[package]
+name = "theseus-tui"
+description = "The bridge: a terminal view of the Canon and the Ledger, and the visual identity of the black sail across the moon."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ratatui = "0.30"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
+unicode-width = "0.2"
+theseus-canon = { path = "../theseus-canon" }
+theseus-ledger = { path = "../theseus-ledger" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

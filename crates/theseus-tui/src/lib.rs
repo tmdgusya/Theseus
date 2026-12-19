@@ -1,0 +1,116 @@
+//! The bridge the owner looks through: the Canon and the Ledger in a terminal, under the black
+//! sail across the moon.
+//!
+//! The TUI only reads. It opens the ledger file read-only and polls it, reloads the Canon when its
+//! files change, and shares no state with the engine. Everything the operator asks for (a goal or
+//! a message from the Console, an answer to a petition, a logbook correction) goes out through a
+//! [`Bridge`]; its effect comes back through the ledger the TUI polls.
+//!
+//! ```no_run
+//! # use theseus_tui::{Bridge, Reply, TuiOptions};
+//! # use theseus_ledger::{EntryId, PetitionId};
+//! struct Engine;
+//! impl Bridge for Engine {
+//!     fn submit(&mut self, line: &str) -> Reply { Ok(format!("heard: {line}")) }
+//!     fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply { Ok(String::new()) }
+//!     fn request_correction(&mut self, _: EntryId, _: &str) -> Reply { Ok(String::new()) }
+//! }
+//! theseus_tui::run(TuiOptions::new(".theseus/ledger.db", "world", Box::new(Engine)))?;
+//! # Ok::<(), std::io::Error>(())
+//! ```
+
+mod app;
+pub mod art;
+mod model;
+mod reader;
+mod ui;
+mod why;
+
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use theseus_ledger::{EntryId, PetitionId};
+
+pub use app::{Tui, View};
+pub use art::{ColorMode, Palette, Renderer};
+
+/// Ok: what Theseus says back, shown in the Console (empty for nothing). Err: a refusal or a
+/// failure, shown in the thread colour.
+pub type Reply = Result<String, String>;
+
+/// The actions the TUI triggers. The TUI never writes the ledger or the Canon itself.
+///
+/// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
+/// it reaches the screen through the ledger.
+pub trait Bridge {
+    /// A line typed in the Console: a goal, a message to the Captain, or a slash command.
+    fn submit(&mut self, line: &str) -> Reply;
+    /// The sovereign answers an open petition.
+    fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;
+    /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
+    /// engine appends a correction that points back at `entry`.
+    fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply;
+}
+
+pub struct TuiOptions {
+    /// The ledger file (SQLite). It may not exist yet; the TUI waits for it.
+    pub ledger: PathBuf,
+    /// The World: the Canon's root directory.
+    pub world: PathBuf,
+    pub bridge: Box<dyn Bridge>,
+    pub palette: Palette,
+    /// How the departure splash draws the scene. The header always uses blocks.
+    pub renderer: Renderer,
+    /// `None`: truecolor when `COLORTERM` says so, 256 colours otherwise.
+    pub color: Option<ColorMode>,
+    /// Waves, stars and oars move (at most 10 frames a second). Off: a still picture.
+    pub motion: bool,
+    /// Open on the departure splash. It is skipped anyway below 80×24.
+    pub splash: bool,
+    /// How often to look at the ledger and the Canon for changes.
+    pub poll: Duration,
+}
+
+impl TuiOptions {
+    pub fn new(
+        ledger: impl Into<PathBuf>,
+        world: impl Into<PathBuf>,
+        bridge: Box<dyn Bridge>,
+    ) -> TuiOptions {
+        TuiOptions {
+            ledger: ledger.into(),
+            world: world.into(),
+            bridge,
+            palette: Palette::default(),
+            renderer: Renderer::default(),
+            color: None,
+            motion: true,
+            splash: true,
+            poll: Duration::from_millis(500),
+        }
+    }
+}
+
+/// Runs the TUI in the current terminal until the operator quits. Fails if the World cannot be
+/// read or the terminal cannot be driven; a missing or unreadable ledger is shown, not fatal.
+pub fn run(opts: TuiOptions) -> io::Result<()> {
+    let mut tui = Tui::new(opts)?;
+    let mut terminal = ratatui::try_init()?;
+    let result = (|| -> io::Result<()> {
+        loop {
+            tui.refresh_if_due();
+            terminal.draw(|f| tui.render(f))?;
+            if event::poll(tui.wait())?
+                && let Event::Key(k) = event::read()?
+                && k.kind != KeyEventKind::Release
+                && !tui.key(k)
+            {
+                return Ok(());
+            }
+        }
+    })();
+    ratatui::try_restore()?;
+    result
+}

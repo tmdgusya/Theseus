@@ -1,0 +1,99 @@
+//! The TUI over a ledger and a World, with a Bridge that does nothing.
+//!
+//! ```text
+//! cargo run -p theseus-tui --example demo                     # a sample ledger + a copy of world/
+//! cargo run -p theseus-tui --example demo -- --ledger .theseus/ledger.db --world world
+//! cargo run -p theseus-tui --example demo -- --live           # the sample ledger keeps being written
+//! ```
+//! Options: `--palette aegean|labyrinth|minotaur|ariadne|athena`, `--renderer
+//! braille|block|ascii|silhouette`, `--no-motion`, `--no-splash`, `--256`.
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use theseus_ledger::{EntryId, Ledger, NewLogEntry, PetitionId, Ref};
+use theseus_tui::{Bridge, ColorMode, Reply, TuiOptions};
+
+struct NoBridge;
+
+impl Bridge for NoBridge {
+    fn submit(&mut self, line: &str) -> Reply {
+        Ok(format!(
+            "(demo) 엔진에 연결되지 않았다. {line:?}는 아무 데도 가지 않는다"
+        ))
+    }
+    fn answer_petition(&mut self, petition: PetitionId, _: &str) -> Reply {
+        Err(format!("(demo) {petition}에 답할 엔진이 없다"))
+    }
+    fn request_correction(&mut self, entry: EntryId, _: &str) -> Reply {
+        Err(format!("(demo) {entry}을 정정할 엔진이 없다"))
+    }
+}
+
+fn main() -> std::io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let (mut ledger, mut world): (Option<PathBuf>, Option<PathBuf>) = (None, None);
+    let mut opts = TuiOptions::new("", "", Box::new(NoBridge));
+    let mut live = false;
+    while let Some(a) = args.next() {
+        let mut value = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
+        match a.as_str() {
+            "--ledger" => ledger = Some(value().into()),
+            "--world" => world = Some(value().into()),
+            "--palette" => opts.palette = value().parse().unwrap_or_else(|e: String| panic!("{e}")),
+            "--renderer" => {
+                opts.renderer = value().parse().unwrap_or_else(|e: String| panic!("{e}"))
+            }
+            "--no-motion" => opts.motion = false,
+            "--no-splash" => opts.splash = false,
+            "--256" => opts.color = Some(ColorMode::Ansi256),
+            "--live" => live = true,
+            _ => panic!("unknown option {a}"),
+        }
+    }
+    let _dir;
+    match ledger {
+        Some(path) => {
+            opts.ledger = path;
+            opts.world = world.unwrap_or_else(common::real_world);
+        }
+        None => {
+            _dir = tempfile::tempdir()?;
+            let fx = common::build(_dir.path());
+            opts.ledger = fx.ledger.clone();
+            opts.world = world.unwrap_or_else(|| fx.world.clone());
+            if live {
+                std::thread::spawn(move || write_watch(&fx));
+            }
+        }
+    }
+    theseus_tui::run(opts)
+}
+
+/// Another writer on the same file, as the engine would be: a night-watch line every 3 seconds.
+fn write_watch(fx: &common::Fixture) {
+    let l = Ledger::open(&fx.ledger).expect("the fixture ledger");
+    let e = fx.ids.dream;
+    for seq in 10.. {
+        std::thread::sleep(Duration::from_secs(3));
+        let text = format!("되새김 {}회차: 저널 섭동 하나를 더 시험함.", seq - 9);
+        let entry = NewLogEntry {
+            execution: e,
+            seq,
+            watch: "night".into(),
+            kind: "event".into(),
+            text,
+            template: None,
+            cites: vec![Ref::Exec(e)],
+            signer: "herald (opus-5.5)".into(),
+            dream: true,
+            corrects: None,
+        };
+        if l.append_log(&entry).is_err() {
+            return;
+        }
+    }
+}
