@@ -1,6 +1,7 @@
 //! The gates between a proposal and its apply (architecture: self-improvement §2.3).
 
 use std::path::Path;
+use std::process::Output;
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -31,8 +32,8 @@ impl GateKind {
     }
 }
 
-/// A command a gate runs in the candidate's worktree. A relative program path is taken from
-/// the worktree too.
+/// A command a gate runs in the candidate's worktree, with a temp dir of its own. A relative
+/// program path is taken from the worktree too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub program: String,
@@ -98,11 +99,7 @@ fn run(kind: GateKind, command: &Command, dir: &Path) -> CheckRun {
         command.program.clone().into()
     };
     let start = Instant::now();
-    let output = std::process::Command::new(&program)
-        .args(&command.args)
-        .current_dir(dir)
-        .output();
-    let (code, tail) = match output {
+    let (code, tail) = match output(&program, &command.args, dir) {
         Ok(o) => {
             let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&o.stderr));
@@ -124,6 +121,23 @@ fn run(kind: GateKind, command: &Command, dir: &Path) -> CheckRun {
         millis: start.elapsed().as_millis() as u64,
         tail,
     }
+}
+
+/// Runs `program` in `dir` with a temp dir of its own, removed after, so nothing else running on
+/// the machine shares its scratch files. A JVM ignores TMPDIR and is told through
+/// JAVA_TOOL_OPTIONS: TLC copies each standard module it parses to `java.io.tmpdir/<Name>.tla`
+/// and deletes it when it exits, so two TLCs sharing /tmp break each other's parse.
+fn output(program: &Path, args: &[String], dir: &Path) -> std::io::Result<Output> {
+    let tmp = tempfile::Builder::new().prefix("theseus-gate-").tempdir()?;
+    let mut java = std::env::var_os("JAVA_TOOL_OPTIONS").unwrap_or_default();
+    java.push(" -Djava.io.tmpdir=");
+    java.push(tmp.path());
+    std::process::Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env("TMPDIR", tmp.path())
+        .env("JAVA_TOOL_OPTIONS", java)
+        .output()
 }
 
 /// The Auditor's verdict: a model of another provider than the author reviewed the candidate

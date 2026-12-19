@@ -194,6 +194,32 @@ fn auditor() -> AuditorVerdict {
     }
 }
 
+/// Gates `id`, which must pass. If it fails, the panic quotes the ledger's record of each failed
+/// gate: for a command gate, its exit code, time and the end of its output.
+fn gate_passes(yard: &mut Shipyard, id: ImprovementId) {
+    let outcome = yard.gate(id, &auditor()).unwrap();
+    if !matches!(outcome, GateOutcome::Passed { .. }) {
+        let failed: Vec<String> = yard
+            .store
+            .gate_runs(id)
+            .unwrap()
+            .into_iter()
+            .filter(|g| !g.pass)
+            .map(|g| match g.detail["tail"].as_str() {
+                Some(tail) => format!(
+                    "{} gate: `{}` exited {} after {} ms:\n{tail}",
+                    g.gate,
+                    g.detail["command"].as_str().unwrap_or_default(),
+                    g.detail["code"],
+                    g.detail["millis"]
+                ),
+                None => format!("{} gate: {}", g.gate, g.detail),
+            })
+            .collect();
+        panic!("{id}: {outcome:?}\n{}", failed.join("\n"));
+    }
+}
+
 fn answer(w: &World, petition: theseus_host::ledger::PetitionId, text: &str) {
     Engine::new(Ledger::open(&w.db).unwrap())
         .answer(petition, text)
@@ -504,8 +530,7 @@ fn a_hull_change_in_sovereign_mode_becomes_a_petition_and_lands_only_when_approv
     assert_eq!(yard.store.improvement(id).unwrap().layer(), Layer::Hull);
 
     // Every gate runs for real: the exam, `cargo test` and TLC in the candidate's worktree.
-    let outcome = yard.gate(id, &auditor()).unwrap();
-    assert!(matches!(outcome, GateOutcome::Passed { .. }), "{outcome:?}");
+    gate_passes(&mut yard, id);
     let gates = yard.store.gate_runs(id).unwrap();
     let kinds: Vec<GateKind> = gates.iter().map(|g| g.gate).collect();
     assert_eq!(
@@ -618,10 +643,7 @@ fn in_auto_mode_hull_lands_alone_and_reverts_on_regression_while_keel_still_asks
         &[motive],
         &[],
     );
-    assert!(matches!(
-        yard.gate(hull, &auditor()).unwrap(),
-        GateOutcome::Passed { .. }
-    ));
+    gate_passes(&mut yard, hull);
     assert_eq!(
         yard.advance(hull).unwrap(),
         Advance::Applied(PlankRef {
@@ -695,10 +717,7 @@ fn in_auto_mode_hull_lands_alone_and_reverts_on_regression_while_keel_still_asks
         &[],
     );
     assert_eq!(yard.store.improvement(keel).unwrap().layer(), Layer::Keel);
-    assert!(matches!(
-        yard.gate(keel, &auditor()).unwrap(),
-        GateOutcome::Passed { .. }
-    ));
+    gate_passes(&mut yard, keel);
     assert!(matches!(yard.advance(keel).unwrap(), Advance::Asked(_)));
     assert_eq!(yard.repo.as_ref().unwrap().head().unwrap(), base);
 }
@@ -902,8 +921,7 @@ fn a_crash_while_asking_for_approval_leaves_one_petition_the_improvement_owns() 
                 &[motive],
                 &[],
             );
-            let outcome = yard.gate(id, &auditor()).unwrap();
-            assert!(matches!(outcome, GateOutcome::Passed { .. }), "{outcome:?}");
+            gate_passes(&mut yard, id);
 
             crash_at(&w, crash);
             assert!(yard.advance(id).is_err(), "{case}");
