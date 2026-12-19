@@ -1,7 +1,7 @@
 # Ontology
 
-Theseus가 모든 World를 기술할 때 쓰는 메타 수준의 온톨로지다.
+The meta-level ontology Theseus uses to describe every World.
 
-- [meta-model.md](meta-model.md) — 핵심 타입(type)과 Kind를 통한 도메인 확장
-- [relations.md](relations.md) — 타입 있는 관계 어휘와 OKF 확장 방식
-- [world-bundle.md](world-bundle.md) — 사용자 프로젝트 하나 = World 번들 하나의 디렉터리 구조
+- [meta-model.md](meta-model.md) — core types, and domain extension through Kinds
+- [relations.md](relations.md) — the typed relation vocabulary and how it extends OKF
+- [world-bundle.md](world-bundle.md) — directory layout: one user project = one World bundle

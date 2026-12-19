@@ -1,7 +1,7 @@
 ---
 type: Ontology
-title: 메타 모델
-description: 모든 World가 공유하는 핵심 타입들과, World마다 도메인 타입을 정의하는 Kind 메커니즘.
+title: Meta-model
+description: The core types every World shares, and the Kind mechanism each World uses to define its domain types.
 status: stable
 tags: [ontology, types, schema]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
@@ -14,64 +14,64 @@ theseus:
     - {rel: uses, to: relations.md}
 ---
 
-# 메타 모델
+# Meta-model
 
-OKF에는 정해진 `type` 목록이 없다. Theseus는 아래 **핵심 타입**을 예약해서 쓰고,
-도메인 타입은 World마다 **Kind** 문서로 정의한다.
+OKF has no fixed list of `type` values. Theseus reserves the **core types** below,
+and each World defines its domain types in **Kind** documents.
 
-## 1. 핵심 타입 (Core Types)
+## 1. Core Types
 
-모든 World에 존재하는 타입이다. 세 층으로 나뉜다.
+These types exist in every World. They fall into three layers.
 
-### 정체성 층 — 거의 바뀌지 않음
+### Identity layer — almost never changes
 
-| type | 의미 | 주요 `theseus:` 필드 |
+| type | Meaning | Main `theseus:` fields |
 |---|---|---|
-| `World` | World의 루트. 번들당 하나 | `vision` |
-| `Principle` | 가치, 공리, 판단 기준 | `priority` (충돌 시 우선순위) |
-| `Charter` | Principle에서 나온 검사 가능한 규칙 | — |
-| `Non-Goal` | 명시적으로 하지 않을 것 | — |
+| `World` | The root of the World. One per bundle | `vision` |
+| `Principle` | Values, axioms, criteria for judgment | `priority` (precedence on conflict) |
+| `Charter` | Checkable rules derived from Principles | — |
+| `Non-Goal` | What we explicitly will not do | — |
 
-### 지식 층 — 세계를 기술
+### Knowledge layer — describes the world
 
-| type | 의미 | 주요 `theseus:` 필드 |
+| type | Meaning | Main `theseus:` fields |
 |---|---|---|
-| `Kind` | 도메인 클래스 정의 (예: "Customer", "Paper") | `properties`, `extends` |
-| *(Kind 이름)* | Kind의 인스턴스. `type: Customer`처럼 쓴다 | Kind가 정의한 properties |
-| `Observation` | 관찰된 사실, 조사 결과, 측정값 | `confidence`, `observed_at` |
-| `Decision` | 선택과 그 이유 (ADR) | `alternatives`, `rationale` |
-| `Risk` | 미노타우로스: 목표를 위협하는 것 | `likelihood`, `impact` |
-| `Artifact` | 외부 산출물 (코드, 문서, 배포물). OKF `resource`로 가리킨다 | — |
-| `Specification` | 형식 명세 (TLA+). `resource`는 `.tla` 파일을 가리킨다. TLC를 통과하면 `verified: process:tlc` | `properties`, `model` (상수) |
+| `Kind` | Definition of a domain class (e.g. "Customer", "Paper") | `properties`, `extends` |
+| *(Kind name)* | An instance of a Kind. Written as `type: Customer` | properties defined by the Kind |
+| `Observation` | An observed fact, research finding, or measurement | `confidence`, `observed_at` |
+| `Decision` | A choice and the reasons for it (ADR) | `alternatives`, `rationale` |
+| `Risk` | The Minotaur: something that threatens a goal | `likelihood`, `impact` |
+| `Artifact` | An external output (code, documents, deliverables). Pointed to with OKF `resource` | — |
+| `Specification` | A formal specification (TLA+). `resource` points to the `.tla` file. Passing TLC gives `verified: process:tlc` | `properties`, `model` (constants) |
 
-### 항해 층 — 목표와 실행
+### Voyage layer — goals and execution
 
-| type | 의미 | 주요 `theseus:` 필드 |
+| type | Meaning | Main `theseus:` fields |
 |---|---|---|
-| `Goal` | 목표. `horizon`으로 층위를 구분한다 | `horizon`, `state`, `measures`, `due` |
-| `Retrospective` | Voyage나 Epoch를 마친 뒤의 회고 | `outcome` |
-| `Crew Role` | Crew 역할 정의 | `capabilities`, `reads`, `writes` |
-| `Procedure` | 성공한 스크립트를 승격한 절차. 스크립트에서 host 함수처럼 부른다(삭구) | `signature`, `grade`, `derived_from_runs`, `eval` |
-| `Logbook` | 봉인된 하루의 항해일지. 당직별 항목, 모든 항목은 출처를 인용 | `date`, `watches`, `sealed_at` |
-| `Dream` | 꿈 한 번의 기록이자 아침 보고서. 소화한 경험, 새 지식, 반영 대기, 끊긴 일 | `window`, `spent`, `digested_runs`, `outcome` |
-| `Improvement` | Theseus 자신에 대한 변경. 층(`rigging · hull · keel`)과 관문 결과를 가진다 | `layer`, `gates`, `metrics_before`, `metrics_after`, `motivated_by`(실제 실행), `practice_evidence`(공상), `gate_evidence`(시험 실행) |
+| `Goal` | A goal. `horizon` sets its level | `horizon`, `state`, `measures`, `due` |
+| `Retrospective` | A retrospective after a Voyage or Epoch ends | `outcome` |
+| `Crew Role` | Definition of a Crew role | `capabilities`, `reads`, `writes` |
+| `Procedure` | A procedure promoted from a successful script. Called from scripts like a host function (rigging) | `signature`, `grade`, `derived_from_runs`, `eval` |
+| `Logbook` | The sealed Logbook of one day. Entries by watch; every entry cites its provenance | `date`, `watches`, `sealed_at` |
+| `Dream` | The record of one dream, and its morning report. Experience digested, new knowledge, changes awaiting application, interrupted work | `window`, `spent`, `digested_runs`, `outcome` |
+| `Improvement` | A change to Theseus itself. Carries a layer (`rigging · hull · keel`) and gate results | `layer`, `gates`, `metrics_before`, `metrics_after`, `motivated_by` (real runs), `practice_evidence` (fantasy), `gate_evidence` (exam runs) |
 
 `Goal.horizon` ∈ `vision | epoch | voyage`
 `Goal.state` ∈ `proposed | active | blocked | review | done | abandoned`
 
-> **Task는 Canon 타입이 아니다.** 작업은 자주 바뀌는 운영 상태라서 Ledger(SQLite)에 둔다.
-> Task가 끝나 세계에 의미 있는 결과를 남기면, 그 결과가 Observation, Decision, Artifact 형태로 Canon에 들어간다.
-> 자세한 내용은 [지식 저장소](../architecture/knowledge-store.md)에 있다.
+> **Task is not a Canon type.** Tasks are operational state that changes often, so they live in the Ledger (SQLite).
+> When a Task finishes and leaves a result that matters to the world, that result enters the Canon as an Observation, Decision, or Artifact.
+> Details are in [Knowledge Store](../architecture/knowledge-store.md).
 
-## 2. Kind — 도메인 온톨로지 확장
+## 2. Kind — extending the domain ontology
 
-사용자 World의 도메인 개념은 `Kind` 문서로 정의한다. 클래스 자체가 하나의 개념 문서인 셈이다.
+Domain concepts in a user World are defined in `Kind` documents. Each class is itself a concept document.
 
 ```markdown
 ---
 type: Kind
 title: Customer
-description: 서비스에 돈을 지불하는 조직
+description: An organization that pays for the service
 theseus:
   extends: ontology/kinds/organization.md
   properties:
@@ -82,11 +82,11 @@ theseus:
 ---
 ```
 
-인스턴스는 `type: Customer`로 선언한다. Theseus는 Index를 만들 때 `type`과 Kind의 `title`을 맞춰 보고,
-`properties` 제약을 검사해서 위반 사항을 Observation(경고)으로 남긴다.
+Instances declare `type: Customer`. When Theseus builds the Index, it matches each `type` against Kind `title`s,
+checks `properties` constraints, and records any violations as Observations (warnings).
 
-## 3. 설계 판단
+## 3. Design decisions
 
-- **OWL을 정본으로 쓰지 않는다.** Canon은 사람이 읽고 고치는 Markdown이다.
-  형식 추론이 필요해지면 Index 단계에서 RDF/SHACL로 투영한다. 정본과 추론 엔진을 분리하는 것이다.
-- **타입 수를 늘리기보다 Kind를 늘린다.** 핵심 타입은 Theseus의 행동(루프, 검증, 추적)이 의존하는 것만 둔다.
+- **OWL is not the source of truth.** The Canon is Markdown that people read and edit.
+  If formal reasoning becomes necessary, it is projected to RDF/SHACL at the Index stage. This keeps the source of truth separate from the reasoning engine.
+- **Add Kinds rather than types.** The core types include only what Theseus's behavior (loop, verification, tracing) depends on.

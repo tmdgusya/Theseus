@@ -1,7 +1,7 @@
 ---
 type: Principle
-title: 아리아드네의 실 — 모든 일은 의도까지 이어진다
-description: 미궁 속 어떤 작업에서 출발해도, 실을 따라가면 처음 의도와 그것을 정당화하는 철학에 닿아야 한다.
+title: Ariadne's Thread — all work leads back to intent
+description: Start from any task in the labyrinth and follow the Thread; it must lead to the original intent and to the Philosophy that justifies it.
 status: stable
 tags: [purpose, traceability, goals]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
@@ -12,30 +12,30 @@ theseus:
     - {rel: grounds, to: charter.md}
 ---
 
-# 아리아드네의 실
+# Ariadne's Thread
 
-테세우스는 아리아드네가 준 실타래를 풀면서 미궁에 들어갔고, 미노타우로스를 쓰러뜨린 뒤 그 실을 따라 나왔다.
+Theseus entered the labyrinth unwinding the ball of thread Ariadne gave him. After he killed the Minotaur, he followed the thread back out.
 
-Theseus에게 **미궁은 문제 공간**이고, **미노타우로스는 프로젝트의 핵심 난제(Risk)**다.
-**실은 목표 계보(goal lineage)**다.
+For Theseus, **the labyrinth is the problem space** and **the Minotaur is the project's core difficulty (Risk)**.
+**The Thread is the goal lineage.**
 
-## 실의 구조
+## Structure of the Thread
 
 ```
 Philosophy ◀─embodies─ Vision ◀─serves─ Epoch ◀─serves─ Voyage ◀─serves─ Task ◀─performs─ Crew run
 ```
 
-- **Vision**: World가 존재하는 이유. 거의 바뀌지 않는다.
-- **Epoch** (장기 목표): 수 주에서 수 개월 단위. 측정할 수 있는 결과(measures)를 가진다.
-- **Voyage** (단기 목표): 수 일에서 2주 단위. 한 번의 출항으로 끝낼 수 있는 크기다.
-- **Task**: Crew 하나가 한 번의 실행으로 끝낼 수 있는 일.
+- **Vision**: why the World exists. It almost never changes.
+- **Epoch** (long-term goal): weeks to months. It has measurable outcomes (measures).
+- **Voyage** (short-term goal): days to two weeks. Small enough to finish in one departure.
+- **Task**: work one Crew member can finish in one run.
 
-## 이 원리가 요구하는 것
+## What this principle requires
 
-1. **고아 작업은 없다.** 무엇에 봉사하는지(`serves`) 말할 수 없는 Task는 만들지 않는다.
-2. **실은 양방향이다.** 위에서 아래로는 "이 Epoch를 이루려면 무엇을 하나"를 묻고,
-   아래에서 위로는 "이 작업이 끝나면 어느 목표가 얼마나 진척되나"를 묻는다.
-3. **끊어진 실은 신호다.** 상위 목표가 deprecated되면 하위 목표와 작업은 모두 **재검토** 상태가 된다.
-   Theseus는 끊어진 실을 찾아 사용자에게 보고한다.
-4. **목표는 계속 생겨난다.** 목표는 한 번 세우고 끝나지 않는다. Theseus는 관찰(Observation)과 회고를 바탕으로
-   새 Voyage를 제안하고, Epoch를 다듬고, 필요하면 Vision의 수정까지 사용자에게 건의한다.
+1. **No orphan work.** Do not create a Task that cannot say what it `serves`.
+2. **The Thread runs both ways.** Top-down, it asks "what must we do to achieve this Epoch?"
+   Bottom-up, it asks "when this work is done, which goal advances, and by how much?"
+3. **A broken Thread is a signal.** When a parent goal is deprecated, all of its child goals and tasks go into **review**.
+   Theseus finds broken Threads and reports them to the user.
+4. **Goals keep emerging.** A goal is not set once and left alone. From Observations and retrospectives, Theseus
+   proposes new Voyages, refines Epochs, and when needed suggests to the user that the Vision itself be revised.

@@ -1,7 +1,7 @@
 ---
 type: Design
-title: 최상위 아키텍처
-description: 세 원리(배·실·설계도)에서 도출한 Theseus의 일곱 층 구조와 다섯 설계 법칙.
+title: Top-level Architecture
+description: Theseus's seven-layer structure and five design laws, derived from the three principles (the ship, the Thread, the Blueprint).
 status: stable
 tags: [architecture, overview]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
@@ -21,34 +21,34 @@ theseus:
     - {rel: has_part, to: tui.md}
 ---
 
-# 최상위 아키텍처
+# Top-level Architecture
 
-시각화는 [`docs/architecture.html`](../../docs/architecture.html)에 있다. 원리로 설명할 수 없는 구성 요소는 두지 않는다.
+The visualization is in [`docs/architecture.html`](../../docs/architecture.html). No component exists that the principles cannot explain.
 
-## 일곱 층
+## Seven layers
 
-| 층 | 무엇 | 실 (추적 단위) | 판자 (교체 가능한 것) | 상세 |
+| Layer | What | Thread (unit of tracing) | Plank (what can be replaced) | Details |
 |---|---|---|---|---|
-| 갑판 Bridge | 사용자, TUI, print·json·rpc 모드 | 의도 | 클라이언트 | [tui](tui.md) |
-| 헌법 Constitution | 철학 → 헌장 → Policy hook + TLA+ 불변식 | Vision ← Principle | Petition으로만 개정 | [charter](../philosophy/charter.md) |
-| 선장 Captain | 경작 루프 7단계, 결정론적 Rust 상태 기계 | Epoch ▸ Voyage | 주기, 자율 수준 | [cultivation-loop](cultivation-loop.md) |
-| 선원 Crew | Dispatcher + 역할(항해사, 정찰, 조선공, 지도제작, 논리학자, 감사관, 전령) | Task | 역할 문서 | [crew-swarm](crew-swarm.md) |
-| 하네스 Harness | `theseus-loop`(code mode 루프) + `theseus-script`·`theseus-host`(저널을 거치는 host API) + `theseus-ai`(provider-agnostic) | Run (세션 트리의 가지) | 모델, provider | [harness-engine](harness-engine.md) |
-| 기억 Memory | Canon(OKF+git) · Index(파생) · Ledger(SQLite) | Event, log.md, git commit | 삭제 없이 `superseded_by` | [knowledge-store](knowledge-store.md) |
-| 설계도 Blueprint | `spec/*.tla`, TLC, trace 검증 | Invariant | 명세가 먼저 바뀐다 | [formal-foundation](formal-foundation.md) |
+| Bridge | The user, the TUI, print·json·rpc modes | Intent | Client | [tui](tui.md) |
+| Constitution | Philosophy → Charter → Policy hooks + TLA+ invariants | Vision ← Principle | Amended only by Petition | [charter](../philosophy/charter.md) |
+| Captain | The 7-step cultivation loop, a deterministic Rust state machine | Epoch ▸ Voyage | Cadence, autonomy level | [cultivation-loop](cultivation-loop.md) |
+| Crew | Dispatcher + roles (Navigator, Scout, Shipwright, Cartographer, Logician, Auditor, Herald) | Task | Role documents | [crew-swarm](crew-swarm.md) |
+| Harness | `theseus-loop` (code mode loop) + `theseus-script`·`theseus-host` (host API that goes through the journal) + `theseus-ai` (provider-agnostic) | Run (a branch of the session tree) | Model, provider | [harness-engine](harness-engine.md) |
+| Memory | Canon (OKF+git) · Index (derived) · Ledger (SQLite) | Event, log.md, git commit | `superseded_by`, never deletion | [knowledge-store](knowledge-store.md) |
+| Blueprint | `spec/*.tla`, TLC, trace validation | Invariant | The spec changes first | [formal-foundation](formal-foundation.md) |
 
-## 다섯 법칙
+## Five laws
 
-1. **결정론적 골격, 확률적 판단.** 제어 흐름은 검증된 Rust 상태 기계가 쥐고, LLM은 정해진 판단 지점(Chart, Crew run, Review)에서만 호출한다.
-2. **쓰기 경로는 하나.** Canon은 Captain의 Inscribe로만 바뀐다. Crew에게는 `canon.propose`만 있다.
-3. **모든 것은 이벤트.** TUI, Ledger, trace 검증이 하나의 이벤트 스트림을 구독한다. 이벤트 이름은 명세의 액션 이름과 같다.
-4. **모델은 판자.** 위층은 alias로만 모델을 부른다. provider는 어댑터다.
-5. **명세가 먼저.** 프로토콜 변경은 `spec/*.tla` → TLC → mutation 확인 → 구현 순서로만 일어난다.
+1. **Deterministic skeleton, probabilistic judgment.** A verified Rust state machine owns control flow. The LLM is called only at fixed judgment points (Chart, Crew run, Review).
+2. **One write path.** The Canon changes only through the Captain's Inscribe. Crews have only `canon.propose`.
+3. **Everything is an event.** The TUI, the Ledger, and trace validation subscribe to one event stream. Event names match the spec's action names.
+4. **The model is a plank.** Upper layers call models only by alias. A provider is an adapter.
+5. **The spec comes first.** Protocol changes happen only in the order `spec/*.tla` → TLC → mutation check → implementation.
 
-## 층 사이의 핵심 경로
+## Key paths between layers
 
-- **승인**: 사용자 → (Petition) → 철학. Philosophy를 바꾸는 유일한 길이다.
-- **강제**: 헌장 → Policy hook → host 호출마다 `before_effect`, turn마다 `prepare_request` / `finish_turn`.
-- **실행**: Captain.Dispatch → Dispatcher → AgentSpec → `theseus-loop` → `theseus-ai` → provider. 모델의 행동은 스크립트로 오고, host 호출은 저널을 거친다.
-- **기록**: Crew → Ledger(proposals) → Captain.Review → **Inscribe → Canon** (유일한 쓰기 경로) → Index 재생성.
-- **증명**: Ledger events → trace 검증 → `spec/*.tla`.
+- **Approval**: user → (Petition) → Philosophy. This is the only way to change the Philosophy.
+- **Enforcement**: Charter → Policy hooks → `before_effect` on every host call, `prepare_request` / `finish_turn` on every turn.
+- **Execution**: Captain.Dispatch → Dispatcher → AgentSpec → `theseus-loop` → `theseus-ai` → provider. The model's actions arrive as scripts, and host calls go through the journal.
+- **Recording**: Crew → Ledger (proposals) → Captain.Review → **Inscribe → Canon** (the only write path) → Index regeneration.
+- **Proof**: Ledger events → trace validation → `spec/*.tla`.

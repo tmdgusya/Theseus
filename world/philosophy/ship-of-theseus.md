@@ -1,7 +1,7 @@
 ---
 type: Principle
-title: 테세우스의 배 — 정체성은 교체를 견딘다
-description: World는 판자를 계속 갈아 끼우는 배다. 지식은 덮어쓰지 않고, 이전 판자를 남긴 채 새 판자로 교체한다.
+title: Ship of Theseus — identity survives replacement
+description: A World is a ship whose planks are always being replaced. Knowledge is not overwritten; a new plank replaces the old one, and the old one is kept.
 status: stable
 tags: [identity, change, provenance]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
@@ -12,27 +12,27 @@ theseus:
     - {rel: grounds, to: charter.md}
 ---
 
-# 테세우스의 배
+# Ship of Theseus
 
-아테네 사람들은 테세우스가 타고 돌아온 배를 보존하면서 썩은 판자를 하나씩 새것으로 갈았다.
-판자가 모두 바뀐 뒤에도 그 배는 테세우스의 배인가?
+The Athenians preserved the ship Theseus sailed home in, replacing its rotten planks one by one.
+Once every plank has been replaced, is it still the ship of Theseus?
 
-Theseus의 답은 이렇다. **판자가 바뀐 이유와 순서가 남아 있다면 같은 배다.**
+Theseus answers: **if the reasons for each replacement and their order are kept, it is the same ship.**
 
-## 이 원리가 요구하는 것
+## What this principle requires
 
-1. **삭제하지 않고 대체한다.** 틀린 개념, 바뀐 결정, 버린 목표는 지우지 않는다.
-   `status: deprecated`와 `superseded_by`(OKF 0.3)로 새 판자를 가리키게 한다. 옛 링크는 계속 해석된다.
-2. **모든 판자에는 출처가 있다.** 누가 만들었는지는 `generated`에, 누가 확인했는지는 `verified`에, 무엇에 근거했는지는 `sources`에 적는다.
-   출처 없는 지식은 배에 실을 수 없다.
-3. **교체는 기록된다.** 디렉터리마다 `log.md`를 두고, 전체 교체 기록은 git 히스토리로 남긴다.
-   "왜 이 세계가 지금 모습이 되었는가"에 언제든 답할 수 있어야 한다.
-4. **정체성은 철학에 있다.** 온톨로지, 목표, 작업은 모두 갈아 끼울 수 있다.
-   World의 정체성을 붙드는 것은 [철학](charter.md)과 Vision이다.
-   그래서 철학을 바꿀 때만 사용자(Sovereign)의 승인이 필요하다.
+1. **Replace, do not delete.** Wrong concepts, changed decisions, and abandoned goals are not erased.
+   `status: deprecated` and `superseded_by` (OKF 0.3) point them to the new plank. Old links keep resolving.
+2. **Every plank has provenance.** Who made it goes in `generated`, who checked it goes in `verified`, and what it is based on goes in `sources`.
+   Knowledge without provenance cannot go on the ship.
+3. **Replacements are recorded.** Each directory has a `log.md`, and the full replacement history is kept in git history.
+   It must always be possible to answer "why is this world the way it is now?"
+4. **Identity lives in the Philosophy.** Ontology, goals, and tasks can all be replaced.
+   What holds a World's identity is its [Philosophy](charter.md) and its Vision.
+   That is why only a change to the Philosophy needs the user's (the Sovereign's) approval.
 
-## 반대로 하지 않는 것
+## What we do not do
 
-- 최신 상태만 남기는 덮어쓰기형 메모리
-- 출처를 알 수 없는 요약의 누적. 요약을 요약한 끝에 근거가 사라지는 것
-- "그냥 지금 이게 맞다"는 식의 조용한 변경
+- Overwrite-style memory that keeps only the latest state
+- Piling up summaries of unknown provenance, where summaries of summaries end with the evidence gone
+- Quiet changes of the "this is just right now" kind

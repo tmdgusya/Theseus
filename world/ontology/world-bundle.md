@@ -1,7 +1,7 @@
 ---
 type: Ontology
-title: World 번들 구조
-description: Theseus가 사용자 프로젝트마다 만드는 OKF 번들의 표준 디렉터리 구조.
+title: World bundle structure
+description: The standard directory layout of the OKF bundle Theseus creates for each user project.
 status: stable
 tags: [okf, layout]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
@@ -12,27 +12,27 @@ theseus:
     - {rel: part_of, to: meta-model.md}
 ---
 
-# World 번들 구조
+# World bundle structure
 
-사용자 프로젝트 하나 = World 하나 = git 저장소 하나(또는 그 안의 `world/` 디렉터리).
+One user project = one World = one git repository (or a `world/` directory inside one).
 
 ```
 <world>/
 ├── index.md              # okf_version: "0.3", title, description
 ├── log.md
 ├── world.md              # type: World — Vision
-├── philosophy/           # 정체성 층. 변경하려면 사용자 검증 필요
+├── philosophy/           # identity layer. Changes need user verification
 │   ├── index.md
 │   ├── principles/*.md   # type: Principle
 │   ├── charter.md        # type: Charter
 │   └── non-goals/*.md    # type: Non-Goal
-├── ontology/             # 지식 층: 도메인 정의
+├── ontology/             # knowledge layer: domain definitions
 │   ├── index.md
 │   ├── kinds/*.md        # type: Kind
-│   └── relations.md      # World 전용 관계 어휘 (선택)
-├── atlas/                # 지식 층: 도메인 인스턴스 (Kind별 하위 디렉터리)
+│   └── relations.md      # World-specific relation vocabulary (optional)
+├── atlas/                # knowledge layer: domain instances (one subdirectory per Kind)
 │   └── <kind>/*.md       # type: <Kind title>
-├── thread/               # 항해 층: 목표 계보
+├── thread/               # voyage layer: goal lineage
 │   ├── index.md
 │   ├── epochs/*.md       # type: Goal, horizon: epoch
 │   └── voyages/*.md      # type: Goal, horizon: voyage
@@ -41,10 +41,10 @@ theseus:
 ├── risks/*.md            # type: Risk
 ├── specs/*.md            # type: Specification (resource → *.tla)
 ├── retros/*.md           # type: Retrospective
-└── crew/*.md             # type: Crew Role (World가 기본 Crew를 덮어쓸 때)
+└── crew/*.md             # type: Crew Role (when the World overrides the default Crew)
 ```
 
-- **Concept ID = 경로**(OKF 규칙). 그래서 파일 이동은 ID 변경이다.
-  Theseus는 파일을 옮기는 대신 새 파일을 만들고 옛 파일을 `superseded_by`로 연결한다([판자 원칙](../philosophy/ship-of-theseus.md)).
-- 파일명은 `kebab-case` slug를 쓰고, 날짜가 의미 있는 경우 `2026-12-19-` 접두사를 붙인다(decisions, observations, retros).
-- `.theseus/`는 번들 밖의 운영 데이터 디렉터리로, git에 넣지 않는다. Ledger와 Index가 여기에 산다.
+- **Concept ID = path** (OKF rule). So moving a file changes its ID.
+  Instead of moving a file, Theseus creates a new file and links the old one to it with `superseded_by` ([the plank principle](../philosophy/ship-of-theseus.md)).
+- File names use a `kebab-case` slug, with a `2026-12-19-` prefix when the date matters (decisions, observations, retros).
+- `.theseus/` is an operational data directory outside the bundle and is not put in git. The Ledger and the Index live there.
