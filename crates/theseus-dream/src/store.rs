@@ -243,12 +243,20 @@ impl Store {
         .collect()
     }
 
-    /// The keeper took order `id`, and `said` what came of it.
-    pub fn took(&self, id: i64, said: &str) -> Result<(), DreamError> {
-        self.conn.execute(
+    /// The keeper took order `id`, and `said` what came of it. A `/dream off` or `/dream on`
+    /// writes its switch in the same transaction, so whoever reads the answer reads the switch.
+    pub fn took(&mut self, id: i64, order: Order, said: &str) -> Result<(), DreamError> {
+        let tx = self.conn.transaction()?;
+        match order {
+            Order::Off => tx.execute("UPDATE dream_state SET off = 1 WHERE id = 1", [])?,
+            Order::On => tx.execute("UPDATE dream_state SET off = 0 WHERE id = 1", [])?,
+            Order::Now => 0,
+        };
+        tx.execute(
             "UPDATE dream_orders SET taken_at = ?2, said = ?3 WHERE id = ?1 AND taken_at IS NULL",
             params![id, stamp(Utc::now()), said],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -429,5 +437,23 @@ impl Store {
             Ok((task, json(&text)?))
         })
         .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answered_switch_order_is_already_in_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("ledger.db")).unwrap();
+        let off = store.order(Order::Off, "test").unwrap();
+        store.took(off, Order::Off, "dreaming is off").unwrap();
+        assert_eq!(store.said(off).unwrap().as_deref(), Some("dreaming is off"));
+        assert!(store.off().unwrap());
+        let on = store.order(Order::On, "test").unwrap();
+        store.took(on, Order::On, "dreaming is on").unwrap();
+        assert!(!store.off().unwrap());
     }
 }
