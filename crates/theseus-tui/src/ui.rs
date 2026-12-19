@@ -292,6 +292,7 @@ fn why_rows(lines: &[why::Line], lead: &str, max: usize, s: Sty) -> Vec<Line<'st
             Mark::Hop => ("◀ ", s.dim, s.base),
             Mark::Task | Mark::Vision => ("◀ ", s.dim, s.bold),
             Mark::Broken => ("✗ ", s.red, s.red),
+            Mark::Overrun => ("", s.base, s.red),
         };
         let label = if l.label.is_empty() {
             String::new()
@@ -467,7 +468,9 @@ impl Tui {
         }
         put(buf, text, 1, &Line::from(tabs));
         put(buf, text, 2, &self.breadcrumb(s, tw));
-        // Line 3 is the budget's, once the ledger meters spend: a bar only against a limit.
+        if let Some(today) = &self.snap.today {
+            put(buf, text, 3, &budget_line(today, tw, s));
+        }
     }
 
     /// The work in hand, from the goal down to the Task: the latest active Task and the goals
@@ -1583,6 +1586,115 @@ impl Tui {
 }
 
 /// The one phrase for what waits on the operator, agreeing with its count.
+/// One capped measure of today's spend: all of it, the dreams' part, the cap, and how to write
+/// an amount of it.
+struct Gauge {
+    used: f64,
+    dreamt: f64,
+    limit: f64,
+    fmt: fn(f64) -> String,
+}
+
+/// Today's spend. Against a daily cap, a bar of eighth blocks on a dim `·` track, the dreams'
+/// part dim after the waking ink, then `820k / 1M (82%)` right-aligned in a slot fixed by the
+/// cap, so the bar never moves, then the dreams' part; red only once the cap is reached. With no cap, the numbers and
+/// the words `no daily cap`, and no bar.
+fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
+    let (spent, dream) = (&today.spent, &today.dream);
+    let label = span("today  ", s.dim);
+    let gauges = [
+        today.cap.tokens.map(|l| Gauge {
+            used: spent.tokens.total() as f64,
+            dreamt: dream.tokens.total() as f64,
+            limit: l as f64,
+            fmt: |x| why::tokens(x as u64),
+        }),
+        today.cap.cost.map(|l| Gauge {
+            used: spent.cost,
+            dreamt: dream.cost,
+            limit: l,
+            fmt: why::usd,
+        }),
+    ];
+    // the measure nearest its cap is the one that stops runs first
+    let Some(Gauge {
+        used,
+        dreamt,
+        limit,
+        fmt,
+    }) = gauges
+        .into_iter()
+        .flatten()
+        .max_by(|a, b| (a.used / a.limit).total_cmp(&(b.used / b.limit)))
+    else {
+        let mut spans = vec![label];
+        if spent.requests == 0 {
+            spans.push(span("nothing spent", s.dim));
+        } else {
+            spans.push(span(
+                format!("{} tokens", why::tokens(spent.tokens.total())),
+                s.base,
+            ));
+            if spent.cost > 0.0 {
+                spans.push(span(format!(" · {}", why::usd(spent.cost)), s.base));
+            }
+        }
+        if dream.requests > 0 {
+            spans.push(span(
+                format!("  ☾ {}", why::tokens(dream.tokens.total())),
+                s.dim,
+            ));
+        }
+        spans.push(span("   no daily cap", s.dim));
+        return clip(spans, w);
+    };
+    let over = used >= limit;
+    let pct = why::percent(used, limit);
+    let value = format!("{} / {} (", fmt(used), fmt(limit));
+    let slot = width(&format!("{} / {} (100%)", fmt(limit), fmt(limit))) + 2;
+    let value_w = width(&value) + width(&format!("{pct}%)"));
+    let bar_w = w
+        .saturating_sub(width("today  ") + 1 + slot + 12)
+        .clamp(8, 24);
+    let eighths = |v: f64| match v / limit {
+        f if f >= 1.0 => bar_w * 8,
+        f => (f.max(0.0) * (bar_w * 8) as f64) as usize,
+    };
+    let (all, waking) = (eighths(used), eighths(used - dreamt));
+    let mut spans = vec![label];
+    let ink = if over { s.red } else { s.base };
+    let dim_ink = if over { s.red } else { s.dim };
+    spans.push(span("█".repeat(waking / 8), ink));
+    let (full, part) = (all / 8 - waking / 8, all % 8);
+    let part = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"][part];
+    let tail_ink = if all == waking { ink } else { dim_ink };
+    spans.push(span(format!("{}{part}", "█".repeat(full)), tail_ink));
+    let drawn = all / 8 + usize::from(!part.is_empty());
+    spans.push(span("·".repeat(bar_w - drawn), s.dim));
+    spans.push(span(" ".repeat(1 + slot.saturating_sub(value_w)), s.base));
+    spans.push(span(value, s.dim));
+    spans.push(span(format!("{pct}%"), if over { s.red } else { s.base }));
+    spans.push(span(")", s.dim));
+    // what follows goes whole or not at all, what says act now first
+    let mut tail = Vec::new();
+    if over {
+        tail.push(span("  ran out", s.red));
+        tail.push(span(" · runs stop", s.dim));
+    }
+    if dreamt > 0.0 {
+        tail.push(span(format!("  ☾ {}", fmt(dreamt)), s.dim));
+    }
+    let mut used_w: usize = spans.iter().map(|sp| width(&sp.content)).sum();
+    for part in tail {
+        if used_w + width(&part.content) > w {
+            break;
+        }
+        used_w += width(&part.content);
+        spans.push(part);
+    }
+    clip(spans, w)
+}
+
 fn needs(n: usize) -> &'static str {
     if n == 1 { "needs you" } else { "need you" }
 }

@@ -10,7 +10,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    EntryId, ExecutionId, Origin, PetitionId, Ref, Seq, Status, TaskId, TaskStatus,
+    Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Ref, RunId, Seq, Spend, SpendOf,
+    Status, TaskId, TaskStatus, Tokens,
 };
 
 /// What a logbook entry cites. The ledger writes [`Ref`]s; anything else is shown as written and
@@ -165,7 +166,16 @@ pub struct Run {
     pub model: String,
     pub world: Option<String>,
     pub ended: bool,
-    pub stop: Option<String>,
+    /// How the loop ended, as it wrote it: `{"reason": "budget", "turns": 3, "spend": …}`.
+    pub stop: Option<Value>,
+}
+
+/// Today's spend (UTC) against the daily cap: everything, and the dreams' part of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Today {
+    pub cap: Cap,
+    pub spent: Spend,
+    pub dream: Spend,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -189,6 +199,8 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// The Task each execution of a run served, by execution.
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
+    /// `None`: the ledger predates metering.
+    pub today: Option<Today>,
 }
 
 impl Snapshot {
@@ -218,7 +230,9 @@ pub enum Health {
 pub struct Reader {
     path: PathBuf,
     conn: Option<Connection>,
-    seen: Option<i64>,
+    /// The `data_version` and the UTC day of the last snapshot: a new day is news, since
+    /// today's spend starts over.
+    seen: Option<(i64, String)>,
     pub health: Health,
 }
 
@@ -265,11 +279,13 @@ impl Reader {
         }
         let conn = self.conn.as_ref().expect("opened above");
         let version: i64 = conn.pragma_query_value(None, "data_version", |r| r.get(0))?;
-        if self.seen == Some(version) {
+        let day: String = conn.query_row("SELECT date('now')", [], |r| r.get(0))?;
+        let seen = Some((version, day));
+        if self.seen == seen {
             return Ok(None);
         }
         let snap = snapshot(conn)?;
-        self.seen = Some(version);
+        self.seen = seen;
         self.health = Health::Ok;
         Ok(Some(snap))
     }
@@ -328,6 +344,13 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             |r| Ok((ExecutionId(r.get(0)?), TaskId(r.get(1)?))),
         )?;
         snap.exec_task = pairs.into_iter().collect();
+    }
+    if has_table(&tx, "spend")? {
+        snap.today = Some(Today {
+            cap: budgets(&tx).daily,
+            spent: sum(&tx, SpendOf::Day(None), "")?,
+            dream: sum(&tx, SpendOf::Day(None), " AND origin = 'dream'")?,
+        });
     }
     tx.finish()?;
     Ok(snap)
@@ -440,19 +463,75 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
 }
 
 fn run_row(r: &Row) -> rusqlite::Result<Run> {
-    let stop = json(5, r.get(5)?)?;
     Ok(Run {
         id: r.get(0)?,
         task: TaskId(r.get(1)?),
         model: r.get(2)?,
         world: r.get(3)?,
         ended: r.get::<_, String>(4)? == "ended",
-        stop: stop.map(|s| {
-            s["reason"]
-                .as_str()
-                .map_or_else(|| s.to_string(), str::to_owned)
-        }),
+        stop: json(5, r.get(5)?)?,
     })
+}
+
+// ── spend and budgets, as theseus-ledger's `spend.rs` reads them ─────────────────
+
+/// What the requests of `of` spent together, `and` narrowing them further.
+fn sum(conn: &Connection, of: SpendOf<'_>, and: &str) -> rusqlite::Result<Spend> {
+    use rusqlite::types::Value::{Integer, Text};
+    let (filter, key) = match of {
+        SpendOf::Day(day) => (
+            "at >= date(?1) AND at < date(?1, '+1 day')",
+            Text(day.unwrap_or("now").to_owned()),
+        ),
+        SpendOf::Task(TaskId(id)) => (
+            "run_id IN (SELECT id FROM runs WHERE task_id = ?1)",
+            Integer(id),
+        ),
+        SpendOf::Run(RunId(id)) => ("run_id = ?1", Integer(id)),
+        SpendOf::Execution(ExecutionId(id)) => ("execution_id = ?1", Integer(id)),
+    };
+    conn.query_row(
+        &format!(
+            "SELECT count(*), coalesce(sum(input), 0), coalesce(sum(output), 0),
+                    coalesce(sum(cache_read), 0), coalesce(sum(cache_write), 0),
+                    coalesce(sum(cost), 0.0), count(*) - count(cost)
+             FROM spend WHERE {filter}{and}"
+        ),
+        [key],
+        |r| {
+            Ok(Spend {
+                requests: r.get(0)?,
+                tokens: Tokens {
+                    input: r.get(1)?,
+                    output: r.get(2)?,
+                    cache_read: r.get(3)?,
+                    cache_write: r.get(4)?,
+                },
+                cost: r.get(5)?,
+                unpriced: r.get(6)?,
+            })
+        },
+    )
+}
+
+/// What `of` spent; nothing on a ledger that predates metering.
+pub fn spend(conn: &Connection, of: SpendOf<'_>) -> Spend {
+    if !has_table(conn, "spend").unwrap_or(false) {
+        return Spend::default();
+    }
+    sum(conn, of, "").unwrap_or_default()
+}
+
+/// The budgets in force: the newest set. Nothing is capped when none were ever set.
+pub fn budgets(conn: &Connection) -> Budgets {
+    conn.query_row(
+        "SELECT limits FROM budgets ORDER BY id DESC LIMIT 1",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|limits| serde_json::from_str(&limits).ok())
+    .unwrap_or_default()
 }
 
 // ── on demand, for the why chain ────────────────────────────────────────────────

@@ -5,8 +5,9 @@
 use std::collections::BTreeSet;
 
 use rusqlite::Connection;
+use serde_json::Value;
 use theseus_canon::{Bundle, Concept, ThreadEnd};
-use theseus_ledger::{ExecutionId, Origin, Ref, Seq};
+use theseus_ledger::{Cap, ExecutionId, Measure, Origin, Overrun, Ref, RunId, Seq, Spend, SpendOf};
 
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
 
@@ -24,6 +25,8 @@ pub enum Mark {
     Vision,
     /// Where the thread breaks, or a record that does not exist.
     Broken,
+    /// A field that says a spend budget ran out: act now.
+    Overrun,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,10 +311,13 @@ impl Why<'_> {
         if let Some(s) = e.summary() {
             self.push(depth, Mark::Field, "outcome", s);
         }
+        self.spend(depth, SpendOf::Execution(id), Cap::default());
         match reader::run_of(conn, id) {
             Some((run, task)) => {
                 let state = match (&run.stop, run.ended) {
-                    (Some(stop), _) => format!("ended ({stop})"),
+                    (Some(stop), _) => {
+                        format!("ended ({})", stop["reason"].as_str().unwrap_or("?"))
+                    }
                     (None, true) => "ended".into(),
                     (None, false) if waits => "needs you".into(),
                     (None, false) => "running".into(),
@@ -322,6 +328,12 @@ impl Why<'_> {
                     "",
                     format!("run/{} · {state} · {}", run.id, run.model),
                 );
+                let cap = reader::budgets(conn).run;
+                self.spend(depth, SpendOf::Run(RunId(run.id)), cap);
+                if let Some((text, overrun)) = run.stop.as_ref().and_then(budget_stop) {
+                    let mark = if overrun { Mark::Overrun } else { Mark::Field };
+                    self.push(depth, mark, "stopped", text);
+                }
                 if let Some(world) = run.world.as_deref().filter(|w| !same_dir(w, self.bundle)) {
                     let shown = self.bundle.root().display().to_string();
                     self.push(
@@ -349,7 +361,19 @@ impl Why<'_> {
             "",
             format!("Task {} · {} · {}", t.title, t.status, t.id),
         );
+        if let Some(conn) = self.conn {
+            self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
+        }
         self.thread(&t.serves, Some("serves"), depth);
+    }
+
+    /// What `of` spent, against `cap` where it caps; nothing when it made no request.
+    fn spend(&mut self, depth: u16, of: SpendOf<'_>, cap: Cap) {
+        let Some(conn) = self.conn else { return };
+        let s = reader::spend(conn, of);
+        if s.requests > 0 {
+            self.push(depth, Mark::Field, "spend", spent(&s, &cap));
+        }
     }
 
     /// The Canon path from `start` to the Vision, or exactly where it fails to get there. With
@@ -428,4 +452,116 @@ fn same_dir(path: &str, bundle: &Bundle) -> bool {
 /// `HH:MM` of an ISO timestamp, or the text as is.
 pub fn clock(at: &str) -> &str {
     at.get(11..16).unwrap_or(at)
+}
+
+/// Why a run stopped for budget, and whether a spend budget ran out (rather than its turns);
+/// `None` when it stopped for anything else.
+fn budget_stop(stop: &Value) -> Option<(String, bool)> {
+    if stop["reason"] != "budget" {
+        return None;
+    }
+    let turns = stop["turns"].as_u64().unwrap_or_default();
+    let Some(spend) = stop.get("spend") else {
+        return Some((
+            format!("the turn budget ran out after {turns} turns"),
+            false,
+        ));
+    };
+    let text = match serde_json::from_value::<Overrun>(spend.clone()) {
+        Ok(Overrun {
+            budget,
+            measure: Measure::Tokens { limit, spent },
+        }) => format!(
+            "the {budget} token budget ran out: {} of {} tokens, after {turns} turns",
+            tokens(spent),
+            tokens(limit)
+        ),
+        Ok(Overrun {
+            budget,
+            measure: Measure::Cost { limit, spent },
+        }) => format!(
+            "the {budget} cost budget ran out: {} of {}, after {turns} turns",
+            usd(spent),
+            usd(limit)
+        ),
+        Err(_) => format!("a spend budget ran out after {turns} turns: {spend}"),
+    };
+    Some((text, true))
+}
+
+/// `42k / 50k tokens (84%) · $0.31 · 6 requests`: a spend, against `cap` where it caps.
+pub fn spent(s: &Spend, cap: &Cap) -> String {
+    let t = s.tokens.total();
+    let mut parts = vec![match cap.tokens {
+        Some(l) => format!(
+            "{} / {} tokens ({}%)",
+            tokens(t),
+            tokens(l),
+            percent(t as f64, l as f64)
+        ),
+        None => format!("{} tokens", tokens(t)),
+    }];
+    let priced = s.requests - s.unpriced;
+    parts.push(match (priced, cap.cost) {
+        (0, _) => "no price".into(),
+        (_, Some(l)) => format!("{} / {} ({}%)", usd(s.cost), usd(l), percent(s.cost, l)),
+        (_, None) => usd(s.cost),
+    });
+    if priced > 0 && s.unpriced > 0 {
+        let last = parts.pop().unwrap_or_default();
+        parts.push(format!("{last} + {} unpriced", s.unpriced));
+    }
+    parts.push(format!(
+        "{} request{}",
+        s.requests,
+        if s.requests == 1 { "" } else { "s" }
+    ));
+    parts.join(" · ")
+}
+
+/// `820`, `8.2k`, `820k`, `1M`, `1.02M`: tokens in three significant digits, never rounded up.
+pub fn tokens(n: u64) -> String {
+    let (unit, div) = match n {
+        0..1_000 => return n.to_string(),
+        1_000..1_000_000 => ("k", 1_000),
+        1_000_000..1_000_000_000 => ("M", 1_000_000),
+        _ => ("B", 1_000_000_000),
+    };
+    let whole = n / div;
+    let places: u32 = match whole {
+        0..10 => 2,
+        10..100 => 1,
+        _ => 0,
+    };
+    let frac = n % div * 10u64.pow(places) / div;
+    let mut out = whole.to_string();
+    if places > 0 {
+        let frac = format!("{frac:0>0$}", places as usize);
+        let frac = frac.trim_end_matches('0');
+        if !frac.is_empty() {
+            out = format!("{out}.{frac}");
+        }
+    }
+    format!("{out}{unit}")
+}
+
+/// `$4.20`, `$10`, `$123`: dollars in a few columns.
+pub fn usd(x: f64) -> String {
+    if x >= 100.0 || (x >= 1.0 && x.fract() == 0.0) {
+        format!("${x:.0}")
+    } else if x > 0.0 && x < 0.01 {
+        "<$0.01".into()
+    } else {
+        format!("${x:.2}")
+    }
+}
+
+/// How much of `limit` `spent` is, in whole percent, never rounded up: a cap reads 100% only
+/// once it is reached.
+pub fn percent(spent: f64, limit: f64) -> u64 {
+    if limit <= 0.0 {
+        100
+    } else {
+        (spent / limit * 100.0).floor() as u64
+    }
 }

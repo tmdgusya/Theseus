@@ -12,7 +12,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
-use theseus_ledger::{EntryId, Ledger, NewLogEntry, PetitionId, Ref};
+use theseus_ledger::{Budgets, Cap, EntryId, Ledger, NewLogEntry, PetitionId, Ref};
 use theseus_tui::{Bridge, ColorMode, Reply, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
 
@@ -821,4 +821,154 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
         h.sent.sent.borrow().as_slice(),
         [Sent::Submit("/dispatch".into())]
     );
+}
+
+// ── budget ──────────────────────────────────────────────────────────────────────
+
+const RED: Color = Color::Rgb(0xe8, 0x35, 0x2f);
+const BAR: [&str; 8] = ["█", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+
+fn daily(tokens: Option<u64>) -> Budgets {
+    Budgets {
+        daily: Cap { tokens, cost: None },
+        ..Budgets::default()
+    }
+}
+
+/// The header's budget line from `today` on: its text, and each cell's symbol and colour.
+fn budget_row(buf: &Buffer) -> (String, Vec<(String, Color)>) {
+    let (x, y) = cell_of(buf, "today  ");
+    let cells: Vec<(String, Color)> = (x..buf.area.width)
+        .map(|x| (buf[(x, y)].symbol().to_owned(), buf[(x, y)].fg))
+        .collect();
+    let line = cells.iter().map(|(s, _)| s.as_str()).collect::<String>();
+    (line.trim_end().to_owned(), cells)
+}
+
+#[test]
+fn with_no_cap_the_header_says_so_in_words_and_draws_no_bar() {
+    let mut h = harness(120, 40, false);
+    let (line, _) = budget_row(&h.draw());
+    assert_eq!(line, "today  nothing spent   no daily cap");
+    common::spend(&h.fx, &daily(None), 700_000, 120_000);
+    h.tui.refresh();
+    let s = h.screen();
+    let (line, _) = budget_row(&h.draw());
+    assert_eq!(line, "today  820k tokens · $2.46  ☾ 120k   no daily cap");
+    assert!(!BAR.iter().any(|b| line.contains(b)), "no bar: {line}");
+    assert_eq!(s.matches("no daily cap").count(), 1, "said once:\n{s}");
+}
+
+#[test]
+fn under_the_cap_a_bar_against_it_with_only_the_percentage_bright() {
+    let mut h = harness(120, 40, false);
+    common::spend(&h.fx, &daily(Some(1_000_000)), 820_000, 0);
+    h.tui.refresh();
+    let buf = h.draw();
+    let (line, cells) = budget_row(&buf);
+    assert!(line.ends_with(" 820k / 1M (82%)"), "{line}");
+    // eighth blocks on a `·` track: 82% of 24 cells is 19 cells and 5 eighths
+    let bar: String = cells[7..31].iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(bar, format!("{}▋{}", "█".repeat(19), "·".repeat(4)));
+    let fg = |needle: &str| buf[cell_of(&buf, needle)].fg;
+    let (ink, dim) = (fg("82%"), fg("820k /"));
+    assert_ne!(ink, dim, "the percentage is the bright part");
+    assert_eq!(fg("1M ("), dim);
+    assert_eq!(cells[7].1, ink, "the bar is ink");
+    assert_eq!(cells[30].1, dim, "on a dim track");
+    assert!(cells.iter().all(|(_, c)| *c != RED), "no red under the cap");
+    // the value keeps its slot as the spend grows, so the bar never moves
+    common::spend(&h.fx, &daily(Some(1_000_000)), 100_000, 0);
+    h.tui.refresh();
+    let (more, _) = budget_row(&h.draw());
+    assert!(more.ends_with(" 920k / 1M (92%)"), "{more}");
+    assert_eq!(more.chars().count(), line.chars().count());
+}
+
+#[test]
+fn the_dreams_share_of_the_bar_is_dim_and_marked() {
+    let mut h = harness(120, 40, false);
+    common::spend(&h.fx, &daily(Some(1_000_000)), 700_000, 120_000);
+    h.tui.refresh();
+    let buf = h.draw();
+    let (line, cells) = budget_row(&buf);
+    assert!(line.ends_with(" 820k / 1M (82%)  ☾ 120k"), "{line}");
+    let ink = buf[cell_of(&buf, "82%")].fg;
+    let dim = buf[cell_of(&buf, "820k /")].fg;
+    // waking 70% is 16 cells of ink, then the dreams' 12% in dim blocks
+    let colours: Vec<Color> = cells[7..31].iter().map(|(_, c)| *c).collect();
+    assert!(colours[..16].iter().all(|c| *c == ink), "{line}");
+    assert!(colours[16..20].iter().all(|c| *c == dim), "{line}");
+    assert_eq!(cells[7 + 19].0, "▋");
+}
+
+#[test]
+fn a_cap_reached_turns_the_bar_red_and_says_runs_stop() {
+    let mut h = harness(120, 40, false);
+    common::spend(&h.fx, &daily(Some(800_000)), 700_000, 120_000);
+    h.tui.refresh();
+    let buf = h.draw();
+    let (line, cells) = budget_row(&buf);
+    assert!(
+        line.ends_with(" 820k / 800k (102%)  ran out · runs stop  ☾ 120k"),
+        "{line}"
+    );
+    assert!(
+        cells[7..31].iter().all(|(s, c)| s == "█" && *c == RED),
+        "{line}"
+    );
+    assert_eq!(buf[cell_of(&buf, "102%")].fg, RED);
+    assert_eq!(buf[cell_of(&buf, "ran out")].fg, RED);
+    assert_ne!(
+        buf[cell_of(&buf, "820k /")].fg,
+        RED,
+        "only what says act now"
+    );
+    // narrow, the dreams' part gives way before the words that say act now
+    let mut h = harness(80, 24, false);
+    common::spend(&h.fx, &daily(Some(800_000)), 700_000, 120_000);
+    h.tui.refresh();
+    let (line, _) = budget_row(&h.draw());
+    assert!(line.ends_with(" 820k / 800k (102%)  ran out"), "{line}");
+}
+
+#[test]
+fn a_run_stopped_by_its_budget_says_which_and_what_it_spent() {
+    let mut h = harness(120, 40, false);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    l.set_budgets(
+        &Budgets {
+            run: Cap {
+                tokens: Some(50_000),
+                cost: None,
+            },
+            ..Budgets::default()
+        },
+        "the test",
+    )
+    .unwrap();
+    let e = common::stopped_by_budget(&h.fx);
+    h.tui.refresh();
+    h.keys("3");
+    h.press(KeyCode::Down);
+    let buf = h.draw();
+    let s = text(&buf);
+    let right = right_pane(&s);
+    assert!(right.starts_with(&format!("{e} · done")), "{right}");
+    assert!(
+        right.contains("spend 51.2k / 50k tokens (102%) · $0.15 · 3 requests"),
+        "the run's spend against its cap:\n{right}"
+    );
+    assert!(
+        right.contains("stopped the run token budget ran out: 51.2k of 50k tokens, after 3 turns"),
+        "{right}"
+    );
+    assert!(
+        right.contains(
+            "◀ Task Triage issues · active · task/1 spend 51.2k tokens · $0.15 · 3 requests"
+        ),
+        "the Task's spend:\n{right}"
+    );
+    assert_eq!(buf[cell_of(&buf, "the run token budget")].fg, RED);
+    assert_ne!(buf[cell_of(&buf, "51.2k / 50k")].fg, RED, "one red line");
 }

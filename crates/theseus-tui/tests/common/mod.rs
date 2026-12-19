@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use theseus_ledger::{
-    CallKey, EntryId, ExecutionId, Grade, Ledger, NewExecution, NewLogEntry, NewRun, NewTask,
-    Origin, PetitionId, PlankSet, Ref, Status, TaskId, TaskStatus,
+    Budgets, CallKey, EntryId, EntryKind, ExecutionId, Grade, Ledger, NewExecution, NewLogEntry,
+    NewRun, NewSpend, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, Spender, Status, TaskId,
+    TaskStatus, Tokens,
 };
 
 pub struct Fixture {
@@ -22,6 +23,7 @@ pub struct Fixture {
 #[derive(Debug, Clone, Copy)]
 pub struct Ids {
     pub triage: TaskId,
+    pub run: RunId,
     pub polish: TaskId,
     pub failed: ExecutionId,
     pub fix: ExecutionId,
@@ -303,6 +305,7 @@ pub fn build(dir: &Path) -> Fixture {
         world,
         ids: Ids {
             triage,
+            run,
             polish,
             failed,
             fix,
@@ -315,4 +318,88 @@ pub fn build(dir: &Path) -> Fixture {
             rehearsal,
         },
     }
+}
+
+/// One model request of `tokens` (a fifth of them output), priced at $3 a million.
+fn request(l: &Ledger, by: Spender, tokens: u64) {
+    l.record_spend(&NewSpend {
+        by,
+        model: "anthropic/opus-5.5".into(),
+        tokens: Tokens {
+            input: tokens - tokens / 5,
+            output: tokens / 5,
+            cache_read: 0,
+            cache_write: 0,
+        },
+        cost: Some(tokens as f64 * 3e-6),
+    })
+    .unwrap();
+}
+
+/// Puts `budgets` in force and spends today: `waking` tokens over two turns of the triage run,
+/// and `dream` tokens over two of the dream's model calls.
+pub fn spend(fx: &Fixture, budgets: &Budgets, waking: u64, dream: u64) {
+    let l = Ledger::open(&fx.ledger).unwrap();
+    l.set_budgets(budgets, "the fixture").unwrap();
+    for turn in 1..=2 {
+        let run = fx.ids.run;
+        request(
+            &l,
+            Spender::Turn { run, turn },
+            waking / 2 + waking % 2 * (turn - 1) as u64,
+        );
+    }
+    for seq in 1..=2 {
+        let execution = fx.ids.dream;
+        request(
+            &l,
+            Spender::Call { execution, seq },
+            dream / 2 + dream % 2 * (seq - 1) as u64,
+        );
+    }
+}
+
+/// A run of the triage Task that its run budget stopped after three turns, 51.2k of 50k tokens
+/// spent; returns the execution it ran.
+pub fn stopped_by_budget(fx: &Fixture) -> ExecutionId {
+    let l = Ledger::open(&fx.ledger).unwrap();
+    let run = l
+        .create_run(&NewRun {
+            task: fx.ids.triage,
+            origin: Origin::Waking,
+            role: "navigator".into(),
+            model: "opus-5.5".into(),
+            plank_set: planks(&[("theseus", "a3f2")]),
+            world: Some(fx.world.display().to_string()),
+        })
+        .unwrap();
+    for (turn, tokens) in [(1, 17_000), (2, 17_000), (3, 17_200)] {
+        request(&l, Spender::Turn { run, turn }, tokens);
+    }
+    let e = l
+        .create_call_execution(
+            run,
+            "call-1",
+            &exec(
+                Origin::Waking,
+                "navigator",
+                "opus-5.5",
+                "sh('gh issue list --limit 500')",
+            ),
+        )
+        .unwrap();
+    done(&l, e, 1, "sh", json!("212 issues"));
+    l.finish(
+        e,
+        Status::Done,
+        &json!({"completion": {"return": {"issues": 212}}}),
+    )
+    .unwrap();
+    let stop = json!({
+        "reason": "budget",
+        "turns": 3,
+        "spend": {"budget": "run", "measure": "tokens", "limit": 50_000, "spent": 51_200},
+    });
+    l.append_session(run, &[(EntryKind::End, stop)]).unwrap();
+    e
 }
