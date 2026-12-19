@@ -11,8 +11,8 @@ use theseus_fantasy::{Candidate, Practice, PracticeEvidence, Waking};
 use theseus_host::ledger::{ExecutionId, Ledger, NewExecution, Origin, PlankSet, Status};
 use theseus_host::{Engine, Grant, Launch};
 use theseus_improve::{
-    Advance, AuditorVerdict, Change, Error, ExamScore, ExamSet, GateKind, GateOutcome, Gates,
-    HullMode, ImprovementId, Layer, Metrics, Patch, PlankRef, Proposal, Purpose, Refusal,
+    Advance, AuditorVerdict, Change, Command, Error, ExamScore, ExamSet, GateKind, GateOutcome,
+    Gates, HullMode, ImprovementId, Layer, Metrics, Patch, PlankRef, Proposal, Purpose, Refusal,
     Rejection, Repo, RiggingPlank, ScriptExaminee, Shipyard, SovereignAct, Stage, Store, Watch,
     WatchPolicy, lineage, planks_of, procedures,
 };
@@ -260,6 +260,79 @@ fn diff(w: &World, path: &str, edit: impl FnOnce(String) -> String) -> String {
     let d = git(&w.repo, &["diff", "--", path]);
     git(&w.repo, &["checkout", "--", path]);
     format!("{d}\n")
+}
+
+/// Where the process dies while Theseus asks the sovereign: as it writes down whose question it
+/// is (the improvement's `petitioned` event, or the mode request), or as the question's gate
+/// parks on its petition. A trigger refuses that write, so the step stops there and leaves what
+/// a process killed at that moment leaves: what it committed before, nothing after.
+#[derive(Debug, Clone, Copy)]
+enum Crash {
+    Owning,
+    Parking,
+}
+
+const CRASHES: [Crash; 2] = [Crash::Owning, Crash::Parking];
+
+fn crash_at(w: &World, crash: Crash) {
+    let sql = match crash {
+        Crash::Owning => {
+            "CREATE TRIGGER crash_owning BEFORE INSERT ON improvement_events
+               WHEN NEW.kind = 'petitioned' BEGIN SELECT RAISE(ABORT, 'crash'); END;
+             CREATE TRIGGER crash_owning_mode BEFORE INSERT ON mode_requests
+               BEGIN SELECT RAISE(ABORT, 'crash'); END;"
+        }
+        Crash::Parking => {
+            "CREATE TRIGGER crash_parking BEFORE INSERT ON petitions
+               BEGIN SELECT RAISE(ABORT, 'crash'); END;"
+        }
+    };
+    rusqlite::Connection::open(&w.db)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+/// The crashed process is gone; a new one opens the ledger, after `theseus resume` if
+/// `resume_first`.
+fn restart(w: &World, crashed: Shipyard, resume_first: bool) -> Shipyard {
+    drop(crashed);
+    rusqlite::Connection::open(&w.db)
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER IF EXISTS crash_owning; DROP TRIGGER IF EXISTS crash_owning_mode;
+             DROP TRIGGER IF EXISTS crash_parking;",
+        )
+        .unwrap();
+    if resume_first {
+        resume(&w.db);
+    }
+    shipyard(w)
+}
+
+/// What `theseus resume` runs: every execution left running that no crew run owns.
+fn resume(db: &Path) {
+    let mut engine = Engine::new(Ledger::open(db).unwrap());
+    for id in engine.ledger.resumable().unwrap() {
+        if engine.ledger.run_of(id).unwrap().is_none() {
+            engine.run(id).unwrap();
+        }
+    }
+}
+
+/// The one petition the sovereign has been asked and not answered yet; a later `theseus resume`
+/// asks nothing more.
+fn only_petition(yard: &Shipyard, case: &str) -> theseus_host::ledger::Petition {
+    let open = || yard.store.ledger().open_petitions().unwrap();
+    let asked = open();
+    assert_eq!(
+        asked.len(),
+        1,
+        "{case}: the sovereign is asked once: {asked:?}"
+    );
+    resume(yard.store.path());
+    assert_eq!(open(), asked, "{case}: resuming asked again");
+    asked.into_iter().next().unwrap()
 }
 
 #[test]
@@ -803,4 +876,133 @@ fn motives_are_real_practice_is_dreamt_and_exams_are_sat_by_gate_executions() {
         Stage::Proposed(Gates::Pending)
     );
     assert!(yard.store.gate_runs(id).unwrap().is_empty());
+}
+
+#[test]
+fn a_crash_while_asking_for_approval_leaves_one_petition_the_improvement_owns() {
+    for crash in CRASHES {
+        for resume_first in [false, true] {
+            let case = format!("{crash:?}, resumed first: {resume_first}");
+            let w = world();
+            let mut yard = shipyard(&w);
+            yard.tests = Command::new("true", &[]);
+            yard.tlc = Command::new("true", &[]);
+            yard.store
+                .seed(&"procedure/slug".parse().unwrap(), V2)
+                .unwrap();
+            let motive = run(&yard, Origin::Waking, &BTreeMap::new(), "return 1;");
+            let base = yard.repo.as_ref().unwrap().head().unwrap();
+            let patch = diff(&w, "src/lib.rs", |t| {
+                t.replace("format!(\"hello {name}\")", "[\"hello\", name].join(\" \")")
+            });
+            let id = propose(
+                &yard,
+                "greet without format!",
+                Change::Patch(Patch::parse(&base, &patch).unwrap()),
+                &[motive],
+                &[],
+            );
+            let outcome = yard.gate(id, &auditor()).unwrap();
+            assert!(matches!(outcome, GateOutcome::Passed { .. }), "{outcome:?}");
+
+            crash_at(&w, crash);
+            assert!(yard.advance(id).is_err(), "{case}");
+            let mut yard = restart(&w, yard, resume_first);
+            let advanced = yard.advance(id).unwrap();
+            let petition = only_petition(&yard, &case);
+            assert_eq!(advanced, Advance::Asked(petition.id), "{case}");
+            assert_eq!(
+                yard.store
+                    .improvement(id)
+                    .unwrap()
+                    .petition(Purpose::Approval),
+                Some(petition.execution),
+                "{case}"
+            );
+
+            answer(&w, petition.id, "approve");
+            assert_eq!(
+                yard.advance(id).unwrap(),
+                Advance::Applied(PlankRef {
+                    name: "hull".into(),
+                    version: 1
+                }),
+                "{case}"
+            );
+            assert_eq!(
+                yard.store.improvement(id).unwrap().approval(),
+                Some(petition.id),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_crash_while_asking_to_replace_a_leaked_exam_item_leaves_one_petition() {
+    for crash in CRASHES {
+        for resume_first in [false, true] {
+            let case = format!("{crash:?}, resumed first: {resume_first}");
+            let w = world();
+            let mut yard = shipyard(&w);
+            let slug: RiggingPlank = "procedure/slug".parse().unwrap();
+            yard.store.seed(&slug, V1).unwrap();
+            let motive = real_run(&yard, "Edge, Case", "edge-case");
+            let (item, canary, _, _) = EXAM[1];
+            let id = propose(
+                &yard,
+                "Slugs drop punctuation",
+                Change::Rigging {
+                    plank: slug,
+                    text: format!("{V2}\n// {canary}"),
+                },
+                &[motive],
+                &[],
+            );
+
+            crash_at(&w, crash);
+            assert!(yard.gate(id, &auditor()).is_err(), "{case}");
+            let mut yard = restart(&w, yard, resume_first);
+            // The night's apply takes every improvement's next step.
+            for (_, step) in yard.heal() {
+                step.unwrap();
+            }
+            let petition = only_petition(&yard, &case);
+            assert!(petition.question.contains(item), "{case}");
+            assert_eq!(
+                yard.store
+                    .improvement(id)
+                    .unwrap()
+                    .petition(Purpose::ReplaceExamItem),
+                Some(petition.execution),
+                "{case}"
+            );
+            assert!(yard.heal().is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_crash_while_asking_for_a_hull_mode_leaves_one_petition_that_can_switch_it() {
+    for crash in CRASHES {
+        for resume_first in [false, true] {
+            let case = format!("{crash:?}, resumed first: {resume_first}");
+            let w = world();
+            let yard = shipyard(&w);
+            let why = "Hull changes have passed review for weeks.";
+
+            crash_at(&w, crash);
+            assert!(yard.ask_hull_mode(HullMode::Auto, why).is_err(), "{case}");
+            let yard = restart(&w, yard, resume_first);
+            let asked = yard.ask_hull_mode(HullMode::Auto, why).unwrap();
+            let petition = only_petition(&yard, &case);
+            assert_eq!(asked, petition.id, "{case}");
+
+            answer(&w, petition.id, "approve");
+            yard.store
+                .set_hull_mode(HullMode::Auto, SovereignAct::Petition(petition.id))
+                .unwrap();
+            assert_eq!(yard.store.hull_mode().unwrap(), HullMode::Auto, "{case}");
+        }
+    }
 }

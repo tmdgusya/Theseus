@@ -10,7 +10,7 @@ use theseus_ledger::{Execution, ExecutionId, PetitionId, Status};
 use crate::exam::{ExamScore, ExamSet, Examinee, Leak, Scan};
 use crate::gate::{AuditorVerdict, CheckRun, Command, GateKind, GateReport};
 use crate::model::{
-    Change, Gates, Health, HullMode, Improvement, ImprovementId, Layer, Metrics, Purpose, Refusal,
+    Change, Gates, Health, HullMode, Improvement, ImprovementId, Layer, Metrics, Purpose,
     Rejection, Roller, Stage, Step, layer_of,
 };
 use crate::petition;
@@ -233,13 +233,18 @@ impl Shipyard {
                 health: Health::Regressed,
                 ..
             } => self.heal_regression(&imp),
-            // Quarantined, but the gate stopped before it asked to replace the leaked item.
-            Stage::Rejected(Rejection::Quarantined)
-                if imp.petition(Purpose::ReplaceExamItem).is_none() =>
-            {
-                match self.exam.scan(&imp) {
-                    Scan::Leak(leak) => self.ask_to_replace(&imp, &leak).map(Advance::Asked),
-                    Scan::Clean(_) => Ok(Advance::Settled(imp.stage)),
+            // Quarantined, but the process died before its gate asked to replace the leaked
+            // item: before the gate was written down, or after.
+            Stage::Rejected(Rejection::Quarantined) => {
+                match imp.petition(Purpose::ReplaceExamItem) {
+                    None => match self.exam.scan(&imp) {
+                        Scan::Leak(leak) => self.ask_to_replace(&imp, &leak).map(Advance::Asked),
+                        Scan::Clean(_) => Ok(Advance::Settled(imp.stage)),
+                    },
+                    Some(gate) if petition::opened(self.store.ledger(), gate)?.is_none() => {
+                        petition::ask(self.store.path(), gate).map(Advance::Asked)
+                    }
+                    Some(_) => Ok(Advance::Settled(imp.stage)),
                 }
             }
             stage => Ok(Advance::Settled(stage)),
@@ -260,9 +265,8 @@ impl Shipyard {
     pub fn heal(&mut self) -> Vec<(ImprovementId, Result<Advance>)> {
         let in_motion = |i: &Improvement| match i.stage {
             Stage::Proposed(Gates::Pending) => false,
-            Stage::Rejected(Rejection::Quarantined) => {
-                i.petition(Purpose::ReplaceExamItem).is_none()
-            }
+            // Until its gate asks to replace the leaked item; `advance` settles it after.
+            Stage::Rejected(Rejection::Quarantined) => true,
             stage => !stage.is_final(),
         };
         let ids = match self.store.improvements() {
@@ -330,12 +334,13 @@ impl Shipyard {
         }
     }
 
-    /// The improvement's `purpose` petition: the one it has, or a new one if the store enables
-    /// asking now. For [`Purpose::Approval`] and [`Purpose::Rollback`].
+    /// The improvement's `purpose` petition: the one it has (asked now if the process died
+    /// before its gate ran), or a new one if the store enables asking now. For
+    /// [`Purpose::Approval`] and [`Purpose::Rollback`].
     pub fn petition(&mut self, id: ImprovementId, purpose: Purpose) -> Result<PetitionId> {
         let imp = self.store.improvement(id)?;
-        if let Some(execution) = imp.petition(purpose) {
-            return petition::petition_of(self.store.ledger(), execution);
+        if let Some(gate) = imp.petition(purpose) {
+            return self.asked(gate);
         }
         let exam = self
             .store
@@ -376,25 +381,28 @@ impl Shipyard {
     }
 
     /// Asks the sovereign to switch the hull mode. Only its approval of this petition can
-    /// switch it ([`crate::SovereignAct::Petition`]); Theseus can do no more than ask.
+    /// switch it ([`crate::SovereignAct::Petition`]); Theseus can do no more than ask, and asks
+    /// once: while the sovereign has not answered a request for `mode`, it is that petition.
     pub fn ask_hull_mode(&self, mode: HullMode, why: &str) -> Result<PetitionId> {
-        if self.store.hull_mode()? == mode {
-            return Err(Refusal::SameMode.into());
-        }
         let question = format!(
             "Theseus asks to switch the hull mode to {mode}. {why} Answer `approve` to switch."
         );
-        let (execution, petition) =
-            petition::ask(self.store.path(), &question, "improve/hull-mode")?;
-        self.store.request_mode(execution, mode)?;
-        Ok(petition)
+        let gate = petition::gate(self.store.path(), &question, "improve/hull-mode")?;
+        self.asked(self.store.request_mode(&gate, mode)?)
     }
 
+    /// The gate that asks is written down with the improvement's `petitioned` event, then run.
     fn open(&self, id: ImprovementId, purpose: Purpose, question: &str) -> Result<PetitionId> {
-        self.store.check(id, Step::Petition(purpose))?;
-        let (execution, petition) = petition::ask(self.store.path(), question, &id.to_string())?;
-        self.store.record_petition(id, purpose, execution)?;
-        Ok(petition)
+        let gate = petition::gate(self.store.path(), question, &id.to_string())?;
+        self.asked(self.store.record_petition(id, purpose, &gate)?)
+    }
+
+    /// The petition `gate` opened, or opens now if it has not run yet.
+    fn asked(&self, gate: ExecutionId) -> Result<PetitionId> {
+        match petition::opened(self.store.ledger(), gate)? {
+            Some(petition) => Ok(petition),
+            None => petition::ask(self.store.path(), gate),
+        }
     }
 
     fn land(&self, imp: &Improvement) -> Result<PlankRef> {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
-use theseus_ledger::{ExecutionId, Ledger, PetitionId, PlankSet, Ref, content_hash};
+use theseus_ledger::{ExecutionId, Ledger, NewExecution, PetitionId, PlankSet, Ref, content_hash};
 
 use crate::exam::{ExamScore, Leak};
 use crate::gate::{GateKind, GateReport, GateRun};
@@ -379,21 +379,23 @@ impl Store {
         })
     }
 
-    /// Records that Theseus asked the sovereign `purpose` in `execution` (its petition is that
-    /// execution's first call). One petition per purpose.
+    /// Records that Theseus asks the sovereign `purpose` in `gate` (its petition is that
+    /// execution's first call), creating `gate` in the same transaction: no gate exists without
+    /// the improvement that owns it. One petition per purpose.
     pub fn record_petition(
         &self,
         id: ImprovementId,
         purpose: Purpose,
-        execution: ExecutionId,
-    ) -> Result<()> {
-        self.step(id, Step::Petition(purpose), |_, imp, _| {
+        gate: &NewExecution,
+    ) -> Result<ExecutionId> {
+        self.step(id, Step::Petition(purpose), |tx, imp, _| {
             if let Some(asked) = imp.petition(purpose) {
                 return Err(Error::Invalid(format!(
                     "{id} already asked for {purpose} in {asked}"
                 )));
             }
-            Ok((EventBody::Petitioned { purpose, execution }, ()))
+            let execution = Ledger::create_execution_in(tx, gate)?;
+            Ok((EventBody::Petitioned { purpose, execution }, execution))
         })
     }
 
@@ -564,13 +566,39 @@ impl Store {
         Ok(())
     }
 
-    /// Records that the petition opened by `execution` asks the sovereign for `mode`.
-    pub fn request_mode(&self, execution: ExecutionId, mode: HullMode) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO mode_requests (execution_id, mode) VALUES (?1, ?2)",
-            params![execution.0, mode.as_str()],
-        )?;
-        Ok(())
+    /// The gate that asks the sovereign for `mode`: one still waiting for the answer, or else
+    /// `gate`, created together with its request in one transaction, so that no gate asks for a
+    /// mode without its request. Refused if `mode` is in force.
+    pub fn request_mode(&self, gate: &NewExecution, mode: HullMode) -> Result<ExecutionId> {
+        let tx = self.write()?;
+        if hull_mode(&tx)? == mode {
+            return Err(Refusal::SameMode.into());
+        }
+        let waiting = tx
+            .query_row(
+                "SELECT r.execution_id FROM mode_requests r
+                   JOIN executions e ON e.id = r.execution_id
+                 WHERE r.mode = ?1 AND e.status IN ('running', 'parked')
+                   AND NOT EXISTS (SELECT 1 FROM petitions p
+                                   WHERE p.execution_id = r.execution_id AND p.answer IS NOT NULL)
+                 ORDER BY r.execution_id LIMIT 1",
+                [mode.as_str()],
+                |r| r.get(0).map(ExecutionId),
+            )
+            .optional()?;
+        let execution = match waiting {
+            Some(asking) => asking,
+            None => {
+                let execution = Ledger::create_execution_in(&tx, gate)?;
+                tx.execute(
+                    "INSERT INTO mode_requests (execution_id, mode) VALUES (?1, ?2)",
+                    params![execution.0, mode.as_str()],
+                )?;
+                execution
+            }
+        };
+        tx.commit()?;
+        Ok(execution)
     }
 
     /// The first version of a rigging plank, as the ship was built. Seeding the same text again
