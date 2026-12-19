@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust (mise.toml pins stable)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  specs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch tla2tools
+        run: echo "TLA2TOOLS=$(scripts/fetch-tla.sh "$RUNNER_TEMP/tla")" >> "$GITHUB_ENV"
+      - run: spec/check.sh
+
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # trace-check.sh defaults to target/keel; use target so rust-cache restores it.
+      CARGO_TARGET_DIR: target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust (mise.toml pins stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch tla2tools
+        run: echo "TLA2TOOLS=$(scripts/fetch-tla.sh "$RUNNER_TEMP/tla")" >> "$GITHUB_ENV"
+      # trace-check.sh runs `mise x -- cargo ...`. The toolchain is already on PATH, so stand in
+      # for mise with a shim that drops `x [tools...] --` and runs the rest.
+      - name: Shim mise
+        run: |
+          mkdir -p "$RUNNER_TEMP/shim"
+          cat > "$RUNNER_TEMP/shim/mise" <<'SH'
+          #!/usr/bin/env bash
+          [[ "${1:-}" == x ]] || { echo "mise shim: only 'mise x ... -- CMD' is supported" >&2; exit 2; }
+          while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+          [[ $# -gt 1 ]] || { echo "mise shim: missing '-- CMD'" >&2; exit 2; }
+          shift
+          exec "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/shim/mise"
+          echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
+      - run: spec/trace-check.sh
+
+  world:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install pyyaml==6.0.5
+      - run: scripts/validate-world.py

@@ -20,7 +20,7 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 
 echo "== running the crash scenarios against the theseus binary"
 (cd "$root" && CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/keel}" THESEUS_TRACE_OUT="$work/traces.tla" \
-  mise x -- cargo test -q -p theseus --test crash_matrix export_traces_for_tlc -- --exact --nocapture) \
+  "${CARGO:-cargo}" test -q -p theseus --test crash_matrix export_traces_for_tlc -- --exact --nocapture) \
   | grep -E '^wrote|^error|panicked' || true
 [[ -s "$work/traces.tla" ]] || { echo "FAIL: the scenarios wrote no traces" >&2; exit 1; }
 
