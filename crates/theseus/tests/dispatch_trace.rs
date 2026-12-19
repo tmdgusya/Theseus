@@ -5,7 +5,7 @@
 //! a dependency under a cap, provider failures that fall back along the chain or run it out, a
 //! Task held because what it waits for failed, the L0/L1/L2 gates with the sovereign answering
 //! between processes, and an independent Auditor that sails on another provider or is held. Each
-//! runs once clean, then once per crew and loop event of each of its dispatch processes with
+//! runs once clean, then once per crew, loop and gate event of each of its dispatch processes with
 //! `THESEUS_CRASH_AT` aborting right after that event, and is dispatched again until it is done.
 //!
 //! With `THESEUS_TRACE_OUT=<file>`, `export_dispatch_traces` writes each scenario's crew events,
@@ -13,8 +13,8 @@
 //! `Traces`) for `spec/DispatchTrace.tla`; `spec/dispatch-trace-check.sh` splices them in and
 //! checks them with TLC. `THESEUS_TRACE_SET=sample` writes only the traces kept in
 //! `DispatchTrace.tla` itself. With `THESEUS_DISPATCH_GAPS_OUT=<dir>` it also writes the scenarios
-//! in which the dispatcher is known to break the spec, one block each, which the script expects
-//! TLC to reject.
+//! in which the dispatcher is known to break the spec (none at present), one block each, which the
+//! script expects TLC to reject.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::ExitStatusExt;
@@ -24,7 +24,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
-use theseus_host::ledger::{Ledger, PetitionId, RunId, RunStatus, Task, TaskId, TaskStatus};
+use theseus_host::ledger::{
+    ExecutionId, JournalState, Ledger, PetitionId, RunId, RunStatus, Task, TaskId, TaskStatus,
+};
 
 /// The crew events: each is the `Dispatch.tla` action of its name.
 const CREW_EVENTS: [&str; 5] = [
@@ -33,6 +35,17 @@ const CREW_EVENTS: [&str; 5] = [
     "RunStart",
     "CrewEnd",
     "TaskSettled",
+];
+
+/// The engine events of a dispatcher gate (an execution outside any run) a crash may follow.
+const GATE_EVENTS: [&str; 7] = [
+    "ExecutionStart",
+    "JournalIntent",
+    "JournalEffect",
+    "JournalOutcome",
+    "JournalReplay",
+    "ExecutionParked",
+    "ExecutionEnd",
 ];
 
 /// The loop events of a crew run a crash may follow. `MessageUpdate` (the stream) commits nothing.
@@ -87,7 +100,8 @@ struct Trace {
     events: Vec<Ev>,
     /// `Durable[t]`.
     durable: String,
-    /// The events of each dispatch process a crash may follow, by name, in order.
+    /// The events of each dispatch process a crash may follow, in order, as `THESEUS_CRASH_AT`
+    /// names them: `<Event>:<n>`, the n-th event of that name the process emitted.
     points: Vec<Vec<String>>,
 }
 
@@ -454,12 +468,18 @@ fn sail(s: &Scenario, crash: Option<&Crash>) -> Trace {
         let crashed = theseus(d, &args, at);
         assert_eq!(crashed, at.is_some(), "{name}: the planned crash fired");
         let mut names = Vec::new();
-        for e in &log(d)[read..] {
+        let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+        let process_log = log(d).split_off(read);
+        for e in &process_log {
             let event = e["event"].as_str().unwrap();
+            let n = counts.entry(event).or_default();
+            *n += 1;
+            let in_run = e.get("run").is_some();
             if CREW_EVENTS.contains(&event)
-                || (LOOP_EVENTS.contains(&event) && e.get("run").is_some())
+                || (LOOP_EVENTS.contains(&event) && in_run)
+                || (GATE_EVENTS.contains(&event) && !in_run)
             {
-                names.push(event.to_owned());
+                names.push(format!("{event}:{n}"));
             }
             events.extend(told.event(e, &ledger));
         }
@@ -523,8 +543,8 @@ fn params(s: &Scenario, parent: &Task, children: &[Task], crashes: usize) -> Str
     )
 }
 
-/// `Durable[t]`: every status, every child's last decision and count of runs, and how many
-/// petitions the sovereign was sent.
+/// `Durable[t]`: every status, every child's last decision and count of runs, how many petitions
+/// the sovereign was sent, and how many Voyages were proposed to the Canon.
 fn durable(ledger: &Ledger, parent: &Task, children: &[Task]) -> String {
     let status = std::iter::once(parent).chain(children).map(|t| {
         let status = ledger.task(t.id).unwrap().status;
@@ -541,25 +561,29 @@ fn durable(ledger: &Ledger, parent: &Task, children: &[Task]) -> String {
     let petitions = (1..)
         .take_while(|&n| ledger.petition(PetitionId(n)).is_ok())
         .count();
+    // Each proposal is the result of a journaled `canon.propose` call, one per call.
+    let proposals = (1..)
+        .map(ExecutionId)
+        .take_while(|&id| ledger.execution(id).is_ok())
+        .flat_map(|id| ledger.journal(id).unwrap())
+        .filter(|j| j.key.name == "canon.propose" && j.state == JournalState::Done)
+        .count();
     format!(
-        "  [status |-> {}, decision |-> {}, runs |-> {}, petitions |-> {petitions}]",
+        "  [status |-> {}, decision |-> {}, runs |-> {}, petitions |-> {petitions}, proposals |-> {proposals}]",
         set(status),
         set(decision),
         set(runs)
     )
 }
 
-/// A crash after every crew and loop event of every dispatch process of a clean run.
+/// A crash after every crew, loop and gate event of every dispatch process of a clean run.
 fn crashes(clean: &Trace) -> Vec<Crash> {
     let mut out = Vec::new();
-    for (process, names) in clean.points.iter().enumerate() {
-        let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
-        for name in names {
-            let n = counts.entry(name).or_default();
-            *n += 1;
+    for (process, points) in clean.points.iter().enumerate() {
+        for at in points {
             out.push(Crash {
                 process,
-                at: format!("{name}:{n}"),
+                at: at.clone(),
             });
         }
     }
@@ -667,6 +691,23 @@ fn scenarios() -> Vec<Scenario> {
             answers: vec![],
         },
         Scenario {
+            name: "a Task waiting for two is held once both have finished, the quick one failed",
+            children: vec![
+                child("Quick", "scout", &[]),
+                child("Slow", "shipwright", &[]),
+                child("Last", "auditor", &[0, 1]),
+            ],
+            roles: vec![
+                ("scout", &["fails.json"], ""),
+                ("shipwright", &["slow.json"], ""),
+                ("auditor", &["done.json"], ""),
+            ],
+            max: 2,
+            autonomy: "L1",
+            chain: 1,
+            answers: vec![],
+        },
+        Scenario {
             name: "an independent Auditor with no other provider is held",
             children: vec![
                 child("Build", "shipwright", &[]),
@@ -691,43 +732,10 @@ fn scenario(name: &str) -> Scenario {
         .unwrap()
 }
 
-/// Runs in which the dispatcher is known to break Dispatch.tla; TLC must reject each.
+/// Runs in which the dispatcher is known to break Dispatch.tla; TLC must reject each. None at
+/// present: a gap closed moves its scenario to `scenarios()`.
 fn gaps() -> Vec<Trace> {
-    vec![
-        // The dispatcher holds Last as soon as Quick has failed, with Slow still at sea; Dispatch
-        // decides a Task only once everything it waits for has finished (TaskDecided,
-        // HeldForGood).
-        sail(
-            &Scenario {
-                name: "a Task held while another Task it waits for is still at sea",
-                children: vec![
-                    child("Quick", "scout", &[]),
-                    child("Slow", "shipwright", &[]),
-                    child("Last", "auditor", &[0, 1]),
-                ],
-                roles: vec![
-                    ("scout", &["fails.json"], ""),
-                    ("shipwright", &["slow.json"], ""),
-                    ("auditor", &["done.json"], ""),
-                ],
-                max: 2,
-                autonomy: "L1",
-                chain: 1,
-                answers: vec![],
-            },
-            None,
-        ),
-        // The gate parks on its petition, the process dies before the decision is written, and
-        // the next dispatch opens a second gate: the sovereign is asked twice about A, and the
-        // first petition is never answered (Dispatch asks once: TaskDecided).
-        sail(
-            &scenario("L0"),
-            Some(&Crash {
-                process: 0,
-                at: "ExecutionParked:1".into(),
-            }),
-        ),
-    ]
+    Vec::new()
 }
 
 // ── export ──────────────────────────────────────────────────────────────────────────────────
@@ -799,18 +807,20 @@ fn full() -> Vec<Trace> {
 }
 
 /// The traces kept in `spec/DispatchTrace.tla`: the swarm crashed with two crews at sea, the
-/// fallbacks, the L0 gates over three processes, and the Auditor held.
+/// fallbacks, the L0 gates over three processes crashed as the first parks, the L2 proposal
+/// crashed as its gate ends, a Task held once both it waits for have finished, and the Auditor
+/// held.
 fn sample() -> Vec<Trace> {
+    let crash = |at: &str| Crash {
+        process: 0,
+        at: at.into(),
+    };
     vec![
-        sail(
-            &scenario("a swarm"),
-            Some(&Crash {
-                process: 0,
-                at: "RunStart:2".into(),
-            }),
-        ),
+        sail(&scenario("a swarm"), Some(&crash("RunStart:2"))),
         sail(&scenario("fallbacks"), None),
-        sail(&scenario("L0"), None),
+        sail(&scenario("L0"), Some(&crash("ExecutionParked:1"))),
+        sail(&scenario("L2"), Some(&crash("ExecutionEnd:1"))),
+        sail(&scenario("a Task waiting for two"), None),
         sail(&scenario("an independent Auditor with no"), None),
     ]
 }

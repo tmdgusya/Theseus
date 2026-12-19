@@ -26,7 +26,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use theseus_host::Event;
 use theseus_host::ledger::{
-    Autonomy, DispatchDecision, ExecutionId, PlankSet, RunId, TaskId, TaskStatus,
+    Autonomy, DispatchDecision, ExecutionId, PetitionId, PlankSet, RunId, TaskId, TaskStatus,
 };
 use theseus_loop::{Exit, LoopEvent};
 
@@ -91,6 +91,7 @@ impl Setup {
 #[serde(tag = "event")]
 pub enum CrewEvent {
     /// The dispatcher decided about a Task: dispatched, asked the sovereign, held or declined.
+    /// `gate`: the execution that asks or proposes a Voyage; `petition`: what it asks, once open.
     TaskDecided {
         task: TaskId,
         title: String,
@@ -100,6 +101,7 @@ pub enum CrewEvent {
         decision: DispatchDecision,
         reason: String,
         gate: Option<ExecutionId>,
+        petition: Option<PetitionId>,
     },
     /// A crew took up a Task. `crews`: how many are at sea now, this one included.
     CrewStart {

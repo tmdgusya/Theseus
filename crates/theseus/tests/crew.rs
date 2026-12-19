@@ -871,7 +871,7 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert!(
         decision
             .reason
-            .contains("L2 proposed the Voyage goals/voyage-task-2.md"),
+            .contains("L2 dispatches it, and its gate proposes the Voyage goals/voyage-task-2.md"),
         "{}",
         decision.reason
     );

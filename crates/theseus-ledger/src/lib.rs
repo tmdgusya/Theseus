@@ -815,32 +815,29 @@ impl Ledger {
     /// makes it active, `declined` and `held` block it, `asked` leaves it proposed.
     pub fn record_dispatch(&self, d: &NewDispatch) -> Result<DispatchId> {
         let tx = self.write()?;
-        tx.execute(
-            "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                d.task.0,
-                d.autonomy.as_str(),
-                d.role,
-                d.rule,
-                d.decision.as_str(),
-                d.reason,
-                d.gate.map(|g| g.0)
-            ],
+        let id = insert_dispatch(&tx, d)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Records a dispatcher decision together with the gate that carries it out, in one
+    /// transaction: `gate` is created and the decision names it (`d.gate` is ignored). No gate
+    /// exists without the decision that owns it, so a dispatcher that dies before its gate asks
+    /// or proposes leaves the next one that gate to run, never a second.
+    pub fn record_gated_dispatch(
+        &self,
+        gate: &NewExecution,
+        d: &NewDispatch,
+    ) -> Result<ExecutionId> {
+        let tx = self.write()?;
+        let id = self.create_execution(gate)?;
+        insert_dispatch(
+            &tx,
+            &NewDispatch {
+                gate: Some(id),
+                ..d.clone()
+            },
         )?;
-        let id = DispatchId(tx.last_insert_rowid());
-        let status = match d.decision {
-            DispatchDecision::Dispatched => Some(TaskStatus::Active),
-            DispatchDecision::Declined | DispatchDecision::Held => Some(TaskStatus::Blocked),
-            DispatchDecision::Asked => None,
-        };
-        if let Some(status) = status {
-            let n = tx.execute(
-                "UPDATE tasks SET status = ?2 WHERE id = ?1",
-                params![d.task.0, status.as_str()],
-            )?;
-            expect_one(n, || format!("no {}", d.task))?;
-        }
         tx.commit()?;
         Ok(id)
     }
@@ -1006,6 +1003,37 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
         params![id.0, seq, result.to_string()],
     )?;
     expect_one(n, || format!("{id}#{seq} has no intent"))
+}
+
+/// `record_dispatch`'s writes, inside the caller's transaction.
+fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
+    conn.execute(
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            d.task.0,
+            d.autonomy.as_str(),
+            d.role,
+            d.rule,
+            d.decision.as_str(),
+            d.reason,
+            d.gate.map(|g| g.0)
+        ],
+    )?;
+    let id = DispatchId(conn.last_insert_rowid());
+    let status = match d.decision {
+        DispatchDecision::Dispatched => Some(TaskStatus::Active),
+        DispatchDecision::Declined | DispatchDecision::Held => Some(TaskStatus::Blocked),
+        DispatchDecision::Asked => None,
+    };
+    if let Some(status) = status {
+        let n = conn.execute(
+            "UPDATE tasks SET status = ?2 WHERE id = ?1",
+            params![d.task.0, status.as_str()],
+        )?;
+        expect_one(n, || format!("no {}", d.task))?;
+    }
+    Ok(id)
 }
 
 fn petition_by_id(conn: &Connection, id: PetitionId) -> Result<Petition> {

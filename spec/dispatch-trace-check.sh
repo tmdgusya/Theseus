@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Dispatcher trace validation: run the scenarios of crates/theseus/tests/dispatch_trace.rs (the
 # real `theseus dispatch` on a parent Task's proposed children, roles on canned turns, the
-# sovereign answering the gates between processes; clean, and crashed after every crew and loop
-# event of every dispatch process, then dispatched again), export each run's crew events, its
+# sovereign answering the gates between processes; clean, and crashed after every crew, loop and
+# gate event of every dispatch process, then dispatched again), export each run's crew events, its
 # constants and its final ledger as a trace, and check with TLC (DispatchTrace.tla) that every
 # trace is a behavior of Dispatch.tla. Exit 1 if one is not.
 #
@@ -37,7 +37,7 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 if [[ -n "$given" ]]; then
   cp "$given" "$work/traces.tla"
 else
-  echo "== running the dispatch scenarios: the theseus binary, crashed after every crew and loop event"
+  echo "== running the dispatch scenarios: the theseus binary, crashed after every crew, loop and gate event"
   (cd "$root" && CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/dtrace}" \
     THESEUS_TRACE_OUT="$work/traces.tla" THESEUS_DISPATCH_GAPS_OUT="$work/gaps" \
     mise x -- cargo test -q -p theseus --test dispatch_trace export_dispatch_traces -- --exact --nocapture) \

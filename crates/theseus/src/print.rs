@@ -100,6 +100,7 @@ pub fn crew_event(event: &CrewEvent) {
             autonomy,
             decision,
             reason,
+            petition,
             ..
         } => {
             let mark = match decision {
@@ -110,11 +111,11 @@ pub fn crew_event(event: &CrewEvent) {
             println!(
                 "{mark} {task} {title:?} → {role} ({rule}) · {decision} at {autonomy}: {reason}"
             );
-            if *decision == DispatchDecision::Asked
-                && let Some(petition) = reason.split_whitespace().next()
-            {
-                let n = petition.trim_start_matches("petition/");
-                println!("  answer with: theseus answer {n} approve, then: theseus dispatch");
+            if let Some(petition) = petition {
+                println!(
+                    "  answer with: theseus answer {} approve, then: theseus dispatch",
+                    petition.0
+                );
             }
         }
         CrewEvent::CrewStart { task, role, crews } => {

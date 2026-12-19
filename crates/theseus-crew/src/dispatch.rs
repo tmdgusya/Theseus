@@ -1,7 +1,7 @@
-//! The swarm dispatcher (`spec/Dispatch.tla`). It takes up proposed Tasks whose dependencies are
-//! done, decides each under the autonomy level (and writes the decision down), and sails the
-//! dispatched ones as independent crew runs, at most `max` at once: each on its own thread, with
-//! its own loop, transcript and ledger connection. Task statuses roll up on this thread alone.
+//! The swarm dispatcher (`spec/Dispatch.tla`). It takes up proposed Tasks once their dependencies
+//! have finished, decides each under the autonomy level (and writes the decision down), and sails
+//! the dispatched ones as independent crew runs, at most `max` at once: each on its own thread,
+//! with its own loop, transcript and ledger connection. Task statuses roll up on this thread alone.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value;
 use theseus_host::canon::{Bundle, Canon, ConceptId};
 use theseus_host::ledger::{
-    Autonomy, Dispatch, DispatchDecision, ExecutionId, Ledger, NewDispatch, Origin, Run, RunStatus,
-    Status, Task, TaskId, TaskStatus,
+    Autonomy, Dispatch, DispatchDecision, ExecutionId, Ledger, NewDispatch, Origin, PetitionId,
+    Run, RunStatus, Status, Task, TaskId, TaskStatus,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, Yolo};
 use theseus_loop::Exit;
@@ -38,7 +38,8 @@ pub struct Tally {
     pub decided: Vec<(TaskId, DispatchDecision)>,
     /// Each crew that came back, with how its last run ended or why it waits.
     pub sailed: Vec<(TaskId, Exit)>,
-    /// Crews that could not go on: the ledger or the World failed them.
+    /// Crews that could not go on (the ledger or the World failed them), and gates that failed
+    /// once their Task was dispatched.
     pub failures: Vec<(TaskId, Failure)>,
 }
 
@@ -200,20 +201,29 @@ impl Dispatcher<'_> {
                 }
                 let runs = self.ledger.runs_of(t.id).map_err(fail)?;
                 let plan = match runs.last() {
-                    None => match self.plan(&t, &d.role) {
-                        Ok((plan, _)) => Some(plan),
-                        Err(reason) => {
-                            self.record(
-                                &t,
-                                &d.role,
-                                &d.rule,
-                                DispatchDecision::Held,
-                                reason,
-                                None,
-                            )?;
-                            continue;
+                    None => {
+                        // The process that wrote the decision down may have died before its
+                        // gate proposed the Voyage: the gate runs to its end before the crew sails.
+                        if let Some(gate) = d.gate
+                            && let Some(outcome) = self.gate_outcome(gate)?
+                        {
+                            self.after_gate(t.id, gate, &outcome);
                         }
-                    },
+                        match self.plan(&t, &d.role) {
+                            Ok((plan, _)) => Some(plan),
+                            Err(reason) => {
+                                self.record(
+                                    &t,
+                                    &d.role,
+                                    &d.rule,
+                                    DispatchDecision::Held,
+                                    reason,
+                                    None,
+                                )?;
+                                continue;
+                            }
+                        }
+                    }
                     Some(r) if r.status == RunStatus::Running => None,
                     Some(r) if retry_due(&self.ledger, r)? => None,
                     Some(_) => continue,
@@ -226,7 +236,12 @@ impl Dispatcher<'_> {
                     continue;
                 }
                 let sail = match self.last_decision(t.id)? {
-                    Some(d) if d.decision == DispatchDecision::Asked => self.answered(&t, &d)?,
+                    Some(d) if d.decision == DispatchDecision::Asked => {
+                        let gate = d.gate.ok_or_else(|| {
+                            Failure(format!("{}: an asked decision without a gate", t.id))
+                        })?;
+                        self.answered(&t, &d.role, &d.rule, gate)?
+                    }
                     Some(_) => None,
                     None => self.fresh(&t)?,
                 };
@@ -245,8 +260,9 @@ impl Dispatcher<'_> {
         Ok(self.ledger.dispatches(task).map_err(fail)?.pop())
     }
 
-    /// A proposed Task no one has decided yet: held if a Task it waits for finished undone,
-    /// decided once all of them are done, left alone until then.
+    /// A proposed Task no one has decided yet, decided once every Task it waits for has finished
+    /// (`Dispatch.tla` TaskDecided): held if one of them ended undone, sent or asked about if all
+    /// are done, left alone until then.
     fn fresh(&mut self, t: &Task) -> Result<Option<(String, Plan)>, Failure> {
         let (role, rule) = self.crew.assign(t);
         let rule = rule.as_record();
@@ -254,18 +270,20 @@ impl Dispatcher<'_> {
         for &dep in &t.after {
             deps.push(self.ledger.task(dep).map_err(fail)?);
         }
-        if let Some(dep) = deps
-            .iter()
-            .find(|d| finished(d.status) && d.status != TaskStatus::Done)
-        {
-            let reason = format!(
-                "it waits for {} \"{}\", which ended {} and will not be done",
-                dep.id, dep.title, dep.status
-            );
-            self.record(t, &role, &rule, DispatchDecision::Held, reason, None)?;
+        if !deps.iter().all(|d| finished(d.status)) {
             return Ok(None);
         }
-        if deps.iter().any(|d| d.status != TaskStatus::Done) {
+        let undone: Vec<String> = deps
+            .iter()
+            .filter(|d| d.status != TaskStatus::Done)
+            .map(|d| format!("{} \"{}\", which ended {}", d.id, d.title, d.status))
+            .collect();
+        if !undone.is_empty() {
+            let reason = format!(
+                "it waits for {}, and will not be done",
+                undone.join(", and for ")
+            );
+            self.record(t, &role, &rule, DispatchDecision::Held, reason, None)?;
             return Ok(None);
         }
         let (plan, independence) = match self.plan(t, &role) {
@@ -294,16 +312,14 @@ impl Dispatcher<'_> {
             }
             (Autonomy::L0, _) => {
                 let question = ask("Autonomy L0 asks before every dispatch.".into());
-                self.ask(t, &role, &rule, &question)?;
-                Ok(None)
+                self.ask(t, &role, &rule, &question)
             }
             (Autonomy::L1, None) => {
                 let question = ask(format!(
                     "It serves {}, which is in no Voyage, and L1 asks before sailing outside one.",
                     t.serves
                 ));
-                self.ask(t, &role, &rule, &question)?;
-                Ok(None)
+                self.ask(t, &role, &rule, &question)
             }
             (Autonomy::L2, None) => self.propose_voyage(t, role, &rule, plan, &independence),
         }
@@ -365,6 +381,27 @@ impl Dispatcher<'_> {
         Ok(out)
     }
 
+    fn decision(
+        &self,
+        t: &Task,
+        role: &str,
+        rule: &str,
+        decision: DispatchDecision,
+        reason: String,
+        gate: Option<ExecutionId>,
+    ) -> NewDispatch {
+        NewDispatch {
+            task: t.id,
+            autonomy: self.autonomy,
+            role: role.to_owned(),
+            rule: rule.to_owned(),
+            decision,
+            reason,
+            gate,
+        }
+    }
+
+    /// Writes a decision down and tells it.
     fn record(
         &mut self,
         t: &Task,
@@ -374,52 +411,90 @@ impl Dispatcher<'_> {
         reason: String,
         gate: Option<ExecutionId>,
     ) -> Result<(), Failure> {
-        self.ledger
-            .record_dispatch(&NewDispatch {
-                task: t.id,
-                autonomy: self.autonomy,
-                role: role.to_owned(),
-                rule: rule.to_owned(),
-                decision,
-                reason: reason.clone(),
-                gate,
-            })
-            .map_err(fail)?;
-        self.setup.emit(CrewEvent::TaskDecided {
-            task: t.id,
-            title: t.title.clone(),
-            role: role.to_owned(),
-            rule: Rule::describe(rule),
-            autonomy: self.autonomy,
-            decision,
-            reason,
-            gate,
-        });
-        self.tally.decided.push((t.id, decision));
-        if matches!(
-            decision,
+        let d = self.decision(t, role, rule, decision, reason, gate);
+        self.ledger.record_dispatch(&d).map_err(fail)?;
+        self.tell(d, &t.title, None)
+    }
+
+    /// Tells a decision already written down, and settles the Task if it blocked it.
+    fn tell(
+        &mut self,
+        d: NewDispatch,
+        title: &str,
+        petition: Option<PetitionId>,
+    ) -> Result<(), Failure> {
+        let blocks = matches!(
+            d.decision,
             DispatchDecision::Held | DispatchDecision::Declined
-        ) {
-            settle(self.setup, &self.ledger, t.id)?;
+        );
+        self.setup.emit(CrewEvent::TaskDecided {
+            task: d.task,
+            title: title.to_owned(),
+            rule: Rule::describe(&d.rule),
+            role: d.role,
+            autonomy: d.autonomy,
+            decision: d.decision,
+            reason: d.reason,
+            gate: d.gate,
+            petition,
+        });
+        self.tally.decided.push((d.task, d.decision));
+        if blocks {
+            settle(self.setup, &self.ledger, d.task)?;
         }
         Ok(())
     }
 
-    /// Runs a gate: a script of the dispatcher's own, journaled like any other, that may only ask
-    /// the sovereign or propose to the Canon.
-    fn gate(&self, code: String) -> Result<(ExecutionId, RunOutcome), Failure> {
+    /// Writes a decision down together with the gate that carries it out, in one transaction,
+    /// then runs the gate: a script of the dispatcher's own, journaled like any other, that may
+    /// only ask the sovereign or propose to the Canon. A dispatcher that dies after the decision
+    /// is written leaves the next one this gate to run on, never a second gate.
+    fn gated(&self, d: &NewDispatch, code: String) -> Result<(ExecutionId, RunOutcome), Failure> {
         let mut engine = self.gate_engine()?;
-        let id = engine
-            .start(Launch {
-                code,
-                origin: Origin::Waking,
-                role: "dispatcher".into(),
-                model: None,
-                run_id: None,
-            })
+        let launch = Launch {
+            code,
+            origin: Origin::Waking,
+            role: "dispatcher".into(),
+            model: None,
+            run_id: None,
+        };
+        let gate = self
+            .ledger
+            .record_gated_dispatch(&engine.new_execution(launch), d)
             .map_err(fail)?;
-        let outcome = engine.run(id).map_err(fail)?;
-        Ok((id, outcome))
+        let outcome = engine.run(gate).map_err(fail)?;
+        Ok((gate, outcome))
+    }
+
+    /// How a gate ended, run on to its end first if it can: it never ran (the dispatcher that
+    /// wrote its decision down died first), or its petition has been answered. `None`: it waits
+    /// for the sovereign.
+    fn gate_outcome(&self, gate: ExecutionId) -> Result<Option<RunOutcome>, Failure> {
+        let execution = self.ledger.execution(gate).map_err(fail)?;
+        let outcome: RunOutcome = match execution.status {
+            Status::Parked => return Ok(None),
+            Status::Running => self.gate_engine()?.run(gate).map_err(fail)?,
+            Status::Done | Status::Failed | Status::Diverged => {
+                serde_json::from_value(execution.outcome.unwrap_or(Value::Null))
+                    .map_err(|e| Failure(format!("{gate}: unreadable outcome: {e}")))?
+            }
+        };
+        Ok(match outcome {
+            RunOutcome::Parked { .. } => None,
+            ended => Some(ended),
+        })
+    }
+
+    /// A gate that failed after its Task was dispatched (an L2 Voyage proposal) does not hold the
+    /// Task, which does not wait for it; the dispatch reports it.
+    fn after_gate(&mut self, task: TaskId, gate: ExecutionId, outcome: &RunOutcome) {
+        if matches!(
+            outcome,
+            RunOutcome::Failed { .. } | RunOutcome::Diverged { .. }
+        ) {
+            let failure = Failure(format!("{gate} failed: {outcome:?}"));
+            self.tally.failures.push((task, failure));
+        }
     }
 
     fn gate_engine(&self) -> Result<Engine, Failure> {
@@ -441,40 +516,51 @@ impl Dispatcher<'_> {
         Ok(engine)
     }
 
-    fn ask(&mut self, t: &Task, role: &str, rule: &str, question: &str) -> Result<(), Failure> {
+    /// Asks the sovereign: the decision and the gate that asks are written down together, then
+    /// the gate parks on its petition, which the decision's event names. The sovereign is asked
+    /// once, wherever the process dies.
+    fn ask(
+        &mut self,
+        t: &Task,
+        role: &str,
+        rule: &str,
+        question: &str,
+    ) -> Result<Option<(String, Plan)>, Failure> {
         let code = format!(
             "// The dispatcher asks before it sends {} to the {role}.\nreturn await petition.ask({{ question: {} }});\n",
             t.id,
             Value::from(question)
         );
-        let (gate, outcome) = self.gate(code)?;
-        let reason = match &outcome {
-            RunOutcome::Parked { petition, .. } => {
-                format!("{petition} asks the sovereign: {question}")
-            }
-            other => format!("the gate did not wait for the sovereign: {other:?}"),
+        let reason = format!("its gate asks the sovereign: {question}");
+        let d = self.decision(t, role, rule, DispatchDecision::Asked, reason, None);
+        let (gate, outcome) = self.gated(&d, code)?;
+        let petition = match outcome {
+            RunOutcome::Parked { petition, .. } => Some(petition),
+            _ => None,
         };
-        let decision = match outcome {
-            RunOutcome::Parked { .. } => DispatchDecision::Asked,
-            _ => DispatchDecision::Held,
+        let d = NewDispatch {
+            gate: Some(gate),
+            ..d
         };
-        self.record(t, role, rule, decision, reason, Some(gate))
+        self.tell(d, &t.title, petition)?;
+        match petition {
+            Some(_) => Ok(None),
+            // A gate that did not wait for the sovereign: how it ended stands for the answer.
+            None => self.answered(t, role, rule, gate),
+        }
     }
 
     /// The sovereign answered (or the gate ran on since): dispatch on `approve`, decline on
-    /// anything else.
-    fn answered(&mut self, t: &Task, d: &Dispatch) -> Result<Option<(String, Plan)>, Failure> {
-        let gate = d
-            .gate
-            .ok_or_else(|| Failure(format!("{}: an asked decision without a gate", t.id)))?;
-        let execution = self.ledger.execution(gate).map_err(fail)?;
-        let outcome: RunOutcome = match execution.status {
-            Status::Parked => return Ok(None),
-            Status::Running => self.gate_engine()?.run(gate).map_err(fail)?,
-            Status::Done | Status::Failed | Status::Diverged => {
-                serde_json::from_value(execution.outcome.unwrap_or(Value::Null))
-                    .map_err(|e| Failure(format!("{gate}: unreadable outcome: {e}")))?
-            }
+    /// anything else. `None` while the gate waits.
+    fn answered(
+        &mut self,
+        t: &Task,
+        role: &str,
+        rule: &str,
+        gate: ExecutionId,
+    ) -> Result<Option<(String, Plan)>, Failure> {
+        let Some(outcome) = self.gate_outcome(gate)? else {
+            return Ok(None);
         };
         let petition = self
             .ledger
@@ -488,14 +574,7 @@ impl Dispatcher<'_> {
             } => a.clone(),
             other => {
                 let reason = format!("the gate {gate} ended without an answer: {other:?}");
-                self.record(
-                    t,
-                    &d.role,
-                    &d.rule,
-                    DispatchDecision::Held,
-                    reason,
-                    Some(gate),
-                )?;
+                self.record(t, role, rule, DispatchDecision::Held, reason, Some(gate))?;
                 return Ok(None);
             }
         };
@@ -503,43 +582,37 @@ impl Dispatcher<'_> {
             let reason = format!("the sovereign answered {answer:?} to {petition}");
             self.record(
                 t,
-                &d.role,
-                &d.rule,
+                role,
+                rule,
                 DispatchDecision::Declined,
                 reason,
                 Some(gate),
             )?;
             return Ok(None);
         }
-        match self.plan(t, &d.role) {
+        match self.plan(t, role) {
             Ok((plan, independence)) => {
                 let reason = format!("the sovereign approved it in {petition}{independence}");
                 self.record(
                     t,
-                    &d.role,
-                    &d.rule,
+                    role,
+                    rule,
                     DispatchDecision::Dispatched,
                     reason,
                     Some(gate),
                 )?;
-                Ok(Some((d.role.clone(), plan)))
+                Ok(Some((role.to_owned(), plan)))
             }
             Err(reason) => {
-                self.record(
-                    t,
-                    &d.role,
-                    &d.rule,
-                    DispatchDecision::Held,
-                    reason,
-                    Some(gate),
-                )?;
+                self.record(t, role, rule, DispatchDecision::Held, reason, Some(gate))?;
                 Ok(None)
             }
         }
     }
 
-    /// L2, a Task outside any Voyage: propose a Voyage for it to the Canon, and dispatch it. The
-    /// proposal waits for Inscribe like any other; the Task does not wait for the proposal.
+    /// L2, a Task outside any Voyage: dispatch it, and propose a Voyage for it to the Canon
+    /// through a gate written down with the decision. The proposal waits for Inscribe like any
+    /// other; the Task does not wait for the proposal.
     fn propose_voyage(
         &mut self,
         t: &Task,
@@ -570,35 +643,19 @@ impl Dispatcher<'_> {
             Value::from(text),
             Value::from(rationale)
         );
-        let (gate, outcome) = self.gate(code)?;
-        match outcome {
-            RunOutcome::Done {
-                completion: Completion::Return(Value::String(proposal)),
-                ..
-            } => {
-                let reason = format!(
-                    "it serves {}, which is in no Voyage; L2 proposed the Voyage {id} as {proposal} and dispatched it{independence}",
-                    t.serves
-                );
-                self.record(
-                    t,
-                    &role,
-                    rule,
-                    DispatchDecision::Dispatched,
-                    reason,
-                    Some(gate),
-                )?;
-                Ok(Some((role, plan)))
-            }
-            other => {
-                let reason = format!(
-                    "it serves {}, which is in no Voyage, and proposing one failed: {other:?}",
-                    t.serves
-                );
-                self.record(t, &role, rule, DispatchDecision::Held, reason, Some(gate))?;
-                Ok(None)
-            }
-        }
+        let reason = format!(
+            "it serves {}, which is in no Voyage; L2 dispatches it, and its gate proposes the Voyage {id}{independence}",
+            t.serves
+        );
+        let d = self.decision(t, &role, rule, DispatchDecision::Dispatched, reason, None);
+        let (gate, outcome) = self.gated(&d, code)?;
+        let d = NewDispatch {
+            gate: Some(gate),
+            ..d
+        };
+        self.tell(d, &t.title, None)?;
+        self.after_gate(t.id, gate, &outcome);
+        Ok(Some((role, plan)))
     }
 }
 

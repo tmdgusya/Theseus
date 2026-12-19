@@ -227,7 +227,9 @@ impl Engine {
             .create_call_execution(run, call_id, &self.new_execution(launch))
     }
 
-    fn new_execution(&self, launch: Launch) -> NewExecution {
+    /// The execution `start` would record for `launch`, plank set stamped, for a caller that
+    /// commits it together with what owns it.
+    pub fn new_execution(&self, launch: Launch) -> NewExecution {
         let mut planks = self.planks.clone();
         planks
             .0
