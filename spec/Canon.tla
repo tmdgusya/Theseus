@@ -1,22 +1,24 @@
 ------------------------------- MODULE Canon -------------------------------
 (***************************************************************************)
-(* Canon 거버넌스: 헌장 제1·3·4조의 형식화.                                 *)
+(* Canon governance: formalizes Charter Articles 1, 3, 4.                  *)
 (*                                                                         *)
-(*  제1조 주권  — Philosophy 개념은 사람의 검증 없이 stable이 될 수 없고,  *)
-(*               사람만 Philosophy Proposal을 승인할 수 있다               *)
-(*  제3조 판자  — 개념은 삭제되지 않는다. deprecated는 되돌릴 수 없다.      *)
-(*               Canon은 승인된 Proposal의 Inscribe로만 바뀐다             *)
-(*  제4조 출처  — stable은 독립 검증(작성자가 아닌 검증자)을 요구한다.      *)
-(*               내용이 바뀌면 이전 검증은 무효가 된다(OKF verified 규칙)  *)
+(*  Article 1, Sovereignty — a Philosophy concept cannot become stable     *)
+(*    without human verification, and only a human can approve a           *)
+(*    Philosophy Proposal                                                  *)
+(*  Article 3, plank — concepts are never deleted. deprecated cannot be    *)
+(*    undone. Canon changes only by Inscribe of an approved Proposal       *)
+(*  Article 4, provenance — stable requires independent verification (a    *)
+(*    verifier who is not the author). When content changes, earlier       *)
+(*    verification becomes invalid (OKF verified rule)                     *)
 (*                                                                         *)
-(* 동시성: 여러 Crew가 같은 개념에 Proposal을 낼 수 있다. Inscribe 시점에  *)
-(* 다시 검사하여 충돌한 Proposal은 거절한다.                                *)
+(* Concurrency: several Crews may propose changes to the same concept. A   *)
+(* recheck at Inscribe time rejects a Proposal that conflicts.             *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Concepts,     \* 모델의 개념 집합
-          Phil,         \* 그중 Philosophy(정체성 층) 개념
-          MaxProposals  \* 탐색 범위 제한
+CONSTANTS Concepts,     \* concepts in the model
+          Phil,         \* the Philosophy (identity layer) concepts among them
+          MaxProposals  \* bound on exploration
 
 ASSUME Phil \subseteq Concepts
 
@@ -27,9 +29,9 @@ Ops       == {"create", "update", "deprecate"}
 PIds      == 1..MaxProposals
 
 VARIABLES status,     \* [Concepts -> {"absent","draft","stable","deprecated"}]
-          author,     \* 현재 내용의 작성자
-          verifiedBy, \* 현재 내용에 유효한 검증자 집합
-          rev,        \* 내용 리비전 (Inscribe마다 증가)
+          author,     \* author of the current content
+          verifiedBy, \* verifiers valid for the current content
+          rev,        \* content revision (incremented by each Inscribe)
           props,      \* [PIds -> Proposal]
           nextP
 
@@ -52,7 +54,7 @@ Init ==
     /\ props = [p \in PIds |-> NoProp]
     /\ nextP = 1
 
-\* Crew 또는 Captain이 변경안을 낸다 (canon.propose). Canon은 바뀌지 않는다.
+\* Crew or Captain submits a change (canon.propose). Canon does not change.
 Propose(c, op, by) ==
     /\ nextP \in PIds
     /\ Valid(op, c)
@@ -62,7 +64,7 @@ Propose(c, op, by) ==
     /\ nextP' = nextP + 1
     /\ UNCHANGED <<status, author, verifiedBy, rev>>
 
-\* 승인: Philosophy는 사람만 (Petition 경유), 작성자는 자기 안을 승인할 수 없다
+\* Approval: Philosophy only by a human (via Petition); an author cannot approve their own proposal
 Approve(p, actor) ==
     /\ props[p].state = "open"
     /\ actor # props[p].by
@@ -76,7 +78,7 @@ Reject(p) ==
     /\ props' = [props EXCEPT ![p].state = "rejected"]
     /\ UNCHANGED <<status, author, verifiedBy, rev, nextP>>
 
-\* Inscribe: Canon에 쓰는 유일한 경로. 시점 재검사로 동시 충돌을 막는다.
+\* Inscribe: the only path that writes to Canon. A recheck at that moment blocks concurrent conflicts.
 Inscribe(p) ==
     LET c == props[p].target
         op == props[p].op IN
@@ -86,16 +88,16 @@ Inscribe(p) ==
                                IF op = "deprecate" THEN "deprecated" ELSE "draft"]
               /\ author' = [author EXCEPT ![c] =
                                IF op = "deprecate" THEN @ ELSE props[p].by]
-              \* 내용이 바뀌면 이전 검증은 역사가 된다
+              \* When content changes, earlier verification becomes history
               /\ verifiedBy' = [verifiedBy EXCEPT ![c] =
                                IF op = "deprecate" THEN @ ELSE {}]
               /\ rev' = [rev EXCEPT ![c] = @ + 1]
               /\ props' = [props EXCEPT ![p].state = "applied"]
-         ELSE /\ props' = [props EXCEPT ![p].state = "rejected"]  \* 충돌
+         ELSE /\ props' = [props EXCEPT ![p].state = "rejected"]  \* conflict
               /\ UNCHANGED <<status, author, verifiedBy, rev>>
     /\ UNCHANGED nextP
 
-\* 독립 검증: 작성자는 자기 내용을 검증할 수 없다
+\* Independent verification: an author cannot verify their own content
 Verify(c, actor) ==
     /\ status[c] \in {"draft", "stable"}
     /\ actor # author[c]
@@ -121,54 +123,54 @@ Next ==
     \/ \E c \in Concepts, a \in Verifiers : Verify(c, a)
     \/ Done
 
-\* 가정: 결정권자(Captain/사람)는 결국 Petition에 답한다
+\* Assumption: the decision maker (Captain/human) eventually answers a Petition
 Spec == Init /\ [][Next]_vars /\ WF_vars(Decide) /\ WF_vars(Apply)
 
 ---------------------------------------------------------------------------
-(* 성질 *)
+(* Properties *)
 
 TypeOK ==
     /\ status \in [Concepts -> {"absent", "draft", "stable", "deprecated"}]
     /\ \A c \in Concepts : verifiedBy[c] \subseteq Verifiers
 
-\* 제4조: stable은 작성자가 아닌 누군가의 현재 유효한 검증을 가진다
+\* Article 4: stable has a currently valid verification by someone other than the author
 StableIsIndependentlyVerified ==
     \A c \in Concepts : status[c] = "stable" =>
         /\ verifiedBy[c] # {}
         /\ author[c] \notin verifiedBy[c]
 
-\* 제1조: Philosophy가 stable이면 사람이 검증했다
+\* Article 1: if a Philosophy concept is stable, a human verified it
 SovereignPhilosophy ==
     \A c \in Phil : status[c] = "stable" => "human" \in verifiedBy[c]
 
-\* 제1조: Philosophy Proposal은 사람만 승인한다
+\* Article 1: only a human approves a Philosophy Proposal
 HumanApprovesPhilosophy ==
     \A p \in PIds : (props[p].target \in Phil /\ props[p].state \in {"approved", "applied"})
                        => props[p].approver = "human"
 
-\* 자기 승인 금지
+\* No self-approval
 NoSelfApproval ==
     \A p \in PIds : props[p].approver # "none" => props[p].approver # props[p].by
 
 Invariants == TypeOK /\ StableIsIndependentlyVerified /\ SovereignPhilosophy
               /\ HumanApprovesPhilosophy /\ NoSelfApproval
 
-\* 제3조: 삭제 없음
+\* Article 3: no deletion
 NoDeletion ==
     [][\A c \in Concepts : status[c] # "absent" => status'[c] # "absent"]_vars
 
-\* 제3조: deprecated는 되돌릴 수 없다 (superseded_by로만 대체)
+\* Article 3: deprecated cannot be undone (replaced only through superseded_by)
 DeprecationIsFinal ==
     [][\A c \in Concepts : status[c] = "deprecated" => status'[c] = "deprecated"]_vars
 
-\* 제3조: 내용은 Inscribe로만 바뀐다 — 리비전이 바뀌면 바로 그 단계에서 어떤 Proposal이 applied가 되었다
+\* Article 3: content changes only by Inscribe — whenever the revision changes, some Proposal became applied in that same step
 OnlyInscribeWrites ==
     [][\A c \in Concepts : rev'[c] # rev[c] =>
           \E p \in PIds : /\ props[p].state = "approved"
                           /\ props'[p].state = "applied"
                           /\ props[p].target = c]_vars
 
-\* 모든 Proposal은 결국 처리된다 (applied 또는 rejected)
+\* Every Proposal is eventually resolved (applied or rejected)
 EveryProposalResolved ==
     \A p \in PIds : (props[p].state = "open") ~> (props[p].state \in {"applied", "rejected"})
 

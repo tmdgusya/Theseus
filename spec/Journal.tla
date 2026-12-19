@@ -1,22 +1,26 @@
 ------------------------------ MODULE Journal ------------------------------
 (***************************************************************************)
-(* Code mode의 durable 실행: 저널 재생 의미론.                              *)
+(* Durable execution in code mode: journal replay semantics.               *)
 (*                                                                         *)
-(* 모델이 쓴 스크립트 하나가 host 호출 Prog[1..N]을 순서대로 낸다.          *)
-(* 모든 호출은 "의도 커밋 → 효과 → 결과 커밋"을 거친다. 프로세스는         *)
-(* 아무 때나 죽을 수 있고, 재개는 같은 스크립트를 처음부터 다시 돌린다.     *)
-(* 저널에 결과가 있는 호출은 다시 실행하지 않고 기록된 결과를 돌려준다.     *)
+(* One script written by the model issues host calls Prog[1..N] in         *)
+(* order. Every call goes through "commit intent → effect → commit         *)
+(* result". The process can die at any time, and resuming reruns the       *)
+(* same script from the start. A call whose result is in the journal is    *)
+(* not run again; the recorded result is returned.                         *)
 (*                                                                         *)
-(* 호출 종류 (host 함수 선언에 붙는 효과 등급)                              *)
-(*   "pure"  읽기. 중단되면 다시 실행해도 된다                              *)
-(*   "safe"  멱등 효과. 중단되면 다시 실행해도 된다                         *)
-(*   "once"  비멱등 외부 효과. 중단되면 다시 실행하지 않고 Interrupted를    *)
-(*           스크립트에 던진다(판단은 모델 몫)                              *)
-(*   "park"  주권자(사용자)의 답을 기다린다. 실행은 내려가고, 답이 저널에   *)
-(*           커밋되면 재생으로 이어진다                                     *)
+(* Call kinds (the effect grade on a host function declaration)            *)
+(*   "pure"  read. May be rerun if interrupted                             *)
+(*   "safe"  idempotent effect. May be rerun if interrupted                *)
+(*   "once"  non-idempotent external effect. If interrupted it is not      *)
+(*           rerun; Interrupted is thrown to the script (the model         *)
+(*           decides what to do)                                           *)
+(*   "park"  waits for the sovereign's (the user's) answer. Execution      *)
+(*           stops, and once the answer is committed to the journal it     *)
+(*           resumes by replay                                             *)
 (*                                                                         *)
-(* 액션 이름 = Rust 이벤트 이름 (JournalIntent, JournalEffect, ...).        *)
-(* 헌장 제4조(출처), 제5조(정직), 제6조(절제: intent 먼저), 제1조(주권).    *)
+(* Action names = Rust event names (JournalIntent, JournalEffect, ...).    *)
+(* Charter Article 4 (provenance), Article 5 (Candor), Article 6           *)
+(* (Restraint: intent first), Article 1 (Sovereignty).                     *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -27,16 +31,16 @@ N    == Len(Prog)
 Idx  == 1..N
 INTERRUPTED == "interrupted"
 NONE == "none"
-IDLE == <<0, NONE>>   \* inflight 없음
+IDLE == <<0, NONE>>   \* no inflight
 
 VARIABLES
   status,     \* "running" | "down" | "parked" | "done"
-  pc,         \* 이번 패스에서 스크립트가 다음에 낼 호출 번호 (N+1이면 끝)
-  journal,    \* 영속: i -> [st |-> "none"|"intent"|"done", res |-> 결과]
-  effects,    \* 실제로 일어난 외부 효과 횟수 (관찰용 역사 변수)
-  inflight,   \* 이번 패스에서 효과는 났지만 결과가 아직 커밋되지 않은 [i, r]
-  mine,       \* 이번 패스에서 이 프로세스가 의도를 커밋한 호출들
-  observed,   \* 이번 패스에서 스크립트가 받은 결과
+  pc,         \* number of the next call the script issues in this pass (N+1 means done)
+  journal,    \* durable: i -> [st |-> "none"|"intent"|"done", res |-> result]
+  effects,    \* count of external effects that actually happened (history variable for observation)
+  inflight,   \* [i, r] whose effect happened in this pass but whose result is not yet committed
+  mine,       \* calls whose intent this process committed in this pass
+  observed,   \* results the script received in this pass
   crashes
 
 vars == <<status, pc, journal, effects, inflight, mine, observed, crashes>>
@@ -65,18 +69,18 @@ Init ==
 
 Running(i) == status = "running" /\ pc = i /\ inflight = IDLE
 
-(* 스크립트가 처음 보는 호출을 낸다: 효과 전에 의도를 커밋한다 *)
+(* The script issues a call it has not seen: commit the intent before the effect *)
 JournalIntent(i) ==
   /\ Running(i)
   /\ journal[i].st = "none"
   /\ journal' = [journal EXCEPT ![i].st = "intent"]
   /\ mine' = mine \cup {i}
   /\ IF Prog[i] = "park"
-       THEN status' = "parked"     \* Petition을 띄우고 실행을 내린다
+       THEN status' = "parked"     \* raise a Petition and stop execution
        ELSE UNCHANGED status
   /\ UNCHANGED <<pc, effects, inflight, observed, crashes>>
 
-(* 효과를 낸다. 의도가 이번 패스의 것이거나, 다시 실행해도 되는 종류일 때만 *)
+(* Perform the effect, only if the intent is from this pass or the kind is safe to rerun *)
 CanPerform(i) ==
   /\ journal[i].st = "intent"
   /\ Prog[i] /= "park"
@@ -90,7 +94,7 @@ JournalEffect(i, r) ==
   /\ mine' = mine \cup {i}
   /\ UNCHANGED <<status, pc, journal, observed, crashes>>
 
-(* 결과를 커밋하고 스크립트에 돌려준다 *)
+(* Commit the result and return it to the script *)
 JournalOutcome ==
   /\ status = "running"
   /\ inflight /= IDLE
@@ -102,7 +106,7 @@ JournalOutcome ==
   /\ inflight' = IDLE
   /\ UNCHANGED <<status, effects, mine, crashes>>
 
-(* 재생: 이미 결과가 있는 호출은 실행하지 않고 기록을 돌려준다 *)
+(* Replay: a call that already has a result is not run; the record is returned *)
 JournalReplay(i) ==
   /\ Running(i)
   /\ journal[i].st = "done"
@@ -110,7 +114,7 @@ JournalReplay(i) ==
   /\ pc' = i + 1
   /\ UNCHANGED <<status, journal, effects, inflight, mine, crashes>>
 
-(* 앞선 패스의 "once" 의도가 결과 없이 남았다: 다시 하지 않고 중단을 알린다 *)
+(* A "once" intent from an earlier pass was left without a result: do not redo it, report the interruption *)
 JournalInterrupted(i) ==
   /\ Running(i)
   /\ journal[i].st = "intent"
@@ -121,7 +125,7 @@ JournalInterrupted(i) ==
   /\ pc' = i + 1
   /\ UNCHANGED <<status, effects, inflight, mine, crashes>>
 
-(* 주권자가 답한다: 답을 저널에 커밋하면 실행을 다시 올릴 수 있다 *)
+(* The sovereign answers: once the answer is committed to the journal, execution can resume *)
 SovereignAnswer(r) ==
   /\ status = "parked"
   /\ \E i \in Idx : /\ Prog[i] = "park" /\ journal[i].st = "intent"
@@ -129,7 +133,7 @@ SovereignAnswer(r) ==
   /\ status' = "down"
   /\ UNCHANGED <<pc, effects, inflight, mine, observed, crashes>>
 
-(* 프로세스가 죽는다: 저널과 실제 효과만 남는다 *)
+(* The process dies: only the journal and the real effects remain *)
 Crash ==
   /\ status = "running"
   /\ crashes < MaxCrashes
@@ -141,7 +145,7 @@ Crash ==
   /\ pc' = 1
   /\ UNCHANGED <<journal, effects>>
 
-(* 재개: 같은 스크립트를 처음부터 다시 돌린다 *)
+(* Resume: rerun the same script from the start *)
 Resume ==
   /\ status = "down"
   /\ status' = "running"
@@ -172,33 +176,33 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Progress)
              /\ WF_vars(\E r \in Results : SovereignAnswer(r))
 
 -----------------------------------------------------------------------------
-(* 안전성 *)
+(* Safety *)
 
-\* 비멱등 외부 효과는 크래시가 몇 번 나도 최대 한 번만 일어난다
+\* A non-idempotent external effect happens at most once, however many crashes occur
 OnceAtMostOnce == \A i \in Idx : Prog[i] = "once" => effects[i] <= 1
 
-\* 효과보다 의도가 먼저 기록된다 (제6조: intent는 언제나 Ledger에 먼저)
+\* The intent is recorded before the effect (Article 6: intent always goes to the Ledger first)
 IntentBeforeEffect == \A i \in Idx : effects[i] > 0 => journal[i].st /= "none"
 
-\* 스크립트가 받은 결과는 저널과 같다: 재생은 같은 세계를 보여준다
+\* Results the script receives match the journal: replay shows the same world
 ReplayConsistent ==
   \A i \in Idx : (observed[i] /= NONE /\ journal[i].st = "done")
                    => observed[i] = journal[i].res
 
-\* 다시 실행해도 되는 호출은 중단을 보지 않는다
+\* A call that is safe to rerun never sees an interruption
 RetryableNeverInterrupted ==
   \A i \in Idx : Prog[i] \in {"pure", "safe"} => journal[i].res /= INTERRUPTED
 
-\* 주권자의 답은 사람이 준다: 효과로 만들어지지 않는다 (제1조)
+\* The sovereign's answer comes from a human: it is never produced by an effect (Article 1)
 ParkHasNoEffect == \A i \in Idx : Prog[i] = "park" => effects[i] = 0
 
-\* 끝났다면 모든 호출이 결과를 가진다 (제5조: 모든 결말은 보고된다)
+\* When done, every call has a result (Article 5: every outcome is reported)
 DoneIsComplete == status = "done" => \A i \in Idx : journal[i].st = "done"
 
-\* 커밋된 결과는 바뀌지 않는다 (판자 원칙: append-only)
+\* A committed result never changes (plank principle: append-only)
 JournalAppendOnly ==
   [][\A i \in Idx : journal[i].st = "done" => journal'[i] = journal[i]]_vars
 
-(* 활성 *)
+(* Liveness *)
 Terminates == <>(status = "done")
 =============================================================================

@@ -1,35 +1,36 @@
 ----------------------------- MODULE AgentLoop -----------------------------
 (***************************************************************************)
-(* theseus-agent의 범용 에이전트 루프.                                      *)
+(* theseus-agent's general-purpose agent loop.                             *)
 (*                                                                         *)
-(* provider와 무관한 루프의 안전성을 명세한다:                              *)
-(*  - 모든 tool call은 정확히 한 번, 호출 순서대로, 바로 뒤에 결과를 받는다 *)
-(*  - transcript는 append-only다 (판자 원칙)                                *)
-(*  - LLM 요청은 미해결 tool call이 없을 때만 나간다                         *)
-(*  - 중단 뒤에는 새 tool이 시작되지 않는다                                 *)
-(*  - steering/follow-up 메시지는 사라지지 않는다 (소비되거나 반환된다)     *)
-(*  - 예산(turn 수) 안에서 루프는 반드시 끝난다                             *)
+(* Specifies the provider-independent safety of the loop:                  *)
+(*  - each tool call gets exactly one result, in call order, right after   *)
+(*    it                                                                   *)
+(*  - the transcript is append-only (plank principle)                      *)
+(*  - an LLM request goes out only when no tool call is unresolved         *)
+(*  - no new tool starts after an abort                                    *)
+(*  - steering/follow-up messages are never lost (consumed or returned)    *)
+(*  - within the budget (turn count) the loop always ends                  *)
 (*                                                                         *)
-(* 액션 이름은 Rust 이벤트 이름과 1:1로 대응한다 (trace validation 근거).  *)
+(* Action names match Rust event names 1:1 (basis of trace validation).    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS MaxTurns,   \* 예산: 최대 LLM 요청 수
-          MaxCalls,   \* 한 assistant 메시지의 최대 tool call 수
-          MaxSteers   \* 사용자가 주입할 수 있는 steering 메시지 수
+CONSTANTS MaxTurns,   \* budget: max LLM requests
+          MaxCalls,   \* max tool calls in one assistant message
+          MaxSteers   \* steering messages the user can inject
 
 VARIABLES phase,       \* "idle" | "requesting" | "executing" | "done"
-          transcript,  \* append-only 메시지 열
-          base, k,     \* 현재 배치의 tool call id 범위: base .. base+k-1
-          running,     \* 실행 중인 tool call id
-          finished,    \* 실행을 마쳤으나 아직 transcript에 커밋되지 않은 id
-          steerQ,      \* 대기 중인 steering 메시지 수
-          steersUsed,  \* 지금까지 주입된 steering 메시지 수
-          consumed,    \* transcript에 들어간 steering 메시지 수
-          returned,    \* 루프 종료 시 호출자에게 반환된 메시지 수
-          turns,       \* 지금까지의 LLM 요청 수
-          aborted,     \* 중단 신호
-          nextId,      \* 다음 tool call id
+          transcript,  \* append-only message sequence
+          base, k,     \* tool call id range of the current batch: base .. base+k-1
+          running,     \* tool call ids running
+          finished,    \* ids that finished but are not yet committed to the transcript
+          steerQ,      \* steering messages waiting
+          steersUsed,  \* steering messages injected so far
+          consumed,    \* steering messages that entered the transcript
+          returned,    \* messages returned to the caller when the loop ends
+          turns,       \* LLM requests so far
+          aborted,     \* abort signal
+          nextId,      \* next tool call id
           stopReason   \* "none" | "stop" | "budget" | "error" | "aborted"
 
 vars == <<phase, transcript, base, k, running, finished, steerQ, steersUsed,
@@ -41,7 +42,7 @@ SteerMsg == Msg("steer", 0, {})
 Pending == IF phase = "executing" THEN base..(base + k - 1) ELSE {}
 Results == [j \in 1..k |-> Msg("result", base + j - 1, {})]
 
-\* 루프를 끝낼 때: 남은 steering 메시지는 버리지 않고 호출자에게 돌려준다.
+\* When the loop ends, leftover steering messages are not dropped: they go back to the caller.
 Finish(reason) ==
     /\ phase' = "done"
     /\ stopReason' = reason
@@ -60,7 +61,7 @@ Init ==
     /\ nextId = 1
     /\ stopReason = "none"
 
-\* AgentStart: 사용자 프롬프트로 루프 시작
+\* AgentStart: start the loop with the user prompt
 AgentStart ==
     /\ phase = "idle"
     /\ phase' = "requesting"
@@ -68,7 +69,7 @@ AgentStart ==
     /\ UNCHANGED <<base, k, running, finished, steerQ, steersUsed, consumed,
                    returned, turns, aborted, nextId, stopReason>>
 
-\* MessageEnd(assistant) + tool call n개
+\* MessageEnd(assistant) + n tool calls
 RespondWithTools(n) ==
     /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
     /\ transcript' = Append(transcript, Msg("assistant", 0, nextId..(nextId + n - 1)))
@@ -78,7 +79,7 @@ RespondWithTools(n) ==
     /\ UNCHANGED <<running, finished, steerQ, steersUsed, consumed, returned,
                    aborted, stopReason>>
 
-\* MessageEnd(assistant), tool call 없음, follow-up 대기 없음 -> AgentEnd
+\* MessageEnd(assistant), no tool calls, no follow-up waiting -> AgentEnd
 RespondFinal ==
     /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
     /\ steerQ = 0
@@ -87,7 +88,7 @@ RespondFinal ==
     /\ Finish("stop")
     /\ UNCHANGED <<base, k, running, finished, steersUsed, consumed, aborted, nextId>>
 
-\* MessageEnd(assistant), tool call 없음, follow-up 대기 -> 다음 turn
+\* MessageEnd(assistant), no tool calls, follow-up waiting -> next turn
 RespondFinalFollowUp ==
     /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
     /\ steerQ > 0
@@ -97,7 +98,7 @@ RespondFinalFollowUp ==
     /\ UNCHANGED <<phase, base, k, running, finished, steersUsed, returned,
                    aborted, nextId, stopReason>>
 
-\* provider 에러는 예외가 아니라 값이다: 요청 단계에서 루프를 끝낸다
+\* A provider error is a value, not an exception: the loop ends at the request step
 ProviderError ==
     /\ phase = "requesting" /\ ~aborted
     /\ Finish("error")
@@ -110,7 +111,7 @@ BudgetExhausted ==
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
                    turns, aborted, nextId>>
 
-\* ToolExecutionStart(i): 병렬 실행, 순서는 임의
+\* ToolExecutionStart(i): parallel execution, in any order
 ToolExecutionStart(i) ==
     /\ phase = "executing" /\ ~aborted
     /\ i \in Pending \ (running \cup finished)
@@ -118,7 +119,7 @@ ToolExecutionStart(i) ==
     /\ UNCHANGED <<phase, transcript, base, k, finished, steerQ, steersUsed,
                    consumed, returned, turns, aborted, nextId, stopReason>>
 
-\* ToolExecutionEnd(i): 완료 순서는 임의 (중단 후에도 협조적 취소로 끝난다)
+\* ToolExecutionEnd(i): completes in any order (after an abort it still ends, by cooperative cancellation)
 ToolExecutionEnd(i) ==
     /\ i \in running
     /\ running' = running \ {i}
@@ -126,7 +127,7 @@ ToolExecutionEnd(i) ==
     /\ UNCHANGED <<phase, transcript, base, k, steerQ, steersUsed, consumed,
                    returned, turns, aborted, nextId, stopReason>>
 
-\* TurnEnd: 모든 결과를 호출 순서대로 한 번에 커밋, 그 뒤에 steering 하나 주입
+\* TurnEnd: commit all results at once in call order, then inject one steering message
 CommitResults ==
     /\ phase = "executing" /\ ~aborted
     /\ finished = Pending
@@ -139,7 +140,7 @@ CommitResults ==
     /\ UNCHANGED <<base, running, steersUsed, returned, turns, aborted, nextId,
                    stopReason>>
 
-\* 환경: 사용자가 진행 중인 run에 말을 건다
+\* Environment: the user speaks to a run in progress
 Steer ==
     /\ phase \in {"requesting", "executing"} /\ ~aborted
     /\ steersUsed < MaxSteers
@@ -147,14 +148,14 @@ Steer ==
     /\ UNCHANGED <<phase, transcript, base, k, running, finished, consumed,
                    returned, turns, aborted, nextId, stopReason>>
 
-\* 환경: 중단 신호 (CancellationToken)
+\* Environment: abort signal (CancellationToken)
 Abort ==
     /\ phase \in {"requesting", "executing"} /\ ~aborted
     /\ aborted' = TRUE
     /\ UNCHANGED <<phase, transcript, base, k, running, finished, steerQ,
                    steersUsed, consumed, returned, turns, nextId, stopReason>>
 
-\* 중단 정리: 실행 중인 tool이 모두 끝난 뒤, 미해결 call 전부에 결과(실제 또는 aborted)를 채운다
+\* Abort cleanup: once every running tool has ended, fill every unresolved call with a result (real or aborted)
 AbortSettle ==
     /\ aborted /\ phase # "done" /\ running = {}
     /\ transcript' = IF phase = "executing" THEN transcript \o Results ELSE transcript
@@ -174,7 +175,7 @@ System ==
 
 Environment == Steer \/ Abort \/ ProviderError
 
-\* 종료 상태는 의도된 정지점이다 (그 외의 정지는 deadlock으로 검출된다)
+\* Terminal states are intended stopping points (any other stop is caught as a deadlock)
 Terminated == phase = "done" /\ UNCHANGED vars
 
 Next == System \/ Environment \/ Terminated
@@ -182,7 +183,7 @@ Next == System \/ Environment \/ Terminated
 Spec == Init /\ [][Next]_vars /\ WF_vars(System)
 
 ---------------------------------------------------------------------------
-(* 성질 *)
+(* Properties *)
 
 TypeOK ==
     /\ phase \in {"idle", "requesting", "executing", "done"}
@@ -196,15 +197,15 @@ ResultIdx(id) == {i \in 1..Len(transcript) :
                     transcript[i].kind = "result" /\ transcript[i].id = id}
 MinOf(S) == CHOOSE m \in S : \A x \in S : m <= x
 
-\* tool call 하나당 결과는 많아야 하나
+\* At most one result per tool call
 AtMostOnce == \A id \in CallIds : Cardinality(ResultIdx(id)) <= 1
 
-\* LLM에 요청을 보낼 수 있는 상태(또는 종료)에서는 모든 call이 결과를 가진다
+\* In any state that may send an LLM request (or the end state), every call has a result
 PairedBeforeRequest ==
     phase \in {"requesting", "done"} =>
         \A id \in CallIds : Cardinality(ResultIdx(id)) = 1
 
-\* 결과는 assistant 메시지 바로 뒤에, 호출 순서대로 온다 (provider 공통 요구)
+\* Results come right after the assistant message, in call order (required by every provider)
 AdjacentOrdered ==
     \A i \in 1..Len(transcript) :
         LET c == transcript[i].calls IN
@@ -214,7 +215,7 @@ AdjacentOrdered ==
                /\ transcript[i + j].kind = "result"
                /\ transcript[i + j].id = MinOf(c) + j - 1
 
-\* steering 메시지 보존 법칙
+\* Conservation of steering messages
 NoLostMessages == steersUsed = consumed + returned + steerQ
 
 DoneIsClean == phase = "done" => (running = {} /\ steerQ = 0 /\ stopReason # "none")
@@ -222,15 +223,15 @@ DoneIsClean == phase = "done" => (running = {} /\ steerQ = 0 /\ stopReason # "no
 Invariants == TypeOK /\ AtMostOnce /\ PairedBeforeRequest /\ AdjacentOrdered
               /\ NoLostMessages /\ DoneIsClean
 
-\* transcript는 append-only (판자 원칙)
+\* The transcript is append-only (plank principle)
 AppendOnly ==
     [][ /\ Len(transcript) <= Len(transcript')
         /\ SubSeq(transcript', 1, Len(transcript)) = transcript ]_vars
 
-\* 중단 뒤에는 새 tool이 시작되지 않는다
+\* No new tool starts after an abort
 NoStartAfterAbort == [][aborted => running' \subseteq running]_vars
 
-\* 예산 안에서 루프는 반드시 끝난다 (일단 시작되면)
+\* Within the budget the loop always ends (once started)
 Terminates == (phase # "idle") ~> (phase = "done")
 
 =============================================================================
