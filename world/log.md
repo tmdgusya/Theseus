@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Creation: [꿈](architecture/dreaming.md)과 결정 [자기 개선은 꿈에서 한다](decisions/2026-12-19-dreaming.md). 논문 조사(DreamCoder, Sleep-time Compute, ACE, Auto-Dreamer, LMs Need Sleep, GEPA, Darwin Gödel Machine, Managed Agents dreaming)를 철학으로 걸러 다섯 단계(되새김·추상화·연습·예지·보고)로 정리. 평가 세트를 연습/시험으로 분리. 온톨로지에 `Dream` 추가. `spec/Dreaming.tla` TLC 통과, 변형 6개 검출. 미결 질문 D1, D2 추가.
+
 - Creation: [자기 개선](architecture/self-improvement.md)과 결정 [Theseus는 자기 자신을 개선한다, 용골만 빼고](decisions/2026-12-19-self-improvement.md). 헌장 제8조 용골 신설(사용자 결정: 선체는 주권식으로 시작하되 사용자가 언제든 YOLO식을 고를 수 있음). 온톨로지에 `Procedure`, `Improvement` 추가. `spec/SelfImprove.tla` TLC 통과(104,120 상태), 변형 5개 검출. 미결 질문 R1, R2 추가.
 
 - Creation: [엔진은 Rust로 새로 짓고, code mode만 둔다](decisions/2026-12-19-codemode-engine.md). [Harness Engine](architecture/harness-engine.md)을 code mode 기준으로 다시 설계(철학에서 도출한 규칙, host API와 효과 등급, 저널 재생, host 호출 단위 정책). `spec/Journal.tla` TLC 통과(17,821 상태), 변형 4개 검출. 미결 질문 F4, H6 추가.

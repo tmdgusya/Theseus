@@ -7,4 +7,5 @@
 - [cultivation-loop.md](cultivation-loop.md) — Genesis(세계 창조)와 경작 루프(지속 운영)
 - [crew-swarm.md](crew-swarm.md) — Crew 역할, 지휘 방식, 쓰기 권한
 - [tui.md](tui.md) — 사용자 인터페이스
+- [dreaming.md](dreaming.md) — 꿈: 밤의 리듬. 되새김 · 추상화 · 연습 · 예지 · 보고
 - [self-improvement.md](self-improvement.md) — 자기 개선: 삭구·선체·용골, 절차 라이브러리, 평가 세트

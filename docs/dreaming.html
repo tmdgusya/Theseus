@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theseus의 꿈</title>
+<meta name="claude:search" content="Theseus의 Dreaming 설계. 낮에는 항해하며 Ledger에 경험을 쌓고, 밤에는 잠들어 되새김·추상화·연습·예지·보고 다섯 단계로 경험을 Canon의 지식과 절차로 옮긴다. 하루 타임라인, 잠드는 조건, 사용자가 오면 꿈이 물러나는 모습, 논문(DreamCoder, Sleep-time Compute, ACE, Auto-Dreamer, GEPA, Darwin Gödel Machine)과 철학의 대응, TLA+로 검증한 성질.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=IBM+Plex+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f4ef,#0a0d13);--fg:light-dark(#14161b,#e8ebf1);--soft:light-dark(#596070,#99a2b3);--rule:light-dark(#d9d5cd,#232a37);--card:light-dark(#fffdf8,#111620);--red:light-dark(#c8202f,#ff5a5f);--gold:light-dark(#9a6b00,#f2c14e);--night:#0b1530;--day:light-dark(#f3e3b8,#3a3220)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 "IBM Plex Sans KR","Apple SD Gothic Neo",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-size:clamp(32px,4.6vw,48px);line-height:1.05;margin:0 0 12px}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.15;margin:0 0 8px}
+h3{font-size:18px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:72ch}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em}
+.hero{background:var(--night);color:#e9eef8}
+.hero p{color:#b8c3d9;font-size:18px}
+.alt{background:light-dark(#efece5,#0e121a)}
+.brain{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}
+@media (max-width:760px){.brain{grid-template-columns:1fr}}
+.brain div{border-top:3px solid var(--fg);padding-top:10px}
+.brain b{display:block;font-size:20px}
+.brain small{color:var(--soft);display:block;margin-bottom:4px}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 8px}
+.ctrl button{font:inherit;font-size:14.5px;min-height:44px;padding:0 16px;border-radius:999px;border:1px solid var(--rule);background:var(--card);color:var(--fg);cursor:pointer}
+.ctrl button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg);font-weight:700}
+.ctrl button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.tl{overflow-x:auto}
+svg text{font-family:"IBM Plex Sans KR",sans-serif}
+.cap{color:var(--soft);font-size:14.5px;margin-top:8px;min-height:3em}
+.phases{list-style:none;padding:0;margin:16px 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px}
+.phases li{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:14px 16px}
+.phases li b{display:block;font-size:17px}
+.phases li span{display:block;font-size:13px;color:var(--soft);margin-bottom:6px;font-family:"JetBrains Mono",monospace}
+.phases li p{font-size:14.5px;margin:0}
+.tbl{width:100%;border-collapse:collapse;font-size:14.5px;margin-top:10px}
+.tbl th,.tbl td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+.tbl th{font-size:13px;color:var(--soft);font-weight:500}
+.tblw{overflow-x:auto}
+.report{background:#0b1220;color:#dfe6f2;border-radius:10px;padding:16px 18px;font:13.5px/1.7 "JetBrains Mono",monospace;white-space:pre;overflow-x:auto;margin-top:14px}
+.report .k{color:#7f8ba3}.report .g{color:#f2c14e}.report .r{color:#ff8a8f}
+.props{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px;margin-top:14px}
+.props div{border-top:2px solid var(--fg);padding-top:8px;font-size:14.5px}
+.props b{display:block;font-family:"JetBrains Mono",monospace;font-size:14px}
+</style>
+</head>
+<body>
+
+<section class="band hero">
+<div class="wrap">
+<h1>낮에는 항해하고, 밤에는 배를 손본다</h1>
+<p>Theseus는 매 작업마다 자기를 고치지 않는다. 깨어 있는 동안에는 경험을 쌓기만 하고, 잠든 동안 그 경험을 지식과 습관으로 바꾼다. 판자는 아무도 항해하지 않을 때만 간다.</p>
+<div class="brain">
+<div><small>해마 · 빠른 일화</small><b>Ledger</b>실행, 저널, 실패, Petition의 답</div>
+<div><small>잠 · 옮기는 시간</small><b>Dreaming</b>되새김 → 추상화 → 연습 → 예지 → 보고</div>
+<div><small>신피질 · 느린 지식</small><b>Canon</b>Observation, 절차, 철학. 모델을 갈아도 남는다</div>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>Theseus의 하루</h2>
+<p>시나리오를 골라 보자. 사용자가 새벽에 돌아오면 꿈은 즉시 물러나고, 진행은 저널에 남아 다음 잠에서 이어진다.</p>
+<div class="ctrl" role="group" aria-label="시나리오">
+<button type="button" data-s="night" aria-pressed="true">평범한 하루</button>
+<button type="button" data-s="nap" aria-pressed="false">한낮의 낮잠</button>
+<button type="button" data-s="interrupt" aria-pressed="false">새벽에 사용자가 돌아옴</button>
+</div>
+<div class="tl"><svg id="tl" viewBox="0 0 1100 290" width="100%" style="min-width:760px" role="img" aria-label="24시간 타임라인. 사용자 활동, Crew 항해, 꿈의 다섯 단계, 판자 교체 시점을 보여 준다"></svg></div>
+<p class="cap" id="cap" aria-live="polite"></p>
+</div>
+</section>
+
+<section class="band alt">
+<div class="wrap">
+<h2>꿈의 다섯 단계</h2>
+<p>정리를 먼저 하고 연습을 나중에 한다. 예산이 다하면 남은 단계를 건너뛰고 곧바로 보고로 간다. 보고는 건너뛰지 않는다.</p>
+<ol class="phases">
+<li><span>① Replay · Cartographer</span><b>되새김</b><p>Ledger를 읽기만 하고, 출처를 단 증분 Proposal로 Canon에 옮긴다. 통째로 다시 쓰지 않는다.</p></li>
+<li><span>② Abstract · Cartographer</span><b>추상화</b><p>반복된 성공 스크립트의 공통 부분을 이름 붙은 절차 후보로 만든다.</p></li>
+<li><span>③ Rehearse · Shipwright, Auditor</span><b>연습</b><p>연습 세트와 공상 과제로 후보를 다듬고, 보이지 않는 시험 세트로 판정한다.</p></li>
+<li><span>④ Anticipate · Navigator</span><b>예지</b><p>Thread의 다음 Task 브리핑을 미리 만든다. 다음 질문이 예측 가능할수록 효과가 크다.</p></li>
+<li><span>⑤ Report · Herald</span><b>보고</b><p>아침 보고서. 예산이 끊겨도 반드시 쓴다. 끊긴 일도 적는다.</p></li>
+</ol>
+<div class="report"><span class="k">어젯밤 꿈</span> (03:00–03:42, 예산 6.1% 사용)
+  <span class="k">소화한 경험</span>   실행 34개 · Voyage 1개
+  <span class="k">새 지식</span>       Observation 5 · Risk 1 · 대체된 개념 2
+  <span class="k">습관</span>          절차 승격 1: <span class="g">procedures.triageIssues</span>  (시험 세트 +4.2%p)
+  <span class="k">반영 대기</span>     삭구 2건 (자동 반영 예정) · 선체 1건 <span class="r">(⚑ 승인 필요)</span>
+  <span class="k">예지</span>          오늘 출항할 Task 3개의 브리핑 준비 완료
+  <span class="k">끊긴 것</span>       연습 단계 후보 2개는 예산 부족으로 다음 잠으로</div>
+<p style="font-size:14px;color:var(--soft);margin-top:8px">보고서 수치는 예시다.</p>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>연구에서 배운 것, 철학이 거른 것</h2>
+<div class="tblw"><table class="tbl">
+<thead><tr><th>연구</th><th>배운 것</th><th>철학의 판단</th></tr></thead>
+<tbody>
+<tr><td><b>DreamCoder</b> · PLDI 2021</td><td>잠에서 풀이들의 공통 부분을 라이브러리로 추상화하고, 라이브러리로 만든 공상 과제로 연습한다</td><td>code mode라서 그대로 맞는다. 풀이가 곧 스크립트다</td></tr>
+<tr><td><b>Sleep-time Compute</b> · 2025</td><td>질문 전에 미리 생각해 두면 질문 시점 계산이 준다. 예측 가능할수록 효과가 크다</td><td>아리아드네의 실이 다음 질문을 예측하게 해 준다</td></tr>
+<tr><td><b>ACE</b> · ICLR 2026</td><td>맥락을 통째로 다시 쓰면 붕괴한다. 증분으로 키워야 한다. 다만 가지치기가 없다</td><td>판자 원칙 그대로. 가지치기는 <code>superseded_by</code>가 한다</td></tr>
+<tr><td><b>Auto-Dreamer</b> · 2026</td><td>기억을 읽기 전용 증거로 보고, 출처를 확인한 뒤 압축본으로 대체한다</td><td>실과 판자를 모두 지킨다</td></tr>
+<tr><td><b>LMs Need Sleep</b> · 2026</td><td>정리를 먼저 하고 꿈꾸면 망각이 준다. 단, 가중치를 고친다</td><td><b>가중치는 건드리지 않는다.</b> 모델은 판자이고, 지식은 Canon에 산다</td></tr>
+<tr><td><b>GEPA</b> · ICLR 2026</td><td>반성으로 프롬프트를 고치고 파레토 전선으로 국소 최적을 피한다</td><td>진 후보도 지우지 않고 보관한다</td></tr>
+<tr><td><b>Darwin Gödel Machine</b> · ICLR 2026</td><td>자기 코드 변형을 아카이브에 쌓고 경험적으로 검증한다. 지표를 속이는 목표 해킹이 관찰됐다</td><td>평가 기준은 용골이다. 시험 세트는 꿈에게 보이지 않는다</td></tr>
+<tr><td><b>Managed Agents dreaming</b> · 2026</td><td>예약된 과정이 지난 세션을 돌아보고 기억을 정리한다. 자동 반영이나 검토 후 반영</td><td>삭구는 자동, 선체는 주권식이나 YOLO식</td></tr>
+</tbody></table></div>
+</div>
+</section>
+
+<section class="band alt">
+<div class="wrap">
+<h2>명세가 보장하는 것</h2>
+<p><code>spec/Dreaming.tla</code>는 사용자의 방문과 떠남, Crew 출항, 알람과 한가함, 예산 소진을 모두 탐색해 아래 성질을 확인했다. 일부러 버그를 넣은 변형 여섯 개도 모두 잡아냈다.</p>
+<div class="props">
+<div><b>SailingMeansAwake</b>사용자나 Crew가 움직이면 Theseus는 깨어 있다</div>
+<div><b>NoSwapWhileSailing</b>항해 중에는 판자를 갈지 않는다</div>
+<div><b>DreamWithinBudget</b>한 번의 잠은 예산을 넘지 않는다</div>
+<div><b>WakeOnlyAfterReport</b>스스로 깰 때는 언제나 보고를 거친다</div>
+<div><b>PressureIsDigested</b>쌓인 경험은 결국 소화된다</div>
+<div><b>StagedIsApplied</b>준비된 변경은 결국 반영 단계에 이른다</div>
+</div>
+</div>
+</section>
+
+<script>
+{
+const W = 1100, L = 120, R = 1080, X = h => L + (R - L) * h / 24;
+const PH = [["되새김", "#7fb3e6"], ["추상화", "#9fd0c0"], ["연습", "#f2c14e"], ["예지", "#c7a6f0"], ["보고", "#ff8a8f"]];
+const S = {
+  night: {user: [[9, 12.5], [14, 19]], crew: [[10, 12], [13, 18.5], [20, 22]], dream: [[3, 3.7, [0, 1, 2, 3, 4]]], apply: [3.8], alarm: 3,
+          cap: "03:00 알람에 잠들어 다섯 단계를 모두 거치고, 깨어난 직후 아무도 없을 때 판자를 간다. 09:00에 돌아온 사용자는 어젯밤 보고서부터 본다."},
+  nap:   {user: [[9, 11.5], [16, 19]], crew: [[9.5, 11], [16.5, 18.5]], dream: [[12.2, 12.9, [0, 1, 2, 3, 4]]], apply: [13.0], alarm: 3,
+          cap: "11:30 이후 30분 넘게 한가하고 경험이 20개 넘게 쌓여서, 정해진 시각을 기다리지 않고 한낮에 잠든다. 그날 밤 03:00에는 간격(6시간)이 지났지만 소화할 경험이 없어 잠들지 않는다."},
+  interrupt: {user: [[3.35, 3.8], [9, 18]], crew: [[10, 17]], dream: [[3, 3.35, [0, 1]], [4.3, 4.8, [2, 3, 4]]], apply: [4.9], alarm: 3,
+          cap: "03:00에 잠들었지만 03:20에 사용자가 돌아오자 꿈은 즉시 물러난다. 진행은 저널에 남아 있다가, 사용자가 떠나고 한가해진 04:20에 연습 단계부터 이어서 꾼다."}
+};
+const svg = document.getElementById('tl'), cap = document.getElementById('cap');
+function draw(k) {
+  const s = S[k];
+  let o = '';
+  for (let h = 0; h <= 24; h += 3) {
+    o += `<line x1="${X(h)}" y1="30" x2="${X(h)}" y2="250" stroke="var(--rule)"/><text x="${X(h)}" y="272" text-anchor="middle" font-size="12" fill="var(--soft)">${String(h).padStart(2, '0')}:00</text>`;
+  }
+  o += `<rect x="${X(0)}" y="30" width="${X(6) - X(0)}" height="220" fill="var(--night)" opacity=".18"/><rect x="${X(21)}" y="30" width="${X(24) - X(21)}" height="220" fill="var(--night)" opacity=".18"/>`;
+  const row = (y, label) => o += `<text x="${L - 12}" y="${y + 15}" text-anchor="end" font-size="13" fill="var(--fg)" font-weight="700">${label}</text>`;
+  row(40, '사용자'); row(80, 'Crew 항해'); row(120, '꿈'); row(165, '꿈 (확대)'); row(210, '판자 교체');
+  s.user.forEach(([a, b]) => o += `<rect x="${X(a)}" y="40" width="${X(b) - X(a)}" height="22" rx="4" fill="var(--fg)" opacity=".75"/>`);
+  s.crew.forEach(([a, b]) => o += `<rect x="${X(a)}" y="80" width="${X(b) - X(a)}" height="22" rx="4" fill="var(--soft)" opacity=".8"/>`);
+  s.dream.forEach(([a, b, ps]) => {
+    const w = (X(b) - X(a)) / ps.length;
+    ps.forEach((p, n) => o += `<rect x="${X(a) + n * w}" y="120" width="${w - 1}" height="22" fill="${PH[p][1]}"><title>${PH[p][0]}</title></rect>`);
+  });
+  s.dream.forEach(([a, b, ps]) => {
+    const pw = 66, w0 = pw * ps.length, x0 = Math.min(Math.max(X(a), L), R - w0);
+    o += `<path d="M${X(a)} 142 L${x0} 165 M${X(b)} 142 L${x0 + w0} 165" stroke="var(--soft)" stroke-dasharray="3 3" fill="none"/>`;
+    ps.forEach((p, n) => o += `<rect x="${x0 + n * pw}" y="165" width="${pw - 2}" height="24" rx="3" fill="${PH[p][1]}"/><text x="${x0 + n * pw + pw / 2 - 1}" y="181" text-anchor="middle" font-size="12" fill="#111" font-weight="700">${PH[p][0]}</text>`);
+  });
+  s.apply.forEach(h => o += `<path d="M${X(h)} 208 l8 14 h-16z" fill="var(--red)"/><text x="${X(h) + 12}" y="222" font-size="12" fill="var(--red)">교체</text>`);
+  o += `<text x="${X(s.alarm)}" y="22" text-anchor="middle" font-size="12" fill="var(--gold)">⏰ 알람</text>`;
+  PH.forEach(([n, c], i) => o += `<rect x="${R - 460 + i * 92}" y="2" width="11" height="11" fill="${c}"/><text x="${R - 460 + i * 92 + 16}" y="12" font-size="12" fill="var(--soft)">${n}</text>`);
+  svg.innerHTML = o;
+  cap.textContent = s.cap;
+  document.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.s === k)));
+}
+document.querySelectorAll('[data-s]').forEach(b => b.addEventListener('click', () => draw(b.dataset.s)));
+draw('night');
+}
+</script>
+</body>
+</html>

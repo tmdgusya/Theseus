@@ -59,6 +59,7 @@ Theseus는 단계마다 **반론(steelman)**을 하나 이상 제시한다. 사�
   - `L1 Pilot`: Voyage 안의 Task는 자율로 처리하고, 새 Voyage는 승인을 받는다.
   - `L2 Captain`: Voyage 생성까지 자율로 하고, Epoch, Philosophy, Vision은 승인을 받는다.
   - Philosophy와 Vision은 어떤 수준에서도 승인을 받는다([헌장 제1조](../philosophy/charter.md)).
+- **밤(Dreaming)**: 경작 루프가 낮의 리듬이라면 [꿈](dreaming.md)은 밤의 리듬이다. 정해진 시각이나 한가할 때 잠들어, 낮의 경험을 Canon으로 옮기고 자기 개선안을 연습하고 다음 항해를 준비한다. 판자는 아무도 항해하지 않을 때만 간다.
 
 ### 목표가 계속 생겨나는 방식
 
