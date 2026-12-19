@@ -1,0 +1,378 @@
+//! What both HTTP adapters share: the event stream wrapper, SSE framing, the retrying POST,
+//! and the read loop that feeds wire events to an adapter's parser.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll};
+use std::time::Duration;
+
+use futures_core::Stream;
+use futures_util::StreamExt;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio_util::sync::CancellationToken;
+
+use crate::error::AiError;
+use crate::event::{Assembler, EventStream, Finish, StreamEvent};
+use crate::model::{Model, ResolvedEndpoint};
+
+/// An event stream that runs its producer inside `poll_next`: no spawned task, and
+/// dropping the stream drops the request.
+struct Driven {
+    producer: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    events: UnboundedReceiver<StreamEvent>,
+}
+
+impl Stream for Driven {
+    type Item = StreamEvent;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<StreamEvent>> {
+        if let Some(producer) = self.producer.as_mut()
+            && producer.as_mut().poll(cx).is_ready()
+        {
+            self.producer = None;
+        }
+        self.events.poll_recv(cx)
+    }
+}
+
+pub(crate) fn driven<F, Fut>(produce: F) -> EventStream
+where
+    F: FnOnce(UnboundedSender<StreamEvent>) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let (tx, events) = unbounded_channel();
+    Box::pin(Driven {
+        producer: Some(Box::pin(produce(tx))),
+        events,
+    })
+}
+
+/// A stream holding a single `Error`: the request never reached the provider.
+pub(crate) fn rejected(model: &Model, error: AiError) -> EventStream {
+    let model = model.clone();
+    driven(move |tx| async move { Assembler::new(&model, tx, Vec::new()).fail(error) })
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct SseEvent {
+    pub event: Option<String>,
+    pub data: String,
+}
+
+/// Server-sent-events framing. Bytes are buffered until a full line arrives, so events
+/// split across network reads (or mid UTF-8 sequence) decode correctly.
+#[derive(Default)]
+pub(crate) struct SseDecoder {
+    buffer: Vec<u8>,
+    event: Option<String>,
+    data: Option<String>,
+}
+
+impl SseDecoder {
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
+        self.buffer.extend_from_slice(chunk);
+        let mut events = Vec::new();
+        let mut consumed = 0;
+        while let Some(newline) = self.buffer[consumed..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+        {
+            let raw = &self.buffer[consumed..consumed + newline];
+            let line = String::from_utf8_lossy(raw.strip_suffix(b"\r").unwrap_or(raw)).into_owned();
+            consumed += newline + 1;
+            self.line(&line, &mut events);
+        }
+        self.buffer.drain(..consumed);
+        events
+    }
+
+    fn line(&mut self, line: &str, events: &mut Vec<SseEvent>) {
+        if line.is_empty() {
+            let event = self.event.take();
+            if let Some(data) = self.data.take() {
+                events.push(SseEvent { event, data });
+            }
+            return;
+        }
+        if line.starts_with(':') {
+            return;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        match field {
+            "event" => self.event = Some(value.to_owned()),
+            "data" => match &mut self.data {
+                Some(data) => {
+                    data.push('\n');
+                    data.push_str(value);
+                }
+                None => self.data = Some(value.to_owned()),
+            },
+            _ => {}
+        }
+    }
+}
+
+/// An adapter's reading of its wire format.
+pub(crate) trait Wire: Send + 'static {
+    fn on_event(&mut self, event: SseEvent, asm: &mut Assembler)
+    -> Result<Option<Finish>, AiError>;
+    /// The body ended without the protocol's end marker.
+    fn on_eof(&mut self, asm: &mut Assembler) -> Result<Finish, AiError>;
+}
+
+pub(crate) struct HttpCall {
+    pub url: String,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+}
+
+impl HttpCall {
+    /// A JSON POST. `auth` is marked sensitive so it never shows in `Debug` output.
+    pub(crate) fn new(
+        endpoint: &ResolvedEndpoint,
+        path: &str,
+        auth: Option<(&'static str, String)>,
+        defaults: &[(&'static str, &str)],
+        body: &Value,
+    ) -> Result<Self, AiError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            reqwest::header::ACCEPT,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        let configured = endpoint
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()));
+        for (name, value) in defaults.iter().copied().chain(configured) {
+            let name = HeaderName::try_from(name)
+                .map_err(|_| AiError::config(format!("invalid header name {name}")))?;
+            let value = HeaderValue::try_from(value)
+                .map_err(|_| AiError::config(format!("invalid value for header {name}")))?;
+            headers.insert(name, value);
+        }
+        if let Some((name, value)) = auth {
+            let mut value = HeaderValue::try_from(value)
+                .map_err(|_| AiError::config("api key is not a valid header value"))?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        Ok(HttpCall {
+            url: format!("{}{path}", endpoint.base_url.trim_end_matches('/')),
+            headers,
+            body: serde_json::to_vec(body)
+                .map_err(|e| AiError::config(format!("request body: {e}")))?,
+        })
+    }
+}
+
+pub(crate) const DEFAULT_MAX_RETRIES: u32 = 2;
+const BASE_DELAY: Duration = Duration::from_secs(1);
+const MAX_DELAY: Duration = Duration::from_secs(30);
+
+/// POSTs, retrying 429, 5xx and connection failures with exponential backoff that honors
+/// `retry-after`. Only the request is retried, never a stream that already produced events.
+async fn send(
+    http: &reqwest::Client,
+    call: &HttpCall,
+    max_retries: u32,
+    cancel: &CancellationToken,
+) -> Result<reqwest::Response, AiError> {
+    let mut attempt = 0;
+    loop {
+        let request = http
+            .post(&call.url)
+            .headers(call.headers.clone())
+            .body(call.body.clone())
+            .send();
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AiError::Aborted),
+            result = request => result,
+        };
+        let (error, retry_after) = match result {
+            Ok(response) if response.status().is_success() => return Ok(response),
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let retry_after = retry_after(response.headers());
+                let body = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(AiError::Aborted),
+                    body = response.text() => body.unwrap_or_default(),
+                };
+                (status_error(status, &body, retry_after), retry_after)
+            }
+            Err(error) => (
+                AiError::Transport {
+                    message: error.without_url().to_string(),
+                },
+                None,
+            ),
+        };
+        if attempt >= max_retries || !error.is_retryable() {
+            return Err(error);
+        }
+        let delay = retry_after
+            .unwrap_or_else(|| BASE_DELAY.saturating_mul(2u32.saturating_pow(attempt)))
+            .min(MAX_DELAY);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(AiError::Aborted),
+            _ = tokio::time::sleep(delay) => {}
+        }
+        attempt += 1;
+    }
+}
+
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let header = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<f64>().ok();
+    header("retry-after-ms")
+        .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0))
+        .or_else(|| header("retry-after").map(|secs| Duration::from_secs_f64(secs.max(0.0))))
+}
+
+fn status_error(status: u16, body: &str, retry_after: Option<Duration>) -> AiError {
+    let message = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| body.chars().take(500).collect());
+    match status {
+        401 | 403 => AiError::Auth { message },
+        429 => AiError::RateLimited {
+            message,
+            retry_after_ms: retry_after.map(|d| d.as_millis() as u64),
+        },
+        status => AiError::Http { status, message },
+    }
+}
+
+/// Sends the request and streams the response through `wire`.
+pub(crate) fn stream_sse(
+    http: reqwest::Client,
+    call: HttpCall,
+    wire: impl Wire,
+    model: &Model,
+    warnings: Vec<String>,
+    max_retries: u32,
+    cancel: CancellationToken,
+) -> EventStream {
+    let model = model.clone();
+    driven(move |tx| async move {
+        let asm = Assembler::new(&model, tx, warnings);
+        read(http, call, wire, asm, max_retries, cancel).await;
+    })
+}
+
+async fn read(
+    http: reqwest::Client,
+    call: HttpCall,
+    mut wire: impl Wire,
+    mut asm: Assembler,
+    max_retries: u32,
+    cancel: CancellationToken,
+) {
+    let response = match send(&http, &call, max_retries, &cancel).await {
+        Ok(response) => response,
+        Err(error) => return asm.fail(error),
+    };
+    asm.start();
+    let mut body = response.bytes_stream();
+    let mut decoder = SseDecoder::default();
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return asm.fail(AiError::Aborted),
+            chunk = body.next() => chunk,
+        };
+        let bytes = match chunk {
+            Some(Ok(bytes)) => bytes,
+            Some(Err(error)) => {
+                return asm.fail(AiError::Transport {
+                    message: error.without_url().to_string(),
+                });
+            }
+            None => {
+                return match wire.on_eof(&mut asm) {
+                    Ok(finish) => asm.finish(finish),
+                    Err(error) => asm.fail(error),
+                };
+            }
+        };
+        for event in decoder.push(&bytes) {
+            match wire.on_event(event, &mut asm) {
+                Ok(None) => {}
+                Ok(Some(finish)) => return asm.finish(finish),
+                Err(error) => return asm.fail(error),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_frames_survive_arbitrary_splits() {
+        let wire = "event: a\r\ndata: {\"x\":\r\ndata: 1}\r\n\r\n: comment\n\ndata: héllo\n\ndata: [DONE]\n\n".as_bytes();
+        let expected = vec![
+            SseEvent {
+                event: Some("a".into()),
+                data: "{\"x\":\n1}".into(),
+            },
+            SseEvent {
+                event: None,
+                data: "héllo".into(),
+            },
+            SseEvent {
+                event: None,
+                data: "[DONE]".into(),
+            },
+        ];
+        for split in 1..wire.len() {
+            let mut decoder = SseDecoder::default();
+            let mut events = decoder.push(&wire[..split]);
+            events.extend(decoder.push(&wire[split..]));
+            assert_eq!(events, expected, "split at {split}");
+        }
+    }
+
+    #[test]
+    fn statuses_map_to_typed_errors() {
+        let body = r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#;
+        assert_eq!(
+            status_error(429, body, Some(Duration::from_millis(1500))),
+            AiError::RateLimited {
+                message: "slow down".into(),
+                retry_after_ms: Some(1500)
+            }
+        );
+        assert!(matches!(
+            status_error(401, "nope", None),
+            AiError::Auth { .. }
+        ));
+        assert_eq!(
+            status_error(529, "{}", None),
+            AiError::Http {
+                status: 529,
+                message: "{}".into()
+            }
+        );
+        assert!(status_error(529, "", None).is_retryable());
+        assert!(!status_error(400, "", None).is_retryable());
+    }
+}
