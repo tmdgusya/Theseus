@@ -165,10 +165,10 @@ fn exec_glyph(st: Status) -> &'static str {
 /// `role (model)` → `role · model`, the way the logbook signs.
 fn signature(signer: &Signer) -> String {
     match signer {
-        Signer::Captain => "— 함장".into(),
+        Signer::Captain => "— Captain".into(),
         Signer::Crew(s) => match s.strip_suffix(')').and_then(|s| s.split_once(" (")) {
-            Some((role, model)) => format!("— 당직 {role} · {model}"),
-            None => format!("— 당직 {s}"),
+            Some((role, model)) => format!("— watch {role} · {model}"),
+            None => format!("— watch {s}"),
         },
     }
 }
@@ -231,7 +231,7 @@ impl Tui {
                 area.x,
                 area.y,
                 fit(
-                    "theseus: 창이 너무 작다 (40×12 이상)",
+                    "theseus: window too small (40×12 or larger)",
                     usize::from(area.width),
                 ),
                 s.dim,
@@ -301,8 +301,8 @@ impl Tui {
                 let more = if n == reader::EXEC_LIMIT { "+" } else { "" };
                 span(format!("ledger · {n}{more} executions · live"), s.dim)
             }
-            Health::Missing => span("ledger 없음: 엔진이 아직 쓰지 않았다", s.red),
-            Health::Error(e) => span(format!("ledger 오류: {e}"), s.red),
+            Health::Missing => span("ledger missing: the engine has not written it yet", s.red),
+            Health::Error(e) => span(format!("ledger error: {e}"), s.red),
         };
         let mut top = vec![
             span("T H E S E U S", s.bold),
@@ -312,7 +312,7 @@ impl Tui {
             ledger,
         ];
         if let Some(e) = &self.world_error {
-            top.push(span(format!("   canon 오류: {e}"), s.red));
+            top.push(span(format!("   canon error: {e}"), s.red));
         }
         put(buf, text, 0, &Line::from(top));
         let open = self.snap.open_petitions().count();
@@ -326,9 +326,9 @@ impl Tui {
             text,
             1,
             &Line::from(vec![
-                span("예산 ", s.dim),
+                span("budget ", s.dim),
                 span("░".repeat(16), s.dim),
-                span(" 미계량", s.dim),
+                span(" unmetered", s.dim),
                 span("    ", s.base),
                 flag,
                 span(format!("    {}", self.palette.name), s.dim),
@@ -344,7 +344,7 @@ impl Tui {
         put(buf, text, 3, &self.position(s));
     }
 
-    /// 위치 (the goal › the Task at hand) and 침로 (the goal above it), from the latest active Task.
+    /// Position (the goal › the Task at hand) and heading (the goal above it), from the latest active Task.
     fn position(&self, s: Sty) -> Line<'static> {
         let Some(task) = self
             .snap
@@ -354,12 +354,12 @@ impl Tui {
             .find(|t| t.status == TaskStatus::Active)
         else {
             return Line::from(vec![
-                span("위치 ", s.dim),
-                span("정박 중 · 진행 중인 Task 없음", s.dim),
+                span("position ", s.dim),
+                span("at anchor · no Task in progress", s.dim),
             ]);
         };
         let served = self.bundle.read(&task.serves);
-        let mut spans = vec![span("위치 ", s.dim)];
+        let mut spans = vec![span("position ", s.dim)];
         if let Some(c) = served {
             spans.push(span(
                 format!("{} {} › ", why::kind(c), why::title(c)),
@@ -376,7 +376,7 @@ impl Tui {
             Some(format!("{} {}", why::kind(up), why::title(up)))
         });
         if let Some(course) = course {
-            spans.push(span("   침로 ", s.dim));
+            spans.push(span("   heading ", s.dim));
             spans.push(span(course, s.base));
         }
         Line::from(spans)
@@ -463,7 +463,7 @@ impl Tui {
                 buf,
                 right,
                 0,
-                &Line::from(span("이 World는 비어 있다", s.dim)),
+                &Line::from(span("This World is empty", s.dim)),
             ),
         }
     }
@@ -479,7 +479,7 @@ impl Tui {
             .map_or("—".to_owned(), |st| format!("{st:?}").to_lowercase());
         let verified = match c.verified.last() {
             Some(v) => format!("verified {} {}", v.by, v.at.get(..10).unwrap_or(&v.at)),
-            None => "미검증".into(),
+            None => "unverified".into(),
         };
         out.push((
             Line::from(span(
@@ -500,7 +500,7 @@ impl Tui {
         let rels = self.relations(id);
         out.push((Line::default(), false));
         out.push((
-            Line::from(span(format!("관계 {}", rels.len()), s.dim)),
+            Line::from(span(format!("relations {}", rels.len()), s.dim)),
             false,
         ));
         for (i, (rel, other, outgoing)) in rels.iter().enumerate() {
@@ -512,15 +512,18 @@ impl Tui {
                     spans.push(span(format!("{} ", why::kind(t)), s.dim));
                     spans.push(span(why::title(t).to_owned(), s.base));
                 }
-                None => spans.push(span(format!("✗ {other} (없음)"), s.red)),
+                None => spans.push(span(format!("✗ {other} (missing)"), s.red)),
             }
             out.push((Line::from(spans), self.world.rel == Some(i)));
         }
         out.push((Line::default(), false));
-        out.push((Line::from(span("실 · Vision까지", s.dim)), false));
+        out.push((Line::from(span("Thread · up to the Vision", s.dim)), false));
         if c.is_vision() {
             out.push((
-                Line::from(vec![span("  ◆ ", s.red), span("이것이 Vision이다", s.bold)]),
+                Line::from(vec![
+                    span("  ◆ ", s.red),
+                    span("This is the Vision", s.bold),
+                ]),
                 false,
             ));
         }
@@ -551,7 +554,7 @@ impl Tui {
                 buf,
                 left,
                 0,
-                &Line::from(span("이 World에는 Vision도 Goal도 없다", s.dim)),
+                &Line::from(span("This World has no Vision and no Goal", s.dim)),
             );
             return;
         }
@@ -593,7 +596,9 @@ impl Tui {
                         }
                         None => spans.push(span(id.to_string(), s.dim)),
                     },
-                    Node::Broken => spans.push(span("✗ 끊어진 실 · Vision에 닿지 않는 일", s.red)),
+                    Node::Broken => {
+                        spans.push(span("✗ broken thread · never reaches the Vision", s.red))
+                    }
                 }
                 (Line::from(spans), i == at)
             })
@@ -620,7 +625,7 @@ impl Tui {
                     let serving: Vec<_> =
                         self.snap.tasks.iter().filter(|t| t.serves == *id).collect();
                     out.push(Line::from(span(
-                        format!("이 목표를 섬기는 Task {}", serving.len()),
+                        format!("Tasks serving this goal {}", serving.len()),
                         s.dim,
                     )));
                     for t in serving {
@@ -630,11 +635,11 @@ impl Tui {
                         ]));
                     }
                     out.push(Line::default());
-                    out.push(Line::from(span("실 · Vision까지", s.dim)));
+                    out.push(Line::from(span("Thread · up to the Vision", s.dim)));
                     if c.is_vision() {
                         out.push(Line::from(vec![
                             span("  ◆ ", s.red),
-                            span("이것이 Vision이다", s.bold),
+                            span("This is the Vision", s.bold),
                         ]));
                     }
                     out.extend(why_rows(&why::concept(&self.bundle, id), "  ", rw, s));
@@ -657,7 +662,10 @@ impl Tui {
                         .iter()
                         .filter(|e| self.snap.exec_task.get(&e.id) == Some(&id))
                         .collect();
-                    out.push(Line::from(span(format!("실행 {}", execs.len()), s.dim)));
+                    out.push(Line::from(span(
+                        format!("executions {}", execs.len()),
+                        s.dim,
+                    )));
                     for e in execs.iter().take(8) {
                         out.push(Line::from(vec![
                             span(format!("  {} ", exec_glyph(e.status)), s.base),
@@ -665,7 +673,7 @@ impl Tui {
                         ]));
                     }
                     out.push(Line::default());
-                    out.push(Line::from(span("실 · theseus why", s.dim)));
+                    out.push(Line::from(span("Thread · theseus why", s.dim)));
                     out.extend(why_rows(
                         &why::chain(self.reader.conn(), &self.bundle, &Cite::Task(id)),
                         "  ",
@@ -676,13 +684,13 @@ impl Tui {
                 out
             }
             Node::Broken => vec![
-                Line::from(span("끊어진 실", s.red)),
+                Line::from(span("Broken thread", s.red)),
                 Line::default(),
                 Line::from(span(
-                    "이 아래의 일과 목표는 Canon을 거슬러 올라도 Vision에 닿지 않는다.",
+                    "The work and goals below never reach the Vision, however far up the Canon they go.",
                     s.base,
                 )),
-                Line::from(span("각 항목을 골라 실이 어디서 멈추는지 본다.", s.dim)),
+                Line::from(span("Pick one to see where its thread stops.", s.dim)),
             ],
         };
         let rows: Vec<Row> = out.into_iter().map(|l| (l, false)).collect();
@@ -716,10 +724,13 @@ impl Tui {
         let open: Vec<_> = self.snap.open_petitions().collect();
         rows.push((
             Line::from(if open.is_empty() {
-                span("⚑ 열린 Petition 없음", s.dim)
+                span("⚑ no open Petitions", s.dim)
             } else {
                 span(
-                    format!("⚑ 열린 Petition {} · 함장의 결정을 기다린다", open.len()),
+                    format!(
+                        "⚑ open Petitions {} · waiting for the Captain's decision",
+                        open.len()
+                    ),
                     s.red,
                 )
             }),
@@ -741,7 +752,7 @@ impl Tui {
         let count = |st: Status| self.snap.execs.iter().filter(|e| e.status == st).count();
         let failed = count(Status::Failed) + count(Status::Diverged);
         let mut head = vec![
-            span("실행  ", s.bold),
+            span("executions  ", s.bold),
             span(
                 format!(
                     "█ running {} · ▒ parked {} · ░ done {}",
@@ -772,7 +783,10 @@ impl Tui {
                 .exec_task
                 .get(&e.id)
                 .and_then(|t| self.snap.task(*t))
-                .map_or_else(|| "· run 밖".to_owned(), |t| format!("· {}", t.title));
+                .map_or_else(
+                    || "· outside a run".to_owned(),
+                    |t| format!("· {}", t.title),
+                );
             let mut spans = vec![
                 span(format!(" {} ", exec_glyph(e.status)), gs),
                 span(format!("{:<9}", e.id.to_string()), s.base),
@@ -786,7 +800,7 @@ impl Tui {
             rows.push((Line::from(spans), sel == Some(DeckKey::Exec(e.id))));
         }
         if self.snap.execs.is_empty() {
-            rows.push((Line::from(span("  아직 실행이 없다", s.dim)), false));
+            rows.push((Line::from(span("  no executions yet", s.dim)), false));
         }
         list(buf, left, &rows, s);
         put(
@@ -798,9 +812,9 @@ impl Tui {
             },
             0,
             &Line::from(vec![
-                span("예산 ", s.dim),
+                span("budget ", s.dim),
                 span("░".repeat(20), s.dim),
-                span(" 미계량 · 엔진이 아직 예산을 세지 않는다", s.dim),
+                span(" unmetered · not counted yet", s.dim),
             ]),
         );
         let cite = match sel {
@@ -819,19 +833,19 @@ impl Tui {
             out.push(Line::default());
             out.push(Line::from(vec![
                 span("a", s.bold),
-                span(" 또는 ", s.dim),
+                span(" or ", s.dim),
                 span("Enter", s.bold),
-                span(" 답하기", s.dim),
+                span(" to answer", s.dim),
             ]));
         }
         let rows: Vec<Row> = out.into_iter().map(|l| (l, false)).collect();
         list(buf, right, &rows, s);
     }
 
-    // ── 일지 ────────────────────────────────────────────────────────────────────
+    // ── Log ─────────────────────────────────────────────────────────────────────
 
     fn log_view(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let lw = 20.min(area.width / 4);
+        let lw = 24.min(area.width * 3 / 10);
         let left = Rect { width: lw, ..area };
         let right = Rect {
             x: area.x + lw + 3,
@@ -848,7 +862,7 @@ impl Tui {
                 right,
                 0,
                 &Line::from(span(
-                    "일지가 비어 있다. 엔진이 아직 아무것도 적지 않았다.",
+                    "The log is empty. The engine has not written anything yet.",
                     s.dim,
                 )),
             );
@@ -859,9 +873,9 @@ impl Tui {
             .enumerate()
             .map(|(i, g)| {
                 let (sym, name) = if g.watch == Watch::Night {
-                    ("☾", "밤 당직")
+                    ("☾", "night watch")
                 } else {
-                    ("☀", "낮 당직")
+                    ("☀", "day watch")
                 };
                 (
                     Line::from(span(
@@ -883,9 +897,9 @@ impl Tui {
             "━━ {} · {} ",
             group.short_day(),
             if night {
-                "밤 당직 ☾"
+                "night watch ☾"
             } else {
-                "낮 당직"
+                "day watch"
             }
         );
         let mut rows: Vec<(Line<'static>, Option<usize>)> = vec![(
@@ -926,12 +940,22 @@ impl Tui {
                     .iter()
                     .find(|o| o.id == of)
                     .map_or_else(|| of.to_string(), |o| o.time().to_owned());
-                lead.push(span("정정 ", s.red.add_modifier(Modifier::BOLD)));
+                lead.push(span("correction ", s.red.add_modifier(Modifier::BOLD)));
                 lead.push(span(format!("↑{when} — "), s.dim));
             }
             let lead_w: usize = lead.iter().map(|sp| width(&sp.content)).sum();
             let room = w.saturating_sub(8);
             let mut text_lines = wrap(&format!("{}{}", " ".repeat(lead_w), e.text), room);
+            // the forward link to the correction goes on the last line, or on a line of its own
+            let link = struck.map(|by| {
+                let ids: Vec<String> = by.iter().map(ToString::to_string).collect();
+                format!("  → correction {}", ids.join(", "))
+            });
+            if let (Some(link), Some(last)) = (&link, text_lines.last())
+                && width(last) + width(link) > room
+            {
+                text_lines.push(String::new());
+            }
             if let Some(first) = text_lines.first_mut() {
                 *first = first.chars().skip(lead_w).collect();
             }
@@ -951,10 +975,9 @@ impl Tui {
                 }
                 spans.push(span(t, text_style));
                 if k + 1 == n
-                    && let Some(by) = struck
+                    && let Some(link) = &link
                 {
-                    let ids: Vec<String> = by.iter().map(ToString::to_string).collect();
-                    spans.push(span(format!("  → 정정 {}", ids.join(", ")), s.red));
+                    spans.push(span(link.clone(), s.red));
                 }
                 rows.push((Line::from(spans), Some(i)));
             }
@@ -1043,14 +1066,14 @@ impl Tui {
         }
         let (label, ls) = match c.prompt {
             Prompt::Say => ("you › ".to_owned(), s.dim),
-            Prompt::Answer(p) => (format!("⚑ {p} 답 › "), s.red),
-            Prompt::Correct(e) => (format!("정정 요청 {e} › "), s.red),
+            Prompt::Answer(p) => (format!("⚑ {p} answer › "), s.red),
+            Prompt::Correct(e) => (format!("correction request {e} › "), s.red),
         };
         let focused = self.focus == Focus::Console;
         let input = if focused || !c.input.is_empty() {
             span(c.input.clone(), s.base)
         } else {
-            span(":  말하기 · /  명령", s.dim)
+            span(":  say · /  command", s.dim)
         };
         put(
             buf,
@@ -1070,15 +1093,17 @@ impl Tui {
 
     fn footer(&self, buf: &mut Buffer, area: Rect, s: Sty) {
         let keys = match (self.focus, self.view) {
-            (Focus::Console, _) => "Enter 보내기 · Esc 닫기",
-            (_, View::World) => "↑↓ 개념 · Enter 펼치기/관계로 · 관계에서 Enter 이동 · b 뒤로",
-            (_, View::Thread) => "↑↓ 실 위의 목표와 Task",
-            (_, View::Deck) => "↑↓ 실행과 Petition · a 답하기",
+            (Focus::Console, _) => "Enter send · Esc close",
+            (_, View::World) => {
+                "↑↓ concept · Enter open/relations · Enter on a relation: follow · b back"
+            }
+            (_, View::Thread) => "↑↓ goals and Tasks on the thread",
+            (_, View::Deck) => "↑↓ executions and Petitions · a answer",
             (_, View::Log) => {
-                "↑↓ 항목 · ←→ 인용 · Enter 인용 펼치기 · c 정정 요청 · Tab 당직 · 지우기는 없다"
+                "↑↓ entry · ←→ citation · Enter unfold · c correct · Tab watch · no erasing"
             }
         };
-        let global = "1-4 뷰 · : 말하기 · p 팔레트 · q 나가기";
+        let global = "1-4 view · : say · p palette · q quit";
         let w = usize::from(area.width);
         let room = w.saturating_sub(width(global) + 2);
         put(

@@ -1,4 +1,4 @@
-//! `theseus why` as the 일지 view unfolds it: from a cited record up Ariadne's thread, through the
+//! `theseus why` as the Log view unfolds it: from a cited record up Ariadne's thread, through the
 //! execution, its run and Task, and the Canon path from the Task's concept to the Vision. Where
 //! the thread breaks, the chain says so in a line of its own; it never fills a gap.
 
@@ -168,12 +168,12 @@ impl Why<'_> {
                     );
                 };
                 let watch = if e.watch == Watch::Night {
-                    "밤 당직"
+                    "night watch"
                 } else {
-                    "낮 당직"
+                    "day watch"
                 };
                 let signer = match &e.signer {
-                    Signer::Captain => "함장".to_owned(),
+                    Signer::Captain => "Captain".to_owned(),
                     Signer::Crew(s) => s.clone(),
                 };
                 let dream = if e.dream { " · ☾" } else { "" };
@@ -387,7 +387,7 @@ impl Why<'_> {
                     Mark::Broken,
                     "",
                     format!(
-                        "실이 끊겼다: {} 위로 Vision에 닿지 않는다 (이 World의 Vision: {})",
+                        "the thread breaks: above {} it never reaches the Vision (this World's Vision: {})",
                         why.top(),
                         visions.join(", ")
                     ),
@@ -398,7 +398,10 @@ impl Why<'_> {
                     depth,
                     Mark::Broken,
                     "",
-                    format!("이 World에는 Vision이 없다: 실은 {}에서 멈춘다", why.top()),
+                    format!(
+                        "this World has no Vision: the thread stops at {}",
+                        why.top()
+                    ),
                 );
             }
         }

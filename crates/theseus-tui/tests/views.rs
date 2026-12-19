@@ -10,6 +10,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
+use theseus_canon::Bundle;
 use theseus_ledger::{EntryId, Ledger, NewLogEntry, PetitionId, Ref};
 use theseus_tui::{Bridge, ColorMode, Reply, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
@@ -27,7 +28,7 @@ struct Recorder(Rc<RefCell<Vec<Sent>>>);
 impl Bridge for Recorder {
     fn submit(&mut self, line: &str) -> Reply {
         self.0.borrow_mut().push(Sent::Submit(line.to_owned()));
-        Ok(format!("받았습니다: {line}"))
+        Ok(format!("received: {line}"))
     }
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         self.0
@@ -39,7 +40,7 @@ impl Bridge for Recorder {
         self.0
             .borrow_mut()
             .push(Sent::Correct(entry, note.to_owned()));
-        Err("정정은 다음 당직에 붙는다".into())
+        Err("corrections attach to the next watch".into())
     }
 }
 
@@ -105,6 +106,22 @@ fn text(buf: &Buffer) -> String {
     out
 }
 
+/// A concept's title in the copied World, whatever language it is written in.
+fn world_title(world: &Bundle, id: &str) -> String {
+    world.read(id).and_then(|c| c.title.clone()).unwrap()
+}
+
+/// The text right of the views' `│` divider, rows joined and spaces collapsed, so a wrapped
+/// line reads as one.
+fn right_pane(screen: &str) -> String {
+    screen
+        .lines()
+        .filter_map(|l| l.split_once('│').map(|(_, r)| r))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The row of the first line containing `needle`.
 fn row_of(screen: &str, needle: &str) -> usize {
     screen
@@ -139,15 +156,15 @@ fn opens_on_the_night_watch_with_the_dream_marked() {
     let mut h = harness(120, 40, false);
     assert_eq!(h.tui.view(), View::Log);
     let s = h.screen();
-    assert!(s.contains("밤 당직 ☾"), "{s}");
-    let row = row_of(&s, "공상 12개로 triageIssues");
+    assert!(s.contains("night watch ☾"), "{s}");
+    let row = row_of(&s, "Rehearsed triageIssues");
     assert!(
         s.lines().nth(row).unwrap().contains('☾'),
         "the dream entry carries ☾:\n{s}"
     );
-    assert!(s.contains("— 당직 shipwright · opus-5.5"), "{s}");
+    assert!(s.contains("— watch shipwright · opus-5.5"), "{s}");
     // both watches are listed, day and night
-    assert!(s.contains("☀ ") && s.contains("낮 당직 3"), "{s}");
+    assert!(s.contains("☀ ") && s.contains("day watch 3"), "{s}");
 }
 
 #[test]
@@ -155,19 +172,22 @@ fn day_watch_shows_the_captain_and_the_correction() {
     let mut h = harness(120, 40, false);
     h.press(KeyCode::Tab);
     let s = h.screen();
-    assert!(s.contains("낮 당직") && !s.contains("밤 당직 ☾ ━"), "{s}");
-    // the captain's line is signed 함장 and set off by a bar
+    assert!(
+        s.contains("day watch") && !s.contains("night watch ☾ ━"),
+        "{s}"
+    );
+    // the captain's line is signed Captain and set off by a bar
     let cap = row_of(&s, "Captain's decision on petition/1");
     assert!(s.lines().nth(cap).unwrap().contains("│ ▌"), "{s}");
-    assert!(s.contains("— 함장"), "{s}");
+    assert!(s.contains("— Captain"), "{s}");
     // the correction points back, and the wrong line is struck through and linked forward
-    assert!(s.contains("정정 ↑"), "{s}");
-    let link = format!("→ 정정 {}", h.fx.ids.correction);
+    assert!(s.contains("correction ↑"), "{s}");
+    let link = format!("→ correction {}", h.fx.ids.correction);
     assert!(s.contains(&link), "{s}");
     let buf = h.draw();
-    let at = cell_of(&buf, "gh가 빈 응답");
+    let at = cell_of(&buf, "gh returned an empty");
     assert!(buf[at].modifier.contains(Modifier::CROSSED_OUT));
-    let fixed = cell_of(&buf, "원인은 빈 응답이");
+    let fixed = cell_of(&buf, "The cause was not");
     assert!(!buf[fixed].modifier.contains(Modifier::CROSSED_OUT));
 }
 
@@ -180,11 +200,14 @@ fn enter_on_a_citation_unfolds_the_why_chain_to_the_vision() {
     let failed = h.fx.ids.failed;
     assert!(s.contains(&format!("{failed}#1 · sh · safe · done")), "{s}");
     assert!(
-        s.contains(&format!("Task {} \"이슈 분류\" · active", h.fx.ids.triage)),
+        s.contains(&format!(
+            "Task {} \"Triage issues\" · active",
+            h.fx.ids.triage
+        )),
         "{s}"
     );
-    assert!(s.contains("Voyage 레포 위생"), "{s}");
-    assert!(s.contains("Epoch 유지보수 부담 절반"), "{s}");
+    assert!(s.contains("Voyage Repo hygiene"), "{s}");
+    assert!(s.contains("Epoch Halve the maintenance burden"), "{s}");
     let vision = row_of(&s, "Vision Theseus");
     assert!(s.lines().nth(vision).unwrap().contains('✓'), "{s}");
     assert!(
@@ -208,7 +231,7 @@ fn a_dream_citation_unfolds_without_a_task() {
 #[test]
 fn the_log_refreshes_from_the_ledger_file() {
     let mut h = harness(120, 40, false);
-    assert!(!h.screen().contains("깨어남"));
+    assert!(!h.screen().contains("Awake. One hull"));
     let l = Ledger::open(&h.fx.ledger).unwrap();
     let d = h.fx.ids.dream;
     l.append_log(&NewLogEntry {
@@ -216,7 +239,7 @@ fn the_log_refreshes_from_the_ledger_file() {
         seq: 2,
         watch: "night".into(),
         kind: "event".into(),
-        text: "깨어남. 선체 후보 1건은 함장 승인 대기.".into(),
+        text: "Awake. One hull candidate awaits the Captain's approval.".into(),
         template: None,
         cites: vec![Ref::Exec(d)],
         signer: "herald (opus-5.5)".into(),
@@ -227,7 +250,7 @@ fn the_log_refreshes_from_the_ledger_file() {
     h.tui.refresh();
     assert!(
         h.screen()
-            .contains("깨어남. 선체 후보 1건은 함장 승인 대기.")
+            .contains("Awake. One hull candidate awaits the Captain's approval.")
     );
 }
 
@@ -236,21 +259,21 @@ fn deck_lists_executions_petitions_and_budget() {
     let mut h = harness(120, 40, false);
     h.keys("3");
     let s = h.screen();
-    assert!(s.contains("⚑ 열린 Petition 1"), "{s}");
+    assert!(s.contains("⚑ open Petitions 1"), "{s}");
     assert!(s.contains("⚑ 1 petition"), "header flag:\n{s}");
-    assert!(s.contains("가격 실험안이"), "{s}");
+    assert!(s.contains("The pricing experiment"), "{s}");
     assert!(
         s.contains("█ running 0 · ▒ parked 1 · ░ done 2 · ✗ failed 1"),
         "{s}"
     );
     assert!(s.contains("dream ☾"), "{s}");
-    assert!(s.contains("미계량"), "{s}");
+    assert!(s.contains("unmetered"), "{s}");
     // the petition is selected first; its why chain is on the right
     assert!(
         s.contains(&format!("{} · theseus why", h.fx.ids.open)),
         "{s}"
     );
-    assert!(s.contains("not answered yet ⚑"), "{s}");
+    assert!(right_pane(&s).contains("not answered yet ⚑"), "{s}");
 }
 
 #[test]
@@ -258,27 +281,33 @@ fn answering_a_petition_goes_through_the_bridge() {
     let mut h = harness(120, 40, false);
     h.keys("3");
     h.press(KeyCode::Char('a'));
-    assert!(h.screen().contains(&format!("⚑ {} 답 ›", h.fx.ids.open)));
-    h.keys("보류");
+    assert!(
+        h.screen()
+            .contains(&format!("⚑ {} answer ›", h.fx.ids.open))
+    );
+    h.keys("hold");
     h.press(KeyCode::Enter);
     assert_eq!(
         h.sent.0.borrow().as_slice(),
-        [Sent::Answer(h.fx.ids.open, "보류".into())]
+        [Sent::Answer(h.fx.ids.open, "hold".into())]
     );
 }
 
 #[test]
 fn console_lines_go_to_the_bridge_and_the_reply_shows() {
     let mut h = harness(120, 40, false);
-    h.keys(":첫 유료 고객 10곳");
+    h.keys(":First 10 paying customers");
     h.press(KeyCode::Enter);
     assert_eq!(
         h.sent.0.borrow().as_slice(),
-        [Sent::Submit("첫 유료 고객 10곳".into())]
+        [Sent::Submit("First 10 paying customers".into())]
     );
     let s = h.screen();
-    assert!(s.contains("you › 첫 유료 고객 10곳"), "{s}");
-    assert!(s.contains("theseus › 받았습니다: 첫 유료 고객 10곳"), "{s}");
+    assert!(s.contains("you › First 10 paying customers"), "{s}");
+    assert!(
+        s.contains("theseus › received: First 10 paying customers"),
+        "{s}"
+    );
 }
 
 #[test]
@@ -286,13 +315,16 @@ fn a_correction_request_goes_through_the_bridge_and_a_refusal_shows() {
     let mut h = harness(120, 40, false);
     h.press(KeyCode::Tab);
     h.press(KeyCode::Char('c'));
-    h.keys("토큰 만료");
+    h.keys("token expired");
     h.press(KeyCode::Enter);
     assert_eq!(
         h.sent.0.borrow().as_slice(),
-        [Sent::Correct(h.fx.ids.wrong, "토큰 만료".into())]
+        [Sent::Correct(h.fx.ids.wrong, "token expired".into())]
     );
-    assert!(h.screen().contains("✗ 정정은 다음 당직에 붙는다"));
+    assert!(
+        h.screen()
+            .contains("✗ corrections attach to the next watch")
+    );
 }
 
 #[test]
@@ -301,22 +333,26 @@ fn thread_hangs_tasks_under_goals_and_marks_the_broken_thread() {
     h.keys("2");
     let s = h.screen();
     let vision = row_of(&s, "◆ Vision Theseus");
-    let epoch = row_of(&s, "◇ Epoch 유지보수 부담 절반");
-    let voyage = row_of(&s, "○ Voyage 레포 위생");
-    let task = row_of(&s, "█ 이슈 분류");
-    let broken = row_of(&s, "✗ 끊어진 실");
-    let polish = row_of(&s, "▒ 일지 뷰 다듬기");
+    let epoch = row_of(&s, "◇ Epoch Halve the maintenance burden");
+    let voyage = row_of(&s, "○ Voyage Repo hygiene");
+    let task = row_of(&s, "█ Triage issues");
+    let broken = row_of(&s, "✗ broken thread");
+    let polish = row_of(&s, "▒ Polish the Log view");
     assert!(
         vision < epoch && epoch < voyage && voyage < task && task < broken && broken < polish,
         "{s}"
     );
-    assert!(s.contains("via 항해일지"), "{s}");
+    // the polish Task hangs under the goal above the concept it serves, named after that concept
+    let world = Bundle::load(&h.fx.world).unwrap();
+    let logbook = world_title(&world, "architecture/logbook.md");
+    let via = format!("· via {}", logbook.split_whitespace().next().unwrap());
+    assert!(s.lines().nth(polish).unwrap().contains(&via), "{via}:\n{s}");
     // move to the broken task: its chain says where the thread stops
     for _ in 0..polish - vision {
         h.press(KeyCode::Down);
     }
     let s = h.screen();
-    assert!(s.contains("실이 끊겼다"), "{s}");
+    assert!(s.contains("the thread breaks"), "{s}");
 }
 
 #[test]
@@ -340,7 +376,12 @@ fn world_lists_the_canon_by_type_and_walks_relations() {
     h.press(KeyCode::Enter);
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(s.contains("테세우스의 배"), "{s}");
+    let world = Bundle::load(&h.fx.world).unwrap();
+    let ship = world_title(&world, "philosophy/ship-of-theseus.md");
+    assert!(
+        s.contains(ship.split(" — ").next().unwrap()),
+        "{ship}:\n{s}"
+    );
     assert!(s.contains("Principle · stable"), "{s}");
     h.press(KeyCode::Char('b'));
     assert!(h.screen().contains("Vision · stable"));
@@ -359,7 +400,7 @@ fn splash_draws_the_scene_the_wordmark_and_the_thread() {
         braille > 500,
         "the moon is drawn in braille ({braille} cells):\n{s}"
     );
-    assert!(s.contains("세  계  를     짓  는     배"), "{s}");
+    assert!(s.contains("The ship that builds worlds"), "{s}");
     assert!(s.contains("██████"), "the wordmark:\n{s}");
     // the labyrinth on the sail and the thread under the wordmark are red
     let red = Color::Rgb(0xe8, 0x35, 0x2f);
@@ -418,8 +459,8 @@ fn a_missing_ledger_is_shown_not_fatal() {
     let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
     term.draw(|f| tui.render(f)).unwrap();
     let s = text(term.backend().buffer());
-    assert!(s.contains("ledger 없음"), "{s}");
-    assert!(s.contains("일지가 비어 있다"), "{s}");
+    assert!(s.contains("ledger missing"), "{s}");
+    assert!(s.contains("The log is empty"), "{s}");
     assert!(
         !dir.path().join("none.db").exists(),
         "the TUI never creates the ledger"

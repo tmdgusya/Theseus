@@ -36,7 +36,8 @@ fn the_real_world_loads_clean() {
     let charter = world.read("philosophy/charter.md").unwrap();
     assert_eq!(charter.ty.as_deref(), Some("Charter"));
     assert_eq!(charter.verified[0].by, "human:owner");
-    assert!(charter.body().starts_with("\n# Theseus 헌장"));
+    let heading = charter.body().strip_prefix("\n# ").and_then(|b| b.lines().next()).unwrap_or_default();
+    assert!(heading.contains("Theseus"), "{}", charter.body());
 }
 
 #[test]
@@ -151,8 +152,13 @@ fn search_is_case_insensitive_and_ranks_titles_first() {
     let ids = |q: &str| world.search(q).into_iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
     assert!(ids("ledger").contains(&"architecture/knowledge-store.md".to_owned()));
     assert_eq!(ids("LEDGER"), ids("ledger"));
-    assert_eq!(ids("아리아드네")[0], "philosophy/ariadnes-thread.md");
-    assert!(ids("sqlite 정본").contains(&"architecture/knowledge-store.md".to_owned()));
+    // A word of the thread's own title, whatever language the World is written in.
+    let thread = world.read("philosophy/ariadnes-thread.md").unwrap();
+    let word = thread.title.as_deref().unwrap().split_whitespace().next().unwrap().to_lowercase();
+    let hits = world.search(&word);
+    assert!(hits[0].title.as_deref().unwrap_or("").to_lowercase().contains(&word), "{word}: a title hit ranks first");
+    assert!(hits.iter().any(|c| c.id == thread.id), "{word}");
+    assert!(ids("sqlite ledger").contains(&"architecture/knowledge-store.md".to_owned()));
     assert!(ids("zzzz-not-in-any-file").is_empty());
 }
 

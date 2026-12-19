@@ -21,7 +21,7 @@ pub enum View {
     World,
     Thread,
     Deck,
-    /// The 일지 (logbook) view.
+    /// The Log (logbook) view.
     Log,
 }
 
@@ -29,7 +29,7 @@ pub(crate) const VIEWS: [(View, &str); 4] = [
     (View::World, "World"),
     (View::Thread, "Thread"),
     (View::Deck, "Deck"),
-    (View::Log, "일지"),
+    (View::Log, "Log"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,11 +306,11 @@ impl Tui {
         let (said, reply) = match prompt {
             Prompt::Say => (text.clone(), self.bridge.submit(&text)),
             Prompt::Answer(p) => (
-                format!("{p} 답: {text}"),
+                format!("{p} answer: {text}"),
                 self.bridge.answer_petition(p, &text),
             ),
             Prompt::Correct(e) => (
-                format!("{e} 정정 요청: {text}"),
+                format!("{e} correction request: {text}"),
                 self.bridge.request_correction(e, &text),
             ),
         };
@@ -489,7 +489,7 @@ impl Tui {
         }
     }
 
-    // ── 일지 ────────────────────────────────────────────────────────────────────
+    // ── Log ─────────────────────────────────────────────────────────────────────
 
     pub(crate) fn watches(&self) -> Vec<WatchGroup> {
         model::watches(&self.snap.log)

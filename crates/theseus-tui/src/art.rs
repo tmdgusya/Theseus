@@ -670,7 +670,7 @@ pub fn splash(buf: &mut Buffer, area: Rect, r: Renderer, t: f64, ink: Ink) -> Op
                 .set_style(Style::new().fg(ink.thread).bg(ink.bg));
         }
     }
-    let sub = "세  계  를     짓  는     배";
+    let sub = "The ship that builds worlds";
     centered(
         buf,
         area,
@@ -682,7 +682,7 @@ pub fn splash(buf: &mut Buffer, area: Rect, r: Renderer, t: f64, ink: Ink) -> Op
         buf,
         area,
         thread_y + 3,
-        "아무 키나 누르면 출항",
+        "Press any key to set sail",
         Style::new().fg(ink.dim).bg(ink.bg),
     );
     Some(())

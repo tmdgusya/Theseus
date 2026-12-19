@@ -22,14 +22,14 @@ struct NoBridge;
 impl Bridge for NoBridge {
     fn submit(&mut self, line: &str) -> Reply {
         Ok(format!(
-            "(demo) 엔진에 연결되지 않았다. {line:?}는 아무 데도 가지 않는다"
+            "(demo) not connected to an engine. {line:?} goes nowhere"
         ))
     }
     fn answer_petition(&mut self, petition: PetitionId, _: &str) -> Reply {
-        Err(format!("(demo) {petition}에 답할 엔진이 없다"))
+        Err(format!("(demo) no engine to answer {petition}"))
     }
     fn request_correction(&mut self, entry: EntryId, _: &str) -> Reply {
-        Err(format!("(demo) {entry}을 정정할 엔진이 없다"))
+        Err(format!("(demo) no engine to correct {entry}"))
     }
 }
 
@@ -79,7 +79,10 @@ fn write_watch(fx: &common::Fixture) {
     let e = fx.ids.dream;
     for seq in 10.. {
         std::thread::sleep(Duration::from_secs(3));
-        let text = format!("되새김 {}회차: 저널 섭동 하나를 더 시험함.", seq - 9);
+        let text = format!(
+            "Replay round {}: tried one more journal perturbation.",
+            seq - 9
+        );
         let entry = NewLogEntry {
             execution: e,
             seq,

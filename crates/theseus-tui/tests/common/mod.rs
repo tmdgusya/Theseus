@@ -36,8 +36,8 @@ pub struct Ids {
 
 const EPOCH: &str = "---
 type: Goal
-title: 유지보수 부담 절반
-description: 레포를 돌보는 데 드는 사람의 시간을 절반으로 줄인다.
+title: Halve the maintenance burden
+description: Halve the human time it takes to look after the repo.
 status: stable
 theseus:
   horizon: epoch
@@ -45,13 +45,13 @@ theseus:
     - {rel: serves, to: ../world.md}
 ---
 
-# 유지보수 부담 절반
+# Halve the maintenance burden
 ";
 
 const VOYAGE: &str = "---
 type: Goal
-title: 레포 위생
-description: 이슈와 PR이 쌓이지 않게 분류하고 정리한다.
+title: Repo hygiene
+description: Triage and tidy issues and PRs so they do not pile up.
 status: draft
 theseus:
   horizon: voyage
@@ -59,7 +59,7 @@ theseus:
     - {rel: part_of, to: epoch-maintenance.md}
 ---
 
-# 레포 위생
+# Repo hygiene
 ";
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -155,7 +155,7 @@ pub fn build(dir: &Path) -> Fixture {
     let l = Ledger::open(&path).unwrap();
     let triage = l
         .create_task(&NewTask {
-            title: "이슈 분류".into(),
+            title: "Triage issues".into(),
             serves: "goals/voyage-hygiene.md".into(),
             status: TaskStatus::Active,
             parent: None,
@@ -164,7 +164,7 @@ pub fn build(dir: &Path) -> Fixture {
         .unwrap();
     let polish = l
         .create_task(&NewTask {
-            title: "일지 뷰 다듬기".into(),
+            title: "Polish the Log view".into(),
             serves: "architecture/logbook.md".into(),
             status: TaskStatus::Proposed,
             parent: None,
@@ -201,7 +201,7 @@ pub fn build(dir: &Path) -> Fixture {
         failed,
         2,
         "day",
-        "gh가 빈 응답을 돌려줌. 실패로 보고하고 재시도 Petition.",
+        "gh returned an empty response. Reported a failure and petitioned for a retry.",
         vec![Ref::Call(failed, 1)],
         "navigator (opus-5.5)",
         false,
@@ -211,15 +211,15 @@ pub fn build(dir: &Path) -> Fixture {
         .park(
             failed,
             3,
-            "재시도할까요?",
+            "Retry?",
             Some((&key("petition.ask"), Grade::Park)),
         )
         .unwrap();
-    l.answer(answered, "승인", &json!("승인")).unwrap();
+    l.answer(answered, "Approve", &json!("Approve")).unwrap();
     l.finish(
         failed,
         Status::Failed,
-        &json!({"completion": {"report": {"status": "failed", "summary": "빈 응답"}}}),
+        &json!({"completion": {"report": {"status": "failed", "summary": "empty response"}}}),
     )
     .unwrap();
 
@@ -241,7 +241,7 @@ pub fn build(dir: &Path) -> Fixture {
         fix,
         2,
         "day",
-        "원인은 빈 응답이 아니라 토큰 만료였음.",
+        "The cause was not an empty response but an expired token.",
         vec![Ref::Call(fix, 1)],
         "scout (sonnet-5.5)",
         false,
@@ -250,7 +250,7 @@ pub fn build(dir: &Path) -> Fixture {
     l.finish(
         fix,
         Status::Done,
-        &json!({"completion": {"report": {"status": "done", "summary": "토큰 만료 확인"}}}),
+        &json!({"completion": {"report": {"status": "done", "summary": "expired token confirmed"}}}),
     )
     .unwrap();
 
@@ -268,7 +268,7 @@ pub fn build(dir: &Path) -> Fixture {
         dream,
         1,
         "night",
-        "공상 12개로 triageIssues 후보를 연습. 저널 섭동 9, 절차 경계 3.",
+        "Rehearsed triageIssues candidates on 12 fantasy tasks. 9 journal perturbations, 3 procedure boundaries.",
         vec![Ref::Exec(dream), Ref::Call(failed, 1)],
         "shipwright (opus-5.5)",
         true,
@@ -293,7 +293,7 @@ pub fn build(dir: &Path) -> Fixture {
         .park(
             asking,
             1,
-            "가격 실험안이 '단순함' 원칙과 충돌합니다. 진행할까요?",
+            "The pricing experiment conflicts with the 'simplicity' principle. Proceed?",
             None,
         )
         .unwrap();
