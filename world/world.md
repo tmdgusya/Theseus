@@ -16,7 +16,7 @@ theseus:
     - {rel: grounded_in, to: philosophy/ariadnes-thread.md}
     - {rel: grounded_in, to: philosophy/daedalus-blueprint.md}
     - {rel: governed_by, to: philosophy/charter.md}
-    - {rel: described_by, to: ontology/meta-model.md}
+    - {rel: governed_by, to: ontology/meta-model.md}
 ---
 
 # Theseus

@@ -11,7 +11,7 @@ theseus:
   relations:
     - {rel: embodies, to: ../philosophy/ship-of-theseus.md}
     - {rel: embodies, to: ../philosophy/ariadnes-thread.md}
-    - {rel: uses, to: relations.md}
+    - {rel: depends_on, to: relations.md}
 ---
 
 # Meta-model

@@ -91,6 +91,35 @@ impl fmt::Display for Diagnostic {
     }
 }
 
+/// Something worth a look that does not make the bundle invalid. Unlike a [`Diagnostic`], a
+/// warning never blocks a write.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Warning {
+    /// A `theseus.relations` entry whose `rel` neither the core vocabulary nor the World's own
+    /// `ontology/relations.md` defines.
+    UnknownRelation { id: ConceptId, rel: String },
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownRelation { id, rel } => write!(f, "{id}: relation `{rel}` is not in the vocabulary"),
+        }
+    }
+}
+
+/// The relation vocabulary every World shares, as Theseus's own World defines it in
+/// `ontology/relations.md`: each `rel` and the inverse the Index generates.
+const CORE_RELATIONS: [&str; 28] = [
+    "serves", "served_by", "embodies", "embodied_by", "grounded_in", "grounds", "derived_from", "derives", "is_a",
+    "has_instance", "extends", "extended_by", "part_of", "has_part", "depends_on", "blocks", "evidences",
+    "evidenced_by", "contradicts", "threatens", "threatened_by", "mitigates", "mitigated_by", "produces",
+    "produced_by", "governed_by", "formalizes", "formalized_by",
+];
+
+/// Where a World adds to the vocabulary, as rows of a table.
+const VOCABULARY: &str = "ontology/relations.md";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edge {
     pub from: ConceptId,
@@ -234,6 +263,22 @@ impl Bundle {
         out
     }
 
+    /// What is worth a look but does not break the bundle: relations outside the vocabulary.
+    pub fn warnings(&self) -> Vec<Warning> {
+        let world = self.markdown(VOCABULARY).into_iter().flat_map(defined_relations);
+        let defined: BTreeSet<&str> = CORE_RELATIONS.into_iter().chain(world).collect();
+        let mut out: Vec<Warning> = self
+            .concepts
+            .values()
+            .flat_map(|c| c.relations.iter().map(move |r| (c, r)))
+            .filter(|(_, r)| !defined.contains(r.rel.as_str()))
+            .map(|(c, r)| Warning::UnknownRelation { id: c.id.clone(), rel: r.rel.clone() })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Concepts whose title, description, or body contain every whitespace-separated term,
     /// ignoring case. Title hits rank first, then description, then body.
     pub fn search(&self, query: &str) -> Vec<&Concept> {
@@ -271,6 +316,17 @@ impl Bundle {
     pub(crate) fn incoming(&self, id: &str) -> impl Iterator<Item = &Edge> {
         self.incoming.get(id).into_iter().flatten().map(|&at| &self.edges[at])
     }
+}
+
+/// The relation names a vocabulary table defines: the `code` spans in the first and last cell of
+/// each row, the `rel` and its inverse.
+fn defined_relations(text: &str) -> impl Iterator<Item = &str> {
+    let rows = text.lines().filter_map(|line| line.trim().strip_prefix('|'));
+    rows.flat_map(|row| {
+        let cells: Vec<&str> = row.trim_end_matches('|').split('|').collect();
+        let ends = [cells.first(), cells.last()].into_iter().flatten();
+        ends.flat_map(|cell| cell.split('`').skip(1).step_by(2)).collect::<Vec<_>>()
+    })
 }
 
 /// Hidden entries (`.git`, `.theseus`, temp files) are not part of the bundle.

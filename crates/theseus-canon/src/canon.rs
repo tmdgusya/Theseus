@@ -1,7 +1,8 @@
-use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{fs, io};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{fmt, fs, io};
 
 use chrono::NaiveDate;
 
@@ -69,6 +70,64 @@ impl fmt::Display for Approver {
             Self::Captain => "captain",
             Self::Human => "human",
         })
+    }
+}
+
+/// Who signs a `verified` entry (Canon.tla `Verifiers`, plus the machine checks that charter
+/// article 4 admits). Written `human:<name>`, `process:<name>`, `captain`, or `auditor`; a name is
+/// ASCII letters, digits, and `-_.@`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verifier {
+    /// The sovereign. Only a human's verification makes Philosophy or Vision stable.
+    Human(String),
+    /// A machine check, such as the model checker passing a specification (`process:tlc`).
+    Process(String),
+    Captain,
+    Auditor,
+}
+
+impl Verifier {
+    pub fn is_human(&self) -> bool {
+        matches!(self, Self::Human(_))
+    }
+
+    /// Charter article 4: nothing verifies itself. Of the authors, only the Captain also verifies.
+    fn wrote(&self, author: Author) -> bool {
+        matches!((author, self), (Author::Captain, Self::Captain))
+    }
+
+    /// The name goes into a commit trailer and into YAML, so it cannot carry a line break or a quote.
+    fn is_well_formed(&self) -> bool {
+        match self {
+            Self::Human(name) | Self::Process(name) => {
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.@".contains(c))
+            }
+            Self::Captain | Self::Auditor => true,
+        }
+    }
+}
+
+impl fmt::Display for Verifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Human(name) => write!(f, "human:{name}"),
+            Self::Process(name) => write!(f, "process:{name}"),
+            Self::Captain => f.write_str("captain"),
+            Self::Auditor => f.write_str("auditor"),
+        }
+    }
+}
+
+impl std::str::FromStr for Verifier {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self, Error> {
+        let parsed = match s.split_once(':') {
+            Some(("human", name)) => Some(Self::Human(name.to_owned())),
+            Some(("process", name)) => Some(Self::Process(name.to_owned())),
+            Some(_) => None,
+            None => [Self::Captain, Self::Auditor].into_iter().find(|v| v.to_string() == s),
+        };
+        parsed.filter(Self::is_well_formed).ok_or_else(|| Error::BadVerifier(s.to_owned()))
     }
 }
 
@@ -156,6 +215,16 @@ pub enum Error {
     NotLogbook(ConceptId),
     #[error("{0} changed after the proposal was made")]
     Conflict(ConceptId),
+    #[error("{0}: its author cannot verify it (charter article 4)")]
+    SelfVerification(ConceptId),
+    #[error("{0} is already verified by {1}")]
+    AlreadyVerified(ConceptId, Verifier),
+    #[error("{0} has uncommitted changes; only committed content can be verified")]
+    Uncommitted(ConceptId),
+    #[error("{0} has no `status: draft` or `status: stable` to verify")]
+    NoStatus(ConceptId),
+    #[error("not a verifier: {0:?} (human:<name>, process:<name>, captain, or auditor)")]
+    BadVerifier(String),
     #[error("the change would break the bundle: {}", list(.0))]
     Invalid(Vec<Diagnostic>),
     #[error("not a YYYY-MM-DD date: {0:?}")]
@@ -269,7 +338,8 @@ impl Canon {
 
     /// Canon.tla `Inscribe`, the only path that writes the Canon. Re-checks the approved change
     /// against the bundle as it is on disk now, writes the file and the directory's `log.md`
-    /// atomically, and commits both. A change that no longer fits is rejected; an I/O or git
+    /// atomically, and commits both. A creation also joins its directory's `index.md`, when there
+    /// is one, in the same commit. A change that no longer fits is rejected; an I/O or git
     /// failure restores the files and leaves the proposal approved, so it can be retried.
     pub fn inscribe(&mut self, id: ProposalId) -> Result<String, Error> {
         let p = self.proposals.iter().find(|p| p.id == id).ok_or(Error::UnknownProposal(id))?.clone();
@@ -291,21 +361,75 @@ impl Canon {
             }
         };
         let verb = p.change.verb();
-        let rationale = p.rationale.split_whitespace().collect::<Vec<_>>().join(" ");
-        let entry = Entry { verb, title: &candidate.title, note: &format!(" — {rationale}") };
+        let entry = Entry { verb, target, title: &candidate.title, note: &format!(" — {}", one_line(&p.rationale)) };
         let message = format!(
             "canon: {} {target}\n\n{}\n\nProposed-by: {}\nApproved-by: {approver}\n",
             verb.to_lowercase(),
             p.rationale.trim(),
             p.by
         );
-        let commit = self.write_and_commit(&current, target, candidate.text, &entry, &message)?;
+        let mut writes = vec![(target.clone(), candidate.text)];
+        if matches!(p.change, Change::Create { .. }) {
+            writes.extend(index_entry(&current, target, &candidate.title));
+        }
+        let written = self.write_and_commit(&current, writes, &entry, &message);
+        if let Err(e @ Error::Exists(_)) = &written {
+            self.proposals[index(id)].state = ProposalState::Rejected(e.to_string());
+        }
+        let commit = written?;
         self.proposals[index(id)].state = ProposalState::Applied { approver, commit: commit.clone() };
         Ok(commit)
     }
 
+    /// Canon.tla `Verify`: `by` vouches for the committed content of `id`. Appends `{by, at}` to
+    /// its `verified` list and commits that alone, with a `Verified-by` trailer and a `log.md`
+    /// entry. The concept becomes stable, except that Philosophy and Vision (charter article 1)
+    /// stay draft until a human is among the verifiers of the current content. The content's
+    /// author cannot verify it, and each verifier counts once until the content changes.
+    pub fn verify(&mut self, id: &ConceptId, by: Verifier) -> Result<String, Error> {
+        if !by.is_well_formed() {
+            return Err(Error::BadVerifier(by.to_string()));
+        }
+        let current = Bundle::load(self.root())?;
+        let concept = live(current.read(id.as_str()), id)?;
+        let Some(status @ (Status::Draft | Status::Stable)) = concept.status else {
+            return Err(Error::NoStatus(id.clone()));
+        };
+        if !git(self.root(), &["status", "--porcelain", "--", id.as_str()])?.is_empty() {
+            return Err(Error::Uncommitted(id.clone()));
+        }
+        let Provenance { author, verified_by } = provenance(self.root(), id)?;
+        if author.is_some_and(|a| by.wrote(a)) {
+            return Err(Error::SelfVerification(id.clone()));
+        }
+        if verified_by.contains(&by) {
+            return Err(Error::AlreadyVerified(id.clone(), by));
+        }
+        let stable = !concept.is_sovereign() || by.is_human() || verified_by.iter().any(Verifier::is_human);
+        let promoted = stable && status == Status::Draft;
+        let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let text = with_verification(concept.text(), &by, &at, promoted);
+        let after = current.with(id, text.clone());
+        new_diagnostics(&current, &after)?;
+        let recorded = after.read(id.as_str()).is_some_and(|c| {
+            c.verified.len() == concept.verified.len() + 1
+                && c.verified.last().is_some_and(|v| v.by == by.to_string() && v.at == at)
+                && c.status == Some(if promoted { Status::Stable } else { status })
+        });
+        if !recorded {
+            let error = "a verification cannot be appended to this form of `verified`".to_owned();
+            return Err(Error::Invalid(vec![Diagnostic::BadFrontmatter { id: id.clone(), error }]));
+        }
+        let title = concept.title.as_deref().map_or_else(|| id.to_string(), one_line);
+        let note = format!(" — by {by}{}", if promoted { "; now stable" } else { "" });
+        let entry = Entry { verb: "Verification", target: id, title: &title, note: &note };
+        let message = format!("canon: verify {id}\n\nVerified-by: {by}\n");
+        self.write_and_commit(&current, vec![(id.clone(), text)], &entry, &message)
+    }
+
     /// Seals a day's logbook at `logbook/<date>.md`. A sealed page never reopens: sealing the
-    /// same date again is refused, and so is any later proposal against it.
+    /// same date again is refused, and so is any later proposal against it. The page is created
+    /// only if it is still absent, so of two concurrent seals of one date exactly one lands.
     pub fn seal_logbook(&mut self, date: LogDate, markdown: &str) -> Result<String, Error> {
         let current = Bundle::load(self.root())?;
         let id = ConceptId::new(&format!("logbook/{date}.md")).expect("a date is a valid path segment");
@@ -319,8 +443,12 @@ impl Canon {
         }
         let title = page.and_then(|c| c.title.clone()).unwrap_or_else(|| format!("Logbook {date}"));
         new_diagnostics(&current, &after)?;
-        let entry = Entry { verb: "Seal", title: &title, note: "" };
-        self.write_and_commit(&current, &id, markdown.to_owned(), &entry, &format!("canon: seal logbook {date}\n"))
+        let entry = Entry { verb: "Seal", target: &id, title: &title, note: "" };
+        let message = format!("canon: seal logbook {date}\n");
+        self.write_and_commit(&current, vec![(id.clone(), markdown.to_owned())], &entry, &message).map_err(|e| match e {
+            Error::Exists(at) => Error::Sealed(at),
+            e => e,
+        })
     }
 
     fn root(&self) -> &Path {
@@ -335,31 +463,33 @@ impl Canon {
         Ok(p)
     }
 
-    /// Writes `target` and its `log.md` entry, then commits both. On failure the files go back
-    /// to how they were, so no change sits on disk without its commit.
+    /// Writes `writes` and the `log.md` entry for `entry.target`, then commits them together. On
+    /// failure the files this call wrote go back to how they were, so no change sits on disk
+    /// without its commit.
     fn write_and_commit(
         &mut self,
         current: &Bundle,
-        target: &ConceptId,
-        text: String,
+        mut writes: Vec<(ConceptId, String)>,
         entry: &Entry<'_>,
         message: &str,
     ) -> Result<String, Error> {
         let root = self.root().to_path_buf();
-        let log = log_for(current, target);
-        let line = format!("- {}: [{}]({}){}", entry.verb, entry.title, target.relative_from(&log), entry.note);
+        let log = log_for(current, entry.target);
+        let line = format!("- {}: [{}]({}){}", entry.verb, entry.title, entry.target.relative_from(&log), entry.note);
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let writes = [(target, text), (&log, with_log_entry(current.markdown(log.as_str()), &today, &line))];
-        let paths: Vec<&str> = writes.iter().map(|(id, _)| id.as_str()).collect();
-        let result = commit(&root, &writes, &paths, message);
-        if result.is_err() {
-            for (id, _) in &writes {
+        let log_text = with_log_entry(current.markdown(log.as_str()), &today, &line);
+        writes.push((log, log_text));
+        let mut written = Vec::new();
+        let result = commit(&root, current, &writes, &mut written, message);
+        if result.is_err() && !written.is_empty() {
+            for id in &written {
                 let path = root.join(id.as_str());
                 let _ = match current.markdown(id.as_str()) {
                     Some(old) => write_atomic(&path, old),
                     None => fs::remove_file(&path),
                 };
             }
+            let paths: Vec<&str> = written.iter().map(|id| id.as_str()).collect();
             let _ = git(&root, &[&["reset", "--quiet", "--"][..], &paths].concat());
         }
         self.bundle = Bundle::load(&root)?;
@@ -367,20 +497,64 @@ impl Canon {
     }
 }
 
-/// One line in `log.md`: `- {verb}: [{title}](path){note}`.
+/// One line in `log.md`: `- {verb}: [{title}](path to target){note}`.
 struct Entry<'a> {
     verb: &'a str,
+    target: &'a ConceptId,
     title: &'a str,
     note: &'a str,
 }
 
-fn commit(root: &Path, writes: &[(&ConceptId, String)], paths: &[&str], message: &str) -> Result<String, Error> {
+/// Writes each file, then commits them all. A file `current` does not have is created only if it
+/// is still absent, so a concurrent writer that got there first fails this call with
+/// [`Error::Exists`] instead of being overwritten. `written` collects what this call changed on
+/// disk, for the caller to undo on failure.
+fn commit<'a>(
+    root: &Path,
+    current: &Bundle,
+    writes: &'a [(ConceptId, String)],
+    written: &mut Vec<&'a ConceptId>,
+    message: &str,
+) -> Result<String, Error> {
     for (id, text) in writes {
-        write_atomic(&root.join(id.as_str()), text)?;
+        let path = root.join(id.as_str());
+        if current.contains_file(id.as_str()) {
+            write_atomic(&path, text)?;
+        } else if let Err(e) = write_new(&path, text) {
+            return Err(if e.kind() == io::ErrorKind::AlreadyExists { Error::Exists(id.clone()) } else { e.into() });
+        }
+        written.push(id);
     }
-    git(root, &[&["add", "--"][..], paths].concat())?;
-    git(root, &[&["commit", "--quiet", "-m", message, "--"][..], paths].concat())?;
+    let paths: Vec<&str> = writes.iter().map(|(id, _)| id.as_str()).collect();
+    git(root, &[&["add", "--"][..], &paths].concat())?;
+    git(root, &[&["commit", "--quiet", "-m", message, "--"][..], &paths].concat())?;
     Ok(git(root, &["rev-parse", "HEAD"])?.trim().to_owned())
+}
+
+/// Canon.tla `author[c]` and `verifiedBy[c]` for the committed content of a file.
+struct Provenance {
+    /// `Proposed-by` of the commit that last changed the content; none if a hand made it.
+    author: Option<Author>,
+    /// `Verified-by` of each verification committed since. Earlier ones are void.
+    verified_by: Vec<Verifier>,
+}
+
+/// Reads [`Provenance`] from commit trailers, newest commit first. Git takes trailers only from a
+/// message's last paragraph, so a rationale cannot pass for one.
+fn provenance(root: &Path, id: &ConceptId) -> Result<Provenance, Error> {
+    const FORMAT: &str =
+        "--format=%(trailers:key=Verified-by,valueonly,separator=%x1f)%x1d%(trailers:key=Proposed-by,valueonly)%x1e";
+    let log = git(root, &["log", FORMAT, "--", id.as_str()])?;
+    let mut verified_by = Vec::new();
+    for commit in log.split('\x1e') {
+        let Some((verifiers, proposer)) = commit.trim_start().split_once('\x1d') else { continue };
+        if verifiers.is_empty() {
+            let author = [Author::Crew, Author::Captain].into_iter().find(|a| a.to_string() == proposer.trim());
+            return Ok(Provenance { author, verified_by });
+        }
+        verified_by.extend(verifiers.split('\x1f').filter_map(|v| v.trim().parse().ok()));
+    }
+    Ok(Provenance { author: None, verified_by })
 }
 
 fn index(id: ProposalId) -> usize {
@@ -438,30 +612,123 @@ fn new_diagnostics(before: &Bundle, after: &Bundle) -> Result<(), Error> {
 /// Sets `status: deprecated` and `superseded_by` in the frontmatter and leaves every other
 /// line as written, so the commit diff shows only the deprecation.
 fn deprecated(text: &str, id: &ConceptId, successor: &ConceptId) -> String {
-    let fields = [
-        ("status:", "status: deprecated".to_owned()),
-        ("superseded_by:", format!("superseded_by: {}", successor.relative_from(id))),
-    ];
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let close = lines.iter().skip(1).position(|l| l.trim_end() == "---").map_or(lines.len(), |at| at + 1);
-    let mut insert_at = close;
-    for (key, line) in fields {
-        match lines[1..close].iter().position(|l| l.starts_with(key)) {
-            Some(at) => {
-                lines[at + 1] = line;
-                insert_at = at + 2;
+    let mut front = Front::new(text);
+    front.set("status", vec!["status: deprecated".into()], None);
+    front.set("superseded_by", vec![format!("superseded_by: {}", successor.relative_from(id))], Some("status"));
+    front.text()
+}
+
+/// Appends `{by, at}` to `verified`, and sets `status: stable` if `promote`, leaving every other
+/// line as written. A block list grows by one item at its own indent, a one-line flow list by one
+/// element, and a missing field is added after `status`.
+fn with_verification(text: &str, by: &Verifier, at: &str, promote: bool) -> String {
+    let item = format!("{{by: \"{by}\", at: \"{at}\"}}");
+    let mut front = Front::new(text);
+    if promote {
+        front.set("status", vec!["status: stable".into()], None);
+    }
+    let lines = match front.field("verified") {
+        None => vec!["verified:".into(), format!("  - {item}")],
+        Some(range) => {
+            let mut lines = front.lines[range].to_vec();
+            let value = lines[0]["verified:".len()..].trim();
+            if value.is_empty() {
+                let indent = lines.get(1).map_or("  ", |l| &l[..l.len() - l.trim_start().len()]).to_owned();
+                lines.push(format!("{indent}- {item}"));
+            } else if let Some(open) = value.strip_suffix(']') {
+                let sep = if open.trim_end().ends_with('[') { "" } else { ", " };
+                lines[0] = format!("verified: {open}{sep}{item}]");
             }
-            None => {
-                lines.insert(insert_at, line);
-                insert_at += 1;
+            lines
+        }
+    };
+    front.set("verified", lines, Some("status"));
+    front.text()
+}
+
+/// A file's frontmatter as lines, edited so that every line not set stays as written.
+struct Front {
+    lines: Vec<String>,
+    /// The index of the closing `---`.
+    close: usize,
+    newline: bool,
+}
+
+impl Front {
+    fn new(text: &str) -> Self {
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let close = lines.iter().skip(1).position(|l| l.trim_end() == "---").map_or(lines.len(), |at| at + 1);
+        Self { lines, close, newline: text.ends_with('\n') }
+    }
+
+    /// The lines of top-level `key`: its own line and the indented or `- ` lines under it.
+    fn field(&self, key: &str) -> Option<Range<usize>> {
+        let is_key = |line: &str| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':'));
+        let start = (1..self.close).find(|&i| is_key(&self.lines[i]))?;
+        let is_top = |line: &str| line.starts_with(|c: char| !c.is_whitespace() && c != '-');
+        let mut end = (start + 1..self.close).find(|&i| is_top(&self.lines[i])).unwrap_or(self.close);
+        while end > start + 1 && self.lines[end - 1].trim().is_empty() {
+            end -= 1;
+        }
+        Some(start..end)
+    }
+
+    /// Replaces `key`'s lines with `new`. A missing `key` goes after the field `after`, or at the
+    /// end of the frontmatter.
+    fn set(&mut self, key: &str, new: Vec<String>, after: Option<&str>) {
+        let range = self.field(key).unwrap_or_else(|| {
+            let at = after.and_then(|after| self.field(after)).map_or(self.close, |r| r.end);
+            at..at
+        });
+        self.close = self.close - range.len() + new.len();
+        self.lines.splice(range, new);
+    }
+
+    fn text(self) -> String {
+        let mut out = self.lines.join("\n");
+        if self.newline {
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// A new concept's line in its directory's `index.md`, in the form the index already uses,
+/// `- [name](name) — title`, after the last entry. `None` when the directory has no `index.md` or
+/// it already links the file.
+fn index_entry(bundle: &Bundle, target: &ConceptId, title: &str) -> Option<(ConceptId, String)> {
+    let dir = target.dir();
+    let index = if dir.is_empty() { "index.md".to_owned() } else { format!("{dir}/index.md") };
+    let index = ConceptId::new(&index).expect("a directory of a valid id joins to a valid id");
+    let text = bundle.markdown(index.as_str())?;
+    let name = target.file_name();
+    if text.contains(&format!("]({name})")) {
+        return None;
+    }
+    let mut lines: Vec<&str> = text.lines().collect();
+    let body = match lines.first() {
+        Some(&"---") => lines.iter().skip(1).position(|l| l.trim_end() == "---").map_or(lines.len(), |at| at + 2),
+        _ => 0,
+    };
+    let entry = format!("- [{name}]({name}) — {}", one_line(title));
+    match (body..lines.len()).rev().find(|&i| lines[i].starts_with("- ")) {
+        Some(last) => {
+            let continues = |line: &str| line.starts_with([' ', '\t']) && !line.trim().is_empty();
+            let end = (last + 1..lines.len()).find(|&i| !continues(lines[i])).unwrap_or(lines.len());
+            lines.insert(end, &entry);
+        }
+        None => {
+            while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                lines.pop();
             }
+            lines.extend(["", entry.as_str()]);
         }
     }
-    let mut out = lines.join("\n");
-    if text.ends_with('\n') {
-        out.push('\n');
-    }
-    out
+    Some((index, lines.join("\n") + "\n"))
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Charter article 3: a change is logged in its directory's `log.md`, the nearest one above the
@@ -495,16 +762,39 @@ fn with_log_entry(log: Option<&str>, day: &str, entry: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+/// Replaces `path` with `text` in one step: a reader sees the old file or the new one, never half.
 fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    let tmp = staged(path, text)?;
+    let renamed = fs::rename(&tmp, path);
+    if renamed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    renamed
+}
+
+/// Creates `path` with `text` in one step, only if nothing is there: unlike a rename, a hard link
+/// fails with `AlreadyExists` rather than replace what another writer put there first.
+fn write_new(path: &Path, text: &str) -> io::Result<()> {
+    let tmp = staged(path, text)?;
+    let linked = fs::hard_link(&tmp, path);
+    let _ = fs::remove_file(&tmp);
+    linked
+}
+
+/// Writes `text` to a synced temporary file beside `path`, named for this call alone.
+fn staged(path: &Path, text: &str) -> io::Result<PathBuf> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().expect("a bundle file has a parent directory");
     fs::create_dir_all(dir)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("canon");
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let written = fs::write(&tmp, text).and_then(|()| fs::File::open(&tmp)?.sync_all()).and_then(|()| fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
+    let tmp = dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    match fs::write(&tmp, text).and_then(|()| fs::File::open(&tmp)?.sync_all()) {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    written
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
