@@ -5,14 +5,17 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use serde_json::Value;
+use theseus_canon::Canon;
 use theseus_ledger::{Execution, Grade, Ledger, Seq};
 use theseus_script::ScriptError;
 
 use crate::effects;
 
-/// What a handler may touch: the ledger, and which call it is.
+/// What a handler may touch: the ledger, the Canon (when the engine reads a World), and which
+/// call it is.
 pub struct Call<'a> {
     pub ledger: &'a Ledger,
+    pub canon: Option<&'a Canon>,
     pub execution: &'a Execution,
     pub seq: Seq,
 }
@@ -88,6 +91,41 @@ use Grade::{Once, Pure, Safe};
 use GradeRule::Fixed;
 
 pub static REGISTRY: &[HostFn] = &[
+    HostFn {
+        name: "canon.read",
+        sig: Some("(id: ConceptId): Promise<Concept>"),
+        kind: Kind::Effect(Fixed(Pure), effects::canon_read),
+    },
+    HostFn {
+        name: "canon.search",
+        sig: Some("(q: string, o?: { kind?: string; limit?: number }): Promise<Hit[]>"),
+        kind: Kind::Effect(Fixed(Pure), effects::canon_search),
+    },
+    HostFn {
+        name: "canon.related",
+        sig: Some("(id: ConceptId, rel?: string): Promise<Edge[]>"),
+        kind: Kind::Effect(Fixed(Pure), effects::canon_related),
+    },
+    HostFn {
+        name: "canon.why",
+        sig: Some("(id: ConceptId): Promise<ThreadPath>"),
+        kind: Kind::Effect(Fixed(Pure), effects::canon_why),
+    },
+    HostFn {
+        name: "canon.propose",
+        sig: Some("(change: Change, rationale: string): Promise<ProposalId>"),
+        kind: Kind::Effect(Fixed(Safe), effects::canon_propose),
+    },
+    HostFn {
+        name: "thread.task",
+        sig: Some("(): Promise<Task>"),
+        kind: Kind::Effect(Fixed(Pure), effects::thread_task),
+    },
+    HostFn {
+        name: "thread.propose",
+        sig: Some("(task: { title: string; serves?: ConceptId }): Promise<TaskId>"),
+        kind: Kind::Effect(Fixed(Safe), effects::thread_propose),
+    },
     HostFn {
         name: "fs.read",
         sig: Some("(path: string): Promise<string>"),
@@ -225,13 +263,31 @@ const PREAMBLE: &str = "\
 // Theseus host API. Every call is journaled; the comment after each function is its effect grade.
 // pure: a read. safe: idempotent. once: never repeated after a crash; you get an `Interrupted` error
 // instead and decide. park: the execution waits for the sovereign.
-type Ref = string; // \"exec/12\", \"exec/12#3\", \"petition/4\"
+type Ref = string; // \"exec/12\", \"exec/12#3\", \"petition/4\", \"log/7\"
 type EntryId = number;
+// Log text may hold `{ref.field}` placeholders, e.g. `{exec/12.status}`; the engine fills them from
+// the cited record (the ref must be cited). Never type a number or id you could cite instead.
 type LogKind = \"position\" | \"event\" | \"decision\" | \"weather\" | \"note\";
+type ConceptId = string; // a path in the World, \"goals/voyage.md\"
+type TaskId = string; // \"task/3\"
+type ProposalId = string; // \"proposal/2\"
+interface Concept { id: ConceptId; type: string | null; title: string | null; description: string | null; status: string | null; horizon: string | null; relations: { rel: string; to: ConceptId }[]; body: string }
+interface Hit { id: ConceptId; type: string | null; title: string | null; description: string | null }
+interface Edge { from: ConceptId; rel: string; to: ConceptId }
+// Ariadne's thread from a concept up to the Vision. `end` says honestly where it stops.
+interface ThreadPath { start: ConceptId; hops: { rel: string; to: ConceptId; type: string | null; title: string | null }[]; end: \"vision\" | \"unreached\" | \"no_vision\"; reachesVision: boolean }
+interface Task { id: TaskId; title: string; serves: ConceptId; status: string; parent: TaskId | null; run: string; why: ThreadPath | null }
+// A proposal; nothing is written to the Canon until it is inscribed. Philosophy and Vision changes wait for the sovereign.
+type Change = { op: \"create\" | \"update\"; id: ConceptId; text: string } | { op: \"deprecate\"; id: ConceptId; supersededBy: ConceptId };
 interface Edit { old: string; new: string }
 interface ShResult { code: number | null; stdout: string; stderr: string; timedOut: boolean }
 interface Budget { tokens: number | null; cost: number | null; wallTimeMs: number | null; turns: number | null; hostCalls: number | null } // null: unlimited
 ";
+
+/// The host-api plank: a hash of the declarations `grant` shows the model.
+pub fn host_api_hash(grant: &Grant) -> String {
+    theseus_ledger::content_hash(declarations(grant).as_bytes())[..16].into()
+}
 
 /// The declarations shown to the model: only what `grant` binds.
 pub fn declarations(grant: &Grant) -> String {

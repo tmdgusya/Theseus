@@ -10,13 +10,14 @@ use std::fmt;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub use types::*;
 
-const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+/// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
+/// them all, so every migration is exercised by every new ledger.
+const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("schema_v2.sql")];
 
 #[derive(Debug)]
 pub enum Error {
@@ -70,15 +71,17 @@ impl Ledger {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        match version {
-            0 => {
-                let tx = conn.unchecked_transaction()?;
-                tx.execute_batch(SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-                tx.commit()?;
+        let applied = usize::try_from(version)
+            .ok()
+            .filter(|&v| v <= MIGRATIONS.len())
+            .ok_or_else(|| Error::Invalid(format!("unknown schema version {version}")))?;
+        if applied < MIGRATIONS.len() {
+            let tx = conn.unchecked_transaction()?;
+            for sql in &MIGRATIONS[applied..] {
+                tx.execute_batch(sql)?;
             }
-            SCHEMA_VERSION => {}
-            v => return Err(Error::Invalid(format!("unknown schema version {v}"))),
+            tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
+            tx.commit()?;
         }
         Ok(Ledger { conn })
     }
@@ -260,9 +263,37 @@ impl Ledger {
             [p.execution.0],
         )?;
         expect_one(n, || format!("{} is not parked", p.execution))?;
+        // Logbook.tla CaptainLogged: the decision reaches the logbook in the same transaction,
+        // signed by the captain. No other path writes a captain entry.
+        conn_tx.execute(
+            "INSERT INTO logbook (watch, kind, text, cites, signer, dream)
+             VALUES ('day', 'decision', ?1, ?2, ?3, 0)",
+            params![
+                format!(
+                    "Captain's decision on {petition} ({:?}): {answer}",
+                    p.question
+                ),
+                serde_json::to_string(&[Ref::Petition(petition)])?,
+                CAPTAIN,
+            ],
+        )?;
         let answered = petition_by_id(&conn_tx, petition)?;
         conn_tx.commit()?;
         Ok(answered)
+    }
+
+    /// Petitions still waiting for the sovereign, oldest first.
+    pub fn open_petitions(&self) -> Result<Vec<Petition>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
+             WHERE answer IS NULL ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], petition_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn petition(&self, id: PetitionId) -> Result<Petition> {
+        petition_by_id(&self.conn, id)
     }
 
     pub fn petition_at(&self, id: ExecutionId, seq: Seq) -> Result<Option<Petition>> {
@@ -306,9 +337,9 @@ impl Ledger {
     pub fn append_log(&self, e: &NewLogEntry) -> Result<EntryId> {
         let cites = serde_json::to_string(&e.cites)?;
         self.conn.execute(
-            "INSERT OR IGNORE INTO logbook (watch, kind, text, cites, signer, dream, corrects, execution_id, seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![e.watch, e.kind, e.text, cites, e.signer, e.dream, e.corrects.map(|c| c.0), e.execution.0, e.seq],
+            "INSERT OR IGNORE INTO logbook (watch, kind, text, template, cites, signer, dream, corrects, execution_id, seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![e.watch, e.kind, e.text, e.template, cites, e.signer, e.dream, e.corrects.map(|c| c.0), e.execution.0, e.seq],
         )?;
         let id = self.conn.query_row(
             "SELECT id FROM logbook WHERE execution_id = ?1 AND seq = ?2",
@@ -321,26 +352,22 @@ impl Ledger {
     pub fn log_entry(&self, id: EntryId) -> Result<Option<LogEntry>> {
         self.conn
             .query_row(
-                "SELECT id, at, watch, kind, text, cites, signer, dream, corrects FROM logbook WHERE id = ?1",
+                &format!("SELECT {LOG_COLUMNS} FROM logbook WHERE id = ?1"),
                 [id.0],
-                |row| {
-                    Ok((|| -> Result<LogEntry> {
-                        Ok(LogEntry {
-                            id: EntryId(row.get(0)?),
-                            at: row.get(1)?,
-                            watch: row.get(2)?,
-                            kind: row.get(3)?,
-                            text: row.get(4)?,
-                            cites: serde_json::from_str(&row.get::<_, String>(5)?)?,
-                            signer: row.get(6)?,
-                            dream: row.get(7)?,
-                            corrects: row.get::<_, Option<i64>>(8)?.map(EntryId),
-                        })
-                    })())
-                },
+                |row| Ok(log_row(row)),
             )
             .optional()?
             .transpose()
+    }
+
+    /// Logbook entries in the order they were written; with `date` (`YYYY-MM-DD`, UTC), only
+    /// that day's.
+    pub fn logbook(&self, date: Option<&str>) -> Result<Vec<LogEntry>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {LOG_COLUMNS} FROM logbook WHERE ?1 IS NULL OR substr(at, 1, 10) = ?1 ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([date], |row| Ok(log_row(row)))?;
+        rows.map(|r| r?).collect()
     }
 
     /// The origin of the execution a ref points into, or `None` if the ref points at nothing.
@@ -363,6 +390,13 @@ impl Ledger {
                 id.0,
                 0,
             ),
+            // An entry carries its own dream mark, which already covers everything it cites.
+            Ref::Log(id) => (
+                "SELECT CASE dream WHEN 1 THEN 'dream' ELSE 'waking' END FROM logbook
+                 WHERE id = ?1 AND ?2 = 0",
+                id.0,
+                0,
+            ),
         };
         let origin: Option<String> = self
             .conn
@@ -372,6 +406,336 @@ impl Ledger {
             .map(|o| o.parse().map_err(Error::Invalid))
             .transpose()
     }
+
+    /// The record a ref points at, as the fields a `{ref.field}` placeholder may name.
+    /// `None` if the ref points at nothing.
+    pub fn record(&self, r: &Ref) -> Result<Option<Value>> {
+        if self.origin_of(r)?.is_none() {
+            return Ok(None);
+        }
+        let view = match *r {
+            Ref::Exec(id) => {
+                let e = self.execution(id)?;
+                let report = e
+                    .outcome
+                    .as_ref()
+                    .and_then(|o| o.pointer("/completion/report"))
+                    .cloned();
+                json!({
+                    "id": id.to_string(),
+                    "status": e.status.as_str(),
+                    "origin": e.origin.as_str(),
+                    "role": e.role,
+                    "model": e.model,
+                    "run": e.run_id,
+                    "started_at": e.started_at,
+                    "ended_at": e.ended_at,
+                    "code_hash": e.code_hash,
+                    "plank_set": e.plank_set,
+                    "calls": self.journal(id)?.len(),
+                    "report": report,
+                    "outcome": e.outcome,
+                })
+            }
+            Ref::Call(id, seq) => {
+                let j = self
+                    .journal_entry(id, seq)?
+                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                json!({
+                    "execution": id.to_string(),
+                    "seq": j.seq,
+                    "fn": j.key.name,
+                    "grade": j.grade.as_str(),
+                    "state": j.state.as_str(),
+                    "result": j.result,
+                    "at": j.at,
+                })
+            }
+            Ref::Petition(id) => {
+                let p = self.petition(id)?;
+                json!({
+                    "id": id.to_string(),
+                    "execution": p.execution.to_string(),
+                    "seq": p.seq,
+                    "question": p.question,
+                    "answer": p.answer,
+                    "answered_at": p.answered_at,
+                })
+            }
+            Ref::Log(id) => {
+                let e = self
+                    .log_entry(id)?
+                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                json!({
+                    "id": id.to_string(),
+                    "at": e.at,
+                    "watch": e.watch,
+                    "kind": e.kind,
+                    "text": e.text,
+                    "signer": e.signer,
+                    "dream": e.dream,
+                    "corrects": e.corrects.map(|c| c.to_string()),
+                })
+            }
+        };
+        Ok(Some(view))
+    }
+
+    // ── tasks ───────────────────────────────────────────────────────────────────
+
+    /// Records a Task. One proposed by a host call is idempotent per that call: proposing again
+    /// returns the first Task.
+    pub fn create_task(&self, t: &NewTask) -> Result<TaskId> {
+        let (by, seq) = t
+            .created_by
+            .map_or((None, None), |(e, s)| (Some(e.0), Some(s)));
+        self.conn.execute(
+            "INSERT OR IGNORE INTO tasks (title, serves, status, parent, created_by_execution, created_by_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![t.title, t.serves, t.status.as_str(), t.parent.map(|p| p.0), by, seq],
+        )?;
+        let id = match t.created_by {
+            None => self.conn.last_insert_rowid(),
+            Some((e, s)) => self.conn.query_row(
+                "SELECT id FROM tasks WHERE created_by_execution = ?1 AND created_by_seq = ?2",
+                params![e.0, s],
+                |r| r.get(0),
+            )?,
+        };
+        Ok(TaskId(id))
+    }
+
+    pub fn task(&self, id: TaskId) -> Result<Task> {
+        self.conn
+            .query_row(
+                "SELECT id, title, serves, status, parent, created_by_execution, created_by_seq, created_at
+                 FROM tasks WHERE id = ?1",
+                [id.0],
+                |row| Ok(task_row(row)),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+    }
+
+    pub fn set_task_status(&self, id: TaskId, status: TaskStatus) -> Result<()> {
+        let n = self.conn.execute(
+            "UPDATE tasks SET status = ?2 WHERE id = ?1",
+            params![id.0, status.as_str()],
+        )?;
+        expect_one(n, || format!("no {id}"))
+    }
+
+    // ── runs ────────────────────────────────────────────────────────────────────
+
+    pub fn create_run(&self, r: &NewRun) -> Result<RunId> {
+        self.conn.execute(
+            "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running')",
+            params![
+                r.task.0,
+                r.origin.as_str(),
+                r.role,
+                r.model,
+                serde_json::to_string(&r.plank_set)?,
+                r.world,
+            ],
+        )?;
+        Ok(RunId(self.conn.last_insert_rowid()))
+    }
+
+    pub fn run(&self, id: RunId) -> Result<Run> {
+        self.conn
+            .query_row(
+                "SELECT id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at
+                 FROM runs WHERE id = ?1",
+                [id.0],
+                |row| Ok(run_row(row)),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+    }
+
+    /// Runs whose transcript has not ended, oldest first.
+    pub fn open_runs(&self) -> Result<Vec<RunId>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM runs WHERE status = 'running' ORDER BY id")?;
+        let ids = stmt
+            .query_map([], |r| r.get(0).map(RunId))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// The run whose tool call an execution answers, if any.
+    pub fn run_of(&self, id: ExecutionId) -> Result<Option<RunId>> {
+        Ok(self.call_of(id)?.map(|(run, _)| run))
+    }
+
+    /// The run and the tool call id an execution answers, if any.
+    pub fn call_of(&self, id: ExecutionId) -> Result<Option<(RunId, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT run_id, call_id FROM run_calls WHERE execution_id = ?1",
+                [id.0],
+                |r| Ok((RunId(r.get(0)?), r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn call_execution(&self, run: RunId, call_id: &str) -> Result<Option<ExecutionId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT execution_id FROM run_calls WHERE run_id = ?1 AND call_id = ?2",
+                params![run.0, call_id],
+                |r| r.get(0).map(ExecutionId),
+            )
+            .optional()?)
+    }
+
+    /// The execution that answers tool call `call_id` of `run`, created with `new` (its `run_id`
+    /// set to the run) if there is none yet. The execution and its binding commit together.
+    pub fn create_call_execution(
+        &self,
+        run: RunId,
+        call_id: &str,
+        new: &NewExecution,
+    ) -> Result<ExecutionId> {
+        let tx = self.conn.unchecked_transaction()?;
+        if let Some(id) = self.call_execution(run, call_id)? {
+            return Ok(id);
+        }
+        let id = self.create_execution(&NewExecution {
+            run_id: Some(run.to_string()),
+            ..new.clone()
+        })?;
+        tx.execute(
+            "INSERT INTO run_calls (run_id, call_id, execution_id) VALUES (?1, ?2, ?3)",
+            params![run.0, call_id, id.0],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    // ── transcript ──────────────────────────────────────────────────────────────
+
+    /// A run's transcript, oldest entry first.
+    pub fn session(&self, run: RunId) -> Result<Vec<SessionEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, parent, kind, body, at FROM session_entries WHERE run_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([run.0], |row| {
+            Ok((|| -> Result<SessionEntry> {
+                Ok(SessionEntry {
+                    id: row.get(0)?,
+                    parent: row.get(1)?,
+                    kind: row.get::<_, String>(2)?.parse().map_err(Error::Invalid)?,
+                    body: serde_json::from_str(&row.get::<_, String>(3)?)?,
+                    at: row.get(4)?,
+                })
+            })())
+        })?;
+        rows.map(|r| r?).collect()
+    }
+
+    /// Appends entries to a run's transcript in one transaction, each after the last. An `end`
+    /// entry ends the run row in the same transaction; nothing may follow it.
+    pub fn append_session(&self, run: RunId, entries: &[(EntryKind, Value)]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut parent: Option<i64> = tx.query_row(
+            "SELECT max(id) FROM session_entries WHERE run_id = ?1",
+            [run.0],
+            |r| r.get(0),
+        )?;
+        for (kind, body) in entries {
+            tx.execute(
+                "INSERT INTO session_entries (run_id, parent, kind, body) VALUES (?1, ?2, ?3, ?4)",
+                params![run.0, parent, kind.as_str(), body.to_string()],
+            )?;
+            parent = Some(tx.last_insert_rowid());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ── proposals ───────────────────────────────────────────────────────────────
+
+    /// Idempotent per `(execution, seq)`: a repeated call returns the first proposal's id.
+    pub fn record_proposal(&self, p: &NewProposal) -> Result<ProposalId> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO proposals (execution_id, seq, target, change, rationale, sovereign)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                p.execution.0,
+                p.seq,
+                p.target,
+                p.change.to_string(),
+                p.rationale,
+                p.sovereign
+            ],
+        )?;
+        let id = self.conn.query_row(
+            "SELECT id FROM proposals WHERE execution_id = ?1 AND seq = ?2",
+            params![p.execution.0, p.seq],
+            |r| r.get(0),
+        )?;
+        Ok(ProposalId(id))
+    }
+}
+
+const LOG_COLUMNS: &str =
+    "id, at, watch, kind, text, template, cites, signer, dream, corrects, execution_id, seq";
+
+fn log_row(row: &Row) -> Result<LogEntry> {
+    let execution: Option<i64> = row.get(10)?;
+    let seq: Option<Seq> = row.get(11)?;
+    Ok(LogEntry {
+        id: EntryId(row.get(0)?),
+        at: row.get(1)?,
+        watch: row.get(2)?,
+        kind: row.get(3)?,
+        text: row.get(4)?,
+        template: row.get(5)?,
+        cites: serde_json::from_str(&row.get::<_, String>(6)?)?,
+        signer: row.get(7)?,
+        dream: row.get(8)?,
+        corrects: row.get::<_, Option<i64>>(9)?.map(EntryId),
+        call: execution.zip(seq).map(|(e, s)| (ExecutionId(e), s)),
+    })
+}
+
+fn task_row(row: &Row) -> Result<Task> {
+    let by: Option<i64> = row.get(5)?;
+    let seq: Option<Seq> = row.get(6)?;
+    Ok(Task {
+        id: TaskId(row.get(0)?),
+        title: row.get(1)?,
+        serves: row.get(2)?,
+        status: row.get::<_, String>(3)?.parse().map_err(Error::Invalid)?,
+        parent: row.get::<_, Option<i64>>(4)?.map(TaskId),
+        created_by: by.zip(seq).map(|(e, s)| (ExecutionId(e), s)),
+        created_at: row.get(7)?,
+    })
+}
+
+fn run_row(row: &Row) -> Result<Run> {
+    Ok(Run {
+        id: RunId(row.get(0)?),
+        task: TaskId(row.get(1)?),
+        origin: row.get::<_, String>(2)?.parse().map_err(Error::Invalid)?,
+        role: row.get(3)?,
+        model: row.get(4)?,
+        plank_set: serde_json::from_str(&row.get::<_, String>(5)?)?,
+        world: row.get(6)?,
+        status: row.get::<_, String>(7)?.parse().map_err(Error::Invalid)?,
+        stop: row
+            .get::<_, Option<String>>(8)?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
+        started_at: row.get(9)?,
+        ended_at: row.get(10)?,
+    })
 }
 
 fn expect_one(n: usize, err: impl FnOnce() -> String) -> Result<()> {

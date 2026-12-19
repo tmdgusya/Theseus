@@ -1,0 +1,416 @@
+//! The loop against a scripted model and a fake executor whose code is a tiny command language:
+//! `throw`, `suspend`, `conclude`, `crash` (the executor fails, as a crash would), `abort` (the
+//! user aborts while it runs); anything else returns itself.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+use theseus_ai::{AiError, CancellationToken, Client, Message, MockApi, MockEnd, MockTurn};
+use theseus_loop::{
+    Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, RunCall, RunOutput, StopReason,
+    ToolError,
+};
+
+#[derive(Default)]
+struct Fake {
+    /// Call ids in the order they reached the executor.
+    seen: Vec<String>,
+    abort: Option<CancellationToken>,
+}
+
+impl Executor for Fake {
+    type Error = std::io::Error;
+
+    fn execute(
+        &mut self,
+        call: &RunCall,
+        _cancel: &CancellationToken,
+    ) -> impl Future<Output = Result<Executed, std::io::Error>> {
+        self.seen.push(call.id.0.clone());
+        let output = |value: Value, error: Option<ToolError>, concludes: bool| {
+            Executed::Finished(RunOutput {
+                reference: Some(format!("exec/{}", call.id)),
+                value,
+                console: vec![format!("ran {}", call.code)],
+                error,
+                concludes,
+            })
+        };
+        let result = match call.code.as_str() {
+            "throw" => Ok(output(
+                Value::Null,
+                Some(ToolError {
+                    name: "Error".into(),
+                    message: "boom".into(),
+                }),
+                false,
+            )),
+            "suspend" => Ok(Executed::Suspended),
+            "conclude" => Ok(output(json!({"report": "done"}), None, true)),
+            "crash" => Err(std::io::Error::other("the process died")),
+            "abort" => {
+                self.abort.as_ref().unwrap().cancel();
+                Ok(output(json!("finished anyway"), None, false))
+            }
+            other => Ok(output(json!(other), None, false)),
+        };
+        async move { result }
+    }
+}
+
+fn run_turn(calls: &[(&str, Value)]) -> MockTurn {
+    calls.iter().fold(MockTurn::new(), |t, (id, args)| {
+        t.tool_call(*id, "run", args.clone())
+    })
+}
+
+fn agent(mock: &Arc<MockApi>) -> Agent {
+    Agent::new(
+        Client::new().with(mock.clone()),
+        MockApi::model(),
+        Config::new("You are a test.", "declare function noop(): void;\n"),
+    )
+}
+
+/// (call id, is_error, parsed text) of every tool result in the transcript, in order.
+fn results(transcript: &[Entry]) -> Vec<(String, bool, Value)> {
+    transcript
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Message(Message::ToolResult {
+                call_id,
+                is_error,
+                content,
+                ..
+            }) => {
+                let theseus_ai::UserContent::Text { text } = &content[0] else {
+                    panic!("text result")
+                };
+                Some((
+                    call_id.0.clone(),
+                    *is_error,
+                    serde_json::from_str(text).unwrap(),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn kinds(transcript: &[Entry]) -> Vec<&'static str> {
+    transcript
+        .iter()
+        .map(|e| match e {
+            Entry::Message(Message::User { .. }) => "user",
+            Entry::Message(Message::Assistant(_)) => "assistant",
+            Entry::Message(Message::ToolResult { .. }) => "result",
+            Entry::End(_) => "end",
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_calls_the_first_throwing_each_get_one_result_in_order() {
+    let mock = MockApi::new([
+        run_turn(&[
+            ("c1", json!({"code": "throw"})),
+            ("c2", json!({"code": "2"})),
+        ]),
+        MockTurn::new().text("done"),
+    ]);
+    let mut transcript = Vec::new();
+    let mut fake = Fake::default();
+    let mut agent = agent(&mock);
+    let turns = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = turns.clone();
+    agent.subscribe(move |e| match e {
+        LoopEvent::TurnStart { turn } => log.borrow_mut().push(format!("start {turn}")),
+        LoopEvent::TurnEnd { turn } => log.borrow_mut().push(format!("end {turn}")),
+        _ => {}
+    });
+    let out = agent.run(&mut transcript, &mut fake, "go").await.unwrap();
+
+    assert_eq!(out.exit, Exit::Ended(StopReason::Stop));
+    assert_eq!(*turns.borrow(), ["start 1", "end 1", "start 2", "end 2"]);
+    assert_eq!(fake.seen, ["c1", "c2"]);
+    assert_eq!(
+        kinds(&transcript),
+        ["user", "assistant", "result", "result", "assistant", "end"]
+    );
+    let r = results(&transcript);
+    assert_eq!(r.len(), 2);
+    assert_eq!((r[0].0.as_str(), r[0].1), ("c1", true));
+    assert_eq!(r[0].2["error"]["message"], "boom");
+    assert_eq!((r[1].0.as_str(), r[1].1), ("c2", false));
+    assert_eq!(r[1].2["value"], "2");
+    assert_eq!(r[1].2["ref"], "exec/c2");
+    // The second request saw both results, right after the assistant message that asked.
+    let second = &mock.requests()[1];
+    assert_eq!(second.messages.len(), 4);
+    assert_eq!(second.tools.len(), 1);
+    assert!(second.system.contains("declare function noop"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn malformed_calls_get_an_error_result_and_never_reach_the_executor() {
+    let mock = MockApi::new([
+        MockTurn::new()
+            .tool_call("a", "run", json!({}))
+            .tool_call("b", "run", json!({"code": 7}))
+            .tool_call("c", "shell", json!({"code": "ls"}))
+            .tool_call_chunks("d", "run", ["{not json"])
+            .tool_call("e", "run", json!({"code": "ok"})),
+        MockTurn::new().text("fine"),
+    ]);
+    let mut transcript = Vec::new();
+    let mut fake = Fake::default();
+    let out = agent(&mock)
+        .run(&mut transcript, &mut fake, "go")
+        .await
+        .unwrap();
+    assert_eq!(out.exit, Exit::Ended(StopReason::Stop));
+    assert_eq!(fake.seen, ["e"]);
+    let r = results(&transcript);
+    let flags: Vec<(&str, bool)> = r.iter().map(|(id, e, _)| (id.as_str(), *e)).collect();
+    assert_eq!(
+        flags,
+        [
+            ("a", true),
+            ("b", true),
+            ("c", true),
+            ("d", true),
+            ("e", false)
+        ]
+    );
+    assert!(
+        r.iter()
+            .take(4)
+            .all(|(_, _, v)| v["error"]["name"] == "InvalidCall")
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_concluding_script_ends_the_loop_and_later_calls_still_get_a_result() {
+    let mock = MockApi::new([run_turn(&[
+        ("c1", json!({"code": "conclude"})),
+        ("c2", json!({"code": "never"})),
+    ])]);
+    let mut transcript = Vec::new();
+    let mut fake = Fake::default();
+    let out = agent(&mock)
+        .run(&mut transcript, &mut fake, "go")
+        .await
+        .unwrap();
+    assert_eq!(
+        out.exit,
+        Exit::Ended(StopReason::Concluded {
+            call: theseus_ai::ToolCallId("c1".into()),
+            value: json!({"report": "done"}),
+        })
+    );
+    assert_eq!(fake.seen, ["c1"]);
+    assert_eq!(
+        kinds(&transcript),
+        ["user", "assistant", "result", "result", "end"]
+    );
+    let r = results(&transcript);
+    assert_eq!(r[0].2["concluded"], true);
+    assert_eq!(r[1].2["error"]["name"], "NotRun");
+    assert_eq!(mock.requests().len(), 1);
+}
+
+/// A crash between the model's answer and the results: the second process asks the model only
+/// for the turn after, and re-asks the executor for the same call id.
+#[tokio::test(flavor = "current_thread")]
+async fn resuming_never_asks_the_model_for_a_turn_the_transcript_holds() {
+    let first = MockApi::new([run_turn(&[("c1", json!({"code": "crash"}))])]);
+    let mut transcript = Vec::new();
+    let mut fake = Fake::default();
+    let err = agent(&first).run(&mut transcript, &mut fake, "go").await;
+    assert!(err.is_err());
+    assert_eq!(kinds(&transcript), ["user", "assistant"]);
+
+    // The executor now has a record for c1 (as a ledger-backed one would after the crash).
+    let rewrite = |t: &mut Vec<Entry>| {
+        let Entry::Message(Message::Assistant(a)) = &mut t[1] else {
+            unreachable!()
+        };
+        let theseus_ai::AssistantContent::ToolCall(call) = &mut a.content[0] else {
+            unreachable!()
+        };
+        call.arguments = json!({"code": "recorded"});
+    };
+    rewrite(&mut transcript);
+    let second = MockApi::new([MockTurn::new().text("all done")]);
+    let mut fake = Fake::default();
+    let mut agent = agent(&second);
+    let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = starts.clone();
+    agent.subscribe(move |e| {
+        if matches!(e, LoopEvent::MessageStart { .. }) {
+            counter.set(counter.get() + 1);
+        }
+    });
+    let out = agent
+        .run(&mut transcript, &mut fake, "ignored")
+        .await
+        .unwrap();
+    assert_eq!(out.exit, Exit::Ended(StopReason::Stop));
+    assert_eq!(fake.seen, ["c1"]);
+    assert_eq!(second.requests().len(), 1);
+    assert_eq!(starts.get(), 1);
+    assert_eq!(
+        kinds(&transcript),
+        ["user", "assistant", "result", "assistant", "end"]
+    );
+    // An ended transcript resumes to its end, asking nobody anything.
+    let third = MockApi::new([]);
+    let out = agent_run_again(&third, &mut transcript).await;
+    assert_eq!(out, Exit::Ended(StopReason::Stop));
+    assert!(third.requests().is_empty());
+}
+
+async fn agent_run_again(mock: &Arc<MockApi>, transcript: &mut Vec<Entry>) -> Exit {
+    let mut fake = Fake::default();
+    let out = agent(mock).run(transcript, &mut fake, "x").await.unwrap();
+    assert!(fake.seen.is_empty());
+    out.exit
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_suspended_call_leaves_the_turn_open_until_the_loop_runs_again() {
+    let mock = MockApi::new([run_turn(&[
+        ("c1", json!({"code": "1"})),
+        ("c2", json!({"code": "suspend"})),
+    ])]);
+    let mut transcript = Vec::new();
+    let mut fake = Fake::default();
+    let out = agent(&mock)
+        .run(&mut transcript, &mut fake, "go")
+        .await
+        .unwrap();
+    assert_eq!(
+        out.exit,
+        Exit::Suspended {
+            call: theseus_ai::ToolCallId("c2".into())
+        }
+    );
+    assert_eq!(kinds(&transcript), ["user", "assistant"]);
+    assert_eq!(fake.seen, ["c1", "c2"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn steering_follows_the_results_and_what_is_left_comes_back() {
+    let mock = MockApi::new([
+        run_turn(&[("c1", json!({"code": "1"}))]),
+        MockTurn::new().text("noted"),
+        MockTurn::new().text("bye"),
+    ]);
+    let mut transcript = Vec::new();
+    let mut fake = Fake::default();
+    let mut agent = agent(&mock);
+    let steering = agent.steering();
+    steering.push("also this");
+    steering.push("and that");
+    let out = agent.run(&mut transcript, &mut fake, "go").await.unwrap();
+    // c1's results, then a steer; the final answer takes the second steer as a follow-up.
+    assert_eq!(
+        kinds(&transcript),
+        [
+            "user",
+            "assistant",
+            "result",
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "end"
+        ]
+    );
+    assert_eq!(out.exit, Exit::Ended(StopReason::Stop));
+    assert!(out.unconsumed.is_empty());
+
+    let mock = MockApi::new([MockTurn::new().text("hi")]);
+    let mut agent = self::agent(&mock);
+    let mut transcript = Vec::new();
+    let out = agent
+        .run(&mut transcript, &mut Fake::default(), "go")
+        .await
+        .unwrap();
+    assert!(out.unconsumed.is_empty());
+    let mock = MockApi::new([run_turn(&[("c1", json!({"code": "conclude"}))])]);
+    let mut agent = self::agent(&mock);
+    agent.steering().push("too late");
+    let out = agent
+        .run(&mut Vec::new(), &mut Fake::default(), "go")
+        .await
+        .unwrap();
+    assert_eq!(out.unconsumed, ["too late"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn after_an_abort_no_call_starts_and_every_call_still_gets_a_result() {
+    let mock = MockApi::new([run_turn(&[
+        ("c1", json!({"code": "abort"})),
+        ("c2", json!({"code": "2"})),
+    ])]);
+    let mut agent = agent(&mock);
+    let mut fake = Fake {
+        abort: Some(agent.cancel_token()),
+        ..Fake::default()
+    };
+    let mut transcript = Vec::new();
+    let out = agent.run(&mut transcript, &mut fake, "go").await.unwrap();
+    assert_eq!(out.exit, Exit::Ended(StopReason::Aborted));
+    assert_eq!(fake.seen, ["c1"]);
+    let r = results(&transcript);
+    assert_eq!(r[0].2["value"], "finished anyway");
+    assert_eq!(r[1].2["error"]["name"], "Aborted");
+    assert_eq!(kinds(&transcript).last(), Some(&"end"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_turn_budget_ends_the_loop() {
+    let mock = MockApi::new([
+        run_turn(&[("c1", json!({"code": "1"}))]),
+        run_turn(&[("c2", json!({"code": "2"}))]),
+    ]);
+    let mut agent = Agent::new(
+        Client::new().with(mock.clone()),
+        MockApi::model(),
+        Config {
+            max_turns: 1,
+            ..Config::new("s", "")
+        },
+    );
+    let mut transcript = Vec::new();
+    let out = agent
+        .run(&mut transcript, &mut Fake::default(), "go")
+        .await
+        .unwrap();
+    assert_eq!(out.exit, Exit::Ended(StopReason::Budget { turns: 1 }));
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_provider_error_ends_the_loop_and_the_failed_turn_is_not_recorded() {
+    let mock =
+        MockApi::new([MockTurn::new()
+            .text("partial")
+            .end(MockEnd::Fail(AiError::Provider {
+                message: "overloaded".into(),
+            }))]);
+    let mut transcript = Vec::new();
+    let out = agent(&mock)
+        .run(&mut transcript, &mut Fake::default(), "go")
+        .await
+        .unwrap();
+    assert!(matches!(
+        out.exit,
+        Exit::Ended(StopReason::Error {
+            error: AiError::Provider { .. }
+        })
+    ));
+    assert_eq!(kinds(&transcript), ["user", "end"]);
+}

@@ -9,16 +9,21 @@ mod effects;
 mod policy;
 mod registry;
 
+use std::rc::Rc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use theseus_canon::Canon;
 use theseus_ledger::{
     CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
-    PlankSet, Ref, Seq, Status, content_hash,
+    PlankSet, Ref, RunId, Seq, Status, content_hash,
 };
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
 
-pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Yolo};
-pub use registry::{Grant, declarations};
+pub use effects::{servable, thread_path};
+pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, Yolo};
+pub use registry::{Grant, declarations, host_api_hash};
+pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
 pub use theseus_script as script;
 
@@ -62,15 +67,15 @@ pub struct Report {
     pub evidence: Vec<Ref>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Completion {
     Return(Value),
     Report(Report),
 }
 
-/// How one pass over an execution ended.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// How one pass over an execution ended. A finished execution stores it as its `outcome`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum RunOutcome {
     Done {
@@ -173,6 +178,11 @@ pub struct Engine {
     pub grant: Grant,
     pub limits: Limits,
     pub runtime: Box<dyn ScriptRuntime>,
+    /// The World that `canon.*` and `thread.*` read. Without one, `canon.*` throws `NoCanon`.
+    pub canon: Option<Rc<Canon>>,
+    /// Planks the caller stamps on every execution it starts (binary sha, model, role), beside
+    /// the ones the engine stamps itself.
+    pub planks: PlankSet,
     subscribers: Vec<Subscriber>,
 }
 
@@ -184,6 +194,8 @@ impl Engine {
             grant: Grant::All,
             limits: Limits::default(),
             runtime: Box::new(QuickJs),
+            canon: None,
+            planks: PlankSet::default(),
             subscribers: Vec::new(),
         }
     }
@@ -200,22 +212,37 @@ impl Engine {
     /// Records a new execution. The engine stamps the plank set; `origin` comes from the caller,
     /// never from the script.
     pub fn start(&self, launch: Launch) -> theseus_ledger::Result<ExecutionId> {
-        let mut planks = PlankSet::default();
+        self.ledger.create_execution(&self.new_execution(launch))
+    }
+
+    /// The execution answering tool call `call_id` of `run`: created on the first request, the
+    /// same one on every later request (after a crash, the loop asks again).
+    pub fn start_call(
+        &self,
+        launch: Launch,
+        run: RunId,
+        call_id: &str,
+    ) -> theseus_ledger::Result<ExecutionId> {
+        self.ledger
+            .create_call_execution(run, call_id, &self.new_execution(launch))
+    }
+
+    fn new_execution(&self, launch: Launch) -> NewExecution {
+        let mut planks = self.planks.clone();
         planks
             .0
             .insert("theseus-host".into(), env!("CARGO_PKG_VERSION").into());
-        planks.0.insert(
-            "host-api".into(),
-            content_hash(self.declarations().as_bytes())[..16].into(),
-        );
-        self.ledger.create_execution(&NewExecution {
+        planks
+            .0
+            .insert("host-api".into(), host_api_hash(&self.grant));
+        NewExecution {
             run_id: launch.run_id,
             code: launch.code,
             origin: launch.origin,
             plank_set: planks,
             role: launch.role,
             model: launch.model,
-        })
+        }
     }
 
     /// Runs (or reruns) a `running` execution from the top of its code against its journal.
@@ -235,6 +262,7 @@ impl Engine {
         let code = execution.code.clone();
         let mut pass = Pass {
             ledger: &self.ledger,
+            canon: self.canon.as_deref(),
             policy: self.policy.as_ref(),
             grant: &self.grant,
             subscribers: &mut self.subscribers,
@@ -367,6 +395,7 @@ enum Stop {
 /// One run of an execution's code: the host the script calls into.
 struct Pass<'e> {
     ledger: &'e Ledger,
+    canon: Option<&'e Canon>,
     policy: &'e dyn Policy,
     grant: &'e Grant,
     subscribers: &'e mut Vec<Subscriber>,
@@ -600,6 +629,7 @@ impl Pass<'_> {
         let id = self.execution.id;
         let call = Call {
             ledger: self.ledger,
+            canon: self.canon,
             execution: &self.execution,
             seq,
         };

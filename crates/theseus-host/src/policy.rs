@@ -1,5 +1,10 @@
+use std::rc::Rc;
+
 use serde_json::Value;
+use theseus_canon::Canon;
 use theseus_ledger::{Execution, Grade, Seq};
+
+use crate::effects::parse_change;
 
 /// A host call as the policy sees it, before anything is journaled.
 pub struct HostCall<'a> {
@@ -60,6 +65,39 @@ impl Policy for Guarded {
                 reason: format!("the sovereign answered {answer:?}"),
             },
             _ => Decision::Allow,
+        }
+    }
+}
+
+/// Charter article 1: a `canon.propose` that touches Philosophy or the Vision waits for the
+/// sovereign, and goes through only if the answer is `approve`. Every other call is `then`'s.
+pub struct Sovereign {
+    pub canon: Rc<Canon>,
+    pub then: Box<dyn Policy>,
+}
+
+impl Policy for Sovereign {
+    fn before_effect(&self, call: &HostCall<'_>, grade: Grade, ctx: &RunCtx<'_>) -> Decision {
+        let sovereign = (call.name == "canon.propose")
+            .then(|| parse_change(call.args.first()).ok())
+            .flatten()
+            .and_then(|change| Some((self.canon.check(&change).ok()?, change)))
+            .filter(|(checked, _)| checked.sovereign);
+        let Some((_, change)) = sovereign else {
+            return self.then.before_effect(call, grade, ctx);
+        };
+        match ctx.answer {
+            None => Decision::Park {
+                question: format!(
+                    "Charter article 1: a script proposes to change {}, which is Philosophy or the Vision. Rationale: {}. Answer `approve` to record the proposal.",
+                    change.target(),
+                    call.args.get(1).and_then(Value::as_str).unwrap_or("(none)")
+                ),
+            },
+            Some("approve") => Decision::Allow,
+            Some(answer) => Decision::Deny {
+                reason: format!("the sovereign answered {answer:?}"),
+            },
         }
     }
 }

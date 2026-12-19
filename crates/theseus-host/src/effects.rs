@@ -7,7 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use theseus_ledger::{EntryId, NewLogEntry, Origin, Ref};
+use theseus_canon::{Bundle, Canon, Change, Concept, ConceptId, Status, ThreadEnd, Why};
+use theseus_ledger::{EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Origin, Ref, TaskStatus};
 use theseus_script::ScriptError;
 
 use crate::registry::Call;
@@ -237,6 +238,7 @@ fn append_log(
         return Err(type_error("text must not be empty"));
     }
     let (cites, dream) = check_cites(call, entry)?;
+    let filled = fill_placeholders(call.ledger, text, &cites)?;
     let e = call.execution;
     let id = call
         .ledger
@@ -250,7 +252,8 @@ fn append_log(
             }
             .to_owned(),
             kind: kind.to_owned(),
-            text: text.to_owned(),
+            template: (filled != text).then(|| text.to_owned()),
+            text: filled,
             cites,
             signer: match &e.model {
                 Some(model) => format!("{} ({model})", e.role),
@@ -261,6 +264,57 @@ fn append_log(
         })
         .map_err(ledger_error)?;
     Ok(json!(id.0))
+}
+
+/// Replaces each `{ref.field.path}` whose `ref` parses as a [`Ref`] with that field of the cited
+/// record. Braces around anything that is not a ref stay as written. A placeholder naming an
+/// uncited record or a missing field refuses the whole entry: a line is never half filled.
+fn fill_placeholders(ledger: &Ledger, text: &str, cites: &[Ref]) -> Result<String, ScriptError> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            rest = &rest[open..];
+            break;
+        };
+        let inner = &after[..close];
+        let placeholder = inner
+            .split_once('.')
+            .and_then(|(r, path)| Some((r.parse::<Ref>().ok()?, path)));
+        match placeholder {
+            None => out.push_str(&rest[open..open + close + 2]),
+            Some((r, path)) => {
+                if !cites.contains(&r) {
+                    return Err(ScriptError::new(
+                        "Uncited",
+                        format!("placeholder {{{inner}}} reads {r}, which the entry does not cite"),
+                    ));
+                }
+                let record = ledger
+                    .record(&r)
+                    .map_err(ledger_error)?
+                    .ok_or_else(|| ScriptError::new("Uncited", format!("{r} does not exist")))?;
+                let value = path
+                    .split('.')
+                    .try_fold(&record, |v, key| match v {
+                        Value::Array(items) => key.parse::<usize>().ok().and_then(|i| items.get(i)),
+                        _ => v.get(key),
+                    })
+                    .ok_or_else(|| {
+                        ScriptError::new("NoField", format!("{r} has no field {path:?}"))
+                    })?;
+                match value {
+                    Value::String(s) => out.push_str(s),
+                    other => out.push_str(&other.to_string()),
+                }
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 pub fn log_write(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
@@ -349,4 +403,252 @@ pub fn random_bytes(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> 
         ));
     }
     Ok(json!(random(len)?))
+}
+
+// ── canon ───────────────────────────────────────────────────────────────────────
+
+fn canon<'a>(call: &Call<'a>) -> Result<&'a Canon, ScriptError> {
+    call.canon.ok_or_else(|| {
+        ScriptError::new(
+            "NoCanon",
+            "this execution reads no World; the engine was started without one",
+        )
+    })
+}
+
+fn concept<'a>(bundle: &'a Bundle, id: &str) -> Result<&'a Concept, ScriptError> {
+    bundle
+        .read(id)
+        .ok_or_else(|| ScriptError::new("NotFound", format!("{id} is not a concept")))
+}
+
+fn status_name(status: Option<Status>) -> Option<&'static str> {
+    status.map(|s| match s {
+        Status::Draft => "draft",
+        Status::Stable => "stable",
+        Status::Deprecated => "deprecated",
+    })
+}
+
+fn hit(c: &Concept) -> Value {
+    json!({ "id": c.id.as_str(), "type": c.ty, "title": c.title, "description": c.description })
+}
+
+/// A concept a Task may serve: a Goal, or the Vision itself (charter article 2).
+pub fn servable(c: &Concept) -> bool {
+    c.is_type("Goal") || c.is_vision()
+}
+
+/// The thread from a concept up to the Vision, as the script and `theseus why` see it.
+pub fn thread_path(bundle: &Bundle, why: &Why) -> Value {
+    let hops: Vec<Value> = why
+        .hops
+        .iter()
+        .map(|hop| {
+            let c = bundle.read(hop.to.as_str());
+            json!({
+                "rel": hop.rel,
+                "to": hop.to.as_str(),
+                "type": c.and_then(|c| c.ty.clone()),
+                "title": c.and_then(|c| c.title.clone()),
+            })
+        })
+        .collect();
+    let end = match why.end {
+        ThreadEnd::Vision => "vision",
+        ThreadEnd::Unreached => "unreached",
+        ThreadEnd::NoVision => "no_vision",
+    };
+    json!({
+        "start": why.start.as_str(),
+        "hops": hops,
+        "end": end,
+        "reachesVision": why.end == ThreadEnd::Vision,
+    })
+}
+
+pub fn canon_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+    let id = str_arg(args, 0, "canon.read(id)")?;
+    let c = concept(canon(call)?.bundle(), id)?;
+    let relations: Vec<Value> = c
+        .relations
+        .iter()
+        .map(|r| json!({ "rel": r.rel, "to": r.to.as_str() }))
+        .collect();
+    Ok(json!({
+        "id": c.id.as_str(),
+        "type": c.ty,
+        "title": c.title,
+        "description": c.description,
+        "status": status_name(c.status),
+        "horizon": c.horizon,
+        "relations": relations,
+        "body": c.body(),
+    }))
+}
+
+pub fn canon_search(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+    let q = str_arg(args, 0, "canon.search(q)")?;
+    let opts = args.get(1).cloned().unwrap_or(Value::Null);
+    let kind = opts.get("kind").and_then(Value::as_str);
+    let limit = opts.get("limit").and_then(Value::as_u64).unwrap_or(20);
+    let hits: Vec<Value> = canon(call)?
+        .bundle()
+        .search(q)
+        .into_iter()
+        .filter(|c| kind.is_none_or(|k| c.is_type(k)))
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+        .map(hit)
+        .collect();
+    Ok(json!(hits))
+}
+
+pub fn canon_related(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+    let id = str_arg(args, 0, "canon.related(id)")?;
+    let rel = args.get(1).and_then(Value::as_str);
+    let bundle = canon(call)?.bundle();
+    concept(bundle, id)?;
+    let edges: Vec<Value> = bundle
+        .related(id, rel)
+        .into_iter()
+        .map(|e| json!({ "from": e.from.as_str(), "rel": e.rel, "to": e.to.as_str() }))
+        .collect();
+    Ok(json!(edges))
+}
+
+pub fn canon_why(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+    let id = str_arg(args, 0, "canon.why(id)")?;
+    let bundle = canon(call)?.bundle();
+    let why = bundle
+        .why(id)
+        .ok_or_else(|| ScriptError::new("NotFound", format!("{id} is not a concept")))?;
+    Ok(thread_path(bundle, &why))
+}
+
+/// Parses the `Change` a script passes to `canon.propose`.
+pub(crate) fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
+    let v = v.ok_or_else(|| type_error("canon.propose(change) needs a change"))?;
+    let field = |name: &str| {
+        v.get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| type_error(format!("change.{name} must be a string")))
+    };
+    let id = |name: &str| {
+        ConceptId::new(field(name)?).map_err(|e| type_error(format!("change.{name}: {e}")))
+    };
+    match field("op")? {
+        "create" => Ok(Change::Create {
+            id: id("id")?,
+            text: field("text")?.to_owned(),
+        }),
+        "update" => Ok(Change::Update {
+            id: id("id")?,
+            text: field("text")?.to_owned(),
+        }),
+        "deprecate" => Ok(Change::Deprecate {
+            id: id("id")?,
+            superseded_by: id("supersededBy")?,
+        }),
+        op => Err(type_error(format!(
+            "change.op must be create, update or deprecate, not {op:?}"
+        ))),
+    }
+}
+
+pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+    let change = parse_change(args.first())?;
+    let rationale = str_arg(args, 1, "canon.propose(_, rationale)")?;
+    let checked = canon(call)?
+        .check(&change)
+        .map_err(|e| ScriptError::new("Rejected", e.to_string()))?;
+    let id = call
+        .ledger
+        .record_proposal(&NewProposal {
+            execution: call.execution.id,
+            seq: call.seq,
+            target: change.target().to_string(),
+            change: args[0].clone(),
+            rationale: rationale.to_owned(),
+            sovereign: checked.sovereign,
+        })
+        .map_err(ledger_error)?;
+    Ok(json!(id.to_string()))
+}
+
+// ── thread ──────────────────────────────────────────────────────────────────────
+
+/// The Task the calling execution serves: execution → run → task.
+fn current_task(
+    call: &Call<'_>,
+) -> Result<(theseus_ledger::Run, theseus_ledger::Task), ScriptError> {
+    let id = call.execution.id;
+    let run = call
+        .ledger
+        .run_of(id)
+        .map_err(ledger_error)?
+        .ok_or_else(|| {
+            ScriptError::new(
+                "Orphan",
+                format!("{id} was not started by a run, so it serves no Task"),
+            )
+        })?;
+    let run = call.ledger.run(run).map_err(ledger_error)?;
+    let task = call.ledger.task(run.task).map_err(ledger_error)?;
+    Ok((run, task))
+}
+
+pub fn thread_task(call: &Call<'_>, _: &[Value]) -> Result<Value, ScriptError> {
+    let (run, task) = current_task(call)?;
+    let why = call.canon.and_then(|canon| {
+        let bundle = canon.bundle();
+        bundle
+            .why(&task.serves)
+            .map(|why| thread_path(bundle, &why))
+    });
+    Ok(json!({
+        "id": task.id.to_string(),
+        "title": task.title,
+        "serves": task.serves,
+        "status": task.status.as_str(),
+        "parent": task.parent.map(|p| p.to_string()),
+        "run": run.id.to_string(),
+        "why": why,
+    }))
+}
+
+pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+    let new = args.first().cloned().unwrap_or(Value::Null);
+    let title = new
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| type_error("thread.propose needs { title: string, serves?: ConceptId }"))?;
+    let (_, parent) = current_task(call)?;
+    let serves = match new.get("serves") {
+        None | Some(Value::Null) => parent.serves.clone(),
+        Some(v) => v
+            .as_str()
+            .ok_or_else(|| type_error("serves must be a concept id"))?
+            .to_owned(),
+    };
+    if let Some(canon) = call.canon {
+        let c = concept(canon.bundle(), &serves)?;
+        if !servable(c) {
+            return Err(ScriptError::new(
+                "NotServable",
+                format!("{serves} is not a Goal or the Vision; a Task serves a Goal"),
+            ));
+        }
+    }
+    let id = call
+        .ledger
+        .create_task(&NewTask {
+            title: title.to_owned(),
+            serves,
+            status: TaskStatus::Proposed,
+            parent: Some(parent.id),
+            created_by: Some((call.execution.id, call.seq)),
+        })
+        .map_err(ledger_error)?;
+    Ok(json!(id.to_string()))
 }

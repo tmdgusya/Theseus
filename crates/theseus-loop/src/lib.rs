@@ -1,0 +1,649 @@
+//! A code-mode agent loop. The model's only tool is `run(code)`; a caller-supplied [`Executor`]
+//! runs the code. The loop knows nothing else about what the code can do: the caller hands it a
+//! system prompt and the declarations of whatever API the code may call.
+//!
+//! Semantics follow `spec/AgentLoop.tla`, and event names are its action names:
+//! - every tool call gets exactly one result, in call order, right after its assistant message;
+//! - the model is asked again only when every call of its last message has a result;
+//! - the transcript is append-only;
+//! - after an abort no call starts, and the calls left get an "aborted" result;
+//! - steering messages are consumed into the transcript or handed back, never lost;
+//! - the loop ends within its turn budget.
+//!
+//! **Durability.** The loop's state is its [`Transcript`]; nothing else survives a crash. Each step
+//! is derived from what the transcript holds, so [`Agent::run`] on a transcript that already has
+//! entries resumes where it stopped: the model is never asked again for a turn already recorded,
+//! and calls without results go to the executor again. The executor must therefore answer a
+//! repeated call id from its own record instead of running the code twice.
+
+mod render;
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use theseus_ai::{
+    AiError, AssistantMessage, CancellationToken, Client, Context, Message, Model, Options,
+    StopReason as AiStop, StreamEvent, ToolCall, ToolCallId, ToolSpec,
+};
+
+pub use render::render;
+
+/// The one tool's name.
+pub const RUN: &str = "run";
+
+/// What the caller decides about every run.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// The caller's instructions, put before the API declarations in the system prompt.
+    pub system: String,
+    /// TypeScript declarations of the API scripts may call.
+    pub declarations: String,
+    /// Model requests the loop may make (AgentLoop.tla `MaxTurns`).
+    pub max_turns: u32,
+    /// Console output beyond this many bytes is cut in the middle before the model sees it.
+    pub console_limit: usize,
+    pub options: Options,
+}
+
+impl Config {
+    pub fn new(system: impl Into<String>, declarations: impl Into<String>) -> Self {
+        Config {
+            system: system.into(),
+            declarations: declarations.into(),
+            max_turns: 50,
+            console_limit: 8 * 1024,
+            options: Options::default(),
+        }
+    }
+
+    /// The system prompt the model sees: the caller's text, then the API declarations.
+    pub fn system_prompt(&self) -> String {
+        format!(
+            "{}\n\n# Host API\n\nThe code you pass to `run` is TypeScript. Top-level `await` and `return` work. It can call these, and nothing else outside the language:\n\n```ts\n{}```\n",
+            self.system.trim_end(),
+            self.declarations
+        )
+    }
+}
+
+/// The `run` tool as the model sees it.
+pub fn run_tool() -> ToolSpec {
+    ToolSpec {
+        name: RUN.into(),
+        description: "Run a TypeScript script against the host API declared in the system prompt. \
+                      You get back the script's return value, its console output, and any error, as JSON."
+            .into(),
+        parameters: json!({
+            "type": "object",
+            "properties": { "code": { "type": "string", "description": "The TypeScript to run." } },
+            "required": ["code"],
+            "additionalProperties": false,
+        }),
+    }
+}
+
+/// One entry of the transcript.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "entry", rename_all = "snake_case")]
+pub enum Entry {
+    /// A message the model saw or said.
+    Message(Message),
+    /// The loop ended. Nothing follows it.
+    End(StopReason),
+}
+
+/// Why a loop ended (AgentLoop.tla `stopReason`, with `Concluded` for a script that ended it).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum StopReason {
+    /// The model answered without calling `run`.
+    Stop,
+    /// A script ended the loop; `value` is what it concluded with.
+    Concluded {
+        call: ToolCallId,
+        value: Value,
+    },
+    /// The turn budget ran out.
+    Budget {
+        turns: u32,
+    },
+    /// The provider failed. The failed turn is not in the transcript.
+    Error {
+        error: AiError,
+    },
+    Aborted,
+}
+
+/// How a call to [`Agent::run`] returned.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "exit", rename_all = "snake_case")]
+pub enum Exit {
+    Ended(StopReason),
+    /// A call is waiting on something outside the loop. The transcript is unchanged since the
+    /// assistant message that made the call; run the loop again later to go on.
+    Suspended {
+        call: ToolCallId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub exit: Exit,
+    /// Steering messages queued but never consumed, handed back (AgentLoop.tla `returned`).
+    pub unconsumed: Vec<String>,
+}
+
+/// A `run` call with valid arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunCall {
+    pub id: ToolCallId,
+    pub code: String,
+}
+
+/// An error, as data for the model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolError {
+    pub name: String,
+    pub message: String,
+}
+
+/// What a finished `run` produced.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunOutput {
+    /// Where the full record lives (an execution id); shown to the model with the result.
+    pub reference: Option<String>,
+    /// The script's return value, or what it concluded with.
+    pub value: Value,
+    pub console: Vec<String>,
+    pub error: Option<ToolError>,
+    /// The script ended the loop.
+    pub concludes: bool,
+}
+
+pub enum Executed {
+    Finished(RunOutput),
+    /// The call cannot finish now: it waits on something outside the loop.
+    Suspended,
+}
+
+/// Runs the code of `run` calls. Called again with the same call id after a crash or a
+/// suspension, it must answer from its record rather than run the code a second time.
+pub trait Executor {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    fn execute(
+        &mut self,
+        call: &RunCall,
+        cancel: &CancellationToken,
+    ) -> impl Future<Output = Result<Executed, Self::Error>>;
+}
+
+/// Where the transcript lives. `append` must be atomic and durable before it returns.
+pub trait Transcript {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    fn load(&self) -> Result<Vec<Entry>, Self::Error>;
+    fn append(&mut self, entries: &[Entry]) -> Result<(), Self::Error>;
+}
+
+/// An in-memory transcript.
+impl Transcript for Vec<Entry> {
+    type Error = Infallible;
+
+    fn load(&self) -> Result<Vec<Entry>, Infallible> {
+        Ok(self.clone())
+    }
+
+    fn append(&mut self, entries: &[Entry]) -> Result<(), Infallible> {
+        self.extend_from_slice(entries);
+        Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoopError {
+    #[error("transcript: {0}")]
+    Transcript(Box<dyn std::error::Error + Send + Sync>),
+    #[error("executor: {0}")]
+    Executor(Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// Messages a user sends to a run in progress. Each is injected after the next commit of tool
+/// results, or after a final answer, as a user message.
+#[derive(Clone, Debug, Default)]
+pub struct Steering(Arc<Mutex<VecDeque<String>>>);
+
+impl Steering {
+    pub fn push(&self, text: impl Into<String>) {
+        self.queue().push_back(text.into());
+    }
+
+    fn pop(&self) -> Option<String> {
+        self.queue().pop_front()
+    }
+
+    fn drain(&self) -> Vec<String> {
+        self.queue().drain(..).collect()
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Loop events (AgentLoop.tla action names). `MessageUpdate` carries the provider's stream.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "event")]
+pub enum LoopEvent {
+    AgentStart {
+        resumed: bool,
+    },
+    TurnStart {
+        turn: u32,
+    },
+    /// A request to the model begins.
+    MessageStart {
+        turn: u32,
+    },
+    MessageUpdate {
+        turn: u32,
+        update: StreamEvent,
+    },
+    /// A message was committed to the transcript.
+    MessageEnd {
+        message: Message,
+    },
+    ToolExecutionStart {
+        call: ToolCallId,
+        code: Option<String>,
+    },
+    ToolExecutionEnd {
+        call: ToolCallId,
+        is_error: bool,
+    },
+    TurnEnd {
+        turn: u32,
+    },
+    AgentEnd {
+        exit: Exit,
+    },
+}
+
+pub struct Agent {
+    client: Client,
+    model: Model,
+    config: Config,
+    steering: Steering,
+    cancel: CancellationToken,
+    subscribers: Vec<Subscriber>,
+}
+
+pub type Subscriber = Box<dyn FnMut(&LoopEvent)>;
+
+/// Where the transcript says the loop stands.
+enum Phase {
+    Ended(StopReason),
+    /// The last assistant message has calls without results; `turn` is its turn number.
+    Executing {
+        calls: Vec<ToolCall>,
+        turn: u32,
+    },
+    /// Every call has a result: the next step is a model request (or the budget's end).
+    Requesting {
+        turns: u32,
+    },
+}
+
+fn phase(entries: &[Entry]) -> Phase {
+    if let Some(Entry::End(reason)) = entries.last() {
+        return Phase::Ended(reason.clone());
+    }
+    let messages: Vec<&Message> = entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Message(m) => Some(m),
+            Entry::End(_) => None,
+        })
+        .collect();
+    let turns = messages
+        .iter()
+        .filter(|m| matches!(m, Message::Assistant(_)))
+        .count() as u32;
+    let last_assistant = messages
+        .iter()
+        .rposition(|m| matches!(m, Message::Assistant(_)));
+    if let Some(at) = last_assistant
+        && let Message::Assistant(a) = messages[at]
+    {
+        let results = messages[at + 1..]
+            .iter()
+            .take_while(|m| matches!(m, Message::ToolResult { .. }))
+            .count();
+        let calls: Vec<ToolCall> = a.tool_calls().skip(results).cloned().collect();
+        if !calls.is_empty() {
+            return Phase::Executing { calls, turn: turns };
+        }
+        // A final answer is committed together with its end entry or a steering message, so
+        // a transcript ending on one only comes from outside the loop: it ended there.
+        if at == messages.len() - 1 && a.tool_calls().next().is_none() {
+            return Phase::Ended(StopReason::Stop);
+        }
+    }
+    Phase::Requesting { turns }
+}
+
+/// The code of a `run` call, or why it cannot run.
+fn parse_call(call: &ToolCall) -> Result<RunCall, ToolError> {
+    let bad = |message: String| ToolError {
+        name: "InvalidCall".into(),
+        message,
+    };
+    if call.name != RUN {
+        return Err(bad(format!(
+            "there is no tool {:?}; the only tool is `run`",
+            call.name
+        )));
+    }
+    match call.arguments.get("code") {
+        Some(Value::String(code)) => Ok(RunCall {
+            id: call.id.clone(),
+            code: code.clone(),
+        }),
+        Some(other) => Err(bad(format!(
+            "`code` must be a string, not {other}; arguments were {}",
+            call.arguments
+        ))),
+        None => Err(bad(format!(
+            "`run` needs {{\"code\": string}}; arguments were {}",
+            call.arguments
+        ))),
+    }
+}
+
+fn error_result(call: &ToolCall, error: ToolError) -> Message {
+    Message::tool_result(call, json!({ "error": error }).to_string(), true)
+}
+
+impl Agent {
+    pub fn new(client: Client, model: Model, config: Config) -> Self {
+        Agent {
+            client,
+            model,
+            config,
+            steering: Steering::default(),
+            cancel: CancellationToken::new(),
+            subscribers: Vec::new(),
+        }
+    }
+
+    /// A handle to queue steering messages from elsewhere.
+    pub fn steering(&self) -> Steering {
+        self.steering.clone()
+    }
+
+    /// Cancelling it aborts the loop (AgentLoop.tla `Abort`).
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
+    /// Subscribers run synchronously, in order; a commit event follows its durable write.
+    pub fn subscribe(&mut self, subscriber: impl FnMut(&LoopEvent) + 'static) {
+        self.subscribers.push(Box::new(subscriber));
+    }
+
+    fn emit(&mut self, event: LoopEvent) {
+        for s in &mut self.subscribers {
+            s(&event);
+        }
+    }
+
+    /// Runs the loop on `transcript` until it ends or a call suspends. An empty transcript starts
+    /// with `prompt` as the user message (AgentLoop.tla `AgentStart`); a non-empty one resumes and
+    /// `prompt` is ignored.
+    pub async fn run<T: Transcript, X: Executor>(
+        &mut self,
+        transcript: &mut T,
+        executor: &mut X,
+        prompt: &str,
+    ) -> Result<Outcome, LoopError> {
+        let mut entries = transcript
+            .load()
+            .map_err(|e| LoopError::Transcript(e.into()))?;
+        self.emit(LoopEvent::AgentStart {
+            resumed: !entries.is_empty(),
+        });
+        if entries.is_empty() {
+            self.commit(
+                transcript,
+                &mut entries,
+                vec![Entry::Message(Message::user(prompt))],
+            )?;
+        }
+        // The turn this process has started and not yet ended, if any.
+        let mut open: Option<u32> = None;
+        let exit = loop {
+            match phase(&entries) {
+                Phase::Ended(reason) => break Exit::Ended(reason),
+                Phase::Executing { calls, turn } => {
+                    if open != Some(turn) {
+                        self.emit(LoopEvent::TurnStart { turn });
+                    }
+                    open = None;
+                    if let Some(exit) = self
+                        .execute(transcript, executor, &mut entries, &calls, turn)
+                        .await?
+                    {
+                        break exit;
+                    }
+                }
+                Phase::Requesting { turns } => {
+                    open = self.request(transcript, &mut entries, turns).await?;
+                }
+            }
+        };
+        self.emit(LoopEvent::AgentEnd { exit: exit.clone() });
+        Ok(Outcome {
+            exit,
+            unconsumed: self.steering.drain(),
+        })
+    }
+
+    fn commit<T: Transcript>(
+        &mut self,
+        transcript: &mut T,
+        entries: &mut Vec<Entry>,
+        new: Vec<Entry>,
+    ) -> Result<(), LoopError> {
+        transcript
+            .append(&new)
+            .map_err(|e| LoopError::Transcript(e.into()))?;
+        for entry in &new {
+            if let Entry::Message(message) = entry {
+                self.emit(LoopEvent::MessageEnd {
+                    message: message.clone(),
+                });
+            }
+        }
+        entries.extend(new);
+        Ok(())
+    }
+
+    fn steer(&self) -> Option<Entry> {
+        self.steering
+            .pop()
+            .map(|text| Entry::Message(Message::user(text)))
+    }
+
+    /// One model request, and the commit of its answer. Returns the turn when it stays open
+    /// for the calls the model made.
+    async fn request<T: Transcript>(
+        &mut self,
+        transcript: &mut T,
+        entries: &mut Vec<Entry>,
+        turns: u32,
+    ) -> Result<Option<u32>, LoopError> {
+        if self.cancel.is_cancelled() {
+            self.commit(transcript, entries, vec![Entry::End(StopReason::Aborted)])?;
+            return Ok(None);
+        }
+        if turns >= self.config.max_turns {
+            let end = StopReason::Budget { turns };
+            self.commit(transcript, entries, vec![Entry::End(end)])?;
+            return Ok(None);
+        }
+        let turn = turns + 1;
+        self.emit(LoopEvent::TurnStart { turn });
+        self.emit(LoopEvent::MessageStart { turn });
+        let context = Context {
+            system: self.config.system_prompt(),
+            messages: entries
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Message(m) => Some(m.clone()),
+                    Entry::End(_) => None,
+                })
+                .collect(),
+            tools: vec![run_tool()],
+        };
+        let message = self.stream(&context, turn).await;
+        let end = match &message.stop_reason {
+            AiStop::Failed(AiError::Aborted) => Some(StopReason::Aborted),
+            AiStop::Failed(error) => Some(StopReason::Error {
+                error: error.clone(),
+            }),
+            AiStop::Stop | AiStop::Length | AiStop::ToolUse => None,
+        };
+        // A failed turn never enters the transcript (AgentLoop.tla `ProviderError`).
+        if let Some(end) = end {
+            self.commit(transcript, entries, vec![Entry::End(end)])?;
+            self.emit(LoopEvent::TurnEnd { turn });
+            return Ok(None);
+        }
+        let has_calls = message.tool_calls().next().is_some();
+        let mut new = vec![Entry::Message(Message::Assistant(message))];
+        if !has_calls {
+            new.push(self.steer().unwrap_or(Entry::End(StopReason::Stop)));
+        }
+        self.commit(transcript, entries, new)?;
+        if has_calls {
+            return Ok(Some(turn));
+        }
+        self.emit(LoopEvent::TurnEnd { turn });
+        Ok(None)
+    }
+
+    async fn stream(&mut self, context: &Context, turn: u32) -> AssistantMessage {
+        let mut events = self.client.stream(
+            &self.model,
+            context,
+            &self.config.options,
+            self.cancel.clone(),
+        );
+        let mut last = None;
+        while let Some(event) = events.next().await {
+            match event {
+                StreamEvent::Done { message }
+                | StreamEvent::Error {
+                    partial: message, ..
+                } => last = Some(message),
+                update => self.emit(LoopEvent::MessageUpdate { turn, update }),
+            }
+        }
+        last.unwrap_or_else(|| AssistantMessage {
+            content: Vec::new(),
+            stop_reason: AiStop::Failed(AiError::Protocol {
+                message: "stream ended without Done or Error".into(),
+            }),
+            usage: Default::default(),
+            model: self.model.reference(),
+            response_id: None,
+        })
+    }
+
+    /// Runs the calls still without results, in order, and commits all their results at once
+    /// (AgentLoop.tla `CommitResults`, or `AbortSettle` after an abort). Returns an exit when the
+    /// loop stops here.
+    async fn execute<T: Transcript, X: Executor>(
+        &mut self,
+        transcript: &mut T,
+        executor: &mut X,
+        entries: &mut Vec<Entry>,
+        calls: &[ToolCall],
+        turn: u32,
+    ) -> Result<Option<Exit>, LoopError> {
+        let mut results = Vec::with_capacity(calls.len());
+        let mut concluded: Option<(ToolCallId, Value)> = None;
+        for call in calls {
+            if let Some((by, _)) = &concluded {
+                results.push(error_result(
+                    call,
+                    ToolError {
+                        name: "NotRun".into(),
+                        message: format!("not run: call {by} already ended the run"),
+                    },
+                ));
+                continue;
+            }
+            if self.cancel.is_cancelled() {
+                results.push(error_result(
+                    call,
+                    ToolError {
+                        name: "Aborted".into(),
+                        message: "not run: the run was aborted".into(),
+                    },
+                ));
+                continue;
+            }
+            let parsed = parse_call(call);
+            self.emit(LoopEvent::ToolExecutionStart {
+                call: call.id.clone(),
+                code: parsed.as_ref().ok().map(|c| c.code.clone()),
+            });
+            let result = match parsed {
+                Err(error) => error_result(call, error),
+                Ok(run) => match executor
+                    .execute(&run, &self.cancel)
+                    .await
+                    .map_err(|e| LoopError::Executor(e.into()))?
+                {
+                    Executed::Suspended => {
+                        return Ok(Some(Exit::Suspended {
+                            call: call.id.clone(),
+                        }));
+                    }
+                    Executed::Finished(output) => {
+                        if output.concludes {
+                            concluded = Some((call.id.clone(), output.value.clone()));
+                        }
+                        let (text, is_error) = render(&output, self.config.console_limit);
+                        Message::tool_result(call, text, is_error)
+                    }
+                },
+            };
+            let is_error = matches!(result, Message::ToolResult { is_error: true, .. });
+            self.emit(LoopEvent::ToolExecutionEnd {
+                call: call.id.clone(),
+                is_error,
+            });
+            results.push(result);
+        }
+        let mut new: Vec<Entry> = results.into_iter().map(Entry::Message).collect();
+        let end = if self.cancel.is_cancelled() {
+            Some(StopReason::Aborted)
+        } else {
+            concluded.map(|(call, value)| StopReason::Concluded { call, value })
+        };
+        match end {
+            Some(end) => new.push(Entry::End(end)),
+            None => new.extend(self.steer()),
+        }
+        self.commit(transcript, entries, new)?;
+        self.emit(LoopEvent::TurnEnd { turn });
+        Ok(None)
+    }
+}

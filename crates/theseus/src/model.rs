@@ -1,0 +1,133 @@
+//! Naming a model: a catalog alias (or `provider/id`), or `mock:<file>` for canned turns.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::Value;
+use theseus_ai::{Catalog, Client, MockApi, MockTurn, Model};
+use theseus_host::ledger::content_hash;
+
+/// A model ready to call, and the planks that say which one it is.
+pub struct Resolved {
+    pub client: Client,
+    pub model: Model,
+    /// `provider/id`, the `model` plank.
+    pub reference: String,
+    /// For canned turns: a hash of the file, so a run records which script it was fed.
+    pub turns_hash: Option<String>,
+}
+
+/// One canned assistant turn. Blocks stream in this order: thinking, text, `run` calls, raw calls.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CannedTurn {
+    thinking: Option<String>,
+    text: Option<String>,
+    /// Each is the code of one `run` call; ids are `t<turn>-<n>`.
+    #[serde(default)]
+    run: Vec<String>,
+    /// Calls with any name and arguments, to exercise malformed calls.
+    #[serde(default)]
+    calls: Vec<CannedCall>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CannedCall {
+    id: Option<String>,
+    name: String,
+    arguments: Value,
+}
+
+/// `spec` as given on the command line, made independent of the working directory so a resumed
+/// run finds the same model: a mock file path becomes absolute.
+pub fn canonical_spec(spec: &str) -> Result<String, String> {
+    match spec.strip_prefix("mock:") {
+        Some(file) => {
+            let path = std::fs::canonicalize(file).map_err(|e| format!("{file}: {e}"))?;
+            Ok(format!("mock:{}", path.display()))
+        }
+        None => Ok(spec.to_owned()),
+    }
+}
+
+/// Resolves `spec`. For canned turns, the first `answered` turns are skipped: the transcript
+/// already holds them, and the model is asked only for the turns after.
+pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Resolved, String> {
+    if let Some(file) = spec.strip_prefix("mock:") {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        let turns: Vec<CannedTurn> =
+            serde_json::from_str(&text).map_err(|e| format!("{file}: canned turns: {e}"))?;
+        let mock = MockApi::new(
+            turns
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| canned(i + 1, t))
+                .skip(answered),
+        );
+        let model = MockApi::model();
+        return Ok(Resolved {
+            client: Client::new().with(mock),
+            reference: format!("{}/{}", model.provider, model.id),
+            model,
+            turns_hash: Some(content_hash(text.as_bytes())[..16].to_owned()),
+        });
+    }
+    let path = catalog.map(Path::to_path_buf).or_else(default_catalog);
+    let user = match &path {
+        Some(p) if p.exists() => {
+            std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?
+        }
+        Some(p) if catalog.is_some() => return Err(format!("{}: no such catalog", p.display())),
+        _ => String::new(),
+    };
+    let catalog = Catalog::from_toml(&[Catalog::BUILTIN, &user]).map_err(|e| e.to_string())?;
+    let model = catalog.resolve(spec).map_err(|e| {
+        format!(
+            "{e}; define it in {} or pass --model mock:<file>",
+            path.map_or_else(
+                || "a catalog (--catalog)".into(),
+                |p| p.display().to_string()
+            )
+        )
+    })?;
+    Ok(Resolved {
+        client: Client::new(),
+        reference: format!("{}/{}", model.provider, model.id),
+        model: model.clone(),
+        turns_hash: None,
+    })
+}
+
+/// `$XDG_CONFIG_HOME/theseus/models.toml`, else `~/.config/theseus/models.toml`.
+fn default_catalog() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("theseus").join("models.toml"))
+}
+
+fn canned(turn: usize, t: CannedTurn) -> MockTurn {
+    let mut out = MockTurn::new();
+    if let Some(thinking) = t.thinking {
+        out = out.thinking(thinking);
+    }
+    if let Some(text) = t.text {
+        out = out.text(text);
+    }
+    let offset = t.run.len();
+    for (n, code) in t.run.into_iter().enumerate() {
+        out = out.tool_call(
+            format!("t{turn}-{}", n + 1),
+            theseus_loop::RUN,
+            serde_json::json!({ "code": code }),
+        );
+    }
+    for (n, call) in t.calls.into_iter().enumerate() {
+        let id = call
+            .id
+            .unwrap_or_else(|| format!("t{turn}-{}", offset + n + 1));
+        out = out.tool_call(id, call.name, call.arguments);
+    }
+    out
+}

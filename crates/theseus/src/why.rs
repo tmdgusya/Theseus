@@ -1,0 +1,339 @@
+//! `theseus why`: from a record back up Ariadne's thread. An execution leads to its planks, its
+//! journal, the run and Task it served, and the Canon path from that Task's Goal to the Vision.
+//! Where the thread breaks, the output says so; it never fills a gap.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use theseus_host::canon::{Canon, ThreadEnd};
+use theseus_host::ledger::{ExecutionId, JournalState, Ledger, Ref};
+
+use crate::run::Failure;
+
+pub fn why(ledger: &Ledger, world: &Path, target: Ref) -> Result<String, Failure> {
+    let mut w = Why {
+        ledger,
+        world: world.to_path_buf(),
+        canons: BTreeMap::new(),
+        seen: BTreeSet::new(),
+        out: String::new(),
+    };
+    w.reference(target, 0)?;
+    Ok(w.out)
+}
+
+struct Why<'a> {
+    ledger: &'a Ledger,
+    /// The World to read when a record names none (an execution outside a run).
+    world: PathBuf,
+    canons: BTreeMap<PathBuf, Result<Canon, String>>,
+    /// Executions, runs and entries already printed, so a shared ancestor appears once.
+    seen: BTreeSet<String>,
+    out: String,
+}
+
+fn err(e: impl std::fmt::Display) -> Failure {
+    Failure(e.to_string())
+}
+
+impl Why<'_> {
+    fn line(&mut self, depth: usize, text: impl AsRef<str>) {
+        let pad = "  ".repeat(depth);
+        for (i, l) in text.as_ref().lines().enumerate() {
+            let lead = if i == 0 { "" } else { "         " };
+            let _ = writeln!(self.out, "{pad}{lead}{l}");
+        }
+    }
+
+    fn field(&mut self, depth: usize, name: &str, value: impl AsRef<str>) {
+        self.line(depth + 1, format!("{name:<9}{}", value.as_ref()));
+    }
+
+    fn reference(&mut self, r: Ref, depth: usize) -> Result<(), Failure> {
+        if self.ledger.origin_of(&r).map_err(err)?.is_none() {
+            return Err(Failure(format!("{r} does not exist in this ledger")));
+        }
+        match r {
+            Ref::Exec(id) => self.execution(id, None, depth),
+            Ref::Call(id, seq) => self.execution(id, Some(seq), depth),
+            Ref::Petition(id) => {
+                let p = self.ledger.petition(id).map_err(err)?;
+                let answer = match (&p.answer, &p.answered_at) {
+                    (Some(a), Some(at)) => format!("answered {a:?} at {at}"),
+                    _ => "not answered yet".into(),
+                };
+                self.line(depth, format!("{id} · {:?} · {answer}", p.question));
+                self.field(depth, "asked by", format!("{}#{}", p.execution, p.seq));
+                self.line(depth, format!("◀ {}#{}", p.execution, p.seq));
+                self.execution(p.execution, Some(p.seq), depth + 1)
+            }
+            Ref::Log(id) => self.log(id, depth),
+        }
+    }
+
+    fn log(&mut self, id: theseus_host::ledger::EntryId, depth: usize) -> Result<(), Failure> {
+        if !self.seen.insert(id.to_string()) {
+            self.line(depth, format!("{id} (above)"));
+            return Ok(());
+        }
+        let e = self
+            .ledger
+            .log_entry(id)
+            .map_err(err)?
+            .ok_or_else(|| Failure(format!("{id} does not exist")))?;
+        let dream = if e.dream { " · ☾ dream" } else { "" };
+        self.line(
+            depth,
+            format!(
+                "{id} · {} · {} watch · {} · signed {}{dream}",
+                e.at, e.watch, e.kind, e.signer
+            ),
+        );
+        self.field(depth, "text", format!("{:?}", e.text));
+        if let Some(template) = &e.template {
+            self.field(
+                depth,
+                "template",
+                format!("{template:?} (placeholders filled by the engine from the cited records)"),
+            );
+        }
+        if let Some(of) = e.corrects {
+            self.field(depth, "corrects", of.to_string());
+        }
+        let cites: Vec<String> = e.cites.iter().map(ToString::to_string).collect();
+        self.field(depth, "cites", cites.join(", "));
+        match e.call {
+            Some((exec, seq)) => {
+                self.field(depth, "written", format!("by {exec}#{seq}"));
+                self.line(depth, format!("◀ written by {exec}#{seq}"));
+                self.execution(exec, Some(seq), depth + 1)?;
+            }
+            None => self.field(
+                depth,
+                "written",
+                "by the engine when the sovereign answered; no script wrote it",
+            ),
+        }
+        for r in e.cites {
+            if matches!(r, Ref::Exec(x) | Ref::Call(x, _) if Some(x) == e.call.map(|c| c.0)) {
+                continue;
+            }
+            self.line(depth, format!("◀ cites {r}"));
+            self.reference(r, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn execution(
+        &mut self,
+        id: ExecutionId,
+        seq: Option<u32>,
+        depth: usize,
+    ) -> Result<(), Failure> {
+        if let Some(seq) = seq {
+            match self.ledger.journal_entry(id, seq).map_err(err)? {
+                Some(j) => self.line(
+                    depth,
+                    format!("{id}#{seq} · {} · {} · {}", j.key.name, j.grade, j.state),
+                ),
+                None => self.line(depth, format!("{id}#{seq} · not in the journal")),
+            }
+        }
+        if !self.seen.insert(id.to_string()) {
+            self.line(depth, format!("{id} (above)"));
+            return Ok(());
+        }
+        let e = self.ledger.execution(id).map_err(err)?;
+        let signer = match &e.model {
+            Some(m) => format!("{} ({m})", e.role),
+            None => e.role.clone(),
+        };
+        let ended = e
+            .ended_at
+            .as_deref()
+            .map_or_else(|| "…".into(), |at| at.to_owned());
+        self.line(
+            depth,
+            format!(
+                "{id} · {} · {} · {signer} · {} → {ended}",
+                e.status, e.origin, e.started_at
+            ),
+        );
+        self.field(
+            depth,
+            "code",
+            format!(
+                "{} lines, sha256 {}",
+                e.code.lines().count(),
+                &e.code_hash[..12]
+            ),
+        );
+        let planks: Vec<String> = e
+            .plank_set
+            .0
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        self.field(depth, "planks", planks.join(" "));
+        let journal = self.ledger.journal(id).map_err(err)?;
+        let calls: Vec<String> = journal
+            .iter()
+            .map(|j| {
+                let open = if j.state == JournalState::Intent {
+                    " (intent only)"
+                } else {
+                    ""
+                };
+                format!("#{} {} {}{open}", j.seq, j.key.name, j.grade)
+            })
+            .collect();
+        let shown = calls
+            .iter()
+            .take(12)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let more = calls.len().saturating_sub(12);
+        let more = if more > 0 {
+            format!(" · … {more} more")
+        } else {
+            String::new()
+        };
+        self.field(
+            depth,
+            "journal",
+            format!("{} calls: {shown}{more}", calls.len()),
+        );
+        if let Some(outcome) = &e.outcome {
+            let text = if let Some(r) = outcome.pointer("/completion/report") {
+                format!(
+                    "report {} — {:?}",
+                    r["status"].as_str().unwrap_or("?"),
+                    r["summary"].as_str().unwrap_or("")
+                )
+            } else if let Some(v) = outcome.pointer("/completion/return") {
+                format!("returned {}", short(&v.to_string()))
+            } else if let Some(error) = outcome.get("error") {
+                format!(
+                    "failed: {}: {}",
+                    error["name"].as_str().unwrap_or("?"),
+                    error["message"].as_str().unwrap_or("")
+                )
+            } else {
+                short(&outcome.to_string())
+            };
+            self.field(depth, "outcome", text);
+        }
+        let Some((run_id, call)) = self.ledger.call_of(id).map_err(err)? else {
+            self.field(
+                depth,
+                "run",
+                format!("none: {id} was started outside a run (theseus exec), so it serves no Task. The thread stops here."),
+            );
+            return Ok(());
+        };
+        if !self.seen.insert(run_id.to_string()) {
+            self.field(
+                depth,
+                "run",
+                format!("{run_id} (above) · answered tool call {call}"),
+            );
+            return Ok(());
+        }
+        let run = self.ledger.run(run_id).map_err(err)?;
+        let state = match &run.stop {
+            Some(stop) => format!("ended ({})", stop["reason"].as_str().unwrap_or("?")),
+            None => "running".into(),
+        };
+        self.field(
+            depth,
+            "run",
+            format!(
+                "{run_id} · {state} · answered tool call {call} · model {}",
+                run.model
+            ),
+        );
+        let task = self.ledger.task(run.task).map_err(err)?;
+        self.field(
+            depth,
+            "task",
+            format!("{} {:?} · {}", task.id, task.title, task.status),
+        );
+        let world = run.world.map_or_else(|| self.world.clone(), PathBuf::from);
+        self.thread(depth, &task.serves, &world);
+        Ok(())
+    }
+
+    /// The Canon path from `serves` up to the Vision, or exactly where it fails to get there.
+    fn thread(&mut self, depth: usize, serves: &str, world: &Path) {
+        let canon = self
+            .canons
+            .entry(world.to_path_buf())
+            .or_insert_with(|| Canon::open(world).map_err(|e| e.to_string()));
+        let canon = match canon {
+            Ok(canon) => canon,
+            Err(e) => {
+                let msg = format!(
+                    "{serves} — the World at {} cannot be read ({e}); the thread is not followed, and nothing is claimed about the Vision",
+                    world.display()
+                );
+                self.field(depth, "serves", msg);
+                return;
+            }
+        };
+        let bundle = canon.bundle();
+        let Some(goal) = bundle.read(serves) else {
+            let msg = format!(
+                "{serves} — not a concept in {}: the thread is broken at its first knot",
+                world.display()
+            );
+            self.field(depth, "serves", msg);
+            return;
+        };
+        let kind = [goal.ty.as_deref(), goal.horizon.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let title = goal.title.clone().unwrap_or_default();
+        let why = bundle.why(serves).expect("the concept exists");
+        let mut path = serves.to_owned();
+        for hop in &why.hops {
+            let t = bundle
+                .read(hop.to.as_str())
+                .and_then(|c| c.title.clone())
+                .unwrap_or_default();
+            let _ = write!(path, " ─{}→ {} {t:?}", hop.rel, hop.to);
+        }
+        let verdict = match why.end {
+            ThreadEnd::Vision => format!("✓ reaches the Vision: {}", why.top()),
+            ThreadEnd::Unreached => {
+                let visions: Vec<String> = bundle
+                    .concepts()
+                    .filter(|c| c.is_vision())
+                    .map(|c| c.id.to_string())
+                    .collect();
+                format!(
+                    "✗ does NOT reach the Vision: the thread stops at {} and nothing above it leads on; this World's Vision is {}",
+                    why.top(),
+                    visions.join(", ")
+                )
+            }
+            ThreadEnd::NoVision => format!(
+                "✗ this World has no Vision; the thread stops at {}",
+                why.top()
+            ),
+        };
+        self.field(depth, "serves", format!("{serves} {title:?} ({kind})"));
+        self.field(depth, "thread", format!("{path}\n{verdict}"));
+    }
+}
+
+fn short(text: &str) -> String {
+    if text.chars().count() <= 120 {
+        text.to_owned()
+    } else {
+        format!("{}…", text.chars().take(120).collect::<String>())
+    }
+}

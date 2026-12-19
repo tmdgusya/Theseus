@@ -10,6 +10,6 @@ mod id;
 mod thread;
 
 pub use bundle::{Bundle, Concept, Diagnostic, Edge, Relation, Status, Verification};
-pub use canon::{Approver, Author, Canon, Change, Commit, Error, LogDate, Proposal, ProposalId, ProposalState};
+pub use canon::{Approver, Author, Canon, Change, Checked, Commit, Error, LogDate, Proposal, ProposalId, ProposalState};
 pub use id::{ConceptId, InvalidId, Resolved};
 pub use thread::{Hop, ThreadEnd, Why};

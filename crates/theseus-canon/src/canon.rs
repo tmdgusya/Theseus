@@ -103,6 +103,14 @@ pub struct Proposal {
     base: Option<String>,
 }
 
+/// What `propose` would decide about a change, decided without storing anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    pub title: String,
+    /// Charter article 1 applies: the target is, or would become, Philosophy or Vision.
+    pub sovereign: bool,
+}
+
 /// A calendar day, the name of a logbook page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LogDate(NaiveDate);
@@ -214,6 +222,13 @@ impl Canon {
                 })
             })
             .collect())
+    }
+
+    /// The checks of [`Canon::propose`] alone: whether the change is valid against the current
+    /// bundle, and whether it is sovereign. Nothing is stored.
+    pub fn check(&self, change: &Change) -> Result<Checked, Error> {
+        let candidate = check(&self.bundle, change)?;
+        Ok(Checked { title: candidate.title, sovereign: candidate.sovereign })
     }
 
     /// Canon.tla `Propose`: checks the change against the current bundle and stores it open.

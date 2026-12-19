@@ -1,0 +1,20 @@
+[package]
+name = "theseus-loop"
+description = "A code-mode agent loop over theseus-ai: the model's only tool is run(code), executed by a caller-supplied executor. Semantics of spec/AgentLoop.tla."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+theseus-ai = { path = "../theseus-ai" }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true
