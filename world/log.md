@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Verification: 결정 [공상 과제는 현실에 닻을 내린다](decisions/2026-12-19-fantasy-tasks.md)를 사용자가 승인, stable로.
+
 - Creation: [공상 과제와 계보](architecture/fantasy-tasks.md)와 결정(draft). 철학팀(배·실·설계도·비판자) 네 명의 독립 제안을 종합. 실행의 기원 `origin`(waking/dream/gate)과 판자 벡터 `plank_set`을 Ledger에 추가, Improvement에 `motivated_by`·`practice_evidence`·`gate_evidence` 분리, `theseus why`. `spec/Fantasy.tla` TLC 통과, 변형 8개 검출. D2 해결, D3 추가.
 
 - Creation: [꿈](architecture/dreaming.md)과 결정 [자기 개선은 꿈에서 한다](decisions/2026-12-19-dreaming.md). 논문 조사(DreamCoder, Sleep-time Compute, ACE, Auto-Dreamer, LMs Need Sleep, GEPA, Darwin Gödel Machine, Managed Agents dreaming)를 철학으로 걸러 다섯 단계(되새김·추상화·연습·예지·보고)로 정리. 평가 세트를 연습/시험으로 분리. 온톨로지에 `Dream` 추가. `spec/Dreaming.tla` TLC 통과, 변형 6개 검출. 미결 질문 D1, D2 추가.

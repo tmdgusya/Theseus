@@ -2,10 +2,11 @@
 type: Decision
 title: 공상 과제는 현실에 닻을 내리고, 꿈은 지식이 되지 않는다
 description: 공상 과제는 실제 실행에 닻을 내리고 기계 판정기와 함께 태어난다. 실행의 기원(waking/dream/gate)은 엔진이 찍고, 되새김·관문·개선 동기에는 꿈이 들어가지 못한다.
-status: draft
+status: stable
 tags: [dreaming, fantasy, lineage, tracing]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T19:00:00Z"}
 verified:
+  - {by: "human:owner", at: "2026-12-19T19:30:00Z"}
   - {by: "process:tlc", at: "2026-12-19T19:00:00Z"}
 theseus:
   rationale: >
