@@ -1,0 +1,19 @@
+[package]
+name = "theseus-canon"
+description = "Canon: a World's long-term knowledge as an OKF bundle in git, its graph, and its governed writes."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

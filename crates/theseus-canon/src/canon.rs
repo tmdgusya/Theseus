@@ -1,0 +1,530 @@
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{fs, io};
+
+use chrono::NaiveDate;
+
+use crate::bundle::{Bundle, Concept, Diagnostic, Status};
+use crate::id::ConceptId;
+
+/// A change to the Canon. There is no delete: charter article 3 replaces removal with
+/// deprecation plus `superseded_by`, so a deletion cannot even be proposed.
+///
+/// ```compile_fail
+/// let id = theseus_canon::ConceptId::new("a.md").unwrap();
+/// let _ = theseus_canon::Change::Delete { id };
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// A new file. `text` is the whole file and must declare `status: draft`.
+    Create { id: ConceptId, text: String },
+    /// Replaces a draft or stable concept. New content is unverified, so it must be `status: draft`.
+    Update { id: ConceptId, text: String },
+    Deprecate { id: ConceptId, superseded_by: ConceptId },
+}
+
+impl Change {
+    pub fn target(&self) -> &ConceptId {
+        match self {
+            Self::Create { id, .. } | Self::Update { id, .. } | Self::Deprecate { id, .. } => id,
+        }
+    }
+
+    fn verb(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "Creation",
+            Self::Update { .. } => "Update",
+            Self::Deprecate { .. } => "Deprecation",
+        }
+    }
+}
+
+/// Who may author a proposal (Canon.tla `Authors`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Author {
+    Crew,
+    Captain,
+}
+
+/// Who may approve one (Canon.tla `Approve`). Only `Human` approves Philosophy and Vision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approver {
+    Captain,
+    Human,
+}
+
+impl fmt::Display for Author {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Crew => "crew",
+            Self::Captain => "captain",
+        })
+    }
+}
+
+impl fmt::Display for Approver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Captain => "captain",
+            Self::Human => "human",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProposalId(u64);
+
+impl fmt::Display for ProposalId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "proposal #{}", self.0)
+    }
+}
+
+/// Canon.tla `props[p].state`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProposalState {
+    Open,
+    Approved(Approver),
+    Applied { approver: Approver, commit: String },
+    Rejected(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub id: ProposalId,
+    pub change: Change,
+    pub rationale: String,
+    pub by: Author,
+    pub state: ProposalState,
+    /// Charter article 1 applies: the target is, or would become, Philosophy or Vision.
+    pub sovereign: bool,
+    /// The target's text when proposed. Inscribe refuses if it has changed since.
+    base: Option<String>,
+}
+
+/// A calendar day, the name of a logbook page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LogDate(NaiveDate);
+
+impl std::str::FromStr for LogDate {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self, Error> {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").map(Self).map_err(|_| Error::BadDate(s.to_owned()))
+    }
+}
+
+impl fmt::Display for LogDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0.format("%Y-%m-%d"))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("no {0}")]
+    UnknownProposal(ProposalId),
+    #[error("{0} is not open")]
+    NotOpen(ProposalId),
+    #[error("{0} is not approved")]
+    NotApproved(ProposalId),
+    #[error("{0}: an author cannot approve their own proposal")]
+    SelfApproval(ProposalId),
+    #[error("{0}: Philosophy and Vision change only with a human's approval (charter article 1)")]
+    NeedsHuman(ProposalId),
+    #[error("{0} is not a markdown path")]
+    NotMarkdown(ConceptId),
+    #[error("{0} already exists")]
+    Exists(ConceptId),
+    #[error("{0} is not a concept")]
+    Missing(ConceptId),
+    #[error("{0} is deprecated, and deprecation is final")]
+    Deprecated(ConceptId),
+    #[error("{0} is a sealed logbook page; sealed pages never reopen")]
+    Sealed(ConceptId),
+    #[error("{0}: new content must be `status: draft`; only verification makes it stable")]
+    NotDraft(ConceptId),
+    #[error("{0} is not a `type: Logbook` page")]
+    NotLogbook(ConceptId),
+    #[error("{0} changed after the proposal was made")]
+    Conflict(ConceptId),
+    #[error("the change would break the bundle: {}", list(.0))]
+    Invalid(Vec<Diagnostic>),
+    #[error("not a YYYY-MM-DD date: {0:?}")]
+    BadDate(String),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("git {0}")]
+    Git(String),
+}
+
+fn list(diagnostics: &[Diagnostic]) -> String {
+    diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+}
+
+/// A commit that touched a file, newest first in [`Canon::history`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub hash: String,
+    pub date: String,
+    pub author: String,
+    pub subject: String,
+}
+
+/// A Canon on disk: the bundle, the proposals waiting on it, and the only way to write it.
+#[derive(Debug)]
+pub struct Canon {
+    bundle: Bundle,
+    proposals: Vec<Proposal>,
+}
+
+/// A change checked against a bundle and ready to write.
+struct Candidate {
+    text: String,
+    title: String,
+    sovereign: bool,
+}
+
+impl Canon {
+    /// Opens the bundle at `root`, a directory inside a git work tree.
+    pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
+        Ok(Self { bundle: Bundle::load(root)?, proposals: Vec::new() })
+    }
+
+    pub fn bundle(&self) -> &Bundle {
+        &self.bundle
+    }
+
+    pub fn proposal(&self, id: ProposalId) -> Option<&Proposal> {
+        self.proposals.iter().find(|p| p.id == id)
+    }
+
+    /// The commits that touched `id`, newest first, following renames.
+    pub fn history(&self, id: &ConceptId) -> Result<Vec<Commit>, Error> {
+        let out = git(self.root(), &["log", "--follow", "--format=%H%x1f%aI%x1f%an%x1f%s", "--", id.as_str()])?;
+        Ok(out
+            .lines()
+            .filter_map(|line| {
+                let mut f = line.split('\x1f');
+                Some(Commit {
+                    hash: f.next()?.into(),
+                    date: f.next()?.into(),
+                    author: f.next()?.into(),
+                    subject: f.next()?.into(),
+                })
+            })
+            .collect())
+    }
+
+    /// Canon.tla `Propose`: checks the change against the current bundle and stores it open.
+    /// The Canon itself does not change.
+    pub fn propose(&mut self, change: Change, rationale: impl Into<String>, by: Author) -> Result<ProposalId, Error> {
+        let candidate = check(&self.bundle, &change)?;
+        let id = ProposalId(self.proposals.len() as u64 + 1);
+        self.proposals.push(Proposal {
+            id,
+            base: self.bundle.markdown(change.target().as_str()).map(str::to_owned),
+            change,
+            rationale: rationale.into(),
+            by,
+            state: ProposalState::Open,
+            sovereign: candidate.sovereign,
+        });
+        Ok(id)
+    }
+
+    /// Canon.tla `Approve`: never by the author, and only by a human for Philosophy or Vision.
+    pub fn approve(&mut self, id: ProposalId, approver: Approver) -> Result<(), Error> {
+        let p = self.open_proposal(id)?;
+        if matches!((p.by, approver), (Author::Captain, Approver::Captain)) {
+            return Err(Error::SelfApproval(id));
+        }
+        if p.sovereign && approver != Approver::Human {
+            return Err(Error::NeedsHuman(id));
+        }
+        p.state = ProposalState::Approved(approver);
+        Ok(())
+    }
+
+    /// Canon.tla `Reject`.
+    pub fn reject(&mut self, id: ProposalId, reason: impl Into<String>) -> Result<(), Error> {
+        self.open_proposal(id)?.state = ProposalState::Rejected(reason.into());
+        Ok(())
+    }
+
+    /// Canon.tla `Inscribe`, the only path that writes the Canon. Re-checks the approved change
+    /// against the bundle as it is on disk now, writes the file and the directory's `log.md`
+    /// atomically, and commits both. A change that no longer fits is rejected; an I/O or git
+    /// failure restores the files and leaves the proposal approved, so it can be retried.
+    pub fn inscribe(&mut self, id: ProposalId) -> Result<String, Error> {
+        let p = self.proposals.iter().find(|p| p.id == id).ok_or(Error::UnknownProposal(id))?.clone();
+        let ProposalState::Approved(approver) = p.state else {
+            return Err(Error::NotApproved(id));
+        };
+        let current = Bundle::load(self.root())?;
+        let target = p.change.target();
+        let checked = if current.markdown(target.as_str()) != p.base.as_deref() {
+            Err(Error::Conflict(target.clone()))
+        } else {
+            check(&current, &p.change)
+        };
+        let candidate = match checked {
+            Ok(c) => c,
+            Err(e) => {
+                self.proposals[index(id)].state = ProposalState::Rejected(e.to_string());
+                return Err(e);
+            }
+        };
+        let verb = p.change.verb();
+        let rationale = p.rationale.split_whitespace().collect::<Vec<_>>().join(" ");
+        let entry = Entry { verb, title: &candidate.title, note: &format!(" — {rationale}") };
+        let message = format!(
+            "canon: {} {target}\n\n{}\n\nProposed-by: {}\nApproved-by: {approver}\n",
+            verb.to_lowercase(),
+            p.rationale.trim(),
+            p.by
+        );
+        let commit = self.write_and_commit(&current, target, candidate.text, &entry, &message)?;
+        self.proposals[index(id)].state = ProposalState::Applied { approver, commit: commit.clone() };
+        Ok(commit)
+    }
+
+    /// Seals a day's logbook at `logbook/<date>.md`. A sealed page never reopens: sealing the
+    /// same date again is refused, and so is any later proposal against it.
+    pub fn seal_logbook(&mut self, date: LogDate, markdown: &str) -> Result<String, Error> {
+        let current = Bundle::load(self.root())?;
+        let id = ConceptId::new(&format!("logbook/{date}.md")).expect("a date is a valid path segment");
+        if current.contains_file(id.as_str()) {
+            return Err(Error::Sealed(id));
+        }
+        let after = current.with(&id, markdown.to_owned());
+        let page = after.read(id.as_str());
+        if !page.is_some_and(|c| c.is_type("Logbook")) {
+            return Err(Error::NotLogbook(id));
+        }
+        let title = page.and_then(|c| c.title.clone()).unwrap_or_else(|| format!("Logbook {date}"));
+        new_diagnostics(&current, &after)?;
+        let entry = Entry { verb: "Seal", title: &title, note: "" };
+        self.write_and_commit(&current, &id, markdown.to_owned(), &entry, &format!("canon: seal logbook {date}\n"))
+    }
+
+    fn root(&self) -> &Path {
+        self.bundle.root()
+    }
+
+    fn open_proposal(&mut self, id: ProposalId) -> Result<&mut Proposal, Error> {
+        let p = self.proposals.iter_mut().find(|p| p.id == id).ok_or(Error::UnknownProposal(id))?;
+        if p.state != ProposalState::Open {
+            return Err(Error::NotOpen(id));
+        }
+        Ok(p)
+    }
+
+    /// Writes `target` and its `log.md` entry, then commits both. On failure the files go back
+    /// to how they were, so no change sits on disk without its commit.
+    fn write_and_commit(
+        &mut self,
+        current: &Bundle,
+        target: &ConceptId,
+        text: String,
+        entry: &Entry<'_>,
+        message: &str,
+    ) -> Result<String, Error> {
+        let root = self.root().to_path_buf();
+        let log = log_for(current, target);
+        let line = format!("- {}: [{}]({}){}", entry.verb, entry.title, target.relative_from(&log), entry.note);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let writes = [(target, text), (&log, with_log_entry(current.markdown(log.as_str()), &today, &line))];
+        let paths: Vec<&str> = writes.iter().map(|(id, _)| id.as_str()).collect();
+        let result = commit(&root, &writes, &paths, message);
+        if result.is_err() {
+            for (id, _) in &writes {
+                let path = root.join(id.as_str());
+                let _ = match current.markdown(id.as_str()) {
+                    Some(old) => write_atomic(&path, old),
+                    None => fs::remove_file(&path),
+                };
+            }
+            let _ = git(&root, &[&["reset", "--quiet", "--"][..], &paths].concat());
+        }
+        self.bundle = Bundle::load(&root)?;
+        result
+    }
+}
+
+/// One line in `log.md`: `- {verb}: [{title}](path){note}`.
+struct Entry<'a> {
+    verb: &'a str,
+    title: &'a str,
+    note: &'a str,
+}
+
+fn commit(root: &Path, writes: &[(&ConceptId, String)], paths: &[&str], message: &str) -> Result<String, Error> {
+    for (id, text) in writes {
+        write_atomic(&root.join(id.as_str()), text)?;
+    }
+    git(root, &[&["add", "--"][..], paths].concat())?;
+    git(root, &[&["commit", "--quiet", "-m", message, "--"][..], paths].concat())?;
+    Ok(git(root, &["rev-parse", "HEAD"])?.trim().to_owned())
+}
+
+fn index(id: ProposalId) -> usize {
+    id.0 as usize - 1
+}
+
+/// Canon.tla `Valid(op, c)` plus what the files themselves demand: the result parses, is a
+/// draft, and adds no new diagnostic to the bundle.
+fn check(bundle: &Bundle, change: &Change) -> Result<Candidate, Error> {
+    let target = change.target();
+    if !target.as_str().ends_with(".md") {
+        return Err(Error::NotMarkdown(target.clone()));
+    }
+    let before = bundle.read(target.as_str());
+    let text = match change {
+        Change::Create { text, .. } if !bundle.contains_file(target.as_str()) => text.clone(),
+        Change::Create { .. } => return Err(Error::Exists(target.clone())),
+        Change::Update { text, .. } => {
+            live(before, target)?;
+            text.clone()
+        }
+        Change::Deprecate { superseded_by, .. } => deprecated(live(before, target)?.text(), target, superseded_by),
+    };
+    let after = bundle.with(target, text);
+    new_diagnostics(bundle, &after)?;
+    let page = after.read(target.as_str()).ok_or_else(|| Error::NotDraft(target.clone()))?;
+    if !matches!(change, Change::Deprecate { .. }) && page.status != Some(Status::Draft) {
+        return Err(Error::NotDraft(target.clone()));
+    }
+    Ok(Candidate {
+        title: page.title.clone().unwrap_or_else(|| target.to_string()),
+        sovereign: page.is_sovereign() || before.is_some_and(|c| c.is_sovereign()),
+        text: page.text().to_owned(),
+    })
+}
+
+/// A concept that may still change: it exists, is not deprecated, and is not a sealed logbook.
+fn live<'a>(concept: Option<&'a Concept>, id: &ConceptId) -> Result<&'a Concept, Error> {
+    let c = concept.ok_or_else(|| Error::Missing(id.clone()))?;
+    if c.status == Some(Status::Deprecated) {
+        return Err(Error::Deprecated(id.clone()));
+    }
+    if c.is_type("Logbook") {
+        return Err(Error::Sealed(id.clone()));
+    }
+    Ok(c)
+}
+
+fn new_diagnostics(before: &Bundle, after: &Bundle) -> Result<(), Error> {
+    let old = before.diagnostics();
+    let new: Vec<Diagnostic> = after.diagnostics().into_iter().filter(|d| !old.contains(d)).collect();
+    if new.is_empty() { Ok(()) } else { Err(Error::Invalid(new)) }
+}
+
+/// Sets `status: deprecated` and `superseded_by` in the frontmatter and leaves every other
+/// line as written, so the commit diff shows only the deprecation.
+fn deprecated(text: &str, id: &ConceptId, successor: &ConceptId) -> String {
+    let fields = [
+        ("status:", "status: deprecated".to_owned()),
+        ("superseded_by:", format!("superseded_by: {}", successor.relative_from(id))),
+    ];
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let close = lines.iter().skip(1).position(|l| l.trim_end() == "---").map_or(lines.len(), |at| at + 1);
+    let mut insert_at = close;
+    for (key, line) in fields {
+        match lines[1..close].iter().position(|l| l.starts_with(key)) {
+            Some(at) => {
+                lines[at + 1] = line;
+                insert_at = at + 2;
+            }
+            None => {
+                lines.insert(insert_at, line);
+                insert_at += 1;
+            }
+        }
+    }
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Charter article 3: a change is logged in its directory's `log.md`, the nearest one above the
+/// target, or the bundle root's.
+fn log_for(bundle: &Bundle, target: &ConceptId) -> ConceptId {
+    let mut dir = target.dir();
+    loop {
+        let log = if dir.is_empty() { "log.md".to_owned() } else { format!("{dir}/log.md") };
+        if dir.is_empty() || bundle.contains_file(&log) {
+            return ConceptId::new(&log).expect("a directory of a valid id joins to a valid id");
+        }
+        dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
+    }
+}
+
+/// The log keeps one `## YYYY-MM-DD` section per day, newest day first and newest entry first.
+fn with_log_entry(log: Option<&str>, day: &str, entry: &str) -> String {
+    let header = format!("## {day}");
+    let mut lines: Vec<&str> = log.unwrap_or("# Log").lines().collect();
+    if let Some(at) = lines.iter().position(|l| l.trim_end() == header) {
+        let first = (at + 1..lines.len()).find(|&i| !lines[i].trim().is_empty()).unwrap_or(lines.len());
+        lines.splice(first..first, [entry, ""]);
+    } else if let Some(first) = lines.iter().position(|l| l.starts_with("## ")) {
+        lines.splice(first..first, [header.as_str(), "", entry, ""]);
+    } else {
+        lines.extend(["", header.as_str(), "", entry]);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n") + "\n"
+}
+
+fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    let dir = path.parent().expect("a bundle file has a parent directory");
+    fs::create_dir_all(dir)?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("canon");
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let written = fs::write(&tmp, text).and_then(|()| fs::File::open(&tmp)?.sync_all()).and_then(|()| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(Error::Git(format!("{}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_entries_go_newest_first_under_today() {
+        let log = "# Log\n\n## 2026-12-19\n\n- old\n";
+        assert_eq!(with_log_entry(Some(log), "2026-12-19", "- new"), "# Log\n\n## 2026-12-19\n\n- new\n\n- old\n");
+        assert_eq!(
+            with_log_entry(Some(log), "2026-12-20", "- new"),
+            "# Log\n\n## 2026-12-20\n\n- new\n\n## 2026-12-19\n\n- old\n"
+        );
+        assert_eq!(with_log_entry(Some("# Log\n"), "2026-12-20", "- new"), "# Log\n\n## 2026-12-20\n\n- new\n");
+        assert_eq!(with_log_entry(None, "2026-12-20", "- new"), "# Log\n\n## 2026-12-20\n\n- new\n");
+    }
+
+    #[test]
+    fn deprecation_touches_only_status_and_superseded_by() {
+        let text = "---\ntype: Decision\nstatus: stable\ntitle: A\n---\n\nbody\n";
+        let id = ConceptId::new("decisions/a.md").unwrap();
+        let to = ConceptId::new("decisions/b.md").unwrap();
+        assert_eq!(
+            deprecated(text, &id, &to),
+            "---\ntype: Decision\nstatus: deprecated\nsuperseded_by: b.md\ntitle: A\n---\n\nbody\n"
+        );
+    }
+}

@@ -1,0 +1,6 @@
+/target
+/.audit
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+spec/states/
