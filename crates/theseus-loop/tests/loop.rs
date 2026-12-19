@@ -370,6 +370,30 @@ async fn after_an_abort_no_call_starts_and_every_call_still_gets_a_result() {
     assert_eq!(kinds(&transcript).last(), Some(&"end"));
 }
 
+/// The provider sends the whole answer after the abort; the loop takes none of it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_answer_that_streams_in_full_after_an_abort_is_not_taken() {
+    for turn in [
+        run_turn(&[("c1", json!({"code": "1"}))]),
+        MockTurn::new().text("done"),
+    ] {
+        let mock = MockApi::new([turn]);
+        let mut agent = agent(&mock);
+        let cancel = agent.cancel_token();
+        agent.subscribe(move |e| {
+            if matches!(e, LoopEvent::MessageUpdate { .. }) {
+                cancel.cancel();
+            }
+        });
+        let mut transcript = Vec::new();
+        let mut fake = Fake::default();
+        let out = agent.run(&mut transcript, &mut fake, "go").await.unwrap();
+        assert_eq!(out.exit, Exit::Ended(StopReason::Aborted));
+        assert_eq!(kinds(&transcript), ["user", "end"]);
+        assert!(fake.seen.is_empty());
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn the_turn_budget_ends_the_loop() {
     let mock = MockApi::new([

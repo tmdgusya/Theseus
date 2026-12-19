@@ -52,7 +52,7 @@ The Herald is a model that writes narrative. Polishing sentences makes embellish
 
 1. **No sentence without provenance.** `log.write` refuses when `cites` is empty or points to a source that does not exist.
 2. **Numbers and identifiers are filled from provenance.** Figures, execution IDs, and versions in a sentence are written as placeholders such as `{exec/8790#14.status}`, and the engine fills them from the cited record. The Herald never types a number itself.
-3. **The engine stamps the dream mark.** If any cited source has `origin = dream`, the entry gets a ☾. A dream does not pass itself off as reality ([Fantasy Tasks & Lineage](fantasy-tasks.md)).
+3. **The engine stamps the dream mark.** If any cited source has `origin = dream`, the entry gets a ☾. A dream does not pass itself off as reality ([Fantasy Tasks & Lineage](fantasy-tasks.md)). A Petition a dream raised is a dream's question until it is answered; once answered it is the Captain's decision, and entries citing it are not marked.
 4. **The Auditor checks a sample.** Each dream, some log entries are sampled and a model from a different provider checks that each sentence matches the records it cites. On a mismatch a correction entry is attached and it goes into the morning report (Article 5).
 
 ## 3. Shape

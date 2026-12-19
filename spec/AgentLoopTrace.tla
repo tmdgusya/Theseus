@@ -21,17 +21,15 @@
 (* transcript must stay a prefix of Durable[t], and a fully matched trace  *)
 (* must end where the ledger did.                                          *)
 (*                                                                         *)
-(* AgentLoop knows one process that runs to its end, and no script that    *)
-(* ends the loop. The implementation has both, so two steps here are not   *)
-(* AgentLoop actions; each is the implementation's behavior in the spec's  *)
-(* terms:                                                                  *)
+(* AgentLoop knows one process that runs to its end. The implementation    *)
+(* has several, so one step here is not an AgentLoop action but the        *)
+(* implementation's behavior in the spec's terms:                          *)
 (*  - ProcessEnd: the process dies (Crash) or exits while a call waits on  *)
 (*    the sovereign (AgentEnd "suspended"). Only the transcript survives;  *)
-(*    the next process runs the calls without results again.              *)
-(*  - Conclude: a script ends the loop (StopReason::Concluded). The calls  *)
-(*    after it never start; every call still gets its result, in order.   *)
-(*    It finishes with "stop", AgentLoop's reason for a loop that ended    *)
-(*    itself; EndOf tells the two apart by the last entry.                 *)
+(*    the next process runs the calls without results again. It stays out  *)
+(*    of AgentLoop, whose NoLostMessages and Terminates hold for one       *)
+(*    process: a process that dies loses the steering it held, and one     *)
+(*    that keeps dying never ends the loop.                                *)
 (*                                                                         *)
 (* The block below keeps a few recorded traces so spec/check.sh validates  *)
 (* them on every run. spec/loop-trace-check.sh replaces it with every      *)
@@ -169,27 +167,12 @@ D == Durable[t]
 Proj(m) == [kind |-> IF m.kind = "steer" THEN "user" ELSE m.kind, id |-> m.id, calls |-> m.calls]
 Shown(e) == [kind |-> e.kind, id |-> e.id, calls |-> e.calls]
 
-\* Why the loop ended, as the ledger names it.
-EndOf ==
-  CASE phase # "done" -> "none"
-    [] stopReason = "stop" /\ transcript[Len(transcript)].kind = "result" -> "concluded"
-    [] OTHER -> stopReason
-
 \* The process stops and only the transcript survives. Steering it held goes back to the
 \* caller when it exits, and is lost when it dies.
 ProcessEnd(exits) ==
     /\ running' = {} /\ finished' = {} /\ aborted' = FALSE /\ steerQ' = 0
     /\ returned' = IF exits THEN returned + steerQ ELSE returned
     /\ UNCHANGED <<phase, transcript, base, k, steersUsed, consumed, turns, nextId, stopReason>>
-
-\* A script ended the loop: the calls before it ended, the calls after it never started.
-Conclude ==
-    /\ phase = "executing" /\ ~aborted /\ running = {}
-    /\ \E j \in 1..k : finished = base..(base + j - 1)
-    /\ transcript' = transcript \o Results
-    /\ finished' = {} /\ k' = 0
-    /\ Finish("stop")
-    /\ UNCHANGED <<base, running, steersUsed, consumed, turns, aborted, nextId>>
 
 \* The action that appends a commit whose first entry e shows. Results end the loop by abort,
 \* or by a script when the ledger ends with them; otherwise they are committed.
@@ -218,7 +201,7 @@ AgentEnd(e) ==
                    [] e.kind = "budget" -> BudgetExhausted
                    [] e.kind = "aborted" -> phase = "requesting" /\ AbortSettle
                    [] OTHER -> FALSE
-              /\ EndOf' = e.kind
+              /\ stopReason' = e.kind
     /\ returned' = e.n
 
 \* TurnEnd of a turn whose request failed: the loop committed its end. Otherwise it closes the
@@ -269,5 +252,5 @@ DurablePrefix ==
 TraceEndsAsLedger ==
     l = Len(Traces[t]) + 1 =>
       /\ ~live /\ phase = "done" /\ seen = Len(transcript)
-      /\ Len(transcript) = Len(D.msgs) /\ EndOf = D.end
+      /\ Len(transcript) = Len(D.msgs) /\ stopReason = D.end
 =============================================================================

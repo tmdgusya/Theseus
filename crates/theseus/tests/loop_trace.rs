@@ -418,27 +418,24 @@ fn in_process_scenarios() -> Vec<InProcess> {
             turns: vec![calls(1, &["1"]), calls(2, &["2"])],
             acts: vec![("TurnEnd", 1, Abort)],
         },
+        // The provider sends these answers in full after the abort; the loop takes neither.
+        InProcess {
+            name: "abort after an answer with a call has streamed",
+            turns: vec![calls(1, &["1"])],
+            acts: vec![("MessageUpdate", 1, Abort)],
+        },
+        InProcess {
+            name: "abort after a final answer has streamed",
+            turns: vec![text("done")],
+            acts: vec![("MessageUpdate", 1, Abort)],
+        },
     ]
 }
 
-/// Scenarios in which the loop is known to break AgentLoop.tla; TLC must reject each. In both,
-/// the abort lands while an answer the provider has already sent in full is read: the loop
-/// commits the answer, where AgentLoop takes no answer once aborted.
+/// Scenarios in which the loop is known to break AgentLoop.tla; TLC must reject each. Each
+/// should move to `in_process_scenarios` once fixed.
 fn gaps() -> Vec<InProcess> {
-    vec![
-        InProcess {
-            // Its calls are committed, then each gets an "aborted" result.
-            name: "abort after an answer with a call has streamed",
-            turns: vec![calls(1, &["1"])],
-            acts: vec![("MessageUpdate", 1, Act::Abort)],
-        },
-        InProcess {
-            // The loop ends `stop`, as if nobody had aborted it.
-            name: "abort after a final answer has streamed",
-            turns: vec![text("done")],
-            acts: vec![("MessageUpdate", 1, Act::Abort)],
-        },
-    ]
+    Vec::new()
 }
 
 fn in_process(s: InProcess) -> Trace {

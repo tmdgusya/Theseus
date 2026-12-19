@@ -6,7 +6,8 @@
 //! - every tool call gets exactly one result, in call order, right after its assistant message;
 //! - the model is asked again only when every call of its last message has a result;
 //! - the transcript is append-only;
-//! - after an abort no call starts, and the calls left get an "aborted" result;
+//! - after an abort no answer is committed and no call starts, and the calls left get an
+//!   "aborted" result;
 //! - steering messages are consumed into the transcript or handed back, never lost;
 //! - the loop ends within its turn budget.
 //!
@@ -97,7 +98,7 @@ pub enum Entry {
     End(StopReason),
 }
 
-/// Why a loop ended (AgentLoop.tla `stopReason`, with `Concluded` for a script that ended it).
+/// Why a loop ended (AgentLoop.tla `stopReason`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum StopReason {
@@ -511,12 +512,18 @@ impl Agent {
             tools: vec![run_tool()],
         };
         let message = self.stream(&context, turn).await;
-        let end = match &message.stop_reason {
-            AiStop::Failed(AiError::Aborted) => Some(StopReason::Aborted),
-            AiStop::Failed(error) => Some(StopReason::Error {
-                error: error.clone(),
-            }),
-            AiStop::Stop | AiStop::Length | AiStop::ToolUse => None,
+        // AgentLoop.tla takes no answer once aborted, even one the provider sent in full. The
+        // token is the abort: a stream it cut short fails `Aborted`, and one that finished first
+        // does not.
+        let end = if self.cancel.is_cancelled() {
+            Some(StopReason::Aborted)
+        } else {
+            match &message.stop_reason {
+                AiStop::Failed(error) => Some(StopReason::Error {
+                    error: error.clone(),
+                }),
+                AiStop::Stop | AiStop::Length | AiStop::ToolUse => None,
+            }
         };
         // A failed turn never enters the transcript (AgentLoop.tla `ProviderError`).
         if let Some(end) = end {
@@ -566,8 +573,8 @@ impl Agent {
     }
 
     /// Runs the calls still without results, in order, and commits all their results at once
-    /// (AgentLoop.tla `CommitResults`, or `AbortSettle` after an abort). Returns an exit when the
-    /// loop stops here.
+    /// (AgentLoop.tla `CommitResults`; `Conclude` when a script ends the loop, the calls after it
+    /// never starting; `AbortSettle` after an abort). Returns an exit when the loop stops here.
     async fn execute<T: Transcript, X: Executor>(
         &mut self,
         transcript: &mut T,

@@ -172,35 +172,39 @@ report({ status: "done", summary: "logged" });"#,
                 Resume,
             ],
         },
+        Scenario {
+            // The dream's open question is a dream; the answer to it is the Captain's, cited
+            // awake or in the dream.
+            name: "a dream asks the captain; the answer is cited awake, then in the dream",
+            steps: vec![
+                Exec(
+                    "dream",
+                    r#"await log.write({ kind: "note", text: "A dream wants to change course.", cites: ["exec/1"] });
+const answer = await petition.ask({ question: "Change course?" });
+await log.write({ kind: "note", text: "The captain answered.", cites: ["petition/1"] });
+report({ status: "done", summary: answer });"#,
+                ),
+                Exec(
+                    "waking",
+                    r#"await log.write({ kind: "note", text: "A dream is waiting on the captain.", cites: ["petition/1"] });
+report({ status: "done", summary: "logged" });"#,
+                ),
+                Answer("1", "yes"),
+                Exec(
+                    "waking",
+                    r#"await log.write({ kind: "event", text: "Recorded the captain's decision.", cites: ["petition/1"] });
+report({ status: "done", summary: "logged" });"#,
+                ),
+                Resume,
+            ],
+        },
     ]);
     all
 }
 
 /// Scenarios in which the binary breaks the spec. Each should move to `full` once fixed.
 fn gaps() -> Vec<Scenario> {
-    vec![Scenario {
-        // Ledger::answer stamps the captain's entry on petition/1 dream = 0, but
-        // Ledger::origin_of gives petition/1 its asking execution's origin, so a crew entry
-        // citing the same petition, awake or dreaming, is stamped dream = 1. DreamMarked makes
-        // the mark a function of the cites alone.
-        name: "a dream asks the captain; the answer is cited awake, then in the dream",
-        steps: vec![
-            Exec(
-                "dream",
-                r#"await log.write({ kind: "note", text: "A dream wants to change course.", cites: ["exec/1"] });
-const answer = await petition.ask({ question: "Change course?" });
-await log.write({ kind: "note", text: "The captain answered.", cites: ["petition/1"] });
-report({ status: "done", summary: answer });"#,
-            ),
-            Answer("1", "yes"),
-            Exec(
-                "waking",
-                r#"await log.write({ kind: "event", text: "Recorded the captain's decision.", cites: ["petition/1"] });
-report({ status: "done", summary: "logged" });"#,
-            ),
-            Resume,
-        ],
-    }]
+    Vec::new()
 }
 
 // ── driving the binary ─────────────────────────────────────────────────────
@@ -524,8 +528,11 @@ fn export_logbook_traces_for_tlc() {
     };
     std::fs::write(&out, block(&scenarios)).unwrap();
     println!("wrote {} traces to {out}", scenarios.len());
-    if let Ok(gaps_out) = std::env::var("THESEUS_LOGBOOK_GAPS_OUT") {
-        std::fs::write(&gaps_out, block(&gaps())).unwrap();
-        println!("wrote {} known-gap traces to {gaps_out}", gaps().len());
+    let gaps = gaps();
+    if let Ok(gaps_out) = std::env::var("THESEUS_LOGBOOK_GAPS_OUT")
+        && !gaps.is_empty()
+    {
+        std::fs::write(&gaps_out, block(&gaps)).unwrap();
+        println!("wrote {} known-gap traces to {gaps_out}", gaps.len());
     }
 }

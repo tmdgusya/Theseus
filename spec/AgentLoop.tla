@@ -7,7 +7,8 @@
 (*    it                                                                   *)
 (*  - the transcript is append-only (plank principle)                      *)
 (*  - an LLM request goes out only when no tool call is unresolved         *)
-(*  - no new tool starts after an abort                                    *)
+(*  - after an abort no answer is taken and no new tool starts             *)
+(*  - a script can end the loop (Conclude); every call still gets a result *)
 (*  - steering/follow-up messages are never lost (consumed or returned)    *)
 (*  - within the budget (turn count) the loop always ends                  *)
 (*                                                                         *)
@@ -31,7 +32,7 @@ VARIABLES phase,       \* "idle" | "requesting" | "executing" | "done"
           turns,       \* LLM requests so far
           aborted,     \* abort signal
           nextId,      \* next tool call id
-          stopReason   \* "none" | "stop" | "budget" | "error" | "aborted"
+          stopReason   \* "none" | "stop" | "concluded" | "budget" | "error" | "aborted"
 
 vars == <<phase, transcript, base, k, running, finished, steerQ, steersUsed,
           consumed, returned, turns, aborted, nextId, stopReason>>
@@ -140,6 +141,16 @@ CommitResults ==
     /\ UNCHANGED <<base, running, steersUsed, returned, turns, aborted, nextId,
                    stopReason>>
 
+\* TurnEnd that ends the loop: a script ended it (StopReason::Concluded). The calls up to it have
+\* ended, the calls after it never started; every call still gets its result, in call order.
+Conclude ==
+    /\ phase = "executing" /\ ~aborted /\ running = {}
+    /\ \E j \in 1..k : finished = base..(base + j - 1)
+    /\ transcript' = transcript \o Results
+    /\ finished' = {} /\ k' = 0
+    /\ Finish("concluded")
+    /\ UNCHANGED <<base, running, steersUsed, consumed, turns, aborted, nextId>>
+
 \* Environment: the user speaks to a run in progress
 Steer ==
     /\ phase \in {"requesting", "executing"} /\ ~aborted
@@ -170,7 +181,7 @@ System ==
     \/ BudgetExhausted
     \/ \E i \in Pending : ToolExecutionStart(i)
     \/ \E i \in running : ToolExecutionEnd(i)
-    \/ CommitResults
+    \/ CommitResults \/ Conclude
     \/ AbortSettle
 
 Environment == Steer \/ Abort \/ ProviderError
@@ -187,7 +198,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(System)
 
 TypeOK ==
     /\ phase \in {"idle", "requesting", "executing", "done"}
-    /\ stopReason \in {"none", "stop", "budget", "error", "aborted"}
+    /\ stopReason \in {"none", "stop", "concluded", "budget", "error", "aborted"}
     /\ running \subseteq Pending /\ finished \subseteq Pending
     /\ running \cap finished = {}
     /\ turns \in 0..MaxTurns

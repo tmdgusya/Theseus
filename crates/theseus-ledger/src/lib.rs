@@ -280,17 +280,21 @@ impl Ledger {
         )?;
         expect_one(n, || format!("{} is not parked", p.execution))?;
         // Logbook.tla CaptainLogged: the decision reaches the logbook in the same transaction,
-        // signed by the captain. No other path writes a captain entry.
+        // signed by the captain. No other path writes a captain entry. Its dream mark comes from
+        // what it cites, as every entry's does.
+        let cites = [Ref::Petition(petition)];
+        let dream = self.origin_of(&cites[0])? == Some(Origin::Dream);
         conn_tx.execute(
             "INSERT INTO logbook (watch, kind, text, cites, signer, dream)
-             VALUES ('day', 'decision', ?1, ?2, ?3, 0)",
+             VALUES ('day', 'decision', ?1, ?2, ?3, ?4)",
             params![
                 format!(
                     "Captain's decision on {petition} ({:?}): {answer}",
                     p.question
                 ),
-                serde_json::to_string(&[Ref::Petition(petition)])?,
+                serde_json::to_string(&cites)?,
                 CAPTAIN,
+                dream,
             ],
         )?;
         let answered = petition_by_id(&conn_tx, petition)?;
@@ -386,7 +390,11 @@ impl Ledger {
         rows.map(|r| r?).collect()
     }
 
-    /// The origin of the execution a ref points into, or `None` if the ref points at nothing.
+    /// The origin of the record a ref points at, or `None` if the ref points at nothing. An
+    /// execution's calls have its origin. A petition has its asker's origin while it is an open
+    /// question; once the sovereign answers, it is the Captain's decision, `Waking` whoever asked
+    /// (Logbook.tla `DreamMarked`: a dream's question does not mark the answer as a dream). A log
+    /// entry has the origin its dream mark says.
     pub fn origin_of(&self, r: &Ref) -> Result<Option<Origin>> {
         let (sql, a, b) = match *r {
             Ref::Exec(id) => (
@@ -401,7 +409,8 @@ impl Ledger {
                 i64::from(seq),
             ),
             Ref::Petition(id) => (
-                "SELECT e.origin FROM petitions p JOIN executions e ON e.id = p.execution_id
+                "SELECT CASE WHEN p.answer IS NULL THEN e.origin ELSE 'waking' END
+                 FROM petitions p JOIN executions e ON e.id = p.execution_id
                  WHERE p.id = ?1 AND ?2 = 0",
                 id.0,
                 0,

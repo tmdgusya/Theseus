@@ -230,6 +230,30 @@ fn answering_a_petition_writes_one_captain_entry_citing_it() {
 }
 
 #[test]
+fn a_dreams_question_is_a_dream_and_the_answer_to_it_is_the_captains() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let dream = execution(&l, Origin::Dream);
+    let petition = l
+        .park(
+            dream,
+            1,
+            "Change course?",
+            Some((&key("petition.ask"), Grade::Park)),
+        )
+        .unwrap();
+    let cited = Ref::Petition(petition);
+    assert_eq!(l.origin_of(&cited).unwrap(), Some(Origin::Dream));
+
+    l.answer(petition, "yes", &json!({"ok": "yes"})).unwrap();
+
+    assert_eq!(l.origin_of(&cited).unwrap(), Some(Origin::Waking));
+    let book = l.logbook(None).unwrap();
+    assert_eq!(book.len(), 1, "{book:?}");
+    assert_eq!((book[0].signer.as_str(), book[0].dream), (CAPTAIN, false));
+}
+
+#[test]
 fn the_captain_signature_cannot_be_forged() {
     let dir = tempfile::tempdir().unwrap();
     let l = ledger(dir.path());
