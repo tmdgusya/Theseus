@@ -25,7 +25,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checks 12 models: the 8 spe
 - Corrected in the catalog: `Dispatch.tla` was planned and is now built and checked, with 9 mutations caught (commit `69e39c5`). Its row now names Charter Articles 1 and 5, as the spec does, in place of Article 6. `AgentLoop.tla` gained `Conclude` and `SpendExhausted`, and `AgentLoop.cfg` now reaches 2,642 states. The extended-model count of 519,282 states predates both actions and was not measured again.
 - Trace validation is built differently from §3. There is no Ledger `events` table. Four scripts drive the real binary through test scenarios with a crash injected at every event, export each run as a trace, and have TLC replay it in a `*Trace.tla` module: `trace-check.sh` (Journal), `logbook-trace-check.sh`, `loop-trace-check.sh` and `dispatch-trace-check.sh`. Each keeps a list of known gaps that TLC must keep rejecting. A gap that starts to pass fails the check until its scenario moves to the passing list. The lists are empty now. The loop, logbook and dispatch checks found four real bugs, and all four are fixed.
 - `Dreaming.tla`, `Fantasy.tla` and `SelfImprove.tla` are tied to code by model-based tests instead of trace checks.
-- CI runs `spec/check.sh` and `spec/trace-check.sh` on every push. The other three trace checks run locally only.
+- CI runs `spec/check.sh` and all four trace checks on every push.
 - `Thread.tla`, `Petition.tla` and `Ledger.tla` are still planned. The Logician role exists, but no World has used it to attach `verified: process:tlc` yet.
 
 ## 1. Spec catalog

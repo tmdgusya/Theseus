@@ -33,7 +33,7 @@ awk -v traces="$work/traces.tla" '
 cp "$spec/Journal.tla" "$spec/JournalTrace.cfg" "$work/"
 
 echo "== checking them against Journal.tla with TLC"
-out="$(cd "$work" && $JAVA -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC -workers auto -nowarning \
+out="$(cd "$work" && $JAVA -XX:+UseParallelGC -Djava.io.tmpdir="$work" -cp "$TLA2TOOLS" tlc2.TLC -workers auto -nowarning \
         -metadir "$work/meta" -config JournalTrace.cfg JournalTrace.tla 2>&1 || true)"
 if grep -q "Model checking completed. No error has been found." <<<"$out"; then
   grep -E 'Finished computing initial states|distinct states found' <<<"$out"

@@ -25,6 +25,13 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The self-improvement gates in theseus-improve's tests run spec/check.sh for real.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch tla2tools
+        run: echo "TLA2TOOLS=$(scripts/fetch-tla.sh "$RUNNER_TEMP/tla")" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -61,7 +68,7 @@ jobs:
           java-version: "21"
       - name: Fetch tla2tools
         run: echo "TLA2TOOLS=$(scripts/fetch-tla.sh "$RUNNER_TEMP/tla")" >> "$GITHUB_ENV"
-      # trace-check.sh runs `mise x -- cargo ...`. The toolchain is already on PATH, so stand in
+      # The trace checks run `mise x -- cargo ...`. The toolchain is already on PATH, so stand in
       # for mise with a shim that drops `x [tools...] --` and runs the rest.
       - name: Shim mise
         run: |
@@ -77,6 +84,9 @@ jobs:
           chmod +x "$RUNNER_TEMP/shim/mise"
           echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
       - run: spec/trace-check.sh
+      - run: spec/logbook-trace-check.sh
+      - run: spec/loop-trace-check.sh
+      - run: spec/dispatch-trace-check.sh
 
   world:
     runs-on: ubuntu-24.04

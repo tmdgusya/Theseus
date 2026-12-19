@@ -54,7 +54,7 @@ check() {
     !skip
   ' "$spec/LogbookTrace.tla" > "$dir/LogbookTrace.tla"
   cp "$spec/Logbook.tla" "$spec/LogbookTrace.cfg" "$dir/"
-  out="$(cd "$dir" && $JAVA -XX:+UseParallelGC -cp "$TLA2TOOLS" tlc2.TLC -workers auto -nowarning \
+  out="$(cd "$dir" && $JAVA -XX:+UseParallelGC -Djava.io.tmpdir="$work" -cp "$TLA2TOOLS" tlc2.TLC -workers auto -nowarning \
           -metadir "$dir/meta" -config LogbookTrace.cfg LogbookTrace.tla 2>&1 || true)"
   grep -q "Model checking completed. No error has been found." <<<"$out"
 }

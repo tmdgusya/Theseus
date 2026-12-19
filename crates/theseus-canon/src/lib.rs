@@ -12,7 +12,8 @@ mod thread;
 
 pub use bundle::{Bundle, Concept, Diagnostic, Edge, Relation, Status, Verification, Warning};
 pub use canon::{
-    Approver, Author, Canon, Change, Checked, Commit, Error, LogDate, Proposal, ProposalId, ProposalState, Verifier,
+    Approver, Author, Canon, Change, Checked, Commit, Error, LogDate, Proposal, ProposalId,
+    ProposalState, Verifier,
 };
 pub use id::{ConceptId, InvalidId, Resolved};
 pub use thread::{Hop, ThreadEnd, Why};

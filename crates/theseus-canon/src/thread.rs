@@ -97,21 +97,39 @@ impl Bundle {
         let mut at = vision.or(top.map(|(at, _)| at)).unwrap_or(last);
         let mut hops = Vec::new();
         while let Some(&(prev, rel)) = came_from.get(at) {
-            hops.push(Hop { rel: rel.to_owned(), to: at.clone() });
+            hops.push(Hop {
+                rel: rel.to_owned(),
+                to: at.clone(),
+            });
             at = prev;
         }
         hops.reverse();
-        Some(Why { start: start.clone(), hops, end })
+        Some(Why {
+            start: start.clone(),
+            hops,
+            end,
+        })
     }
 
     /// Concepts one step up the thread from `id`, in declaration order.
-    fn up<'a>(&'a self, id: &'a ConceptId) -> impl Iterator<Item = (&'static str, &'a ConceptId)> + 'a {
+    fn up<'a>(
+        &'a self,
+        id: &'a ConceptId,
+    ) -> impl Iterator<Item = (&'static str, &'a ConceptId)> + 'a {
         let forward = self.outgoing(id.as_str()).filter_map(|e| {
-            THREAD.iter().find(|(up, _)| *up == e.rel).map(|(up, _)| (*up, &e.to))
+            THREAD
+                .iter()
+                .find(|(up, _)| *up == e.rel)
+                .map(|(up, _)| (*up, &e.to))
         });
         let inverse = self.incoming(id.as_str()).filter_map(|e| {
-            THREAD.iter().find(|(_, down)| *down == e.rel).map(|(up, _)| (*up, &e.from))
+            THREAD
+                .iter()
+                .find(|(_, down)| *down == e.rel)
+                .map(|(up, _)| (*up, &e.from))
         });
-        forward.chain(inverse).filter(|(_, to)| self.read(to.as_str()).is_some())
+        forward
+            .chain(inverse)
+            .filter(|(_, to)| self.read(to.as_str()).is_some())
     }
 }

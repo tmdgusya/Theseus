@@ -22,7 +22,10 @@ pub enum Change {
     Create { id: ConceptId, text: String },
     /// Replaces a draft or stable concept. New content is unverified, so it must be `status: draft`.
     Update { id: ConceptId, text: String },
-    Deprecate { id: ConceptId, superseded_by: ConceptId },
+    Deprecate {
+        id: ConceptId,
+        superseded_by: ConceptId,
+    },
 }
 
 impl Change {
@@ -100,7 +103,10 @@ impl Verifier {
     fn is_well_formed(&self) -> bool {
         match self {
             Self::Human(name) | Self::Process(name) => {
-                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.@".contains(c))
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.@".contains(c))
             }
             Self::Captain | Self::Auditor => true,
         }
@@ -125,9 +131,13 @@ impl std::str::FromStr for Verifier {
             Some(("human", name)) => Some(Self::Human(name.to_owned())),
             Some(("process", name)) => Some(Self::Process(name.to_owned())),
             Some(_) => None,
-            None => [Self::Captain, Self::Auditor].into_iter().find(|v| v.to_string() == s),
+            None => [Self::Captain, Self::Auditor]
+                .into_iter()
+                .find(|v| v.to_string() == s),
         };
-        parsed.filter(Self::is_well_formed).ok_or_else(|| Error::BadVerifier(s.to_owned()))
+        parsed
+            .filter(Self::is_well_formed)
+            .ok_or_else(|| Error::BadVerifier(s.to_owned()))
     }
 }
 
@@ -177,7 +187,9 @@ pub struct LogDate(NaiveDate);
 impl std::str::FromStr for LogDate {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self, Error> {
-        NaiveDate::parse_from_str(s, "%Y-%m-%d").map(Self).map_err(|_| Error::BadDate(s.to_owned()))
+        NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .map(Self)
+            .map_err(|_| Error::BadDate(s.to_owned()))
     }
 }
 
@@ -236,7 +248,11 @@ pub enum Error {
 }
 
 fn list(diagnostics: &[Diagnostic]) -> String {
-    diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+    diagnostics
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A commit that touched a file, newest first in [`Canon::history`].
@@ -265,7 +281,10 @@ struct Candidate {
 impl Canon {
     /// Opens the bundle at `root`, a directory inside a git work tree.
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
-        Ok(Self { bundle: Bundle::load(root)?, proposals: Vec::new() })
+        Ok(Self {
+            bundle: Bundle::load(root)?,
+            proposals: Vec::new(),
+        })
     }
 
     pub fn bundle(&self) -> &Bundle {
@@ -278,7 +297,16 @@ impl Canon {
 
     /// The commits that touched `id`, newest first, following renames.
     pub fn history(&self, id: &ConceptId) -> Result<Vec<Commit>, Error> {
-        let out = git(self.root(), &["log", "--follow", "--format=%H%x1f%aI%x1f%an%x1f%s", "--", id.as_str()])?;
+        let out = git(
+            self.root(),
+            &[
+                "log",
+                "--follow",
+                "--format=%H%x1f%aI%x1f%an%x1f%s",
+                "--",
+                id.as_str(),
+            ],
+        )?;
         Ok(out
             .lines()
             .filter_map(|line| {
@@ -297,17 +325,28 @@ impl Canon {
     /// bundle, and whether it is sovereign. Nothing is stored.
     pub fn check(&self, change: &Change) -> Result<Checked, Error> {
         let candidate = check(&self.bundle, change)?;
-        Ok(Checked { title: candidate.title, sovereign: candidate.sovereign })
+        Ok(Checked {
+            title: candidate.title,
+            sovereign: candidate.sovereign,
+        })
     }
 
     /// Canon.tla `Propose`: checks the change against the current bundle and stores it open.
     /// The Canon itself does not change.
-    pub fn propose(&mut self, change: Change, rationale: impl Into<String>, by: Author) -> Result<ProposalId, Error> {
+    pub fn propose(
+        &mut self,
+        change: Change,
+        rationale: impl Into<String>,
+        by: Author,
+    ) -> Result<ProposalId, Error> {
         let candidate = check(&self.bundle, &change)?;
         let id = ProposalId(self.proposals.len() as u64 + 1);
         self.proposals.push(Proposal {
             id,
-            base: self.bundle.markdown(change.target().as_str()).map(str::to_owned),
+            base: self
+                .bundle
+                .markdown(change.target().as_str())
+                .map(str::to_owned),
             change,
             rationale: rationale.into(),
             by,
@@ -342,7 +381,12 @@ impl Canon {
     /// is one, in the same commit. A change that no longer fits is rejected; an I/O or git
     /// failure restores the files and leaves the proposal approved, so it can be retried.
     pub fn inscribe(&mut self, id: ProposalId) -> Result<String, Error> {
-        let p = self.proposals.iter().find(|p| p.id == id).ok_or(Error::UnknownProposal(id))?.clone();
+        let p = self
+            .proposals
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or(Error::UnknownProposal(id))?
+            .clone();
         let ProposalState::Approved(approver) = p.state else {
             return Err(Error::NotApproved(id));
         };
@@ -361,7 +405,12 @@ impl Canon {
             }
         };
         let verb = p.change.verb();
-        let entry = Entry { verb, target, title: &candidate.title, note: &format!(" — {}", one_line(&p.rationale)) };
+        let entry = Entry {
+            verb,
+            target,
+            title: &candidate.title,
+            note: &format!(" — {}", one_line(&p.rationale)),
+        };
         let message = format!(
             "canon: {} {target}\n\n{}\n\nProposed-by: {}\nApproved-by: {approver}\n",
             verb.to_lowercase(),
@@ -377,7 +426,10 @@ impl Canon {
             self.proposals[index(id)].state = ProposalState::Rejected(e.to_string());
         }
         let commit = written?;
-        self.proposals[index(id)].state = ProposalState::Applied { approver, commit: commit.clone() };
+        self.proposals[index(id)].state = ProposalState::Applied {
+            approver,
+            commit: commit.clone(),
+        };
         Ok(commit)
     }
 
@@ -398,14 +450,18 @@ impl Canon {
         if !git(self.root(), &["status", "--porcelain", "--", id.as_str()])?.is_empty() {
             return Err(Error::Uncommitted(id.clone()));
         }
-        let Provenance { author, verified_by } = provenance(self.root(), id)?;
+        let Provenance {
+            author,
+            verified_by,
+        } = provenance(self.root(), id)?;
         if author.is_some_and(|a| by.wrote(a)) {
             return Err(Error::SelfVerification(id.clone()));
         }
         if verified_by.contains(&by) {
             return Err(Error::AlreadyVerified(id.clone(), by));
         }
-        let stable = !concept.is_sovereign() || by.is_human() || verified_by.iter().any(Verifier::is_human);
+        let stable =
+            !concept.is_sovereign() || by.is_human() || verified_by.iter().any(Verifier::is_human);
         let promoted = stable && status == Status::Draft;
         let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         let text = with_verification(concept.text(), &by, &at, promoted);
@@ -413,16 +469,29 @@ impl Canon {
         new_diagnostics(&current, &after)?;
         let recorded = after.read(id.as_str()).is_some_and(|c| {
             c.verified.len() == concept.verified.len() + 1
-                && c.verified.last().is_some_and(|v| v.by == by.to_string() && v.at == at)
+                && c.verified
+                    .last()
+                    .is_some_and(|v| v.by == by.to_string() && v.at == at)
                 && c.status == Some(if promoted { Status::Stable } else { status })
         });
         if !recorded {
             let error = "a verification cannot be appended to this form of `verified`".to_owned();
-            return Err(Error::Invalid(vec![Diagnostic::BadFrontmatter { id: id.clone(), error }]));
+            return Err(Error::Invalid(vec![Diagnostic::BadFrontmatter {
+                id: id.clone(),
+                error,
+            }]));
         }
-        let title = concept.title.as_deref().map_or_else(|| id.to_string(), one_line);
+        let title = concept
+            .title
+            .as_deref()
+            .map_or_else(|| id.to_string(), one_line);
         let note = format!(" — by {by}{}", if promoted { "; now stable" } else { "" });
-        let entry = Entry { verb: "Verification", target: id, title: &title, note: &note };
+        let entry = Entry {
+            verb: "Verification",
+            target: id,
+            title: &title,
+            note: &note,
+        };
         let message = format!("canon: verify {id}\n\nVerified-by: {by}\n");
         self.write_and_commit(&current, vec![(id.clone(), text)], &entry, &message)
     }
@@ -432,7 +501,8 @@ impl Canon {
     /// only if it is still absent, so of two concurrent seals of one date exactly one lands.
     pub fn seal_logbook(&mut self, date: LogDate, markdown: &str) -> Result<String, Error> {
         let current = Bundle::load(self.root())?;
-        let id = ConceptId::new(&format!("logbook/{date}.md")).expect("a date is a valid path segment");
+        let id =
+            ConceptId::new(&format!("logbook/{date}.md")).expect("a date is a valid path segment");
         if current.contains_file(id.as_str()) {
             return Err(Error::Sealed(id));
         }
@@ -441,11 +511,24 @@ impl Canon {
         if !page.is_some_and(|c| c.is_type("Logbook")) {
             return Err(Error::NotLogbook(id));
         }
-        let title = page.and_then(|c| c.title.clone()).unwrap_or_else(|| format!("Logbook {date}"));
+        let title = page
+            .and_then(|c| c.title.clone())
+            .unwrap_or_else(|| format!("Logbook {date}"));
         new_diagnostics(&current, &after)?;
-        let entry = Entry { verb: "Seal", target: &id, title: &title, note: "" };
+        let entry = Entry {
+            verb: "Seal",
+            target: &id,
+            title: &title,
+            note: "",
+        };
         let message = format!("canon: seal logbook {date}\n");
-        self.write_and_commit(&current, vec![(id.clone(), markdown.to_owned())], &entry, &message).map_err(|e| match e {
+        self.write_and_commit(
+            &current,
+            vec![(id.clone(), markdown.to_owned())],
+            &entry,
+            &message,
+        )
+        .map_err(|e| match e {
             Error::Exists(at) => Error::Sealed(at),
             e => e,
         })
@@ -456,7 +539,11 @@ impl Canon {
     }
 
     fn open_proposal(&mut self, id: ProposalId) -> Result<&mut Proposal, Error> {
-        let p = self.proposals.iter_mut().find(|p| p.id == id).ok_or(Error::UnknownProposal(id))?;
+        let p = self
+            .proposals
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or(Error::UnknownProposal(id))?;
         if p.state != ProposalState::Open {
             return Err(Error::NotOpen(id));
         }
@@ -475,7 +562,13 @@ impl Canon {
     ) -> Result<String, Error> {
         let root = self.root().to_path_buf();
         let log = log_for(current, entry.target);
-        let line = format!("- {}: [{}]({}){}", entry.verb, entry.title, entry.target.relative_from(&log), entry.note);
+        let line = format!(
+            "- {}: [{}]({}){}",
+            entry.verb,
+            entry.title,
+            entry.target.relative_from(&log),
+            entry.note
+        );
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let log_text = with_log_entry(current.markdown(log.as_str()), &today, &line);
         writes.push((log, log_text));
@@ -521,13 +614,20 @@ fn commit<'a>(
         if current.contains_file(id.as_str()) {
             write_atomic(&path, text)?;
         } else if let Err(e) = write_new(&path, text) {
-            return Err(if e.kind() == io::ErrorKind::AlreadyExists { Error::Exists(id.clone()) } else { e.into() });
+            return Err(if e.kind() == io::ErrorKind::AlreadyExists {
+                Error::Exists(id.clone())
+            } else {
+                e.into()
+            });
         }
         written.push(id);
     }
     let paths: Vec<&str> = writes.iter().map(|(id, _)| id.as_str()).collect();
     git(root, &[&["add", "--"][..], &paths].concat())?;
-    git(root, &[&["commit", "--quiet", "-m", message, "--"][..], &paths].concat())?;
+    git(
+        root,
+        &[&["commit", "--quiet", "-m", message, "--"][..], &paths].concat(),
+    )?;
     Ok(git(root, &["rev-parse", "HEAD"])?.trim().to_owned())
 }
 
@@ -542,19 +642,32 @@ struct Provenance {
 /// Reads [`Provenance`] from commit trailers, newest commit first. Git takes trailers only from a
 /// message's last paragraph, so a rationale cannot pass for one.
 fn provenance(root: &Path, id: &ConceptId) -> Result<Provenance, Error> {
-    const FORMAT: &str =
-        "--format=%(trailers:key=Verified-by,valueonly,separator=%x1f)%x1d%(trailers:key=Proposed-by,valueonly)%x1e";
+    const FORMAT: &str = "--format=%(trailers:key=Verified-by,valueonly,separator=%x1f)%x1d%(trailers:key=Proposed-by,valueonly)%x1e";
     let log = git(root, &["log", FORMAT, "--", id.as_str()])?;
     let mut verified_by = Vec::new();
     for commit in log.split('\x1e') {
-        let Some((verifiers, proposer)) = commit.trim_start().split_once('\x1d') else { continue };
+        let Some((verifiers, proposer)) = commit.trim_start().split_once('\x1d') else {
+            continue;
+        };
         if verifiers.is_empty() {
-            let author = [Author::Crew, Author::Captain].into_iter().find(|a| a.to_string() == proposer.trim());
-            return Ok(Provenance { author, verified_by });
+            let author = [Author::Crew, Author::Captain]
+                .into_iter()
+                .find(|a| a.to_string() == proposer.trim());
+            return Ok(Provenance {
+                author,
+                verified_by,
+            });
         }
-        verified_by.extend(verifiers.split('\x1f').filter_map(|v| v.trim().parse().ok()));
+        verified_by.extend(
+            verifiers
+                .split('\x1f')
+                .filter_map(|v| v.trim().parse().ok()),
+        );
     }
-    Ok(Provenance { author: None, verified_by })
+    Ok(Provenance {
+        author: None,
+        verified_by,
+    })
 }
 
 fn index(id: ProposalId) -> usize {
@@ -576,11 +689,15 @@ fn check(bundle: &Bundle, change: &Change) -> Result<Candidate, Error> {
             live(before, target)?;
             text.clone()
         }
-        Change::Deprecate { superseded_by, .. } => deprecated(live(before, target)?.text(), target, superseded_by),
+        Change::Deprecate { superseded_by, .. } => {
+            deprecated(live(before, target)?.text(), target, superseded_by)
+        }
     };
     let after = bundle.with(target, text);
     new_diagnostics(bundle, &after)?;
-    let page = after.read(target.as_str()).ok_or_else(|| Error::NotDraft(target.clone()))?;
+    let page = after
+        .read(target.as_str())
+        .ok_or_else(|| Error::NotDraft(target.clone()))?;
     if !matches!(change, Change::Deprecate { .. }) && page.status != Some(Status::Draft) {
         return Err(Error::NotDraft(target.clone()));
     }
@@ -605,8 +722,16 @@ fn live<'a>(concept: Option<&'a Concept>, id: &ConceptId) -> Result<&'a Concept,
 
 fn new_diagnostics(before: &Bundle, after: &Bundle) -> Result<(), Error> {
     let old = before.diagnostics();
-    let new: Vec<Diagnostic> = after.diagnostics().into_iter().filter(|d| !old.contains(d)).collect();
-    if new.is_empty() { Ok(()) } else { Err(Error::Invalid(new)) }
+    let new: Vec<Diagnostic> = after
+        .diagnostics()
+        .into_iter()
+        .filter(|d| !old.contains(d))
+        .collect();
+    if new.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::Invalid(new))
+    }
 }
 
 /// Sets `status: deprecated` and `superseded_by` in the frontmatter and leaves every other
@@ -614,7 +739,11 @@ fn new_diagnostics(before: &Bundle, after: &Bundle) -> Result<(), Error> {
 fn deprecated(text: &str, id: &ConceptId, successor: &ConceptId) -> String {
     let mut front = Front::new(text);
     front.set("status", vec!["status: deprecated".into()], None);
-    front.set("superseded_by", vec![format!("superseded_by: {}", successor.relative_from(id))], Some("status"));
+    front.set(
+        "superseded_by",
+        vec![format!("superseded_by: {}", successor.relative_from(id))],
+        Some("status"),
+    );
     front.text()
 }
 
@@ -633,10 +762,17 @@ fn with_verification(text: &str, by: &Verifier, at: &str, promote: bool) -> Stri
             let mut lines = front.lines[range].to_vec();
             let value = lines[0]["verified:".len()..].trim();
             if value.is_empty() {
-                let indent = lines.get(1).map_or("  ", |l| &l[..l.len() - l.trim_start().len()]).to_owned();
+                let indent = lines
+                    .get(1)
+                    .map_or("  ", |l| &l[..l.len() - l.trim_start().len()])
+                    .to_owned();
                 lines.push(format!("{indent}- {item}"));
             } else if let Some(open) = value.strip_suffix(']') {
-                let sep = if open.trim_end().ends_with('[') { "" } else { ", " };
+                let sep = if open.trim_end().ends_with('[') {
+                    ""
+                } else {
+                    ", "
+                };
                 lines[0] = format!("verified: {open}{sep}{item}]");
             }
             lines
@@ -657,16 +793,29 @@ struct Front {
 impl Front {
     fn new(text: &str) -> Self {
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-        let close = lines.iter().skip(1).position(|l| l.trim_end() == "---").map_or(lines.len(), |at| at + 1);
-        Self { lines, close, newline: text.ends_with('\n') }
+        let close = lines
+            .iter()
+            .skip(1)
+            .position(|l| l.trim_end() == "---")
+            .map_or(lines.len(), |at| at + 1);
+        Self {
+            lines,
+            close,
+            newline: text.ends_with('\n'),
+        }
     }
 
     /// The lines of top-level `key`: its own line and the indented or `- ` lines under it.
     fn field(&self, key: &str) -> Option<Range<usize>> {
-        let is_key = |line: &str| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':'));
+        let is_key = |line: &str| {
+            line.strip_prefix(key)
+                .is_some_and(|rest| rest.starts_with(':'))
+        };
         let start = (1..self.close).find(|&i| is_key(&self.lines[i]))?;
         let is_top = |line: &str| line.starts_with(|c: char| !c.is_whitespace() && c != '-');
-        let mut end = (start + 1..self.close).find(|&i| is_top(&self.lines[i])).unwrap_or(self.close);
+        let mut end = (start + 1..self.close)
+            .find(|&i| is_top(&self.lines[i]))
+            .unwrap_or(self.close);
         while end > start + 1 && self.lines[end - 1].trim().is_empty() {
             end -= 1;
         }
@@ -677,7 +826,9 @@ impl Front {
     /// end of the frontmatter.
     fn set(&mut self, key: &str, new: Vec<String>, after: Option<&str>) {
         let range = self.field(key).unwrap_or_else(|| {
-            let at = after.and_then(|after| self.field(after)).map_or(self.close, |r| r.end);
+            let at = after
+                .and_then(|after| self.field(after))
+                .map_or(self.close, |r| r.end);
             at..at
         });
         self.close = self.close - range.len() + new.len();
@@ -698,7 +849,11 @@ impl Front {
 /// it already links the file.
 fn index_entry(bundle: &Bundle, target: &ConceptId, title: &str) -> Option<(ConceptId, String)> {
     let dir = target.dir();
-    let index = if dir.is_empty() { "index.md".to_owned() } else { format!("{dir}/index.md") };
+    let index = if dir.is_empty() {
+        "index.md".to_owned()
+    } else {
+        format!("{dir}/index.md")
+    };
     let index = ConceptId::new(&index).expect("a directory of a valid id joins to a valid id");
     let text = bundle.markdown(index.as_str())?;
     let name = target.file_name();
@@ -707,14 +862,23 @@ fn index_entry(bundle: &Bundle, target: &ConceptId, title: &str) -> Option<(Conc
     }
     let mut lines: Vec<&str> = text.lines().collect();
     let body = match lines.first() {
-        Some(&"---") => lines.iter().skip(1).position(|l| l.trim_end() == "---").map_or(lines.len(), |at| at + 2),
+        Some(&"---") => lines
+            .iter()
+            .skip(1)
+            .position(|l| l.trim_end() == "---")
+            .map_or(lines.len(), |at| at + 2),
         _ => 0,
     };
     let entry = format!("- [{name}]({name}) — {}", one_line(title));
-    match (body..lines.len()).rev().find(|&i| lines[i].starts_with("- ")) {
+    match (body..lines.len())
+        .rev()
+        .find(|&i| lines[i].starts_with("- "))
+    {
         Some(last) => {
             let continues = |line: &str| line.starts_with([' ', '\t']) && !line.trim().is_empty();
-            let end = (last + 1..lines.len()).find(|&i| !continues(lines[i])).unwrap_or(lines.len());
+            let end = (last + 1..lines.len())
+                .find(|&i| !continues(lines[i]))
+                .unwrap_or(lines.len());
             lines.insert(end, &entry);
         }
         None => {
@@ -736,7 +900,11 @@ fn one_line(text: &str) -> String {
 fn log_for(bundle: &Bundle, target: &ConceptId) -> ConceptId {
     let mut dir = target.dir();
     loop {
-        let log = if dir.is_empty() { "log.md".to_owned() } else { format!("{dir}/log.md") };
+        let log = if dir.is_empty() {
+            "log.md".to_owned()
+        } else {
+            format!("{dir}/log.md")
+        };
         if dir.is_empty() || bundle.contains_file(&log) {
             return ConceptId::new(&log).expect("a directory of a valid id joins to a valid id");
         }
@@ -749,7 +917,9 @@ fn with_log_entry(log: Option<&str>, day: &str, entry: &str) -> String {
     let header = format!("## {day}");
     let mut lines: Vec<&str> = log.unwrap_or("# Log").lines().collect();
     if let Some(at) = lines.iter().position(|l| l.trim_end() == header) {
-        let first = (at + 1..lines.len()).find(|&i| !lines[i].trim().is_empty()).unwrap_or(lines.len());
+        let first = (at + 1..lines.len())
+            .find(|&i| !lines[i].trim().is_empty())
+            .unwrap_or(lines.len());
         lines.splice(first..first, [entry, ""]);
     } else if let Some(first) = lines.iter().position(|l| l.starts_with("## ")) {
         lines.splice(first..first, [header.as_str(), "", entry, ""]);
@@ -787,7 +957,11 @@ fn staged(path: &Path, text: &str) -> io::Result<PathBuf> {
     let dir = path.parent().expect("a bundle file has a parent directory");
     fs::create_dir_all(dir)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("canon");
-    let tmp = dir.join(format!(".{name}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let tmp = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     match fs::write(&tmp, text).and_then(|()| fs::File::open(&tmp)?.sync_all()) {
         Ok(()) => Ok(tmp),
         Err(e) => {
@@ -802,7 +976,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(Error::Git(format!("{}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim())))
+        Err(Error::Git(format!(
+            "{}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
     }
 }
 
@@ -813,13 +991,22 @@ mod tests {
     #[test]
     fn log_entries_go_newest_first_under_today() {
         let log = "# Log\n\n## 2026-12-19\n\n- old\n";
-        assert_eq!(with_log_entry(Some(log), "2026-12-19", "- new"), "# Log\n\n## 2026-12-19\n\n- new\n\n- old\n");
+        assert_eq!(
+            with_log_entry(Some(log), "2026-12-19", "- new"),
+            "# Log\n\n## 2026-12-19\n\n- new\n\n- old\n"
+        );
         assert_eq!(
             with_log_entry(Some(log), "2026-12-20", "- new"),
             "# Log\n\n## 2026-12-20\n\n- new\n\n## 2026-12-19\n\n- old\n"
         );
-        assert_eq!(with_log_entry(Some("# Log\n"), "2026-12-20", "- new"), "# Log\n\n## 2026-12-20\n\n- new\n");
-        assert_eq!(with_log_entry(None, "2026-12-20", "- new"), "# Log\n\n## 2026-12-20\n\n- new\n");
+        assert_eq!(
+            with_log_entry(Some("# Log\n"), "2026-12-20", "- new"),
+            "# Log\n\n## 2026-12-20\n\n- new\n"
+        );
+        assert_eq!(
+            with_log_entry(None, "2026-12-20", "- new"),
+            "# Log\n\n## 2026-12-20\n\n- new\n"
+        );
     }
 
     #[test]

@@ -74,10 +74,22 @@ impl Concept {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Diagnostic {
-    BadFrontmatter { id: ConceptId, error: String },
-    MissingType { id: ConceptId },
-    DanglingRelation { id: ConceptId, rel: String, to: String },
-    BrokenLink { id: ConceptId, target: String },
+    BadFrontmatter {
+        id: ConceptId,
+        error: String,
+    },
+    MissingType {
+        id: ConceptId,
+    },
+    DanglingRelation {
+        id: ConceptId,
+        rel: String,
+        to: String,
+    },
+    BrokenLink {
+        id: ConceptId,
+        target: String,
+    },
 }
 
 impl fmt::Display for Diagnostic {
@@ -85,7 +97,9 @@ impl fmt::Display for Diagnostic {
         match self {
             Self::BadFrontmatter { id, error } => write!(f, "{id}: bad frontmatter: {error}"),
             Self::MissingType { id } => write!(f, "{id}: missing `type`"),
-            Self::DanglingRelation { id, rel, to } => write!(f, "{id}: {rel} -> {to} does not exist"),
+            Self::DanglingRelation { id, rel, to } => {
+                write!(f, "{id}: {rel} -> {to} does not exist")
+            }
             Self::BrokenLink { id, target } => write!(f, "{id}: link {target} does not resolve"),
         }
     }
@@ -103,7 +117,9 @@ pub enum Warning {
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownRelation { id, rel } => write!(f, "{id}: relation `{rel}` is not in the vocabulary"),
+            Self::UnknownRelation { id, rel } => {
+                write!(f, "{id}: relation `{rel}` is not in the vocabulary")
+            }
         }
     }
 }
@@ -111,10 +127,34 @@ impl fmt::Display for Warning {
 /// The relation vocabulary every World shares, as Theseus's own World defines it in
 /// `ontology/relations.md`: each `rel` and the inverse the Index generates.
 const CORE_RELATIONS: [&str; 28] = [
-    "serves", "served_by", "embodies", "embodied_by", "grounded_in", "grounds", "derived_from", "derives", "is_a",
-    "has_instance", "extends", "extended_by", "part_of", "has_part", "depends_on", "blocks", "evidences",
-    "evidenced_by", "contradicts", "threatens", "threatened_by", "mitigates", "mitigated_by", "produces",
-    "produced_by", "governed_by", "formalizes", "formalized_by",
+    "serves",
+    "served_by",
+    "embodies",
+    "embodied_by",
+    "grounded_in",
+    "grounds",
+    "derived_from",
+    "derives",
+    "is_a",
+    "has_instance",
+    "extends",
+    "extended_by",
+    "part_of",
+    "has_part",
+    "depends_on",
+    "blocks",
+    "evidences",
+    "evidenced_by",
+    "contradicts",
+    "threatens",
+    "threatened_by",
+    "mitigates",
+    "mitigated_by",
+    "produces",
+    "produced_by",
+    "governed_by",
+    "formalizes",
+    "formalized_by",
 ];
 
 /// Where a World adds to the vocabulary, as rows of a table.
@@ -154,7 +194,11 @@ impl Bundle {
     }
 
     /// Builds a bundle from file contents alone; `root` is only consulted for links that leave it.
-    fn build(root: PathBuf, files: BTreeSet<ConceptId>, markdown: BTreeMap<ConceptId, String>) -> Self {
+    fn build(
+        root: PathBuf,
+        files: BTreeSet<ConceptId>,
+        markdown: BTreeMap<ConceptId, String>,
+    ) -> Self {
         let mut bundle = Self {
             root,
             files,
@@ -172,7 +216,9 @@ impl Bundle {
                 }
                 Parsed::Plain(text) => {
                     if !id.is_reserved() {
-                        bundle.problems.push(Diagnostic::MissingType { id: id.clone() });
+                        bundle
+                            .problems
+                            .push(Diagnostic::MissingType { id: id.clone() });
                     }
                     bundle.plain.insert(id, text);
                 }
@@ -184,8 +230,16 @@ impl Bundle {
             let typed = concept.relations.iter().map(|r| (r.rel.as_str(), &r.to));
             for (rel, to) in typed.chain(superseded) {
                 let at = bundle.edges.len();
-                bundle.edges.push(Edge { from: concept.id.clone(), rel: rel.to_owned(), to: to.clone() });
-                bundle.outgoing.entry(concept.id.clone()).or_default().push(at);
+                bundle.edges.push(Edge {
+                    from: concept.id.clone(),
+                    rel: rel.to_owned(),
+                    to: to.clone(),
+                });
+                bundle
+                    .outgoing
+                    .entry(concept.id.clone())
+                    .or_default()
+                    .push(at);
                 bundle.incoming.entry(to.clone()).or_default().push(at);
             }
         }
@@ -200,7 +254,11 @@ impl Bundle {
             .concepts
             .values()
             .map(|c| (c.id.clone(), c.text.clone()))
-            .chain(self.plain.iter().map(|(id, text)| (id.clone(), text.clone())))
+            .chain(
+                self.plain
+                    .iter()
+                    .map(|(id, text)| (id.clone(), text.clone())),
+            )
             .collect();
         markdown.insert(id.clone(), text);
         Self::build(self.root.clone(), files, markdown)
@@ -216,7 +274,10 @@ impl Bundle {
 
     /// Current text of a markdown file, with or without frontmatter.
     pub(crate) fn markdown(&self, id: &str) -> Option<&str> {
-        self.concepts.get(id).map(Concept::text).or_else(|| self.plain.get(id).map(String::as_str))
+        self.concepts
+            .get(id)
+            .map(Concept::text)
+            .or_else(|| self.plain.get(id).map(String::as_str))
     }
 
     pub fn concepts(&self) -> impl Iterator<Item = &Concept> {
@@ -246,7 +307,11 @@ impl Bundle {
                 });
             }
         }
-        let pages = self.concepts.values().map(|c| (&c.id, c.body())).chain(self.plain.iter().map(|(id, t)| (id, t.as_str())));
+        let pages = self
+            .concepts
+            .values()
+            .map(|c| (&c.id, c.body()))
+            .chain(self.plain.iter().map(|(id, t)| (id, t.as_str())));
         for (id, body) in pages {
             for target in checked_links(body) {
                 let path = target.split(['#', '?']).next().unwrap_or_default();
@@ -255,7 +320,10 @@ impl Bundle {
                     Resolved::Outside(rel) => self.root.join(rel).exists(),
                 };
                 if !resolves {
-                    out.push(Diagnostic::BrokenLink { id: id.clone(), target: target.to_owned() });
+                    out.push(Diagnostic::BrokenLink {
+                        id: id.clone(),
+                        target: target.to_owned(),
+                    });
                 }
             }
         }
@@ -265,14 +333,20 @@ impl Bundle {
 
     /// What is worth a look but does not break the bundle: relations outside the vocabulary.
     pub fn warnings(&self) -> Vec<Warning> {
-        let world = self.markdown(VOCABULARY).into_iter().flat_map(defined_relations);
+        let world = self
+            .markdown(VOCABULARY)
+            .into_iter()
+            .flat_map(defined_relations);
         let defined: BTreeSet<&str> = CORE_RELATIONS.into_iter().chain(world).collect();
         let mut out: Vec<Warning> = self
             .concepts
             .values()
             .flat_map(|c| c.relations.iter().map(move |r| (c, r)))
             .filter(|(_, r)| !defined.contains(r.rel.as_str()))
-            .map(|(c, r)| Warning::UnknownRelation { id: c.id.clone(), rel: r.rel.clone() })
+            .map(|(c, r)| Warning::UnknownRelation {
+                id: c.id.clone(),
+                rel: r.rel.clone(),
+            })
             .collect();
         out.sort();
         out.dedup();
@@ -288,10 +362,19 @@ impl Bundle {
         }
         let mut hits: Vec<(u8, &Concept)> = Vec::new();
         for c in self.concepts.values() {
-            let fields = [c.title.as_deref().unwrap_or(""), c.description.as_deref().unwrap_or(""), c.body()]
-                .map(str::to_lowercase);
-            if terms.iter().all(|t| fields.iter().any(|f| f.contains(t.as_str()))) {
-                let rank = fields.iter().position(|f| terms.iter().any(|t| f.contains(t.as_str())));
+            let fields = [
+                c.title.as_deref().unwrap_or(""),
+                c.description.as_deref().unwrap_or(""),
+                c.body(),
+            ]
+            .map(str::to_lowercase);
+            if terms
+                .iter()
+                .all(|t| fields.iter().any(|f| f.contains(t.as_str())))
+            {
+                let rank = fields
+                    .iter()
+                    .position(|f| terms.iter().any(|t| f.contains(t.as_str())));
                 hits.push((rank.unwrap_or(2) as u8, c));
             }
         }
@@ -310,22 +393,33 @@ impl Bundle {
     }
 
     pub(crate) fn outgoing(&self, id: &str) -> impl Iterator<Item = &Edge> {
-        self.outgoing.get(id).into_iter().flatten().map(|&at| &self.edges[at])
+        self.outgoing
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|&at| &self.edges[at])
     }
 
     pub(crate) fn incoming(&self, id: &str) -> impl Iterator<Item = &Edge> {
-        self.incoming.get(id).into_iter().flatten().map(|&at| &self.edges[at])
+        self.incoming
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|&at| &self.edges[at])
     }
 }
 
 /// The relation names a vocabulary table defines: the `code` spans in the first and last cell of
 /// each row, the `rel` and its inverse.
 fn defined_relations(text: &str) -> impl Iterator<Item = &str> {
-    let rows = text.lines().filter_map(|line| line.trim().strip_prefix('|'));
+    let rows = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('|'));
     rows.flat_map(|row| {
         let cells: Vec<&str> = row.trim_end_matches('|').split('|').collect();
         let ends = [cells.first(), cells.last()].into_iter().flatten();
-        ends.flat_map(|cell| cell.split('`').skip(1).step_by(2)).collect::<Vec<_>>()
+        ends.flat_map(|cell| cell.split('`').skip(1).step_by(2))
+            .collect::<Vec<_>>()
     })
 }
 
@@ -333,11 +427,17 @@ fn defined_relations(text: &str) -> impl Iterator<Item = &str> {
 fn walk(root: &Path, prefix: &str, files: &mut BTreeSet<ConceptId>) -> io::Result<()> {
     for entry in fs::read_dir(root.join(prefix))? {
         let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
         if name.starts_with('.') {
             continue;
         }
-        let path = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+        let path = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
         if entry.file_type()?.is_dir() {
             walk(root, &path, files)?;
         } else if let Ok(id) = ConceptId::new(&path) {
@@ -381,7 +481,10 @@ struct RawRelation {
 }
 
 fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed {
-    let bad = |error: String| Diagnostic::BadFrontmatter { id: id.clone(), error };
+    let bad = |error: String| Diagnostic::BadFrontmatter {
+        id: id.clone(),
+        error,
+    };
     let (yaml, body_start) = match split_frontmatter(&text) {
         Frontmatter::None => return Parsed::Plain(text),
         Frontmatter::Unterminated => {
@@ -404,7 +507,11 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
     let mut target = |rel: &str, to: &str| match id.resolve(to) {
         Resolved::Inside(to) => Some(to),
         Resolved::Outside(_) => {
-            problems.push(Diagnostic::DanglingRelation { id: id.clone(), rel: rel.into(), to: to.into() });
+            problems.push(Diagnostic::DanglingRelation {
+                id: id.clone(),
+                rel: rel.into(),
+                to: to.into(),
+            });
             None
         }
     };
@@ -412,9 +519,17 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         .theseus
         .relations
         .iter()
-        .filter_map(|r| Some(Relation { rel: r.rel.clone(), to: target(&r.rel, &r.to)? }))
+        .filter_map(|r| {
+            Some(Relation {
+                rel: r.rel.clone(),
+                to: target(&r.rel, &r.to)?,
+            })
+        })
         .collect();
-    let superseded_by = front.superseded_by.as_deref().and_then(|to| target("superseded_by", to));
+    let superseded_by = front
+        .superseded_by
+        .as_deref()
+        .and_then(|to| target("superseded_by", to));
     Parsed::Concept(Box::new(Concept {
         id: id.clone(),
         ty: front.ty,
@@ -437,14 +552,20 @@ enum Frontmatter<'a> {
 }
 
 fn split_frontmatter(text: &str) -> Frontmatter<'_> {
-    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+    let Some(rest) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    else {
         return Frontmatter::None;
     };
     let open = text.len() - rest.len();
     let mut at = 0;
     for line in rest.split_inclusive('\n') {
         if line.trim_end() == "---" {
-            return Frontmatter::Found { yaml: &rest[..at], body_start: open + at + line.len() };
+            return Frontmatter::Found {
+                yaml: &rest[..at],
+                body_start: open + at + line.len(),
+            };
         }
         at += line.len();
     }
@@ -494,7 +615,10 @@ fn checked_links(body: &str) -> Vec<&str> {
 fn is_checked(target: &str) -> bool {
     let path = target.split(['#', '?']).next().unwrap_or_default();
     let relative = !path.is_empty() && !path.starts_with('/') && !target.contains(':');
-    relative && [".md", ".html", ".tla"].iter().any(|ext| path.ends_with(ext))
+    relative
+        && [".md", ".html", ".tla"]
+            .iter()
+            .any(|ext| path.ends_with(ext))
 }
 
 #[cfg(test)]
@@ -506,6 +630,9 @@ mod tests {
         let body = "see [a](a.md) and [b](../b.html#x) and [w](https://x.org/y.md)\n\
                     `[c](c.md)` [d](<d e.md>) [f](f.tla \"title\") [g](#frag) [h](img.png)\n\
                     ```\n[z](z.md)\n```\n";
-        assert_eq!(checked_links(body), ["a.md", "../b.html#x", "d e.md", "f.tla"]);
+        assert_eq!(
+            checked_links(body),
+            ["a.md", "../b.html#x", "d e.md", "f.tla"]
+        );
     }
 }

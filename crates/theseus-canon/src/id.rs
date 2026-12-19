@@ -114,16 +114,31 @@ mod tests {
     #[test]
     fn resolves_relative_to_the_file_directory() {
         let at = id("architecture/overview.md");
-        assert_eq!(at.resolve("../philosophy/charter.md"), Resolved::Inside(id("philosophy/charter.md")));
-        assert_eq!(at.resolve("./tui.md"), Resolved::Inside(id("architecture/tui.md")));
-        assert_eq!(at.resolve("../../spec/Canon.tla"), Resolved::Outside("../spec/Canon.tla".into()));
-        assert_eq!(id("world.md").resolve("philosophy/charter.md"), Resolved::Inside(id("philosophy/charter.md")));
+        assert_eq!(
+            at.resolve("../philosophy/charter.md"),
+            Resolved::Inside(id("philosophy/charter.md"))
+        );
+        assert_eq!(
+            at.resolve("./tui.md"),
+            Resolved::Inside(id("architecture/tui.md"))
+        );
+        assert_eq!(
+            at.resolve("../../spec/Canon.tla"),
+            Resolved::Outside("../spec/Canon.tla".into())
+        );
+        assert_eq!(
+            id("world.md").resolve("philosophy/charter.md"),
+            Resolved::Inside(id("philosophy/charter.md"))
+        );
     }
 
     #[test]
     fn writes_paths_back_relative() {
         let to = id("decisions/b.md");
-        assert_eq!(to.relative_from(&id("architecture/a.md")), "../decisions/b.md");
+        assert_eq!(
+            to.relative_from(&id("architecture/a.md")),
+            "../decisions/b.md"
+        );
         assert_eq!(to.relative_from(&id("decisions/a.md")), "b.md");
         assert_eq!(to.relative_from(&id("log.md")), "decisions/b.md");
     }
