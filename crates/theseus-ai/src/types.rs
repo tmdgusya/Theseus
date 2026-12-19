@@ -207,8 +207,10 @@ impl AssistantMessage {
     }
 }
 
-/// Token counts normalized across providers. `input` excludes cached tokens.
+/// Token counts normalized across providers. `input` excludes cached tokens. A count left out
+/// is zero.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Usage {
     pub input: u64,
     pub output: u64,

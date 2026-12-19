@@ -192,16 +192,18 @@ Message(e) ==
     /\ Shown(e) = Proj(transcript'[seen + 1])
 
 \* AgentEnd: the process exits. A suspended call is still running; otherwise the loop has ended,
-\* or ends now if its end entry has no event of its own (budget, abort before a request).
+\* or ends now if its end entry has no event of its own (budget, abort before a request). The
+\* end of a spend budget shows as "spend": the loop records it as a budget stop.
 \* n is the steering the process handed back (each scenario that steers is one process).
 AgentEnd(e) ==
     /\ IF e.kind = "suspended"
          THEN phase = "executing" /\ e.id \in running /\ ProcessEnd(TRUE)
          ELSE /\ CASE phase = "done" -> UNCHANGED vars
                    [] e.kind = "budget" -> BudgetExhausted
+                   [] e.kind = "spend" -> SpendExhausted
                    [] e.kind = "aborted" -> phase = "requesting" /\ AbortSettle
                    [] OTHER -> FALSE
-              /\ stopReason' = e.kind
+              /\ stopReason' = IF e.kind = "spend" THEN "budget" ELSE e.kind
     /\ returned' = e.n
 
 \* TurnEnd of a turn whose request failed: the loop committed its end. Otherwise it closes the

@@ -4,6 +4,7 @@
 //! knows the write is durable (WAL, `synchronous = FULL`). Append-only rules live in the schema
 //! as triggers.
 
+mod spend;
 mod types;
 
 use std::fmt;
@@ -17,10 +18,11 @@ pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
+    include_str!("schema_v4.sql"),
 ];
 
 #[derive(Debug)]
@@ -105,7 +107,13 @@ impl Ledger {
     // ── executions ──────────────────────────────────────────────────────────────
 
     pub fn create_execution(&self, new: &NewExecution) -> Result<ExecutionId> {
-        self.conn.execute(
+        Ledger::create_execution_in(&self.conn, new)
+    }
+
+    /// [`Ledger::create_execution`] in the caller's transaction on the ledger file, for a crate
+    /// whose own tables there own the execution: the execution and its owner commit together.
+    pub fn create_execution_in(conn: &Connection, new: &NewExecution) -> Result<ExecutionId> {
+        conn.execute(
             "INSERT INTO executions (run_id, code, code_hash, status, origin, plank_set, role, model)
              VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7)",
             params![
@@ -118,7 +126,7 @@ impl Ledger {
                 new.model,
             ],
         )?;
-        Ok(ExecutionId(self.conn.last_insert_rowid()))
+        Ok(ExecutionId(conn.last_insert_rowid()))
     }
 
     pub fn execution(&self, id: ExecutionId) -> Result<Execution> {

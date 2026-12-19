@@ -11,6 +11,8 @@
 (*  - a script can end the loop (Conclude); every call still gets a result *)
 (*  - steering/follow-up messages are never lost (consumed or returned)    *)
 (*  - within the budget (turn count) the loop always ends                  *)
+(*  - a spend budget (tokens, money; shared with every other run) can run  *)
+(*    out at any request step, and the loop ends there without asking      *)
 (*                                                                         *)
 (* Action names match Rust event names 1:1 (basis of trace validation).    *)
 (***************************************************************************)
@@ -106,8 +108,18 @@ ProviderError ==
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
                    turns, aborted, nextId>>
 
+\* The turn budget ran out
 BudgetExhausted ==
     /\ phase = "requesting" /\ ~aborted /\ turns = MaxTurns
+    /\ Finish("budget")
+    /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
+                   turns, aborted, nextId>>
+
+\* A spend budget ran out (a day's, a Task's or a run's tokens or money). What other runs spend
+\* counts too, so for the loop it is the environment's, like a provider error: the meter says so
+\* at the request step, and the loop ends there instead of asking the model
+SpendExhausted ==
+    /\ phase = "requesting" /\ ~aborted
     /\ Finish("budget")
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
                    turns, aborted, nextId>>
@@ -184,7 +196,7 @@ System ==
     \/ CommitResults \/ Conclude
     \/ AbortSettle
 
-Environment == Steer \/ Abort \/ ProviderError
+Environment == Steer \/ Abort \/ ProviderError \/ SpendExhausted
 
 \* Terminal states are intended stopping points (any other stop is caught as a deadlock)
 Terminated == phase = "done" /\ UNCHANGED vars

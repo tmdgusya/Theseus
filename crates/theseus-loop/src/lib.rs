@@ -9,7 +9,8 @@
 //! - after an abort no answer is committed and no call starts, and the calls left get an
 //!   "aborted" result;
 //! - steering messages are consumed into the transcript or handed back, never lost;
-//! - the loop ends within its turn budget.
+//! - the loop ends within its turn budget, and at the request step once its [`Meter`] says a
+//!   spend budget has run out (`SpendExhausted`).
 //!
 //! **Durability.** The loop's state is its [`Transcript`]; nothing else survives a crash. Each step
 //! is derived from what the transcript holds, so [`Agent::run`] on a transcript that already has
@@ -29,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use theseus_ai::{
     AiError, AssistantMessage, CancellationToken, Client, Context, Message, Model, Options,
-    StopReason as AiStop, StreamEvent, ToolCall, ToolCallId, ToolSpec,
+    Pricing, StopReason as AiStop, StreamEvent, ToolCall, ToolCallId, ToolSpec,
 };
 
 pub use render::render;
@@ -109,9 +110,12 @@ pub enum StopReason {
         call: ToolCallId,
         value: Value,
     },
-    /// The turn budget ran out.
+    /// A budget ran out after `turns` turns: the turn budget, or, when `spend` says which, a
+    /// spend budget the [`Meter`] reported (as it described it; the loop never reads it).
     Budget {
         turns: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spend: Option<Value>,
     },
     /// The provider failed. The failed turn is not in the transcript.
     Error {
@@ -206,12 +210,38 @@ impl Transcript for Vec<Entry> {
     }
 }
 
+/// Meters the loop's model requests: told what every request used, and asked before each one
+/// whether a spend budget has run out (AgentLoop.tla `SpendExhausted`). An agent without one is
+/// unmetered.
+pub trait Meter {
+    /// Before a model request. `Some(why)` ends the loop with [`StopReason::Budget`], `why` in it.
+    fn exhausted(&mut self) -> Result<Option<Value>, MeterError>;
+    /// After every model request that went out, before its answer is committed: answered,
+    /// failed or aborted, it was spent.
+    fn spent(&mut self, spent: &Spent<'_>) -> Result<(), MeterError>;
+}
+
+pub type MeterError = Box<dyn std::error::Error + Send + Sync>;
+
+/// One model request, as the loop reports it to its [`Meter`].
+#[derive(Clone, Copy, Debug)]
+pub struct Spent<'a> {
+    /// The turn the request was for, from 1. A request repeated after a crash has the same turn.
+    pub turn: u32,
+    /// What came back: its `usage` and the `model` that answered.
+    pub message: &'a AssistantMessage,
+    /// The model has a price in the catalog, so `usage.cost` is money and not just zero.
+    pub priced: bool,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
     #[error("transcript: {0}")]
     Transcript(Box<dyn std::error::Error + Send + Sync>),
     #[error("executor: {0}")]
     Executor(Box<dyn std::error::Error + Send + Sync>),
+    #[error("meter: {0}")]
+    Meter(MeterError),
 }
 
 /// Messages a user sends to a run in progress. Each is injected after the next commit of tool
@@ -282,6 +312,7 @@ pub struct Agent {
     steering: Steering,
     cancel: CancellationToken,
     subscribers: Vec<Subscriber>,
+    meter: Option<Box<dyn Meter>>,
 }
 
 pub type Subscriber = Box<dyn FnMut(&LoopEvent)>;
@@ -379,7 +410,13 @@ impl Agent {
             steering: Steering::default(),
             cancel: CancellationToken::new(),
             subscribers: Vec::new(),
+            meter: None,
         }
+    }
+
+    /// Meters every model request from now on against `meter`'s budgets.
+    pub fn meter(&mut self, meter: impl Meter + 'static) {
+        self.meter = Some(Box::new(meter));
     }
 
     /// A handle to queue steering messages from elsewhere.
@@ -492,8 +529,15 @@ impl Agent {
             self.commit(transcript, entries, vec![Entry::End(StopReason::Aborted)])?;
             return Ok(None);
         }
-        if turns >= self.config.max_turns {
-            let end = StopReason::Budget { turns };
+        // The turn budget first: a loop out of turns asks its meter nothing.
+        let spend = match &mut self.meter {
+            Some(meter) if turns < self.config.max_turns => {
+                meter.exhausted().map_err(LoopError::Meter)?
+            }
+            _ => None,
+        };
+        if turns >= self.config.max_turns || spend.is_some() {
+            let end = StopReason::Budget { turns, spend };
             self.commit(transcript, entries, vec![Entry::End(end)])?;
             return Ok(None);
         }
@@ -512,6 +556,16 @@ impl Agent {
             tools: vec![run_tool()],
         };
         let message = self.stream(&context, turn).await;
+        if let Some(meter) = &mut self.meter {
+            let priced = self.model.pricing != Pricing::default();
+            meter
+                .spent(&Spent {
+                    turn,
+                    message: &message,
+                    priced,
+                })
+                .map_err(LoopError::Meter)?;
+        }
         // AgentLoop.tla takes no answer once aborted, even one the provider sent in full. The
         // token is the abort: a stream it cut short fails `Aborted`, and one that finished first
         // does not.

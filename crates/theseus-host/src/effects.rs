@@ -350,10 +350,17 @@ pub fn log_correct(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError
     )
 }
 
-/// Budget accounting arrives with the crew layer; until then nothing is limited.
-pub fn budget_remaining(_: &Call<'_>, _: &[Value]) -> Result<Value, ScriptError> {
+/// What is left before a budget binding this execution runs out: today's, and when it answers a
+/// run's tool call, that run's and its Task's. The ledger meters tokens and money; the turn
+/// budget is the loop's own, and wall time and host calls are not capped.
+pub fn budget_remaining(call: &Call<'_>, _: &[Value]) -> Result<Value, ScriptError> {
+    let run = call
+        .ledger
+        .run_of(call.execution.id)
+        .map_err(ledger_error)?;
+    let left = call.ledger.remaining(run).map_err(ledger_error)?;
     Ok(
-        json!({ "tokens": null, "cost": null, "wallTimeMs": null, "turns": null, "hostCalls": null }),
+        json!({ "tokens": left.tokens, "cost": left.cost, "wallTimeMs": null, "turns": null, "hostCalls": null }),
     )
 }
 

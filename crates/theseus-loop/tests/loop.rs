@@ -413,7 +413,13 @@ async fn the_turn_budget_ends_the_loop() {
         .run(&mut transcript, &mut Fake::default(), "go")
         .await
         .unwrap();
-    assert_eq!(out.exit, Exit::Ended(StopReason::Budget { turns: 1 }));
+    assert_eq!(
+        out.exit,
+        Exit::Ended(StopReason::Budget {
+            turns: 1,
+            spend: None
+        })
+    );
     assert_eq!(mock.requests().len(), 1);
 }
 

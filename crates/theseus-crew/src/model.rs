@@ -2,13 +2,17 @@
 //!
 //! A canned-turns file is a JSON array of turns, or `{ "provider": "<name>", "turns": [...] }`
 //! to name the provider the turns stand in for (default `mock`), so tests can tell providers
-//! apart.
+//! apart, with `"pricing": { "input": <USD per MTok>, ... }` to give it a price. A turn's
+//! `"usage": { "input": n, "output": n, "cache_read": n, "cache_write": n }` is what the provider
+//! reports it used.
 
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
-use theseus_ai::{AiError, Catalog, Client, MockApi, MockEnd, MockTurn, Model, ProviderId};
+use theseus_ai::{
+    AiError, Catalog, Client, MockApi, MockEnd, MockTurn, Model, Pricing, ProviderId, Usage,
+};
 use theseus_host::ledger::content_hash;
 
 /// A model ready to call, and the planks that say which one it is.
@@ -35,6 +39,8 @@ struct CannedTurn {
     calls: Vec<CannedCall>,
     /// How the turn ends at the provider, when it does not end normally.
     end: Option<CannedEnd>,
+    /// What the provider reports the turn used; its cost comes from the file's pricing.
+    usage: Option<Usage>,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +66,7 @@ enum CannedFile {
     Turns(Vec<CannedTurn>),
     Named {
         provider: String,
+        pricing: Option<Pricing>,
         turns: Vec<CannedTurn>,
     },
 }
@@ -82,10 +89,14 @@ pub fn canonical_spec(spec: &str, base: &Path) -> Result<String, String> {
 pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Resolved, String> {
     if let Some(file) = spec.strip_prefix("mock:") {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-        let (provider, turns) =
+        let (provider, pricing, turns) =
             match serde_json::from_str(&text).map_err(|e| format!("{file}: canned turns: {e}"))? {
-                CannedFile::Turns(turns) => (None, turns),
-                CannedFile::Named { provider, turns } => (Some(provider), turns),
+                CannedFile::Turns(turns) => (None, None, turns),
+                CannedFile::Named {
+                    provider,
+                    pricing,
+                    turns,
+                } => (Some(provider), pricing, turns),
             };
         let mock = MockApi::new(
             turns
@@ -98,6 +109,7 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
         if let Some(provider) = provider {
             model.provider = ProviderId(provider);
         }
+        model.pricing = pricing.unwrap_or_default();
         return Ok(Resolved {
             client: Client::new().with(mock),
             reference: format!("{}/{}", model.provider, model.id),
@@ -160,6 +172,9 @@ fn canned(turn: usize, t: CannedTurn) -> MockTurn {
             .id
             .unwrap_or_else(|| format!("t{turn}-{}", offset + n + 1));
         out = out.tool_call(id, call.name, call.arguments);
+    }
+    if let Some(usage) = t.usage {
+        out = out.usage(usage);
     }
     match t.end {
         None => out,

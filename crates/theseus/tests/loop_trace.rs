@@ -5,7 +5,8 @@
 //! a provider failure, petitions. Each runs once clean, then once per loop event of each of its
 //! processes with `THESEUS_CRASH_AT` aborting right after that event, and is resumed (its
 //! petitions answered) until the run ends. The binary never steers or aborts a run, so in-process
-//! scenarios drive theseus-loop's `Agent` itself, steering and aborting after chosen events.
+//! scenarios drive theseus-loop's `Agent` itself, steering and aborting after chosen events, and
+//! metering it against a spend budget that runs out.
 //!
 //! With `THESEUS_TRACE_OUT=<file>`, `export_loop_traces` writes each scenario's loop events and
 //! the transcript its run ended with as TLA+ definitions (`TraceNames`, `Traces`, `Durable`) for
@@ -27,7 +28,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::{Value, json};
 use theseus_ai::{AiError, CancellationToken, Client, MockApi, MockEnd, MockTurn};
 use theseus_host::ledger::{EntryKind, Ledger, RunId, RunStatus};
-use theseus_loop::{Agent, Config, Entry, Executed, Executor, RunCall, RunOutput, ToolError};
+use theseus_loop::{
+    Agent, Config, Entry, Executed, Executor, Meter, MeterError, RunCall, RunOutput, Spent,
+    ToolError,
+};
 
 /// Every scenario's turn budget: `MaxTurns` in `spec/AgentLoopTrace.cfg`.
 const MAX_TURNS: u32 = 3;
@@ -314,6 +318,25 @@ struct InProcess {
     turns: Vec<MockTurn>,
     /// After the n-th loop event of this name, the user does this.
     acts: Vec<(&'static str, u32, Act)>,
+    /// A spend budget of this many model requests; `None`: unmetered.
+    spend: Option<u32>,
+}
+
+/// A spend budget counted in requests: it runs out once `allowed` have gone out.
+struct Requests {
+    allowed: u32,
+    spent: u32,
+}
+
+impl Meter for Requests {
+    fn exhausted(&mut self) -> Result<Option<Value>, MeterError> {
+        Ok((self.spent >= self.allowed).then(|| json!({ "requests": self.spent })))
+    }
+
+    fn spent(&mut self, _: &Spent<'_>) -> Result<(), MeterError> {
+        self.spent += 1;
+        Ok(())
+    }
 }
 
 /// Runs `run` calls by their code: `throw` fails, `conclude` ends the loop, anything else
@@ -372,16 +395,19 @@ fn in_process_scenarios() -> Vec<InProcess> {
             name: "steer while a call runs",
             turns: vec![calls(1, &["1", "throw"]), text("noted")],
             acts: vec![("ToolExecutionStart", 1, Steer)],
+            spend: None,
         },
         InProcess {
             name: "steer while the model answers",
             turns: vec![text("hello"), text("noted")],
             acts: vec![("MessageStart", 1, Steer)],
+            spend: None,
         },
         InProcess {
             name: "steering left over at a report",
             turns: vec![calls(1, &["conclude", "never"])],
             acts: vec![("MessageStart", 1, Steer), ("ToolExecutionStart", 1, Steer)],
+            spend: None,
         },
         InProcess {
             name: "steering left over at the budget",
@@ -392,6 +418,7 @@ fn in_process_scenarios() -> Vec<InProcess> {
                 calls(4, &["4"]),
             ],
             acts: vec![("TurnEnd", 3, Steer)],
+            spend: None,
         },
         InProcess {
             name: "steering left over at a provider failure",
@@ -402,32 +429,54 @@ fn in_process_scenarios() -> Vec<InProcess> {
                 })),
             ],
             acts: vec![("TurnEnd", 1, Steer)],
+            spend: None,
         },
         InProcess {
             name: "abort while a call runs",
             turns: vec![calls(1, &["1", "2"])],
             acts: vec![("ToolExecutionStart", 1, Abort)],
+            spend: None,
         },
         InProcess {
             name: "abort while the model streams",
             turns: vec![text("thinking").end(MockEnd::Hang)],
             acts: vec![("MessageUpdate", 1, Abort)],
+            spend: None,
         },
         InProcess {
             name: "abort between turns",
             turns: vec![calls(1, &["1"]), calls(2, &["2"])],
             acts: vec![("TurnEnd", 1, Abort)],
+            spend: None,
         },
         // The provider sends these answers in full after the abort; the loop takes neither.
         InProcess {
             name: "abort after an answer with a call has streamed",
             turns: vec![calls(1, &["1"])],
             acts: vec![("MessageUpdate", 1, Abort)],
+            spend: None,
         },
         InProcess {
             name: "abort after a final answer has streamed",
             turns: vec![text("done")],
             acts: vec![("MessageUpdate", 1, Abort)],
+            spend: None,
+        },
+        InProcess {
+            name: "a spend budget runs out between turns",
+            turns: vec![
+                calls(1, &["1", "throw"]),
+                calls(2, &["2"]),
+                text("never asked"),
+            ],
+            acts: vec![],
+            spend: Some(2),
+        },
+        InProcess {
+            name: "steering left over at a spend budget",
+            turns: vec![calls(1, &["1"]), text("never asked")],
+            acts: vec![("ToolExecutionStart", 1, Steer)],
+            spend: Some(1),
         },
     ]
 }
@@ -448,6 +497,9 @@ fn in_process(s: InProcess) -> Trace {
             ..Config::new("You are traced.", "")
         },
     );
+    if let Some(allowed) = s.spend {
+        agent.meter(Requests { allowed, spent: 0 });
+    }
     let log = Rc::new(RefCell::new(Vec::new()));
     let events = log.clone();
     let steering = agent.steering();
@@ -616,6 +668,9 @@ fn tla_event(e: &Value, ids: &HashMap<String, u32>) -> String {
             if exit["exit"] == "suspended" {
                 kind = "suspended".into();
                 id = number(ids, &exit["call"]);
+            } else if exit.get("spend").is_some() {
+                // A spend budget's end, which AgentLoop tells from the turn budget's.
+                kind = "spend".into();
             } else {
                 kind = exit["reason"].as_str().unwrap().into();
             }

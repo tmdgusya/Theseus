@@ -1,3 +1,4 @@
+mod budget;
 mod helm;
 mod logbook;
 mod print;
@@ -45,6 +46,9 @@ struct Cli {
     /// The World: the Canon bundle Tasks serve, `canon.*` reads, and `crew/` overrides roles in.
     #[arg(long, global = true, default_value = "world")]
     world: PathBuf,
+    /// The ship's configuration; its `[budget]` caps spend (default: config.toml beside the ledger).
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -126,6 +130,12 @@ enum Command {
     Petitions,
     /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N or log/N.
     Why { target: Ref },
+    /// Print the budgets in force and a day's spend against them, by origin, role and model.
+    Budget {
+        /// The day (YYYY-MM-DD, UTC). Default: today.
+        #[arg(long)]
+        date: Option<String>,
+    },
     /// Print the logbook, or seal a day of it into the Canon.
     Log {
         /// Only this day (YYYY-MM-DD, UTC).
@@ -310,6 +320,13 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let Some(dir) = cli.db.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
+    if !matches!(command, Command::Crew { .. }) {
+        let config = cli
+            .config
+            .clone()
+            .unwrap_or_else(|| cli.db.with_file_name("config.toml"));
+        budget::apply(&Ledger::open(&cli.db)?, &config)?;
+    }
     let json_out = matches!(
         &command,
         Command::Run { output, .. } | Command::Resume { output, .. } | Command::Dispatch { output, .. }
@@ -488,6 +505,13 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Why { target } => {
             let ledger = Ledger::open(&cli.db)?;
             print!("{}", why::why(&ledger, &cli.world, target)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Budget { date } => {
+            print!(
+                "{}",
+                budget::report(&Ledger::open(&cli.db)?, date.as_deref())?
+            );
             Ok(ExitCode::SUCCESS)
         }
         Command::Log { date, action: None } => {

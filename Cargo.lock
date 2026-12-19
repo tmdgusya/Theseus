@@ -2994,6 +2994,7 @@ dependencies = [
  "theseus-loop",
  "theseus-tui",
  "tokio",
+ "toml",
 ]
 
 [[package]]

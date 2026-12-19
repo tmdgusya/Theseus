@@ -1,0 +1,173 @@
+//! Budgets and spend for people. The `[budget]` table of the configuration is put in force in the
+//! ledger, where every run, script and reader finds it; `theseus budget` prints a day's spend
+//! against it; `why` and a run's end print what a run spent and which budget stopped it.
+
+use std::fmt::Write as _;
+use std::io::ErrorKind;
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::Value;
+use theseus_host::ledger::{
+    Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
+};
+
+/// The configuration as far as budgets go. Its other tables (`[dreaming]`) are other readers'.
+#[derive(Deserialize)]
+struct Config {
+    budget: Option<Budgets>,
+}
+
+/// Puts the budgets of the configuration at `path` in force. Without the file, or without a
+/// `[budget]` table in it, nothing is capped. The ledger keeps every change and where it came from.
+pub fn apply(ledger: &Ledger, path: &Path) -> Result<(), String> {
+    let shown = path.display();
+    let (budgets, source) = match std::fs::read_to_string(path) {
+        Ok(text) => match toml::from_str::<Config>(&text).map_err(|e| format!("{shown}: {e}"))? {
+            Config {
+                budget: Some(budgets),
+            } => (budgets, shown.to_string()),
+            Config { budget: None } => (Budgets::default(), format!("{shown} has no [budget]")),
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            (Budgets::default(), format!("{shown} does not exist"))
+        }
+        Err(e) => return Err(format!("{shown}: {e}")),
+    };
+    ledger
+        .set_budgets(&budgets, &source)
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `theseus budget`: the budgets in force, then a day's spend against them, by origin, role and
+/// model.
+pub fn report(ledger: &Ledger, day: Option<&str>) -> Result<String, String> {
+    let e = |e: theseus_host::ledger::Error| e.to_string();
+    let day = ledger.day(day).map_err(e)?;
+    let mut out = String::new();
+    match ledger.budgets_set().map_err(e)? {
+        Some(set) => {
+            let b = set.budgets;
+            let _ = writeln!(
+                out,
+                "budgets  daily {} · task {} · run {}",
+                cap(&b.daily),
+                cap(&b.task),
+                cap(&b.run)
+            );
+            let _ = writeln!(out, "         set {} from {}", set.at, set.source);
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "budgets  none: nothing is capped (set them in [budget] of the configuration)"
+            );
+        }
+    }
+    let spent = ledger.spend(SpendOf::Day(Some(&day))).map_err(e)?;
+    let _ = writeln!(out, "{day} (UTC)  spent {}", spend(&spent));
+    if day == ledger.day(None).map_err(e)? {
+        let left = ledger.remaining(None).map_err(e)?;
+        let _ = writeln!(out, "         left today {}", remaining(&left));
+    }
+    for group in [SpendGroup::Origin, SpendGroup::Role, SpendGroup::Model] {
+        let rows = ledger.spend_by(Some(&day), group).map_err(e)?;
+        if rows.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "by {group}");
+        let width = rows
+            .iter()
+            .map(|(k, _)| k.chars().count())
+            .max()
+            .unwrap_or(0);
+        for (key, s) in rows {
+            let _ = writeln!(out, "  {key:<width$}  {}", spend(&s));
+        }
+    }
+    Ok(out)
+}
+
+/// A spend in a line: tokens (split when more than input was spent), money, requests.
+pub fn spend(s: &Spend) -> String {
+    let t = &s.tokens;
+    let mut parts = vec![
+        format!("in {}", grouped(t.input)),
+        format!("out {}", grouped(t.output)),
+    ];
+    if t.cache_read > 0 || t.cache_write > 0 {
+        parts.push(format!(
+            "cache {}r/{}w",
+            grouped(t.cache_read),
+            grouped(t.cache_write)
+        ));
+    }
+    let money = match (s.cost, s.unpriced) {
+        (_, 0) => format!("${:.4}", s.cost),
+        (c, n) if c > 0.0 => format!("${c:.4} + {n} unpriced"),
+        _ => "cost unknown (no price)".into(),
+    };
+    format!(
+        "{} tokens ({}) · {money} · {} request{}",
+        grouped(t.total()),
+        parts.join(" · "),
+        s.requests,
+        if s.requests == 1 { "" } else { "s" }
+    )
+}
+
+/// The tokens of each request in a line: `turn 1: 250 · turn 2: 250`.
+pub fn requests(rows: &[SpendRow]) -> String {
+    rows.iter()
+        .map(|r| match r.by {
+            Spender::Turn { turn, .. } => format!("turn {turn}: {}", grouped(r.tokens.total())),
+            Spender::Call { execution, seq } => {
+                format!("{execution}#{seq}: {}", grouped(r.tokens.total()))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Why a run stopped for budget: the spend budget the meter reported, or its turns.
+pub fn stopped(turns: u64, spend: Option<&Value>) -> String {
+    match spend {
+        None => format!("the turn budget ran out after {turns} turns"),
+        Some(v) => match serde_json::from_value::<Overrun>(v.clone()) {
+            Ok(over) => format!("{over}, after {turns} turns"),
+            Err(_) => format!("a spend budget ran out after {turns} turns: {v}"),
+        },
+    }
+}
+
+fn cap(c: &Cap) -> String {
+    match (c.tokens, c.cost) {
+        (None, None) => "none".into(),
+        (Some(t), None) => format!("{} tokens", grouped(t)),
+        (None, Some(m)) => format!("${m:.2}"),
+        (Some(t), Some(m)) => format!("{} tokens or ${m:.2}", grouped(t)),
+    }
+}
+
+fn remaining(r: &Remaining) -> String {
+    match (r.tokens, r.cost) {
+        (None, None) => "unlimited".into(),
+        (Some(t), None) => format!("{} tokens", grouped(t)),
+        (None, Some(m)) => format!("${m:.4}"),
+        (Some(t), Some(m)) => format!("{} tokens · ${m:.4}", grouped(t)),
+    }
+}
+
+/// `1234567` as `1,234,567`.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}

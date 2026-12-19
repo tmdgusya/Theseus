@@ -291,7 +291,8 @@ interface Task { id: TaskId; title: string; serves: ConceptId; status: string; p
 type Change = { op: \"create\" | \"update\"; id: ConceptId; text: string } | { op: \"deprecate\"; id: ConceptId; supersededBy: ConceptId };
 interface Edit { old: string; new: string }
 interface ShResult { code: number | null; stdout: string; stderr: string; timedOut: boolean }
-interface Budget { tokens: number | null; cost: number | null; wallTimeMs: number | null; turns: number | null; hostCalls: number | null } // null: unlimited
+// What is left before a budget runs out: tokens and USD across today's, your run's and your Task's budgets. null: not capped.
+interface Budget { tokens: number | null; cost: number | null; wallTimeMs: number | null; turns: number | null; hostCalls: number | null }
 ";
 
 /// The host-api plank: a hash of the declarations `grant` shows the model.

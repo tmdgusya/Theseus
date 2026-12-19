@@ -11,16 +11,16 @@ use serde_json::{Value, json};
 use theseus_ai::CancellationToken;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    Attempt, EntryKind, ExecutionId, Grade, Ledger, NewRun, NewTask, Orders, Origin, PlankSet, Run,
-    RunId, RunStatus, Status, Task, TaskId, TaskStatus,
+    Attempt, EntryKind, ExecutionId, Grade, Ledger, NewRun, NewSpend, NewTask, Orders, Origin,
+    PlankSet, Run, RunId, RunStatus, Spender, Status, Task, TaskId, TaskStatus, Tokens,
 };
 use theseus_host::{
     Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
     host_api_hash, servable,
 };
 use theseus_loop::{
-    Agent, Config, Entry, Executed, Executor, Exit, RunCall, RunOutput, StopReason, ToolError,
-    Transcript,
+    Agent, Config, Entry, Executed, Executor, Exit, Meter, MeterError, RunCall, RunOutput, Spent,
+    StopReason, ToolError, Transcript,
 };
 
 use crate::model::{Resolved, canonical_spec, resolve};
@@ -442,6 +442,10 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     let mut agent = Agent::new(resolved.client, resolved.model, config);
     let observer = setup.observer.clone();
     agent.subscribe(move |event| observer(Signal::Loop { run: run_id, event }));
+    agent.meter(LedgerMeter {
+        ledger: Ledger::open(&setup.db).map_err(fail)?,
+        run: run_id,
+    });
     let prompt = briefing(&ledger, &task, canon.as_deref())?;
     let mut executor = HostExecutor {
         engine,
@@ -519,6 +523,38 @@ pub fn settle(setup: &Setup, ledger: &Ledger, task: TaskId) -> Result<(), Failur
         at = t.parent;
     }
     Ok(())
+}
+
+/// A run's model requests, metered in the ledger: each is a spend row of the run's turn, and the
+/// loop stops for budget once a budget binding the run (its own, its Task's, the day's) ran out.
+struct LedgerMeter {
+    ledger: Ledger,
+    run: RunId,
+}
+
+impl Meter for LedgerMeter {
+    fn exhausted(&mut self) -> Result<Option<Value>, MeterError> {
+        Ok(self.ledger.overrun(Some(self.run))?.map(|o| json!(o)))
+    }
+
+    fn spent(&mut self, s: &Spent<'_>) -> Result<(), MeterError> {
+        let (u, m) = (&s.message.usage, &s.message.model);
+        self.ledger.record_spend(&NewSpend {
+            by: Spender::Turn {
+                run: self.run,
+                turn: s.turn,
+            },
+            model: format!("{}/{}", m.provider, m.id),
+            tokens: Tokens {
+                input: u.input,
+                output: u.output,
+                cache_read: u.cache_read,
+                cache_write: u.cache_write,
+            },
+            cost: s.priced.then_some(u.cost.total),
+        })?;
+        Ok(())
+    }
 }
 
 /// A run's transcript, in the ledger's append-only `session_entries`.

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use theseus_ai::{Message, ToolCallId};
 use theseus_crew::{Crew, CrewEvent, Role, Tally};
-use theseus_host::ledger::{DispatchDecision, Ledger, Petition, TaskId};
+use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, TaskId};
 use theseus_host::{declarations, host_api_hash};
 use theseus_loop::{Exit, LoopEvent, StopReason};
 
@@ -83,7 +83,9 @@ pub fn ending(exit: &Exit) -> String {
             )
         }
         Exit::Ended(StopReason::Stop) => "the model stopped without a report".into(),
-        Exit::Ended(StopReason::Budget { turns }) => format!("the turn budget ({turns}) ran out"),
+        Exit::Ended(StopReason::Budget { turns, spend }) => {
+            crate::budget::stopped(u64::from(*turns), spend.as_ref())
+        }
         Exit::Ended(StopReason::Error { error }) => error.to_string(),
         Exit::Ended(StopReason::Aborted) => "aborted".into(),
         Exit::Suspended { call } => format!("{call} waits for the sovereign"),
@@ -173,6 +175,11 @@ pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
             println!("■ {run} ended: the model stopped without a report")
         }
         Exit::Ended(_) => println!("■ {run} ended: {}", ending(exit)),
+    }
+    if let Ok(spent) = ledger.spend(SpendOf::Run(run))
+        && spent.requests > 0
+    {
+        println!("  spent {}", crate::budget::spend(&spent));
     }
 }
 

@@ -200,6 +200,8 @@ The cache hit rate also depends on this invariant.
 - The provider owns auth. Order: `CredentialStore` (OS keyring) → environment variables → ambient (local providers need no auth). OAuth subscription providers plug into the same trait.
 - `Usage { input, output, cache_read, cache_write, cost: Cost, cost_source: Reported | Estimated }`.
   If the provider reports cost, that value is used; otherwise it is estimated from catalog prices. The budget hook uses this value.
+- **Metering.** Every model request that goes out is one append-only `spend` row in the Ledger, written by whoever made it: the loop's `Meter` for a run's turn (answered, failed or aborted), the caller of a host call such as a dream's `model.ask`. The Ledger stamps origin and role from the run or execution, so spend is attributed run → Task, origin, role and the model that answered. Cost is recorded only when the model has a price; otherwise it is unknown, not zero.
+- **Budgets.** `[budget]` in the ship's configuration (`.theseus/config.toml` beside the Ledger) caps tokens and USD per UTC day, per Task (all its runs) and per run. The Ledger keeps every change with its source. Before each request the loop asks its meter; once a binding budget has run out the run ends with `StopReason::Budget { turns, spend }`, `spend` naming the budget (`AgentLoop.tla` `SpendExhausted`). `budget.remaining()` returns what is left of the tightest binding budget.
 - Retries: 429 and 5xx are retried with exponential backoff. The `retry-after` header is honored.
   **Provider fallback** (the next candidate for the same alias) is a policy of the upper layer (`theseus-crew`), not this layer.
 

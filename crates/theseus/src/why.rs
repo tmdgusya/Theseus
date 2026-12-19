@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use theseus_crew::Failure;
 use theseus_host::canon::{Canon, ThreadEnd};
-use theseus_host::ledger::{ExecutionId, JournalState, Ledger, Ref, Run, Task};
+use theseus_host::ledger::{ExecutionId, JournalState, Ledger, Ref, Run, SpendOf, Task};
 
+use crate::budget;
 use crate::print::short_model;
 
 pub fn why(ledger: &Ledger, world: &Path, target: Ref) -> Result<String, Failure> {
@@ -229,6 +230,7 @@ impl Why<'_> {
             };
             self.field(depth, "outcome", text);
         }
+        self.spend(depth, SpendOf::Execution(id), &id.to_string())?;
         let Some((run_id, call)) = self.ledger.call_of(id).map_err(err)? else {
             if let Some(d) = self.ledger.dispatch_by_gate(id).map_err(err)? {
                 self.field(
@@ -267,6 +269,7 @@ impl Why<'_> {
                 short_model(&run.model)
             ),
         );
+        self.spend(depth, SpendOf::Run(run_id), &run_id.to_string())?;
         let spec = run
             .plank_set
             .0
@@ -274,9 +277,32 @@ impl Why<'_> {
             .map_or_else(String::new, |s| format!(" · role-spec {s}"));
         self.field(depth, "role", format!("{}{spec}", run.role));
         self.attempts(&run, depth)?;
+        self.spend(depth, SpendOf::Task(run.task), &run.task.to_string())?;
         let task = self.ledger.task(run.task).map_err(err)?;
         let world = run.world.map_or_else(|| self.world.clone(), PathBuf::from);
         self.task(&task, depth, &world)
+    }
+
+    /// What `of` spent and, but for a Task's many runs, request by request; nothing when it made
+    /// no request.
+    fn spend(&mut self, depth: usize, of: SpendOf<'_>, name: &str) -> Result<(), Failure> {
+        let total = self.ledger.spend(of).map_err(err)?;
+        if total.requests == 0 {
+            return Ok(());
+        }
+        let each = match of {
+            SpendOf::Task(_) => String::new(),
+            _ => format!(
+                "\n{}",
+                budget::requests(&self.ledger.spend_rows(of).map_err(err)?)
+            ),
+        };
+        self.field(
+            depth,
+            "spend",
+            format!("{name}: {}{each}", budget::spend(&total)),
+        );
+        Ok(())
     }
 
     /// Which model of its role's chain a run was, and the attempts before it.
@@ -482,6 +508,13 @@ fn ended(run: &Run) -> String {
                 error["kind"].as_str().unwrap_or("?")
             )
         }
+        ("budget", _) => format!(
+            "ended (budget: {})",
+            budget::stopped(
+                stop["turns"].as_u64().unwrap_or_default(),
+                stop.get("spend")
+            )
+        ),
         ("concluded", _) => match stop.pointer("/value/report/status").and_then(Value::as_str) {
             Some(status) => format!("ended (concluded, reported {status})"),
             None => "ended (concluded)".into(),

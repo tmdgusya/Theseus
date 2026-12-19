@@ -390,3 +390,161 @@ pub struct Dispatch {
     pub gate: Option<ExecutionId>,
     pub at: String,
 }
+
+// ── spend and budgets ───────────────────────────────────────────────────────────────────────
+
+id_type!(SpendId, "spend");
+
+/// Tokens a model request used, as the provider reported them. `input` excludes cached tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Tokens {
+    /// What counts against a token budget: every token, cached ones included.
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+}
+
+/// Who made a model request, and so whose budgets it spends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spender {
+    /// Turn `turn` (from 1) of a run's agent loop.
+    Turn { run: RunId, turn: u32 },
+    /// Host call `seq` of an execution, such as a dream's `model.ask`. When the execution answers
+    /// a run's tool call, the request spends that run's budgets too.
+    Call { execution: ExecutionId, seq: Seq },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewSpend {
+    pub by: Spender,
+    /// The model that answered, `provider/id`.
+    pub model: String,
+    pub tokens: Tokens,
+    /// USD. `None`: the model has no price, so the cost is unknown rather than zero.
+    pub cost: Option<f64>,
+}
+
+/// One recorded request. The ledger stamped `origin`, `role` and `run` from the run or execution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpendRow {
+    pub id: SpendId,
+    pub at: String,
+    pub by: Spender,
+    /// The run whose budgets the request spent, if any.
+    pub run: Option<RunId>,
+    pub origin: Origin,
+    pub role: String,
+    pub model: String,
+    pub tokens: Tokens,
+    pub cost: Option<f64>,
+}
+
+/// What some requests spent together.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Spend {
+    pub requests: u64,
+    pub tokens: Tokens,
+    /// USD, over the requests whose model has a price.
+    pub cost: f64,
+    /// Requests whose model has no price: `cost` leaves them out.
+    pub unpriced: u64,
+}
+
+/// Whose requests to add up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpendOf<'a> {
+    /// A UTC day, `YYYY-MM-DD`; `None`: today.
+    Day(Option<&'a str>),
+    /// Every run of the Task.
+    Task(TaskId),
+    Run(RunId),
+    /// The requests the execution's own host calls made.
+    Execution(ExecutionId),
+}
+
+// How `Ledger::spend_by` splits a day's spend.
+string_enum!(SpendGroup { Origin = "origin", Role = "role", Model = "model" });
+
+/// A cap on spend. A `None` field caps nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Cap {
+    pub tokens: Option<u64>,
+    /// USD.
+    pub cost: Option<f64>,
+}
+
+/// What a UTC day may spend across everything, what one Task may spend over all its runs, and
+/// what one run may spend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Budgets {
+    pub daily: Cap,
+    pub task: Cap,
+    pub run: Cap,
+}
+
+/// The budgets in force and where they came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetsSet {
+    pub budgets: Budgets,
+    pub at: String,
+    /// What set them, e.g. the configuration file.
+    pub source: String,
+}
+
+string_enum!(Scope { Daily = "daily", Task = "task", Run = "run" });
+
+/// A budget that ran out: which one, and the measure that reached its cap.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Overrun {
+    pub budget: Scope,
+    #[serde(flatten)]
+    pub measure: Measure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "measure", rename_all = "snake_case")]
+pub enum Measure {
+    Tokens {
+        limit: u64,
+        spent: u64,
+    },
+    /// USD.
+    Cost {
+        limit: f64,
+        spent: f64,
+    },
+}
+
+impl fmt::Display for Overrun {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.measure {
+            Measure::Tokens { limit, spent } => write!(
+                f,
+                "the {} token budget ran out: {spent} of {limit} tokens spent",
+                self.budget
+            ),
+            Measure::Cost { limit, spent } => write!(
+                f,
+                "the {} cost budget ran out: ${spent:.4} of ${limit:.4} spent",
+                self.budget
+            ),
+        }
+    }
+}
+
+/// What can still be spent before the first budget that applies runs out. `None`: nothing caps it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Remaining {
+    pub tokens: Option<u64>,
+    /// USD.
+    pub cost: Option<f64>,
+}
