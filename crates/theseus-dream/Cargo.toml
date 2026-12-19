@@ -1,0 +1,28 @@
+[package]
+name = "theseus-dream"
+description = "Dreaming: when Theseus sleeps (spec/Dreaming.tla), what it does asleep (replay, abstract, rehearse, anticipate), and the morning report it always ends with."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+theseus-ai = { path = "../theseus-ai" }
+theseus-canon = { path = "../theseus-canon" }
+theseus-host = { path = "../theseus-host" }
+theseus-ledger = { path = "../theseus-ledger" }
+theseus-loop = { path = "../theseus-loop" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+oxc = { version = "0.163", features = ["ast_visit"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+toml = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

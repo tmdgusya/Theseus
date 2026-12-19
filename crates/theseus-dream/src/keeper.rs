@@ -1,0 +1,440 @@
+//! The keeper: ticks the scheduler against the clock and the ledger, applies a finished dream once
+//! nobody sails, and runs the dream when [`should_sleep`](crate::should_sleep) says so.
+//!
+//! The scheduler's state is shared with a [`KeeperHandle`], through which the TUI and the
+//! Dispatcher report who is aboard. Every spec action, from either side, is applied under one
+//! lock: the spec's interleaving, made literal. A dream does its work outside the lock and takes
+//! it only to step; if the user or a Crew came aboard meanwhile, `DreamStep` and `Wake` are no
+//! longer enabled and the dream yields, keeping its phase for the next sleep.
+//!
+//! The keeper holds SQLite connections across awaits, so its futures are not `Send`: run it on a
+//! current-thread runtime or a `LocalSet`, as the `theseus` binary runs its loop.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use chrono::{DateTime, Local, Utc};
+use theseus_ai::CancellationToken;
+use theseus_canon::Canon;
+use theseus_ledger::Ledger;
+use tokio::sync::Notify;
+
+use crate::DreamError;
+use crate::anticipate::{Anticipate, NoRehearsal};
+use crate::clock::{Clock, NotNow, Refused, next_alarm};
+use crate::config::DreamConfig;
+use crate::habits::Abstract;
+use crate::night::{Night, PhaseEnd};
+use crate::replay::Replay;
+use crate::spec::{Action, Mode, Phase, Vars};
+use crate::step::{Mind, Step};
+use crate::store::{Current, Cut, CutReason, DreamRecord, Sailor, Store, Yield, stamp};
+use crate::view::LedgerView;
+
+/// Gives the scheduled sleep that follows a given one.
+pub type Rearm = Arc<dyn Fn(DateTime<Utc>) -> DateTime<Utc> + Send + Sync>;
+
+/// Applies what a finished dream staged (SelfImprove.tla decides what may be applied). It runs
+/// under the scheduler's lock, only while nobody sails, so keep it short.
+pub trait Applier {
+    fn apply(&mut self, record: &DreamRecord, store: &Store) -> Result<(), DreamError>;
+}
+
+/// The default: a dream's briefings and procedure candidates go live by being marked applied.
+pub struct MarkApplied;
+
+impl Applier for MarkApplied {
+    fn apply(&mut self, _: &DreamRecord, _: &Store) -> Result<(), DreamError> {
+        Ok(())
+    }
+}
+
+struct Inner {
+    clock: Clock,
+    /// Cancelled when someone comes aboard during a dream.
+    preempt: CancellationToken,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    wake: Notify,
+    stop: AtomicBool,
+    rearm: Rearm,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What one keeper step did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stepped {
+    /// Theseus stayed awake.
+    Awake,
+    /// A dream ran to its report and Theseus woke.
+    Woke(Box<DreamRecord>),
+    /// The dream gave way at this phase; it resumes there at the next sleep.
+    Yielded(Phase),
+}
+
+/// How the TUI, the Dispatcher and the user's commands reach the keeper.
+#[derive(Clone)]
+pub struct KeeperHandle {
+    shared: Arc<Shared>,
+}
+
+impl KeeperHandle {
+    /// Applies `a` at `now`: time passes first, then the action. Someone coming aboard also
+    /// interrupts a dream in progress.
+    pub fn act(&self, now: DateTime<Utc>, a: Action) -> Result<(), Refused> {
+        let mut inner = self.shared.lock();
+        inner.clock.advance(now, &*self.shared.rearm);
+        inner.clock.apply(a)?;
+        if matches!(a, Action::UserArrive | Action::CrewStart) {
+            inner.preempt.cancel();
+        }
+        drop(inner);
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    /// The sovereign is at the helm. A dream in progress yields.
+    pub fn user_arrived(&self) {
+        let _ = self.act(Utc::now(), Action::UserArrive);
+    }
+
+    pub fn user_left(&self) {
+        let _ = self.act(Utc::now(), Action::UserLeave);
+    }
+
+    /// The Dispatcher asks before it launches a Crew. Refused when enough experience has piled
+    /// up: Theseus sleeps first. A dream in progress yields to the Crew.
+    pub fn crew_start(&self) -> Result<(), Refused> {
+        self.act(Utc::now(), Action::CrewStart)
+    }
+
+    pub fn crew_ended(&self) {
+        let _ = self.act(Utc::now(), Action::CrewEnd);
+    }
+
+    /// A Voyage closed: enough experience on its own.
+    pub fn voyage_closed(&self) {
+        let pressure = self.shared.lock().clock.constants.pressure;
+        let _ = self.act(Utc::now(), Action::Experience { finished: pressure });
+    }
+
+    /// `/dream now`.
+    pub fn dream_now(&self) -> Result<(), NotNow> {
+        self.dream_now_at(Utc::now())
+    }
+
+    pub fn dream_now_at(&self, now: DateTime<Utc>) -> Result<(), NotNow> {
+        let mut inner = self.shared.lock();
+        inner.clock.advance(now, &*self.shared.rearm);
+        inner.clock.dream_now()?;
+        drop(inner);
+        self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    /// `/dream off`. A dream in progress goes straight to its report.
+    pub fn dream_off(&self) {
+        let _ = self.act(Utc::now(), Action::Off);
+    }
+
+    /// `/dream on`.
+    pub fn dream_on(&self) {
+        let _ = self.act(Utc::now(), Action::On);
+    }
+
+    /// The scheduler as it stands.
+    pub fn clock(&self) -> Clock {
+        self.shared.lock().clock.clone()
+    }
+
+    /// Ends [`DreamKeeper::run`] after its current step.
+    pub fn stop(&self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.shared.wake.notify_one();
+    }
+}
+
+pub struct DreamKeeper {
+    shared: Arc<Shared>,
+    night: Night,
+    applier: Box<dyn Applier>,
+    /// When the last dream woke, and how many waking executions had finished since then at the
+    /// last look: the baseline for new experience.
+    last_wake: Option<String>,
+    seen: u64,
+}
+
+fn elapsed(from: &str, now: DateTime<Utc>) -> Option<u64> {
+    let from = DateTime::parse_from_rfc3339(from).ok()?.with_timezone(&Utc);
+    u64::try_from((now - from).num_seconds()).ok()
+}
+
+impl DreamKeeper {
+    /// Opens the keeper on the ledger at `ledger` and the World at `world`. The scheduler starts
+    /// from what the records say: the user aboard (the spec's `Init`), time and experience since
+    /// the last dream, a finished dream not yet applied, a dream that yielded and its phase.
+    pub fn open(
+        ledger: &Path,
+        world: &Path,
+        config: DreamConfig,
+        now: DateTime<Utc>,
+    ) -> Result<DreamKeeper, DreamError> {
+        let mut constants = config.constants()?;
+        let time = config.time;
+        let rearm: Rearm = Arc::new(move |t| next_alarm(t, time, &Local));
+        let ledger_conn = Ledger::open(ledger)?;
+        let store = Store::open(ledger)?;
+        let view = LedgerView::open(ledger)?;
+        let last_wake = store.last_wake()?;
+        let current = store.current()?;
+        if let Some(c) = &current {
+            // A dream keeps the budget it has spent, even if the setting shrank since.
+            constants.cap = constants.cap.max(c.spent);
+        }
+        let seen = view.finished_after(last_wake.as_deref())?;
+        let mut vars = Vars::init(&constants);
+        vars.since = last_wake
+            .as_deref()
+            .and_then(|w| elapsed(w, now))
+            .map_or(constants.gap, |s| s.min(constants.gap));
+        vars.pressure = u32::try_from(seen)
+            .unwrap_or(u32::MAX)
+            .min(constants.pressure);
+        vars.staged = store.staged()?.is_some();
+        vars.plank = store.applied_count()? % 2 == 1;
+        vars.off = !config.enabled || store.off()?;
+        vars.phase = current.as_ref().map(|c| c.phase);
+        vars.spent = current.as_ref().map_or(0, |c| c.spent);
+        let since_wake = last_wake
+            .as_deref()
+            .and_then(|w| DateTime::parse_from_rfc3339(w).ok())
+            .map_or(now, |w| w.with_timezone(&Utc));
+        let mut alarm_at = rearm(since_wake);
+        if alarm_at <= now {
+            vars.alarm = true;
+            while alarm_at <= now {
+                alarm_at = rearm(alarm_at);
+            }
+        }
+        let clock = Clock {
+            constants,
+            vars,
+            at: now,
+            alarm_at,
+        };
+        let mut steps: BTreeMap<Phase, Box<dyn Step>> = BTreeMap::new();
+        for step in [
+            Box::new(Replay) as Box<dyn Step>,
+            Box::new(Abstract),
+            Box::new(NoRehearsal),
+            Box::new(Anticipate),
+        ] {
+            steps.insert(step.phase(), step);
+        }
+        Ok(DreamKeeper {
+            shared: Arc::new(Shared {
+                inner: Mutex::new(Inner {
+                    clock,
+                    preempt: CancellationToken::new(),
+                }),
+                wake: Notify::new(),
+                stop: AtomicBool::new(false),
+                rearm,
+            }),
+            night: Night {
+                ledger: ledger_conn,
+                store,
+                view,
+                world: std::fs::canonicalize(world)?,
+                mind: None,
+                steps,
+                config,
+            },
+            applier: Box::new(MarkApplied),
+            last_wake,
+            seen,
+        })
+    }
+
+    /// The model the dream thinks with. Without one, Replay writes the evidence without a reading.
+    pub fn with_mind(mut self, mind: Mind) -> Self {
+        self.night.mind = Some(mind);
+        self
+    }
+
+    /// Replaces the step of its phase: how the fantasy and self-improvement crates plug in
+    /// Rehearse. Report cannot be replaced.
+    pub fn with_step(mut self, step: Box<dyn Step>) -> Result<Self, DreamError> {
+        if step.phase() == Phase::Report {
+            return Err(DreamError::NoStep(Phase::Report));
+        }
+        self.night.steps.insert(step.phase(), step);
+        Ok(self)
+    }
+
+    pub fn with_applier(mut self, applier: Box<dyn Applier>) -> Self {
+        self.applier = applier;
+        self
+    }
+
+    pub fn handle(&self) -> KeeperHandle {
+        KeeperHandle {
+            shared: self.shared.clone(),
+        }
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.night.store
+    }
+
+    /// Ticks until [`KeeperHandle::stop`]: every `dreaming.tick`, and at once when the handle
+    /// reports a change.
+    pub async fn run(mut self) -> Result<(), DreamError> {
+        let mut every = tokio::time::interval(self.night.config.tick);
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            if self.shared.stop.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            tokio::select! {
+                _ = every.tick() => {}
+                _ = self.shared.wake.notified() => {}
+            }
+            if self.shared.stop.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            self.step(Utc::now()).await?;
+        }
+    }
+
+    /// One tick at `now`: new waking experience from the ledger, time, the alarm; then `Apply`
+    /// if a finished dream waits and nobody sails, and `FallAsleep` and the dream if it can.
+    pub async fn step(&mut self, now: DateTime<Utc>) -> Result<Stepped, DreamError> {
+        let finished = self.night.view.finished_after(self.last_wake.as_deref())?;
+        let fresh = finished.saturating_sub(self.seen);
+        self.seen = finished;
+        let asleep = {
+            let shared = self.shared.clone();
+            let mut inner = shared.lock();
+            inner.clock.advance(now, &*shared.rearm);
+            if fresh > 0 {
+                let finished = u32::try_from(fresh).unwrap_or(u32::MAX);
+                let _ = inner.clock.apply(Action::Experience { finished });
+            }
+            if self.night.store.off()? != inner.clock.vars.off {
+                self.night.store.set_off(inner.clock.vars.off)?;
+            }
+            if inner.clock.enabled(Action::Apply) {
+                if let Some(run) = self.night.store.staged()? {
+                    let record = self
+                        .night
+                        .store
+                        .record(run)?
+                        .ok_or_else(|| DreamError::Call(format!("no record of {run}")))?;
+                    self.applier.apply(&record, &self.night.store)?;
+                    self.night.store.applied(run, &stamp(now))?;
+                }
+                inner.clock.apply(Action::Apply)?;
+            }
+            if inner.clock.apply(Action::FallAsleep).is_ok() {
+                inner.preempt = CancellationToken::new();
+            }
+            inner.clock.vars.mode == Mode::Dreaming
+        };
+        if asleep {
+            self.dream(now).await
+        } else {
+            Ok(Stepped::Awake)
+        }
+    }
+
+    /// The dream itself, from wherever it stands until it wakes or yields.
+    async fn dream(&mut self, now: DateTime<Utc>) -> Result<Stepped, DreamError> {
+        let canon = Canon::open(&self.night.world)?;
+        let (preempt, cap) = {
+            let inner = self.shared.lock();
+            (inner.preempt.clone(), inner.clock.constants.cap)
+        };
+        let mut current = self.night.open(&canon, now, cap)?;
+        loop {
+            let vars = self.shared.lock().clock.vars.clone();
+            let phase = vars.phase.unwrap_or(Phase::Replay);
+            if vars.mode != Mode::Dreaming {
+                return self.gave_way(&mut current, &vars);
+            }
+            if phase == Phase::Report {
+                let record = self.night.report(&canon, &current, now)?;
+                let shared = self.shared.clone();
+                let mut inner = shared.lock();
+                if inner.clock.vars.mode != Mode::Dreaming {
+                    continue;
+                }
+                self.night.store.wake(&record)?;
+                inner.clock.apply(Action::Wake)?;
+                self.last_wake = Some(record.woke_at.clone());
+                self.seen = self.night.view.finished_after(self.last_wake.as_deref())?;
+                return Ok(Stepped::Woke(Box::new(record)));
+            }
+            let run_it = vars.spent < cap && !vars.off;
+            let cost = if run_it {
+                match self
+                    .night
+                    .run_phase(&canon, &current, phase, &preempt)
+                    .await?
+                {
+                    PhaseEnd::Yielded => continue,
+                    PhaseEnd::Done { cost } => cost,
+                }
+            } else {
+                0
+            };
+            let shared = self.shared.clone();
+            let mut inner = shared.lock();
+            if inner.clock.vars.mode != Mode::Dreaming {
+                continue;
+            }
+            inner.clock.apply(Action::DreamStep { cost })?;
+            let now_at = inner.clock.vars.phase.unwrap_or(Phase::Report);
+            let skipped_from = if run_it { phase.next() } else { phase };
+            if now_at == Phase::Report && skipped_from != Phase::Report {
+                let reason = if inner.clock.vars.off {
+                    CutReason::Off
+                } else {
+                    CutReason::Budget
+                };
+                current.cut.extend(skipped_from.and_rest().map(|p| Cut {
+                    phase: p,
+                    what: format!("{p} did not run"),
+                    reason,
+                }));
+            }
+            current.phase = now_at;
+            current.spent = inner.clock.vars.spent;
+            self.night.store.save_current(&current)?;
+        }
+    }
+
+    fn gave_way(&mut self, current: &mut Current, vars: &Vars) -> Result<Stepped, DreamError> {
+        let phase = vars.phase.unwrap_or(current.phase);
+        current.yields.push(Yield {
+            at: stamp(Utc::now()),
+            phase,
+            to: if vars.user {
+                Sailor::User
+            } else {
+                Sailor::Crew
+            },
+        });
+        self.night.store.save_current(current)?;
+        Ok(Stepped::Yielded(phase))
+    }
+}
