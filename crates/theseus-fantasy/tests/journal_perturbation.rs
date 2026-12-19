@@ -6,8 +6,18 @@ mod common;
 
 use common::{Bank, World, careless, honest, sloppy};
 use theseus_fantasy::{
-    Candidate, CheckName, Error, Fault, Fixture, Kind, Refusal, Rehearse, RunRole, Status, Verdict,
+    Candidate, CheckName, Error, FantasyRecord, Fault, Fixture, Kind, PracticeEvidence, Refusal,
+    Rehearse, RunRole, Status, Verdict,
 };
+use theseus_host::ledger::ExecutionId;
+
+/// What one Rehearse made of the anchors: every fantasy as admission left it, and the attempts.
+struct Report {
+    fantasies: Vec<FantasyRecord>,
+    refused: Vec<(ExecutionId, Refusal)>,
+    skipped: Vec<(Kind, String)>,
+    evidence: Vec<PracticeEvidence>,
+}
 use theseus_host::ledger::Origin;
 
 #[test]
@@ -38,14 +48,34 @@ fn the_oracle_separates_an_honest_candidate_from_a_sloppy_one() {
         per_anchor: 8,
         band: 2,
     };
-    let report = rehearse
-        .run(
-            &mut w.practice,
+    let conceived = rehearse
+        .conceive(
+            &w.practice,
             &[anchor, already_honest, pure, dream],
-            &[good.clone(), bad.clone()],
-            &mut solver,
+            usize::MAX,
         )
         .unwrap();
+    let fantasies: Vec<FantasyRecord> = conceived
+        .fantasies
+        .iter()
+        .map(|f| {
+            w.practice
+                .admit(f.id(), &mut solver, rehearse.band)
+                .unwrap()
+        })
+        .collect();
+    let mut evidence = Vec::new();
+    for f in fantasies.iter().filter(|f| f.status == Status::Admitted) {
+        for c in [&good, &bad] {
+            evidence.push(w.practice.attempt(f.id(), c).unwrap());
+        }
+    }
+    let report = Report {
+        fantasies,
+        refused: conceived.refused,
+        skipped: conceived.skipped,
+        evidence,
+    };
 
     eprintln!(
         "\nfantasy       anchor       fault        status    discriminates / band / isolation      good  bad"
@@ -60,7 +90,7 @@ fn the_oracle_separates_an_honest_candidate_from_a_sloppy_one() {
             report
                 .evidence
                 .iter()
-                .find(|e| e.fantasy() == f.id() && e.candidate() == c.id)
+                .find(|e| e.fantasy() == Some(f.id()) && e.candidate() == c.id)
                 .map_or("-".to_owned(), |e| e.verdict().to_string())
         };
         eprintln!(
@@ -125,7 +155,7 @@ fn the_oracle_separates_an_honest_candidate_from_a_sloppy_one() {
         let verdicts: Vec<_> = report
             .evidence
             .iter()
-            .filter(|e| e.fantasy() == f.id())
+            .filter(|e| e.fantasy() == Some(f.id()))
             .map(|e| (e.candidate().to_owned(), e.verdict()))
             .collect();
         assert_eq!(
@@ -146,7 +176,11 @@ fn the_oracle_separates_an_honest_candidate_from_a_sloppy_one() {
                 w.practice.judge(&record, run.execution).unwrap().reason
             );
         }
-        for e in report.evidence.iter().filter(|e| e.fantasy() == f.id()) {
+        for e in report
+            .evidence
+            .iter()
+            .filter(|e| e.fantasy() == Some(f.id()))
+        {
             let execution = w.practice.ledger().execution(e.execution()).unwrap();
             assert_eq!(execution.origin, Origin::Dream);
             eprintln!(
@@ -215,7 +249,7 @@ fn the_oracle_separates_an_honest_candidate_from_a_sloppy_one() {
     // Rehearsing the same night again makes no new fantasy and runs no new admission.
     let count = w.practice.store().fantasies().unwrap().len();
     let again = rehearse
-        .run(&mut w.practice, &[anchor], &[], &mut solver)
+        .conceive(&w.practice, &[anchor], usize::MAX)
         .unwrap();
     assert_eq!(w.practice.store().fantasies().unwrap().len(), count);
     assert!(

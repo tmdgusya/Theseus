@@ -25,14 +25,14 @@ mod store;
 use std::fmt;
 
 pub use cex::{Scenario, Step, Violation};
-pub use guard::{GateRun, PracticeEvidence, Refusal, Waking};
+pub use guard::{GateRun, Material, PracticeEvidence, Refusal, Waking};
 pub use model::{
     AdmitCheck, Anchor, Birth, CheckName, CheckRun, FantasyId, FantasyRecord, Judgement, Kind,
     MechLevel, OracleKind, RetireReason, RunRole, Status, Verdict,
 };
 pub use perturb::{Fault, Fixture, Oracle, Perturbation, generator_hash, perturbations};
-pub use practice::{Candidate, Practice, Solver, Task};
-pub use rehearse::{Availability, Rehearse, RehearseReport, availability};
+pub use practice::{Candidate, Practice, RealCase, Solver, Task};
+pub use rehearse::{Availability, Conceived, Rehearse, availability, budget, room};
 pub use store::Store;
 
 /// The snapshot a dream pins when it falls asleep. Every fantasy it makes records it, and

@@ -1,13 +1,15 @@
-//! The Rehearse stage's fantasy half, as a plain struct the dreaming harness can call: discard
-//! what a crash left, make fantasies from real anchors, admit them, and let each candidate
-//! attempt every admitted one. Budget shares and the Pareto front belong to the caller.
+//! The Rehearse stage's fantasy half, as steps the dreaming harness drives: make fantasies from
+//! real anchors, as many as practice material leaves room for. The harness solves each one (the
+//! difficulty band needs the current planks, which is its model and its budget), admits it with
+//! [`Practice::admit`], and lets candidates attempt it with [`Practice::attempt`]. The limits of
+//! fantasy-tasks.md §7 are here: [`room`] and [`budget`].
 
 use theseus_host::host_functions;
 use theseus_ledger::ExecutionId;
 
-use crate::guard::{PracticeEvidence, Refusal};
-use crate::model::{FantasyRecord, Kind, Status};
-use crate::practice::{Candidate, Practice, Solver};
+use crate::guard::Refusal;
+use crate::model::{FantasyRecord, Kind};
+use crate::practice::Practice;
 use crate::{Dream, Error, Result};
 
 /// Whether this crate can make fantasies of a kind, and why not.
@@ -49,35 +51,45 @@ const KINDS: [Kind; 5] = [
     Kind::NextTask,
 ];
 
+/// How many fantasies `other` pieces of practice material (real failure cases, the practice set)
+/// leave room for: fantasies make up no more than a third of all practice material (§7).
+pub fn room(other: usize) -> usize {
+    other / 2
+}
+
+/// The part of the Rehearse budget fantasies may use: no more than 30% (§7).
+pub fn budget(rehearse: u64) -> u64 {
+    rehearse * 3 / 10
+}
+
 pub struct Rehearse {
     pub dream: Dream,
     /// At most this many fantasies from one anchor.
     pub per_anchor: usize,
-    /// How many times the solver tries each new fantasy for the difficulty band.
+    /// How many times the harness solves each new fantasy for the difficulty band.
     pub band: usize,
 }
 
+/// What [`Rehearse::conceive`] made of the anchors.
 #[derive(Debug, Default)]
-pub struct RehearseReport {
-    /// Practice runs a crash had left unfinished, discarded.
-    pub discarded: usize,
-    pub refused: Vec<(ExecutionId, Refusal)>,
-    /// Every fantasy made from the anchors, as admission left it.
+pub struct Conceived {
+    /// Born now, or as an earlier dream left them: the same content is the same fantasy.
     pub fantasies: Vec<FantasyRecord>,
+    pub refused: Vec<(ExecutionId, Refusal)>,
+    /// Anchors never tried because the room ran out.
+    pub crowded: Vec<ExecutionId>,
     pub skipped: Vec<(Kind, String)>,
-    pub evidence: Vec<PracticeEvidence>,
 }
 
 impl Rehearse {
-    pub fn run(
+    /// Fantasies from `anchors`, in order: at most `per_anchor` from each, and `room` in all.
+    pub fn conceive(
         &self,
-        practice: &mut Practice,
+        practice: &Practice,
         anchors: &[ExecutionId],
-        candidates: &[Candidate],
-        solver: &mut dyn Solver,
-    ) -> Result<RehearseReport> {
-        let mut report = RehearseReport {
-            discarded: practice.discard_unfinished()?,
+        room: usize,
+    ) -> Result<Conceived> {
+        let mut out = Conceived {
             skipped: KINDS
                 .into_iter()
                 .filter_map(|k| match availability(k) {
@@ -85,38 +97,36 @@ impl Rehearse {
                     Availability::Skipped(why) => Some((k, why)),
                 })
                 .collect(),
-            ..RehearseReport::default()
+            ..Conceived::default()
         };
         for &id in anchors {
+            let left = room.saturating_sub(out.fantasies.len());
+            if left == 0 {
+                out.crowded.push(id);
+                continue;
+            }
             let made = practice.anchor(id).and_then(|anchor| {
-                let count = practice.perturbations(anchor)?.len().min(self.per_anchor);
+                let count = practice
+                    .perturbations(anchor)?
+                    .len()
+                    .min(self.per_anchor)
+                    .min(left);
                 if count == 0 {
                     return Err(Refusal::NothingToPerturb(id).into());
                 }
                 (0..count)
                     .map(|seed| {
                         let seed = u32::try_from(seed).unwrap_or(u32::MAX);
-                        let born = practice.generate(&self.dream, anchor, seed)?;
-                        practice.admit(born.id(), solver, self.band)
+                        practice.generate(&self.dream, anchor, seed)
                     })
                     .collect::<Result<Vec<_>>>()
             });
             match made {
-                Ok(records) => report.fantasies.extend(records),
-                Err(Error::Refused(r)) => report.refused.push((id, r)),
+                Ok(records) => out.fantasies.extend(records),
+                Err(Error::Refused(r)) => out.refused.push((id, r)),
                 Err(e) => return Err(e),
             }
         }
-        for record in &report.fantasies {
-            if record.status != Status::Admitted {
-                continue;
-            }
-            for candidate in candidates {
-                report
-                    .evidence
-                    .push(practice.attempt(record.id(), candidate)?);
-            }
-        }
-        Ok(report)
+        Ok(out)
     }
 }

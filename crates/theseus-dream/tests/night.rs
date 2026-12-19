@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -12,8 +13,8 @@ use serde_json::{Value, json};
 use theseus_ai::{Client, MockApi, MockTurn, Usage};
 use theseus_dream::spec::{Action, Mode, Phase};
 use theseus_dream::{
-    Cut, CutReason, DreamConfig, DreamKeeper, DreamRecord, KeeperHandle, Mind, Outcome, Sailor,
-    Step, StepEnd, StepFuture, Stepped, Store, TEND,
+    Applier, Cut, CutReason, Cx, Done, DreamConfig, DreamError, DreamKeeper, DreamRecord,
+    KeeperHandle, Mind, Outcome, Sailor, Step, StepEnd, StepFuture, Stepped, Store, TEND,
 };
 use theseus_host::script::ScriptError;
 use theseus_host::{Completion, Report, ReportStatus, RunOutcome};
@@ -762,6 +763,73 @@ impl Step for Switch {
             }))
         })
     }
+}
+
+/// An applier the yard floods under once: it journals the landing, then fails the first time.
+struct Flaky {
+    tries: Rc<Cell<u32>>,
+    landed: Rc<Cell<u32>>,
+}
+
+impl Applier for Flaky {
+    fn role(&self) -> &str {
+        "shipwright"
+    }
+
+    fn apply(&mut self, cx: &mut Cx<'_>, _: &DreamRecord) -> Result<Done, DreamError> {
+        let landed = self.landed.clone();
+        cx.call("yard.land", &json!({}), |_| {
+            landed.set(landed.get() + 1);
+            Ok(json!(true))
+        })?;
+        self.tries.set(self.tries.get() + 1);
+        if self.tries.get() == 1 {
+            return Err(DreamError::Call("the yard is flooded".into()));
+        }
+        Ok(Done {
+            summary: json!({ "line": "Landed what the dream staged." }),
+            cut: Vec::new(),
+        })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_apply_that_fails_runs_again_and_does_nothing_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world(dir.path());
+    let path = dir.path().join("ledger.db");
+    let ledger = Ledger::open(&path).unwrap();
+    seed(&ledger);
+    let (_, mind) = mock_mind(8);
+    let now = Utc::now();
+    let tries = Rc::new(Cell::new(0));
+    let landed = Rc::new(Cell::new(0));
+    let mut keeper = DreamKeeper::open(&path, &world, config(2_000_000), now)
+        .unwrap()
+        .with_mind(mind)
+        .with_applier(Box::new(Flaky {
+            tries: tries.clone(),
+            landed: landed.clone(),
+        }));
+    let record = woke(dream_now(&mut keeper, now).await);
+
+    assert!(keeper.step(now).await.is_err());
+    assert_eq!(keeper.store().staged().unwrap(), Some(record.run));
+    let apply = ledger.call_execution(record.run, "apply").unwrap().unwrap();
+    assert_eq!(ledger.execution(apply).unwrap().status, Status::Running);
+
+    assert_eq!(keeper.step(now).await.unwrap(), Stepped::Awake);
+    assert_eq!(keeper.store().staged().unwrap(), None);
+    assert_eq!((tries.get(), landed.get()), (2, 1));
+    let x = ledger.execution(apply).unwrap();
+    assert_eq!((x.status, x.origin), (Status::Done, Origin::Dream));
+    let line = ledger
+        .logbook(None)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.text == "Landed what the dream staged.")
+        .expect("the applier's line is in the night watch");
+    assert!(line.dream && line.cites.contains(&Ref::Exec(apply)));
 }
 
 #[tokio::test(flavor = "current_thread")]

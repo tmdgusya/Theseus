@@ -5,7 +5,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use theseus_ledger::{ExecutionId, Ledger};
 
-use crate::guard::{PracticeEvidence, Refusal};
+use crate::guard::{Material, PracticeEvidence, Refusal};
 use crate::model::{AdmitCheck, Anchor, Birth, FantasyId, FantasyRecord, RetireReason, Status};
 use crate::{Error, Result};
 
@@ -14,6 +14,11 @@ const SCHEMA: &str = include_str!("schema.sql");
 /// The run id every practice run carries: the `dream/` id space, then the fantasy it practiced.
 pub(crate) fn practice_run_id(fantasy: &FantasyId) -> String {
     format!("dream/{fantasy}")
+}
+
+/// The run id of a practice run on a real failure case: `dream/real/exec/N#SEQ`.
+pub(crate) fn real_run_id(anchor: &Anchor) -> String {
+    format!("dream/real/{anchor}")
 }
 
 pub struct Store {
@@ -167,10 +172,16 @@ impl Store {
     /// still admitted.
     pub(crate) fn record_rehearsal(&self, e: &PracticeEvidence) -> Result<()> {
         let tx = self.write()?;
-        let status = status_of(&tx, &e.fantasy)?;
+        let Material::Fantasy(fantasy) = &e.material else {
+            return Err(Error::Invalid(format!(
+                "{}: {} is not a fantasy",
+                e.execution, e.material
+            )));
+        };
+        let status = status_of(&tx, fantasy)?;
         if status != Status::Admitted {
             return Err(Refusal::NotAdmitted {
-                fantasy: e.fantasy.clone(),
+                fantasy: fantasy.clone(),
                 status,
             }
             .into());
@@ -179,7 +190,7 @@ impl Store {
             "INSERT INTO rehearsals (fantasy_id, candidate_id, execution_id, verdict, oracle_hash)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
-                e.fantasy.as_str(),
+                fantasy.as_str(),
                 e.candidate,
                 e.execution.0,
                 e.verdict.as_str(),
@@ -188,6 +199,56 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Binds an attempt to the real failure case it practiced.
+    pub(crate) fn record_real_rehearsal(&self, e: &PracticeEvidence) -> Result<()> {
+        let Material::Real(anchor) = &e.material else {
+            return Err(Error::Invalid(format!(
+                "{}: {} is not a real failure case",
+                e.execution, e.material
+            )));
+        };
+        self.conn.execute(
+            "INSERT INTO real_rehearsals (anchor_execution, anchor_seq, candidate_id, execution_id,
+               verdict, oracle_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                anchor.execution.0,
+                anchor.seq,
+                e.candidate,
+                e.execution.0,
+                e.verdict.as_str(),
+                e.oracle_hash
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The rehearsal a practice run recorded, fantasy or real failure case: the evidence it is.
+    pub fn rehearsal(&self, execution: ExecutionId) -> Result<Option<PracticeEvidence>> {
+        let fantasy = self
+            .conn
+            .query_row(
+                "SELECT fantasy_id, candidate_id, execution_id, verdict, oracle_hash FROM rehearsals
+                 WHERE execution_id = ?1",
+                [execution.0],
+                |row| Ok(evidence(row)),
+            )
+            .optional()?
+            .transpose()?;
+        if fantasy.is_some() {
+            return Ok(fantasy);
+        }
+        self.conn
+            .query_row(
+                "SELECT anchor_execution, anchor_seq, candidate_id, execution_id, verdict,
+                   oracle_hash FROM real_rehearsals WHERE execution_id = ?1",
+                [execution.0],
+                |row| Ok(real_evidence(row)),
+            )
+            .optional()?
+            .transpose()
     }
 
     /// The attempts at a fantasy, oldest first.
@@ -222,7 +283,8 @@ impl Store {
     pub(crate) fn unfinished_practice_runs(&self) -> Result<Vec<ExecutionId>> {
         let mut stmt = self.conn.prepare(
             "SELECT id FROM executions
-             WHERE status = 'running' AND origin = 'dream' AND run_id LIKE 'dream/fantasy/%'
+             WHERE status = 'running' AND origin = 'dream'
+               AND (run_id LIKE 'dream/fantasy/%' OR run_id LIKE 'dream/real/%')
              ORDER BY id",
         )?;
         let ids = stmt
@@ -299,10 +361,23 @@ fn record(row: &Row) -> Result<FantasyRecord> {
 
 fn evidence(row: &Row) -> Result<PracticeEvidence> {
     Ok(PracticeEvidence {
-        fantasy: parse(row, 0)?,
+        material: Material::Fantasy(parse(row, 0)?),
         candidate: row.get(1)?,
         execution: ExecutionId(row.get(2)?),
         verdict: parse(row, 3)?,
         oracle_hash: row.get(4)?,
+    })
+}
+
+fn real_evidence(row: &Row) -> Result<PracticeEvidence> {
+    Ok(PracticeEvidence {
+        material: Material::Real(Anchor {
+            execution: ExecutionId(row.get(0)?),
+            seq: row.get(1)?,
+        }),
+        candidate: row.get(2)?,
+        execution: ExecutionId(row.get(3)?),
+        verdict: parse(row, 4)?,
+        oracle_hash: row.get(5)?,
     })
 }

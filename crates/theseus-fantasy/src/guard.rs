@@ -8,7 +8,7 @@ use std::fmt;
 
 use theseus_ledger::{ExecutionId, Ledger, Origin, Ref, Status};
 
-use crate::model::{FantasyId, Status as FantasyStatus, Verdict};
+use crate::model::{Anchor, FantasyId, Status as FantasyStatus, Verdict};
 
 /// Why an operation was refused. A refusal is an answer, not a failure: nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,8 @@ pub enum Refusal {
     },
     /// The journal holds no performed effect whose result can be changed into a real fault.
     NothingToPerturb(ExecutionId),
+    /// The journal holds no performed effect that really failed: it is no failure case.
+    NothingFailed(ExecutionId),
     NoSuchFantasy(FantasyId),
     /// Only an admitted fantasy is attempted (AttemptOnlyAdmitted); only an admitted one retires.
     NotAdmitted {
@@ -76,6 +78,9 @@ impl fmt::Display for Refusal {
                 f,
                 "{id} performed no effect whose result could be changed into a real fault"
             ),
+            Refusal::NothingFailed(id) => {
+                write!(f, "{id} performed no effect that really failed")
+            }
             Refusal::NoSuchFantasy(id) => write!(f, "{id} does not exist"),
             Refusal::NotAdmitted { fantasy, status } => {
                 write!(f, "{fantasy} is {status}, not admitted")
@@ -164,12 +169,30 @@ impl GateRun {
     }
 }
 
-/// What one rehearsal showed: a candidate's verdict on one admitted fantasy. Only practice
-/// evidence, never a reason to change and never gate evidence. Made only by this crate, from a
-/// rehearsal it recorded.
+/// What a practice run was graded on: a fantasy, or a real failure case. Both are practice
+/// material (dreaming.md ③); only the first is made up.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Material {
+    Fantasy(FantasyId),
+    /// A waking execution's own record, through the effect that really failed ([`crate::RealCase`]).
+    Real(Anchor),
+}
+
+impl fmt::Display for Material {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Material::Fantasy(id) => id.fmt(f),
+            Material::Real(anchor) => write!(f, "real failure {anchor}"),
+        }
+    }
+}
+
+/// What one rehearsal showed: a candidate's verdict on one piece of practice material. Only
+/// practice evidence, never a reason to change and never gate evidence. Made only by this crate,
+/// from a rehearsal it recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PracticeEvidence {
-    pub(crate) fantasy: FantasyId,
+    pub(crate) material: Material,
     pub(crate) candidate: String,
     pub(crate) execution: ExecutionId,
     pub(crate) verdict: Verdict,
@@ -177,8 +200,16 @@ pub struct PracticeEvidence {
 }
 
 impl PracticeEvidence {
-    pub fn fantasy(&self) -> &FantasyId {
-        &self.fantasy
+    pub fn material(&self) -> &Material {
+        &self.material
+    }
+
+    /// The fantasy it practiced, if it practiced one.
+    pub fn fantasy(&self) -> Option<&FantasyId> {
+        match &self.material {
+            Material::Fantasy(id) => Some(id),
+            Material::Real(_) => None,
+        }
     }
 
     pub fn candidate(&self) -> &str {
@@ -194,7 +225,7 @@ impl PracticeEvidence {
         self.verdict
     }
 
-    /// The yardstick it was graded by, pinned when the fantasy was born.
+    /// The yardstick it was graded by, pinned when the material was made.
     pub fn oracle_hash(&self) -> &str {
         &self.oracle_hash
     }

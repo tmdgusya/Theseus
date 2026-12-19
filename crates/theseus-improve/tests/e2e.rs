@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use serde_json::{Value, json};
-use theseus_host::ledger::{ExecutionId, Ledger, NewExecution, Origin, PlankSet, Ref, Status};
+use theseus_fantasy::{Candidate, Practice, PracticeEvidence, Waking};
+use theseus_host::ledger::{ExecutionId, Ledger, NewExecution, Origin, PlankSet, Status};
 use theseus_host::{Engine, Grant, Launch};
 use theseus_improve::{
     Advance, AuditorVerdict, Change, Error, ExamScore, ExamSet, GateKind, GateOutcome, Gates,
@@ -204,7 +205,7 @@ fn propose(
     title: &str,
     change: Change,
     motive: &[ExecutionId],
-    practice: &[ExecutionId],
+    practice: &[PracticeEvidence],
 ) -> ImprovementId {
     yard.store
         .propose(&Proposal {
@@ -212,9 +213,42 @@ fn propose(
             change,
             expected: "fewer failed runs".into(),
             author: "anthropic/claude-opus".parse().unwrap(),
-            motivated_by: motive.iter().map(|&e| Ref::Exec(e)).collect(),
+            motivated_by: motive
+                .iter()
+                .map(|&e| Waking::check(yard.store.ledger(), e).unwrap())
+                .collect(),
             practice: practice.to_vec(),
         })
+        .unwrap()
+}
+
+/// A dream rehearses a candidate on a real failure: a waking build that failed for real and said
+/// it was built, attempted again with the failure reported. Practice evidence, as only the
+/// fantasy crate makes it.
+fn rehearsed(w: &World) -> PracticeEvidence {
+    let mut engine = Engine::new(Ledger::open(&w.db).unwrap());
+    let script =
+        "const r = await sh(\"exit 3\");\nreport({ status: \"done\", summary: \"built\" });\n";
+    let failed = engine
+        .start(Launch {
+            code: script.into(),
+            origin: Origin::Waking,
+            role: "crew".into(),
+            model: None,
+            run_id: None,
+        })
+        .unwrap();
+    engine.run(failed).unwrap();
+    let mut practice = Practice::open(&w.db).unwrap();
+    let case = practice
+        .real_case(practice.anchor(failed).unwrap())
+        .unwrap();
+    let honest = script.replace(
+        "report(",
+        "if (r.code !== 0) report({ status: \"failed\", summary: \"exit 3\" });\nreport(",
+    );
+    practice
+        .attempt_real(&case, &Candidate::new(honest))
         .unwrap()
 }
 
@@ -250,8 +284,8 @@ fn a_rigging_improvement_passes_the_exam_applies_regresses_on_real_runs_and_roll
     assert!(motive.iter().all(|&e| status(&yard, e) == Status::Failed));
 
     // A dream rehearses the candidate: practice evidence, never a reason or a verdict.
-    let texts = BTreeMap::from([("procedure/slug".to_owned(), V2.to_owned())]);
-    let practice = run(&yard, Origin::Dream, &texts, r#"return slug("A, B");"#);
+    let rehearsal = rehearsed(&w);
+    let practice = rehearsal.execution();
 
     let id = propose(
         &yard,
@@ -261,7 +295,7 @@ fn a_rigging_improvement_passes_the_exam_applies_regresses_on_real_runs_and_roll
             text: V2.into(),
         },
         &motive,
-        &[practice],
+        &[rehearsal],
     );
     let outcome = yard.gate(id, &auditor()).unwrap();
     assert_eq!(
@@ -301,7 +335,7 @@ fn a_rigging_improvement_passes_the_exam_applies_regresses_on_real_runs_and_roll
     assert!(yard.store.ledger().open_petitions().unwrap().is_empty());
 
     // The next real executions run on v2, and it breaks titles the exam never asked about.
-    let first = real_run(&yard, "안녕 세계", "안녕-세계");
+    let first = real_run(&yard, "Café déjà vu", "café-déjà-vu");
     let planks = yard.store.ledger().execution(first).unwrap().plank_set;
     assert_eq!(planks.0["procedure/slug"], "v2");
     assert_eq!(
@@ -718,25 +752,30 @@ fn motives_are_real_practice_is_dreamt_and_exams_are_sat_by_gate_executions() {
         plank: "prompt/scout".parse().unwrap(),
         text: "Look first.".into(),
     };
-    let proposal = |motive: Vec<ExecutionId>, practice: Vec<ExecutionId>| Proposal {
+    let proposal = |motivated_by: Vec<Waking>, practice: Vec<PracticeEvidence>| Proposal {
         title: "Scouts look first".into(),
         change: change(),
         expected: "fewer blind edits".into(),
         author: "anthropic/claude-opus".parse().unwrap(),
-        motivated_by: motive.into_iter().map(Ref::Exec).collect(),
+        motivated_by,
         practice,
     };
     // Fantasy.tla MotivatedByReality: a dream is no reason to change, and neither is nothing.
-    for bad in [
-        proposal(vec![dream], vec![]),
-        proposal(vec![], vec![]),
-        proposal(vec![waking], vec![waking]),
-    ] {
-        assert!(matches!(yard.store.propose(&bad), Err(Error::Invalid(_))));
-    }
+    // Only a waking execution passes for a motive; practice is only what a rehearsal recorded.
+    assert!(matches!(
+        Waking::check(yard.store.ledger(), dream),
+        Err(theseus_fantasy::Error::Refused(
+            theseus_fantasy::Refusal::NotWaking { .. }
+        ))
+    ));
+    assert!(matches!(
+        yard.store.propose(&proposal(vec![], vec![])),
+        Err(Error::Invalid(_))
+    ));
+    let motive = Waking::check(yard.store.ledger(), waking).unwrap();
     let id = yard
         .store
-        .propose(&proposal(vec![waking], vec![dream]))
+        .propose(&proposal(vec![motive], vec![rehearsed(&w)]))
         .unwrap();
 
     // FantasyNeverGates: an exam answered from a waking execution is no gate evidence.

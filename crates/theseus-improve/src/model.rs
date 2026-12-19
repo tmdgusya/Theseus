@@ -8,6 +8,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use theseus_fantasy::{PracticeEvidence, Waking};
 use theseus_ledger::{ExecutionId, PetitionId, Ref};
 
 use crate::Error;
@@ -305,8 +306,23 @@ impl Change {
     }
 }
 
-/// What Theseus proposes. Fantasy.tla: the motive is real executions (`waking`), never empty;
-/// practice evidence is dream executions; gate evidence comes later and only from exam runs.
+/// What Theseus proposes. Fantasy.tla, in the types: the motive is real executions, never empty,
+/// and only a [`Waking`] is one; practice evidence is what a rehearsal recorded, and only the
+/// fantasy crate makes a [`PracticeEvidence`]; gate evidence comes later and only from exam runs.
+///
+/// An execution id is no practice evidence, and no motive:
+///
+/// ```compile_fail,E0308
+/// fn practice(p: &mut theseus_improve::Proposal, run: theseus_ledger::ExecutionId) {
+///     p.practice.push(run);
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// fn motive(p: &mut theseus_improve::Proposal, run: theseus_ledger::ExecutionId) {
+///     p.motivated_by.push(run);
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proposal {
     pub title: String,
@@ -315,10 +331,10 @@ pub struct Proposal {
     pub expected: String,
     /// The model that wrote the candidate.
     pub author: ModelRef,
-    /// `exec/N` or `exec/N#SEQ` refs into waking executions. At least one.
-    pub motivated_by: Vec<Ref>,
-    /// Dream executions it was rehearsed on. May be empty.
-    pub practice: Vec<ExecutionId>,
+    /// The real executions that motivated it. At least one.
+    pub motivated_by: Vec<Waking>,
+    /// What rehearsing it showed. May be empty.
+    pub practice: Vec<PracticeEvidence>,
 }
 
 /// Success over a set of finished real executions.

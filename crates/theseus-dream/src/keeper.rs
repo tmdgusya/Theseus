@@ -29,7 +29,7 @@ use crate::habits::Abstract;
 use crate::night::{Night, PhaseEnd};
 use crate::replay::Replay;
 use crate::spec::{Action, Mode, Phase, Vars};
-use crate::step::{Mind, Step};
+use crate::step::{Cx, Done, Mind, Step};
 use crate::store::{Current, Cut, CutReason, DreamRecord, Sailor, Store, Yield, stamp};
 use crate::view::LedgerView;
 
@@ -37,17 +37,26 @@ use crate::view::LedgerView;
 pub type Rearm = Arc<dyn Fn(DateTime<Utc>) -> DateTime<Utc> + Send + Sync>;
 
 /// Applies what a finished dream staged (SelfImprove.tla decides what may be applied). It runs
-/// under the scheduler's lock, only while nobody sails, so keep it short.
+/// in the dream's own `apply` execution, so what it does can be journaled there ([`Cx::call`]),
+/// and the lines its summary holds go to the night watch, as a phase's do. It runs under the
+/// scheduler's lock, only while nobody sails, so keep it short.
 pub trait Applier {
-    fn apply(&mut self, record: &DreamRecord, store: &Store) -> Result<(), DreamError>;
+    /// The crew role the `apply` execution runs as; it signs what the applier writes.
+    fn role(&self) -> &str;
+    /// `cx.earlier` holds what each phase of the dream reported.
+    fn apply(&mut self, cx: &mut Cx<'_>, record: &DreamRecord) -> Result<Done, DreamError>;
 }
 
 /// The default: a dream's briefings and procedure candidates go live by being marked applied.
 pub struct MarkApplied;
 
 impl Applier for MarkApplied {
-    fn apply(&mut self, _: &DreamRecord, _: &Store) -> Result<(), DreamError> {
-        Ok(())
+    fn role(&self) -> &str {
+        "navigator"
+    }
+
+    fn apply(&mut self, _: &mut Cx<'_>, _: &DreamRecord) -> Result<Done, DreamError> {
+        Ok(Done::default())
     }
 }
 
@@ -340,7 +349,7 @@ impl DreamKeeper {
                         .store
                         .record(run)?
                         .ok_or_else(|| DreamError::Call(format!("no record of {run}")))?;
-                    self.applier.apply(&record, &self.night.store)?;
+                    self.night.apply(self.applier.as_mut(), &record)?;
                     self.night.store.applied(run, &stamp(now))?;
                 }
                 inner.clock.apply(Action::Apply)?;

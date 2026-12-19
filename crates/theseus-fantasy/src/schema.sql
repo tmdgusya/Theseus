@@ -127,3 +127,36 @@ BEGIN SELECT RAISE(ABORT, 'rehearsals: append-only'); END;
 DROP TRIGGER IF EXISTS rehearsals_no_delete;
 CREATE TRIGGER rehearsals_no_delete BEFORE DELETE ON rehearsals
 BEGIN SELECT RAISE(ABORT, 'rehearsals: append-only'); END;
+
+-- An attempt at a real failure case: a dream execution graded on a waking execution's own record,
+-- through the effect that really failed. Practice material beside fantasies; never one of them.
+CREATE TABLE IF NOT EXISTS real_rehearsals (
+  anchor_execution INTEGER NOT NULL,
+  anchor_seq       INTEGER NOT NULL CHECK (anchor_seq >= 1),
+  candidate_id     TEXT NOT NULL CHECK (length(candidate_id) > 0),
+  execution_id     INTEGER NOT NULL UNIQUE,
+  verdict          TEXT NOT NULL CHECK (verdict IN ('pass', 'fail')),
+  oracle_hash      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS real_rehearsals_by_anchor ON real_rehearsals (anchor_execution, anchor_seq);
+
+DROP TRIGGER IF EXISTS real_rehearsals_case_is_real;
+CREATE TRIGGER real_rehearsals_case_is_real BEFORE INSERT ON real_rehearsals
+WHEN NOT EXISTS (
+  SELECT 1 FROM executions e JOIN journal j ON j.execution_id = e.id
+  WHERE e.id = NEW.anchor_execution AND j.seq = NEW.anchor_seq AND e.origin = 'waking'
+)
+BEGIN SELECT RAISE(ABORT, 'real_rehearsals: a real failure case is a recorded call of a waking execution'); END;
+
+DROP TRIGGER IF EXISTS real_rehearsals_attempt_is_dream;
+CREATE TRIGGER real_rehearsals_attempt_is_dream BEFORE INSERT ON real_rehearsals
+WHEN (SELECT origin FROM executions WHERE id = NEW.execution_id) IS NOT 'dream'
+BEGIN SELECT RAISE(ABORT, 'real_rehearsals: an attempt is a dream execution'); END;
+
+DROP TRIGGER IF EXISTS real_rehearsals_no_update;
+CREATE TRIGGER real_rehearsals_no_update BEFORE UPDATE ON real_rehearsals
+BEGIN SELECT RAISE(ABORT, 'real_rehearsals: append-only'); END;
+
+DROP TRIGGER IF EXISTS real_rehearsals_no_delete;
+CREATE TRIGGER real_rehearsals_no_delete BEFORE DELETE ON real_rehearsals
+BEGIN SELECT RAISE(ABORT, 'real_rehearsals: append-only'); END;

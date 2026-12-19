@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
-use theseus_ledger::{ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, content_hash};
+use theseus_ledger::{ExecutionId, Ledger, PetitionId, PlankSet, Ref, content_hash};
 
 use crate::exam::{ExamScore, Leak};
 use crate::gate::{GateKind, GateReport, GateRun};
@@ -216,8 +216,8 @@ impl Store {
 
     // ── SelfImprove.tla actions ─────────────────────────────────────────────────
 
-    /// SelfPropose. Fantasy.tla MotivatedByReality: every motive is a waking execution (or a
-    /// call in one), and there is at least one. Practice evidence is dream executions only.
+    /// SelfPropose. Fantasy.tla MotivatedByReality: there is at least one motive; that each is
+    /// a waking execution, and each piece of practice a recorded rehearsal, the types already say.
     pub fn propose(&self, p: &Proposal) -> Result<ImprovementId> {
         if p.title.trim().is_empty() {
             return Err(Error::Invalid("an improvement needs a title".into()));
@@ -226,36 +226,6 @@ impl Store {
             return Err(Error::Invalid(
                 "an improvement needs at least one real execution that motivated it".into(),
             ));
-        }
-        let mut motives = Vec::new();
-        for r in &p.motivated_by {
-            let (e, seq) = match *r {
-                Ref::Exec(e) => (e, 0),
-                Ref::Call(e, s) => (e, s),
-                other => {
-                    return Err(Error::Invalid(format!("{other} is not an execution")));
-                }
-            };
-            match self.ledger.origin_of(r)? {
-                Some(Origin::Waking) => motives.push((e, seq)),
-                Some(o) => {
-                    return Err(Error::Invalid(format!(
-                        "{r} is a {o} execution; only real (waking) executions motivate an improvement"
-                    )));
-                }
-                None => return Err(Error::Invalid(format!("{r} points at nothing"))),
-            }
-        }
-        for &e in &p.practice {
-            match self.ledger.origin_of(&Ref::Exec(e))? {
-                Some(Origin::Dream) => {}
-                Some(o) => {
-                    return Err(Error::Invalid(format!(
-                        "{e} is a {o} execution; practice evidence is dream executions"
-                    )));
-                }
-                None => return Err(Error::Invalid(format!("{e} points at nothing"))),
-            }
         }
         let tx = self.write()?;
         let name = p.change.plank();
@@ -282,16 +252,16 @@ impl Store {
             ],
         )?;
         let id = tx.last_insert_rowid();
-        for (e, seq) in motives {
+        for w in &p.motivated_by {
             tx.execute(
-                "INSERT OR IGNORE INTO improvement_motives (improvement_id, execution_id, seq) VALUES (?1, ?2, ?3)",
-                params![id, e.0, seq],
+                "INSERT OR IGNORE INTO improvement_motives (improvement_id, execution_id, seq) VALUES (?1, ?2, 0)",
+                params![id, w.id().0],
             )?;
         }
         for e in &p.practice {
             tx.execute(
                 "INSERT OR IGNORE INTO improvement_practice (improvement_id, execution_id) VALUES (?1, ?2)",
-                params![id, e.0],
+                params![id, e.execution().0],
             )?;
         }
         tx.commit()?;

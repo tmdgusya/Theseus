@@ -228,6 +228,19 @@ fn name_of(calls: &[String]) -> String {
 }
 
 /// The procedure one exact shape makes: literals that differ across the runs become parameters.
+/// A procedure is declared ahead of every script, so a procedure named as a host function (a
+/// habit of one `sh` call is named `sh`) would replace that function in every script it runs
+/// ahead of, and call itself.
+fn unshadowed(name: String) -> String {
+    let taken = name == "report"
+        || theseus_host::host_functions().any(|f| f.split('.').next() == Some(name.as_str()));
+    if taken {
+        format!("{name}Routine")
+    } else {
+        name
+    }
+}
+
 fn parameterize(name: &str, members: &[(&Waking, &Shape)]) -> (String, String) {
     let (exemplar, shape) = members[0];
     let mut params = Vec::new();
@@ -339,7 +352,7 @@ fn abstract_habits(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             .flat_map(|g| reps[*g].iter().map(|i| Ref::Exec(shaped[*i].0.id())))
             .collect();
         runs.sort_by_key(|r| r.to_string());
-        let base = name_of(&members[0].1.calls);
+        let base = unshadowed(name_of(&members[0].1.calls));
         let mut name = base.clone();
         let mut n = 2;
         while !names.insert(name.clone()) {
@@ -391,4 +404,17 @@ fn abstract_habits(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
         summary: json!({ "line": line, "cites": cites, "scripts": shaped.len(), "candidates": candidates }),
         cut: Vec::new(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_procedure_never_takes_a_host_function_name() {
+        assert_eq!(unshadowed(name_of(&["sh".into()])), "shRoutine");
+        assert_eq!(unshadowed(name_of(&["fs.read".into()])), "fsRead");
+        assert_eq!(unshadowed("fs".into()), "fsRoutine");
+        assert_eq!(unshadowed("report".into()), "reportRoutine");
+    }
 }

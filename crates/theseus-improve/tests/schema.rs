@@ -5,7 +5,8 @@
 
 use rusqlite::Connection;
 use serde_json::json;
-use theseus_host::ledger::{ExecutionId, Ledger, NewExecution, Origin, PlankSet, Ref, Status};
+use theseus_fantasy::Waking;
+use theseus_host::ledger::{ExecutionId, Ledger, NewExecution, Origin, PlankSet, Status};
 use theseus_improve::{Change, Proposal, Store};
 
 fn execution(ledger: &Ledger, origin: Origin) -> ExecutionId {
@@ -53,14 +54,20 @@ fn the_schema_keeps_history_and_provenance_whatever_writes_it() {
             },
             expected: "e".into(),
             author: "anthropic/claude".parse().unwrap(),
-            motivated_by: vec![Ref::Exec(waking)],
-            practice: vec![dream],
+            motivated_by: vec![Waking::check(store.ledger(), waking).unwrap()],
+            practice: Vec::new(),
         })
         .unwrap();
     store.reject_failed(id).unwrap_err();
 
     let conn = Connection::open(&db).unwrap();
     let i = id.0;
+    // Whatever writes it, practice evidence is a dream execution.
+    conn.execute(
+        &format!("INSERT INTO improvement_practice VALUES ({i}, {})", dream.0),
+        [],
+    )
+    .unwrap();
     for table in [
         "improvements",
         "improvement_motives",

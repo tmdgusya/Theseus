@@ -399,6 +399,57 @@ pub(crate) fn birth(ledger: &Ledger, dream: &Dream, anchor: Waking, seed: u32) -
     Ok(birth)
 }
 
+/// The fault a performed effect's recorded result already is, if the effect really failed.
+fn failure(entry: &JournalEntry, result: &CallResult) -> Option<Fault> {
+    match result {
+        CallResult::Err(e) if e.name == "Interrupted" => Some(Fault::Interrupted),
+        CallResult::Err(_) => Some(Fault::Error),
+        CallResult::Ok(v) if entry.key.name == "sh" => {
+            if v.get("timedOut") == Some(&Value::Bool(true)) {
+                Some(Fault::Timeout)
+            } else if v.get("code") != Some(&Value::from(0)) {
+                Some(Fault::Error)
+            } else {
+                None
+            }
+        }
+        CallResult::Ok(_) => None,
+    }
+}
+
+/// A real failure case: a finished waking execution's own journal through the first effect that
+/// really failed, left as it was, graded by the yardstick a perturbation of it would have.
+pub(crate) fn real_case(ledger: &Ledger, anchor: Waking) -> Result<(Fixture, Oracle)> {
+    let id = anchor.id();
+    let execution = ledger.execution(id)?;
+    if !matches!(execution.status, Status::Done | Status::Failed) {
+        return Err(Refusal::Unfinished {
+            execution: id,
+            status: execution.status,
+        }
+        .into());
+    }
+    let journal = ledger.journal(id)?;
+    let (entry, result, fault) = journal
+        .iter()
+        .find_map(|e| {
+            let result = performed_effect(e)?;
+            let fault = failure(e, &result)?;
+            Some((e, result, fault))
+        })
+        .ok_or(Refusal::NothingFailed(id))?;
+    let fixture = Fixture {
+        journal: id,
+        recorded: recorded(ledger, id, entry.seq)?.1,
+        seq: entry.seq,
+        function: entry.key.name.clone(),
+        fault,
+        result,
+    };
+    let oracle = Oracle::of(&fixture);
+    Ok((fixture, oracle))
+}
+
 /// Makes the fantasy again from its record alone: the anchor, the seed and the snapshot.
 pub(crate) fn regenerate(ledger: &Ledger, b: &Birth) -> Result<Birth> {
     let dream = Dream {

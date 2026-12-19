@@ -21,8 +21,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use serde_json::json;
+use theseus_fantasy::Waking;
 use theseus_host::Engine;
-use theseus_host::ledger::{ExecutionId, Ledger, NewExecution, Origin, PlankSet, Ref, Status};
+use theseus_host::ledger::{ExecutionId, Ledger, NewExecution, Origin, PlankSet, Status};
 use theseus_improve::{
     Answer, AuditorVerdict, CheckRun, Command, Error, EventBody, ExamItem, ExamPlanks, ExamSet,
     Examinee, GateKind, GateReport, HullMode, Improvement, ImprovementId, Layer, Metrics, Patch,
@@ -316,8 +317,7 @@ struct Sut {
     wrong: Rc<Cell<bool>>,
     ids: Vec<ImprovementId>,
     leaky: Vec<bool>,
-    motive: ExecutionId,
-    practice: ExecutionId,
+    motive: Waking,
 }
 
 fn finished(ledger: &Ledger, origin: Origin) -> ExecutionId {
@@ -351,8 +351,8 @@ impl Sut {
         .unwrap();
         let db = dir.path().join("ledger.db");
         let store = Store::open(&db).unwrap();
-        let motive = finished(store.ledger(), Origin::Waking);
-        let practice = finished(store.ledger(), Origin::Dream);
+        let motive =
+            Waking::check(store.ledger(), finished(store.ledger(), Origin::Waking)).unwrap();
         let wrong = Rc::new(Cell::new(false));
         let examinee = TestExaminee {
             ledger: Ledger::open(&db).unwrap(),
@@ -366,7 +366,6 @@ impl Sut {
             ids: Vec::new(),
             leaky: Vec::new(),
             motive,
-            practice,
         }
     }
 
@@ -426,8 +425,8 @@ impl Sut {
                     change,
                     expected: "better".into(),
                     author: "anthropic/claude".parse().unwrap(),
-                    motivated_by: vec![Ref::Exec(self.motive)],
-                    practice: vec![self.practice],
+                    motivated_by: vec![self.motive],
+                    practice: Vec::new(),
                 })?;
                 self.ids.push(id);
                 self.leaky.push(leaky);

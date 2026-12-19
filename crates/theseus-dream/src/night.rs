@@ -11,13 +11,14 @@ use theseus_ai::{CancellationToken, Message, ToolCallId};
 use theseus_canon::Canon;
 use theseus_host::{Completion, RunOutcome};
 use theseus_ledger::{
-    EntryKind, Execution, Ledger, NewExecution, NewRun, NewTask, Origin, PlankSet, Ref, RunStatus,
-    Status, TaskId, TaskStatus,
+    EntryKind, Execution, ExecutionId, Ledger, NewExecution, NewRun, NewTask, Origin, PlankSet,
+    Ref, RunId, RunStatus, Status, TaskId, TaskStatus,
 };
 use theseus_loop::StopReason;
 
 use crate::DreamError;
 use crate::config::DreamConfig;
+use crate::keeper::Applier;
 use crate::spec::Phase;
 use crate::step::{Cx, Done, DreamInfo, Mind, Step, StepEnd};
 use crate::store::{Current, Cut, CutReason, DreamRecord, Outcome, PhaseRecord, Store, stamp};
@@ -66,6 +67,48 @@ fn finished(e: &Execution) -> Option<Finished> {
         summary: v["summary"].clone(),
         cut: serde_json::from_value(v["cut"].clone()).unwrap_or_default(),
     })
+}
+
+/// The refs a summary's `cites` names.
+fn cites(summary: &Value) -> impl Iterator<Item = Ref> + '_ {
+    summary["cites"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.as_str()?.parse::<Ref>().ok())
+}
+
+/// Writes what a step's summary says to the night watch: each of its `lines` (`{text, cites}`)
+/// if it has them, else its `line`; each cites `execution` besides its own citations. A summary
+/// with neither writes nothing.
+fn log_summary(
+    cx: &mut Cx<'_>,
+    label: &str,
+    execution: ExecutionId,
+    summary: &Value,
+) -> Result<(), DreamError> {
+    let lines: Vec<(String, &Value)> = match summary["lines"].as_array() {
+        Some(lines) => lines
+            .iter()
+            .filter_map(|l| Some((l["text"].as_str()?.to_owned(), l)))
+            .collect(),
+        None => match summary["line"].as_str() {
+            Some(line) => vec![(line.to_owned(), summary)],
+            None => Vec::new(),
+        },
+    };
+    let many = lines.len() > 1;
+    for (i, (text, with)) in lines.into_iter().enumerate() {
+        let mut all = vec![Ref::Exec(execution)];
+        all.extend(cites(with));
+        let label = if many {
+            format!("{label}-{i}")
+        } else {
+            label.to_owned()
+        };
+        cx.log(&label, "note", &text, &all)?;
+    }
+    Ok(())
 }
 
 fn hhmm(time: &str) -> &str {
@@ -152,20 +195,16 @@ impl Night {
         Ok(current)
     }
 
-    /// The execution of `phase` in this dream: created on first use, the same one after.
-    fn execution(
-        &self,
-        current: &Current,
-        phase: Phase,
-        role: &str,
-    ) -> Result<Execution, DreamError> {
+    /// The execution of `call` (a phase, or `apply`) in the dream `run`: created on first use,
+    /// the same one after.
+    fn execution(&self, run: RunId, call: &str, role: &str) -> Result<Execution, DreamError> {
         let id = self.ledger.create_call_execution(
-            current.run,
-            phase.as_str(),
+            run,
+            call,
             &NewExecution {
                 run_id: None,
                 code: format!(
-                    "// theseus-dream {}: the `{phase}` phase of a dream, run natively. Each call it makes is in the journal.\n",
+                    "// theseus-dream {}: the `{call}` step of a dream, run natively. Each call it makes is in the journal.\n",
                     env!("CARGO_PKG_VERSION")
                 ),
                 origin: Origin::Dream,
@@ -219,7 +258,7 @@ impl Night {
         preempt: &CancellationToken,
     ) -> Result<PhaseEnd, DreamError> {
         let step = self.steps.get(&phase).ok_or(DreamError::NoStep(phase))?;
-        let execution = self.execution(current, phase, step.role())?;
+        let execution = self.execution(current.run, phase.as_str(), step.role())?;
         if execution.status != Status::Running {
             let f = finished(&execution).ok_or_else(|| {
                 DreamError::Call(format!("{} ended without a phase outcome", execution.id))
@@ -288,6 +327,52 @@ impl Night {
         Ok(PhaseEnd::Done { cost })
     }
 
+    /// Apply: hands what `record` staged to `applier` in the dream's own `apply` execution, and
+    /// writes what it did to the night watch. Done once per dream: an `apply` that finished is
+    /// not run again; one a failure or a crash left running is.
+    pub fn apply(&self, applier: &mut dyn Applier, record: &DreamRecord) -> Result<(), DreamError> {
+        let execution = self.execution(record.run, "apply", applier.role())?;
+        if execution.status != Status::Running {
+            return Ok(());
+        }
+        let canon = Canon::open(&self.world)?;
+        let dream = DreamInfo {
+            run: record.run,
+            task: record.task,
+            window_to: record.window_to.clone(),
+        };
+        let earlier: BTreeMap<Phase, Value> = record
+            .phases
+            .iter()
+            .map(|p| (p.phase, p.summary.clone()))
+            .collect();
+        let never = CancellationToken::new();
+        let mut cx = Cx::new(
+            &self.ledger,
+            &self.view,
+            &canon,
+            &self.store,
+            &self.config,
+            &dream,
+            &earlier,
+            &execution,
+            self.mind.as_ref(),
+            &never,
+            0,
+        );
+        // An applier that fails leaves its execution running: the next Apply runs it again, and
+        // what it journaled the first time is not done twice.
+        let done = applier.apply(&mut cx, record)?;
+        log_summary(&mut cx, "apply", execution.id, &done.summary)?;
+        let outcome = RunOutcome::Done {
+            completion: Completion::Return(json!({ "summary": done.summary, "cut": done.cut })),
+            console: Vec::new(),
+        };
+        self.ledger
+            .finish(execution.id, Status::Done, &serde_json::to_value(&outcome)?)?;
+        Ok(())
+    }
+
     /// ⑤ Report: the Dream record and the morning report, written by the Herald in the report's
     /// execution. It spends nothing and runs whatever was cut. The record is journaled, so a report
     /// that gives way and runs again writes the same record and the same lines.
@@ -297,7 +382,7 @@ impl Night {
         current: &Current,
         now: DateTime<Utc>,
     ) -> Result<DreamRecord, DreamError> {
-        let execution = self.execution(current, Phase::Report, HERALD)?;
+        let execution = self.execution(current.run, Phase::Report.as_str(), HERALD)?;
         let dream = Self::info(current);
         let earlier = BTreeMap::new();
         let never = CancellationToken::new();
@@ -362,18 +447,7 @@ impl Night {
             &all,
         )?;
         for p in &record.phases {
-            let line = p.summary["line"]
-                .as_str()
-                .map_or_else(|| format!("{}: ran.", p.phase), str::to_owned);
-            let mut cites = vec![Ref::Exec(p.execution)];
-            cites.extend(
-                p.summary["cites"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|c| c.as_str()?.parse::<Ref>().ok()),
-            );
-            cx.log(p.phase.as_str(), "note", &line, &cites)?;
+            log_summary(&mut cx, p.phase.as_str(), p.execution, &p.summary)?;
         }
         if !record.yields.is_empty() {
             let gave: Vec<String> = record

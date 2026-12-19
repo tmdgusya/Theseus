@@ -287,11 +287,15 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
                 cites.push(Ref::Call(cx.execution(), seq));
                 let serves: BTreeSet<&str> =
                     group.iter().filter_map(|s| s.serves.as_deref()).collect();
+                let executions: BTreeSet<ExecutionId> = group.iter().map(|s| s.execution).collect();
                 proposals.push(json!({
                     "proposal": proposal,
                     "kind": if risk { "Risk" } else { "Observation" },
+                    "title": title,
                     "target": target.as_str(),
                     "provenance": provenance,
+                    "executions": executions,
+                    "evidence": evidence_lines(group),
                     "serves": serves,
                 }));
             }

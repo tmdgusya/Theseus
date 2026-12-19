@@ -185,6 +185,11 @@ impl<'c> Cx<'c> {
         self.execution.id
     }
 
+    /// The model this dream thinks with, if one is set.
+    pub fn mind(&self) -> Option<&Mind> {
+        self.mind
+    }
+
     /// The user or a Crew came aboard: stop at the next call boundary.
     pub fn preempted(&self) -> bool {
         self.preempt.is_cancelled()
@@ -256,6 +261,13 @@ impl<'c> Cx<'c> {
         Ok((seq, value))
     }
 
+    /// The most a request of `system` and `prompt` can cost: its text, framing, and the output
+    /// cap. [`Cx::ask`] sends it only if this fits what is left; a step that keeps a share of its
+    /// budget for one kind of work compares against it the same way.
+    pub fn ceiling(&self, system: &str, prompt: &str) -> u64 {
+        (system.len() + prompt.len()) as u64 + FRAMING + u64::from(self.config.max_output)
+    }
+
     /// Asks the model, within this phase's budget. A request goes out only if its largest
     /// possible cost (its text, framing, and the output cap) fits what is left; it is charged
     /// what the provider reports, never more than that ceiling.
@@ -268,8 +280,7 @@ impl<'c> Cx<'c> {
             name: "model.ask".into(),
             args_hash: args_hash(&args),
         };
-        let ceiling =
-            (system.len() + prompt.len()) as u64 + FRAMING + u64::from(self.config.max_output);
+        let ceiling = self.ceiling(system, prompt);
         let (seq, fresh) = match self.lookup(&key)? {
             Lookup::Done(seq, CallResult::Ok(v)) => {
                 self.charge(v["tokens"].as_u64().unwrap_or(0));

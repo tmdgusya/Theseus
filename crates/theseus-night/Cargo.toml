@@ -1,0 +1,25 @@
+[package]
+name = "theseus-night"
+description = "One night: the dream's Rehearse phase practices tonight's improvement candidates on real failures and fantasies, proposes and gates them, and its Apply lands them once nobody sails."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+theseus-dream = { path = "../theseus-dream" }
+theseus-fantasy = { path = "../theseus-fantasy" }
+theseus-host = { path = "../theseus-host" }
+theseus-improve = { path = "../theseus-improve" }
+theseus-ledger = { path = "../theseus-ledger" }
+serde_json = "1"
+
+[dev-dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+tempfile = "3"
+theseus-ai = { path = "../theseus-ai" }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true

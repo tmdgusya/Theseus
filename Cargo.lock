@@ -3090,6 +3090,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "theseus-fantasy",
  "theseus-host",
  "theseus-ledger",
 ]
@@ -3114,6 +3115,23 @@ dependencies = [
  "serde_json",
  "theseus-ai",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "theseus-night"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "theseus-ai",
+ "theseus-dream",
+ "theseus-fantasy",
+ "theseus-host",
+ "theseus-improve",
+ "theseus-ledger",
  "tokio",
 ]
 

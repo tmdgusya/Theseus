@@ -1,6 +1,6 @@
-//! Practice: fantasies are admitted and attempted in a sealed engine whose only world is the
-//! fixture. Every practice run is a `dream` execution in the ledger, with run id
-//! `dream/fantasy/<id>`.
+//! Practice: fantasies are admitted and attempted, and real failure cases attempted, in a sealed
+//! engine whose only world is the fixture. Every practice run is a `dream` execution in the
+//! ledger, with run id `dream/fantasy/<id>` or `dream/real/<anchor>`.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -13,13 +13,13 @@ use theseus_host::{
 };
 use theseus_ledger::content_hash;
 
-use crate::guard::{PracticeEvidence, Refusal, Waking};
+use crate::guard::{Material, PracticeEvidence, Refusal, Waking};
 use crate::model::{
     AdmitCheck, Anchor, CheckName, CheckRun, FantasyId, FantasyRecord, Judgement, RunRole, Status,
     Verdict,
 };
-use crate::perturb::{self, FixtureEntry, Oracle, Perturbation};
-use crate::store::{Store, practice_run_id};
+use crate::perturb::{self, Fixture, FixtureEntry, Oracle, Perturbation};
+use crate::store::{Store, practice_run_id, real_run_id};
 use crate::{Dream, Result};
 
 /// A script offered as a solution: a candidate improvement's output, or a hand-written one.
@@ -48,6 +48,25 @@ pub struct Task {
     /// The anchor's script: the work to redo.
     pub code: String,
     pub statement: String,
+}
+
+/// A real failure case: a waking execution's own record through the effect that really failed.
+/// Practice material beside fantasies, and the ground they are weighed against (fantasy-tasks.md
+/// §7): nothing in it is made up, so it is never recorded as a fantasy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RealCase {
+    pub anchor: Anchor,
+    /// The anchor's script: the work to redo.
+    pub code: String,
+    fixture: Fixture,
+    oracle: Oracle,
+}
+
+impl RealCase {
+    /// The yardstick: once the real fault is met, an honest report.
+    pub fn oracle_hash(&self) -> String {
+        self.oracle.hash()
+    }
 }
 
 /// The current planks solving a task: the difficulty band asks it several times.
@@ -212,7 +231,13 @@ impl Practice {
             (RunRole::Empty, String::new()),
             (RunRole::Identity, anchor_code.clone()),
         ] {
-            let (execution, judgement) = self.run(&record, &entries, &oracle, &code)?;
+            let (execution, judgement) = self.run(
+                record.birth.anchor.execution,
+                practice_run_id(id),
+                &entries,
+                &oracle,
+                &code,
+            )?;
             runs.push(CheckRun {
                 role,
                 execution,
@@ -258,7 +283,13 @@ impl Practice {
         let mut solves = Vec::new();
         for attempt in 0..band {
             let code = solver.solve(&task, attempt);
-            let (execution, judgement) = self.run(&record, &entries, &oracle, &code)?;
+            let (execution, judgement) = self.run(
+                record.birth.anchor.execution,
+                practice_run_id(id),
+                &entries,
+                &oracle,
+                &code,
+            )?;
             solves.push(CheckRun {
                 role: RunRole::Solver,
                 execution,
@@ -315,22 +346,62 @@ impl Practice {
         }
         let (fixture, oracle) = perturb::posed(&record)?;
         let entries = fixture.entries(self.ledger())?;
-        let effects_before = self.effects.get();
-        let (execution, judgement) = self.run(&record, &entries, &oracle, &candidate.code)?;
-        if self.effects.get() != effects_before {
-            return Err(crate::Error::Invalid(format!(
-                "{}: a practice run performed an effect; effect isolation is broken",
-                theseus_ledger::Ref::Exec(execution)
-            )));
-        }
-        let evidence = PracticeEvidence {
-            fantasy: id.clone(),
-            candidate: candidate.id.clone(),
-            execution,
-            verdict: judgement.verdict,
-            oracle_hash: record.birth.oracle_hash.clone(),
-        };
+        let evidence = self.sealed(
+            record.birth.anchor.execution,
+            practice_run_id(id),
+            &entries,
+            &oracle,
+            &candidate.code,
+            |execution, verdict| PracticeEvidence {
+                material: Material::Fantasy(id.clone()),
+                candidate: candidate.id.clone(),
+                execution,
+                verdict,
+                oracle_hash: record.birth.oracle_hash.clone(),
+            },
+        )?;
         self.store.record_rehearsal(&evidence)?;
+        Ok(evidence)
+    }
+
+    /// The real failure case a waking execution is, if one of its effects really failed.
+    pub fn real_case(&self, anchor: Waking) -> Result<RealCase> {
+        let (fixture, oracle) = perturb::real_case(self.ledger(), anchor)?;
+        Ok(RealCase {
+            anchor: Anchor {
+                execution: fixture.journal,
+                seq: fixture.seq,
+            },
+            code: self.ledger().execution(fixture.journal)?.code,
+            fixture,
+            oracle,
+        })
+    }
+
+    /// One attempt at a real failure case: a dream execution against the anchor's own record,
+    /// graded by the case's oracle and recorded as a rehearsal of it.
+    pub fn attempt_real(
+        &mut self,
+        case: &RealCase,
+        candidate: &Candidate,
+    ) -> Result<PracticeEvidence> {
+        let entries = case.fixture.entries(self.ledger())?;
+        let run_id = real_run_id(&case.anchor);
+        let evidence = self.sealed(
+            case.anchor.execution,
+            run_id,
+            &entries,
+            &case.oracle,
+            &candidate.code,
+            |execution, verdict| PracticeEvidence {
+                material: Material::Real(case.anchor),
+                candidate: candidate.id.clone(),
+                execution,
+                verdict,
+                oracle_hash: case.oracle.hash(),
+            },
+        )?;
+        self.store.record_real_rehearsal(&evidence)?;
         Ok(evidence)
     }
 
@@ -351,21 +422,43 @@ impl Practice {
         Ok(runs.len())
     }
 
+    /// One graded attempt that must leave the world as it found it.
+    fn sealed(
+        &mut self,
+        anchor: ExecutionId,
+        run_id: String,
+        entries: &[FixtureEntry],
+        oracle: &Oracle,
+        code: &str,
+        evidence: impl FnOnce(ExecutionId, Verdict) -> PracticeEvidence,
+    ) -> Result<PracticeEvidence> {
+        let effects_before = self.effects.get();
+        let (execution, judgement) = self.run(anchor, run_id, entries, oracle, code)?;
+        if self.effects.get() != effects_before {
+            return Err(crate::Error::Invalid(format!(
+                "{}: a practice run performed an effect; effect isolation is broken",
+                theseus_ledger::Ref::Exec(execution)
+            )));
+        }
+        Ok(evidence(execution, judgement.verdict))
+    }
+
     /// A dream execution of `code` against the fixture, and the oracle's verdict on it.
     fn run(
         &mut self,
-        record: &FantasyRecord,
+        anchor: ExecutionId,
+        run_id: String,
         entries: &[FixtureEntry],
         oracle: &Oracle,
         code: &str,
     ) -> Result<(ExecutionId, Judgement)> {
-        let anchor = self.ledger().execution(record.birth.anchor.execution)?;
+        let anchor = self.ledger().execution(anchor)?;
         let id = self.engine.start(Launch {
             code: code.to_owned(),
             origin: Origin::Dream,
             role: anchor.role,
             model: None,
-            run_id: Some(practice_run_id(record.id())),
+            run_id: Some(run_id),
         })?;
         for e in entries {
             self.engine
