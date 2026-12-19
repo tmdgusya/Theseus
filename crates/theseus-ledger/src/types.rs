@@ -27,6 +27,7 @@ id_type!(EntryId, "log");
 id_type!(TaskId, "task");
 id_type!(RunId, "run");
 id_type!(ProposalId, "proposal");
+id_type!(DispatchId, "dispatch");
 
 /// Position of a host call within one execution. The first call is 1.
 pub type Seq = u32;
@@ -96,6 +97,20 @@ string_enum!(TaskStatus {
 
 // A run is `ended` once its transcript holds an end entry; the ledger flips it in that write.
 string_enum!(RunStatus { Running = "running", Ended = "ended" });
+
+// How much the dispatcher may do without the sovereign (cultivation loop, autonomy levels).
+// L0: ask before every dispatch. L1: dispatch Tasks inside a Voyage, ask for the rest.
+// L2: also propose a Voyage for a Task outside one, and dispatch it.
+string_enum!(Autonomy { L0 = "L0", L1 = "L1", L2 = "L2" });
+
+// What the dispatcher decided about a Task. `Dispatched` makes the Task active; `Declined` and
+// `Held` block it; `Asked` leaves it proposed until the sovereign answers the gate's petition.
+string_enum!(DispatchDecision {
+    Dispatched = "dispatched",
+    Asked = "asked",
+    Declined = "declined",
+    Held = "held",
+});
 
 /// The planks an execution ran on: component name to version, sorted.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +274,15 @@ pub struct NewTask {
     pub created_by: Option<(ExecutionId, Seq)>,
 }
 
+/// What a Task asks of the crew, besides what every Task has.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Orders {
+    /// The crew role the Task asks for; `None`: the dispatcher's rule picks one.
+    pub role: Option<String>,
+    /// Tasks that must be done before this one is dispatched. Only older Tasks can be named.
+    pub after: Vec<TaskId>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Task {
     pub id: TaskId,
@@ -268,6 +292,8 @@ pub struct Task {
     pub parent: Option<TaskId>,
     pub created_by: Option<(ExecutionId, Seq)>,
     pub created_at: String,
+    pub role: Option<String>,
+    pub after: Vec<TaskId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,6 +306,16 @@ pub struct NewRun {
     pub plank_set: PlankSet,
     /// The World (Canon root) the run reads.
     pub world: Option<String>,
+}
+
+/// Where a run stands among its Task's attempts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Attempt {
+    /// The models the Task's attempts may use, in order; this run uses the one at its position.
+    pub chain: Vec<String>,
+    /// The run whose provider failure this one retries. Its transcript continues from that run's
+    /// last message, on a new branch.
+    pub retry_of: Option<RunId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -296,6 +332,11 @@ pub struct Run {
     pub stop: Option<Value>,
     pub started_at: String,
     pub ended_at: Option<String>,
+    /// Empty for a run started before the crew (ledger version 2).
+    pub chain: Vec<String>,
+    pub retry_of: Option<RunId>,
+    /// The entry of `retry_of`'s transcript this run's transcript continues from.
+    pub branch_from: Option<i64>,
 }
 
 // A transcript entry: a message the model saw or said, or the end of the run.
@@ -304,6 +345,8 @@ string_enum!(EntryKind { Message = "message", End = "end" });
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionEntry {
     pub id: i64,
+    /// The run that wrote it: the run itself, or a run it retries (the shared trunk).
+    pub run: RunId,
     pub parent: Option<i64>,
     pub kind: EntryKind,
     pub body: Value,
@@ -319,4 +362,31 @@ pub struct NewProposal {
     pub rationale: String,
     /// Charter article 1 applies: the change touches Philosophy or the Vision.
     pub sovereign: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewDispatch {
+    pub task: TaskId,
+    pub autonomy: Autonomy,
+    pub role: String,
+    /// How the role was chosen: `task` (the Task named it), `keyword:<word>`, or `default`.
+    pub rule: String,
+    pub decision: DispatchDecision,
+    /// In words: why this decision. Never empty.
+    pub reason: String,
+    /// The execution the dispatcher ran to ask the sovereign or to propose a Voyage.
+    pub gate: Option<ExecutionId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dispatch {
+    pub id: DispatchId,
+    pub task: TaskId,
+    pub autonomy: Autonomy,
+    pub role: String,
+    pub rule: String,
+    pub decision: DispatchDecision,
+    pub reason: String,
+    pub gate: Option<ExecutionId>,
+    pub at: String,
 }

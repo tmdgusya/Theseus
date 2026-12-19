@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 theseus-ai = { path = "../theseus-ai" }
+theseus-crew = { path = "../theseus-crew" }
 theseus-host = { path = "../theseus-host" }
 theseus-loop = { path = "../theseus-loop" }
 clap = { version = "4", features = ["derive"] }

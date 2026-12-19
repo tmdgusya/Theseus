@@ -123,7 +123,9 @@ pub static REGISTRY: &[HostFn] = &[
     },
     HostFn {
         name: "thread.propose",
-        sig: Some("(task: { title: string; serves?: ConceptId }): Promise<TaskId>"),
+        sig: Some(
+            "(task: { title: string; serves?: ConceptId; role?: string; after?: TaskId[] }): Promise<TaskId>",
+        ),
         kind: Kind::Effect(Fixed(Safe), effects::thread_propose),
     },
     HostFn {
@@ -229,7 +231,13 @@ mod tests {
     }
 }
 
-/// Which declared host functions an execution may call. Shims are always bound.
+/// The declared host functions, in declaration order: every name a grant may list.
+pub fn host_functions() -> impl Iterator<Item = &'static str> {
+    REGISTRY.iter().filter(|f| !f.is_shim()).map(|f| f.name)
+}
+
+/// Which declared host functions an execution may call. The shims behind JS builtins and
+/// `report` (charter article 5: an execution ends only by reporting) are always allowed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Grant {
     All,
@@ -243,14 +251,15 @@ impl Grant {
 
     pub fn allows(&self, f: &HostFn) -> bool {
         f.is_shim()
+            || matches!(f.kind, Kind::Report)
             || match self {
                 Grant::All => true,
                 Grant::Only(names) => names.contains(f.name),
             }
     }
 
-    /// The declared functions this grant binds into a script.
-    pub fn bindings(&self) -> Vec<&'static str> {
+    /// The declared functions this grant allows, in declaration order.
+    pub fn functions(&self) -> Vec<&'static str> {
         REGISTRY
             .iter()
             .filter(|f| !f.is_shim() && self.allows(f))
@@ -276,7 +285,8 @@ interface Hit { id: ConceptId; type: string | null; title: string | null; descri
 interface Edge { from: ConceptId; rel: string; to: ConceptId }
 // Ariadne's thread from a concept up to the Vision. `end` says honestly where it stops.
 interface ThreadPath { start: ConceptId; hops: { rel: string; to: ConceptId; type: string | null; title: string | null }[]; end: \"vision\" | \"unreached\" | \"no_vision\"; reachesVision: boolean }
-interface Task { id: TaskId; title: string; serves: ConceptId; status: string; parent: TaskId | null; run: string; why: ThreadPath | null }
+// `role`: the crew role the Task asked for. `after`: the Tasks it waits for.
+interface Task { id: TaskId; title: string; serves: ConceptId; status: string; parent: TaskId | null; role: string | null; after: TaskId[]; run: string; why: ThreadPath | null }
 // A proposal; nothing is written to the Canon until it is inscribed. Philosophy and Vision changes wait for the sovereign.
 type Change = { op: \"create\" | \"update\"; id: ConceptId; text: string } | { op: \"deprecate\"; id: ConceptId; supersededBy: ConceptId };
 interface Edit { old: string; new: string }

@@ -1,15 +1,19 @@
 //! `theseus why`: from a record back up Ariadne's thread. An execution leads to its planks, its
-//! journal, the run and Task it served, and the Canon path from that Task's Goal to the Vision.
-//! Where the thread breaks, the output says so; it never fills a gap.
+//! journal, the run (and the attempts before it) and the crew role it ran as, the Task it served
+//! with the dispatcher's decision about it, the Task that proposed it (and so on up), the Tasks
+//! proposed under it, and the Canon path from the Task's Goal to the Vision. Where the thread
+//! breaks, the output says so; it never fills a gap.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+use theseus_crew::Failure;
 use theseus_host::canon::{Canon, ThreadEnd};
-use theseus_host::ledger::{ExecutionId, JournalState, Ledger, Ref};
+use theseus_host::ledger::{ExecutionId, JournalState, Ledger, Ref, Run, Task};
 
-use crate::run::Failure;
+use crate::print::short_model;
 
 pub fn why(ledger: &Ledger, world: &Path, target: Ref) -> Result<String, Failure> {
     let mut w = Why {
@@ -149,14 +153,14 @@ impl Why<'_> {
             Some(m) => format!("{} ({m})", e.role),
             None => e.role.clone(),
         };
-        let ended = e
+        let until = e
             .ended_at
             .as_deref()
             .map_or_else(|| "…".into(), |at| at.to_owned());
         self.line(
             depth,
             format!(
-                "{id} · {} · {} · {signer} · {} → {ended}",
+                "{id} · {} · {} · {signer} · {} → {until}",
                 e.status, e.origin, e.started_at
             ),
         );
@@ -226,6 +230,18 @@ impl Why<'_> {
             self.field(depth, "outcome", text);
         }
         let Some((run_id, call)) = self.ledger.call_of(id).map_err(err)? else {
+            if let Some(d) = self.ledger.dispatch_by_gate(id).map_err(err)? {
+                self.field(
+                    depth,
+                    "run",
+                    format!(
+                        "none: {id} is the dispatcher's gate for {} at {}",
+                        d.task, d.autonomy
+                    ),
+                );
+                let task = self.ledger.task(d.task).map_err(err)?;
+                return self.task(&task, depth, &self.world.clone());
+            }
             self.field(
                 depth,
                 "run",
@@ -242,26 +258,146 @@ impl Why<'_> {
             return Ok(());
         }
         let run = self.ledger.run(run_id).map_err(err)?;
-        let state = match &run.stop {
-            Some(stop) => format!("ended ({})", stop["reason"].as_str().unwrap_or("?")),
-            None => "running".into(),
-        };
         self.field(
             depth,
             "run",
             format!(
-                "{run_id} · {state} · answered tool call {call} · model {}",
-                run.model
+                "{run_id} · {} · answered tool call {call} · model {}",
+                ended(&run),
+                short_model(&run.model)
             ),
         );
+        let spec = run
+            .plank_set
+            .0
+            .get("role-spec")
+            .map_or_else(String::new, |s| format!(" · role-spec {s}"));
+        self.field(depth, "role", format!("{}{spec}", run.role));
+        self.attempts(&run, depth)?;
         let task = self.ledger.task(run.task).map_err(err)?;
+        let world = run.world.map_or_else(|| self.world.clone(), PathBuf::from);
+        self.task(&task, depth, &world)
+    }
+
+    /// Which model of its role's chain a run was, and the attempts before it.
+    fn attempts(&mut self, run: &Run, depth: usize) -> Result<(), Failure> {
+        if run.chain.len() < 2 && run.retry_of.is_none() {
+            return Ok(());
+        }
+        let mut before = Vec::new();
+        let mut at = run.retry_of;
+        while let Some(id) = at {
+            let r = self.ledger.run(id).map_err(err)?;
+            at = r.retry_of;
+            before.push(r);
+        }
+        let chain: Vec<String> = run.chain.iter().map(|m| short_model(m)).collect();
+        self.field(
+            depth,
+            "attempt",
+            format!(
+                "{} of {} on the chain {}",
+                before.len() + 1,
+                run.chain.len(),
+                chain.join(" → ")
+            ),
+        );
+        for r in before {
+            self.field(
+                depth,
+                "retries",
+                format!("{} · {} · model {}", r.id, ended(&r), short_model(&r.model)),
+            );
+        }
+        Ok(())
+    }
+
+    /// A Task: its orders, how the dispatcher decided it, the Task above it and those under it,
+    /// and its thread to the Vision.
+    fn task(&mut self, task: &Task, depth: usize, world: &Path) -> Result<(), Failure> {
+        let first = self.seen.insert(task.id.to_string());
         self.field(
             depth,
             "task",
-            format!("{} {:?} · {}", task.id, task.title, task.status),
+            format!(
+                "{} {:?} · {}{}",
+                task.id,
+                task.title,
+                task.status,
+                if first { "" } else { " (above)" }
+            ),
         );
-        let world = run.world.map_or_else(|| self.world.clone(), PathBuf::from);
-        self.thread(depth, &task.serves, &world);
+        if !first {
+            return Ok(());
+        }
+        if let Some(role) = &task.role {
+            self.field(
+                depth,
+                "orders",
+                format!(
+                    "role {role} (named when it was {})",
+                    if task.created_by.is_some() {
+                        "proposed"
+                    } else {
+                        "started"
+                    }
+                ),
+            );
+        }
+        if !task.after.is_empty() {
+            let mut deps = Vec::new();
+            for &dep in &task.after {
+                let d = self.ledger.task(dep).map_err(err)?;
+                deps.push(format!("{} {:?} · {}", d.id, d.title, d.status));
+            }
+            self.field(depth, "after", deps.join("; "));
+        }
+        for d in self.ledger.dispatches(task.id).map_err(err)? {
+            let gate = d.gate.map_or_else(String::new, |g| format!(" · gate {g}"));
+            self.field(
+                depth,
+                "dispatch",
+                format!(
+                    "{} · {} at {} → {} ({}){gate}\n{}",
+                    d.at,
+                    d.decision,
+                    d.autonomy,
+                    d.role,
+                    theseus_crew::Rule::describe(&d.rule),
+                    d.reason
+                ),
+            );
+        }
+        let children = self.ledger.children(task.id).map_err(err)?;
+        if !children.is_empty() {
+            let mut lines = Vec::new();
+            for c in &children {
+                let run = self.ledger.runs_of(c.id).map_err(err)?.pop();
+                let by = run.map_or_else(
+                    || c.role.clone().unwrap_or_else(|| "no crew yet".into()),
+                    |r| format!("{} {}", r.role, r.id),
+                );
+                lines.push(format!("{} {:?} · {} · {by}", c.id, c.title, c.status));
+            }
+            self.field(depth, "subtasks", lines.join("\n"));
+        }
+        self.thread(depth, &task.serves, world);
+        if let Some(parent) = task.parent {
+            let p = self.ledger.task(parent).map_err(err)?;
+            match task.created_by {
+                Some((exec, seq)) => {
+                    self.line(
+                        depth,
+                        format!("◀ part of {parent} {:?}: proposed by {exec}#{seq}", p.title),
+                    );
+                    self.execution(exec, Some(seq), depth + 1)?;
+                }
+                None => {
+                    self.line(depth, format!("◀ part of {parent} {:?}", p.title));
+                    self.task(&p, depth + 1, world)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -327,6 +463,30 @@ impl Why<'_> {
         };
         self.field(depth, "serves", format!("{serves} {title:?} ({kind})"));
         self.field(depth, "thread", format!("{path}\n{verdict}"));
+    }
+}
+
+/// How a run stands: running, or how it ended.
+fn ended(run: &Run) -> String {
+    let Some(stop) = &run.stop else {
+        return "running".into();
+    };
+    let reason = stop["reason"].as_str().unwrap_or("?");
+    match (reason, stop.get("error")) {
+        ("error", Some(error)) => {
+            let detail = error["message"]
+                .as_str()
+                .map_or_else(String::new, |m| format!(": {m}"));
+            format!(
+                "ended (error: {}{detail})",
+                error["kind"].as_str().unwrap_or("?")
+            )
+        }
+        ("concluded", _) => match stop.pointer("/value/report/status").and_then(Value::as_str) {
+            Some(status) => format!("ended (concluded, reported {status})"),
+            None => "ended (concluded)".into(),
+        },
+        _ => format!("ended ({reason})"),
     }
 }
 

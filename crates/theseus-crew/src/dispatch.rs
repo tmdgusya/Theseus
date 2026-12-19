@@ -1,0 +1,622 @@
+//! The swarm dispatcher (`spec/Dispatch.tla`). It takes up proposed Tasks whose dependencies are
+//! done, decides each under the autonomy level (and writes the decision down), and sails the
+//! dispatched ones as independent crew runs, at most `max` at once: each on its own thread, with
+//! its own loop, transcript and ledger connection. Task statuses roll up on this thread alone.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value;
+use theseus_host::canon::{Bundle, Canon, ConceptId};
+use theseus_host::ledger::{
+    Autonomy, Dispatch, DispatchDecision, ExecutionId, Ledger, NewDispatch, Origin, Run, RunStatus,
+    Status, Task, TaskId, TaskStatus,
+};
+use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, Yolo};
+use theseus_loop::Exit;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+use crate::role::{Crew, Rule};
+use crate::sail::{Link, Plan, links, open_world, retry_due, role_chain, sail_planned};
+use crate::{CrewEvent, Failure, Setup, Signal, fail, settle};
+
+pub struct DispatchOptions {
+    /// Crews at sea at once.
+    pub max: usize,
+    pub autonomy: Autonomy,
+    /// The World the Tasks serve and whose `crew/` overrides the roles.
+    pub world: PathBuf,
+}
+
+/// What one `dispatch` did.
+#[derive(Debug, Default)]
+pub struct Tally {
+    pub decided: Vec<(TaskId, DispatchDecision)>,
+    /// Each crew that came back, with how its last run ended or why it waits.
+    pub sailed: Vec<(TaskId, Exit)>,
+    /// Crews that could not go on: the ledger or the World failed them.
+    pub failures: Vec<(TaskId, Failure)>,
+}
+
+/// Dispatches until nothing is at sea and nothing more can be decided: every Task left is done
+/// with, waiting on the sovereign, or waiting on a Task that is.
+pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally, Failure> {
+    let world = std::fs::canonicalize(&options.world)
+        .map_err(|e| Failure(format!("{}: {e}", options.world.display())))?;
+    let canon = Rc::new(open_world(&world)?);
+    let mut d = Dispatcher {
+        setup,
+        autonomy: options.autonomy,
+        crew: Crew::load(Some(canon.bundle()))?,
+        canon,
+        world,
+        ledger: Ledger::open(&setup.db).map_err(fail)?,
+        tally: Tally::default(),
+    };
+    // A process that died between settling a Task and settling its parent left the parent
+    // behind; settling is idempotent, so settle every Task still in progress first.
+    for t in d.ledger.tasks(TaskStatus::Active).map_err(fail)? {
+        settle(setup, &d.ledger, t.id)?;
+    }
+    let permits = Arc::new(Semaphore::new(options.max.max(1)));
+    let at_sea = Arc::new(AtomicUsize::new(0));
+    let mut crews: JoinSet<(TaskId, Result<Exit, Failure>)> = JoinSet::new();
+    let mut sailing: BTreeSet<TaskId> = BTreeSet::new();
+    // Crews that came back waiting on the sovereign, or failed: not sent again this time.
+    let mut back: BTreeSet<TaskId> = BTreeSet::new();
+    loop {
+        for (task, role, plan) in d.ready(&sailing, &back)? {
+            sailing.insert(task);
+            let setup = setup.clone();
+            let permits = permits.clone();
+            let at_sea = at_sea.clone();
+            crews.spawn(async move {
+                let permit = permits
+                    .acquire_owned()
+                    .await
+                    .expect("the semaphore is never closed");
+                let crew = tokio::task::spawn_blocking(move || {
+                    let crews = at_sea.fetch_add(1, Ordering::SeqCst) + 1;
+                    setup.emit(CrewEvent::CrewStart {
+                        task,
+                        role: role.clone(),
+                        crews,
+                    });
+                    let result = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(fail)
+                        .and_then(|rt| rt.block_on(sail_planned(&setup, task, plan.as_ref())));
+                    let crews = at_sea.fetch_sub(1, Ordering::SeqCst) - 1;
+                    if let Ok(exit) = &result {
+                        setup.emit(CrewEvent::CrewEnd {
+                            task,
+                            role,
+                            exit: exit.clone(),
+                            crews,
+                        });
+                    }
+                    drop(permit);
+                    result
+                })
+                .await;
+                let result =
+                    crew.unwrap_or_else(|e| Err(Failure(format!("the crew thread died: {e}"))));
+                (task, result)
+            });
+        }
+        let Some(joined) = crews.join_next().await else {
+            break;
+        };
+        let (task, result) =
+            joined.map_err(|e| Failure(format!("a crew could not be joined: {e}")))?;
+        sailing.remove(&task);
+        match result {
+            Ok(exit) => {
+                if matches!(exit, Exit::Suspended { .. }) {
+                    back.insert(task);
+                }
+                d.tally.sailed.push((task, exit));
+            }
+            Err(e) => {
+                back.insert(task);
+                d.tally.failures.push((task, e));
+            }
+        }
+        settle(setup, &d.ledger, task)?;
+    }
+    Ok(d.tally)
+}
+
+struct Dispatcher<'a> {
+    setup: &'a Setup,
+    autonomy: Autonomy,
+    crew: Crew,
+    canon: Rc<Canon>,
+    world: PathBuf,
+    ledger: Ledger,
+    tally: Tally,
+}
+
+/// Done, or past the point where it could become done.
+fn finished(status: TaskStatus) -> bool {
+    !matches!(status, TaskStatus::Proposed | TaskStatus::Active)
+}
+
+/// The Voyage a concept sails in: itself, or the first voyage-horizon Goal on its thread.
+fn voyage_of(bundle: &Bundle, serves: &str) -> Option<ConceptId> {
+    let voyage = |id: &str| {
+        bundle
+            .read(id)
+            .is_some_and(|c| c.is_type("Goal") && c.horizon.as_deref() == Some("voyage"))
+    };
+    if voyage(serves) {
+        return bundle.read(serves).map(|c| c.id.clone());
+    }
+    let why = bundle.why(serves)?;
+    why.hops
+        .into_iter()
+        .find(|hop| voyage(hop.to.as_str()))
+        .map(|hop| hop.to)
+}
+
+/// The provider a run used, from its `model` plank (`provider/id`).
+fn provider_of(run: &Run) -> Option<&str> {
+    run.plank_set
+        .0
+        .get("model")?
+        .split_once('/')
+        .map(|(p, _)| p)
+}
+
+impl Dispatcher<'_> {
+    /// Tasks to sail now, with their role and, for a first attempt, its plan. Decides every Task
+    /// that can be decided, until a pass decides nothing new: a held Task can hold those that
+    /// wait for it.
+    fn ready(
+        &mut self,
+        sailing: &BTreeSet<TaskId>,
+        back: &BTreeSet<TaskId>,
+    ) -> Result<Vec<(TaskId, String, Option<Plan>)>, Failure> {
+        let mut out = Vec::new();
+        let mut taken: BTreeSet<TaskId> = sailing.union(back).copied().collect();
+        loop {
+            let decided = self.tally.decided.len();
+            // Dispatched Tasks with work left: no run yet (the process stopped after deciding), an
+            // open run, or a provider failure with models left in the chain.
+            for t in self.ledger.tasks(TaskStatus::Active).map_err(fail)? {
+                if taken.contains(&t.id) {
+                    continue;
+                }
+                let Some(d) = self.last_decision(t.id)? else {
+                    continue;
+                };
+                if d.decision != DispatchDecision::Dispatched {
+                    continue;
+                }
+                let runs = self.ledger.runs_of(t.id).map_err(fail)?;
+                let plan = match runs.last() {
+                    None => match self.plan(&t, &d.role) {
+                        Ok((plan, _)) => Some(plan),
+                        Err(reason) => {
+                            self.record(
+                                &t,
+                                &d.role,
+                                &d.rule,
+                                DispatchDecision::Held,
+                                reason,
+                                None,
+                            )?;
+                            continue;
+                        }
+                    },
+                    Some(r) if r.status == RunStatus::Running => None,
+                    Some(r) if retry_due(&self.ledger, r)? => None,
+                    Some(_) => continue,
+                };
+                taken.insert(t.id);
+                out.push((t.id, d.role, plan));
+            }
+            for t in self.ledger.tasks(TaskStatus::Proposed).map_err(fail)? {
+                if taken.contains(&t.id) {
+                    continue;
+                }
+                let sail = match self.last_decision(t.id)? {
+                    Some(d) if d.decision == DispatchDecision::Asked => self.answered(&t, &d)?,
+                    Some(_) => None,
+                    None => self.fresh(&t)?,
+                };
+                if let Some((role, plan)) = sail {
+                    taken.insert(t.id);
+                    out.push((t.id, role, Some(plan)));
+                }
+            }
+            if self.tally.decided.len() == decided {
+                return Ok(out);
+            }
+        }
+    }
+
+    fn last_decision(&self, task: TaskId) -> Result<Option<Dispatch>, Failure> {
+        Ok(self.ledger.dispatches(task).map_err(fail)?.pop())
+    }
+
+    /// A proposed Task no one has decided yet: held if a Task it waits for finished undone,
+    /// decided once all of them are done, left alone until then.
+    fn fresh(&mut self, t: &Task) -> Result<Option<(String, Plan)>, Failure> {
+        let (role, rule) = self.crew.assign(t);
+        let rule = rule.as_record();
+        let mut deps = Vec::new();
+        for &dep in &t.after {
+            deps.push(self.ledger.task(dep).map_err(fail)?);
+        }
+        if let Some(dep) = deps
+            .iter()
+            .find(|d| finished(d.status) && d.status != TaskStatus::Done)
+        {
+            let reason = format!(
+                "it waits for {} \"{}\", which ended {} and will not be done",
+                dep.id, dep.title, dep.status
+            );
+            self.record(t, &role, &rule, DispatchDecision::Held, reason, None)?;
+            return Ok(None);
+        }
+        if deps.iter().any(|d| d.status != TaskStatus::Done) {
+            return Ok(None);
+        }
+        let (plan, independence) = match self.plan(t, &role) {
+            Ok(planned) => planned,
+            Err(reason) => {
+                self.record(t, &role, &rule, DispatchDecision::Held, reason, None)?;
+                return Ok(None);
+            }
+        };
+        let autonomy = self.autonomy;
+        let voyage = voyage_of(self.canon.bundle(), &t.serves);
+        let ask = |why: String| {
+            format!(
+                "{why} Dispatch {} \"{}\" to the {role}? Answer `approve` to send it.",
+                t.id, t.title
+            )
+        };
+        match (autonomy, voyage) {
+            (Autonomy::L1 | Autonomy::L2, Some(voyage)) => {
+                let reason = format!(
+                    "it serves {} inside the Voyage {voyage}, and {autonomy} dispatches Tasks inside a Voyage{independence}",
+                    t.serves
+                );
+                self.record(t, &role, &rule, DispatchDecision::Dispatched, reason, None)?;
+                Ok(Some((role, plan)))
+            }
+            (Autonomy::L0, _) => {
+                let question = ask("Autonomy L0 asks before every dispatch.".into());
+                self.ask(t, &role, &rule, &question)?;
+                Ok(None)
+            }
+            (Autonomy::L1, None) => {
+                let question = ask(format!(
+                    "It serves {}, which is in no Voyage, and L1 asks before sailing outside one.",
+                    t.serves
+                ));
+                self.ask(t, &role, &rule, &question)?;
+                Ok(None)
+            }
+            (Autonomy::L2, None) => self.propose_voyage(t, role, &rule, plan, &independence),
+        }
+    }
+
+    /// The models a Task's role may use, and, for an independent role, which runs it must not
+    /// share a provider with. `Err`: why it cannot sail.
+    fn plan(&self, t: &Task, role: &str) -> Result<(Plan, String), String> {
+        let role = self.crew.role(role).map_err(|e| e.0)?;
+        let chain = role_chain(role, &self.world).map_err(|e| e.0)?;
+        let mut usable = links(&chain, self.setup.catalog.as_deref()).map_err(|e| e.0)?;
+        let mut note = String::new();
+        if role.independent {
+            let reviewed = self.reviewed(t).map_err(|e| e.0)?;
+            let taken: BTreeSet<&str> = reviewed.iter().map(|(_, p)| p.as_str()).collect();
+            let work = reviewed
+                .iter()
+                .map(|(run, p)| format!("{run} on {p}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let all = describe(&usable);
+            usable.retain(|l| !taken.contains(l.provider.as_str()));
+            if usable.is_empty() {
+                return Err(format!(
+                    "the {} must run on a provider other than the work it reviews ({work}), and none of its models does: {all}",
+                    role.name
+                ));
+            }
+            if !reviewed.is_empty() {
+                note = format!("; independent of {work}, it sails on {}", describe(&usable));
+            }
+        }
+        Ok((
+            Plan {
+                role: role.name.clone(),
+                chain: usable.into_iter().map(|l| l.spec).collect(),
+                world: self.world.clone(),
+            },
+            note,
+        ))
+    }
+
+    /// The runs whose work a Task reviews: the last run of each Task it waits for, or else its
+    /// parent's last run.
+    fn reviewed(&self, t: &Task) -> Result<Vec<(String, String)>, Failure> {
+        let sources: Vec<TaskId> = if t.after.is_empty() {
+            t.parent.into_iter().collect()
+        } else {
+            t.after.clone()
+        };
+        let mut out = Vec::new();
+        for task in sources {
+            if let Some(run) = self.ledger.runs_of(task).map_err(fail)?.pop()
+                && let Some(provider) = provider_of(&run)
+            {
+                out.push((run.id.to_string(), provider.to_owned()));
+            }
+        }
+        Ok(out)
+    }
+
+    fn record(
+        &mut self,
+        t: &Task,
+        role: &str,
+        rule: &str,
+        decision: DispatchDecision,
+        reason: String,
+        gate: Option<ExecutionId>,
+    ) -> Result<(), Failure> {
+        self.ledger
+            .record_dispatch(&NewDispatch {
+                task: t.id,
+                autonomy: self.autonomy,
+                role: role.to_owned(),
+                rule: rule.to_owned(),
+                decision,
+                reason: reason.clone(),
+                gate,
+            })
+            .map_err(fail)?;
+        self.setup.emit(CrewEvent::TaskDecided {
+            task: t.id,
+            title: t.title.clone(),
+            role: role.to_owned(),
+            rule: Rule::describe(rule),
+            autonomy: self.autonomy,
+            decision,
+            reason,
+            gate,
+        });
+        self.tally.decided.push((t.id, decision));
+        if matches!(
+            decision,
+            DispatchDecision::Held | DispatchDecision::Declined
+        ) {
+            settle(self.setup, &self.ledger, t.id)?;
+        }
+        Ok(())
+    }
+
+    /// Runs a gate: a script of the dispatcher's own, journaled like any other, that may only ask
+    /// the sovereign or propose to the Canon.
+    fn gate(&self, code: String) -> Result<(ExecutionId, RunOutcome), Failure> {
+        let mut engine = self.gate_engine()?;
+        let id = engine
+            .start(Launch {
+                code,
+                origin: Origin::Waking,
+                role: "dispatcher".into(),
+                model: None,
+                run_id: None,
+            })
+            .map_err(fail)?;
+        let outcome = engine.run(id).map_err(fail)?;
+        Ok((id, outcome))
+    }
+
+    fn gate_engine(&self) -> Result<Engine, Failure> {
+        let mut engine = Engine::new(Ledger::open(&self.setup.db).map_err(fail)?);
+        engine.grant = Grant::only(["petition.ask", "canon.propose"]);
+        engine.canon = Some(self.canon.clone());
+        engine.policy = Box::new(Sovereign {
+            canon: self.canon.clone(),
+            then: Box::new(Yolo),
+        });
+        engine.planks = self.setup.planks.clone();
+        engine.planks.0.insert("role".into(), "dispatcher".into());
+        engine
+            .planks
+            .0
+            .insert("theseus".into(), env!("CARGO_PKG_VERSION").into());
+        let observer = self.setup.observer.clone();
+        engine.subscribe(move |event| observer(Signal::Host { run: None, event }));
+        Ok(engine)
+    }
+
+    fn ask(&mut self, t: &Task, role: &str, rule: &str, question: &str) -> Result<(), Failure> {
+        let code = format!(
+            "// The dispatcher asks before it sends {} to the {role}.\nreturn await petition.ask({{ question: {} }});\n",
+            t.id,
+            Value::from(question)
+        );
+        let (gate, outcome) = self.gate(code)?;
+        let reason = match &outcome {
+            RunOutcome::Parked { petition, .. } => {
+                format!("{petition} asks the sovereign: {question}")
+            }
+            other => format!("the gate did not wait for the sovereign: {other:?}"),
+        };
+        let decision = match outcome {
+            RunOutcome::Parked { .. } => DispatchDecision::Asked,
+            _ => DispatchDecision::Held,
+        };
+        self.record(t, role, rule, decision, reason, Some(gate))
+    }
+
+    /// The sovereign answered (or the gate ran on since): dispatch on `approve`, decline on
+    /// anything else.
+    fn answered(&mut self, t: &Task, d: &Dispatch) -> Result<Option<(String, Plan)>, Failure> {
+        let gate = d
+            .gate
+            .ok_or_else(|| Failure(format!("{}: an asked decision without a gate", t.id)))?;
+        let execution = self.ledger.execution(gate).map_err(fail)?;
+        let outcome: RunOutcome = match execution.status {
+            Status::Parked => return Ok(None),
+            Status::Running => self.gate_engine()?.run(gate).map_err(fail)?,
+            Status::Done | Status::Failed | Status::Diverged => {
+                serde_json::from_value(execution.outcome.unwrap_or(Value::Null))
+                    .map_err(|e| Failure(format!("{gate}: unreadable outcome: {e}")))?
+            }
+        };
+        let petition = self
+            .ledger
+            .petition_at(gate, 1)
+            .map_err(fail)?
+            .map_or_else(|| "the petition".to_owned(), |p| p.id.to_string());
+        let answer = match &outcome {
+            RunOutcome::Done {
+                completion: Completion::Return(Value::String(a)),
+                ..
+            } => a.clone(),
+            other => {
+                let reason = format!("the gate {gate} ended without an answer: {other:?}");
+                self.record(
+                    t,
+                    &d.role,
+                    &d.rule,
+                    DispatchDecision::Held,
+                    reason,
+                    Some(gate),
+                )?;
+                return Ok(None);
+            }
+        };
+        if answer != "approve" {
+            let reason = format!("the sovereign answered {answer:?} to {petition}");
+            self.record(
+                t,
+                &d.role,
+                &d.rule,
+                DispatchDecision::Declined,
+                reason,
+                Some(gate),
+            )?;
+            return Ok(None);
+        }
+        match self.plan(t, &d.role) {
+            Ok((plan, independence)) => {
+                let reason = format!("the sovereign approved it in {petition}{independence}");
+                self.record(
+                    t,
+                    &d.role,
+                    &d.rule,
+                    DispatchDecision::Dispatched,
+                    reason,
+                    Some(gate),
+                )?;
+                Ok(Some((d.role.clone(), plan)))
+            }
+            Err(reason) => {
+                self.record(
+                    t,
+                    &d.role,
+                    &d.rule,
+                    DispatchDecision::Held,
+                    reason,
+                    Some(gate),
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// L2, a Task outside any Voyage: propose a Voyage for it to the Canon, and dispatch it. The
+    /// proposal waits for Inscribe like any other; the Task does not wait for the proposal.
+    fn propose_voyage(
+        &mut self,
+        t: &Task,
+        role: String,
+        rule: &str,
+        plan: Plan,
+        independence: &str,
+    ) -> Result<Option<(String, Plan)>, Failure> {
+        let id = format!("goals/voyage-task-{}.md", t.id.0);
+        let at = ConceptId::new(&id).map_err(|e| Failure(format!("{id}: {e:?}")))?;
+        let serves = ConceptId::new(&t.serves)
+            .map_err(|e| Failure(format!("{}: {e:?}", t.serves)))?
+            .relative_from(&at);
+        let text = format!(
+            "---\ntype: Goal\ntitle: {}\nstatus: draft\ntheseus:\n  horizon: voyage\n  relations:\n    - {{rel: serves, to: {}}}\n---\n\nProposed by the dispatcher at autonomy L2, so that {} sails inside a Voyage.\n",
+            Value::from(t.title.as_str()),
+            Value::from(serves),
+            t.id
+        );
+        let rationale = format!(
+            "{} \"{}\" serves {}, which is in no Voyage; at L2 the dispatcher proposes one and sails.",
+            t.id, t.title, t.serves
+        );
+        let code = format!(
+            "// The dispatcher proposes a Voyage for {}.\nreturn await canon.propose({{ op: \"create\", id: {}, text: {} }}, {});\n",
+            t.id,
+            Value::from(id.as_str()),
+            Value::from(text),
+            Value::from(rationale)
+        );
+        let (gate, outcome) = self.gate(code)?;
+        match outcome {
+            RunOutcome::Done {
+                completion: Completion::Return(Value::String(proposal)),
+                ..
+            } => {
+                let reason = format!(
+                    "it serves {}, which is in no Voyage; L2 proposed the Voyage {id} as {proposal} and dispatched it{independence}",
+                    t.serves
+                );
+                self.record(
+                    t,
+                    &role,
+                    rule,
+                    DispatchDecision::Dispatched,
+                    reason,
+                    Some(gate),
+                )?;
+                Ok(Some((role, plan)))
+            }
+            other => {
+                let reason = format!(
+                    "it serves {}, which is in no Voyage, and proposing one failed: {other:?}",
+                    t.serves
+                );
+                self.record(t, &role, rule, DispatchDecision::Held, reason, Some(gate))?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn describe(links: &[Link]) -> String {
+    links
+        .iter()
+        .map(|l| format!("{} ({})", short(&l.spec), l.provider))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A model spec for people: a mock file by its name alone.
+fn short(spec: &str) -> &str {
+    match spec.strip_prefix("mock:") {
+        Some(file) => Path::new(file)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(spec),
+        None => spec,
+    }
+}

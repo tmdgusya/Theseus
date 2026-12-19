@@ -428,3 +428,244 @@ fn a_version_one_ledger_migrates_in_place() {
     let conn = raw(dir.path());
     assert!(rejected(&conn, "DELETE FROM logbook").contains("never deleted"));
 }
+
+fn new_task(title: &str, status: TaskStatus, parent: Option<TaskId>) -> NewTask {
+    NewTask {
+        title: title.into(),
+        serves: "goals/voyage.md".into(),
+        status,
+        parent,
+        created_by: None,
+    }
+}
+
+fn new_run(task: TaskId, model: &str) -> NewRun {
+    NewRun {
+        task,
+        origin: Origin::Waking,
+        role: "scout".into(),
+        model: model.into(),
+        plank_set: PlankSet::default(),
+        world: None,
+    }
+}
+
+#[test]
+fn a_task_keeps_its_orders_and_waits_only_for_older_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let parent = l
+        .create_task(&new_task("plan", TaskStatus::Active, None))
+        .unwrap();
+    let first = l
+        .create_task(&new_task("sort", TaskStatus::Proposed, Some(parent)))
+        .unwrap();
+    let second = l
+        .create_task_with(
+            &new_task("check", TaskStatus::Proposed, Some(parent)),
+            &Orders {
+                role: Some("auditor".into()),
+                after: vec![first],
+            },
+        )
+        .unwrap();
+    let t = l.task(second).unwrap();
+    assert_eq!(
+        (t.role.as_deref(), t.after.as_slice()),
+        (Some("auditor"), &[first][..])
+    );
+    assert_eq!(l.task(first).unwrap().role, None);
+    let children: Vec<TaskId> = l.children(parent).unwrap().iter().map(|t| t.id).collect();
+    assert_eq!(children, [first, second]);
+    let proposed: Vec<TaskId> = l
+        .tasks(TaskStatus::Proposed)
+        .unwrap()
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(proposed, [first, second]);
+
+    let missing = l.create_task_with(
+        &new_task("x", TaskStatus::Proposed, None),
+        &Orders {
+            role: None,
+            after: vec![TaskId(99)],
+        },
+    );
+    assert!(
+        missing.is_err(),
+        "a Task cannot wait for one that does not exist"
+    );
+    assert!(
+        l.tasks(TaskStatus::Proposed)
+            .unwrap()
+            .iter()
+            .all(|t| t.title != "x"),
+        "the refused Task left no row"
+    );
+    let conn = raw(dir.path());
+    let cycle = format!(
+        "INSERT INTO task_deps (task_id, after) VALUES ({}, {})",
+        first.0, second.0
+    );
+    assert!(rejected(&conn, &cycle).contains("CHECK"));
+    assert!(rejected(&conn, "DELETE FROM task_deps").contains("append-only"));
+    assert!(rejected(&conn, "UPDATE tasks SET role = 'scout'").contains("only status"));
+}
+
+#[test]
+fn a_retry_continues_the_retried_transcript_on_a_new_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let task = l
+        .create_task(&new_task("survey", TaskStatus::Active, None))
+        .unwrap();
+    let chain = vec!["deep".to_owned(), "fast".to_owned()];
+    let first = l
+        .create_run_with(
+            &new_run(task, "deep"),
+            &Attempt {
+                chain: chain.clone(),
+                retry_of: None,
+            },
+        )
+        .unwrap();
+    let retry = |of| {
+        l.create_run_with(
+            &new_run(task, "fast"),
+            &Attempt {
+                chain: chain.clone(),
+                retry_of: Some(of),
+            },
+        )
+    };
+    assert!(retry(first).is_err(), "a running run is not retried");
+    l.append_session(
+        first,
+        &[
+            (EntryKind::Message, json!({"n": "user"})),
+            (EntryKind::Message, json!({"n": "result"})),
+            (EntryKind::End, json!({"reason": "error"})),
+        ],
+    )
+    .unwrap();
+    let trunk = l.session(first).unwrap();
+    let second = retry(first).unwrap();
+    let r = l.run(second).unwrap();
+    assert_eq!(
+        (r.retry_of, r.branch_from, r.chain.clone()),
+        (Some(first), Some(trunk[1].id), chain)
+    );
+    assert_eq!(
+        l.session(second).unwrap(),
+        trunk[..2],
+        "before its first entry, the retry's transcript is the trunk without its end"
+    );
+    l.append_session(second, &[(EntryKind::Message, json!({"n": "answer"}))])
+        .unwrap();
+    let branch = l.session(second).unwrap();
+    assert_eq!(branch.len(), 3);
+    assert_eq!(branch[2].parent, Some(trunk[1].id));
+    assert_eq!(branch[2].run, second);
+    assert_eq!(branch[0].run, first);
+    assert_eq!(l.session(first).unwrap(), trunk, "the trunk is unchanged");
+    let attempts: Vec<RunId> = l.runs_of(task).unwrap().iter().map(|r| r.id).collect();
+    assert_eq!(attempts, [first, second]);
+
+    let conn = raw(dir.path());
+    let unlink = format!("UPDATE runs SET retry_of = NULL WHERE id = {}", second.0);
+    assert!(rejected(&conn, &unlink).contains("only status"));
+    let stray = format!(
+        "INSERT INTO session_entries (run_id, parent, kind, body) VALUES ({}, NULL, 'message', '{{}}')",
+        second.0
+    );
+    assert!(rejected(&conn, &stray).contains("follows the last entry"));
+}
+
+#[test]
+fn a_dispatch_decision_moves_its_task_and_stays_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let sent = l
+        .create_task(&new_task("sent", TaskStatus::Proposed, None))
+        .unwrap();
+    let held = l
+        .create_task(&new_task("held", TaskStatus::Proposed, None))
+        .unwrap();
+    let gate = execution(&l, Origin::Waking);
+    let decide = |task, decision, gate| NewDispatch {
+        task,
+        autonomy: Autonomy::L0,
+        role: "scout".into(),
+        rule: "task".into(),
+        decision,
+        reason: "because".into(),
+        gate,
+    };
+    l.record_dispatch(&decide(sent, DispatchDecision::Asked, Some(gate)))
+        .unwrap();
+    assert_eq!(l.task(sent).unwrap().status, TaskStatus::Proposed);
+    l.record_dispatch(&decide(sent, DispatchDecision::Dispatched, Some(gate)))
+        .unwrap();
+    assert_eq!(l.task(sent).unwrap().status, TaskStatus::Active);
+    l.record_dispatch(&decide(held, DispatchDecision::Held, None))
+        .unwrap();
+    assert_eq!(l.task(held).unwrap().status, TaskStatus::Blocked);
+    assert!(
+        l.record_dispatch(&decide(held, DispatchDecision::Asked, None))
+            .is_err(),
+        "asking needs a gate"
+    );
+    let decisions: Vec<DispatchDecision> = l
+        .dispatches(sent)
+        .unwrap()
+        .iter()
+        .map(|d| d.decision)
+        .collect();
+    assert_eq!(
+        decisions,
+        [DispatchDecision::Asked, DispatchDecision::Dispatched]
+    );
+    assert_eq!(l.dispatch_by_gate(gate).unwrap().unwrap().task, sent);
+    let conn = raw(dir.path());
+    assert!(rejected(&conn, "UPDATE dispatches SET reason = 'x'").contains("append-only"));
+    assert!(rejected(&conn, "DELETE FROM dispatches").contains("append-only"));
+}
+
+/// Crew runs write one ledger from several threads, each with its own connection.
+#[test]
+fn concurrent_writers_each_get_their_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let task = l
+        .create_task(&new_task("swarm", TaskStatus::Active, None))
+        .unwrap();
+    let runs: Vec<RunId> = (0..4)
+        .map(|_| l.create_run(&new_run(task, "mock")).unwrap())
+        .collect();
+    std::thread::scope(|s| {
+        for &run in &runs {
+            let path = dir.path().join("ledger.db");
+            s.spawn(move || {
+                let l = Ledger::open(&path).unwrap();
+                for n in 0..40 {
+                    l.append_session(run, &[(EntryKind::Message, json!({ "n": n }))])
+                        .unwrap();
+                    let new = NewExecution {
+                        run_id: None,
+                        code: format!("return {n}"),
+                        origin: Origin::Waking,
+                        plank_set: PlankSet::default(),
+                        role: "scout".into(),
+                        model: None,
+                    };
+                    l.create_call_execution(run, &format!("c{n}"), &new)
+                        .unwrap();
+                }
+            });
+        }
+    });
+    for run in runs {
+        assert_eq!(l.session(run).unwrap().len(), 40);
+    }
+}

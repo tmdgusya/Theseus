@@ -1,0 +1,355 @@
+//! The crew table: roles as data. Each built-in role is a markdown doc in `roles/`, the same shape
+//! as a World's `crew/<role>.md`, which overrides the fields it sets or adds a role of its own.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use theseus_host::canon::Bundle;
+use theseus_host::ledger::{Task, content_hash};
+use theseus_host::{Grant, host_functions};
+
+use crate::Failure;
+
+/// Every role has these, whatever its doc says: it can read its Task, keep the logbook, see its
+/// budget, and end by reporting (charter articles 2, 4, 5 and 6).
+pub const UNIVERSAL: [&str; 5] = [
+    "thread.task",
+    "log.write",
+    "log.correct",
+    "budget.remaining",
+    "report",
+];
+
+/// The role a Task gets when it names none and no keyword matches.
+pub const DEFAULT_ROLE: &str = "shipwright";
+
+/// Names no World may give a role: the sovereign's signature, and the dispatcher's own gates.
+const RESERVED: [&str; 2] = ["captain", "dispatcher"];
+
+const BUILTIN: [(&str, &str); 8] = [
+    ("auditor", include_str!("../roles/auditor.md")),
+    ("cartographer", include_str!("../roles/cartographer.md")),
+    ("crew", include_str!("../roles/crew.md")),
+    ("herald", include_str!("../roles/herald.md")),
+    ("logician", include_str!("../roles/logician.md")),
+    ("navigator", include_str!("../roles/navigator.md")),
+    ("scout", include_str!("../roles/scout.md")),
+    ("shipwright", include_str!("../roles/shipwright.md")),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Role {
+    pub name: String,
+    pub title: String,
+    /// One line: what the role does.
+    pub summary: String,
+    /// The role's part of the system prompt.
+    pub prompt: String,
+    /// The model the role asks for first: a catalog alias, `provider/id`, or `mock:<file>`.
+    pub model: String,
+    /// The models to retry on, in order, when the one before fails at the provider.
+    pub fallback: Vec<String>,
+    /// The host functions bound for the role, [`UNIVERSAL`] included.
+    #[serde(serialize_with = "grant_names")]
+    pub grant: Grant,
+    /// Model requests a run of this role may make.
+    pub turns: u32,
+    /// Title words that send an unassigned Task to this role.
+    pub keywords: Vec<String>,
+    /// Its runs must use a provider other than the runs whose work it reviews (charter
+    /// article 4); a dispatch that cannot find one holds the Task instead.
+    pub independent: bool,
+    /// Where the definition comes from: `built-in`, then any World doc that changed it.
+    #[serde(skip)]
+    pub source: Vec<String>,
+}
+
+fn grant_names<S: serde::Serializer>(grant: &Grant, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(grant.functions())
+}
+
+impl Role {
+    /// The models to try, in order.
+    pub fn chain(&self) -> Vec<String> {
+        std::iter::once(self.model.clone())
+            .chain(self.fallback.iter().cloned())
+            .collect()
+    }
+
+    /// The `role-spec` plank: a hash of everything that shapes the role's runs.
+    pub fn digest(&self) -> String {
+        let text = serde_json::to_string(self).expect("a role serializes");
+        content_hash(text.as_bytes())[..16].to_owned()
+    }
+}
+
+/// The fields a role doc may set, under `theseus.role` in its frontmatter.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fields {
+    model: Option<String>,
+    fallback: Option<Vec<String>>,
+    grant: Option<GrantField>,
+    turns: Option<u32>,
+    keywords: Option<Vec<String>>,
+    independent: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum GrantField {
+    /// `all`
+    Word(String),
+    List(Vec<String>),
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Frontmatter {
+    title: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    theseus: TheseusFields,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct TheseusFields {
+    role: Option<Fields>,
+}
+
+/// A role doc read: frontmatter and body.
+struct Doc {
+    front: Frontmatter,
+    body: String,
+}
+
+fn parse(source: &str, text: &str) -> Result<Doc, Failure> {
+    let bad = |e: String| Failure(format!("{source}: {e}"));
+    let rest = text
+        .strip_prefix("---\n")
+        .ok_or_else(|| bad("a role doc starts with `---` frontmatter".into()))?;
+    let (yaml, body) = match rest.find("\n---\n") {
+        Some(at) => (&rest[..at], &rest[at + 5..]),
+        None => (
+            rest.strip_suffix("\n---")
+                .ok_or_else(|| bad("the frontmatter never closes".into()))?,
+            "",
+        ),
+    };
+    let front: Frontmatter =
+        serde_yaml_ng::from_str(yaml).map_err(|e| bad(format!("frontmatter: {e}")))?;
+    Ok(Doc {
+        front,
+        body: body.trim().to_owned(),
+    })
+}
+
+fn grant(source: &str, field: GrantField) -> Result<Grant, Failure> {
+    match field {
+        GrantField::Word(w) if w == "all" => Ok(Grant::All),
+        GrantField::Word(w) => Err(Failure(format!(
+            "{source}: grant is `all` or a list of host functions, not {w:?}"
+        ))),
+        GrantField::List(names) => {
+            let known: BTreeSet<&str> = host_functions().collect();
+            if let Some(unknown) = names.iter().find(|n| !known.contains(n.as_str())) {
+                return Err(Failure(format!(
+                    "{source}: grant names `{unknown}`, which is not a host function"
+                )));
+            }
+            Ok(Grant::only(
+                names
+                    .iter()
+                    .map(String::as_str)
+                    .chain(UNIVERSAL)
+                    .collect::<Vec<_>>(),
+            ))
+        }
+    }
+}
+
+impl Role {
+    /// A role from a doc alone: a built-in, or a World role with no built-in of its name.
+    fn new(name: &str, source: &str, doc: Doc) -> Result<Role, Failure> {
+        let fields = doc.front.theseus.role.unwrap_or_default();
+        let missing = |what: &str| Failure(format!("{source}: a new role needs {what}"));
+        if doc.body.is_empty() {
+            return Err(missing("a prompt (the doc's body)"));
+        }
+        Ok(Role {
+            name: name.to_owned(),
+            title: doc.front.title.unwrap_or_else(|| name.to_owned()),
+            summary: doc.front.description.unwrap_or_default(),
+            prompt: doc.body,
+            model: fields
+                .model
+                .ok_or_else(|| missing("`theseus.role.model`"))?,
+            fallback: fields.fallback.unwrap_or_default(),
+            grant: grant(
+                source,
+                fields
+                    .grant
+                    .ok_or_else(|| missing("`theseus.role.grant`"))?,
+            )?,
+            turns: fields.turns.unwrap_or(30),
+            keywords: fields.keywords.unwrap_or_default(),
+            independent: fields.independent.unwrap_or(false),
+            source: vec![source.to_owned()],
+        })
+    }
+
+    /// This role with what a World doc sets laid over it.
+    fn overlay(mut self, source: &str, doc: Doc) -> Result<Role, Failure> {
+        let fields = doc.front.theseus.role.unwrap_or_default();
+        if let Some(title) = doc.front.title {
+            self.title = title;
+        }
+        if let Some(summary) = doc.front.description {
+            self.summary = summary;
+        }
+        if !doc.body.is_empty() {
+            self.prompt = doc.body;
+        }
+        if let Some(model) = fields.model {
+            self.model = model;
+        }
+        if let Some(fallback) = fields.fallback {
+            self.fallback = fallback;
+        }
+        if let Some(g) = fields.grant {
+            self.grant = grant(source, g)?;
+        }
+        if let Some(turns) = fields.turns {
+            self.turns = turns;
+        }
+        if let Some(keywords) = fields.keywords {
+            self.keywords = keywords;
+        }
+        if let Some(independent) = fields.independent {
+            self.independent = independent;
+        }
+        self.source.push(source.to_owned());
+        Ok(self)
+    }
+}
+
+/// How the dispatcher chose a Task's role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rule {
+    /// The Task named it.
+    Task,
+    /// A keyword of the role is a word of the Task's title.
+    Keyword(String),
+    /// Nothing else applied: [`DEFAULT_ROLE`].
+    Default,
+}
+
+impl Rule {
+    /// As the ledger records it.
+    pub fn as_record(&self) -> String {
+        match self {
+            Rule::Task => "task".into(),
+            Rule::Keyword(word) => format!("keyword:{word}"),
+            Rule::Default => "default".into(),
+        }
+    }
+
+    /// In words, for people.
+    pub fn describe(record: &str) -> String {
+        match record.split_once(':') {
+            Some(("keyword", word)) => format!("the title says {word:?}"),
+            _ if record == "task" => "the Task named it".into(),
+            _ if record == "default" => {
+                format!("no role named or matched; {DEFAULT_ROLE} by default")
+            }
+            _ => record.to_owned(),
+        }
+    }
+}
+
+/// The roles a World's runs can take, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crew {
+    roles: BTreeMap<String, Role>,
+}
+
+impl Crew {
+    /// The built-in roles alone.
+    pub fn builtin() -> Crew {
+        let roles = BUILTIN
+            .iter()
+            .map(|(name, text)| {
+                let source = "built-in".to_owned();
+                let role = parse(&format!("roles/{name}.md"), text)
+                    .and_then(|doc| Role::new(name, &source, doc))
+                    .expect("built-in role docs are valid");
+                (name.to_string(), role)
+            })
+            .collect();
+        Crew { roles }
+    }
+
+    /// The built-in roles, changed and added to by the World's `crew/*.md` docs of type
+    /// `Crew Role`.
+    pub fn load(world: Option<&Bundle>) -> Result<Crew, Failure> {
+        let mut crew = Crew::builtin();
+        let Some(bundle) = world else {
+            return Ok(crew);
+        };
+        for concept in bundle.concepts().filter(|c| c.is_type("Crew Role")) {
+            let id = concept.id.as_str();
+            let Some(name) = id
+                .strip_prefix("crew/")
+                .and_then(|n| n.strip_suffix(".md"))
+                .filter(|n| !n.contains('/'))
+            else {
+                continue;
+            };
+            if RESERVED.contains(&name) {
+                return Err(Failure(format!("{id}: `{name}` cannot be a crew role")));
+            }
+            let doc = parse(id, concept.text())?;
+            let role = match crew.roles.remove(name) {
+                Some(builtin) => builtin.overlay(id, doc)?,
+                None => Role::new(name, id, doc)?,
+            };
+            crew.roles.insert(name.to_owned(), role);
+        }
+        Ok(crew)
+    }
+
+    pub fn role(&self, name: &str) -> Result<&Role, Failure> {
+        self.roles.get(name).ok_or_else(|| {
+            Failure(format!(
+                "`{name}` is not a crew role; the crew is {}",
+                self.names().collect::<Vec<_>>().join(", ")
+            ))
+        })
+    }
+
+    pub fn roles(&self) -> impl Iterator<Item = &Role> {
+        self.roles.values()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.roles.keys().map(String::as_str)
+    }
+
+    /// The role for a Task: the one it names, else the first role (by name) one of whose
+    /// keywords is a word of its title, else [`DEFAULT_ROLE`].
+    pub fn assign(&self, task: &Task) -> (String, Rule) {
+        if let Some(role) = &task.role {
+            return (role.clone(), Rule::Task);
+        }
+        let words: BTreeSet<String> = task
+            .title
+            .split(|c: char| !c.is_alphanumeric() && c != '-')
+            .map(str::to_lowercase)
+            .collect();
+        for role in self.roles.values() {
+            if let Some(word) = role.keywords.iter().find(|k| words.contains(k.as_str())) {
+                return (role.name.clone(), Rule::Keyword(word.clone()));
+            }
+        }
+        (DEFAULT_ROLE.to_owned(), Rule::Default)
+    }
+}

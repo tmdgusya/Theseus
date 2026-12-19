@@ -273,16 +273,20 @@ fn guarded_policy_parks_once_calls_and_follows_the_answer() {
 }
 
 #[test]
-fn only_granted_functions_are_declared_or_bound() {
+fn only_granted_functions_are_declared_and_an_ungranted_call_is_refused_in_the_journal() {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "pear\n").unwrap();
     let mut e = engine(dir.path());
-    e.grant = Grant::only(["fs.read", "report"]);
+    e.grant = Grant::only(["fs.read"]);
     let dts = e.declarations();
     assert!(
         dts.contains("declare const fs: {\n  read(path: string): Promise<string>; // pure\n};"),
         "{dts}"
     );
-    assert!(dts.contains("declare function report("), "{dts}");
+    assert!(
+        dts.contains("declare function report("),
+        "report is always granted:\n{dts}"
+    );
     for absent in [
         "write(",
         "edit(",
@@ -295,14 +299,58 @@ fn only_granted_functions_are_declared_or_bound() {
     ] {
         assert!(!dts.contains(absent), "{absent} leaked into:\n{dts}");
     }
-    let id = launch(
-        &e,
-        "return [typeof (globalThis as any).sh, typeof (fs as any).write, typeof fs.read, typeof Date.now()];",
-        Origin::Waking,
+    let path = dir.path().join("notes.txt");
+    let code = format!(
+        "const refusal = async (f: () => Promise<unknown>) => {{ try {{ await f(); return 'ran'; }} catch (err: any) {{ return `${{err.name}}: ${{err.message}}`; }} }};\n\
+         return [\n\
+           await refusal(() => (globalThis as any).sh('echo no >> {out}')),\n\
+           await refusal(() => (fs as any).write('{out}', 'no')),\n\
+           await refusal(() => (globalThis as any).petition.ask({{ question: 'may I?' }})),\n\
+           (await fs.read('{path}')).trim(),\n\
+           typeof Date.now(),\n\
+         ];",
+        out = dir.path().join("out.txt").display(),
+        path = path.display(),
     );
+    let id = launch(&e, &code, Origin::Waking);
+    let refused =
+        "NotGranted: {} is not granted to the Scout role, so it is not among your declarations";
     assert_eq!(
         returned(e.run(id).unwrap()),
-        json!(["undefined", "undefined", "function", "number"])
+        json!([
+            refused.replace("{}", "sh"),
+            refused.replace("{}", "fs.write"),
+            refused.replace("{}", "petition.ask"),
+            "pear",
+            "number"
+        ])
+    );
+    assert!(
+        !dir.path().join("out.txt").exists(),
+        "no refused effect happened"
+    );
+    assert!(e.ledger.open_petitions().unwrap().is_empty());
+    // Each refusal is a journaled call, settled without an effect, so `why` shows it.
+    let journal: Vec<(String, Grade, Value)> = e
+        .ledger
+        .journal(id)
+        .unwrap()
+        .into_iter()
+        .map(|j| {
+            (
+                j.key.name,
+                j.grade,
+                j.result.unwrap()["err"]["name"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        &journal[..3],
+        [
+            ("sh".into(), Grade::Once, json!("NotGranted")),
+            ("fs.write".into(), Grade::Safe, json!("NotGranted")),
+            ("petition.ask".into(), Grade::Park, json!("NotGranted")),
+        ]
     );
 }
 

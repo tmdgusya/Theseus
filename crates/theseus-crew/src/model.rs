@@ -1,10 +1,14 @@
 //! Naming a model: a catalog alias (or `provider/id`), or `mock:<file>` for canned turns.
+//!
+//! A canned-turns file is a JSON array of turns, or `{ "provider": "<name>", "turns": [...] }`
+//! to name the provider the turns stand in for (default `mock`), so tests can tell providers
+//! apart.
 
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
-use theseus_ai::{Catalog, Client, MockApi, MockTurn, Model};
+use theseus_ai::{AiError, Catalog, Client, MockApi, MockEnd, MockTurn, Model, ProviderId};
 use theseus_host::ledger::content_hash;
 
 /// A model ready to call, and the planks that say which one it is.
@@ -29,6 +33,17 @@ struct CannedTurn {
     /// Calls with any name and arguments, to exercise malformed calls.
     #[serde(default)]
     calls: Vec<CannedCall>,
+    /// How the turn ends at the provider, when it does not end normally.
+    end: Option<CannedEnd>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CannedEnd {
+    /// The model declines.
+    Refusal,
+    /// The provider rejects the request.
+    Error,
 }
 
 #[derive(Deserialize)]
@@ -39,12 +54,23 @@ struct CannedCall {
     arguments: Value,
 }
 
-/// `spec` as given on the command line, made independent of the working directory so a resumed
-/// run finds the same model: a mock file path becomes absolute.
-pub fn canonical_spec(spec: &str) -> Result<String, String> {
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CannedFile {
+    Turns(Vec<CannedTurn>),
+    Named {
+        provider: String,
+        turns: Vec<CannedTurn>,
+    },
+}
+
+/// `spec` made independent of the working directory so a resumed run finds the same model: a
+/// mock file path, relative to `base`, becomes absolute.
+pub fn canonical_spec(spec: &str, base: &Path) -> Result<String, String> {
     match spec.strip_prefix("mock:") {
         Some(file) => {
-            let path = std::fs::canonicalize(file).map_err(|e| format!("{file}: {e}"))?;
+            let path =
+                std::fs::canonicalize(base.join(file)).map_err(|e| format!("{file}: {e}"))?;
             Ok(format!("mock:{}", path.display()))
         }
         None => Ok(spec.to_owned()),
@@ -56,8 +82,11 @@ pub fn canonical_spec(spec: &str) -> Result<String, String> {
 pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Resolved, String> {
     if let Some(file) = spec.strip_prefix("mock:") {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-        let turns: Vec<CannedTurn> =
-            serde_json::from_str(&text).map_err(|e| format!("{file}: canned turns: {e}"))?;
+        let (provider, turns) =
+            match serde_json::from_str(&text).map_err(|e| format!("{file}: canned turns: {e}"))? {
+                CannedFile::Turns(turns) => (None, turns),
+                CannedFile::Named { provider, turns } => (Some(provider), turns),
+            };
         let mock = MockApi::new(
             turns
                 .into_iter()
@@ -65,7 +94,10 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
                 .map(|(i, t)| canned(i + 1, t))
                 .skip(answered),
         );
-        let model = MockApi::model();
+        let mut model = MockApi::model();
+        if let Some(provider) = provider {
+            model.provider = ProviderId(provider);
+        }
         return Ok(Resolved {
             client: Client::new().with(mock),
             reference: format!("{}/{}", model.provider, model.id),
@@ -129,5 +161,11 @@ fn canned(turn: usize, t: CannedTurn) -> MockTurn {
             .unwrap_or_else(|| format!("t{turn}-{}", offset + n + 1));
         out = out.tool_call(id, call.name, call.arguments);
     }
-    out
+    match t.end {
+        None => out,
+        Some(CannedEnd::Refusal) => out.end(MockEnd::Refusal),
+        Some(CannedEnd::Error) => out.end(MockEnd::Reject(AiError::Provider {
+            message: "mock: the provider is overloaded".into(),
+        })),
+    }
 }

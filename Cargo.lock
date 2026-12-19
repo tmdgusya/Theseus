@@ -1487,6 +1487,7 @@ checksum = "83634cd79103cc43afcb2345b6fa8ae7d8956dec1015e9205176a862a9715368"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
+ "oxc_ast_visit",
  "oxc_codegen",
  "oxc_diagnostics",
  "oxc_parser",
@@ -2987,6 +2988,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "theseus-ai",
+ "theseus-crew",
  "theseus-host",
  "theseus-loop",
  "tokio",
@@ -3019,6 +3021,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "theseus-crew"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "theseus-ai",
+ "theseus-host",
+ "theseus-loop",
+ "tokio",
+]
+
+[[package]]
+name = "theseus-dream"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "oxc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "theseus-ai",
+ "theseus-canon",
+ "theseus-host",
+ "theseus-ledger",
+ "theseus-loop",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "theseus-fantasy"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "theseus-host",
+ "theseus-ledger",
+]
+
+[[package]]
 name = "theseus-host"
 version = "0.1.0"
 dependencies = [
@@ -3030,6 +3078,18 @@ dependencies = [
  "theseus-canon",
  "theseus-ledger",
  "theseus-script",
+]
+
+[[package]]
+name = "theseus-improve"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "theseus-host",
+ "theseus-ledger",
 ]
 
 [[package]]

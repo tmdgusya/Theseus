@@ -9,7 +9,7 @@ mod types;
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -17,7 +17,11 @@ pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("schema_v2.sql")];
+const MIGRATIONS: [&str; 3] = [
+    include_str!("schema.sql"),
+    include_str!("schema_v2.sql"),
+    include_str!("schema_v3.sql"),
+];
 
 #[derive(Debug)]
 pub enum Error {
@@ -70,20 +74,32 @@ impl Ledger {
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let ledger = Ledger { conn };
+        // Under the write lock, so two processes opening one old ledger migrate it once.
+        let tx = ledger.write()?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let applied = usize::try_from(version)
             .ok()
             .filter(|&v| v <= MIGRATIONS.len())
             .ok_or_else(|| Error::Invalid(format!("unknown schema version {version}")))?;
         if applied < MIGRATIONS.len() {
-            let tx = conn.unchecked_transaction()?;
             for sql in &MIGRATIONS[applied..] {
                 tx.execute_batch(sql)?;
             }
             tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
-            tx.commit()?;
         }
-        Ok(Ledger { conn })
+        tx.commit()?;
+        Ok(ledger)
+    }
+
+    /// A transaction that holds the write lock from its first statement. Crew runs write one
+    /// ledger from several threads and processes; a deferred transaction that reads before it
+    /// writes could fail to upgrade its lock, where this one waits its turn (`busy_timeout`).
+    fn write(&self) -> Result<Transaction<'_>> {
+        Ok(Transaction::new_unchecked(
+            &self.conn,
+            TransactionBehavior::Immediate,
+        )?)
     }
 
     // ── executions ──────────────────────────────────────────────────────────────
@@ -217,7 +233,7 @@ impl Ledger {
         question: &str,
         intent: Option<(&CallKey, Grade)>,
     ) -> Result<PetitionId> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         if let Some((key, grade)) = intent {
             insert_intent(&tx, id, seq, key, grade)?;
         }
@@ -239,7 +255,7 @@ impl Ledger {
     /// `park` call's, the call's journal entry completes with `result`; the execution becomes
     /// resumable.
     pub fn answer(&self, petition: PetitionId, answer: &str, result: &Value) -> Result<Petition> {
-        let conn_tx = self.conn.unchecked_transaction()?;
+        let conn_tx = self.write()?;
         let p = petition_by_id(&conn_tx, petition)?;
         if p.answer.is_some() {
             return Err(Error::Invalid(format!("{petition} is already answered")));
@@ -486,35 +502,97 @@ impl Ledger {
     /// Records a Task. One proposed by a host call is idempotent per that call: proposing again
     /// returns the first Task.
     pub fn create_task(&self, t: &NewTask) -> Result<TaskId> {
+        self.create_task_with(t, &Orders::default())
+    }
+
+    /// Records a Task with what it asks of the crew, in one transaction: a Task is never seen
+    /// without the Tasks it waits for.
+    pub fn create_task_with(&self, t: &NewTask, orders: &Orders) -> Result<TaskId> {
+        let tx = self.write()?;
+        if let Some((e, s)) = t.created_by {
+            let first: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM tasks WHERE created_by_execution = ?1 AND created_by_seq = ?2",
+                    params![e.0, s],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = first {
+                return Ok(TaskId(id));
+            }
+        }
         let (by, seq) = t
             .created_by
             .map_or((None, None), |(e, s)| (Some(e.0), Some(s)));
-        self.conn.execute(
-            "INSERT OR IGNORE INTO tasks (title, serves, status, parent, created_by_execution, created_by_seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![t.title, t.serves, t.status.as_str(), t.parent.map(|p| p.0), by, seq],
+        tx.execute(
+            "INSERT INTO tasks (title, serves, status, parent, created_by_execution, created_by_seq, role)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![t.title, t.serves, t.status.as_str(), t.parent.map(|p| p.0), by, seq, orders.role],
         )?;
-        let id = match t.created_by {
-            None => self.conn.last_insert_rowid(),
-            Some((e, s)) => self.conn.query_row(
-                "SELECT id FROM tasks WHERE created_by_execution = ?1 AND created_by_seq = ?2",
-                params![e.0, s],
-                |r| r.get(0),
-            )?,
-        };
-        Ok(TaskId(id))
+        let id = TaskId(tx.last_insert_rowid());
+        for after in &orders.after {
+            if tx
+                .query_row("SELECT 1 FROM tasks WHERE id = ?1", [after.0], |_| Ok(()))
+                .optional()?
+                .is_none()
+            {
+                return Err(Error::Invalid(format!(
+                    "{id} cannot wait for {after}: no such Task"
+                )));
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO task_deps (task_id, after) VALUES (?1, ?2)",
+                params![id.0, after.0],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn task(&self, id: TaskId) -> Result<Task> {
-        self.conn
+        let task = self
+            .conn
             .query_row(
-                "SELECT id, title, serves, status, parent, created_by_execution, created_by_seq, created_at
-                 FROM tasks WHERE id = ?1",
+                &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1"),
                 [id.0],
                 |row| Ok(task_row(row)),
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+            .ok_or_else(|| Error::Invalid(format!("no {id}")))??;
+        self.with_deps(task)
+    }
+
+    /// Tasks in `status`, oldest first.
+    pub fn tasks(&self, status: TaskStatus) -> Result<Vec<Task>> {
+        self.task_list(
+            &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE status = ?1 ORDER BY id"),
+            status.as_str(),
+        )
+    }
+
+    /// The Tasks split from `parent`, oldest first.
+    pub fn children(&self, parent: TaskId) -> Result<Vec<Task>> {
+        self.task_list(
+            &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE parent = ?1 ORDER BY id"),
+            parent.0,
+        )
+    }
+
+    fn task_list(&self, sql: &str, param: impl rusqlite::ToSql) -> Result<Vec<Task>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([param], |row| Ok(task_row(row)))?;
+        let tasks: Vec<Task> = rows.map(|r| r?).collect::<Result<_>>()?;
+        tasks.into_iter().map(|t| self.with_deps(t)).collect()
+    }
+
+    fn with_deps(&self, mut task: Task) -> Result<Task> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT after FROM task_deps WHERE task_id = ?1 ORDER BY after")?;
+        task.after = stmt
+            .query_map([task.id.0], |r| r.get(0).map(TaskId))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(task)
     }
 
     pub fn set_task_status(&self, id: TaskId, status: TaskStatus) -> Result<()> {
@@ -528,9 +606,48 @@ impl Ledger {
     // ── runs ────────────────────────────────────────────────────────────────────
 
     pub fn create_run(&self, r: &NewRun) -> Result<RunId> {
-        self.conn.execute(
-            "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running')",
+        self.create_run_with(r, &Attempt::default())
+    }
+
+    /// Records a run as one attempt at its Task. A retry branches from the last message of the
+    /// run it retries: its transcript is that run's, minus its end, plus its own entries.
+    pub fn create_run_with(&self, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
+        let tx = self.write()?;
+        let branch_from: Option<i64> = match attempt.retry_of {
+            None => None,
+            Some(of) => {
+                let (task, status): (i64, String) = tx
+                    .query_row(
+                        "SELECT task_id, status FROM runs WHERE id = ?1",
+                        [of.0],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .ok_or_else(|| Error::Invalid(format!("no {of} to retry")))?;
+                if task != r.task.0 || status != RunStatus::Ended.as_str() {
+                    return Err(Error::Invalid(format!(
+                        "{of} is not an ended run of {}; only that can be retried",
+                        r.task
+                    )));
+                }
+                let end: Option<i64> = tx.query_row(
+                    "SELECT max(id) FROM session_entries WHERE run_id = ?1 AND kind = 'end'",
+                    [of.0],
+                    |r| r.get(0),
+                )?;
+                // The end entry's parent: the last message of the retried run's transcript.
+                tx.query_row(
+                    "SELECT parent FROM session_entries WHERE id = ?1",
+                    [end],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten()
+            }
+        };
+        tx.execute(
+            "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
             params![
                 r.task.0,
                 r.origin.as_str(),
@@ -538,21 +655,34 @@ impl Ledger {
                 r.model,
                 serde_json::to_string(&r.plank_set)?,
                 r.world,
+                serde_json::to_string(&attempt.chain)?,
+                attempt.retry_of.map(|of| of.0),
+                branch_from,
             ],
         )?;
-        Ok(RunId(self.conn.last_insert_rowid()))
+        let id = RunId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn run(&self, id: RunId) -> Result<Run> {
         self.conn
             .query_row(
-                "SELECT id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at
-                 FROM runs WHERE id = ?1",
+                &format!("SELECT {RUN_COLUMNS} FROM runs WHERE id = ?1"),
                 [id.0],
                 |row| Ok(run_row(row)),
             )
             .optional()?
             .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+    }
+
+    /// The runs that served `task`, oldest first: its attempts.
+    pub fn runs_of(&self, task: TaskId) -> Result<Vec<Run>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {RUN_COLUMNS} FROM runs WHERE task_id = ?1 ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([task.0], |row| Ok(run_row(row)))?;
+        rows.map(|r| r?).collect()
     }
 
     /// Runs whose transcript has not ended, oldest first.
@@ -602,7 +732,7 @@ impl Ledger {
         call_id: &str,
         new: &NewExecution,
     ) -> Result<ExecutionId> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         if let Some(id) = self.call_execution(run, call_id)? {
             return Ok(id);
         }
@@ -620,19 +750,29 @@ impl Ledger {
 
     // ── transcript ──────────────────────────────────────────────────────────────
 
-    /// A run's transcript, oldest entry first.
+    /// A run's transcript, oldest entry first: the chain of parents from its last entry, which
+    /// for a retry runs back through the transcript of the run it retries.
     pub fn session(&self, run: RunId) -> Result<Vec<SessionEntry>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, parent, kind, body, at FROM session_entries WHERE run_id = ?1 ORDER BY id",
+            "WITH RECURSIVE chain(id) AS (
+               SELECT coalesce((SELECT max(id) FROM session_entries WHERE run_id = ?1),
+                               (SELECT branch_from FROM runs WHERE id = ?1))
+               UNION ALL
+               SELECT s.parent FROM session_entries s JOIN chain c ON s.id = c.id
+               WHERE s.parent IS NOT NULL
+             )
+             SELECT e.id, e.run_id, e.parent, e.kind, e.body, e.at
+             FROM session_entries e JOIN chain c ON e.id = c.id ORDER BY e.id",
         )?;
         let rows = stmt.query_map([run.0], |row| {
             Ok((|| -> Result<SessionEntry> {
                 Ok(SessionEntry {
                     id: row.get(0)?,
-                    parent: row.get(1)?,
-                    kind: row.get::<_, String>(2)?.parse().map_err(Error::Invalid)?,
-                    body: serde_json::from_str(&row.get::<_, String>(3)?)?,
-                    at: row.get(4)?,
+                    run: RunId(row.get(1)?),
+                    parent: row.get(2)?,
+                    kind: row.get::<_, String>(3)?.parse().map_err(Error::Invalid)?,
+                    body: serde_json::from_str(&row.get::<_, String>(4)?)?,
+                    at: row.get(5)?,
                 })
             })())
         })?;
@@ -642,9 +782,10 @@ impl Ledger {
     /// Appends entries to a run's transcript in one transaction, each after the last. An `end`
     /// entry ends the run row in the same transaction; nothing may follow it.
     pub fn append_session(&self, run: RunId, entries: &[(EntryKind, Value)]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         let mut parent: Option<i64> = tx.query_row(
-            "SELECT max(id) FROM session_entries WHERE run_id = ?1",
+            "SELECT coalesce((SELECT max(id) FROM session_entries WHERE run_id = ?1),
+                             (SELECT branch_from FROM runs WHERE id = ?1))",
             [run.0],
             |r| r.get(0),
         )?;
@@ -657,6 +798,65 @@ impl Ledger {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    // ── dispatches ──────────────────────────────────────────────────────────────
+
+    /// Records a dispatcher decision and moves its Task in the same transaction: `dispatched`
+    /// makes it active, `declined` and `held` block it, `asked` leaves it proposed.
+    pub fn record_dispatch(&self, d: &NewDispatch) -> Result<DispatchId> {
+        let tx = self.write()?;
+        tx.execute(
+            "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                d.task.0,
+                d.autonomy.as_str(),
+                d.role,
+                d.rule,
+                d.decision.as_str(),
+                d.reason,
+                d.gate.map(|g| g.0)
+            ],
+        )?;
+        let id = DispatchId(tx.last_insert_rowid());
+        let status = match d.decision {
+            DispatchDecision::Dispatched => Some(TaskStatus::Active),
+            DispatchDecision::Declined | DispatchDecision::Held => Some(TaskStatus::Blocked),
+            DispatchDecision::Asked => None,
+        };
+        if let Some(status) = status {
+            let n = tx.execute(
+                "UPDATE tasks SET status = ?2 WHERE id = ?1",
+                params![d.task.0, status.as_str()],
+            )?;
+            expect_one(n, || format!("no {}", d.task))?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// The dispatcher's decisions about `task`, oldest first.
+    pub fn dispatches(&self, task: TaskId) -> Result<Vec<Dispatch>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {DISPATCH_COLUMNS} FROM dispatches WHERE task_id = ?1 ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([task.0], |row| Ok(dispatch_row(row)))?;
+        rows.map(|r| r?).collect()
+    }
+
+    /// The decision whose gate `execution` is, if it is one.
+    pub fn dispatch_by_gate(&self, execution: ExecutionId) -> Result<Option<Dispatch>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {DISPATCH_COLUMNS} FROM dispatches WHERE gate = ?1 ORDER BY id LIMIT 1"
+                ),
+                [execution.0],
+                |row| Ok(dispatch_row(row)),
+            )
+            .optional()?
+            .transpose()
     }
 
     // ── proposals ───────────────────────────────────────────────────────────────
@@ -705,6 +905,10 @@ fn log_row(row: &Row) -> Result<LogEntry> {
     })
 }
 
+const TASK_COLUMNS: &str =
+    "id, title, serves, status, parent, created_by_execution, created_by_seq, created_at, role";
+
+/// A Task row; its `after` is filled by [`Ledger::with_deps`].
 fn task_row(row: &Row) -> Result<Task> {
     let by: Option<i64> = row.get(5)?;
     let seq: Option<Seq> = row.get(6)?;
@@ -716,6 +920,26 @@ fn task_row(row: &Row) -> Result<Task> {
         parent: row.get::<_, Option<i64>>(4)?.map(TaskId),
         created_by: by.zip(seq).map(|(e, s)| (ExecutionId(e), s)),
         created_at: row.get(7)?,
+        role: row.get(8)?,
+        after: Vec::new(),
+    })
+}
+
+const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
+
+const DISPATCH_COLUMNS: &str = "id, task_id, autonomy, role, rule, decision, reason, gate, at";
+
+fn dispatch_row(row: &Row) -> Result<Dispatch> {
+    Ok(Dispatch {
+        id: DispatchId(row.get(0)?),
+        task: TaskId(row.get(1)?),
+        autonomy: row.get::<_, String>(2)?.parse().map_err(Error::Invalid)?,
+        role: row.get(3)?,
+        rule: row.get(4)?,
+        decision: row.get::<_, String>(5)?.parse().map_err(Error::Invalid)?,
+        reason: row.get(6)?,
+        gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
+        at: row.get(8)?,
     })
 }
 
@@ -735,6 +959,13 @@ fn run_row(row: &Row) -> Result<Run> {
             .transpose()?,
         started_at: row.get(9)?,
         ended_at: row.get(10)?,
+        chain: row
+            .get::<_, Option<String>>(11)?
+            .map(|c| serde_json::from_str(&c))
+            .transpose()?
+            .unwrap_or_default(),
+        retry_of: row.get::<_, Option<i64>>(12)?.map(RunId),
+        branch_from: row.get(13)?,
     })
 }
 

@@ -142,6 +142,51 @@ fn a_run_execution_reads_its_task_and_the_thread_to_the_vision() {
 }
 
 #[test]
+fn a_proposed_task_carries_the_role_it_asks_for_and_the_tasks_it_waits_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), true);
+    let run = run_serving(&e, "goals/voyage.md");
+    let code = r#"
+        const sort = await thread.propose({ title: "Sort the notes", role: "shipwright" });
+        const check = await thread.propose({ title: "Check them", role: "auditor", after: [sort] });
+        const bad = async (t: any) => { try { await thread.propose(t); return "ran"; } catch (e: any) { return e.name; } };
+        return { sort, check, missing: await bad({ title: "x", after: ["task/99"] }),
+                 malformed: await bad({ title: "x", after: ["sort"] }), blank: await bad({ title: "x", role: "" }) };
+    "#;
+    let id = e.start_call(launch(code), run, "c1").unwrap();
+    assert_eq!(
+        returned(e.run(id).unwrap()),
+        json!({ "sort": "task/2", "check": "task/3", "missing": "NotFound", "malformed": "TypeError", "blank": "TypeError" })
+    );
+    let check = e.ledger.task(theseus_host::ledger::TaskId(3)).unwrap();
+    assert_eq!(check.role.as_deref(), Some("auditor"));
+    assert_eq!(check.after, [theseus_host::ledger::TaskId(2)]);
+    // The child sees its orders through thread.task.
+    let child = e
+        .ledger
+        .create_run(&NewRun {
+            task: check.id,
+            origin: Origin::Waking,
+            role: "auditor".into(),
+            model: "mock".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        })
+        .unwrap();
+    let id = e
+        .start_call(
+            launch("const t = await thread.task(); return [t.role, t.after, t.parent];"),
+            child,
+            "c1",
+        )
+        .unwrap();
+    assert_eq!(
+        returned(e.run(id).unwrap()),
+        json!(["auditor", ["task/2"], "task/1"])
+    );
+}
+
+#[test]
 fn an_execution_outside_a_run_or_a_world_is_told_so() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = engine(dir.path(), false);

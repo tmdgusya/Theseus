@@ -1,0 +1,664 @@
+//! A Task's attempts: crew runs of its role, one model of the chain each, until one ends other
+//! than by a provider failure. Every step is derived from the ledger, so sailing a Task again
+//! after a crash picks up where it stopped.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+use theseus_ai::CancellationToken;
+use theseus_host::canon::Canon;
+use theseus_host::ledger::{
+    Attempt, EntryKind, ExecutionId, Grade, Ledger, NewRun, NewTask, Orders, Origin, PlankSet, Run,
+    RunId, RunStatus, Status, Task, TaskId, TaskStatus,
+};
+use theseus_host::{
+    Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
+    host_api_hash, servable,
+};
+use theseus_loop::{
+    Agent, Config, Entry, Executed, Executor, Exit, RunCall, RunOutput, StopReason, ToolError,
+    Transcript,
+};
+
+use crate::model::{Resolved, canonical_spec, resolve};
+use crate::role::{Crew, Role};
+use crate::{CrewEvent, Failure, Setup, Signal, fail};
+
+/// What every crew member is told, whatever its role.
+const ARTICLES: &str = "\
+You are one of Theseus's crew, working a single Task. You act only by calling the `run` tool with a \
+TypeScript script. Every host call a script makes is journaled: after a crash the script is run again \
+from the top and calls already made are answered from the journal, so write each script as a plan you \
+would be content to see replayed.
+
+- Your briefing names your Task and the thread from it up to the Vision; `thread.task()` reads them \
+  again. The Canon holds the World's knowledge; nobody writes it directly.
+- You may call only the host functions declared below. Any other call is refused, and the refusal \
+  is journaled.
+- Errors come back as data. Look at them; never hide one.
+- Log what matters with `log.write`, citing the records you speak of. Put numbers and ids in \
+  `{ref.field}` placeholders; the engine fills them from the cited record.
+- Finish by calling `report({ status, summary })` with `done`, `partial`, `blocked` or `failed`. \
+  Report what happened, not what you hoped.";
+
+/// `theseus run`: a new Task, worked by a crew run of `role`.
+pub struct Order {
+    pub goal: String,
+    /// The Goal the Task serves; `None`: the World's Vision itself.
+    pub serves: Option<String>,
+    pub role: String,
+    /// One model, no fallback; `None`: the role's chain.
+    pub model: Option<String>,
+}
+
+/// What the first attempt at a Task needs; later attempts read it from the run before them.
+#[derive(Debug, Clone)]
+pub(crate) struct Plan {
+    pub role: String,
+    pub chain: Vec<String>,
+    pub world: PathBuf,
+}
+
+/// A model of a chain and the provider it runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub spec: String,
+    pub provider: String,
+}
+
+/// Resolves every model of a chain; one that does not resolve is an error, named.
+pub(crate) fn links(chain: &[String], catalog: Option<&Path>) -> Result<Vec<Link>, Failure> {
+    chain
+        .iter()
+        .map(|spec| {
+            let r = resolve(spec, catalog, 0).map_err(|e| Failure(format!("model {spec}: {e}")))?;
+            Ok(Link {
+                spec: spec.clone(),
+                provider: r.model.provider.0,
+            })
+        })
+        .collect()
+}
+
+/// A role's chain, its mock files read relative to the World that defines the role.
+pub(crate) fn role_chain(role: &Role, world: &Path) -> Result<Vec<String>, Failure> {
+    role.chain()
+        .iter()
+        .map(|spec| {
+            canonical_spec(spec, world).map_err(|e| Failure(format!("role {}: {e}", role.name)))
+        })
+        .collect()
+}
+
+pub(crate) fn open_world(world: &Path) -> Result<Canon, Failure> {
+    Canon::open(world).map_err(|e| Failure(format!("{}: {e}", world.display())))
+}
+
+/// Creates the Task and sails it. Fails before writing anything when the Goal, the role or a
+/// model of the chain is wrong.
+pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId, Exit), Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let world = std::fs::canonicalize(world).map_err(|e| {
+        Failure(format!(
+            "{}: {e}; a Task must serve a Goal in a World",
+            world.display()
+        ))
+    })?;
+    let canon = open_world(&world)?;
+    let serves = match order.serves {
+        Some(id) => {
+            let c = canon.bundle().read(&id).ok_or_else(|| {
+                Failure(format!(
+                    "--serves {id}: not a concept in {}",
+                    world.display()
+                ))
+            })?;
+            if !servable(c) {
+                return Err(Failure(format!(
+                    "--serves {id}: a {} is not a Goal or the Vision; a Task serves a Goal",
+                    c.ty.as_deref().unwrap_or("concept without a type")
+                )));
+            }
+            id
+        }
+        // No Goal named: the Task serves the Vision itself, and says so in its briefing.
+        None => canon
+            .bundle()
+            .concepts()
+            .find(|c| c.is_type("World"))
+            .or_else(|| canon.bundle().concepts().find(|c| c.is_vision()))
+            .map(|c| c.id.to_string())
+            .ok_or_else(|| {
+                Failure(format!(
+                    "{} has no Vision; pass --serves <goal>",
+                    world.display()
+                ))
+            })?,
+    };
+    let crew = Crew::load(Some(canon.bundle()))?;
+    let role = crew.role(&order.role)?;
+    let chain = match &order.model {
+        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
+        None => role_chain(role, &world)?,
+    };
+    links(&chain, setup.catalog.as_deref())?;
+    let task = ledger
+        .create_task_with(
+            &NewTask {
+                title: order.goal,
+                serves,
+                status: TaskStatus::Active,
+                parent: None,
+                created_by: None,
+            },
+            &Orders {
+                role: Some(role.name.clone()),
+                after: Vec::new(),
+            },
+        )
+        .map_err(fail)?;
+    let plan = Plan {
+        role: role.name.clone(),
+        chain,
+        world,
+    };
+    let exit = sail_planned(setup, task, Some(&plan)).await?;
+    settle(setup, &ledger, task)?;
+    Ok((task, exit))
+}
+
+/// Works `task` from where its ledger record stands: drives its open run, or retries its last run
+/// on the next model of the chain when that run ended by a provider failure. Returns when an
+/// attempt ends any other way, the chain runs out, or the run waits on the sovereign. The Task's
+/// status is not touched; [`settle`] does that.
+pub async fn sail(setup: &Setup, task: TaskId) -> Result<Exit, Failure> {
+    sail_planned(setup, task, None).await
+}
+
+pub(crate) async fn sail_planned(
+    setup: &Setup,
+    task: TaskId,
+    first: Option<&Plan>,
+) -> Result<Exit, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    loop {
+        let runs = ledger.runs_of(task).map_err(fail)?;
+        let run = match runs.last() {
+            None => {
+                let plan = first
+                    .ok_or_else(|| Failure(format!("{task} has no run and no plan for one")))?;
+                let world = plan.world.display().to_string();
+                attempt(setup, &ledger, task, &plan.role, &plan.chain, None, &world)?
+            }
+            Some(r) if r.status == RunStatus::Running => r.id,
+            Some(r) => {
+                let stop = stop_of(r)?;
+                let next = retry_line(&ledger, r)?.len();
+                match (&stop, r.chain.get(next), &r.world) {
+                    (StopReason::Error { .. }, Some(_), Some(world)) => {
+                        attempt(setup, &ledger, task, &r.role, &r.chain, Some(r), world)?
+                    }
+                    _ => return Ok(Exit::Ended(stop)),
+                }
+            }
+        };
+        match drive(setup, run).await? {
+            Exit::Ended(StopReason::Error { .. }) => continue,
+            exit => return Ok(exit),
+        }
+    }
+}
+
+/// `run` ended by a provider failure and its chain has a model left (`Dispatch.tla` `RetryLeft`).
+pub(crate) fn retry_due(ledger: &Ledger, run: &Run) -> Result<bool, Failure> {
+    Ok(run.status != RunStatus::Running
+        && matches!(stop_of(run)?, StopReason::Error { .. })
+        && run.chain.len() > retry_line(ledger, run)?.len())
+}
+
+/// `run` and the runs it retries, newest first.
+pub(crate) fn retry_line(ledger: &Ledger, run: &Run) -> Result<Vec<RunId>, Failure> {
+    let mut line = vec![run.id];
+    let mut at = run.retry_of;
+    while let Some(id) = at {
+        line.push(id);
+        at = ledger.run(id).map_err(fail)?.retry_of;
+    }
+    Ok(line)
+}
+
+pub(crate) fn stop_of(run: &Run) -> Result<StopReason, Failure> {
+    let stop = run
+        .stop
+        .clone()
+        .ok_or_else(|| Failure(format!("{} ended without a stop", run.id)))?;
+    serde_json::from_value(stop).map_err(|e| Failure(format!("{}: unreadable stop: {e}", run.id)))
+}
+
+/// Starts the attempt that uses `chain[n]`, `n` being how many came before it.
+fn attempt(
+    setup: &Setup,
+    ledger: &Ledger,
+    task: TaskId,
+    role: &str,
+    chain: &[String],
+    retry_of: Option<&Run>,
+    world: &str,
+) -> Result<RunId, Failure> {
+    let n = match retry_of {
+        Some(r) => retry_line(ledger, r)?.len(),
+        None => 0,
+    };
+    let spec = chain
+        .get(n)
+        .ok_or_else(|| Failure(format!("{task}: the chain has no model #{}", n + 1)))?;
+    let canon = open_world(Path::new(world))?;
+    let crew = Crew::load(Some(canon.bundle()))?;
+    let role = crew.role(role)?;
+    let resolved = resolve(spec, setup.catalog.as_deref(), 0).map_err(Failure)?;
+    let run = ledger
+        .create_run_with(
+            &NewRun {
+                task,
+                origin: Origin::Waking,
+                role: role.name.clone(),
+                model: spec.clone(),
+                plank_set: planks(setup, role, &resolved),
+                world: Some(world.to_owned()),
+            },
+            &Attempt {
+                chain: chain.to_vec(),
+                retry_of: retry_of.map(|r| r.id),
+            },
+        )
+        .map_err(fail)?;
+    setup.emit(CrewEvent::RunStart {
+        task,
+        run,
+        role: role.name.clone(),
+        model: spec.clone(),
+        retry_of: retry_of.map(|r| r.id),
+    });
+    Ok(run)
+}
+
+/// The planks every execution of a run carries, beside the engine's own.
+fn planks(setup: &Setup, role: &Role, model: &Resolved) -> PlankSet {
+    let mut planks = setup.planks.clone();
+    planks
+        .0
+        .insert("theseus".into(), env!("CARGO_PKG_VERSION").into());
+    planks.0.insert("role".into(), role.name.clone());
+    planks.0.insert("role-spec".into(), role.digest());
+    planks
+        .0
+        .insert("host-api".into(), host_api_hash(&role.grant));
+    planks.0.insert("model".into(), model.reference.clone());
+    if let Some(hash) = &model.turns_hash {
+        planks.0.insert("mock-turns".into(), hash.clone());
+    }
+    planks
+}
+
+fn system(role: &Role) -> String {
+    format!(
+        "{ARTICLES}\n\n# Your role: {}\n\n{}",
+        role.title, role.prompt
+    )
+}
+
+/// A run's last report: its status and summary.
+pub(crate) fn report_of(run: &Run) -> Option<(String, String)> {
+    let report = run.stop.as_ref()?.pointer("/value/report")?;
+    Some((
+        report["status"].as_str()?.to_owned(),
+        report["summary"].as_str().unwrap_or_default().to_owned(),
+    ))
+}
+
+/// The first user message: the Task, its thread, its parent, and what the Tasks it waited for
+/// reported.
+fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<String, Failure> {
+    let mut out = format!("Your Task is {} \"{}\".\n", task.id, task.title);
+    match canon {
+        Some(canon) => {
+            let bundle = canon.bundle();
+            let title = bundle
+                .read(&task.serves)
+                .and_then(|c| c.title.clone())
+                .unwrap_or_default();
+            out.push_str(&format!("It serves {} \"{title}\".\n", task.serves));
+            if let Some(why) = bundle.why(&task.serves) {
+                out.push_str(&format!("The thread to the Vision: {why}\n"));
+            }
+        }
+        None => out.push_str(&format!(
+            "It serves {} (the World is not loaded).\n",
+            task.serves
+        )),
+    }
+    if let Some(parent) = task.parent {
+        let p = ledger.task(parent).map_err(fail)?;
+        out.push_str(&format!("It is part of {parent} \"{}\".\n", p.title));
+    }
+    for &dep in &task.after {
+        let d = ledger.task(dep).map_err(fail)?;
+        let last = ledger.runs_of(dep).map_err(fail)?.pop();
+        match last.as_ref().and_then(report_of) {
+            Some((status, summary)) => out.push_str(&format!(
+                "It follows {dep} \"{}\", which reported {status}: {summary:?}\n",
+                d.title
+            )),
+            None => out.push_str(&format!(
+                "It follows {dep} \"{}\", which is {}.\n",
+                d.title, d.status
+            )),
+        }
+    }
+    out.push_str(
+        "Read more with thread.task() and canon.*, do the work with run, and end with report.",
+    );
+    Ok(out)
+}
+
+/// Refuses a `thread.propose` that asks for a role the crew does not have, before it is
+/// recorded; everything else is `then`'s to decide.
+struct CrewPolicy {
+    roles: BTreeSet<String>,
+    then: Box<dyn Policy>,
+}
+
+impl Policy for CrewPolicy {
+    fn before_effect(&self, call: &HostCall<'_>, grade: Grade, ctx: &RunCtx<'_>) -> Decision {
+        let asked = (call.name == "thread.propose")
+            .then(|| call.args.first()?.get("role")?.as_str())
+            .flatten();
+        match asked {
+            Some(role) if !self.roles.contains(role) => Decision::Deny {
+                reason: format!(
+                    "`{role}` is not a crew role; the crew is {}",
+                    self.roles.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            },
+            _ => self.then.before_effect(call, grade, ctx),
+        }
+    }
+}
+
+/// Runs (or resumes) the loop of `run` until it ends or waits on the sovereign.
+async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let run = ledger.run(run_id).map_err(fail)?;
+    let task = ledger.task(run.task).map_err(fail)?;
+    let canon = match &run.world {
+        Some(world) => Some(Rc::new(open_world(Path::new(world))?)),
+        None => None,
+    };
+    let crew = Crew::load(canon.as_ref().map(|c| c.bundle()))?;
+    let role = crew.role(&run.role)?.clone();
+    // Canned turns this run's own model already played; a retry's trunk was another model's.
+    let answered = ledger
+        .session(run_id)
+        .map_err(fail)?
+        .iter()
+        .filter(|e| {
+            e.run == run_id && e.kind == EntryKind::Message && e.body["role"] == "assistant"
+        })
+        .count();
+    let resolved = resolve(&run.model, setup.catalog.as_deref(), answered).map_err(Failure)?;
+
+    let mut engine = Engine::new(Ledger::open(&setup.db).map_err(fail)?);
+    engine.grant = role.grant.clone();
+    engine.planks = planks(setup, &role, &resolved);
+    let then: Box<dyn Policy> = match &canon {
+        Some(canon) => {
+            engine.canon = Some(canon.clone());
+            Box::new(Sovereign {
+                canon: canon.clone(),
+                then: Box::new(Yolo),
+            })
+        }
+        None => Box::new(Yolo),
+    };
+    engine.policy = Box::new(CrewPolicy {
+        roles: crew.names().map(str::to_owned).collect(),
+        then,
+    });
+    let observer = setup.observer.clone();
+    engine.subscribe(move |event| {
+        observer(Signal::Host {
+            run: Some(run_id),
+            event,
+        })
+    });
+
+    let config = Config {
+        max_turns: setup.max_turns.unwrap_or(role.turns),
+        ..Config::new(system(&role), engine.declarations())
+    };
+    let mut agent = Agent::new(resolved.client, resolved.model, config);
+    let observer = setup.observer.clone();
+    agent.subscribe(move |event| observer(Signal::Loop { run: run_id, event }));
+    let prompt = briefing(&ledger, &task, canon.as_deref())?;
+    let mut executor = HostExecutor {
+        engine,
+        run: run_id,
+        origin: run.origin,
+        role: run.role.clone(),
+        model: run.model.clone(),
+    };
+    let mut transcript = LedgerTranscript {
+        ledger: &ledger,
+        run: run_id,
+    };
+    let outcome = agent
+        .run(&mut transcript, &mut executor, &prompt)
+        .await
+        .map_err(fail)?;
+    Ok(outcome.exit)
+}
+
+/// The status a Task's own work earned: its last run's report, or `failed` for a run that ended
+/// without one. `None` while it has not earned one: no run ended yet, or the last ended by a
+/// provider failure with a model left to retry on (`Dispatch.tla` `HasOwn`).
+fn own(ledger: &Ledger, task: TaskId) -> Result<Option<TaskStatus>, Failure> {
+    let Some(last) = ledger.runs_of(task).map_err(fail)?.pop() else {
+        return Ok(None);
+    };
+    if last.status == RunStatus::Running || retry_due(ledger, &last)? {
+        return Ok(None);
+    }
+    Ok(Some(
+        report_of(&last)
+            .and_then(|(status, _)| status.parse().ok())
+            .unwrap_or(TaskStatus::Failed),
+    ))
+}
+
+/// A Task's status from its own and its children's: still `active` while any child is not
+/// finished; `done` only if everything is; `blocked` if anything is; `failed` if everything
+/// failed; `partial` otherwise.
+pub fn rollup(own: TaskStatus, children: &[TaskStatus]) -> TaskStatus {
+    use TaskStatus::*;
+    let all = || std::iter::once(own).chain(children.iter().copied());
+    if all().any(|s| matches!(s, Proposed | Active)) {
+        Active
+    } else if all().all(|s| s == Done) {
+        Done
+    } else if all().any(|s| s == Blocked) {
+        Blocked
+    } else if all().all(|s| s == Failed) {
+        Failed
+    } else {
+        Partial
+    }
+}
+
+/// Sets `task`'s status from its own work and its children's, then its parent's, up to the top.
+/// Call it from one thread only: it reads children and writes their parent.
+pub fn settle(setup: &Setup, ledger: &Ledger, task: TaskId) -> Result<(), Failure> {
+    let mut at = Some(task);
+    while let Some(id) = at {
+        let t = ledger.task(id).map_err(fail)?;
+        if let Some(own) = own(ledger, id)? {
+            let children: Vec<TaskStatus> = ledger
+                .children(id)
+                .map_err(fail)?
+                .iter()
+                .map(|c| c.status)
+                .collect();
+            let status = rollup(own, &children);
+            if status != t.status {
+                ledger.set_task_status(id, status).map_err(fail)?;
+                setup.emit(CrewEvent::TaskSettled { task: id, status });
+            }
+        }
+        at = t.parent;
+    }
+    Ok(())
+}
+
+/// A run's transcript, in the ledger's append-only `session_entries`.
+struct LedgerTranscript<'a> {
+    ledger: &'a Ledger,
+    run: RunId,
+}
+
+impl Transcript for LedgerTranscript<'_> {
+    type Error = Failure;
+
+    fn load(&self) -> Result<Vec<Entry>, Failure> {
+        self.ledger
+            .session(self.run)
+            .map_err(fail)?
+            .into_iter()
+            .map(|e| match e.kind {
+                EntryKind::Message => serde_json::from_value(e.body).map(Entry::Message),
+                EntryKind::End => serde_json::from_value(e.body).map(Entry::End),
+            })
+            .collect::<Result<_, _>>()
+            .map_err(|e| Failure(format!("{}: unreadable transcript entry: {e}", self.run)))
+    }
+
+    fn append(&mut self, entries: &[Entry]) -> Result<(), Failure> {
+        let rows: Vec<(EntryKind, Value)> = entries
+            .iter()
+            .map(|e| match e {
+                Entry::Message(m) => (EntryKind::Message, json!(m)),
+                Entry::End(r) => (EntryKind::End, json!(r)),
+            })
+            .collect();
+        self.ledger.append_session(self.run, &rows).map_err(fail)
+    }
+}
+
+/// Runs a `run` call as an execution bound to the call id: the first request creates and runs
+/// it, a later one (after a crash, or once a petition is answered) resumes it or reads its
+/// stored outcome. A script never runs twice for one call.
+struct HostExecutor {
+    engine: Engine,
+    run: RunId,
+    origin: Origin,
+    role: String,
+    model: String,
+}
+
+impl HostExecutor {
+    fn execute_now(&mut self, call: &RunCall) -> Result<Executed, Failure> {
+        let launch = Launch {
+            code: call.code.clone(),
+            origin: self.origin,
+            role: self.role.clone(),
+            model: Some(model_alias(&self.model)),
+            run_id: None,
+        };
+        let id = self
+            .engine
+            .start_call(launch, self.run, &call.id.0)
+            .map_err(fail)?;
+        let execution = self.engine.ledger.execution(id).map_err(fail)?;
+        let outcome = match execution.status {
+            Status::Running => self.engine.run(id).map_err(fail)?,
+            Status::Parked => return Ok(Executed::Suspended),
+            Status::Done | Status::Failed | Status::Diverged => {
+                let stored = execution
+                    .outcome
+                    .ok_or_else(|| Failure(format!("{id} ended without an outcome")))?;
+                serde_json::from_value(stored)
+                    .map_err(|e| Failure(format!("{id}: unreadable outcome: {e}")))?
+            }
+        };
+        Ok(match outcome {
+            RunOutcome::Parked { .. } => Executed::Suspended,
+            other => Executed::Finished(output(id, other)),
+        })
+    }
+}
+
+impl Executor for HostExecutor {
+    type Error = Failure;
+
+    fn execute(
+        &mut self,
+        call: &RunCall,
+        _cancel: &CancellationToken,
+    ) -> impl Future<Output = Result<Executed, Failure>> {
+        let result = self.execute_now(call);
+        async move { result }
+    }
+}
+
+/// The short model name a signer carries: the alias, or `mock` for canned turns.
+pub fn model_alias(spec: &str) -> String {
+    if spec.starts_with("mock:") {
+        "mock".into()
+    } else {
+        spec.into()
+    }
+}
+
+/// What the model is told an execution produced.
+fn output(id: ExecutionId, outcome: RunOutcome) -> RunOutput {
+    let finished =
+        |value: Value, console: Vec<String>, error: Option<ToolError>, concludes| RunOutput {
+            reference: Some(id.to_string()),
+            value,
+            console,
+            error,
+            concludes,
+        };
+    match outcome {
+        RunOutcome::Done {
+            completion: Completion::Return(v),
+            console,
+        } => finished(v, console, None, false),
+        RunOutcome::Done {
+            completion: Completion::Report(r),
+            console,
+        } => finished(json!({ "report": r }), console, None, true),
+        RunOutcome::Failed { error, console } => finished(
+            Value::Null,
+            console,
+            Some(ToolError {
+                name: error.name,
+                message: error.message,
+            }),
+            false,
+        ),
+        RunOutcome::Diverged { seq, expected, got } => finished(
+            Value::Null,
+            Vec::new(),
+            Some(ToolError {
+                name: "Diverged".into(),
+                message: format!(
+                    "on replay, call #{seq} was {got:?} but the journal holds {expected:?}; the execution stopped and its journal is unchanged"
+                ),
+            }),
+            false,
+        ),
+        RunOutcome::Parked { .. } => unreachable!("a parked execution suspends the call"),
+    }
+}

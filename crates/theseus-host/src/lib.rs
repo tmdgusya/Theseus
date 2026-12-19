@@ -22,7 +22,7 @@ use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRu
 
 pub use effects::{servable, thread_path};
 pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, Yolo};
-pub use registry::{Grant, declarations, host_api_hash};
+pub use registry::{Grant, declarations, host_api_hash, host_functions};
 pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
 pub use theseus_script as script;
@@ -258,7 +258,9 @@ impl Engine {
             &mut self.subscribers,
             Event::ExecutionStart { execution: id },
         );
-        let bindings = self.grant.bindings();
+        // Every host function is bound, granted or not: an ungranted call reaches the engine,
+        // which refuses it in the journal. The grant decides what is declared and what runs.
+        let bindings: Vec<&str> = host_functions().collect();
         let code = execution.code.clone();
         let mut pass = Pass {
             ledger: &self.ledger,
@@ -452,16 +454,17 @@ impl Pass<'_> {
     }
 
     fn step(&mut self, name: &str, args: Value) -> theseus_ledger::Result<Reply> {
-        let Some(f) = lookup(name).filter(|f| self.grant.allows(f)) else {
+        let Some(f) = lookup(name) else {
             return Ok(Reply::Throw(ScriptError::new(
                 "TypeError",
-                format!("{name} is not a granted host function"),
+                format!("{name} is not a host function"),
             )));
         };
         let args = match args {
             Value::Array(a) => a,
             other => vec![other],
         };
+        let granted = self.grant.allows(f);
         // Argument shapes the engine itself relies on are checked before a seq is spent.
         let (grade, question) = match f.kind {
             // `report` never returns, so a malformed one ends the execution as failed.
@@ -472,6 +475,8 @@ impl Pass<'_> {
                 });
                 return Ok(Reply::Halt);
             }
+            // Refused whatever its arguments: a call the role may not make is not read.
+            Kind::Park if !granted => (Grade::Park, None),
             Kind::Park => match args
                 .first()
                 .and_then(|p| p.get("question"))
@@ -497,6 +502,16 @@ impl Pass<'_> {
         };
 
         let Some(entry) = self.ledger.journal_entry(id, seq)? else {
+            if !granted {
+                let refusal = ScriptError::new(
+                    "NotGranted",
+                    format!(
+                        "{name} is not granted to the {} role, so it is not among your declarations",
+                        self.execution.role
+                    ),
+                );
+                return self.settle(seq, &key, grade, refusal);
+            }
             return self.fresh(f, &args, seq, key, grade, question);
         };
         if entry.key != key {
@@ -568,15 +583,7 @@ impl Pass<'_> {
         );
         match decision {
             Decision::Deny { reason } => {
-                let result = CallResult::Err(ScriptError::new("Denied", reason));
-                self.ledger
-                    .commit_settled(id, seq, &key, grade, &result.to_value())?;
-                self.emit(Event::JournalOutcome {
-                    execution: id,
-                    seq,
-                    result: result.clone(),
-                });
-                Ok(result.reply())
+                self.settle(seq, &key, grade, ScriptError::new("Denied", reason))
             }
             Decision::Park { question } => {
                 let petition = self.ledger.park(id, seq, &question, None)?;
@@ -619,6 +626,26 @@ impl Pass<'_> {
                 }
             },
         }
+    }
+
+    /// A call refused before any effect, journaled done with the refusal as its result.
+    fn settle(
+        &mut self,
+        seq: Seq,
+        key: &CallKey,
+        grade: Grade,
+        refusal: ScriptError,
+    ) -> theseus_ledger::Result<Reply> {
+        let id = self.execution.id;
+        let result = CallResult::Err(refusal);
+        self.ledger
+            .commit_settled(id, seq, key, grade, &result.to_value())?;
+        self.emit(Event::JournalOutcome {
+            execution: id,
+            seq,
+            result: result.clone(),
+        });
+        Ok(result.reply())
     }
 
     /// The effect, then its outcome. The intent is already committed.

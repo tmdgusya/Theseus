@@ -1,25 +1,28 @@
 mod logbook;
-mod model;
-mod run;
+mod print;
 mod why;
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
+use theseus_crew::{Crew, DispatchOptions, Failure, Observer, Order, Setup, Signal};
 use theseus_host::canon::Canon;
-use theseus_host::ledger::{ExecutionId, Ledger, Origin, PetitionId, Ref, Seq};
+use theseus_host::ledger::{
+    Autonomy, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq,
+};
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
 
-use crate::run::{Failure, Mode, RunArgs, Setup};
+/// Which binary this is: the `binary` plank.
+pub const BINARY: &str = env!("THESEUS_GIT_SHA");
 
 #[derive(Parser)]
 #[command(
@@ -30,13 +33,13 @@ use crate::run::{Failure, Mode, RunArgs, Setup};
 struct Cli {
     #[command(subcommand)]
     command: Command,
-    /// Append every event (loop and engine) to this file as a JSON line.
+    /// Append every event (loop, engine and crew) to this file as a JSON line.
     #[arg(long, global = true)]
     events: Option<PathBuf>,
     /// The ledger.
     #[arg(long, global = true, default_value = ".theseus/ledger.sqlite")]
     db: PathBuf,
-    /// The World: the Canon bundle Tasks serve and `canon.*` reads.
+    /// The World: the Canon bundle Tasks serve, `canon.*` reads, and `crew/` overrides roles in.
     #[arg(long, global = true, default_value = "world")]
     world: PathBuf,
 }
@@ -51,40 +54,54 @@ struct Output {
     json: bool,
 }
 
-impl Output {
-    fn mode(&self) -> Mode {
-        if self.json { Mode::Json } else { Mode::Print }
-    }
-}
-
 #[derive(clap::Args)]
 struct Models {
     /// Model catalog TOML (default: ~/.config/theseus/models.toml).
     #[arg(long)]
     catalog: Option<PathBuf>,
-    /// Model requests a run may make.
-    #[arg(long, default_value_t = 50)]
-    max_turns: u32,
+    /// Model requests a run may make (default: its role's budget).
+    #[arg(long)]
+    max_turns: Option<u32>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Work toward a goal: create a Task serving a Goal, and run the agent loop on it.
+    /// Work toward a goal: create a Task serving a Goal, and run a crew of one role on it.
     Run {
         goal: String,
         /// The Goal (a Canon concept) the Task serves. Default: the World's Vision itself.
         #[arg(long)]
         serves: Option<String>,
-        /// A catalog alias or provider/id, or `mock:<file>` for canned turns.
-        #[arg(long, default_value = "deep")]
-        model: String,
-        /// The crew role that signs the run's work.
+        /// The crew role that works the Task (see `theseus crew`).
         #[arg(long, default_value = "crew")]
         role: String,
+        /// One model for the run, with no fallback: a catalog alias or provider/id, or
+        /// `mock:<file>` for canned turns. Default: the role's models, in fallback order.
+        #[arg(long)]
+        model: Option<String>,
         #[command(flatten)]
         models: Models,
         #[command(flatten)]
         output: Output,
+    },
+    /// Send proposed Tasks whose dependencies are done to crews of their roles, several at once.
+    Dispatch {
+        /// Crews at sea at once.
+        #[arg(long, default_value_t = 4)]
+        max: usize,
+        /// L0 asks the sovereign before every dispatch; L1 dispatches Tasks inside a Voyage and
+        /// asks for the rest; L2 proposes a Voyage for those and dispatches them too.
+        #[arg(long, default_value = "L1")]
+        autonomy: Autonomy,
+        #[command(flatten)]
+        models: Models,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// List the crew's roles: what each may call, which models it uses, where it is defined.
+    Crew {
+        /// Show this role alone, with the exact declarations (.d.ts) its runs are given.
+        role: Option<String>,
     },
     /// Run a TypeScript file as a new execution, outside any run.
     Exec {
@@ -92,8 +109,8 @@ enum Command {
         #[arg(long, default_value = "waking")]
         origin: Origin,
     },
-    /// Continue every run that has not ended, and rerun every lone execution that crashed or
-    /// whose petition has been answered.
+    /// Continue every run that has not ended (falling back to the next model where a provider
+    /// failed), and rerun every lone execution that crashed or whose petition has been answered.
     Resume {
         #[command(flatten)]
         models: Models,
@@ -135,7 +152,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Where events go: an append-only file, stdout as JSON lines, and the crash injector.
+/// Where events go: an append-only file, stdout as JSON lines, and the crash injector. Crews
+/// emit from their own threads; each event is one whole line.
 pub struct Sink {
     file: Option<File>,
     stdout: bool,
@@ -144,8 +162,12 @@ pub struct Sink {
 }
 
 impl Sink {
-    pub fn emit(&mut self, event: &impl Serialize) {
-        let value = serde_json::to_value(event).expect("events serialize");
+    /// An event, tagged with the run it belongs to when it comes from one.
+    pub fn emit(&mut self, run: Option<RunId>, event: &impl Serialize) {
+        let mut value = serde_json::to_value(event).expect("events serialize");
+        if let (Some(run), Value::Object(fields)) = (run, &mut value) {
+            fields.insert("run".into(), json!(run.to_string()));
+        }
         let line = format!("{value}\n");
         if let Some(file) = &mut self.file {
             file.write_all(line.as_bytes()).expect("write event log");
@@ -170,15 +192,77 @@ impl Sink {
     }
 }
 
+type Shared = Arc<Mutex<Sink>>;
+
+fn lock(sink: &Shared) -> std::sync::MutexGuard<'_, Sink> {
+    sink.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What a command prints for people besides the event stream.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Show {
+    /// Nothing: `--json` streams the events instead.
+    Nothing,
+    /// One run's turns, scripts and results.
+    Run,
+    /// The dispatcher's decisions and the crews coming and going; their turns stay in the events.
+    Swarm,
+}
+
+impl Output {
+    fn show(&self, swarm: bool) -> Show {
+        match (self.json, swarm) {
+            (true, _) => Show::Nothing,
+            (false, false) => Show::Run,
+            (false, true) => Show::Swarm,
+        }
+    }
+}
+
+fn observer(sink: &Shared, show: Show) -> Observer {
+    let sink = sink.clone();
+    Arc::new(move |signal: Signal<'_>| {
+        let mut sink = lock(&sink);
+        match signal {
+            Signal::Loop { run, event } => {
+                sink.emit(Some(run), event);
+                if show == Show::Run {
+                    print::loop_event(event);
+                }
+            }
+            Signal::Host { run, event } => sink.emit(run, event),
+            Signal::Crew(event) => {
+                sink.emit(None, event);
+                if show != Show::Nothing {
+                    print::crew_event(event);
+                }
+            }
+        }
+    })
+}
+
+fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
+    let mut planks = PlankSet::default();
+    planks.0.insert("binary".into(), BINARY.into());
+    Setup {
+        db: db.to_path_buf(),
+        catalog: models.catalog,
+        max_turns: models.max_turns,
+        planks,
+        observer,
+    }
+}
+
 fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let Some(dir) = cli.db.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
     let json_out = matches!(
         &cli.command,
-        Command::Run { output, .. } | Command::Resume { output, .. } if output.json
+        Command::Run { output, .. } | Command::Resume { output, .. } | Command::Dispatch { output, .. }
+            if output.json
     );
-    let sink = Rc::new(RefCell::new(Sink {
+    let sink: Shared = Arc::new(Mutex::new(Sink {
         file: cli
             .events
             .as_ref()
@@ -195,26 +279,63 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Run {
             goal,
             serves,
-            model,
             role,
+            model,
             models,
             output,
         } => {
-            let setup = Setup {
-                db: &cli.db,
-                catalog: models.catalog.as_deref(),
-                max_turns: models.max_turns,
-                mode: output.mode(),
-                sink,
-            };
-            let args = RunArgs {
+            let show = output.show(false);
+            let setup = setup(&cli.db, models, observer(&sink, show));
+            let order = Order {
                 goal,
                 serves,
-                model,
                 role,
+                model,
             };
-            let exit = runtime.block_on(run::start(args, &cli.world, &setup))?;
+            let (task, exit) = runtime.block_on(theseus_crew::start(&setup, &cli.world, order))?;
+            if show == Show::Run {
+                print::run_exit(&Ledger::open(&cli.db)?, task, &exit);
+            }
             Ok(exit_code(&exit))
+        }
+        Command::Dispatch {
+            max,
+            autonomy,
+            models,
+            output,
+        } => {
+            let show = output.show(true);
+            let setup = setup(&cli.db, models, observer(&sink, show));
+            let options = DispatchOptions {
+                max,
+                autonomy,
+                world: cli.world.clone(),
+            };
+            let tally = runtime.block_on(theseus_crew::dispatch(&setup, &options))?;
+            if show != Show::Nothing {
+                print::tally(&Ledger::open(&cli.db)?, &tally);
+            }
+            for (task, failure) in &tally.failures {
+                eprintln!("theseus: {task}: {failure}");
+            }
+            Ok(if tally.failures.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        Command::Crew { role } => {
+            let crew = if cli.world.is_dir() {
+                let canon = Canon::open(&cli.world)?;
+                Crew::load(Some(canon.bundle()))?
+            } else {
+                Crew::builtin()
+            };
+            match role {
+                Some(name) => print!("{}", print::crew_role(crew.role(&name)?)),
+                None => print!("{}", print::crew(&crew)),
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::Exec { file, origin } => {
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
@@ -232,16 +353,16 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Resume { models, output } => {
             let ledger = Ledger::open(&cli.db)?;
-            let setup = Setup {
-                db: &cli.db,
-                catalog: models.catalog.as_deref(),
-                max_turns: models.max_turns,
-                mode: output.mode(),
-                sink: sink.clone(),
-            };
+            let show = output.show(false);
+            let setup = setup(&cli.db, models, observer(&sink, show));
             let mut code = ExitCode::SUCCESS;
             for run in ledger.open_runs()? {
-                let exit = runtime.block_on(run::drive(run, &setup))?;
+                let task = ledger.run(run)?.task;
+                let exit = runtime.block_on(theseus_crew::sail(&setup, task))?;
+                theseus_crew::settle(&setup, &ledger, task)?;
+                if show == Show::Run {
+                    print::run_exit(&ledger, task, &exit);
+                }
                 if exit_code(&exit) != ExitCode::SUCCESS {
                     code = ExitCode::FAILURE;
                 }
@@ -287,7 +408,13 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                         let task = ledger.task(ledger.run(run)?.task)?;
                         format!(" · {run} · {} {:?}", task.id, task.title)
                     }
-                    None => String::new(),
+                    None => match ledger.dispatch_by_gate(p.execution)? {
+                        Some(d) => {
+                            let task = ledger.task(d.task)?;
+                            format!(" · dispatch gate · {} {:?}", task.id, task.title)
+                        }
+                        None => String::new(),
+                    },
                 };
                 println!(
                     "{} · {}#{}{task}\n    {}",
@@ -342,18 +469,14 @@ fn exit_code(exit: &Exit) -> ExitCode {
 }
 
 /// An engine for executions outside a run: it reads the World when there is one.
-fn engine(
-    db: &std::path::Path,
-    world: &std::path::Path,
-    sink: &Rc<RefCell<Sink>>,
-) -> Result<Engine, Box<dyn std::error::Error>> {
+fn engine(db: &Path, world: &Path, sink: &Shared) -> Result<Engine, Box<dyn std::error::Error>> {
     let mut engine = Engine::new(Ledger::open(db)?);
-    engine.planks.0.insert("binary".into(), run::BINARY.into());
+    engine.planks.0.insert("binary".into(), BINARY.into());
     if world.is_dir() {
         engine.canon = Some(Rc::new(Canon::open(world)?));
     }
     let sink = sink.clone();
-    engine.subscribe(move |event: &Event| sink.borrow_mut().emit(event));
+    engine.subscribe(move |event: &Event| lock(&sink).emit(None, event));
     Ok(engine)
 }
 
@@ -371,7 +494,7 @@ fn print(id: ExecutionId, outcome: RunOutcome) {
 /// Test-only crash injection. `THESEUS_CRASH_AT=<seq>:<after-intent|after-effect|after-outcome>`
 /// aborts the process right after that step of call `seq` is committed (or performed), in any
 /// execution. `THESEUS_CRASH_AT=<Event>:<n>` aborts right after the n-th event of that name
-/// (loop or engine) this process emits, e.g. `ToolExecutionEnd:1`.
+/// (loop, engine or crew) this process emits, e.g. `ToolExecutionEnd:1`.
 struct CrashAt {
     at: Point,
     n: u64,

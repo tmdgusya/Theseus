@@ -8,7 +8,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, ConceptId, Status, ThreadEnd, Why};
-use theseus_ledger::{EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Origin, Ref, TaskStatus};
+use theseus_ledger::{
+    EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, Ref, TaskId, TaskStatus,
+};
 use theseus_script::ScriptError;
 
 use crate::registry::Call;
@@ -611,9 +613,16 @@ pub fn thread_task(call: &Call<'_>, _: &[Value]) -> Result<Value, ScriptError> {
         "serves": task.serves,
         "status": task.status.as_str(),
         "parent": task.parent.map(|p| p.to_string()),
+        "role": task.role,
+        "after": task.after.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "run": run.id.to_string(),
         "why": why,
     }))
+}
+
+/// `"task/N"` as a [`TaskId`].
+fn task_ref(v: &Value) -> Option<TaskId> {
+    v.as_str()?.strip_prefix("task/")?.parse().ok().map(TaskId)
 }
 
 pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
@@ -622,7 +631,35 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
         .get("title")
         .and_then(Value::as_str)
         .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| type_error("thread.propose needs { title: string, serves?: ConceptId }"))?;
+        .ok_or_else(|| {
+            type_error(
+                "thread.propose needs { title: string, serves?: ConceptId, role?: string, after?: TaskId[] }",
+            )
+        })?;
+    let role = match new.get("role") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|r| !r.trim().is_empty())
+                .ok_or_else(|| type_error("role must be a crew role's name"))?
+                .to_owned(),
+        ),
+    };
+    let after = match new.get("after") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(ids)) => ids
+            .iter()
+            .map(|v| {
+                let id = task_ref(v).ok_or_else(|| {
+                    type_error(format!("after: {v} is not a TaskId (\"task/N\")"))
+                })?;
+                call.ledger.task(id).map(|_| id).map_err(|_| {
+                    ScriptError::new("NotFound", format!("after: {id} does not exist"))
+                })
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(type_error("after must be an array of TaskIds")),
+    };
     let (_, parent) = current_task(call)?;
     let serves = match new.get("serves") {
         None | Some(Value::Null) => parent.serves.clone(),
@@ -642,13 +679,16 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
     }
     let id = call
         .ledger
-        .create_task(&NewTask {
-            title: title.to_owned(),
-            serves,
-            status: TaskStatus::Proposed,
-            parent: Some(parent.id),
-            created_by: Some((call.execution.id, call.seq)),
-        })
+        .create_task_with(
+            &NewTask {
+                title: title.to_owned(),
+                serves,
+                status: TaskStatus::Proposed,
+                parent: Some(parent.id),
+                created_by: Some((call.execution.id, call.seq)),
+            },
+            &Orders { role, after },
+        )
         .map_err(ledger_error)?;
     Ok(json!(id.to_string()))
 }
