@@ -198,13 +198,17 @@ pub struct WatchGroup {
 }
 
 impl WatchGroup {
-    /// `1219` for 2026-12-19, as the logbook writes it.
-    pub fn short_day(&self) -> String {
-        format!(
-            "{}{}",
-            self.day.get(5..7).unwrap_or(""),
-            self.day.get(8..10).unwrap_or("")
-        )
+    /// `Dec 19` for 2026-12-19.
+    pub fn label(&self) -> String {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let month = self.day.get(5..7).and_then(|m| m.parse::<usize>().ok());
+        let day = self.day.get(8..10).and_then(|d| d.parse::<u32>().ok());
+        match (month.and_then(|m| MONTHS.get(m.wrapping_sub(1))), day) {
+            (Some(m), Some(d)) => format!("{m} {d}"),
+            _ => self.day.clone(),
+        }
     }
 }
 

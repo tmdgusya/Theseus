@@ -124,27 +124,52 @@ impl ColorMode {
     }
 }
 
-/// The nearest xterm-256 colour: the 6×6×6 cube or the 24-step grey ramp, whichever is closer.
-pub fn xterm256(Rgb(r, g, b): Rgb) -> u8 {
-    const LEVELS: [i32; 6] = [0, 95, 135, 175, 215, 255];
-    let near = |v: u8| -> usize {
-        (0..6)
-            .min_by_key(|&i| (LEVELS[i] - i32::from(v)).abs())
-            .unwrap_or(0)
-    };
-    let dist = |a: (i32, i32, i32)| {
-        let (dr, dg, db) = (a.0 - i32::from(r), a.1 - i32::from(g), a.2 - i32::from(b));
-        dr * dr + dg * dg + db * db
-    };
-    let (ir, ig, ib) = (near(r), near(g), near(b));
-    let cube = (LEVELS[ir], LEVELS[ig], LEVELS[ib]);
-    let grey = |i: i32| (8 + 10 * i, 8 + 10 * i, 8 + 10 * i);
-    let gi = (0..24).min_by_key(|&i| dist(grey(i))).unwrap_or(0);
-    if dist(grey(gi)) < dist(cube) {
-        (232 + gi) as u8
+/// The xterm-256 colours from 16 up: the 6×6×6 cube, then 24 greys.
+fn xterm_rgb(i: u8) -> Rgb {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let i = usize::from(i);
+    if i >= 232 {
+        let g = (8 + 10 * (i - 232)) as u8;
+        Rgb(g, g, g)
     } else {
-        (16 + 36 * ir + 6 * ig + ib) as u8
+        let c = i - 16;
+        Rgb(LEVELS[c / 36], LEVELS[c / 6 % 6], LEVELS[c % 6])
     }
+}
+
+/// A colour in OKLab, where distance follows what the eye sees.
+fn oklab(Rgb(r, g, b): Rgb) -> [f64; 3] {
+    let lin = |v: u8| {
+        let c = f64::from(v) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (lin(r), lin(g), lin(b));
+    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+    [
+        0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
+        1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
+        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
+    ]
+}
+
+static XTERM_LAB: LazyLock<Vec<(u8, [f64; 3])>> =
+    LazyLock::new(|| (16..=255).map(|i| (i, oklab(xterm_rgb(i)))).collect());
+
+/// The xterm-256 colour that looks nearest: least OKLab distance over the cube and the greys.
+/// Plain RGB distance turned the Aegean red orange and the Labyrinth cream pink.
+pub fn xterm256(c: Rgb) -> u8 {
+    let o = oklab(c);
+    let d = |p: &[f64; 3]| (0..3).map(|k| (p[k] - o[k]).powi(2)).sum::<f64>();
+    XTERM_LAB
+        .iter()
+        .min_by(|a, b| d(&a.1).total_cmp(&d(&b.1)))
+        .map_or(16, |(i, _)| *i)
 }
 
 /// `a` moved toward `b` by `k` (0 = a, 1 = b).
@@ -222,10 +247,9 @@ enum Ship {
 }
 
 fn ship(x: f64, y: f64, t: f64, st: u8) -> Option<Ship> {
-    let bob = 0.003 * (t * 0.9).sin();
     let k = 0.86;
     let lx = (x - 0.5) / k;
-    let ly = (y - (HORIZON - 0.016 + bob)) / k + 0.01 * lx;
+    let ly = (y - (HORIZON - 0.016)) / k + 0.01 * lx;
     if st >= 4 && (lx - 0.178).hypot(ly + 0.018) < 0.009 {
         return Some(Ship::Eye);
     }
@@ -451,6 +475,7 @@ pub struct Camera {
 }
 
 /// Cell `(col, row)` of a `(cols, rows)` grid, sampled 2×4: its glyph, and whether it is red.
+/// Without `labyrinth` the sail is plain black.
 fn glyph(
     r: Renderer,
     cam: Camera,
@@ -458,6 +483,7 @@ fn glyph(
     (col, row): (u16, u16),
     t: f64,
     stage: u8,
+    labyrinth: bool,
 ) -> (char, bool) {
     let (mut bits, mut top, mut bot, mut red) = (0u32, 0.0, 0.0, false);
     let (c, rw) = (f64::from(col), f64::from(row));
@@ -466,7 +492,10 @@ fn glyph(
             let (fx, fy) = (sx as f64, sy as f64);
             let x = cam.cx + (c - f64::from(cols) / 2.0 + (fx + 0.5) / 2.0) * cam.s;
             let y = cam.cy + (rw - f64::from(rows) / 2.0 + (fy + 0.5) / 4.0) * 2.0 * cam.s;
-            let (b, rd) = field(x, y, t, stage);
+            let (b, rd) = match field(x, y, t, stage) {
+                (_, true) if !labyrinth => (0.0, false),
+                f => f,
+            };
             if sy < 2 {
                 top += b;
             } else {
@@ -518,12 +547,30 @@ impl Ink {
     }
 }
 
-/// Paints the scene over `area` of `buf`.
-pub fn draw(buf: &mut Buffer, area: Rect, r: Renderer, cam: Camera, t: f64, stage: u8, ink: Ink) {
+/// Paints the scene over `area` of `buf`. Without `labyrinth` the sail carries no red.
+#[allow(clippy::too_many_arguments)]
+pub fn draw(
+    buf: &mut Buffer,
+    area: Rect,
+    r: Renderer,
+    cam: Camera,
+    t: f64,
+    stage: u8,
+    labyrinth: bool,
+    ink: Ink,
+) {
     let area = area.intersection(buf.area);
     for row in 0..area.height {
         for col in 0..area.width {
-            let (ch, red) = glyph(r, cam, (area.width, area.height), (col, row), t, stage);
+            let (ch, red) = glyph(
+                r,
+                cam,
+                (area.width, area.height),
+                (col, row),
+                t,
+                stage,
+                labyrinth,
+            );
             let fg = if red { ink.thread } else { ink.ink };
             if let Some(cell) = buf.cell_mut((area.x + col, area.y + row)) {
                 cell.set_char(ch).set_style(Style::new().fg(fg).bg(ink.bg));
@@ -634,6 +681,7 @@ pub fn splash(buf: &mut Buffer, area: Rect, r: Renderer, t: f64, ink: Ink) -> Op
         },
         t,
         STAGE_MAX,
+        true,
         ink,
     );
 
@@ -694,7 +742,8 @@ fn centered(buf: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {
     buf.set_stringn(x, y, text, usize::from(area.width), style);
 }
 
-/// The small moon and ship of the header, in blocks.
+/// The small moon and ship of the header, in blocks. On work screens red means "act now", so the
+/// sail is plain black here; the labyrinth lights only on the splash.
 pub fn emblem(buf: &mut Buffer, area: Rect, t: f64, ink: Ink) {
     let s = (0.98 / f64::from(area.width)).max(0.48 / (2.0 * f64::from(area.height)));
     draw(
@@ -708,6 +757,7 @@ pub fn emblem(buf: &mut Buffer, area: Rect, t: f64, ink: Ink) {
         },
         t,
         STAGE_MAX,
+        false,
         ink,
     );
 }
@@ -737,35 +787,23 @@ mod tests {
         assert!(field(0.5 - 0.3, 0.45, 0.0, 0).0 < lit);
     }
 
-    /// The xterm palette from 16 up: the 6×6×6 cube, then 24 greys.
-    fn xterm(i: u8) -> (i32, i32, i32) {
-        const LEVELS: [i32; 6] = [0, 95, 135, 175, 215, 255];
-        let i = usize::from(i);
-        if i >= 232 {
-            let g = 8 + 10 * (i as i32 - 232);
-            (g, g, g)
-        } else {
-            let c = i - 16;
-            (LEVELS[c / 36], LEVELS[c / 6 % 6], LEVELS[c % 6])
-        }
-    }
-
     #[test]
-    fn xterm256_picks_the_nearest_colour() {
-        let d = |a: (i32, i32, i32), c: Rgb| {
-            let (r, g, b) = (
-                a.0 - i32::from(c.0),
-                a.1 - i32::from(c.1),
-                a.2 - i32::from(c.2),
-            );
-            r * r + g * g + b * b
-        };
-        let colours = PALETTES
-            .iter()
-            .flat_map(|p| [p.bg, p.surface, p.thread, p.ink, mix(p.ink, p.bg, 0.48)]);
-        for c in colours.chain([Rgb(0, 0, 0), Rgb(255, 255, 255), Rgb(0x80, 0x80, 0x80)]) {
-            let best = (16..=255).map(|i| d(xterm(i), c)).min().unwrap();
-            assert_eq!(d(xterm(xterm256(c)), c), best, "{c:?} -> {}", xterm256(c));
+    fn xterm256_keeps_each_palette_s_hues() {
+        // The thread stays red and the ink stays neutral, not orange and pink.
+        assert_eq!(xterm256(AEGEAN.thread), 196);
+        assert_eq!(xterm256(MINOTAUR.thread), 196);
+        assert_eq!(xterm256(ARIADNE.thread), 160);
+        assert_eq!(xterm256(LABYRINTH.ink), 254);
+        assert_eq!(xterm256(AEGEAN.ink), 255);
+        // Exact cube and grey colours map to themselves.
+        for i in [16, 196, 231, 232, 244, 255] {
+            assert_eq!(xterm256(xterm_rgb(i)), i, "{:?}", xterm_rgb(i));
+        }
+        // In every palette the background, the ink and the dimmed ink stay three colours.
+        for p in PALETTES {
+            let (bg, ink) = (xterm256(p.bg), xterm256(p.ink));
+            assert_ne!(bg, ink, "{}", p.name);
+            assert_ne!(xterm256(mix(p.ink, p.bg, 0.48)), ink, "{}", p.name);
         }
     }
 }

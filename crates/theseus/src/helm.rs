@@ -401,6 +401,10 @@ impl Bridge for Helm {
     fn news(&mut self) -> Vec<Reply> {
         std::mem::take(&mut *lock(&self.ctx.news))
     }
+
+    fn at_sea(&self) -> usize {
+        self.aboard.load(Ordering::SeqCst)
+    }
 }
 
 #[cfg(test)]

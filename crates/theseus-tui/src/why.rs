@@ -137,16 +137,15 @@ impl Why<'_> {
                         format!("{id} — not in this ledger"),
                     );
                 };
-                let answer = match (&p.answer, &p.answered_at) {
-                    (Some(a), Some(at)) => format!("answered {a:?} {}", clock(at)),
-                    _ => "not answered yet ⚑".into(),
+                let state = match &p.answered_at {
+                    Some(at) => format!("answered {}", clock(at)),
+                    None => "needs you".into(),
                 };
-                self.push(
-                    depth,
-                    Mark::Head,
-                    "",
-                    format!("{id} · {:?} · {answer}", p.question),
-                );
+                self.push(depth, Mark::Head, "", format!("{id} · {state}"));
+                self.push(depth, Mark::Field, "question", p.question.clone());
+                if let Some(a) = &p.answer {
+                    self.push(depth, Mark::Field, "answer", a.clone());
+                }
                 self.push(
                     depth,
                     Mark::Hop,
@@ -188,7 +187,7 @@ impl Why<'_> {
                         e.kind
                     ),
                 );
-                self.push(depth, Mark::Field, "text", format!("{:?}", e.text));
+                self.push(depth, Mark::Field, "text", e.text.clone());
                 if let Some(of) = e.corrects {
                     self.push(depth, Mark::Field, "corrects", of.to_string());
                 }
@@ -227,23 +226,38 @@ impl Why<'_> {
                         ),
                     );
                 }
-                None => self.push(
-                    depth,
-                    Mark::Head,
-                    "",
-                    format!("{id}#{seq} · not in the journal"),
-                ),
+                None => {
+                    let held = match reader::petition_at(conn, id, seq) {
+                        Some(p) if p.answer.is_none() => "held until you answer; it has not run",
+                        Some(_) => "answered; it runs when the execution resumes",
+                        None => "not in the journal yet",
+                    };
+                    self.push(depth, Mark::Head, "", format!("{id}#{seq} · {held}"));
+                }
             }
         }
         if !self.seen.insert(id.to_string()) {
             return self.push(depth, Mark::Head, "", format!("{id} (above)"));
         }
-        let dream = if e.origin == Origin::Dream {
-            " ☾"
+        let waits = reader::waits(conn, id);
+        let state = if waits {
+            "needs you".to_owned()
         } else {
-            ""
+            e.status.to_string()
         };
-        let ended = e.ended_at.as_deref().map_or("…", clock);
+        let origin = match e.origin {
+            Origin::Dream => " · ☾ dream",
+            Origin::Gate => " · gate",
+            Origin::Waking => "",
+        };
+        let crew = match &e.model {
+            Some(m) => format!("{} · {m}", e.role),
+            None => e.role.clone(),
+        };
+        let when = match e.ended_at.as_deref() {
+            Some(end) => format!("{} → {}", clock(&e.started_at), clock(end)),
+            None => format!("since {}", clock(&e.started_at)),
+        };
         self.push(
             depth,
             if seq.is_some() {
@@ -252,13 +266,7 @@ impl Why<'_> {
                 Mark::Head
             },
             if seq.is_some() { "exec" } else { "" },
-            format!(
-                "{id} · {} · origin={}{dream} · {} · {} → {ended}",
-                e.status,
-                e.origin,
-                e.crew(),
-                clock(&e.started_at)
-            ),
+            format!("{id} · {state}{origin} · {crew} · {when}"),
         );
         let planks: Vec<String> = e
             .plank_set
@@ -283,7 +291,7 @@ impl Why<'_> {
             .collect();
         let more = calls.len().saturating_sub(6);
         let more = if more > 0 {
-            format!(" · …{more}")
+            format!(" · {more} more")
         } else {
             String::new()
         };
@@ -291,7 +299,11 @@ impl Why<'_> {
             depth,
             Mark::Field,
             "journal",
-            format!("{} calls: {}{more}", calls.len(), shown.join(" · ")),
+            match calls.len() {
+                0 => "no calls yet".to_owned(),
+                1 => format!("1 call · {}", shown.join(" · ")),
+                n => format!("{n} calls · {}{more}", shown.join(" · ")),
+            },
         );
         if let Some(s) = e.summary() {
             self.push(depth, Mark::Field, "outcome", s);
@@ -301,6 +313,7 @@ impl Why<'_> {
                 let state = match (&run.stop, run.ended) {
                     (Some(stop), _) => format!("ended ({stop})"),
                     (None, true) => "ended".into(),
+                    (None, false) if waits => "needs you".into(),
                     (None, false) => "running".into(),
                 };
                 self.push(
@@ -334,7 +347,7 @@ impl Why<'_> {
             depth,
             Mark::Task,
             "",
-            format!("Task {} {:?} · {}", t.id, t.title, t.status),
+            format!("Task {} · {} · {}", t.title, t.status, t.id),
         );
         self.thread(&t.serves, Some("serves"), depth);
     }
@@ -349,8 +362,7 @@ impl Why<'_> {
                 Mark::Broken,
                 "",
                 format!(
-                    "{} {start}: not a concept in this World — the thread breaks at its first knot",
-                    rel.unwrap_or("")
+                    "{start} is not a concept in this World: the thread breaks at its first knot"
                 ),
             );
         };
@@ -371,7 +383,7 @@ impl Why<'_> {
                 depth,
                 mark,
                 "",
-                format!("{} {}  · {rel} · {}", kind(c), title(c), c.id),
+                format!("{rel} {} {} · {}", kind(c), title(c), c.id),
             );
         }
         match why.end {

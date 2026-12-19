@@ -60,6 +60,11 @@ pub trait Bridge {
     fn news(&mut self) -> Vec<Reply> {
         Vec::new()
     }
+    /// How many voyages this engine has at sea: quitting stops them where they stand, so `q`
+    /// then asks once more.
+    fn at_sea(&self) -> usize {
+        0
+    }
 }
 
 pub struct TuiOptions {
@@ -73,7 +78,9 @@ pub struct TuiOptions {
     pub renderer: Renderer,
     /// `None`: truecolor when `COLORTERM` says so, 256 colours otherwise.
     pub color: Option<ColorMode>,
-    /// Waves, stars and oars move (at most 10 frames a second). Off: a still picture.
+    /// The splash's sea moves, the header's while the crew rows, and arrivals settle in four
+    /// steps (at most 10 frames a second). Off: still pictures, and arrivals keep a mark until
+    /// seen.
     pub motion: bool,
     /// Open on the departure splash. It is skipped anyway below 80×24.
     pub splash: bool,
@@ -109,13 +116,20 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
     let result = (|| -> io::Result<()> {
         loop {
             tui.refresh_if_due();
-            terminal.draw(|f| tui.render(f))?;
-            if event::poll(tui.wait())?
-                && let Event::Key(k) = event::read()?
-                && k.kind != KeyEventKind::Release
-                && !tui.key(k)
-            {
-                return Ok(());
+            if tui.needs_draw() {
+                terminal.draw(|f| tui.render(f))?;
+            }
+            if !event::poll(tui.wait())? {
+                continue;
+            }
+            match event::read()? {
+                Event::Key(k) if k.kind != KeyEventKind::Release => {
+                    if !tui.key(k) {
+                        return Ok(());
+                    }
+                }
+                Event::Resize(..) => tui.touch(),
+                _ => {}
             }
         }
     })();

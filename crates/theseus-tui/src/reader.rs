@@ -92,15 +92,29 @@ pub struct Exec {
     pub ended_at: Option<String>,
     pub plank_set: BTreeMap<String, String>,
     pub outcome: Option<Value>,
+    /// Unix seconds of `started_at`, `ended_at`, and the newest journal write.
+    pub started: Option<i64>,
+    pub ended: Option<i64>,
+    pub last_call: Option<i64>,
 }
 
 impl Exec {
-    /// `role (model)`, the way a signature reads.
-    pub fn crew(&self) -> String {
-        match &self.model {
-            Some(m) => format!("{} ({m})", self.role),
-            None => self.role.clone(),
+    /// Why a failed execution failed, in a few words: the error, or the report's summary.
+    pub fn cause(&self) -> Option<String> {
+        let o = self.outcome.as_ref()?;
+        if let Some(e) = o.get("error") {
+            let name = e["name"].as_str().unwrap_or("error");
+            return Some(match e["message"].as_str().filter(|m| !m.is_empty()) {
+                Some(m) => format!("{name}: {m}"),
+                None => name.to_owned(),
+            });
         }
+        let r = o.pointer("/completion/report")?;
+        r["summary"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| r["status"].as_str())
+            .map(str::to_owned)
     }
 
     /// How a finished execution ended, in one line.
@@ -164,7 +178,7 @@ pub struct Call {
 }
 
 /// Everything the views show from the ledger, read in one pass.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     /// Newest first, at most [`EXEC_LIMIT`].
     pub execs: Vec<Exec>,
@@ -183,6 +197,10 @@ impl Snapshot {
     }
     pub fn task(&self, id: TaskId) -> Option<&Task> {
         self.tasks.iter().find(|t| t.id == id)
+    }
+    /// The open petition an execution is parked on, if any.
+    pub fn asks(&self, exec: ExecutionId) -> Option<&Petition> {
+        self.open_petitions().find(|p| p.execution == exec)
     }
 }
 
@@ -341,7 +359,10 @@ fn json(i: usize, s: Option<String>) -> rusqlite::Result<Option<Value>> {
 }
 
 const EXEC_COLUMNS: &str =
-    "id, status, origin, role, model, started_at, ended_at, plank_set, outcome";
+    "id, status, origin, role, model, started_at, ended_at, plank_set, outcome,
+     CAST(strftime('%s', started_at) AS INTEGER), CAST(strftime('%s', ended_at) AS INTEGER),
+     (SELECT CAST(strftime('%s', MAX(j.at)) AS INTEGER) FROM journal j
+      WHERE j.execution_id = executions.id)";
 
 fn exec_row(r: &Row) -> rusqlite::Result<Exec> {
     let planks: Option<Value> = json(7, r.get(7)?)?;
@@ -360,6 +381,9 @@ fn exec_row(r: &Row) -> rusqlite::Result<Exec> {
             .map(|(k, v)| (k, v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
             .collect(),
         outcome: json(8, r.get(8)?)?,
+        started: r.get(9)?,
+        ended: r.get(10)?,
+        last_call: r.get(11)?,
     })
 }
 
@@ -479,6 +503,32 @@ pub fn calls(conn: &Connection, id: ExecutionId) -> Vec<Call> {
         },
     )
     .unwrap_or_default()
+}
+
+/// Whether execution `id` is parked on a petition nobody has answered yet.
+pub fn waits(conn: &Connection, id: ExecutionId) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM petitions WHERE execution_id = ?1 AND answer IS NULL",
+        [id.0],
+        |_| Ok(()),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// The petition asked at call `seq` of execution `id`, if one was.
+pub fn petition_at(conn: &Connection, id: ExecutionId, seq: Seq) -> Option<Petition> {
+    conn.query_row(
+        "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
+         WHERE execution_id = ?1 AND seq = ?2",
+        params![id.0, seq],
+        petition_row,
+    )
+    .optional()
+    .ok()
+    .flatten()
 }
 
 pub fn petition(conn: &Connection, id: PetitionId) -> Option<Petition> {

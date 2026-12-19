@@ -2,7 +2,8 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use ratatui::Terminal;
@@ -22,29 +23,43 @@ enum Sent {
     Correct(EntryId, String),
 }
 
-/// What the bridge was sent, and what it has to say on the next poll.
+/// What the bridge was sent, what it has to say on the next poll, how many voyages it has at
+/// sea, and, when set, the ledger it answers petitions in (the way the engine does).
 #[derive(Clone, Default)]
-struct Recorder(Rc<RefCell<Vec<Sent>>>, Rc<RefCell<Vec<Reply>>>);
+struct Recorder {
+    sent: Rc<RefCell<Vec<Sent>>>,
+    news: Rc<RefCell<Vec<Reply>>>,
+    at_sea: Rc<Cell<usize>>,
+    ledger: Rc<RefCell<Option<PathBuf>>>,
+}
 
 impl Bridge for Recorder {
     fn submit(&mut self, line: &str) -> Reply {
-        self.0.borrow_mut().push(Sent::Submit(line.to_owned()));
+        self.sent.borrow_mut().push(Sent::Submit(line.to_owned()));
         Ok(format!("received: {line}"))
     }
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
-        self.0
+        self.sent
             .borrow_mut()
             .push(Sent::Answer(petition, answer.to_owned()));
+        if let Some(path) = self.ledger.borrow().as_ref() {
+            let l = Ledger::open(path).map_err(|e| e.to_string())?;
+            l.answer(petition, answer, &serde_json::json!(answer))
+                .map_err(|e| e.to_string())?;
+        }
         Ok(String::new())
     }
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
-        self.0
+        self.sent
             .borrow_mut()
             .push(Sent::Correct(entry, note.to_owned()));
         Err("corrections attach to the next watch".into())
     }
     fn news(&mut self) -> Vec<Reply> {
-        std::mem::take(&mut self.1.borrow_mut())
+        std::mem::take(&mut self.news.borrow_mut())
+    }
+    fn at_sea(&self) -> usize {
+        self.at_sea.get()
     }
 }
 
@@ -86,6 +101,25 @@ impl Harness {
 
     fn press(&mut self, code: KeyCode) {
         assert!(self.tui.key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+
+    /// Writes a night-watch entry for the dream execution, as the engine would.
+    fn log(&self, seq: u32, text: &str) {
+        let l = Ledger::open(&self.fx.ledger).unwrap();
+        let d = self.fx.ids.dream;
+        l.append_log(&NewLogEntry {
+            execution: d,
+            seq,
+            watch: "night".into(),
+            kind: "event".into(),
+            text: text.into(),
+            template: None,
+            cites: vec![Ref::Exec(d)],
+            signer: "herald (opus-5.5)".into(),
+            dream: true,
+            corrects: None,
+        })
+        .unwrap();
     }
 
     fn keys(&mut self, s: &str) {
@@ -156,19 +190,29 @@ fn cell_of(buf: &Buffer, needle: &str) -> (u16, u16) {
 }
 
 #[test]
-fn opens_on_the_night_watch_with_the_dream_marked() {
+fn opens_on_the_night_watch_with_the_dream_in_italics() {
     let mut h = harness(120, 40, false);
     assert_eq!(h.tui.view(), View::Log);
     let s = h.screen();
-    assert!(s.contains("night watch ☾"), "{s}");
+    assert!(s.contains("☾ night watch · "), "{s}");
+    // in a night watch a dream is the rule: italics, and no ☾ on every line
     let row = row_of(&s, "Rehearsed triageIssues");
+    let entry = s.lines().nth(row).unwrap().split_once('│').unwrap().1;
+    assert!(!entry.contains('☾'), "{s}");
+    let buf = h.draw();
     assert!(
-        s.lines().nth(row).unwrap().contains('☾'),
-        "the dream entry carries ☾:\n{s}"
+        buf[cell_of(&buf, "Rehearsed")]
+            .modifier
+            .contains(Modifier::ITALIC)
     );
     assert!(s.contains("— watch shipwright · opus-5.5"), "{s}");
-    // both watches are listed, day and night
-    assert!(s.contains("☀ ") && s.contains("day watch 3"), "{s}");
+    // both watches are listed by date, with their counts
+    let day = s.lines().nth(row_of(&s, "☀ ")).unwrap();
+    assert!(
+        day.contains(" day ") && day.split('│').next().unwrap().trim_end().ends_with('3'),
+        "{s}"
+    );
+    assert!(!s.contains("━"), "no ruled headings:\n{s}");
 }
 
 #[test]
@@ -176,10 +220,7 @@ fn day_watch_shows_the_captain_and_the_correction() {
     let mut h = harness(120, 40, false);
     h.press(KeyCode::Tab);
     let s = h.screen();
-    assert!(
-        s.contains("day watch") && !s.contains("night watch ☾ ━"),
-        "{s}"
-    );
+    assert!(s.contains("☀ day watch · "), "{s}");
     // the captain's line is signed Captain and set off by a bar
     let cap = row_of(&s, "Captain's decision on petition/1");
     assert!(s.lines().nth(cap).unwrap().contains("│ ▌"), "{s}");
@@ -205,7 +246,7 @@ fn enter_on_a_citation_unfolds_the_why_chain_to_the_vision() {
     assert!(s.contains(&format!("{failed}#1 · sh · safe · done")), "{s}");
     assert!(
         s.contains(&format!(
-            "Task {} \"Triage issues\" · active",
+            "Task Triage issues · active · {}",
             h.fx.ids.triage
         )),
         "{s}"
@@ -228,72 +269,228 @@ fn a_dream_citation_unfolds_without_a_task() {
     let mut h = harness(120, 40, false);
     h.press(KeyCode::Enter); // night watch, the rehearsal, citing the dream execution
     let s = h.screen();
-    assert!(s.contains("origin=dream ☾"), "{s}");
+    let dream = format!("{} · done · ☾ dream · shipwright", h.fx.ids.dream);
+    assert!(s.contains(&dream), "{s}");
+    assert!(!s.contains("origin="), "no raw field names:\n{s}");
     assert!(s.contains("ran outside a run: it serves no Task"), "{s}");
 }
 
 #[test]
-fn the_log_refreshes_from_the_ledger_file() {
+fn a_new_entry_arrives_marked_until_seen() {
     let mut h = harness(120, 40, false);
-    assert!(!h.screen().contains("Awake. One hull"));
-    let l = Ledger::open(&h.fx.ledger).unwrap();
-    let d = h.fx.ids.dream;
-    l.append_log(&NewLogEntry {
-        execution: d,
-        seq: 2,
-        watch: "night".into(),
-        kind: "event".into(),
-        text: "Awake. One hull candidate awaits the Captain's approval.".into(),
-        template: None,
-        cites: vec![Ref::Exec(d)],
-        signer: "herald (opus-5.5)".into(),
-        dream: true,
-        corrects: None,
-    })
-    .unwrap();
+    let s = h.screen();
+    assert!(!s.contains("Awake. One hull"));
+    // the first look is not news
+    assert!(!s.contains('•'), "{s}");
+    h.log(
+        2,
+        "Awake. One hull candidate awaits the Captain's approval.",
+    );
+    h.tui.refresh();
+    let s = h.screen();
+    let row = row_of(
+        &s,
+        "Awake. One hull candidate awaits the Captain's approval.",
+    );
+    assert!(
+        s.lines().nth(row).unwrap().contains("│ •"),
+        "without motion the mark stays until seen:\n{s}"
+    );
+    // the cursor was on the last entry, so it follows the new one: its citation is reversed
+    let buf = h.draw();
+    let y = row as u16 + 1;
+    let x = (0..120).find(|&x| buf[(x, y)].symbol() == "[").unwrap();
+    assert_eq!(buf[(x, y)].bg, Color::Rgb(0xee, 0xf1, 0xf6), "{s}");
+    // a key after it was on screen means it was seen
+    h.press(KeyCode::Up);
+    assert!(!h.screen().contains('•'));
+}
+
+#[test]
+fn entries_landing_below_the_fold_say_so() {
+    let mut h = harness(100, 24, false);
+    h.log(2, "Awake.");
+    h.tui.refresh();
+    h.press(KeyCode::Up); // off the tail: new entries do not pull the cursor down
+    for seq in 3..15 {
+        h.log(
+            seq,
+            &format!("Rehearsal {seq} finished; nothing for the Captain."),
+        );
+    }
+    h.tui.refresh();
+    let s = h.screen();
+    // what shows is seen; what landed below the fold is counted
+    let below = (3..15)
+        .filter(|n| !s.contains(&format!("Rehearsal {n} finished")))
+        .count();
+    assert!(
+        below > 0 && s.contains(&format!("↓ {below} new · G latest")),
+        "{s}"
+    );
+    h.press(KeyCode::Char('G'));
+    let s = h.screen();
+    assert!(s.contains("Rehearsal 14 finished"), "{s}");
+    assert!(!s.contains("new · G latest"), "{s}");
+}
+
+#[test]
+fn nothing_is_drawn_at_rest() {
+    let mut h = harness(120, 40, false);
+    let first = h.draw();
+    assert!(!h.tui.needs_draw(), "a frame with nothing new is not drawn");
     h.tui.refresh();
     assert!(
-        h.screen()
-            .contains("Awake. One hull candidate awaits the Captain's approval.")
+        !h.tui.needs_draw(),
+        "a poll that finds nothing new draws nothing"
     );
+    assert_eq!(first, h.draw(), "and a redraw would be the same picture");
+    h.log(2, "Awake.");
+    h.tui.refresh();
+    assert!(h.tui.needs_draw(), "an arrival is drawn");
 }
 
 #[test]
-fn deck_lists_executions_petitions_and_budget() {
-    let mut h = harness(120, 40, false);
+fn deck_puts_what_needs_you_first_as_a_card() {
+    let mut h = harness(80, 24, false);
     h.keys("3");
     let s = h.screen();
-    assert!(s.contains("⚑ open Petitions 1"), "{s}");
-    assert!(s.contains("⚑ 1 petition"), "header flag:\n{s}");
-    assert!(s.contains("The pricing experiment"), "{s}");
+    assert!(s.contains("⚑ 1 needs you"), "header flag:\n{s}");
+    assert!(s.contains("Needs you 1"), "{s}");
+    // the whole question, wrapped, never cut
+    let question = "The pricing experiment conflicts with the 'simplicity' principle. Proceed?";
+    let left: Vec<&str> = s
+        .lines()
+        .filter_map(|l| l.split('│').next())
+        .flat_map(str::split_whitespace)
+        .collect();
+    assert!(left.join(" ").contains(question), "{s}");
+    assert!(s.contains("y approve  n reject  e amend  d discuss"), "{s}");
     assert!(
-        s.contains("█ running 0 · ▒ parked 1 · ░ done 2 · ✗ failed 1"),
+        s.contains("Executions 4   1 needs you · 1 failed · 2 done"),
         "{s}"
     );
-    assert!(s.contains("dream ☾"), "{s}");
-    assert!(s.contains("unmetered"), "{s}");
-    // the petition is selected first; its why chain is on the right
+    // each execution leads with its work; a failure says why, on a line of its own when narrow
+    let failed = row_of(&s, "✗ Triage issues");
+    let cause = s.lines().nth(failed + 1).unwrap();
+    assert!(cause.starts_with("   empty response"), "{s}");
+    assert!(s.contains("☾ outside a run"), "{s}");
+    // provenance is folded; Enter opens it
+    let right = right_pane(&s);
+    assert!(right.contains("petition/2 · asked by navigator"), "{s}");
+    assert!(right.contains("▸ why it was asked"), "{s}");
+    for slop in [
+        "theseus why",
+        "budget",
+        "unmetered",
+        "origin=",
+        "Some(",
+        "Captain's decision",
+    ] {
+        assert!(!s.contains(slop), "{slop}:\n{s}");
+    }
+    h.press(KeyCode::Enter);
+    let right = right_pane(&h.screen());
     assert!(
-        s.contains(&format!("{} · theseus why", h.fx.ids.open)),
-        "{s}"
+        right.contains("▾ why it was asked") && right.contains("Triage issues"),
+        "{right}"
     );
-    assert!(right_pane(&s).contains("not answered yet ⚑"), "{s}");
 }
 
 #[test]
-fn answering_a_petition_goes_through_the_bridge() {
+fn the_cursor_keeps_a_red_glyph_red() {
     let mut h = harness(120, 40, false);
     h.keys("3");
-    h.press(KeyCode::Char('a'));
+    let buf = h.draw();
+    let red = Color::Rgb(0xe8, 0x35, 0x2f);
+    let flag = cell_of(&buf, "⚑ The pricing");
+    assert_eq!(buf[flag].fg, red, "the ⚑ under the cursor");
+    let ink = Color::Rgb(0xee, 0xf1, 0xf6);
+    assert_eq!(buf[flag].bg, ink, "is on the cursor's reversed row");
+    // while the Console has the keys the row is only chosen
+    h.press(KeyCode::Char('y'));
+    let buf = h.draw();
+    let flag = cell_of(&buf, "⚑ The pricing");
+    assert_eq!(buf[flag].fg, red);
+    assert_ne!(buf[flag].bg, ink);
+}
+
+#[test]
+fn answering_a_petition_leaves_a_receipt_and_wakes_its_execution() {
+    let mut h = harness(120, 40, false);
+    *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+    h.keys("3");
+    h.press(KeyCode::Char('y'));
+    let s = h.screen();
     assert!(
-        h.screen()
-            .contains(&format!("⚑ {} answer ›", h.fx.ids.open))
+        s.contains("⚑ answer › approve"),
+        "y prefills the answer:\n{s}"
     );
-    h.keys("hold");
+    assert!(s.contains("Enter send · an answer is final"), "{s}");
     h.press(KeyCode::Enter);
     assert_eq!(
-        h.sent.0.borrow().as_slice(),
-        [Sent::Answer(h.fx.ids.open, "hold".into())]
+        h.sent.sent.borrow().as_slice(),
+        [Sent::Answer(h.fx.ids.open, "approve".into())]
+    );
+    let s = h.screen();
+    assert!(
+        s.contains("✓ answered “approve” · The pricing experiment"),
+        "{s}"
+    );
+    assert!(!s.contains("needs you"), "nothing waits now:\n{s}");
+    // the cursor is on the execution it woke, marked as news
+    let woke = s.lines().nth(row_of(&s, "█ Triage issues")).unwrap();
+    assert!(woke.starts_with('•'), "{s}");
+    assert!(woke.contains(&h.fx.ids.asking.to_string()), "{s}");
+    assert!(
+        right_pane(&s).contains(&format!("{} · running", h.fx.ids.asking)),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_refused_answer_keeps_the_draft_and_esc_sets_it_aside() {
+    let mut h = harness(120, 40, false);
+    h.keys("3");
+    h.press(KeyCode::Char('e'));
+    h.keys("only for new customers");
+    // no ledger: the recorder answers Ok but nothing changes, so refuse through a closed ledger
+    *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.parent().unwrap().join("gone/none.db"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("⚑ answer › amend: only for new customers"),
+        "{s}"
+    );
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert!(s.contains("1 draft set aside"), "{s}");
+    // back on the petition, the draft is where it was left, whichever answer key reopens it
+    h.press(KeyCode::Char('y'));
+    assert!(
+        h.screen()
+            .contains("⚑ answer › amend: only for new customers")
+    );
+}
+
+#[test]
+fn quitting_with_voyages_at_sea_asks_once_more() {
+    let mut h = harness(120, 40, false);
+    h.sent.at_sea.set(1);
+    assert!(
+        h.tui
+            .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+    );
+    assert!(h.screen().contains("q again to quit"));
+    assert!(
+        !h.tui
+            .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+    );
+    let mut calm = harness(120, 40, false);
+    assert!(
+        !calm
+            .tui
+            .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
     );
 }
 
@@ -303,7 +500,7 @@ fn console_lines_go_to_the_bridge_and_the_reply_shows() {
     h.keys(":First 10 paying customers");
     h.press(KeyCode::Enter);
     assert_eq!(
-        h.sent.0.borrow().as_slice(),
+        h.sent.sent.borrow().as_slice(),
         [Sent::Submit("First 10 paying customers".into())]
     );
     let s = h.screen();
@@ -315,19 +512,21 @@ fn console_lines_go_to_the_bridge_and_the_reply_shows() {
 }
 
 #[test]
-fn a_correction_request_goes_through_the_bridge_and_a_refusal_shows() {
+fn a_correction_request_goes_through_the_bridge_and_a_refusal_keeps_it() {
     let mut h = harness(120, 40, false);
     h.press(KeyCode::Tab);
     h.press(KeyCode::Char('c'));
     h.keys("token expired");
     h.press(KeyCode::Enter);
     assert_eq!(
-        h.sent.0.borrow().as_slice(),
+        h.sent.sent.borrow().as_slice(),
         [Sent::Correct(h.fx.ids.wrong, "token expired".into())]
     );
+    let s = h.screen();
+    assert!(s.contains("✗ corrections attach to the next watch"), "{s}");
     assert!(
-        h.screen()
-            .contains("✗ corrections attach to the next watch")
+        s.contains("› token expired"),
+        "the draft stays to try again:\n{s}"
     );
 }
 
@@ -340,7 +539,7 @@ fn thread_hangs_tasks_under_goals_and_marks_the_broken_thread() {
     let epoch = row_of(&s, "◇ Epoch Halve the maintenance burden");
     let voyage = row_of(&s, "○ Voyage Repo hygiene");
     let task = row_of(&s, "█ Triage issues");
-    let broken = row_of(&s, "✗ broken thread");
+    let broken = row_of(&s, "✗ thread breaks before the Vision");
     let polish = row_of(&s, "▒ Polish the Log view");
     assert!(
         vision < epoch && epoch < voyage && voyage < task && task < broken && broken < polish,
@@ -389,6 +588,26 @@ fn world_lists_the_canon_by_type_and_walks_relations() {
     assert!(s.contains("Principle · stable"), "{s}");
     h.press(KeyCode::Char('b'));
     assert!(h.screen().contains("Vision · stable"));
+    // a key that does nothing says why
+    h.press(KeyCode::Char('b'));
+    assert!(h.screen().contains("nothing to go back to"));
+}
+
+#[test]
+fn a_settled_concept_carries_no_mark_and_a_draft_does() {
+    let mut h = harness(120, 40, false);
+    h.keys("1");
+    let s = h.screen();
+    let world = Bundle::load(&h.fx.world).unwrap();
+    assert!(
+        s.contains("\n  ▒ Repo hygiene "),
+        "the Voyage is a draft:\n{s}"
+    );
+    let epoch = world_title(&world, "goals/epoch-maintenance.md");
+    assert!(
+        s.contains(&format!("\n    {epoch} ")),
+        "the Epoch is stable:\n{s}"
+    );
 }
 
 #[test]
@@ -416,14 +635,38 @@ fn splash_draws_the_scene_the_wordmark_and_the_thread() {
     assert!(reds > 40, "{reds}");
     // any key sets sail
     h.press(KeyCode::Char('x'));
-    assert!(h.screen().contains("T H E S E U S"));
+    assert!(h.screen().contains(" 1 World "));
 }
 
 #[test]
 fn splash_is_skipped_below_80_by_24() {
     let mut h = harness(79, 30, true);
     let s = h.screen();
-    assert!(s.contains("T H E S E U S"), "{s}");
+    assert!(s.contains(" 1 World "), "{s}");
+}
+
+#[test]
+fn the_header_carries_state_not_brand() {
+    let mut h = harness(120, 40, false);
+    let buf = h.draw();
+    let s = text(&buf);
+    let header: String = s.lines().take(6).collect::<Vec<_>>().join("\n");
+    for slop in ["T H E S E U S", "aegean", "budget", "executions ·", "live"] {
+        assert!(!header.contains(slop), "{slop}:\n{header}");
+    }
+    // the work in hand, from goal to Task
+    assert!(
+        header.contains("Halve the maintenance burden › Repo hygiene › Triage issues"),
+        "{header}"
+    );
+    // the emblem is drawn without red: red is for what needs you
+    let red = Color::Rgb(0xe8, 0x35, 0x2f);
+    let reds: String = (0..6)
+        .flat_map(|y| (0..120).map(move |x| (x, y)))
+        .filter(|&(x, y)| buf[(x, y)].fg == red && buf[(x, y)].symbol() != " ")
+        .map(|(x, y)| buf[(x, y)].symbol().to_owned())
+        .collect();
+    assert_eq!(reds, "⚑1needsyou", "{header}");
 }
 
 #[test]
@@ -433,6 +676,7 @@ fn a_256_colour_terminal_gets_indexed_colours() {
     let mut opts = TuiOptions::new(&fx.ledger, &fx.world, Box::new(Recorder::default()));
     opts.color = Some(ColorMode::Ansi256);
     opts.motion = false;
+    opts.splash = false;
     let mut tui = Tui::new(opts).unwrap();
     let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
     term.draw(|f| tui.render(f)).unwrap();
@@ -447,6 +691,9 @@ fn a_256_colour_terminal_gets_indexed_colours() {
             .iter()
             .any(|c| c.bg == Color::Indexed(16) || matches!(c.bg, Color::Indexed(232..=234)))
     );
+    // the thread keeps its red in 256 colours
+    let flag = cell_of(buf, "⚑");
+    assert_eq!(buf[flag].fg, Color::Indexed(196));
 }
 
 #[test]
@@ -463,7 +710,10 @@ fn a_missing_ledger_is_shown_not_fatal() {
     let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
     term.draw(|f| tui.render(f)).unwrap();
     let s = text(term.backend().buffer());
-    assert!(s.contains("ledger missing"), "{s}");
+    assert!(
+        s.contains("no ledger yet · it appears after the first run"),
+        "{s}"
+    );
     assert!(s.contains("The log is empty"), "{s}");
     assert!(
         !dir.path().join("none.db").exists(),
@@ -474,7 +724,7 @@ fn a_missing_ledger_is_shown_not_fatal() {
 #[test]
 fn news_from_the_engine_shows_in_the_console_at_the_next_poll() {
     let mut h = harness(120, 40, false);
-    h.sent.1.borrow_mut().extend([
+    h.sent.news.borrow_mut().extend([
         Ok("task/3 \"Sort the notes\": t1-1 reported done — sorted".to_owned()),
         Err("\"Chart the reef\" did not set sail: role reefer: no such role".to_owned()),
     ]);
@@ -512,7 +762,10 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
     // An execution: the Deck, selected, its chain on the right.
     let s = why(&mut h, &ids.failed.to_string());
     assert_eq!(h.tui.view(), View::Deck);
-    assert!(s.contains(&format!("{} · theseus why", ids.failed)), "{s}");
+    assert!(
+        right_pane(&s).contains(&format!("{} · failed", ids.failed)),
+        "{s}"
+    );
 
     // An answered petition: the Captain's decision in the Log, the petition unfolded.
     let s = why(&mut h, &ids.answered.to_string());
@@ -538,20 +791,34 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
     // A refusal leaves the Console open to try again.
     let s = why(&mut h, "exec/999");
     assert!(s.contains("✗ exec/999 is not on the Deck"), "{s}");
-    h.keys("/why no/such/thing.md");
+    assert!(
+        s.contains("you › /why exec/999"),
+        "the line stays to fix:\n{s}"
+    );
+    for _ in "exec/999".chars() {
+        h.press(KeyCode::Backspace);
+    }
+    h.keys("no/such/thing.md");
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(
         s.contains("✗ no/such/thing.md: no such record or concept"),
         "{s}"
     );
-    assert!(h.sent.0.borrow().is_empty(), "{:?}", h.sent.0.borrow());
+    assert!(
+        h.sent.sent.borrow().is_empty(),
+        "{:?}",
+        h.sent.sent.borrow()
+    );
 
     // Every other slash command is the bridge's.
+    for _ in "/why no/such/thing.md".chars() {
+        h.press(KeyCode::Backspace);
+    }
     h.keys("/dispatch");
     h.press(KeyCode::Enter);
     assert_eq!(
-        h.sent.0.borrow().as_slice(),
+        h.sent.sent.borrow().as_slice(),
         [Sent::Submit("/dispatch".into())]
     );
 }

@@ -112,7 +112,7 @@ canvas{display:block}
 <section class="band">
 <div class="wrap">
 <h2>Five palettes, one silhouette</h2>
-<p>Contrast is the identity. A palette has only a background, a surface, ink, and one red thread. Ink is for moonlight and text. The red thread is only for the labyrinth emblem and the one thing that matters most right now.</p>
+<p>Contrast is the identity. A palette has only a background, a surface, ink, and one red thread. Ink is for moonlight and text. On the departure screen the red thread is the labyrinth emblem; on the work screens it marks only what needs acting on now.</p>
 <div class="strips" id="strips"></div>
 </div>
 </section>
@@ -125,30 +125,30 @@ canvas{display:block}
 <div class="bar"><i></i><i></i><i></i><span>theseus — world: acme-saas</span></div>
 <div class="screen"><div class="mock" style="width:max-content;min-width:100%">
 <div class="hd"><canvas id="mini" aria-hidden="true"></canvas>
-<div><b style="font-size:15px;letter-spacing:.3em">THESEUS</b>  <span class="dim">world</span> acme-saas  <span class="dim">autonomy</span> L1 Pilot  <span class="dim">mode</span> yolo
-<span class="dim">budget</span> ████████▓▓▒▒░░░░░░░░ 42%   <span class="p">⚑ 2 petitions</span>
-<span class="tabs"><span class="on">1 World</span><span>2 Thread</span><span>3 Deck</span><span>4 Log</span></span></div></div>
+<div><b>acme-saas</b>   <span class="dim">2 running</span>                                   <span class="p">⚑ 2 need you</span>
+<span class="tabs"><span class="on">1 World</span><span>2 Thread</span><span>3 Deck</span><span>4 Log</span></span>
+First 10 paying customers › Pricing experiment › <b>Draft the price page variants</b></div></div>
 <div class="body"><div><span class="dim">Philosophy</span>
- █ Simplicity over feature count
- █ User data belongs to the user
+   Simplicity over feature count
+   User data belongs to the user
 <span class="dim">Thread</span>
- █ Vision  Ops automation for small teams
- ├ █ Epoch  First 10 paying customers  <span class="p">◀</span>
- │ ├ ▒ Voyage Onboarding overhaul
- │ └ ▒ Voyage Pricing experiment  <span class="p">⚑</span>
- └ <span class="dim">░ Epoch  Move to self-serve</span>
+ ◆ Vision  Ops automation for small teams
+ ├ ◇ Epoch  First 10 paying customers  <span class="dim">◀</span>
+ │ ├ ○ Voyage Onboarding overhaul
+ │ └ ○ Voyage Pricing experiment  <span class="p">⚑</span>
+ └ <span class="dim">◇ Epoch  Move to self-serve</span>
 <span class="dim">Ontology</span>  14 kinds · 212 concepts
-<span class="dim">Specs</span>     █ 2 verified  <span class="dim">░ 1 draft</span></div><div><b>Land the first 10 paying customers</b>
+<span class="dim">Specs</span>     2 verified  ▒ 1 draft</div><div><b>Land the first 10 paying customers</b>
 <span class="dim">epoch · active · due 03-31</span>
 
-serves         █ Vision: Ops automation for small teams
-embodies       █ Simplicity over feature count
-threatened_by  <span class="p">█ Risk: Onboarding drop-off</span>
+serves         Vision: Ops automation for small teams
+embodies       Simplicity over feature count
+threatened_by  Risk: Onboarding drop-off
 
 paying_customers   ██████▓▒░░░░░░░░░░░░  3 / 10
 
 <span class="dim">Crew</span>  █ Scout×2 running  ▒ Shipwright review  <span class="dim">░ Logician idle</span></div></div>
-<div class="con"><span class="p">theseus ›</span> Two Scouts are looking into drop-off for the Onboarding overhaul Voyage.
+<div class="con"><span class="dim">theseus ›</span> Two Scouts are looking into drop-off for the Onboarding overhaul Voyage.
           The pricing experiment conflicts with the 'simplicity' principle, so I filed a Petition.
 <span class="dim">you ›</span> _</div>
 </div></div>
@@ -162,13 +162,13 @@ paying_customers   ██████▓▒░░░░░░░░░░░░ 
 <h2>Design rules</h2>
 <div class="rules">
 <div class="rule"><h3>The ship stays black</h3>
-<p>The silhouette is the identity. The ship gets no midtones. It must read by shape alone against the bright moon and its reflection. The only exception is the red labyrinth emblem on the sail.</p></div>
+<p>The silhouette is the identity. The ship gets no midtones. It must read by shape alone against the bright moon and its reflection. The only exception is the red labyrinth emblem on the sail, on the departure screen; the header emblem on the work screens is drawn without it.</p></div>
 <div class="rule"><h3>One brightness field, four renderers</h3>
-<p>The scene is one function that returns a brightness from 0 to 1 for each coordinate. A renderer turns that brightness into characters. In Rust, <code>theseus-tui::art</code> implements the same function and redraws every frame to fit the terminal size.</p></div>
+<p>The scene is one function that returns a brightness from 0 to 1 for each coordinate. A renderer turns that brightness into characters. In Rust, <code>theseus-tui::art</code> implements the same function and draws a frame, fitted to the terminal, only when something changed or moves.</p></div>
 <div class="rule"><h3>Grandeur comes from size and slowness</h3>
-<p>The moon fills half the screen height. Only the moonlit ripples, the stars, and the oars move, and they move slowly, at 10 frames per second or less. Set <code>ui.motion = false</code> to draw a still frame only.</p></div>
+<p>The moon fills half the screen height. Only the moonlit ripples, the stars, and the oars move, and they move slowly, at 10 frames per second or less: on the departure screen, and in the header only while an execution is running. At rest nothing is redrawn. Something new arrives with a mark that settles in four steps, about a second; what a key does shows at once. Set <code>ui.motion = false</code> to draw still frames; an arrival then keeps a static mark until seen.</p></div>
 <div class="rule"><h3>Three colors, one accent</h3>
-<p>Background, ink, red thread. The red thread is only for the one thing that matters most right now: the labyrinth emblem, a Petition, a risk. Status is shown by block density: █ active · ▒ review · ░ done/idle.</p></div>
+<p>Background, ink, red thread. On the work screens red means act now and nothing else: a Petition, a failure, a broken thread, a correction. Status is shown by block density: █ active · ▒ review or waiting · ░ done · ✗ failed; a settled concept carries no mark, so the eye goes to drafts.</p></div>
 </div>
 
 <h3 style="margin-top:36px">Renderers</h3>
