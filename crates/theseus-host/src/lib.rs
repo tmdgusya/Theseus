@@ -1,0 +1,645 @@
+//! The Theseus host: runs a script durably against the ledger.
+//!
+//! Each host call follows `spec/Journal.tla`: assign `seq` → [`Policy::before_effect`] → commit
+//! intent → effect → commit outcome → return. A rerun (`resume`) executes the same code from
+//! scratch; calls the journal already holds are answered from it, and an intent left without an
+//! outcome is settled by its grade. Event names are the spec's action names.
+
+mod effects;
+mod policy;
+mod registry;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use theseus_ledger::{
+    CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
+    PlankSet, Ref, Seq, Status, content_hash,
+};
+use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
+
+pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Yolo};
+pub use registry::{Grant, declarations};
+pub use theseus_ledger as ledger;
+pub use theseus_script as script;
+
+use registry::{Call, HostFn, Kind, lookup};
+
+/// What a journaled call produced. Stored in `journal.result` and replayed verbatim.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CallResult {
+    Ok(Value),
+    Err(ScriptError),
+}
+
+impl CallResult {
+    fn to_value(&self) -> Value {
+        serde_json::to_value(self).expect("CallResult serializes")
+    }
+
+    fn reply(self) -> Reply {
+        match self {
+            CallResult::Ok(v) => Reply::Return(v),
+            CallResult::Err(e) => Reply::Throw(e),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportStatus {
+    Done,
+    Partial,
+    Blocked,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub status: ReportStatus,
+    pub summary: String,
+    #[serde(default)]
+    pub evidence: Vec<Ref>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Completion {
+    Return(Value),
+    Report(Report),
+}
+
+/// How one pass over an execution ended.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum RunOutcome {
+    Done {
+        completion: Completion,
+        console: Vec<String>,
+    },
+    Parked {
+        petition: PetitionId,
+        question: String,
+    },
+    Failed {
+        error: ScriptError,
+        console: Vec<String>,
+    },
+    /// The code issued a different call than the journal recorded at `seq` (`got: None`: the code
+    /// ended before it). The journal is left as it was.
+    Diverged {
+        seq: Seq,
+        expected: Option<CallKey>,
+        got: Option<CallKey>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "event")]
+pub enum Event {
+    ExecutionStart {
+        execution: ExecutionId,
+    },
+    JournalIntent {
+        execution: ExecutionId,
+        seq: Seq,
+        #[serde(rename = "fn")]
+        name: String,
+        grade: Grade,
+    },
+    JournalEffect {
+        execution: ExecutionId,
+        seq: Seq,
+        result: CallResult,
+    },
+    JournalOutcome {
+        execution: ExecutionId,
+        seq: Seq,
+        result: CallResult,
+    },
+    JournalReplay {
+        execution: ExecutionId,
+        seq: Seq,
+        result: CallResult,
+    },
+    JournalInterrupted {
+        execution: ExecutionId,
+        seq: Seq,
+    },
+    ExecutionParked {
+        execution: ExecutionId,
+        seq: Seq,
+        petition: PetitionId,
+    },
+    ExecutionEnd {
+        execution: ExecutionId,
+        outcome: RunOutcome,
+    },
+    ExecutionDiverged {
+        execution: ExecutionId,
+        seq: Seq,
+        expected: Option<CallKey>,
+        got: Option<CallKey>,
+    },
+    SovereignAnswer {
+        execution: ExecutionId,
+        seq: Seq,
+        petition: PetitionId,
+        result: CallResult,
+    },
+}
+
+pub type Subscriber = Box<dyn FnMut(&Event)>;
+
+fn emit(subscribers: &mut [Subscriber], event: Event) {
+    for s in subscribers.iter_mut() {
+        s(&event);
+    }
+}
+
+/// Everything an engine-launched execution needs besides what the engine stamps itself.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub code: String,
+    pub origin: Origin,
+    pub role: String,
+    pub model: Option<String>,
+    pub run_id: Option<String>,
+}
+
+pub struct Engine {
+    pub ledger: Ledger,
+    pub policy: Box<dyn Policy>,
+    pub grant: Grant,
+    pub limits: Limits,
+    pub runtime: Box<dyn ScriptRuntime>,
+    subscribers: Vec<Subscriber>,
+}
+
+impl Engine {
+    pub fn new(ledger: Ledger) -> Engine {
+        Engine {
+            ledger,
+            policy: Box::new(Yolo),
+            grant: Grant::All,
+            limits: Limits::default(),
+            runtime: Box::new(QuickJs),
+            subscribers: Vec::new(),
+        }
+    }
+
+    /// Subscribers run synchronously, in order, after the ledger write the event reports.
+    pub fn subscribe(&mut self, subscriber: impl FnMut(&Event) + 'static) {
+        self.subscribers.push(Box::new(subscriber));
+    }
+
+    pub fn declarations(&self) -> String {
+        declarations(&self.grant)
+    }
+
+    /// Records a new execution. The engine stamps the plank set; `origin` comes from the caller,
+    /// never from the script.
+    pub fn start(&self, launch: Launch) -> theseus_ledger::Result<ExecutionId> {
+        let mut planks = PlankSet::default();
+        planks
+            .0
+            .insert("theseus-host".into(), env!("CARGO_PKG_VERSION").into());
+        planks.0.insert(
+            "host-api".into(),
+            content_hash(self.declarations().as_bytes())[..16].into(),
+        );
+        self.ledger.create_execution(&NewExecution {
+            run_id: launch.run_id,
+            code: launch.code,
+            origin: launch.origin,
+            plank_set: planks,
+            role: launch.role,
+            model: launch.model,
+        })
+    }
+
+    /// Runs (or reruns) a `running` execution from the top of its code against its journal.
+    pub fn run(&mut self, id: ExecutionId) -> theseus_ledger::Result<RunOutcome> {
+        let execution = self.ledger.execution(id)?;
+        if execution.status != Status::Running {
+            return Err(theseus_ledger::Error::Invalid(format!(
+                "{id} is {}, not running",
+                execution.status
+            )));
+        }
+        emit(
+            &mut self.subscribers,
+            Event::ExecutionStart { execution: id },
+        );
+        let bindings = self.grant.bindings();
+        let code = execution.code.clone();
+        let mut pass = Pass {
+            ledger: &self.ledger,
+            policy: self.policy.as_ref(),
+            grant: &self.grant,
+            subscribers: &mut self.subscribers,
+            execution,
+            seq: 0,
+            stop: None,
+        };
+        let run = run_ts(
+            self.runtime.as_ref(),
+            &code,
+            &bindings,
+            &mut pass,
+            &self.limits,
+        );
+        let (stop, seq) = (pass.stop.take(), pass.seq);
+        let finished = match stop {
+            Some(Stop::Broken(e)) => return Err(e),
+            Some(Stop::Parked { petition, question }) => {
+                return Ok(RunOutcome::Parked { petition, question });
+            }
+            Some(Stop::Diverged(outcome)) => return Ok(outcome),
+            Some(Stop::Report(report)) => RunOutcome::Done {
+                completion: Completion::Report(report),
+                console: run.console,
+            },
+            Some(Stop::BadReport(error)) => RunOutcome::Failed {
+                error,
+                console: run.console,
+            },
+            None => match run.ending {
+                Ending::Returned(v) => RunOutcome::Done {
+                    completion: Completion::Return(v),
+                    console: run.console,
+                },
+                Ending::Threw(error) => RunOutcome::Failed {
+                    error,
+                    console: run.console,
+                },
+                Ending::Halted => {
+                    return Err(theseus_ledger::Error::Invalid(format!(
+                        "{id}: script halted without a reason"
+                    )));
+                }
+            },
+        };
+        // Calls the journal holds beyond this pass's last one mean the code took another path.
+        if let Some(extra) = self.ledger.journal_entry(id, seq + 1)? {
+            let outcome = RunOutcome::Diverged {
+                seq: seq + 1,
+                expected: Some(extra.key),
+                got: None,
+            };
+            return diverge(&self.ledger, &mut self.subscribers, id, outcome);
+        }
+        let status = match finished {
+            RunOutcome::Done { .. } => Status::Done,
+            _ => Status::Failed,
+        };
+        self.ledger.finish(
+            id,
+            status,
+            &serde_json::to_value(&finished).expect("outcome serializes"),
+        )?;
+        emit(
+            &mut self.subscribers,
+            Event::ExecutionEnd {
+                execution: id,
+                outcome: finished.clone(),
+            },
+        );
+        Ok(finished)
+    }
+
+    /// The sovereign answers a petition; its execution becomes resumable.
+    pub fn answer(&mut self, petition: PetitionId, text: &str) -> theseus_ledger::Result<()> {
+        let result = CallResult::Ok(Value::String(text.to_owned()));
+        let p = self.ledger.answer(petition, text, &result.to_value())?;
+        emit(
+            &mut self.subscribers,
+            Event::SovereignAnswer {
+                execution: p.execution,
+                seq: p.seq,
+                petition,
+                result,
+            },
+        );
+        Ok(())
+    }
+}
+
+fn diverge(
+    ledger: &Ledger,
+    subscribers: &mut [Subscriber],
+    id: ExecutionId,
+    outcome: RunOutcome,
+) -> theseus_ledger::Result<RunOutcome> {
+    let RunOutcome::Diverged { seq, expected, got } = &outcome else {
+        unreachable!("diverge takes a Diverged outcome")
+    };
+    ledger.finish(
+        id,
+        Status::Diverged,
+        &serde_json::to_value(&outcome).expect("outcome serializes"),
+    )?;
+    emit(
+        subscribers,
+        Event::ExecutionDiverged {
+            execution: id,
+            seq: *seq,
+            expected: expected.clone(),
+            got: got.clone(),
+        },
+    );
+    Ok(outcome)
+}
+
+/// Why a pass stopped before the script ended on its own.
+enum Stop {
+    Report(Report),
+    BadReport(ScriptError),
+    Parked {
+        petition: PetitionId,
+        question: String,
+    },
+    Diverged(RunOutcome),
+    /// The ledger failed: no effect may follow. The execution stays `running` for a later resume.
+    Broken(theseus_ledger::Error),
+}
+
+/// One run of an execution's code: the host the script calls into.
+struct Pass<'e> {
+    ledger: &'e Ledger,
+    policy: &'e dyn Policy,
+    grant: &'e Grant,
+    subscribers: &'e mut Vec<Subscriber>,
+    execution: Execution,
+    seq: Seq,
+    stop: Option<Stop>,
+}
+
+impl Host for Pass<'_> {
+    fn call(&mut self, name: &str, args: Value) -> Reply {
+        if self.stop.is_some() {
+            return Reply::Halt;
+        }
+        match self.step(name, args) {
+            Ok(reply) => reply,
+            Err(e) => {
+                self.stop = Some(Stop::Broken(e));
+                Reply::Halt
+            }
+        }
+    }
+}
+
+/// Hash of the call's arguments, independent of object key order.
+fn args_hash(args: &[Value]) -> String {
+    fn canonical(v: &Value) -> Value {
+        match v {
+            Value::Object(m) => {
+                let sorted: std::collections::BTreeMap<_, _> =
+                    m.iter().map(|(k, v)| (k.clone(), canonical(v))).collect();
+                Value::Object(sorted.into_iter().collect())
+            }
+            Value::Array(a) => Value::Array(a.iter().map(canonical).collect()),
+            v => v.clone(),
+        }
+    }
+    let text =
+        serde_json::to_string(&canonical(&Value::Array(args.to_vec()))).expect("JSON serializes");
+    content_hash(text.as_bytes())
+}
+
+fn interrupted(name: &str, seq: Seq) -> ScriptError {
+    ScriptError::new(
+        "Interrupted",
+        format!(
+            "{name} (call #{seq}) was cut off by a crash and may or may not have taken effect; check before retrying"
+        ),
+    )
+}
+
+impl Pass<'_> {
+    fn emit(&mut self, event: Event) {
+        emit(self.subscribers, event);
+    }
+
+    fn step(&mut self, name: &str, args: Value) -> theseus_ledger::Result<Reply> {
+        let Some(f) = lookup(name).filter(|f| self.grant.allows(f)) else {
+            return Ok(Reply::Throw(ScriptError::new(
+                "TypeError",
+                format!("{name} is not a granted host function"),
+            )));
+        };
+        let args = match args {
+            Value::Array(a) => a,
+            other => vec![other],
+        };
+        // Argument shapes the engine itself relies on are checked before a seq is spent.
+        let (grade, question) = match f.kind {
+            // `report` never returns, so a malformed one ends the execution as failed.
+            Kind::Report => {
+                self.stop = Some(match self.parse_report(&args) {
+                    Ok(report) => Stop::Report(report),
+                    Err(error) => Stop::BadReport(error),
+                });
+                return Ok(Reply::Halt);
+            }
+            Kind::Park => match args
+                .first()
+                .and_then(|p| p.get("question"))
+                .and_then(Value::as_str)
+            {
+                Some(q) => (Grade::Park, Some(q.to_owned())),
+                None => {
+                    return Ok(Reply::Throw(ScriptError::new(
+                        "TypeError",
+                        "petition.ask needs { question: string }",
+                    )));
+                }
+            },
+            Kind::Effect(rule, _) => (rule.grade(&args), None),
+        };
+
+        self.seq += 1;
+        let seq = self.seq;
+        let id = self.execution.id;
+        let key = CallKey {
+            name: name.to_owned(),
+            args_hash: args_hash(&args),
+        };
+
+        let Some(entry) = self.ledger.journal_entry(id, seq)? else {
+            return self.fresh(f, &args, seq, key, grade, question);
+        };
+        if entry.key != key {
+            let outcome = RunOutcome::Diverged {
+                seq,
+                expected: Some(entry.key),
+                got: Some(key),
+            };
+            self.stop = Some(Stop::Diverged(diverge(
+                self.ledger,
+                self.subscribers,
+                id,
+                outcome,
+            )?));
+            return Ok(Reply::Halt);
+        }
+        match (entry.state, grade) {
+            (JournalState::Done, _) => {
+                let stored = entry.result.unwrap_or(Value::Null);
+                let result: CallResult = serde_json::from_value(stored).map_err(|e| {
+                    theseus_ledger::Error::Invalid(format!("exec/{}#{seq}: bad result: {e}", id.0))
+                })?;
+                self.emit(Event::JournalReplay {
+                    execution: id,
+                    seq,
+                    result: result.clone(),
+                });
+                Ok(result.reply())
+            }
+            (JournalState::Intent, Grade::Pure | Grade::Safe) => self.perform(f, &args, seq),
+            (JournalState::Intent, Grade::Once) => {
+                let result = CallResult::Err(interrupted(name, seq));
+                self.ledger.commit_done(id, seq, &result.to_value())?;
+                self.emit(Event::JournalInterrupted { execution: id, seq });
+                Ok(result.reply())
+            }
+            // A park intent commits together with its petition and the parked status, and the
+            // answer completes it, so a running execution never holds one.
+            (JournalState::Intent, Grade::Park) => Err(theseus_ledger::Error::Invalid(format!(
+                "exec/{}#{seq}: park intent without an answer in a running execution",
+                id.0
+            ))),
+        }
+    }
+
+    /// A call the journal has not seen: ask the policy, commit the intent, then act.
+    fn fresh(
+        &mut self,
+        f: &HostFn,
+        args: &[Value],
+        seq: Seq,
+        key: CallKey,
+        grade: Grade,
+        question: Option<String>,
+    ) -> theseus_ledger::Result<Reply> {
+        let id = self.execution.id;
+        let earlier = self.ledger.petition_at(id, seq)?;
+        let decision = self.policy.before_effect(
+            &HostCall {
+                name: f.name,
+                args,
+                seq,
+            },
+            grade,
+            &RunCtx {
+                execution: &self.execution,
+                answer: earlier.as_ref().and_then(|p| p.answer.as_deref()),
+            },
+        );
+        match decision {
+            Decision::Deny { reason } => {
+                let result = CallResult::Err(ScriptError::new("Denied", reason));
+                self.ledger
+                    .commit_settled(id, seq, &key, grade, &result.to_value())?;
+                self.emit(Event::JournalOutcome {
+                    execution: id,
+                    seq,
+                    result: result.clone(),
+                });
+                Ok(result.reply())
+            }
+            Decision::Park { question } => {
+                let petition = self.ledger.park(id, seq, &question, None)?;
+                self.emit(Event::ExecutionParked {
+                    execution: id,
+                    seq,
+                    petition,
+                });
+                self.stop = Some(Stop::Parked { petition, question });
+                Ok(Reply::Halt)
+            }
+            Decision::Allow => match question {
+                Some(question) => {
+                    let petition =
+                        self.ledger
+                            .park(id, seq, &question, Some((&key, Grade::Park)))?;
+                    self.emit(Event::JournalIntent {
+                        execution: id,
+                        seq,
+                        name: key.name,
+                        grade,
+                    });
+                    self.emit(Event::ExecutionParked {
+                        execution: id,
+                        seq,
+                        petition,
+                    });
+                    self.stop = Some(Stop::Parked { petition, question });
+                    Ok(Reply::Halt)
+                }
+                None => {
+                    self.ledger.commit_intent(id, seq, &key, grade)?;
+                    self.emit(Event::JournalIntent {
+                        execution: id,
+                        seq,
+                        name: key.name,
+                        grade,
+                    });
+                    self.perform(f, args, seq)
+                }
+            },
+        }
+    }
+
+    /// The effect, then its outcome. The intent is already committed.
+    fn perform(&mut self, f: &HostFn, args: &[Value], seq: Seq) -> theseus_ledger::Result<Reply> {
+        let Kind::Effect(_, handler) = f.kind else {
+            unreachable!("only effects are performed")
+        };
+        let id = self.execution.id;
+        let call = Call {
+            ledger: self.ledger,
+            execution: &self.execution,
+            seq,
+        };
+        let result = match handler(&call, args) {
+            Ok(v) => CallResult::Ok(v),
+            Err(e) => CallResult::Err(e),
+        };
+        self.emit(Event::JournalEffect {
+            execution: id,
+            seq,
+            result: result.clone(),
+        });
+        self.ledger.commit_done(id, seq, &result.to_value())?;
+        self.emit(Event::JournalOutcome {
+            execution: id,
+            seq,
+            result: result.clone(),
+        });
+        Ok(result.reply())
+    }
+
+    fn parse_report(&self, args: &[Value]) -> Result<Report, ScriptError> {
+        let report: Report = serde_json::from_value(args.first().cloned().unwrap_or(Value::Null)).map_err(|e| {
+            ScriptError::new(
+                "TypeError",
+                format!("report needs {{ status: \"done\" | \"partial\" | \"blocked\" | \"failed\", summary, evidence? }}: {e}"),
+            )
+        })?;
+        for r in &report.evidence {
+            let exists = self
+                .ledger
+                .origin_of(r)
+                .map_err(|e| ScriptError::new("LedgerError", e.to_string()))?;
+            if exists.is_none() {
+                return Err(ScriptError::new(
+                    "Uncited",
+                    format!("evidence {r} does not exist"),
+                ));
+            }
+        }
+        Ok(report)
+    }
+}

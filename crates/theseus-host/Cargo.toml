@@ -1,0 +1,21 @@
+[package]
+name = "theseus-host"
+description = "Theseus host API: registry of graded host functions, journal protocol, replay, policy, events."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+theseus-ledger = { path = "../theseus-ledger" }
+theseus-script = { path = "../theseus-script" }
+getrandom = "0.3"
+glob = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

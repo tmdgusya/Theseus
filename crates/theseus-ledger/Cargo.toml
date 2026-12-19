@@ -1,0 +1,19 @@
+[package]
+name = "theseus-ledger"
+description = "SQLite ledger: executions, journal, petitions, memo, logbook. Append-only by trigger."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
