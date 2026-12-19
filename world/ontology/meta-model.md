@@ -51,6 +51,8 @@ OKF에는 정해진 `type` 목록이 없다. Theseus는 아래 **핵심 타입**
 | `Goal` | 목표. `horizon`으로 층위를 구분한다 | `horizon`, `state`, `measures`, `due` |
 | `Retrospective` | Voyage나 Epoch를 마친 뒤의 회고 | `outcome` |
 | `Crew Role` | Crew 역할 정의 | `capabilities`, `reads`, `writes` |
+| `Procedure` | 성공한 스크립트를 승격한 절차. 스크립트에서 host 함수처럼 부른다(삭구) | `signature`, `grade`, `derived_from_runs`, `eval` |
+| `Improvement` | Theseus 자신에 대한 변경. 층(`rigging · hull · keel`)과 관문 결과를 가진다 | `layer`, `gates`, `metrics_before`, `metrics_after` |
 
 `Goal.horizon` ∈ `vision | epoch | voyage`
 `Goal.state` ∈ `proposed | active | blocked | review | done | abandoned`

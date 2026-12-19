@@ -18,7 +18,7 @@ Theseus가 앞으로 프로젝트마다 만들 World와 같은 형식을 따른�
 |---|---|
 | 철학 | [테세우스의 배](world/philosophy/ship-of-theseus.md) · [아리아드네의 실](world/philosophy/ariadnes-thread.md) · [다이달로스의 설계도](world/philosophy/daedalus-blueprint.md) · [헌장](world/philosophy/charter.md) |
 | 온톨로지 | [메타 모델](world/ontology/meta-model.md) · [관계 어휘](world/ontology/relations.md) · [World 번들 구조](world/ontology/world-bundle.md) |
-| 아키텍처 | [**최상위 아키텍처**](world/architecture/overview.md) ([시각화](docs/architecture.html), [엔진](docs/engine.html)) · [지식 저장소](world/architecture/knowledge-store.md) · [경작 루프](world/architecture/cultivation-loop.md) · [Crew Swarm](world/architecture/crew-swarm.md) · [TUI](world/architecture/tui.md) ([디자인 시안](docs/tui.html)) |
+| 아키텍처 | [**최상위 아키텍처**](world/architecture/overview.md) ([시각화](docs/architecture.html), [엔진](docs/engine.html)) · [지식 저장소](world/architecture/knowledge-store.md) · [경작 루프](world/architecture/cultivation-loop.md) · [Crew Swarm](world/architecture/crew-swarm.md) · [TUI](world/architecture/tui.md) ([디자인 시안](docs/tui.html)) · [자기 개선](world/architecture/self-improvement.md) |
 | 근간 | [형식 기반 (TLA+)](world/architecture/formal-foundation.md) · [`spec/`](spec/README.md) · [Harness Engine](world/architecture/harness-engine.md) · [결정: Rust + provider-agnostic](world/decisions/2026-12-19-rust-provider-agnostic-harness.md) |
 | 열린 질문 | [open-questions](world/open-questions.md) |
 

@@ -1,12 +1,12 @@
 ---
 type: Charter
 title: Theseus 헌장
-description: 배, 실, 설계도 세 원리에서 나온 Theseus의 작동 법칙. 각 조항은 TLA+ 불변식으로 형식화되고, 구현은 이를 어길 수 없다.
+description: 배, 실, 설계도 세 원리에서 나온 Theseus의 작동 법칙 여덟 조항. 각 조항은 TLA+ 불변식으로 형식화되고, 구현은 이를 어길 수 없다.
 status: stable
 tags: [laws, governance]
 generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
 verified:
-  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
+  - {by: "human:owner", at: "2026-12-19T17:00:00Z"}
 theseus:
   relations:
     - {rel: derived_from, to: ship-of-theseus.md}
@@ -76,3 +76,19 @@ Theseus를 믿고 맡긴 사용자의 시간을 확인 창으로 낭비하지 �
 동시성이나 안전이 걸린 핵심 프로토콜은 **TLA+ 명세가 먼저 바뀐다**. 모델 체크를 통과하기 전에는 구현을 바꾸지 않는다.
 구현의 이벤트 이름은 명세의 액션 이름과 같고, 실행 trace는 명세에 비추어 검증할 수 있어야 한다.
 명세 목록과 검사 방법은 [형식 기반](../architecture/formal-foundation.md)에 있다.
+
+## 제8조 — 용골 (Keel)
+
+Theseus는 자기 자신을 개선한다. 배가 판자를 갈아 끼우듯, 자기의 삭구와 선체도 갈아 끼운다.
+하지만 **용골은 스스로 바꾸지 못한다.** 용골은 이 헌장, TLA+ 명세, 평가 기준, 저널 의미론, 그리고 자기 개선 모드 설정이다.
+자기를 채점하는 잣대와 자기를 묶는 명세를 스스로 고칠 수 있다면, 개선은 기준을 낮추는 쪽으로 미끄러진다.
+
+- **삭구**(역할 프롬프트, host API 설명, 절차 라이브러리): 관문(평가 세트, 테스트, Auditor 독립 검토)을 통과하면 스스로 반영한다.
+- **선체**(엔진 코드, 정책, 새 host 함수): 관문에 TLC가 더해진다. 반영 방식은 주권자가 고른다.
+  - **주권식**(기본값): 관문을 통과한 뒤 Petition으로 승인을 받는다.
+  - **YOLO식**: 관문만 통과하면 자동으로 반영한다.
+  - 주권자는 언제든 어느 쪽으로든 바꿀 수 있다. Theseus는 전환을 제안할 수는 있지만, 스스로 바꾸지는 못한다.
+- **용골**: 언제나 주권자의 승인으로만 바뀐다.
+- 반영된 변경이 지표를 떨어뜨리면 삭구와 선체는 스스로 되돌린다. 되돌림도 삭제가 아니라, 이전 판자를 다시 대는 새 변경이다([제3조](#제3조--판자-plank)).
+
+→ `SelfImprove.tla`: `KeelOnlyBySovereign`, `HullSovereignWhileGuarded`, `GatesBeforeApply`, `ModeOnlyByHuman`, `ChangesAppendOnly`, `RegressionHealed`
