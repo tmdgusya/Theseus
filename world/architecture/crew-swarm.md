@@ -30,6 +30,7 @@ theseus:
 | **Shipwright** | 구현: 코드, 문서, 산출물 제작 | Task 관련 범위 | Artifact, 작업 결과 |
 | **Navigator** | 계획: 목표 분해, 의존성, 우선순위 | thread, risks | Goal(proposed), Task 분해안 |
 | **Auditor** | 검증: 산출물 검토, 테스트, 헌장 위반 확인 | 검토 대상 + charter | 검토 판정, Observation |
+| **Logician** | 형식화: 프로토콜과 상태 기계를 TLA+로 명세하고 TLC 실행, 반례 분석 | 대상 Decision·Kind + specs | Specification, 반례 → Observation·Risk |
 | **Herald** | 보고: 사용자에게 보낼 요약, Petition 작성 | Ledger events, 변경분 | 보고문 |
 
 World는 `crew/*.md`(type: `Crew Role`)로 역할을 추가하거나 덮어쓸 수 있다. 예를 들어 연구 World에는 `Reviewer #2`를 둘 수 있다.
@@ -50,4 +51,4 @@ Navigator ── Task DAG ──▶ Dispatcher (예산·의존성·동시성 한
 
 - 동시 실행 수, Task별 재시도 횟수, Voyage 예산은 Ledger `budget`으로 제한한다([헌장 제6조](../philosophy/charter.md)).
 - 실패한 Task는 원인을 Observation으로 남기고, Navigator가 다시 계획한다. 같은 실패가 반복되면 Petition으로 올린다.
-- Crew 실행 백엔드(LLM API, Claude Agent SDK, 로컬 모델 등)는 어댑터로 추상화한다([열린 질문 Q1](../open-questions.md)).
+- Crew 실행은 provider-agnostic [Harness Engine](harness-engine.md) 위에서 이루어진다. 역할은 모델 alias로만 모델을 지정한다.

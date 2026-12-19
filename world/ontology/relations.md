@@ -43,6 +43,7 @@ OKF는 모르는 키를 거부하지 말고 보존하라고 규정한다. 따라
 | `mitigates` | Goal/Decision → Risk | 위험을 줄인다 | `mitigated_by` |
 | `produces` | Goal → Artifact | 산출물 | `produced_by` |
 | `governed_by` | * → Charter | 규칙의 적용을 받는다 | — |
+| `formalizes` | Specification → * | 대상의 행동을 형식 명세로 옮긴다 | `formalized_by` |
 
 어휘는 닫혀 있지 않다. World가 새 관계를 쓰려면 `ontology/relations.md`에 정의를 추가하면 되고,
 정의되지 않은 `rel`은 Index에서 경고로 표시된다.

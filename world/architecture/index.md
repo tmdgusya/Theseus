@@ -1,5 +1,8 @@
 # Architecture
 
+- [overview.md](overview.md) — 최상위 아키텍처: 세 원리에서 나온 일곱 층과 다섯 법칙 (시각화: `docs/architecture.html`)
+- [formal-foundation.md](formal-foundation.md) — 형식 기반: TLA+ 명세 카탈로그, 명세 우선 작업 흐름, trace 검증
+- [harness-engine.md](harness-engine.md) — 근간: provider-agnostic LLM 층, 에이전트 루프, 헌장 hook (Rust)
 - [knowledge-store.md](knowledge-store.md) — Canon / Ledger / Index 3층 저장소와 엔진 선택
 - [cultivation-loop.md](cultivation-loop.md) — Genesis(세계 창조)와 경작 루프(지속 운영)
 - [crew-swarm.md](crew-swarm.md) — Crew 역할, 지휘 방식, 쓰기 권한

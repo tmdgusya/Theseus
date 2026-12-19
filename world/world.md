@@ -12,6 +12,7 @@ theseus:
   relations:
     - {rel: grounded_in, to: philosophy/ship-of-theseus.md}
     - {rel: grounded_in, to: philosophy/ariadnes-thread.md}
+    - {rel: grounded_in, to: philosophy/daedalus-blueprint.md}
     - {rel: governed_by, to: philosophy/charter.md}
     - {rel: described_by, to: ontology/meta-model.md}
 ---
@@ -37,10 +38,11 @@ Theseus는 목표를 바로 작업으로 쪼개지 않는다. 먼저 그 목표�
              └──────────────── 관찰·회고가 세계를 고친다 ◀───────────────┘
 ```
 
-## 두 개의 신화, 두 개의 축
+## 세 개의 신화, 세 개의 축
 
 - [테세우스의 배](philosophy/ship-of-theseus.md): **정체성과 변화**의 축이다. World는 끝없이 판자를 갈아 끼우는 배이고, 무엇을 바꿔도 정체성은 이어져야 한다.
 - [아리아드네의 실](philosophy/ariadnes-thread.md): **목적과 추적**의 축이다. 미궁(문제 공간) 어디에 있든 실을 따라 처음 의도로 돌아갈 수 있어야 한다.
+- [다이달로스의 설계도](philosophy/daedalus-blueprint.md): **구조와 증명**의 축이다. 확률적인 에이전트를 형식 명세로 검증한 결정론적 골격 위에 얹는다.
 
 ## 역할
 

@@ -40,6 +40,7 @@ OKF에는 정해진 `type` 목록이 없다. Theseus는 아래 **핵심 타입**
 | `Decision` | 선택과 그 이유 (ADR) | `alternatives`, `rationale` |
 | `Risk` | 미노타우로스: 목표를 위협하는 것 | `likelihood`, `impact` |
 | `Artifact` | 외부 산출물 (코드, 문서, 배포물). OKF `resource`로 가리킨다 | — |
+| `Specification` | 형식 명세 (TLA+). `resource`는 `.tla` 파일을 가리킨다. TLC를 통과하면 `verified: process:tlc` | `properties`, `model` (상수) |
 
 ### 항해 층 — 목표와 실행
 

@@ -37,6 +37,7 @@ theseus:
 ├── decisions/*.md        # type: Decision
 ├── observations/*.md     # type: Observation
 ├── risks/*.md            # type: Risk
+├── specs/*.md            # type: Specification (resource → *.tla)
 ├── retros/*.md           # type: Retrospective
 └── crew/*.md             # type: Crew Role (World가 기본 Crew를 덮어쓸 때)
 ```

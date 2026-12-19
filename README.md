@@ -16,9 +16,10 @@ Theseus가 앞으로 프로젝트마다 만들 World와 같은 형식을 따른�
 
 | 영역 | 문서 |
 |---|---|
-| 철학 | [테세우스의 배](world/philosophy/ship-of-theseus.md) · [아리아드네의 실](world/philosophy/ariadnes-thread.md) · [헌장](world/philosophy/charter.md) |
+| 철학 | [테세우스의 배](world/philosophy/ship-of-theseus.md) · [아리아드네의 실](world/philosophy/ariadnes-thread.md) · [다이달로스의 설계도](world/philosophy/daedalus-blueprint.md) · [헌장](world/philosophy/charter.md) |
 | 온톨로지 | [메타 모델](world/ontology/meta-model.md) · [관계 어휘](world/ontology/relations.md) · [World 번들 구조](world/ontology/world-bundle.md) |
-| 아키텍처 | [지식 저장소](world/architecture/knowledge-store.md) · [경작 루프](world/architecture/cultivation-loop.md) · [Crew Swarm](world/architecture/crew-swarm.md) · [TUI](world/architecture/tui.md) |
+| 아키텍처 | [**최상위 아키텍처**](world/architecture/overview.md) ([시각화](docs/architecture.html)) · [지식 저장소](world/architecture/knowledge-store.md) · [경작 루프](world/architecture/cultivation-loop.md) · [Crew Swarm](world/architecture/crew-swarm.md) · [TUI](world/architecture/tui.md) |
+| 근간 | [형식 기반 (TLA+)](world/architecture/formal-foundation.md) · [`spec/`](spec/README.md) · [Harness Engine](world/architecture/harness-engine.md) · [결정: Rust + provider-agnostic](world/decisions/2026-12-19-rust-provider-agnostic-harness.md) |
 | 열린 질문 | [open-questions](world/open-questions.md) |
 
 ## 핵심 결정 요약
@@ -26,4 +27,7 @@ Theseus가 앞으로 프로젝트마다 만들 World와 같은 형식을 따른�
 - **Canon(정본) = OKF 번들 + git.** 사람과 에이전트가 함께 읽는 Markdown이 진실의 원천이다. git 히스토리는 "배의 판자 교체 기록"이 된다.
 - **Ledger(장부) = SQLite.** 자주 바뀌는 작업·실행·이벤트 상태는 정본에 넣지 않는다.
 - **Index(색인) = 파생 데이터.** 그래프 엣지, 전문 검색, 임베딩은 Canon에서 언제든 다시 만들 수 있다.
+- **형식 명세가 근간이다.** 핵심 프로토콜은 TLA+로 먼저 쓰고 TLC로 검사한 뒤 구현한다. 헌장 조항은 명세의 불변식이다.
+- **실행은 YOLO다.** 샌드박스나 건별 승인 없이 실행하고, 안전은 예산·중단·외부 행동 확인으로 지킨다.
+- **Harness Engine은 provider-agnostic이다.** Rust로 직접 만들고, pi처럼 `ai → agent → app` 층으로 나눈다. 헌장은 hook으로 강제한다.
 - **타입 있는 관계는 OKF 확장 키 `theseus:`에 둔다.** OKF 링크에는 타입이 없어서 확장 키를 쓴다. OKF는 모르는 키를 보존하라고 규정하므로 표준을 어기지 않는다.
