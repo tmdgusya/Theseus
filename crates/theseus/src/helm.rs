@@ -7,6 +7,10 @@
 //! Work that outlasts a key press runs on a thread of its own, with its own runtime and ledger
 //! connections, as a crew does under the dispatcher. The TUI sees it through the ledger it polls,
 //! and hears how it ended through [`Bridge::news`].
+//!
+//! The bridge keeps the ship when no other process does ([`Keeping`]): the keeper hears that the
+//! sovereign is aboard whenever they say something here, and that they stepped away after
+//! [`AWAY`] of silence; crews ask it before they sail; `/dream now|off|on` is `theseus dream`.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -14,14 +18,17 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use theseus_crew::{DispatchOptions, Order, Setup};
+use theseus_dream::Order as DreamOrder;
 use theseus_host::ledger::{Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId};
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_loop::Exit;
 use theseus_tui::{Bridge, Reply};
 
+use crate::keep::{self, Kept, Ship};
 use crate::{Shared, exit_code, lock, logbook, print};
 
 /// Who signs what the engine runs at the operator's word outside any run: the scripts of `theseus
@@ -29,7 +36,25 @@ use crate::{Shared, exit_code, lock, logbook, print};
 /// that name, on the line that records a petition's answer.
 pub const OPERATOR: &str = "operator";
 
-const HELP: &str = "a line sets a goal for the crew · /dispatch · /why <exec/N | petition/N | log/N | task/N | concept> · /log seal [YYYY-MM-DD]";
+const HELP: &str = "a line sets a goal for the crew · /dispatch · /why <exec/N | petition/N | log/N | task/N | concept> · /log seal [YYYY-MM-DD] · /dream [now | off | on]";
+
+/// No word from the sovereign on the bridge for this long: they have stepped away, and the
+/// keeper hears so. Its own `dreaming.idle` counts from there.
+const AWAY: Duration = Duration::from_secs(5 * 60);
+
+/// How the bridge stands to the ship's keeper.
+pub enum Keeping {
+    /// This process keeps the ship: the bridge reports who is aboard, and crews ask it to sail.
+    Here(Kept),
+    /// Another process does (`theseus watch`); `/dream` goes to it as an order.
+    Elsewhere(String),
+}
+
+/// Whether the sovereign is at the helm, as the keeper last heard it.
+struct Presence {
+    last: Instant,
+    away: bool,
+}
 
 /// What a goal typed in the Console becomes, and how `/dispatch` sends Tasks out.
 #[derive(Clone)]
@@ -45,6 +70,9 @@ pub struct Helm {
     ctx: Context,
     flight: Arc<Mutex<Flight>>,
     aboard: Arc<AtomicUsize>,
+    /// The ship's keeper and where it is kept; `None`: no keeper is asked.
+    keeper: Option<(Ship, Keeping)>,
+    presence: Presence,
 }
 
 /// What a voyage's thread takes with it. Each thread opens its own ledger and runtime.
@@ -65,6 +93,8 @@ enum Said<'a> {
     Dispatch,
     /// `None`: the newest day in the logbook.
     Seal(Option<&'a str>),
+    /// `/dream now|off|on`; `None`: `/dream`, where the keeper stands.
+    Dream(Option<DreamOrder>),
     Help,
     Unknown(&'a str),
 }
@@ -78,6 +108,11 @@ impl Said<'_> {
             ["dispatch"] => Said::Dispatch,
             ["log", "seal"] => Said::Seal(None),
             ["log", "seal", date] => Said::Seal(Some(date)),
+            ["dream"] => Said::Dream(None),
+            ["dream", order] => match order.parse() {
+                Ok(order) => Said::Dream(Some(order)),
+                Err(_) => Said::Unknown(line),
+            },
             [] | ["help"] => Said::Help,
             _ => Said::Unknown(line),
         }
@@ -138,7 +173,69 @@ impl Helm {
             },
             flight: Arc::new(Mutex::new(Flight::Ashore)),
             aboard: Arc::default(),
+            keeper: None,
+            presence: Presence {
+                last: Instant::now(),
+                away: false,
+            },
         }
+    }
+
+    /// The bridge of `ship`, kept as `keeping` says.
+    pub fn keep(mut self, ship: Ship, keeping: Keeping) -> Helm {
+        if let Keeping::Elsewhere(holder) = &keeping {
+            self.ctx.tell(Ok(format!(
+                "{holder} keeps this ship: it dreams and gates crews; /dream goes to it"
+            )));
+        }
+        self.keeper = Some((ship, keeping));
+        self
+    }
+
+    /// The sovereign said something on the bridge: they are at the helm.
+    fn heard(&mut self) {
+        self.presence.last = Instant::now();
+        if let Some((_, Keeping::Here(kept))) = &self.keeper
+            && self.presence.away
+        {
+            kept.handle.user_arrived();
+            self.presence.away = false;
+        }
+    }
+
+    /// `/dream now|off|on`: the keeper here obeys at once; one elsewhere is sent the order,
+    /// and its answer comes back as news.
+    fn dream(&mut self, order: DreamOrder) -> Reply {
+        match &self.keeper {
+            Some((_, Keeping::Here(kept))) => {
+                let said = kept.handle.obey(order)?;
+                // `/dream now` is the sovereign stepping away: the next word brings them back.
+                if order == DreamOrder::Now {
+                    self.presence.away = true;
+                }
+                Ok(said)
+            }
+            Some((ship, Keeping::Elsewhere(holder))) => {
+                let (ship, ctx) = (ship.clone(), self.ctx.clone());
+                thread::spawn(move || ctx.tell(keep::order(&ship, order)));
+                Ok(format!("/dream {} goes to {holder}", order.as_str()))
+            }
+            None => Err("no keeper keeps this ship from here".into()),
+        }
+    }
+
+    /// `/dream`: where the keeper stands.
+    fn dream_status(&self) -> Reply {
+        let (ship, _) = self
+            .keeper
+            .as_ref()
+            .ok_or("no keeper keeps this ship from here")?;
+        let status = keep::status(ship)?;
+        Ok(status
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(" · "))
     }
 
     /// How many threads are still at work. Quitting stops them where they stand, as a crash
@@ -369,16 +466,23 @@ fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
 
 impl Bridge for Helm {
     fn submit(&mut self, line: &str) -> Reply {
-        match Said::parse(line) {
+        let said = Said::parse(line);
+        if said != Said::Dream(Some(DreamOrder::Now)) {
+            self.heard();
+        }
+        match said {
             Said::Goal(goal) => Ok(self.go(Voyage::Start(self.order(goal)))),
             Said::Dispatch => Ok(self.go(Voyage::Dispatch)),
             Said::Seal(date) => self.seal(date),
+            Said::Dream(Some(order)) => self.dream(order),
+            Said::Dream(None) => self.dream_status(),
             Said::Help => Ok(HELP.into()),
             Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
         }
     }
 
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
+        self.heard();
         let mut engine = self.ctx.engine()?;
         let asked = engine.ledger.petition(petition).map_err(text)?.execution;
         let decision = crate::answer(&mut engine, petition, answer).map_err(text)?;
@@ -394,12 +498,21 @@ impl Bridge for Helm {
     }
 
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
+        self.heard();
         let correction = self.correct(entry, note)?;
         Ok(format!("{correction} corrects {entry}, signed {OPERATOR}"))
     }
 
     fn news(&mut self) -> Vec<Reply> {
-        std::mem::take(&mut *lock(&self.ctx.news))
+        let mut heard = std::mem::take(&mut *lock(&self.ctx.news));
+        if let Some((_, Keeping::Here(kept))) = &self.keeper {
+            heard.extend(kept.news());
+            if !self.presence.away && self.presence.last.elapsed() >= AWAY {
+                kept.handle.user_left();
+                self.presence.away = true;
+            }
+        }
+        heard
     }
 
     fn at_sea(&self) -> usize {
@@ -625,6 +738,60 @@ mod tests {
 
         assert!(helm.submit("/help").unwrap().contains("/dispatch"));
         assert!(helm.submit("/launch the boats").is_err());
+    }
+
+    #[test]
+    fn the_bridge_keeps_the_ship_and_dream_orders_reach_its_keeper() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let ship = Ship {
+            db: d.join("ledger.db"),
+            world: d.join("world"),
+            config: d.join("config.toml"),
+            catalog: None,
+        };
+        let held = keep::take(&ship.db, "tui").unwrap().unwrap();
+        let kept = keep::start(&ship, held).unwrap();
+        let mut helm = helm(d, None, Autonomy::L1).keep(ship.clone(), Keeping::Here(kept));
+        // What the keeper goes without, it says: this World's repository has no exam set.
+        let notes = helm.news();
+        assert!(
+            notes.iter().any(|n| n
+                .as_ref()
+                .is_ok_and(|n| n.starts_with("the night rehearses nothing: no exam set"))),
+            "{notes:?}"
+        );
+
+        let refused = helm.submit("/dream now").unwrap_err();
+        assert!(refused.contains("no experience to digest yet"), "{refused}");
+        assert_eq!(helm.submit("/dream off").unwrap(), "dreaming is off");
+        let status = helm.submit("/dream").unwrap();
+        assert!(status.contains("keeper    theseus tui (pid"), "{status}");
+        assert!(status.contains("dreaming  off · awake"), "{status}");
+        assert_eq!(helm.submit("/dream on").unwrap(), "dreaming is on");
+        assert!(helm.submit("/dream sideways").is_err());
+
+        // A second bridge on the same ledger: the first keeps the ship, and orders go to it.
+        let mut visitor = self::helm(d, None, Autonomy::L1)
+            .keep(ship.clone(), Keeping::Elsewhere("theseus tui".into()));
+        let welcome = visitor.news();
+        assert!(
+            welcome[0]
+                .as_ref()
+                .unwrap()
+                .starts_with("theseus tui keeps this ship"),
+            "{welcome:?}"
+        );
+        assert_eq!(
+            visitor.submit("/dream off").unwrap(),
+            "/dream off goes to theseus tui"
+        );
+        let answered = news(&mut visitor).unwrap();
+        assert!(
+            answered.contains("keeps this ship and took the order: dreaming is off"),
+            "{answered}"
+        );
+        assert!(keep::status(&ship).unwrap().contains("dreaming  off"));
     }
 
     #[test]

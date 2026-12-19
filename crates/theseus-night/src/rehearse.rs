@@ -368,7 +368,10 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
         })?;
         let id = ImprovementId(id.as_i64().unwrap_or_default());
         let call = Ref::Call(cx.execution(), seq);
-        let gate = gate(wright, cx, id)?;
+        let gate = gate(wright, cx, id).await?;
+        if gate["waiting"].is_string() && cx.preempted() {
+            return Ok(StepEnd::Yielded);
+        }
         let w = wright.borrow();
         let imp = w.yard.store.improvement(id).or_dream()?;
         let mut cites = vec![call];
@@ -422,30 +425,32 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
     }))
 }
 
-/// Runs an improvement's gates if they have not run and an auditor is set, journaled: the exam
-/// speaks to the dream only in scalars (FantasyNeverGates).
-fn gate(
+/// Runs an improvement's gates if they have not run and an auditor gives a verdict, journaled:
+/// the exam speaks to the dream only in scalars (FantasyNeverGates). The review is the
+/// auditor's own request, answered from its journal when the phase runs again.
+async fn gate(
     wright: &RefCell<Shipwright>,
     cx: &mut Cx<'_>,
     id: ImprovementId,
 ) -> Result<Value, DreamError> {
-    let pending = {
-        let w = wright.borrow();
-        w.auditor.is_some()
-            && w.yard.store.improvement(id).or_dream()?.stage == Stage::Proposed(Gates::Pending)
-    };
-    if !pending {
-        return Ok(Value::Null);
+    let args = json!({ "improvement": id.to_string() });
+    let imp = wright.borrow().yard.store.improvement(id).or_dream()?;
+    if imp.stage != Stage::Proposed(Gates::Pending) {
+        // A Rehearse that runs again: what the gates said the first time.
+        return Ok(cx.call("improve.gate", &args, |_| Ok(Value::Null))?.1);
     }
-    let (_, outcome) = cx.call("improve.gate", &json!({ "improvement": id.to_string() }), |_| {
+    let Some(mut auditor) = wright.borrow_mut().auditor.take() else {
+        return Ok(json!({ "waiting": "no auditor was set for this night" }));
+    };
+    let audit = auditor.audit(cx, &imp).await;
+    wright.borrow_mut().auditor = Some(auditor);
+    let verdict = match audit? {
+        Ok(verdict) => verdict,
+        Err(why) => return Ok(json!({ "waiting": why })),
+    };
+    let (_, outcome) = cx.call("improve.gate", &args, |_| {
         let mut w = wright.borrow_mut();
-        let Shipwright { yard, auditor, .. } = &mut *w;
-        let imp = yard.store.improvement(id).or_dream()?;
-        let verdict = auditor
-            .as_mut()
-            .map(|a| a.audit(&imp))
-            .ok_or_else(|| DreamError::Call("no auditor".into()))?;
-        Ok(match yard.gate(id, &verdict) {
+        Ok(match w.yard.gate(id, &verdict) {
             Ok(GateOutcome::Passed { exam, baseline }) => {
                 json!({ "passed": true, "exam": exam.to_string(), "baseline": baseline.to_string() })
             }
@@ -492,7 +497,11 @@ fn proposal_line(
         )
     };
     let gates = match gate {
-        Value::Null => "its gates wait for an auditor".to_owned(),
+        Value::Null => "its gates ran before".to_owned(),
+        g if g["waiting"].is_string() => format!(
+            "its gates wait: {}",
+            g["waiting"].as_str().unwrap_or_default()
+        ),
         g if g["passed"] == json!(true) => format!(
             "gates passed, exam {} against {}",
             g["exam"].as_str().unwrap_or("?"),

@@ -12,17 +12,20 @@ use std::pin::Pin;
 
 use serde_json::{Value, json};
 use theseus_ai::{
-    AiError, CancellationToken, Client, Context, Message, Model, Options, StopReason as AiStop,
+    AiError, CancellationToken, Client, Context, Message, Model, Options, Pricing,
+    StopReason as AiStop,
 };
 use theseus_canon::{Canon, Change};
-use theseus_host::CallResult;
 use theseus_host::script::ScriptError;
+use theseus_host::{CallResult, Completion, RunOutcome};
 use theseus_ledger::{
-    CallKey, EntryId, Execution, ExecutionId, Grade, JournalState, Ledger, NewLogEntry,
-    NewProposal, Origin, Ref, RunId, Seq, TaskId, content_hash,
+    CallKey, EntryId, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution,
+    NewLogEntry, NewProposal, NewSpend, Origin, PlankSet, Ref, RunId, Seq, Spender, Status, TaskId,
+    Tokens, content_hash,
 };
 
 use crate::DreamError;
+use crate::budget::Allowance;
 use crate::config::DreamConfig;
 use crate::spec::Phase;
 use crate::store::{Cut, Store};
@@ -106,6 +109,17 @@ pub enum Proposed {
 
 /// Tokens a request costs beyond its text: roles and framing.
 const FRAMING: u64 = 64;
+
+/// The planks a dream execution carries: the dream's version, its crew role, its model.
+pub(crate) fn planks(role: &str, model: &str) -> PlankSet {
+    let mut planks = PlankSet::default();
+    planks
+        .0
+        .insert("theseus-dream".into(), env!("CARGO_PKG_VERSION").into());
+    planks.0.insert("role".into(), role.into());
+    planks.0.insert("model".into(), model.into());
+    planks
+}
 
 /// The context a [`Step`] runs with.
 pub struct Cx<'c> {
@@ -209,8 +223,8 @@ impl<'c> Cx<'c> {
         self.used += tokens.min(self.left());
     }
 
-    fn lookup(&self, key: &CallKey) -> Result<Lookup, DreamError> {
-        let journal = self.ledger.journal(self.execution.id)?;
+    fn lookup(&self, on: ExecutionId, key: &CallKey) -> Result<Lookup, DreamError> {
+        let journal = self.ledger.journal(on)?;
         match journal.iter().find(|e| e.key == *key) {
             Some(e) if e.state == JournalState::Done => {
                 let result = serde_json::from_value(e.result.clone().unwrap_or(Value::Null))?;
@@ -221,17 +235,22 @@ impl<'c> Cx<'c> {
         }
     }
 
-    fn begin(&self, key: &CallKey, seq: Seq, fresh: bool) -> Result<(), DreamError> {
+    fn begin(
+        &self,
+        on: ExecutionId,
+        key: &CallKey,
+        seq: Seq,
+        fresh: bool,
+    ) -> Result<(), DreamError> {
         if fresh {
-            self.ledger
-                .commit_intent(self.execution.id, seq, key, Grade::Safe)?;
+            self.ledger.commit_intent(on, seq, key, Grade::Safe)?;
         }
         Ok(())
     }
 
-    fn end(&self, seq: Seq, result: &CallResult) -> Result<(), DreamError> {
+    fn end(&self, on: ExecutionId, seq: Seq, result: &CallResult) -> Result<(), DreamError> {
         let value = serde_json::to_value(result)?;
-        self.ledger.commit_done(self.execution.id, seq, &value)?;
+        self.ledger.commit_done(on, seq, &value)?;
         Ok(())
     }
 
@@ -247,7 +266,8 @@ impl<'c> Cx<'c> {
             name: name.to_owned(),
             args_hash: args_hash(args),
         };
-        let (seq, fresh) = match self.lookup(&key)? {
+        let on = self.execution.id;
+        let (seq, fresh) = match self.lookup(on, &key)? {
             Lookup::Done(seq, CallResult::Ok(v)) => return Ok((seq, v)),
             Lookup::Done(seq, CallResult::Err(e)) => {
                 return Err(DreamError::Call(format!("{name} (#{seq}): {}", e.message)));
@@ -255,9 +275,9 @@ impl<'c> Cx<'c> {
             Lookup::Pending(seq) => (seq, false),
             Lookup::New(seq) => (seq, true),
         };
-        self.begin(&key, seq, fresh)?;
+        self.begin(on, &key, seq, fresh)?;
         let value = perform(seq)?;
-        self.end(seq, &CallResult::Ok(value.clone()))?;
+        self.end(on, seq, &CallResult::Ok(value.clone()))?;
         Ok((seq, value))
     }
 
@@ -268,20 +288,88 @@ impl<'c> Cx<'c> {
         (system.len() + prompt.len()) as u64 + FRAMING + u64::from(self.config.max_output)
     }
 
-    /// Asks the model, within this phase's budget. A request goes out only if its largest
-    /// possible cost (its text, framing, and the output cap) fits what is left; it is charged
-    /// what the provider reports, never more than that ceiling.
+    /// Asks the model, within this phase's budget and what dreams may still spend today
+    /// ([`Allowance`]). A request goes out only if its largest possible cost (its text, framing,
+    /// and the output cap) fits both; it is recorded in the ledger's spend as a call of this
+    /// phase's execution, and charged to the phase what the provider reports, never more than
+    /// that ceiling.
     pub async fn ask(&mut self, system: &str, prompt: &str) -> Result<Asked, DreamError> {
         let Some(mind) = self.mind else {
             return Ok(Asked::NoMind);
         };
+        self.request(self.execution.id, mind, system, prompt).await
+    }
+
+    /// Asks another crew role of the dream, on a model of its own: the request is the one call of
+    /// an execution of its own in the dream's run (`call` names it; created on first use), run as
+    /// `role` on `mind`, journaled and metered there and charged to this phase. Asked again, it is
+    /// answered from that execution's journal.
+    pub async fn consult(
+        &mut self,
+        call: &str,
+        role: &str,
+        mind: &Mind,
+        system: &str,
+        prompt: &str,
+    ) -> Result<(ExecutionId, Asked), DreamError> {
+        let id = self.ledger.create_call_execution(
+            self.dream.run,
+            call,
+            &NewExecution {
+                run_id: None,
+                code: format!(
+                    "// theseus-dream {}: `{call}`, asked of the {role} on {}. The request is in the journal.\n",
+                    env!("CARGO_PKG_VERSION"),
+                    mind.alias
+                ),
+                origin: Origin::Dream,
+                plank_set: planks(role, &mind.alias),
+                role: role.into(),
+                model: Some(mind.alias.clone()),
+            },
+        )?;
+        let asked = self.request(id, mind, system, prompt).await?;
+        let ended = match &asked {
+            Asked::Answer { text, .. } => Some((
+                Status::Done,
+                RunOutcome::Done {
+                    completion: Completion::Return(json!(text)),
+                    console: Vec::new(),
+                },
+            )),
+            Asked::Failed(why) => Some((
+                Status::Failed,
+                RunOutcome::Failed {
+                    error: ScriptError::new("ModelError", why.clone()),
+                    console: Vec::new(),
+                },
+            )),
+            _ => None,
+        };
+        if let Some((status, outcome)) = ended
+            && self.ledger.execution(id)?.status == Status::Running
+        {
+            self.ledger
+                .finish(id, status, &serde_json::to_value(&outcome)?)?;
+        }
+        Ok((id, asked))
+    }
+
+    /// One model request as call `model.ask` of execution `on`, keyed by what is asked.
+    async fn request(
+        &mut self,
+        on: ExecutionId,
+        mind: &Mind,
+        system: &str,
+        prompt: &str,
+    ) -> Result<Asked, DreamError> {
         let args = json!({ "model": mind.alias, "system": system, "prompt": prompt });
         let key = CallKey {
             name: "model.ask".into(),
             args_hash: args_hash(&args),
         };
         let ceiling = self.ceiling(system, prompt);
-        let (seq, fresh) = match self.lookup(&key)? {
+        let (seq, fresh) = match self.lookup(on, &key)? {
             Lookup::Done(seq, CallResult::Ok(v)) => {
                 self.charge(v["tokens"].as_u64().unwrap_or(0));
                 let text = v["text"].as_str().unwrap_or_default().to_owned();
@@ -291,10 +379,11 @@ impl<'c> Cx<'c> {
             Lookup::Pending(seq) => (seq, false),
             Lookup::New(seq) => (seq, true),
         };
-        if ceiling > self.left() {
+        let allowance = Allowance::today(self.ledger, self.config)?;
+        if ceiling > self.left().min(allowance.left()) {
             return Ok(Asked::OverBudget);
         }
-        self.begin(&key, seq, fresh)?;
+        self.begin(on, &key, seq, fresh)?;
         let context = Context {
             system: system.to_owned(),
             messages: vec![Message::user(prompt)],
@@ -308,21 +397,34 @@ impl<'c> Cx<'c> {
             .client
             .complete(&mind.model, &context, &options, self.preempt.child_token())
             .await;
+        // Answered, failed or cut off, the request went out: it is spent before its answer is
+        // kept, so a crash in between counts it twice rather than never.
+        let u = &reply.usage;
+        self.ledger.record_spend(&NewSpend {
+            by: Spender::Call { execution: on, seq },
+            model: format!("{}/{}", reply.model.provider, reply.model.id),
+            tokens: Tokens {
+                input: u.input,
+                output: u.output,
+                cache_read: u.cache_read,
+                cache_write: u.cache_write,
+            },
+            cost: (mind.model.pricing != Pricing::default()).then_some(u.cost.total),
+        })?;
         match reply.stop_reason {
             // The intent stays: the next sleep asks again.
             AiStop::Failed(AiError::Aborted) => Ok(Asked::Preempted),
             AiStop::Failed(e) => {
                 let error = ScriptError::new("ModelError", e.to_string());
-                self.end(seq, &CallResult::Err(error))?;
+                self.end(on, seq, &CallResult::Err(error))?;
                 Ok(Asked::Failed(e.to_string()))
             }
             AiStop::Stop | AiStop::Length | AiStop::ToolUse => {
-                let u = &reply.usage;
                 let reported = u.input + u.output + u.cache_read + u.cache_write;
                 let tokens = reported.min(ceiling);
                 let text = reply.text();
                 let value = json!({ "text": text, "tokens": tokens, "reported": reported });
-                self.end(seq, &CallResult::Ok(value))?;
+                self.end(on, seq, &CallResult::Ok(value))?;
                 self.charge(tokens);
                 Ok(Asked::Answer { text, seq })
             }

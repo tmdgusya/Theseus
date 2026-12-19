@@ -146,6 +146,9 @@ pub fn crew_event(event: &CrewEvent) {
             );
         }
         CrewEvent::TaskSettled { task, status } => println!("↑ {task} is now {status}"),
+        CrewEvent::VoyageClosed { voyage } => {
+            println!("⚑ the Voyage {voyage} closed: every Task in it is finished")
+        }
     }
 }
 
@@ -192,7 +195,7 @@ pub fn tally(ledger: &Ledger, tally: &Tally) {
 /// What one dispatch did, and what waits for the sovereign after it.
 pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
     let count = |d: DispatchDecision| tally.decided.iter().filter(|(_, x)| *x == d).count();
-    if tally.decided.is_empty() && tally.sailed.is_empty() {
+    if tally.decided.is_empty() && tally.sailed.is_empty() && tally.ashore.is_empty() {
         return vec![
             "nothing to dispatch: no proposed Task is ready, and no dispatched one has work left"
                 .into(),
@@ -206,6 +209,9 @@ pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
         count(DispatchDecision::Declined),
         tally.sailed.len()
     )];
+    for (task, why) in &tally.ashore {
+        lines.push(format!("{task} stays in port: {why}"));
+    }
     let waiting: Vec<String> = ledger
         .open_petitions()
         .unwrap_or_default()

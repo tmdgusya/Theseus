@@ -8,7 +8,11 @@
 //!   failed one's transcript on a new branch.
 //! - [`dispatch`] is the swarm: proposed Tasks whose dependencies are done go to crew runs, at
 //!   most `max` at once, under an autonomy level that says when to ask the sovereign first.
-//! - [`settle`] rolls a Task's status up from its own report and its children's.
+//! - [`settle`] rolls a Task's status up from its own report and its children's, and says when
+//!   the last Task of a Voyage finished.
+//! - Every crew run carries the rigging in force for its role ([`theseus_night::rigging`]): its
+//!   plank-set entries stamped, its procedures declared ahead of every script, its prompt plank
+//!   in place of the role's own. A [`Harbor`] in the [`Setup`] lets crews sail, or not.
 //!
 //! Every decision is in the ledger: the Task's orders (`role`, `after`), each dispatch decision
 //! with its reason, each attempt's chain and the run it retries. `spec/Dispatch.tla` states the
@@ -33,7 +37,7 @@ use theseus_loop::{Exit, LoopEvent};
 pub use dispatch::{DispatchOptions, Tally, dispatch};
 pub use model::{Resolved, canonical_spec, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL};
-pub use sail::{Order, rollup, sail, settle, start};
+pub use sail::{Order, model_alias, rollup, sail, settle, start};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure(pub String);
@@ -67,6 +71,29 @@ pub enum Signal<'a> {
 /// Called from every crew thread; it must be cheap and must not block for long.
 pub type Observer = Arc<dyn Fn(Signal<'_>) + Send + Sync>;
 
+/// Who must let a crew leave port, and hears when it is back: the dream keeper's scheduler
+/// (Dreaming.tla `CrewStart` and `CrewEnd`), which keeps planks from changing under a crew at
+/// sea and may ask the crew to wait while Theseus sleeps first.
+pub trait Harbor: Send + Sync {
+    /// A crew is about to sail. `Err(why)`: it stays in port.
+    fn depart(&self) -> Result<(), String>;
+    /// A crew that departed is back: its run ended, or waits on the sovereign.
+    fn returned(&self);
+    /// Every Task of this Voyage is finished (`dreaming.md` §2: enough experience on its own).
+    fn voyage_closed(&self, voyage: &str);
+}
+
+/// A crew at sea: its harbor hears when it is back, however the sailing ends.
+pub(crate) struct Berth(Option<Arc<dyn Harbor>>);
+
+impl Drop for Berth {
+    fn drop(&mut self) {
+        if let Some(harbor) = &self.0 {
+            harbor.returned();
+        }
+    }
+}
+
 /// Where crew runs read and write, and who hears about them.
 #[derive(Clone)]
 pub struct Setup {
@@ -78,11 +105,24 @@ pub struct Setup {
     /// Planks the caller stamps on every run and execution (the binary's sha).
     pub planks: PlankSet,
     pub observer: Observer,
+    /// The keeper of the ship in this process, if one keeps it here.
+    pub harbor: Option<Arc<dyn Harbor>>,
 }
 
 impl Setup {
     pub(crate) fn emit(&self, event: CrewEvent) {
+        if let (CrewEvent::VoyageClosed { voyage }, Some(harbor)) = (&event, &self.harbor) {
+            harbor.voyage_closed(voyage);
+        }
         (self.observer)(Signal::Crew(&event));
+    }
+
+    /// Asks the harbor to let a crew sail.
+    pub(crate) fn depart(&self) -> Result<Berth, Failure> {
+        if let Some(harbor) = &self.harbor {
+            harbor.depart().map_err(Failure)?;
+        }
+        Ok(Berth(self.harbor.clone()))
     }
 }
 
@@ -127,4 +167,6 @@ pub enum CrewEvent {
     },
     /// A Task's status changed: its own report, or its children's, rolled up.
     TaskSettled { task: TaskId, status: TaskStatus },
+    /// That Task was the last of its Voyage to finish: every Task sailing in it is finished.
+    VoyageClosed { voyage: String },
 }

@@ -41,6 +41,8 @@ pub struct Tally {
     /// Crews that could not go on (the ledger or the World failed them), and gates that failed
     /// once their Task was dispatched.
     pub failures: Vec<(TaskId, Failure)>,
+    /// Dispatched Tasks whose crew the harbor kept in port, and why; the next dispatch sails them.
+    pub ashore: Vec<(TaskId, String)>,
 }
 
 /// Dispatches until nothing is at sea and nothing more can be decided: every Task left is done
@@ -71,6 +73,14 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
     let mut back: BTreeSet<TaskId> = BTreeSet::new();
     loop {
         for (task, role, plan) in d.ready(&sailing, &back)? {
+            let berth = match setup.depart() {
+                Ok(berth) => berth,
+                Err(why) => {
+                    back.insert(task);
+                    d.tally.ashore.push((task, why.0));
+                    continue;
+                }
+            };
             sailing.insert(task);
             let setup = setup.clone();
             let permits = permits.clone();
@@ -102,6 +112,7 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
                         });
                     }
                     drop(permit);
+                    drop(berth);
                     result
                 })
                 .await;
@@ -163,6 +174,36 @@ fn voyage_of(bundle: &Bundle, serves: &str) -> Option<ConceptId> {
         .into_iter()
         .find(|hop| voyage(hop.to.as_str()))
         .map(|hop| hop.to)
+}
+
+/// The Voyage `task` sails in, if it and every other Task sailing in that Voyage are finished.
+/// The World is the one its last run sailed in; a Task that never ran closes nothing.
+pub(crate) fn closed_voyage(ledger: &Ledger, task: TaskId) -> Result<Option<String>, Failure> {
+    let t = ledger.task(task).map_err(fail)?;
+    if !finished(t.status) {
+        return Ok(None);
+    }
+    let Some(world) = ledger
+        .runs_of(task)
+        .map_err(fail)?
+        .pop()
+        .and_then(|r| r.world)
+    else {
+        return Ok(None);
+    };
+    let canon = open_world(Path::new(&world))?;
+    let bundle = canon.bundle();
+    let Some(voyage) = voyage_of(bundle, &t.serves) else {
+        return Ok(None);
+    };
+    for status in [TaskStatus::Proposed, TaskStatus::Active] {
+        for other in ledger.tasks(status).map_err(fail)? {
+            if voyage_of(bundle, &other.serves).as_ref() == Some(&voyage) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(voyage.to_string()))
 }
 
 /// The provider a run used, from its `model` plank (`provider/id`).

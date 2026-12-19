@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::Value;
+use theseus_dream::{Allowance, DreamConfig};
 use theseus_host::ledger::{
     Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
 };
@@ -40,9 +41,9 @@ pub fn apply(ledger: &Ledger, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `theseus budget`: the budgets in force, then a day's spend against them, by origin, role and
-/// model.
-pub fn report(ledger: &Ledger, day: Option<&str>) -> Result<String, String> {
+/// `theseus budget`: the budgets in force, then a day's spend against them (today's dreams
+/// against their share), by origin, role and model.
+pub fn report(ledger: &Ledger, day: Option<&str>, dream: &DreamConfig) -> Result<String, String> {
     let e = |e: theseus_host::ledger::Error| e.to_string();
     let day = ledger.day(day).map_err(e)?;
     let mut out = String::new();
@@ -70,6 +71,8 @@ pub fn report(ledger: &Ledger, day: Option<&str>) -> Result<String, String> {
     if day == ledger.day(None).map_err(e)? {
         let left = ledger.remaining(None).map_err(e)?;
         let _ = writeln!(out, "         left today {}", remaining(&left));
+        let allowance = Allowance::today(ledger, dream).map_err(|e| e.to_string())?;
+        let _ = writeln!(out, "         {}", dreams(&allowance, dream.budget_share));
     }
     for group in [SpendGroup::Origin, SpendGroup::Role, SpendGroup::Model] {
         let rows = ledger.spend_by(Some(&day), group).map_err(e)?;
@@ -87,6 +90,25 @@ pub fn report(ledger: &Ledger, day: Option<&str>) -> Result<String, String> {
         }
     }
     Ok(out)
+}
+
+/// The day's dreams against their share of the day's budget (`dreaming.budget_share`).
+pub fn dreams(a: &Allowance, share: f64) -> String {
+    let mut line = format!(
+        "dreams spent {} of {} tokens ({:.0}% of the daily budget)",
+        grouped(a.spent.tokens.total()),
+        grouped(a.tokens),
+        share * 100.0
+    );
+    if let Some(cap) = a.cost {
+        line.push_str(&format!(", ${:.4} of ${cap:.4}", a.spent.cost));
+    }
+    if let Some(over) = &a.overrun {
+        line.push_str(&format!("; {over}, so no dream spends more today"));
+    } else if a.exhausted() {
+        line.push_str("; their share is spent, so the next dream goes straight to its report");
+    }
+    line
 }
 
 /// A spend in a line: tokens (split when more than input was spent), money, requests.

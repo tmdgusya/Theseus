@@ -20,10 +20,14 @@ pub struct DreamConfig {
     pub executions: u32,
     /// `dreaming.gap`: minimum time between two sleeps.
     pub gap: Duration,
-    /// `dreaming.daily_budget`: the day's budget, in tokens.
+    /// `dreaming.daily_budget`: the day's budget in tokens, when the ledger's `[budget]` caps no
+    /// daily tokens.
     pub daily_budget: u64,
-    /// `dreaming.budget_share`: the part of the day's budget one sleep may spend.
+    /// `dreaming.budget_share`: the part of the day's budget the day's dreams may spend.
     pub budget_share: f64,
+    /// `dreaming.model`: the model the dream thinks with, as `theseus run --model` names one.
+    /// `None`: the shipwright crew role's.
+    pub model: Option<String>,
     /// `dreaming.enabled`: `false` is `/dream off` from the start.
     pub enabled: bool,
     /// How often the keeper looks at the clock and the ledger.
@@ -51,6 +55,7 @@ impl Default for DreamConfig {
             gap: Duration::from_secs(6 * 3600),
             daily_budget: 2_000_000,
             budget_share: 0.10,
+            model: None,
             enabled: true,
             tick: Duration::from_secs(60),
             risk_after: 3,
@@ -73,6 +78,7 @@ struct Raw {
     gap_hours: Option<u64>,
     daily_budget: Option<u64>,
     budget_share: Option<f64>,
+    model: Option<String>,
     enabled: Option<bool>,
     risk_after: Option<usize>,
     observations_dir: Option<String>,
@@ -116,6 +122,7 @@ impl DreamConfig {
                 .map_or(d.gap, |h| Duration::from_secs(h * 3600)),
             daily_budget: raw.daily_budget.unwrap_or(d.daily_budget),
             budget_share: raw.budget_share.unwrap_or(d.budget_share),
+            model: raw.model,
             enabled: raw.enabled.unwrap_or(d.enabled),
             tick: d.tick,
             risk_after: raw.risk_after.unwrap_or(d.risk_after),

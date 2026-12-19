@@ -22,7 +22,9 @@ use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Exit, Meter, MeterError, RunCall, RunOutput, Spent,
     StopReason, ToolError, Transcript,
 };
+use theseus_night::Rigging;
 
+use crate::dispatch::closed_voyage;
 use crate::model::{Resolved, canonical_spec, resolve};
 use crate::role::{Crew, Role};
 use crate::{CrewEvent, Failure, Setup, Signal, fail};
@@ -145,6 +147,7 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
         None => role_chain(role, &world)?,
     };
     links(&chain, setup.catalog.as_deref())?;
+    let _berth = setup.depart()?;
     let task = ledger
         .create_task_with(
             &NewTask {
@@ -175,6 +178,7 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
 /// attempt ends any other way, the chain runs out, or the run waits on the sovereign. The Task's
 /// status is not touched; [`settle`] does that.
 pub async fn sail(setup: &Setup, task: TaskId) -> Result<Exit, Failure> {
+    let _berth = setup.depart()?;
     sail_planned(setup, task, None).await
 }
 
@@ -266,7 +270,7 @@ fn attempt(
                 origin: Origin::Waking,
                 role: role.name.clone(),
                 model: spec.clone(),
-                plank_set: planks(setup, role, &resolved),
+                plank_set: planks(setup, role, &resolved, &rigging(setup, &role.name)?),
                 world: Some(world.to_owned()),
             },
             &Attempt {
@@ -285,9 +289,18 @@ fn attempt(
     Ok(run)
 }
 
-/// The planks every execution of a run carries, beside the engine's own.
-fn planks(setup: &Setup, role: &Role, model: &Resolved) -> PlankSet {
+/// The rigging in force for a run of `role`: what the night applied, read when the run sets
+/// sail and each time it is driven again.
+fn rigging(setup: &Setup, role: &str) -> Result<Rigging, Failure> {
+    let store = theseus_improve::Store::open(&setup.db).map_err(fail)?;
+    theseus_night::rigging(&store, role).map_err(fail)
+}
+
+/// The planks every execution of a run carries, beside the engine's own: the binary's, the
+/// role's and the model's, and the rigging it runs with.
+fn planks(setup: &Setup, role: &Role, model: &Resolved, rig: &Rigging) -> PlankSet {
     let mut planks = setup.planks.clone();
+    planks.0.extend(rig.planks.0.clone());
     planks
         .0
         .insert("theseus".into(), env!("CARGO_PKG_VERSION").into());
@@ -303,10 +316,12 @@ fn planks(setup: &Setup, role: &Role, model: &Resolved) -> PlankSet {
     planks
 }
 
-fn system(role: &Role) -> String {
+/// The articles, then the role's prompt: the `prompt/<role>` plank's text where one is in force.
+fn system(role: &Role, rig: &Rigging) -> String {
     format!(
         "{ARTICLES}\n\n# Your role: {}\n\n{}",
-        role.title, role.prompt
+        role.title,
+        rig.prompt.as_deref().unwrap_or(&role.prompt)
     )
 }
 
@@ -410,9 +425,10 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         .count();
     let resolved = resolve(&run.model, setup.catalog.as_deref(), answered).map_err(Failure)?;
 
+    let rig = rigging(setup, &role.name)?;
     let mut engine = Engine::new(Ledger::open(&setup.db).map_err(fail)?);
     engine.grant = role.grant.clone();
-    engine.planks = planks(setup, &role, &resolved);
+    engine.planks = planks(setup, &role, &resolved, &rig);
     let then: Box<dyn Policy> = match &canon {
         Some(canon) => {
             engine.canon = Some(canon.clone());
@@ -435,9 +451,16 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         })
     });
 
+    let mut declarations = engine.declarations();
+    if !rig.prelude.is_empty() {
+        declarations.push_str(&format!(
+            "\n\n// Procedures in force, declared ahead of every script you run:\n{}",
+            rig.prelude
+        ));
+    }
     let config = Config {
         max_turns: setup.max_turns.unwrap_or(role.turns),
-        ..Config::new(system(&role), engine.declarations())
+        ..Config::new(system(&role, &rig), declarations)
     };
     let mut agent = Agent::new(resolved.client, resolved.model, config);
     let observer = setup.observer.clone();
@@ -449,6 +472,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     let prompt = briefing(&ledger, &task, canon.as_deref())?;
     let mut executor = HostExecutor {
         engine,
+        prelude: rig.prelude,
         run: run_id,
         origin: run.origin,
         role: run.role.clone(),
@@ -467,12 +491,17 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
 
 /// The status a Task's own work earned: its last run's report, or `failed` for a run that ended
 /// without one. `None` while it has not earned one: no run ended yet, or the last ended by a
-/// provider failure with a model left to retry on (`Dispatch.tla` `HasOwn`).
+/// provider failure with a model left to retry on (`Dispatch.tla` `HasOwn`). A Task the night
+/// tends (its runs are dreams, which end in a morning report, not a crew's) earns none: it
+/// stands.
 fn own(ledger: &Ledger, task: TaskId) -> Result<Option<TaskStatus>, Failure> {
     let Some(last) = ledger.runs_of(task).map_err(fail)?.pop() else {
         return Ok(None);
     };
-    if last.status == RunStatus::Running || retry_due(ledger, &last)? {
+    if last.origin == Origin::Dream
+        || last.status == RunStatus::Running
+        || retry_due(ledger, &last)?
+    {
         return Ok(None);
     }
     Ok(Some(
@@ -518,6 +547,9 @@ pub fn settle(setup: &Setup, ledger: &Ledger, task: TaskId) -> Result<(), Failur
             if status != t.status {
                 ledger.set_task_status(id, status).map_err(fail)?;
                 setup.emit(CrewEvent::TaskSettled { task: id, status });
+                if let Some(voyage) = closed_voyage(ledger, id)? {
+                    setup.emit(CrewEvent::VoyageClosed { voyage });
+                }
             }
         }
         at = t.parent;
@@ -596,6 +628,8 @@ impl Transcript for LedgerTranscript<'_> {
 /// stored outcome. A script never runs twice for one call.
 struct HostExecutor {
     engine: Engine,
+    /// The procedures in force, declared ahead of each script.
+    prelude: String,
     run: RunId,
     origin: Origin,
     role: String,
@@ -605,7 +639,7 @@ struct HostExecutor {
 impl HostExecutor {
     fn execute_now(&mut self, call: &RunCall) -> Result<Executed, Failure> {
         let launch = Launch {
-            code: call.code.clone(),
+            code: format!("{}{}", self.prelude, call.code),
             origin: self.origin,
             role: self.role.clone(),
             model: Some(model_alias(&self.model)),

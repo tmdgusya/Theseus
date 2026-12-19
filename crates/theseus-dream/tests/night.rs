@@ -13,14 +13,16 @@ use serde_json::{Value, json};
 use theseus_ai::{Client, MockApi, MockTurn, Usage};
 use theseus_dream::spec::{Action, Mode, Phase};
 use theseus_dream::{
-    Applier, Cut, CutReason, Cx, Done, DreamConfig, DreamError, DreamKeeper, DreamRecord,
-    KeeperHandle, Mind, Outcome, Sailor, Step, StepEnd, StepFuture, Stepped, Store, TEND,
+    Allowance, Applier, Cut, CutReason, Cx, Done, DreamConfig, DreamError, DreamKeeper,
+    DreamRecord, KeeperHandle, Mind, Outcome, Sailor, Step, StepEnd, StepFuture, Stepped, Store,
+    TEND,
 };
 use theseus_host::script::ScriptError;
 use theseus_host::{Completion, Report, ReportStatus, RunOutcome};
 use theseus_ledger::{
-    CallKey, EntryKind, ExecutionId, Grade, Ledger, NewExecution, NewRun, NewTask, Origin,
-    PlankSet, Ref, RunId, RunStatus, Status, TaskId, TaskStatus,
+    Budgets, CallKey, Cap, EntryKind, ExecutionId, Grade, Ledger, NewExecution, NewRun, NewSpend,
+    NewTask, Origin, PlankSet, Ref, RunId, RunStatus, SpendGroup, SpendOf, Spender, Status, TaskId,
+    TaskStatus, Tokens,
 };
 
 /// Text only dream-origin records carry. No model request may ever contain it.
@@ -626,6 +628,106 @@ async fn a_tiny_budget_still_ends_in_a_report_that_lists_what_was_cut() {
     expected.sort();
     assert_eq!(second.digested, expected);
     assert_eq!(second.outcome, Outcome::Complete);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dreams_spend_from_the_ledger_within_their_share_of_the_day_and_stop_when_it_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world(dir.path());
+    let path = dir.path().join("ledger.db");
+    let ledger = Ledger::open(&path).unwrap();
+    seed(&ledger);
+    // The day's budget in force caps 20,000 tokens: dreams may spend 10% of it, 2,000.
+    let daily = Budgets {
+        daily: Cap {
+            tokens: Some(20_000),
+            cost: None,
+        },
+        ..Budgets::default()
+    };
+    ledger.set_budgets(&daily, "test").unwrap();
+    let (mock, mind) = mock_mind(8);
+    let now = Utc::now();
+    let mut keeper = DreamKeeper::open(&path, &world, config(2_000_000), now)
+        .unwrap()
+        .with_mind(mind.clone());
+
+    let first = woke(dream_now(&mut keeper, now).await);
+    assert_eq!(
+        first.cap, 2_000,
+        "dreamt within the share of [budget], not dreaming.daily_budget"
+    );
+    // Every request it made is a spend row of origin `dream`, a call of one of its phases.
+    let asked = mock.requests().len() as u64;
+    assert!(asked > 0);
+    let by_origin = ledger.spend_by(None, SpendGroup::Origin).unwrap();
+    let dreamt = by_origin
+        .iter()
+        .find(|(o, _)| o == "dream")
+        .map(|(_, s)| *s)
+        .unwrap();
+    assert_eq!(
+        (dreamt.requests, dreamt.tokens.total()),
+        (asked, 340 * asked)
+    );
+    let phases = executions_of(&ledger, first.run);
+    for row in ledger.spend_rows(SpendOf::Day(None)).unwrap() {
+        let Spender::Call { execution, .. } = row.by else {
+            panic!("a dream spends by its calls: {row:?}");
+        };
+        assert!(phases.contains(&execution), "{execution}");
+        assert_eq!((row.origin, row.run), (Origin::Dream, Some(first.run)));
+    }
+    let allowance = Allowance::today(&ledger, &config(2_000_000)).unwrap();
+    assert_eq!(allowance.left(), 2_000 - 340 * asked);
+
+    // Applied, and fresh experience: the second sleep of the day gets what the first left.
+    assert_eq!(keeper.step(now).await.unwrap(), Stepped::Awake);
+    let task = ledger.run(first.run).unwrap().task;
+    Seeder::new(&ledger, task, Origin::Waking).success("return 2;\n");
+    assert_eq!(keeper.step(Utc::now()).await.unwrap(), Stepped::Awake);
+    let second = woke(dream_now(&mut keeper, Utc::now()).await);
+    assert_eq!(second.cap, 2_000 - 340 * asked);
+
+    // The crew overran the day's budget: the next sleep spends nothing and says why.
+    assert_eq!(keeper.step(Utc::now()).await.unwrap(), Stepped::Awake);
+    let crew = ledger
+        .create_run(&NewRun {
+            task,
+            origin: Origin::Waking,
+            role: "crew".into(),
+            model: "mock".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        })
+        .unwrap();
+    ledger
+        .record_spend(&NewSpend {
+            by: Spender::Turn { run: crew, turn: 1 },
+            model: "mock/mock".into(),
+            tokens: Tokens {
+                input: 20_000,
+                ..Tokens::default()
+            },
+            cost: None,
+        })
+        .unwrap();
+    Seeder::new(&ledger, task, Origin::Waking).success("return 3;\n");
+    assert_eq!(keeper.step(Utc::now()).await.unwrap(), Stepped::Awake);
+    let before = mock.requests().len();
+    let third = woke(dream_now(&mut keeper, Utc::now()).await);
+    assert_eq!((third.cap, third.spent), (0, 0));
+    assert_eq!(
+        mock.requests().len(),
+        before,
+        "nothing asked once the day ran out"
+    );
+    assert!(
+        third
+            .cut
+            .iter()
+            .any(|c| c.phase == Phase::Replay && c.reason == CutReason::Budget)
+    );
 }
 
 /// A Rehearse step that lets the user aboard the first time it runs.

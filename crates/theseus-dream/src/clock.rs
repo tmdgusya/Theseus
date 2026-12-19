@@ -27,7 +27,7 @@ pub enum NotNow {
     Dreaming,
     #[error("a Crew is sailing; Theseus sleeps when it comes in")]
     CrewSailing,
-    #[error("dreaming is off; turn it on with /dream on")]
+    #[error("dreaming is off; /dream on (theseus dream on) turns it on")]
     Off,
     #[error("there is no experience to digest yet")]
     NothingToDigest,

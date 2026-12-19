@@ -121,16 +121,7 @@ impl Night {
     }
 
     fn planks(&self, role: &str) -> PlankSet {
-        let mut planks = PlankSet::default();
-        planks
-            .0
-            .insert("theseus-dream".into(), env!("CARGO_PKG_VERSION").into());
-        planks.0.insert("role".into(), role.into());
-        planks.0.insert(
-            "model".into(),
-            self.model().unwrap_or_else(|| "none".into()),
-        );
-        planks
+        crate::step::planks(role, &self.model().unwrap_or_else(|| "none".into()))
     }
 
     /// The standing Task, found or created.

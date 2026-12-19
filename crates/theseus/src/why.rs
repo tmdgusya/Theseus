@@ -1,4 +1,5 @@
-//! `theseus why`: from a record back up Ariadne's thread. An execution leads to its planks, its
+//! `theseus why`: from a record back up Ariadne's thread. An execution leads to its planks (and
+//! for a rigging plank the night applied, its lineage back to the waking runs behind it), its
 //! journal, the run (and the attempts before it) and the crew role it ran as, the Task it served
 //! with the dispatcher's decision about it, the Task that proposed it (and so on up), the Tasks
 //! proposed under it, and the Canon path from the Task's Goal to the Vision. Where the thread
@@ -16,9 +17,10 @@ use theseus_host::ledger::{ExecutionId, JournalState, Ledger, Ref, Run, SpendOf,
 use crate::budget;
 use crate::print::short_model;
 
-pub fn why(ledger: &Ledger, world: &Path, target: Ref) -> Result<String, Failure> {
+pub fn why(ledger: &Ledger, db: &Path, world: &Path, target: Ref) -> Result<String, Failure> {
     let mut w = Why {
         ledger,
+        db: db.to_path_buf(),
         world: world.to_path_buf(),
         canons: BTreeMap::new(),
         seen: BTreeSet::new(),
@@ -30,6 +32,8 @@ pub fn why(ledger: &Ledger, world: &Path, target: Ref) -> Result<String, Failure
 
 struct Why<'a> {
     ledger: &'a Ledger,
+    /// The ledger's file, where the night's records are too.
+    db: PathBuf,
     /// The World to read when a record names none (an execution outside a run).
     world: PathBuf,
     canons: BTreeMap<PathBuf, Result<Canon, String>>,
@@ -181,6 +185,11 @@ impl Why<'_> {
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         self.field(depth, "planks", planks.join(" "));
+        // Rigging planks (`procedure/…`, `prompt/…`): what the night applied, back to why.
+        if e.plank_set.0.keys().any(|k| k.contains('/')) {
+            let lineage = theseus_night::planks(&self.db, id).map_err(err)?;
+            self.field(depth, "rigging", lineage.trim_end());
+        }
         let journal = self.ledger.journal(id).map_err(err)?;
         let calls: Vec<String> = journal
             .iter()

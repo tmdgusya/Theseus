@@ -1,5 +1,6 @@
 mod budget;
 mod helm;
+mod keep;
 mod logbook;
 mod print;
 mod why;
@@ -11,11 +12,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 use theseus_crew::{Crew, DispatchOptions, Observer, Order, Setup, Signal};
+use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq, Status,
@@ -128,8 +131,10 @@ enum Command {
     Answer { petition: String, text: String },
     /// List the petitions waiting for the sovereign.
     Petitions,
-    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N or log/N.
-    Why { target: Ref },
+    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N or log/N; or a plank
+    /// the night applied, `<plank>@v<N>` (such as procedure/guard@v1), back to the waking runs
+    /// that motivated it.
+    Why { target: String },
     /// Print the budgets in force and a day's spend against them, by origin, role and model.
     Budget {
         /// The day (YYYY-MM-DD, UTC). Default: today.
@@ -145,8 +150,45 @@ enum Command {
         action: Option<LogAction>,
     },
     /// The bridge: watch the World, the Deck and the logbook live; set goals, dispatch, answer
-    /// petitions and ask for corrections from the Console.
+    /// petitions and ask for corrections from the Console. It keeps the ship while it is open:
+    /// Theseus sleeps and dreams when the sovereign steps away.
     Tui(TuiArgs),
+    /// Keep the ship headless: dream when Theseus sleeps, apply what the night prepared once
+    /// nobody sails, and dispatch proposed Tasks on a schedule. Runs until stopped.
+    Watch {
+        /// Seconds between two dispatch rounds.
+        #[arg(long, default_value_t = 600)]
+        every: u64,
+        /// Crews at sea at once.
+        #[arg(long, default_value_t = 4)]
+        max: usize,
+        /// The autonomy level (see `theseus dispatch`).
+        #[arg(long, default_value = "L1")]
+        autonomy: Autonomy,
+        #[command(flatten)]
+        models: Models,
+    },
+    /// Sleep now, turn dreaming off or on, or see where the dream keeper stands.
+    Dream {
+        #[command(subcommand)]
+        action: DreamAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum DreamAction {
+    /// Sleep now, to the morning report, then apply what the dream prepared. Given to the keeper
+    /// when `theseus tui` or `theseus watch` keeps the ship.
+    Now {
+        /// Model catalog TOML (default: ~/.config/theseus/models.toml).
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+    },
+    /// Theseus no longer falls asleep; a dream in progress goes straight to its report.
+    Off,
+    On,
+    /// Who keeps the ship, the scheduler, what the day's dreams may still spend, the last dream.
+    Status,
 }
 
 #[derive(Args)]
@@ -301,7 +343,16 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         max_turns: models.max_turns,
         planks,
         observer,
+        harbor: None,
     }
+}
+
+/// A plank the night applied, named as the morning report names it: `<plank>@v<N>`, or
+/// `plank/<plank>@v<N>`.
+fn plank_target(target: &str) -> Option<(&str, u32)> {
+    let target = target.strip_prefix("plank/").unwrap_or(target);
+    let (name, version) = target.rsplit_once("@v")?;
+    Some((name, version.parse().ok()?)).filter(|(name, _)| name.contains('/'))
 }
 
 fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
@@ -320,13 +371,19 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     if let Some(dir) = cli.db.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
+    let config = cli
+        .config
+        .clone()
+        .unwrap_or_else(|| cli.db.with_file_name("config.toml"));
     if !matches!(command, Command::Crew { .. }) {
-        let config = cli
-            .config
-            .clone()
-            .unwrap_or_else(|| cli.db.with_file_name("config.toml"));
         budget::apply(&Ledger::open(&cli.db)?, &config)?;
     }
+    let ship = |catalog: Option<PathBuf>| keep::Ship {
+        db: cli.db.clone(),
+        world: cli.world.clone(),
+        config: config.clone(),
+        catalog,
+    };
     let json_out = matches!(
         &command,
         Command::Run { output, .. } | Command::Resume { output, .. } | Command::Dispatch { output, .. }
@@ -411,8 +468,12 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
             let code =
                 std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            // The rigging in force: its procedures declared ahead of the script, and stamped.
+            let rig =
+                theseus_night::rigging(&theseus_improve::Store::open(&cli.db)?, helm::OPERATOR)?;
+            engine.planks.0.extend(rig.planks.0);
             let id = engine.start(Launch {
-                code,
+                code: format!("{}{code}", rig.prelude),
                 origin,
                 role: helm::OPERATOR.into(),
                 model: None,
@@ -503,16 +564,69 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Why { target } => {
+            if let Some((name, version)) = plank_target(&target) {
+                print!("{}", theseus_night::lineage(&cli.db, name, version)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let target: Ref = target.parse().map_err(|e| {
+                format!(
+                    "{target}: {e}; or name a plank as <plank>@v<N>, such as procedure/guard@v1"
+                )
+            })?;
             let ledger = Ledger::open(&cli.db)?;
-            print!("{}", why::why(&ledger, &cli.world, target)?);
+            print!("{}", why::why(&ledger, &cli.db, &cli.world, target)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Budget { date } => {
+            let dream = keep::dream_config(&config)?;
             print!(
                 "{}",
-                budget::report(&Ledger::open(&cli.db)?, date.as_deref())?
+                budget::report(&Ledger::open(&cli.db)?, date.as_deref(), &dream)?
             );
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Dream { action } => {
+            let (order, catalog) = match action {
+                DreamAction::Status => {
+                    print!("{}", keep::status(&ship(None))?);
+                    return Ok(ExitCode::SUCCESS);
+                }
+                DreamAction::Now { catalog } => (DreamOrder::Now, catalog),
+                DreamAction::Off => (DreamOrder::Off, None),
+                DreamAction::On => (DreamOrder::On, None),
+            };
+            println!("{}", keep::order(&ship(catalog), order)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Watch {
+            every,
+            max,
+            autonomy,
+            models,
+        } => {
+            let helm = keep::take(&cli.db, "watch")?
+                .map_err(|holder| format!("{holder} keeps this ship already"))?;
+            let kept = keep::start(&ship(models.catalog.clone()), helm)?;
+            // Nobody is at the helm of a ship kept headless.
+            kept.handle.user_left();
+            let mut setup = setup(&cli.db, models, observer(&sink, Show::Swarm));
+            setup.harbor = Some(Arc::new(keep::Port::new(kept.handle.clone())));
+            let options = DispatchOptions {
+                max,
+                autonomy,
+                world: cli.world.clone(),
+            };
+            println!(
+                "theseus watch keeps {}: dreams when Theseus sleeps, dispatches at {autonomy} every {every}s",
+                cli.db.display()
+            );
+            watch(
+                &runtime,
+                &kept,
+                &setup,
+                &options,
+                Duration::from_secs(every.max(1)),
+            )
         }
         Command::Log { date, action: None } => {
             let ledger = Ledger::open(&cli.db)?;
@@ -530,8 +644,18 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Tui(args) => {
+            let ship = ship(args.models.catalog.clone());
+            let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
+            let keeping = match keep::take(&cli.db, "tui")? {
+                Ok(helm) => {
+                    let kept = keep::start(&ship, helm)?;
+                    setup.harbor = Some(Arc::new(keep::Port::new(kept.handle.clone())));
+                    helm::Keeping::Here(kept)
+                }
+                Err(holder) => helm::Keeping::Elsewhere(holder),
+            };
             let helm = helm::Helm::new(
-                setup(&cli.db, args.models, observer(&sink, Show::Nothing)),
+                setup,
                 &cli.world,
                 sink.clone(),
                 helm::Orders {
@@ -541,7 +665,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     max: args.max,
                     autonomy: args.autonomy,
                 },
-            );
+            )
+            .keep(ship, keeping);
             let aboard = helm.aboard();
             let mut opts = TuiOptions::new(&cli.db, &cli.world, Box::new(helm));
             opts.palette = args.palette.unwrap_or(opts.palette);
@@ -558,6 +683,49 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// `theseus watch`: a dispatch round every `every`, saying what it did when it did something,
+/// and what the keeper has to say as it says it. Runs until the process is stopped; whatever
+/// it stops in the middle of, `theseus resume` and the next sleep take up.
+fn watch(
+    runtime: &tokio::runtime::Runtime,
+    kept: &keep::Kept,
+    setup: &theseus_crew::Setup,
+    options: &DispatchOptions,
+    every: Duration,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let say = |said: theseus_tui::Reply| match said {
+        Ok(s) => println!("{} {s}", stamp()),
+        Err(s) => eprintln!("{} {s}", stamp()),
+    };
+    loop {
+        kept.news().into_iter().for_each(say);
+        match runtime.block_on(theseus_crew::dispatch(setup, options)) {
+            Ok(tally)
+                if tally.decided.is_empty()
+                    && tally.sailed.is_empty()
+                    && tally.ashore.is_empty() => {}
+            Ok(tally) => {
+                for line in print::tally_lines(&Ledger::open(&setup.db)?, &tally) {
+                    say(Ok(line));
+                }
+                for (task, failure) in &tally.failures {
+                    say(Err(format!("{task}: {failure}")));
+                }
+            }
+            Err(e) => say(Err(format!("dispatch: {e}"))),
+        }
+        let until = Instant::now() + every;
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(250).min(every));
+            kept.news().into_iter().for_each(say);
+        }
+    }
+}
+
+fn stamp() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 /// `theseus answer`: the sovereign's answer reaches the petition, the parked call and the

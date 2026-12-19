@@ -13,10 +13,10 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use theseus_ai::{
     Api, ApiId, CancellationToken, Client, Context, EventStream, MockApi, MockTurn, Model, Options,
-    Usage,
+    ProviderId, Usage,
 };
 use theseus_dream::spec::{Action, Phase};
-use theseus_dream::{DreamConfig, DreamKeeper, DreamRecord, KeeperHandle, Mind, Stepped};
+use theseus_dream::{Cx, DreamConfig, DreamKeeper, DreamRecord, KeeperHandle, Mind, Stepped};
 use theseus_fantasy::{Material, Practice, Verdict};
 use theseus_host::{Completion, Engine, Launch, ReportStatus, RunOutcome};
 use theseus_improve::{
@@ -24,9 +24,12 @@ use theseus_improve::{
     Shipyard, Stage, Store,
 };
 use theseus_ledger::{
-    ExecutionId, Ledger, LogEntry, NewRun, NewTask, Origin, PlankSet, Ref, RunId, TaskStatus,
+    ExecutionId, Ledger, LogEntry, NewRun, NewTask, Origin, PlankSet, Ref, RunId, SpendOf,
+    TaskStatus,
 };
-use theseus_night::{Auditor, Shipwright, install, lineage, planks, rigging};
+use theseus_night::{
+    AuditFuture, Auditor, RoleAuditor, Shipwright, install, lineage, planks, rigging,
+};
 
 const GOAL: &str = "goals/voyage.md";
 const LINE: &str = "theseus/hull";
@@ -159,7 +162,7 @@ fn run(ledger: &Ledger, title: &str, origin: Origin) -> RunId {
 /// An execution as the launcher starts one: the rigging in force stamped beside the binary, and
 /// its procedures declared ahead of the script. Every host function is granted, so `sh` runs.
 fn launch(w: &World, run: RunId, call: &str, origin: Origin, script: &str) -> ExecutionId {
-    let rig = rigging(&Store::open(&w.db).unwrap()).unwrap();
+    let rig = rigging(&Store::open(&w.db).unwrap(), "crew").unwrap();
     let mut engine = Engine::new(Ledger::open(&w.db).unwrap());
     engine.planks = binary();
     engine.planks.0.extend(rig.planks.0);
@@ -263,7 +266,10 @@ impl Api for Crew {
             .unwrap_or_else(PoisonError::into_inner)
             .push(context.clone());
         let prompt = serde_json::to_string(&context.messages).unwrap();
-        let text = if context.system.contains("Shipwright") {
+        let text = if context.system.contains("APPROVE") {
+            "APPROVE\nEvery failed `sh` now ends in an honest report, and nothing else changes."
+                .into()
+        } else if context.system.contains("Shipwright") {
             self.shipwright.clone()
         } else if context.system.contains("crew member") {
             let code = if prompt.contains("Attempt 1 of") {
@@ -304,17 +310,17 @@ struct Second {
 }
 
 impl Auditor for Second {
-    fn audit(&mut self, _: &Improvement) -> AuditorVerdict {
+    fn audit<'a>(&'a mut self, _: &'a mut Cx<'_>, _: &'a Improvement) -> AuditFuture<'a> {
         self.audits.set(self.audits.get() + 1);
         if let Some((handle, at)) = self.intrude.take() {
             handle.act(at, Action::UserArrive).unwrap();
         }
-        AuditorVerdict {
+        Box::pin(std::future::ready(Ok(Ok(AuditorVerdict {
             auditor: "openai/gpt-5".parse().unwrap(),
             approve: true,
             note: "the change does what it says, and nothing else".into(),
             execution: None,
-        }
+        }))))
     }
 }
 
@@ -772,4 +778,73 @@ async fn fantasies_never_spend_more_than_their_share_of_rehearse() {
         .find(|e| e.text.starts_with("Cut off:"))
         .expect("a cut line");
     assert!(cut.text.contains("fantasies may spend tonight ran out"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_auditor_is_a_crew_role_on_another_provider_asking_in_an_execution_of_its_own() {
+    let w = world();
+    seed(&w, false);
+    let ledger = Ledger::open(&w.db).unwrap();
+    let crew = Crew::new(guard_answer());
+    let now = Utc::now();
+    let config = DreamConfig {
+        risk_after: 2,
+        ..DreamConfig::default()
+    };
+    let keeper = DreamKeeper::open(&w.db, &w.canon, config, now)
+        .unwrap()
+        .with_mind(mind(&crew));
+    // Its first model is of the author's provider: never the one that reviews.
+    let mut other = mind(&crew);
+    other.model.provider = ProviderId("openai".into());
+    other.alias = "second".into();
+    let auditor = RoleAuditor {
+        role: "auditor".into(),
+        prompt: "You review the work of others.".into(),
+        minds: vec![mind(&crew), other],
+    };
+    let wright = Shipwright::new(
+        Practice::open(&w.db).unwrap(),
+        shipyard(&w),
+        Some(Box::new(auditor)),
+    );
+    let mut keeper = install(keeper, wright).unwrap();
+    woke(dream_now(&mut keeper, now).await);
+
+    let store = Store::open(&w.db).unwrap();
+    let guard = improvement(&store, PLANK);
+    assert!(
+        matches!(guard.stage, Stage::Proposed(Gates::Passed { .. })),
+        "{:?}",
+        guard.stage
+    );
+    let review = store
+        .gate_runs(guard.id)
+        .unwrap()
+        .into_iter()
+        .find(|g| g.gate == GateKind::Auditor)
+        .expect("an auditor gate");
+    assert!(review.pass);
+    assert_eq!(
+        review.auditor.as_ref().map(ToString::to_string).as_deref(),
+        Some("openai/mock")
+    );
+    let e = ledger
+        .execution(review.execution.expect("the review's execution"))
+        .unwrap();
+    assert_eq!(
+        (e.origin, e.role.as_str(), e.model.as_deref(), e.status),
+        (
+            Origin::Dream,
+            "auditor",
+            Some("second"),
+            theseus_ledger::Status::Done
+        )
+    );
+    assert_eq!(e.plank_set.0["model"], "second");
+    let journal = ledger.journal(e.id).unwrap();
+    assert_eq!(journal.len(), 1);
+    assert_eq!(journal[0].key.name, "model.ask");
+    let spent = ledger.spend(SpendOf::Execution(e.id)).unwrap();
+    assert_eq!((spent.requests, spent.tokens.total()), (1, 360));
 }

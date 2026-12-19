@@ -2983,15 +2983,19 @@ dependencies = [
 name = "theseus"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "serde",
  "serde_json",
  "tempfile",
  "theseus-ai",
  "theseus-crew",
+ "theseus-dream",
  "theseus-fantasy",
  "theseus-host",
+ "theseus-improve",
  "theseus-loop",
+ "theseus-night",
  "theseus-tui",
  "tokio",
  "toml",
@@ -3033,7 +3037,9 @@ dependencies = [
  "tempfile",
  "theseus-ai",
  "theseus-host",
+ "theseus-improve",
  "theseus-loop",
+ "theseus-night",
  "tokio",
 ]
 

@@ -4,6 +4,8 @@
 //! Everything a dream leaves is append-only by trigger, like the ledger. The one mutable row,
 //! `dream_state`, holds the dream in progress and the `/dream off` switch. Whether a dream waits
 //! to be applied, and the plank bit, are derived from the records rather than stored twice.
+//! `dream_orders` is how `theseus dream now|off|on` reaches a keeper in another process: an
+//! order is written once and taken once, with what came of it.
 
 use std::path::Path;
 
@@ -14,6 +16,7 @@ use serde_json::Value;
 use theseus_ledger::{ExecutionId, RunId, TaskId};
 
 use crate::DreamError;
+use crate::keeper::Order;
 use crate::spec::Phase;
 
 const SCHEMA: &str = "
@@ -64,6 +67,20 @@ CREATE TRIGGER IF NOT EXISTS dream_briefings_no_update BEFORE UPDATE ON dream_br
 BEGIN SELECT RAISE(ABORT, 'dream_briefings: append-only'); END;
 CREATE TRIGGER IF NOT EXISTS dream_briefings_no_delete BEFORE DELETE ON dream_briefings
 BEGIN SELECT RAISE(ABORT, 'dream_briefings: append-only'); END;
+
+CREATE TABLE IF NOT EXISTS dream_orders (
+  id       INTEGER PRIMARY KEY,
+  at       TEXT NOT NULL,
+  kind     TEXT NOT NULL CHECK (kind IN ('now', 'off', 'on')),
+  by       TEXT NOT NULL,
+  taken_at TEXT,
+  said     TEXT
+);
+CREATE TRIGGER IF NOT EXISTS dream_orders_taken_once BEFORE UPDATE ON dream_orders
+WHEN OLD.taken_at IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'dream_orders: an order is taken once'); END;
+CREATE TRIGGER IF NOT EXISTS dream_orders_no_delete BEFORE DELETE ON dream_orders
+BEGIN SELECT RAISE(ABORT, 'dream_orders: append-only'); END;
 
 CREATE TABLE IF NOT EXISTS dream_applies (
   run_id     INTEGER PRIMARY KEY REFERENCES dream_records (run_id),
@@ -201,6 +218,49 @@ impl Store {
         self.conn
             .execute("UPDATE dream_state SET off = ?1 WHERE id = 1", [off])?;
         Ok(())
+    }
+
+    /// Leaves `/dream <order>` for the keeper of this ledger, wherever it runs; `by` says who
+    /// gave it. Returns the order's id.
+    pub fn order(&self, order: Order, by: &str) -> Result<i64, DreamError> {
+        self.conn.execute(
+            "INSERT INTO dream_orders (at, kind, by) VALUES (?1, ?2, ?3)",
+            params![stamp(Utc::now()), order.as_str(), by],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The orders no keeper has taken yet, oldest first.
+    pub fn orders(&self) -> Result<Vec<(i64, Order)>, DreamError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, kind FROM dream_orders WHERE taken_at IS NULL ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|r| {
+            let (id, kind) = r?;
+            Ok((id, kind.parse().map_err(DreamError::Parse)?))
+        })
+        .collect()
+    }
+
+    /// The keeper took order `id`, and `said` what came of it.
+    pub fn took(&self, id: i64, said: &str) -> Result<(), DreamError> {
+        self.conn.execute(
+            "UPDATE dream_orders SET taken_at = ?2, said = ?3 WHERE id = ?1 AND taken_at IS NULL",
+            params![id, stamp(Utc::now()), said],
+        )?;
+        Ok(())
+    }
+
+    /// What the keeper said of order `id`, once it took it.
+    pub fn said(&self, id: i64) -> Result<Option<String>, DreamError> {
+        Ok(self
+            .conn
+            .query_row("SELECT said FROM dream_orders WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten())
     }
 
     pub(crate) fn current(&self) -> Result<Option<Current>, DreamError> {

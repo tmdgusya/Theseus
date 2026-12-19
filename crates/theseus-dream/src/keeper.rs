@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 
 use crate::DreamError;
 use crate::anticipate::{Anticipate, NoRehearsal};
+use crate::budget::Allowance;
 use crate::clock::{Clock, NotNow, Refused, next_alarm};
 use crate::config::DreamConfig;
 use crate::habits::Abstract;
@@ -76,6 +77,37 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the sovereign may tell the keeper: `/dream now`, `/dream off`, `/dream on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    Now,
+    Off,
+    On,
+}
+
+impl Order {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Order::Now => "now",
+            Order::Off => "off",
+            Order::On => "on",
+        }
+    }
+}
+
+impl std::str::FromStr for Order {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Order, String> {
+        match s {
+            "now" => Ok(Order::Now),
+            "off" => Ok(Order::Off),
+            "on" => Ok(Order::On),
+            _ => Err(format!("/dream {s}: not now, off or on")),
+        }
     }
 }
 
@@ -160,6 +192,37 @@ impl KeeperHandle {
         let _ = self.act(Utc::now(), Action::On);
     }
 
+    /// `/dream now`, `/dream off` or `/dream on`, from wherever it was given: what came of it,
+    /// in words.
+    pub fn obey(&self, order: Order) -> Result<String, String> {
+        match order {
+            Order::Now => self
+                .dream_now()
+                .map(|()| "Theseus falls asleep; the morning report goes to the night watch".into())
+                .map_err(|e| e.to_string()),
+            Order::Off => {
+                let was = self.clock().vars;
+                self.dream_off();
+                Ok(match (was.off, was.mode) {
+                    (true, _) => "dreaming was already off".into(),
+                    (false, Mode::Dreaming) => {
+                        "dreaming is off; the dream in progress goes to its report".into()
+                    }
+                    (false, Mode::Awake) => "dreaming is off".into(),
+                })
+            }
+            Order::On => {
+                let was = self.clock().vars.off;
+                self.dream_on();
+                Ok(if was {
+                    "dreaming is on".into()
+                } else {
+                    "dreaming was already on".into()
+                })
+            }
+        }
+    }
+
     /// The scheduler as it stands.
     pub fn clock(&self) -> Clock {
         self.shared.lock().clock.clone()
@@ -206,8 +269,8 @@ impl DreamKeeper {
         let last_wake = store.last_wake()?;
         let current = store.current()?;
         if let Some(c) = &current {
-            // A dream keeps the budget it has spent, even if the setting shrank since.
-            constants.cap = constants.cap.max(c.spent);
+            // A dream keeps the cap it fell asleep with, and the budget it has spent.
+            constants.cap = c.cap.max(c.spent);
         }
         let seen = view.finished_after(last_wake.as_deref())?;
         let mut vars = Vars::init(&constants);
@@ -307,7 +370,12 @@ impl DreamKeeper {
 
     /// Ticks until [`KeeperHandle::stop`]: every `dreaming.tick`, and at once when the handle
     /// reports a change.
-    pub async fn run(mut self) -> Result<(), DreamError> {
+    pub async fn run(self) -> Result<(), DreamError> {
+        self.run_with(|_| {}).await
+    }
+
+    /// [`DreamKeeper::run`], telling `heard` what each step did.
+    pub async fn run_with(mut self, mut heard: impl FnMut(&Stepped)) -> Result<(), DreamError> {
         let mut every = tokio::time::interval(self.night.config.tick);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -321,7 +389,7 @@ impl DreamKeeper {
             if self.shared.stop.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            self.step(Utc::now()).await?;
+            heard(&self.step(Utc::now()).await?);
         }
     }
 
@@ -354,7 +422,14 @@ impl DreamKeeper {
                 }
                 inner.clock.apply(Action::Apply)?;
             }
-            if inner.clock.apply(Action::FallAsleep).is_ok() {
+            if inner.clock.enabled(Action::FallAsleep) {
+                // A new dream may spend what is left of the day's dream allowance, and nothing
+                // if it is gone: it goes straight to its report. One that gave way keeps its cap.
+                inner.clock.constants.cap = match self.night.store.current()? {
+                    Some(c) => c.cap.max(c.spent),
+                    None => Allowance::today(&self.night.ledger, &self.night.config)?.left(),
+                };
+                inner.clock.apply(Action::FallAsleep)?;
                 inner.preempt = CancellationToken::new();
             }
             inner.clock.vars.mode == Mode::Dreaming
@@ -375,7 +450,20 @@ impl DreamKeeper {
         };
         let mut current = self.night.open(&canon, now, cap)?;
         loop {
-            let vars = self.shared.lock().clock.vars.clone();
+            // The ledger is the account: once the day's dream allowance or the day's budget is
+            // gone, the sleep's cap shrinks to what it spent and the dream goes to its report.
+            if Allowance::today(&self.night.ledger, &self.night.config)?.exhausted() {
+                let mut inner = self.shared.lock();
+                let spent = inner.clock.vars.spent;
+                if inner.clock.constants.cap > spent {
+                    inner.clock.constants.cap = spent;
+                    current.cap = spent;
+                }
+            }
+            let (vars, cap) = {
+                let inner = self.shared.lock();
+                (inner.clock.vars.clone(), inner.clock.constants.cap)
+            };
             let phase = vars.phase.unwrap_or(Phase::Replay);
             if vars.mode != Mode::Dreaming {
                 return self.gave_way(&mut current, &vars);

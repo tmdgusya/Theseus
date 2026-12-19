@@ -12,6 +12,10 @@
 //!   keel always, waits for the Captain's answer to a petition; a regression rolls back.
 //! - [`lineage`] walks an applied plank back to the dream that proposed it, the rehearsals it
 //!   went through, and the waking executions that motivated it.
+//! - [`rigging`] is what a launcher stamps on a waking run: the procedures in force, declared
+//!   ahead of its scripts, and its role's prompt plank.
+//! - [`RoleAuditor`] is the gate's independent review: a crew role on a model of another
+//!   provider than the candidate's author, asking in an execution of its own.
 //!
 //! This is a crate of its own so that every dependency points one way. theseus-dream is the
 //! scheduler and knows no improvement; theseus-fantasy and theseus-improve stay leaves, and
@@ -19,6 +23,7 @@
 //! that needs all three, and the Shipyard's git and exam plumbing, lives here, in the hull.
 
 mod apply;
+mod audit;
 mod candidate;
 mod lineage;
 mod rehearse;
@@ -26,21 +31,30 @@ mod rehearse;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 
-use theseus_dream::{DreamError, DreamKeeper};
+use theseus_dream::{Cx, DreamError, DreamKeeper};
 use theseus_fantasy::Practice;
 use theseus_improve::{AuditorVerdict, Improvement, Shipyard, Store, procedures};
 use theseus_ledger::PlankSet;
 
 pub use apply::Apply;
+pub use audit::RoleAuditor;
 pub use lineage::{lineage, planks};
 pub use rehearse::Rehearse;
 
+/// What an audit came to: a verdict, or why there is none tonight, and the gates wait.
+pub type Audit = Result<AuditorVerdict, String>;
+
+pub type AuditFuture<'a> = Pin<Box<dyn Future<Output = Result<Audit, DreamError>> + 'a>>;
+
 /// The independent review an improvement's gate needs: a model of another provider than the
-/// one that wrote the candidate (Charter Article 4).
+/// one that wrote the candidate (Charter Article 4). It reviews from the Rehearse phase, so
+/// what it asks is journaled, metered and charged there.
 pub trait Auditor {
-    fn audit(&mut self, imp: &Improvement) -> AuditorVerdict;
+    fn audit<'a>(&'a mut self, cx: &'a mut Cx<'_>, imp: &'a Improvement) -> AuditFuture<'a>;
 }
 
 /// What the night's Rehearse phase and its Apply share.
@@ -77,22 +91,38 @@ pub fn install(keeper: DreamKeeper, wright: Shipwright) -> Result<DreamKeeper, D
         .with_applier(Box::new(Apply(wright))))
 }
 
-/// The rigging in force, as whoever launches a waking execution needs it: the plank-set entries
-/// to stamp beside its own, and the procedures to declare ahead of the script.
+/// The rigging in force for a run of one crew role, as whoever launches its waking executions
+/// needs it: the procedures to declare ahead of every script, the role's prompt where a plank
+/// rewrote it, and the plank-set entries of exactly those, to stamp beside its own.
 pub struct Rigging {
     pub planks: PlankSet,
     pub prelude: String,
+    /// `prompt/<role>` in force: the role's prompt as the plank wrote it.
+    pub prompt: Option<String>,
 }
 
-pub fn rigging(store: &Store) -> theseus_improve::Result<Rigging> {
-    let texts: BTreeMap<String, String> = store
-        .active()?
-        .into_iter()
-        .filter_map(|p| Some((p.name, p.content?)))
-        .collect();
+pub fn rigging(store: &Store, role: &str) -> theseus_improve::Result<Rigging> {
+    let own = format!("prompt/{role}");
+    let mut planks = PlankSet::default();
+    let mut texts = BTreeMap::new();
+    let mut prompt = None;
+    for p in store.active()? {
+        let Some(text) = p.content else {
+            continue;
+        };
+        if p.name == own {
+            prompt = Some(text);
+        } else if p.name.starts_with("procedure/") {
+            texts.insert(p.name.clone(), text);
+        } else {
+            continue;
+        }
+        planks.0.insert(p.name, format!("v{}", p.version));
+    }
     Ok(Rigging {
-        planks: store.active_planks()?,
+        planks,
         prelude: procedures(&texts),
+        prompt,
     })
 }
 
