@@ -33,7 +33,7 @@ theseus:
 | 헌법 Constitution | 철학 → 헌장 → Policy hook + TLA+ 불변식 | Vision ← Principle | Petition으로만 개정 | [charter](../philosophy/charter.md) |
 | 선장 Captain | 경작 루프 7단계, 결정론적 Rust 상태 기계 | Epoch ▸ Voyage | 주기, 자율 수준 | [cultivation-loop](cultivation-loop.md) |
 | 선원 Crew | Dispatcher + 역할(항해사, 정찰, 조선공, 지도제작, 논리학자, 감사관, 전령) | Task | 역할 문서 | [crew-swarm](crew-swarm.md) |
-| 하네스 Harness | `theseus-agent`(루프) + `theseus-ai`(provider-agnostic) | Run (세션 트리의 가지) | 모델, provider | [harness-engine](harness-engine.md) |
+| 하네스 Harness | `theseus-loop`(code mode 루프) + `theseus-script`·`theseus-host`(저널을 거치는 host API) + `theseus-ai`(provider-agnostic) | Run (세션 트리의 가지) | 모델, provider | [harness-engine](harness-engine.md) |
 | 기억 Memory | Canon(OKF+git) · Index(파생) · Ledger(SQLite) | Event, log.md, git commit | 삭제 없이 `superseded_by` | [knowledge-store](knowledge-store.md) |
 | 설계도 Blueprint | `spec/*.tla`, TLC, trace 검증 | Invariant | 명세가 먼저 바뀐다 | [formal-foundation](formal-foundation.md) |
 
@@ -48,7 +48,7 @@ theseus:
 ## 층 사이의 핵심 경로
 
 - **승인**: 사용자 → (Petition) → 철학. Philosophy를 바꾸는 유일한 길이다.
-- **강제**: 헌장 → Policy hook → Crew run의 `before_tool_call` / `prepare_request` / `finish_turn`.
-- **실행**: Captain.Dispatch → Dispatcher → AgentSpec → `theseus-agent` → `theseus-ai` → provider.
+- **강제**: 헌장 → Policy hook → host 호출마다 `before_effect`, turn마다 `prepare_request` / `finish_turn`.
+- **실행**: Captain.Dispatch → Dispatcher → AgentSpec → `theseus-loop` → `theseus-ai` → provider. 모델의 행동은 스크립트로 오고, host 호출은 저널을 거친다.
 - **기록**: Crew → Ledger(proposals) → Captain.Review → **Inscribe → Canon** (유일한 쓰기 경로) → Index 재생성.
 - **증명**: Ledger events → trace 검증 → `spec/*.tla`.

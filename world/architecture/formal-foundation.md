@@ -22,7 +22,8 @@ theseus:
 
 | 모듈 | 형식화 대상 | 헌장 | 상태 |
 |---|---|---|---|
-| `AgentLoop.tla` | `theseus-agent` 루프 (turn, 병렬 tool, steering, 중단, 예산) | 3·5·6조 | ✅ TLC 통과 (기본 모델 2,462 상태, 확장 모델 519,282 상태) |
+| `AgentLoop.tla` | `theseus-loop` 루프 (turn, 결과 짝, steering, 중단, 예산) | 3·5·6조 | ✅ TLC 통과 (기본 모델 2,462 상태, 확장 모델 519,282 상태) |
+| `Journal.tla` | code mode durable 실행: 의도 → 효과 → 결과, 크래시 후 재생, park | 1·3·4·5·6조 | ✅ TLC 통과 (17,821 상태, 변형 4개 검출) |
 | `Canon.tla` | Proposal → 승인 → Inscribe → 검증 | 1·3·4조 | ✅ TLC 통과 (113,940 상태) |
 | `Thread.tla` | 목표 그래프: 고아 금지, 상위가 deprecated되면 하위는 review로 전파 | 2조 | 예정 |
 | `Dispatch.tla` | swarm: DAG 의존성, 동시성 한도, provider fallback, 재시도 | 6조 | 예정 |

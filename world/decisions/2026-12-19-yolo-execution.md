@@ -19,8 +19,8 @@ theseus:
 
 # 실행 환경은 YOLO
 
-- **`yolo` 모드 (기본값)**: `Effect::Read | Propose | Local | External` 모두 확인 없이 바로 실행한다. 샌드박스는 없다.
-- **`guarded` 모드 (선택)**: `Effect::External`(배포, 전송, 결제, 원격 push)만 Petition을 거친다.
+- **`yolo` 모드 (기본값)**: 모든 host 호출(효과 등급 `pure · safe · once`)을 확인 없이 바로 실행한다. 샌드박스는 없다.
+- **`guarded` 모드 (선택)**: `once` 등급(배포, 전송, 결제, 원격 push 같은 비멱등 효과)만 Petition을 거친다.
 - 어느 모드에서든 외부 행동은 실행 전에 Ledger에 intent로 기록되고 TUI Log에 표시된다.
 - Philosophy 승인([헌장 제1조](../philosophy/charter.md))은 권한이 아니라 주권이므로 YOLO의 대상이 아니다.
 - 크래시 뒤에 같은 tool을 조용히 다시 실행하지 않는다. 기록된 의도(intent)만 있고 결과가 없는 call은 `interrupted` 에러 결과로 닫는다(`Ledger.tla` 예정).

@@ -1,56 +1,78 @@
 ---
 type: Design
 title: Harness Engine
-description: Theseus의 근간. provider-agnostic LLM 층, 최소한의 에이전트 루프, 그 위에 헌장을 hook으로 얹는 Crew 런타임으로 이루어진 Rust 하네스.
-status: stable
-tags: [harness, rust, llm, agent-loop, provider-agnostic]
-generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
-verified:
-  - {by: "human:owner", at: "2026-12-19T15:00:00Z"}
+description: Theseus의 근간. provider-agnostic LLM 층 위에 code mode만 있는 루프를 두고, 모든 능력을 저널을 거치는 host API로 제공하는 Rust 엔진.
+status: draft
+tags: [harness, rust, llm, agent-loop, provider-agnostic, codemode, durable]
+generated: {by: "claude-code/opus-5.5", at: "2026-12-19T16:00:00Z"}
 theseus:
   relations:
     - {rel: derived_from, to: ../decisions/2026-12-19-rust-provider-agnostic-harness.md}
+    - {rel: derived_from, to: ../decisions/2026-12-19-codemode-engine.md}
     - {rel: embodies, to: ../philosophy/charter.md}
     - {rel: embodies, to: ../philosophy/ship-of-theseus.md}
+    - {rel: embodies, to: ../philosophy/ariadnes-thread.md}
+    - {rel: embodies, to: ../philosophy/daedalus-blueprint.md}
     - {rel: depends_on, to: knowledge-store.md}
     - {rel: part_of, to: crew-swarm.md}
 ---
 
 # Harness Engine
 
-## 0. 설계 원칙
+모델은 생각하고, 스크립트는 계획을 드러내고, 저널은 일어난 일을 기억한다.
 
-1. **아래층은 Theseus를 모른다.** LLM 층과 에이전트 루프는 범용이다. Canon, 헌장, Crew 같은 개념은 위층에만 있다.
-   [pi](https://github.com/badlogic/pi-mono)의 층 구조(`pi-ai` → `pi-agent-core` → 앱)를 그대로 따른다.
-2. **코어는 작게, 정책은 hook으로.** 루프 자체에는 권한 시스템도 예산도 없다. 모두 hook으로 주입한다.
-   헌장은 코드에 박히지 않고 hook 구현으로 존재한다.
-3. **모델은 판자다.** provider, 모델, API 프로토콜은 런타임에 교체할 수 있다. 세션 도중에 바꿔도 transcript가 이어진다.
-4. **실패는 값이다.** 스트림은 panic하거나 예외를 던지지 않는다. 에러와 중단은 이벤트와 `stop_reason`으로 끝난다.
-5. **모든 것은 이벤트다.** UI, Ledger, 텔레메트리는 같은 이벤트 스트림을 구독한다.
-6. **명세가 먼저다.** 루프의 의미는 [`spec/AgentLoop.tla`](../../spec/AgentLoop.tla)가 정의한다. 이벤트 이름은 명세의 액션 이름과 같다([형식 기반](formal-foundation.md)).
+## 0. 철학에서 도출한 설계 규칙
+
+엔진의 모든 규칙은 세 원리와 헌장에서 나온다. 규칙마다 그것을 지키는 장치를 함께 적는다.
+
+| 원리 | 엔진 규칙 | 장치 |
+|---|---|---|
+| [테세우스의 배](../philosophy/ship-of-theseus.md) | 모델, provider, 스크립트 런타임은 갈아 끼우는 판자다. 정체성은 기록이 잇는다 | `theseus-ai` alias, `ScriptRuntime` trait, append-only transcript와 저널 |
+| | 고치지 않고 덧붙인다 | 커밋된 메시지와 저널 항목은 불변이다. 재시도와 분기는 새 가지로 남긴다 |
+| [아리아드네의 실](../philosophy/ariadnes-thread.md) | 계획은 보이게 한다 | 모델의 행동은 언제나 **스크립트**다. 스크립트가 곧 계획의 기록이다 |
+| | 모든 행동은 실에 매달린다 | Execution은 Run → Task → Voyage에 매달리고, 모든 host 호출은 순번(seq)을 가진다 |
+| | 실은 모델에게도 보인다 | `canon.why(id)`로 Vision까지의 경로를, `thread.task()`로 지금 섬기는 목표를 읽는다 |
+| [다이달로스의 설계도](../philosophy/daedalus-blueprint.md) | 의미론은 명세가 정한다 | 루프는 [`AgentLoop.tla`](../../spec/AgentLoop.tla), durable 실행은 [`Journal.tla`](../../spec/Journal.tla) |
+| | 이벤트 이름은 명세의 액션 이름이다 | `JournalIntent`, `JournalEffect`, `JournalOutcome`, `JournalReplay`, … |
+| | 결정론적 골격, 확률적 판단 | 판단은 모델과 `model.ask`만 한다. 재생, 정책, 예산은 결정론적 코드다 |
+
+헌장 조항은 host API의 모양으로 드러난다.
+
+| 조항 | host API 규칙 |
+|---|---|
+| 제1조 주권 | 철학과 Vision에 닿는 변경은 `petition.ask`로만 한다. 이 호출은 실행을 **내리고**(park) 사용자의 답이 저널에 들어오면 재생으로 이어진다 |
+| 제2조 실 | 고아 실행은 없다. Execution은 Task 없이 만들어지지 않는다. 하위 작업은 `thread.propose`로 등록하고 Navigator가 띄운다 |
+| 제3조 판자 | Canon 쓰기 API는 없다. `canon.propose`만 있다 |
+| 제4조 출처 | 모든 host 호출은 저널에 남는다(누가, 어떤 스크립트의 몇 번째 호출로, 무엇을). Proposal에는 execution과 seq가 출처로 붙는다 |
+| 제5조 정직 | 실행은 `report({status})`로만 끝난다. 상태는 `done · partial · blocked · failed` 넷 중 하나다. 오류는 데이터로 돌아오고 숨겨지지 않는다 |
+| 제6조 절제 | YOLO: 효과를 묻지 않는다. 대신 **효과 전에 의도를 커밋**하고, 비멱등 효과는 크래시가 나도 두 번 일어나지 않는다. 예산은 host 호출과 turn마다 확인한다 |
+| 제7조 형식 | 저널 재생 의미론은 TLC로 검증한 성질을 따른다(§4.6) |
 
 ## 1. Crate 구조
 
 ```
 crates/
-├── theseus-ai        # ≈ pi-ai        provider-agnostic LLM 층
-├── theseus-agent     # ≈ pi-agent-core 범용 에이전트 루프
+├── theseus-ai        # ≈ pi-ai          provider-agnostic LLM 층
+├── theseus-loop      # code mode 루프: 도구는 run 하나
+├── theseus-script    # 스크립트 런타임: TS 타입 제거, QuickJS, 결정론 shim, 자원 한도
+├── theseus-host      # host API: 능력 구현과 효과 등급, .d.ts 생성
+├── theseus-ledger    # SQLite: 세션 트리, executions, journal, tasks, runs, budget
 ├── theseus-canon     # OKF 번들 파싱·검증·쓰기, git
-├── theseus-ledger    # SQLite: 세션 트리, tasks, runs, events, budget
-├── theseus-crew      # Theseus 전용: 역할→에이전트, 헌장 hook, swarm dispatcher
+├── theseus-crew      # 역할 → 에이전트, 헌장 정책, swarm dispatcher
 ├── theseus-captain   # 경작 루프 상태 기계 (결정론적 골격)
 ├── theseus-tui       # ratatui 클라이언트
 └── theseus           # 바이너리: interactive / print·json / rpc 모드
 ```
 
-의존 방향은 아래로만 흐른다. `theseus-ai`와 `theseus-agent`는 다른 프로젝트에서도 쓸 수 있는 독립 라이브러리로 유지한다.
-
 ```
-theseus(bin) ─▶ captain ─▶ crew ─▶ agent ─▶ ai
-                  │          ├────▶ canon
-                  └──────────┴────▶ ledger
+theseus(bin) ─▶ captain ─▶ crew ─▶ loop ─▶ ai
+                  │          │       └───▶ script ◀── host ──▶ canon
+                  └──────────┴───────────────────────────────▶ ledger
         tui ──(이벤트 구독 / RPC)──▶ captain
 ```
+
+`theseus-ai`, `theseus-loop`, `theseus-script`는 Theseus를 모르는 범용 라이브러리로 유지한다.
+Theseus다운 능력은 전부 `theseus-host`에 있다.
 
 ---
 
@@ -183,160 +205,242 @@ provider 고유 옵션은 `opts.extra: Map<ApiId, Value>`로 그대로 통과시
 
 ---
 
-## 3. `theseus-agent` — 범용 에이전트 루프
+## 3. `theseus-loop` — 도구가 하나인 루프
 
-### 3.1 루프
+### 3.1 모델이 보는 것
 
 ```
-prompt(msg) ─▶ [turn]
-   transform_context(messages)          # hook: 가지치기, 주입
-   convert_to_llm(AgentMessage[]) ─▶ Message[]
-   prepare_request(ctx) ─▶ Context      # hook: 요청 직전 재구성 (예산 확인, 모델 교체)
-   ai.stream(...)  ──events──▶ subscribers
-   tool calls?
-     ├ 검증 ─▶ before_tool_call (hook: allow / block{reason} / ask)
-     ├ 실행 (parallel | sequential)
-     └ after_tool_call (hook: 결과 수정, terminate)
-   steering 큐 확인 ─▶ 있으면 다음 turn에 주입
-   finish_turn (hook: continue | end)
-   tool call 없음 + follow-up 큐 ─▶ 다음 turn,  아니면 agent_end
+system   헌장 요약 · 역할 문서 · host API 선언(.d.ts) · 출력 규약
+tools    run(code: string)            ← 이것 하나
+messages transcript (append-only)
 ```
 
-### 3.2 이벤트
+host API 선언은 `theseus-host`의 Rust 정의에서 생성한다. 시스템 프롬프트의 이 접두부는 모든 Crew가 공유하므로 캐시가 잘 맞는다.
+Task 브리핑(Task, `serves` 경로, 관련 Principle)은 첫 user 메시지로 준다.
 
-`AgentStart · AgentEnd · TurnStart · TurnEnd · MessageStart · MessageUpdate(StreamEvent) · MessageEnd ·
-ToolExecutionStart · ToolExecutionUpdate · ToolExecutionEnd`
+### 3.2 Turn
 
-구독자는 `tokio::sync::broadcast`로 이벤트를 받는다.
-**Ledger 기록 구독자는 barrier다**: 이벤트가 영속화되기 전에는 다음 tool을 실행하지 않는다(크래시 복구의 근거).
-
-### 3.3 Tool trait
-
-```rust
-#[async_trait]
-pub trait Tool: Send + Sync {
-    fn spec(&self) -> &ToolSpec;
-    fn label(&self) -> &str;                          // UI 표시용
-    fn mode(&self) -> ExecMode { ExecMode::Parallel } // Sequential이 하나라도 있으면 배치 전체를 순차 실행
-    fn effect(&self) -> Effect;                       // Read | Propose | Local | External
-    async fn execute(&self, call: ToolCallCtx, args: Value,
-                     cancel: CancellationToken, progress: ProgressTx)
-        -> Result<ToolOutput, ToolError>;
-}
-pub struct ToolOutput { pub content: Vec<UserContent>, // LLM이 보는 것
-                        pub details: Value,            // UI·Ledger가 보는 것
-                        pub terminate: bool }
+```
+turn:
+  transform_context(messages)            # hook: 가지치기, 요약 엔트리
+  prepare_request(ctx)                   # hook: 예산 확인, 모델 교체
+  ai.stream(...)  ──events──▶ subscribers
+  run(code) 없음 ─▶ 대화형이면 응답 끝. Crew면 "report로 끝내라"는 SystemNote 후 다음 turn
+  run(code) 있음 ─▶ Execution 생성 ─▶ 스크립트 실행 (§4)
+                    ─▶ ToolResult { return 값, console 출력(잘림), 오류(데이터) }
+  report() 호출됨 ─▶ run 종료
+  steering 큐 ─▶ 다음 turn 앞에 주입
+  finish_turn (hook: continue | end)
 ```
 
-- `Err`는 `is_error: true` 결과로 모델에 전달된다. 에러 텍스트를 성공 결과로 위장하지 않는다.
-- 병렬로 실행해도 `ToolResult`는 **모델이 호출한 순서대로** 한 메시지에 담는다.
-- `Effect`는 pi에는 없는 Theseus 추가분이다. 정책 hook이 tool 이름이 아니라 **효과의 종류**로 판단하게 해 준다.
+- 한 assistant 메시지에 `run`이 여러 개 오면 호출 순서대로 차례로 실행한다. 병렬은 스크립트 안에서 `Promise.all`로 한다.
+- 스크립트의 큰 중간 결과는 스크립트 변수에 머문다. 모델에게 돌아가는 것은 `return` 값과 출력뿐이다.
+  출력이 한도를 넘으면 잘라서 돌려주고, 전문은 Ledger에 두고 참조만 준다.
+- 루프 의미론(turn, 결과 짝, steering, 중단, 예산)은 [`AgentLoop.tla`](../../spec/AgentLoop.tla) 그대로다. 그 명세는 도구가 몇 개든 성립한다.
 
-### 3.4 Transcript와 AgentMessage
+### 3.3 이벤트
 
-```rust
-pub enum AgentMessage {
-    Llm(Message),
-    System(SystemNote),          // 세션 중 운영자 지시, tool 집합 변경 공지
-    Custom(Box<dyn CustomMessage>), // 위층 정의: WorldNotice, PetitionAnswer, BudgetWarning …
-}
-```
+루프: `AgentStart · AgentEnd · TurnStart · TurnEnd · MessageStart · MessageUpdate · MessageEnd · ToolExecutionStart · ToolExecutionEnd`
 
-`convert_to_llm`이 Custom을 LLM이 이해하는 형태로 낮추거나 걸러낸다.
-시스템 프롬프트 변경도 **transcript에 추가하는 메시지**로 표현한다. 앞부분을 고치지 않으므로 append-only와 캐시가 함께 유지된다.
+실행: `ExecutionStart · JournalIntent · JournalEffect · JournalOutcome · JournalReplay · JournalInterrupted · ExecutionParked · ExecutionEnd · ExecutionDiverged`
 
-### 3.5 Steering과 Follow-up
+모든 이벤트는 serde enum이고 `tokio::sync::broadcast`로 퍼진다. **Ledger 구독자는 barrier다.** 커밋이 끝나기 전에는 다음 효과를 내지 않는다.
 
-- `steer(msg)`: 진행 중인 run에 끼어든다. 현재 turn의 tool들이 끝난 뒤 다음 LLM 호출 전에 주입된다. TUI에서 사용자가 작업 중인 Crew에게 말을 걸 때 쓴다.
-- `follow_up(msg)`: run이 멈출 차례일 때 이어서 돌린다.
-- 모드는 `OneAtATime | All`.
+### 3.4 Transcript와 세션 트리
 
-### 3.6 세션 = 트리
-
-세션은 **부모 포인터를 가진 엔트리들의 append-only 트리**다(Ledger `session_entries(id, parent_id, kind, payload)`).
-분기(branch)는 과거 엔트리에서 새 자식을 다는 것일 뿐이다. 되감기, 다른 모델로 재시도, A/B 비교가 모두 공짜로 따라온다.
-JSONL로 내보내고 가져올 수 있다.
+- `AgentMessage = Llm(Message) | System(SystemNote) | Custom(..)`. 시스템 지시 변경도 transcript에 덧붙이는 메시지로 표현한다.
+- 세션은 부모 포인터를 가진 엔트리의 append-only 트리다(Ledger `session_entries`). 되감기, 다른 모델로 재시도, 분기는 새 가지를 다는 일이다.
+- 사용자는 큰 모델을 쓴다. 도구 호출이 약한 모델을 위한 대체 경로(코드 블록 파싱 등)는 두지 않는다.
 
 ---
 
-## 4. `theseus-crew` — 헌장을 hook으로
+## 4. `theseus-script` + `theseus-host` — 스크립트와 저널
 
-아래 두 층 위에서 Theseus다운 것을 만든다. 모두 `theseus-agent`의 hook과 Tool로 구현한다.
+### 4.1 실행 파이프라인
 
-### 4.1 AgentSpec ← Crew Role 문서
+```
+code(TS) ─▶ 타입 제거(oxc) ─▶ QuickJS 컨텍스트(새로)
+          ─▶ 결정론 shim 설치 ─▶ host API 바인딩 ─▶ 실행 ─▶ return / report / 오류
+```
+
+- **런타임**: `rquickjs`. 실행마다 새 Runtime. 메모리 한도, 스택 한도, 인터럽트로 시간 한도를 건다.
+  격리가 더 필요해지면 `ScriptRuntime` trait 뒤에서 `hyperlight-js`(마이크로 VM 속 QuickJS)로 바꾼다.
+- **YOLO**: 샌드박스는 권한을 막는 장치가 아니다. 실행 매체일 뿐이다. 능력은 host API로 들어오고, host API는 사용자 권한으로 실행된다.
+- **결정론 shim**: `Date.now`, `new Date()`, `Math.random`, `crypto.getRandomValues`는 저널을 거치는 host 호출로 바꾼다.
+  타이머는 `sleep()` host 호출뿐이다. `fetch`, `require`, `process`는 없다. 그래서 같은 스크립트와 같은 저널은 같은 실행을 만든다.
+- **실행 사이 상태**: 인터프리터 상태는 실행이 끝나면 버린다. 이어 가야 할 값은 `memo`에 둔다. 상태는 전부 Ledger에 있다.
+
+### 4.2 host API
+
+모델이 보는 선언의 골격이다. 함수마다 **효과 등급**이 붙는다(§4.3).
+
+```ts
+declare const canon: {
+  read(id: ConceptId): Promise<Concept>;                              // pure
+  search(q: string, o?: { kind?: string; limit?: number }): Promise<Hit[]>; // pure
+  related(id: ConceptId, rel?: Rel): Promise<Edge[]>;                 // pure
+  why(id: ConceptId): Promise<ThreadPath>;                            // pure  실을 따라 Vision까지
+  history(id: ConceptId): Promise<Plank[]>;                           // pure  판자 교체 기록
+  propose(change: Change, rationale: string): Promise<ProposalId>;    // safe  쓰기는 없다
+};
+declare const thread: {
+  task(): Promise<Task>;                                              // pure  지금 섬기는 Task와 경로
+  propose(task: NewTask): Promise<TaskId>;                            // safe  하위 작업 등록
+};
+declare const fs: {
+  read(path: string): Promise<string>;                                // pure
+  list(glob: string): Promise<string[]>;                              // pure
+  write(path: string, text: string): Promise<void>;                   // safe
+  edit(path: string, edits: Edit[]): Promise<void>;                   // once
+};
+declare function sh(cmd: string, o?: { cwd?: string; timeout?: number; idempotent?: boolean }): Promise<ShResult>; // once (idempotent면 safe)
+declare const web: {
+  fetch(url: string): Promise<Page>;                                  // pure
+  search(q: string): Promise<Hit[]>;                                  // pure
+};
+declare const model: {
+  ask<T>(alias: Alias, prompt: string, schema?: JsonSchema): Promise<T>; // pure  도구 없는 판단 호출
+};
+declare const memo: { get<T>(k: string): Promise<T | undefined>; set(k: string, v: unknown): Promise<void> }; // pure / safe
+declare const budget: { remaining(): Promise<Budget> };              // pure
+declare const petition: { ask(p: Petition): Promise<Answer> };       // park  주권자의 결정
+declare function report(r: { status: "done" | "partial" | "blocked" | "failed";
+                             summary: string; evidence?: Ref[] }): never; // 실행 종결
+```
+
+역할에 따라 바인딩되는 이름공간이 다르다(Scout는 `fs.write`와 `sh`가 없다 등). 바인딩되지 않은 이름은 선언에도 나타나지 않는다.
+
+`model.ask`는 Crew가 아니라 도구 없는 판단 한 번이다. 목록을 돌며 싼 모델로 분류할 때처럼 스크립트 안에서 판단이 필요할 때 쓴다.
+Crew가 Crew를 직접 부르지는 않는다. 하위 작업은 `thread.propose`로 남기고 Dispatcher가 띄운다.
+
+### 4.3 효과 등급과 저널
+
+모든 host 호출은 다음 순서를 따른다.
+
+```
+seq 배정 ─▶ before_effect(정책) ─▶ JournalIntent 커밋 ─▶ 효과 ─▶ JournalOutcome 커밋 ─▶ 스크립트에 결과
+```
+
+| 등급 | 뜻 | 재개할 때 의도만 있고 결과가 없으면 |
+|---|---|---|
+| `pure` | 읽기 | 다시 실행한다 |
+| `safe` | 멱등 효과 (같은 키로 두 번 해도 같다) | 다시 실행한다. 멱등 키는 `(execution_id, seq)` |
+| `once` | 비멱등 외부 효과 | **다시 하지 않는다.** 스크립트에 `Interrupted` 오류를 던진다. 상태를 확인하고 다시 할지는 모델이 판단한다 |
+| `park` | 주권자의 답을 기다린다 | 실행을 내린다. 답이 저널에 커밋되면 재생으로 이어진다 |
+
+Ledger 테이블:
+
+```sql
+executions(id, run_id, turn, code, code_hash, status, started_at, ended_at)
+journal(execution_id, seq, fn, args_hash, grade, state /* intent|done */, result, at,
+        PRIMARY KEY (execution_id, seq))
+```
+
+### 4.4 재개와 재생
+
+1. 프로세스가 다시 뜨면 `running`이나 `parked`(답 도착)인 Execution을 찾는다.
+2. 같은 `code`를 새 런타임에서 처음부터 돌린다.
+3. host 호출이 나올 때마다 같은 seq의 저널을 본다.
+   - 결과가 있으면 효과 없이 기록을 돌려준다(`JournalReplay`).
+   - 의도만 있으면 등급표대로 처리한다.
+   - 없으면 새로 실행한다.
+4. **발산 검사**: 재생 중 호출의 `(fn, args_hash)`가 저널과 다르면 `ExecutionDiverged`로 멈추고, 오류를 데이터로 모델에게 돌려준다. 저널은 고치지 않는다.
+
+`Promise.all`처럼 호출이 동시에 나가면, 순번은 **호출을 낸 순서**로 매기고 결과가 **도착한 순서**도 저널에 남긴다. 재생할 때는 같은 순서로 결과를 넘긴다.
+(이 동시성 확장은 아직 명세 밖이다. [미결 질문 F4](../open-questions.md).)
+
+### 4.5 정책 hook
+
+루프 hook(`transform_context`, `prepare_request`, `finish_turn`)에 더해, 정책은 **host 호출마다** 걸린다.
+
+```rust
+pub trait Policy: Send + Sync {
+    fn before_effect(&self, call: &HostCall, grade: Grade, ctx: &RunCtx) -> Decision; // Allow | Park(Petition) | Deny(reason)
+    fn after_effect(&self, call: &HostCall, outcome: &Outcome, ctx: &RunCtx);
+}
+```
+
+| 정책 | 동작 |
+|---|---|
+| 주권 (제1조) | Philosophy, Vision을 건드리는 `canon.propose`는 `Park(Petition)`으로 바꾼다 |
+| YOLO (제6조, 기본) | 그 밖의 모든 호출은 `Allow`. 묻지 않는다 |
+| guarded (제6조, 선택) | `once` 등급만 `Park(Petition)` |
+| 예산 (제6조) | 남은 예산이 없으면 `Deny`. 스크립트는 오류를 받고, 모델은 `report({status: "partial"})`로 끝낸다 |
+
+CodeAct처럼 코드 블록 전체를 한 번에 승인하는 방식이 아니다. 호출 하나하나가 정책과 저널을 지난다.
+
+### 4.6 명세가 보장하는 것
+
+[`spec/Journal.tla`](../../spec/Journal.tla)는 다음 상황을 전부 탐색한다.
+- 크래시가 최대 3번, 아무 지점에서나 난다.
+- 주권자는 아무 답이나 준다.
+- 결과 값도 아무것이나 나온다.
+
+이 공간 전체에서 아래 성질을 증명한다. 17,821개 상태를 검사했고, 일부러 버그를 넣은 변형 네 개는 모두 해당 성질이 잡아냈다.
+
+| 성질 | 뜻 | 조항 |
+|---|---|---|
+| `OnceAtMostOnce` | 비멱등 외부 효과는 크래시가 몇 번 나도 최대 한 번 | 6 |
+| `IntentBeforeEffect` | 효과보다 의도가 먼저 기록된다 | 4·6 |
+| `ReplayConsistent` | 재생된 스크립트는 저널과 같은 결과를 본다 | 3 |
+| `RetryableNeverInterrupted` | `pure`·`safe`는 중단을 보지 않는다 | 5 |
+| `ParkHasNoEffect` | 주권자의 답은 효과가 아니라 사람이 만든다 | 1 |
+| `DoneIsComplete` | 끝난 실행의 모든 호출에는 결과가 있다 | 5 |
+| `JournalAppendOnly` | 커밋된 결과는 바뀌지 않는다 | 3 |
+| `Terminates` | 크래시가 유한하고 주권자가 언젠가 답하면 실행은 끝난다 | — |
+
+---
+
+## 5. `theseus-crew` — 역할, 정책, swarm
 
 ```rust
 pub struct AgentSpec {
-    pub role: RoleId,                   // world/crew/*.md 또는 기본 역할
-    pub model: ModelAlias,              // "deep" | "fast" | ... → 설정에서 provider/model로 해석
-    pub fallback: Vec<ModelAlias>,      // provider 장애·거절 시 다음 후보
+    pub role: RoleId,               // world/crew/*.md 또는 기본 역할
+    pub model: ModelAlias,          // "deep" | "fast" | ... → 설정에서 provider/model로
+    pub fallback: Vec<ModelAlias>,  // provider 장애·거절 시 다음 후보
     pub thinking: ThinkingLevel,
-    pub tools: Vec<ToolId>,             // 역할 문서의 capabilities
-    pub scope: ReadScope,               // Canon에서 읽을 수 있는 경로
-    pub budget: Budget,                 // tokens / cost / wall-time / turns
+    pub host: HostGrant,            // 바인딩할 host 이름공간과 함수
+    pub scope: ReadScope,           // Canon에서 읽을 수 있는 경로
+    pub budget: Budget,             // tokens / cost / wall-time / turns / host 호출 수
 }
 ```
 
-시스템 프롬프트는 짧게 유지한다(pi 철학). 구성은 **헌장 요약 + 역할 문서 + 출력 규약**이다.
-Task 브리핑(Task, `serves` 경로, 관련 Principle, 관련 개념)은 첫 user 메시지로 준다.
-고정 접두부는 모든 Crew가 공유해서 캐시가 잘 맞게 한다.
+| 역할 | host 이름공간 |
+|---|---|
+| Cartographer | `canon`, `thread`, `model`, `memo` |
+| Scout | `canon`(읽기), `web`, `fs.read/list`, `model` |
+| Shipwright | `canon`, `fs`, `sh`, `model` |
+| Navigator | `canon`, `thread`, `budget` |
+| Auditor | `canon`, `fs.read/list`, `sh`(테스트 실행), `model` |
+| Herald | `canon`(읽기), `thread.task` |
+| Logician | `canon`, `fs`, `sh`(TLC, Apalache) |
 
-### 4.2 헌장 hook
+모든 역할에 `report`와 `budget.remaining`이 있다. `petition`은 Captain과 Navigator만 갖는다. 다른 Crew의 주권 문제는 정책이 `Park`로 바꾼다.
 
-| 헌장 | hook | 동작 |
-|---|---|---|
-| 제1조 주권 | `before_tool_call` | Philosophy·Vision을 건드리는 Proposal은 항상 `Ask` → Petition 생성 → run은 `AwaitingApproval`로 정지(영속화) → 사용자 응답 시 재개 |
-| 제3·4조 판자·출처 | Tool 설계 | Crew에게 Canon **쓰기 tool은 없다.** `canon.read / canon.search / canon.propose`만 준다. propose는 Ledger `proposals`에 들어간다 |
-| 제6조 절제 | `before_tool_call` | `yolo` 모드(기본값): 모든 Effect를 `Allow`. `guarded` 모드: `Effect::External`만 `Ask`. 어느 쪽이든 실행 전에 intent를 Ledger에 기록 |
-| 제6조 절제 | `prepare_request` / `finish_turn` | 누적 `Usage.cost`가 예산을 넘으면 경고 SystemNote를 주입하고, 한도에 이르면 `End` |
-| 제5조 정직 | `submit_result` tool | 결과를 `done / partial / blocked / failed` 중 하나로 반드시 보고하게 한다(strict schema). 이 tool이 `terminate` |
+- **Swarm**: Task DAG → `JoinSet` + `Semaphore`. Crew run 하나는 독립된 루프 인스턴스 하나다.
+- **fallback**: `Error`나 `Refusal`이면 `fallback` alias로 같은 세션 트리의 새 가지에서 재시도한다. 저널은 새 Execution으로 시작한다.
+- **Auditor 독립성**: Review run은 생성 run과 다른 provider나 모델을 쓰도록 alias 정책으로 강제할 수 있다(제4조).
 
-정책은 `Policy` trait 하나로 추상화한다: `fn decide(&self, call, effect, autonomy) -> Allow | Ask(Petition) | Deny(reason)`.
-
-### 4.3 Swarm dispatcher
-
-- Task DAG → `tokio::task::JoinSet` + `Semaphore`(동시 실행 수 한도). Crew run 하나는 독립된 `Agent` 인스턴스 하나다.
-- **sub-agent는 1급 기능이다.** pi는 의도적으로 빼지만, Theseus는 swarm이 존재 이유이므로 넣는다.
-  다만 Crew가 Crew를 직접 부르지는 않는다. 하위 작업은 Navigator가 Task로 등록하고 Dispatcher가 띄운다. 그래서 모든 실이 Ledger에 남는다.
-- provider fallback: `Error`(429 소진, 5xx) 또는 `Refusal`이면 `fallback` alias로 **같은 세션 트리의 새 가지**에서 재시도한다.
-- Auditor 독립성: Review run은 생성 run과 **다른 provider 또는 모델**을 쓰도록 alias 정책으로 강제할 수 있다(헌장 제4조를 모델 수준에서 구현).
-
-### 4.4 Tool 집합 (최소)
-
-| Tool | Effect | 기본 부여 |
-|---|---|---|
-| `canon.read`, `canon.search`, `canon.thread(id)` | Read | 전 역할 |
-| `canon.propose(diff, rationale)` | Propose | 전 역할 |
-| `fs.read`, `fs.edit`, `fs.write` | Local | Shipwright (작업 디렉터리로 한정) |
-| `bash` | Local | Shipwright. 샌드박스 없이 실행([YOLO 결정](../decisions/2026-12-19-yolo-execution.md)) |
-| `web.fetch`, `web.search` | Read | Scout (provider 내장 도구가 있으면 그것을, 없으면 자체 구현) |
-| `submit_result` | — | 전 역할, 종료용 |
-
-pi처럼 tool은 적게, 설명은 짧게 둔다. 외부 시스템 연동은 CLI와 README 조합으로 하고, MCP는 나중에 어댑터 Tool로 붙인다.
-
----
-
-## 5. 실행 모드와 프로세스
+## 6. 실행 모드
 
 | 모드 | 용도 |
 |---|---|
-| `theseus` (interactive) | TUI. 내부적으로 captain + TUI를 한 프로세스에서 실행 |
-| `theseus --print` / `--json` | 한 번 실행하고 종료. 스크립트와 CI용. JSON 모드는 이벤트 스트림을 그대로 출력 |
-| `theseus rpc` | stdio JSON-RPC. TUI를 분리하거나 에디터와 통합할 때 |
+| `theseus` (interactive) | TUI. captain과 TUI를 한 프로세스에서 실행 |
+| `theseus --print` / `--json` | 한 번 실행하고 종료. JSON 모드는 이벤트 스트림을 그대로 출력 |
+| `theseus rpc` | stdio JSON-RPC. TUI 분리, 에디터 통합 |
 
-이벤트 enum이 전부 serde이므로 세 모드는 같은 코어 위의 얇은 껍데기다.
+## 7. 테스트 전략
 
-## 6. 테스트 전략
+- **mock provider**: 정해 둔 스크립트를 내는 가짜 모델로 루프, 정책, 저널을 결정론적으로 테스트한다.
+- **크래시 주입**: 각 seq의 의도 커밋 직후, 효과 직후, 결과 커밋 직후에 프로세스를 죽이고 재개한다. 그 결과가 `Journal.tla`의 성질을 지키는지 검사한다.
+- **trace 검증**: 실제 실행의 이벤트 열이 명세의 행동인지 검사한다. TLC 반례는 그대로 회귀 테스트가 된다.
+- **Api 계약 테스트**: Api 어댑터마다 같은 시나리오(텍스트, thinking, run 호출, 중단, 오류, 핸드오프)를 통과해야 한다.
 
-- **`mock` provider**: 스크립트로 정의한 `StreamEvent` 시퀀스를 재생한다. 루프, hook, 헌장 정책을 결정론적으로 테스트한다.
-- **녹화와 재생**: 실제 provider 응답을 세션 트리 그대로 저장한 뒤 회귀 테스트로 재생한다.
-- **명세 trace 검증**: 테스트와 실제 실행의 이벤트 열이 `spec/*.tla`의 행동인지 검사한다. TLC 반례는 그대로 mock 회귀 테스트가 된다.
-- **Api 계약 테스트**: Api 어댑터마다 같은 시나리오(텍스트, thinking, 병렬 tool, 중단, 에러, 핸드오프)를 통과해야 한다. 실제 호출은 opt-in 플래그 뒤에 둔다.
+## 8. 구현 순서
 
-## 7. 구현 순서 제안
-
-1. `theseus-ai`: 타입, `openai-completions` + `anthropic-messages` 두 Api, mock, 카탈로그, alias
-2. `theseus-agent`: 루프, 이벤트, Tool trait, steering, 세션 트리(메모리)
-3. `theseus --print`: 최소 CLI로 1·2층을 실제로 검증
-4. `theseus-ledger`, `theseus-canon` 최소판 → `theseus-crew`(헌장 hook, dispatcher)
-5. `theseus-captain` + `theseus-tui`
+1. `theseus-ai`: 타입, `anthropic-messages` + `openai-completions`, mock, 카탈로그, alias
+2. `theseus-script`: oxc 타입 제거, rquickjs 실행, 결정론 shim, 자원 한도
+3. `theseus-ledger`(executions, journal) + `theseus-host` 최소판(`fs`, `sh`, `report`, `memo`)
+4. `theseus-loop` + `theseus --print`: 실제 모델로 스크립트가 도는 것을 확인
+5. 크래시 주입 테스트를 `Journal.tla` 성질에 맞춰 통과시킨다
+6. `theseus-canon` → `theseus-crew` → `theseus-captain` → `theseus-tui`
