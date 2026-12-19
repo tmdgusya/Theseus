@@ -1,0 +1,38 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+(spec/Fantasy.tla with Generate's anchor drawn from Ids(execs) instead of WakingIds)
+Error: Invariant AnchorIsReal is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ imps = <<>>
+/\ fants = <<>>
+/\ execs = <<>>
+/\ knowledge = {}
+
+State 2: <WakingRun line 43, col 3 to line 45, col 41 of module Fantasy>
+/\ imps = <<>>
+/\ fants = <<>>
+/\ execs = <<[origin |-> "waking", fant |-> 0]>>
+/\ knowledge = {}
+
+State 3: <Propose line 91, col 3 to line 94, col 42 of module Fantasy>
+/\ imps = <<[motivatedBy |-> {1}, practice |-> {}, gate |-> {}, applied |-> FALSE]>>
+/\ fants = <<>>
+/\ execs = <<[origin |-> "waking", fant |-> 0]>>
+/\ knowledge = {}
+
+State 4: <GateRun line 98, col 3 to line 103, col 35 of module Fantasy>
+/\ imps = <<[motivatedBy |-> {1}, practice |-> {}, gate |-> {2}, applied |-> FALSE]>>
+/\ fants = <<>>
+/\ execs = <<[origin |-> "waking", fant |-> 0], [origin |-> "gate", fant |-> 0]>>
+/\ knowledge = {}
+
+State 5: <Generate line 49, col 3 to line 52, col 41 of module Fantasy>
+/\ imps = <<[motivatedBy |-> {1}, practice |-> {}, gate |-> {2}, applied |-> FALSE]>>
+/\ fants = <<[status |-> "born", anchor |-> 2, refOk |-> FALSE, emptyFails |-> FALSE]>>
+/\ execs = <<[origin |-> "waking", fant |-> 0], [origin |-> "gate", fant |-> 0]>>
+/\ knowledge = {}
+
+3883 states generated, 2908 distinct states found, 2641 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 11 (minimum is 0, the maximum 31 and the 95th percentile is 31).
+Finished in 00s at (2026-12-19 19:14:12)
