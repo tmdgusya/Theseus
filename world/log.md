@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Decision: 미결 질문 L1(일지의 밀도)은 추천안 채택. [항해일지 §7](architecture/logbook.md).
+
 - Creation: [항해일지](architecture/logbook.md)와 결정 [Theseus는 항해일지를 쓴다](decisions/2026-12-19-logbook.md). 출처 인용 의무, 엔진이 찍는 서명과 꿈 표시(☾), 정정은 덧붙이기, 당직이 끝나면 Canon에 봉인. host API `log`, 온톨로지 `Logbook`, TUI 일지 뷰. `spec/Logbook.tla` TLC 통과, 변형 6개 검출. 미결 질문 L1 추가.
 
 - Verification: 결정 [공상 과제는 현실에 닻을 내린다](decisions/2026-12-19-fantasy-tasks.md)를 사용자가 승인, stable로.
