@@ -304,6 +304,11 @@ declare const model: {
 declare const memo: { get<T>(k: string): Promise<T | undefined>; set(k: string, v: unknown): Promise<void> }; // pure / safe
 declare const budget: { remaining(): Promise<Budget> };              // pure
 declare const petition: { ask(p: Petition): Promise<Answer> };       // park  주권자의 결정
+declare const log: {                                                  // safe  항해일지
+  write(e: { kind: "position" | "event" | "decision" | "weather" | "note";
+           text: string; cites: Ref[] }): Promise<EntryId>;   // 출처 없으면 거절
+  correct(of: EntryId, e: { text: string; cites: Ref[] }): Promise<EntryId>;  // 원본은 그대로
+};
 declare function report(r: { status: "done" | "partial" | "blocked" | "failed";
                              summary: string; evidence?: Ref[] }): never; // 실행 종결
 ```
@@ -417,7 +422,7 @@ pub struct AgentSpec {
 | Herald | `canon`(읽기), `thread.task` |
 | Logician | `canon`, `fs`, `sh`(TLC, Apalache) |
 
-모든 역할에 `report`와 `budget.remaining`이 있다. `petition`은 Captain과 Navigator만 갖는다. 다른 Crew의 주권 문제는 정책이 `Park`로 바꾼다.
+모든 역할에 `report`, `budget.remaining`, `log`가 있다. 일지 항목의 서명은 엔진이 역할과 모델 alias로 찍는다([항해일지](logbook.md)). `petition`은 Captain과 Navigator만 갖는다. 다른 Crew의 주권 문제는 정책이 `Park`로 바꾼다.
 
 - **Swarm**: Task DAG → `JoinSet` + `Semaphore`. Crew run 하나는 독립된 루프 인스턴스 하나다.
 - **fallback**: `Error`나 `Refusal`이면 `fallback` alias로 같은 세션 트리의 새 가지에서 재시도한다. 저널은 새 Execution으로 시작한다.

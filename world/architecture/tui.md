@@ -47,7 +47,7 @@ TUI의 목적은 두 가지다. 사용자가 **세계관이 자라는 모습을 
 | **World** | Philosophy, Ontology(Kind 트리, 인스턴스), 개념 상세와 관계. 개념 사이를 관계로 이동한다 |
 | **Thread** | Vision ▸ Epoch ▸ Voyage 트리, 진척, 끊어진 실, Risk 표시 |
 | **Deck** | Ledger: 실행 중인 Crew, Task 큐, Proposal 검토 대기, 예산 |
-| **Log** | 이벤트 타임라인과 Canon 변경 기록. git diff를 판자 교체로 보여준다 |
+| **일지** | [항해일지](logbook.md): 당직별(☀ 낮 · ☾ 밤) 항목. 인용에서 `Enter`로 `theseus why` 사슬을 펼친다. Canon 변경 기록과 git diff(판자 교체)도 여기서 본다 |
 | **Console** | 하단 상시 대화창. 자연어로 구상하고 명령한다 |
 
 ## 상호작용

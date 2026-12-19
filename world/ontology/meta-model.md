@@ -52,6 +52,7 @@ OKF에는 정해진 `type` 목록이 없다. Theseus는 아래 **핵심 타입**
 | `Retrospective` | Voyage나 Epoch를 마친 뒤의 회고 | `outcome` |
 | `Crew Role` | Crew 역할 정의 | `capabilities`, `reads`, `writes` |
 | `Procedure` | 성공한 스크립트를 승격한 절차. 스크립트에서 host 함수처럼 부른다(삭구) | `signature`, `grade`, `derived_from_runs`, `eval` |
+| `Logbook` | 봉인된 하루의 항해일지. 당직별 항목, 모든 항목은 출처를 인용 | `date`, `watches`, `sealed_at` |
 | `Dream` | 꿈 한 번의 기록이자 아침 보고서. 소화한 경험, 새 지식, 반영 대기, 끊긴 일 | `window`, `spent`, `digested_runs`, `outcome` |
 | `Improvement` | Theseus 자신에 대한 변경. 층(`rigging · hull · keel`)과 관문 결과를 가진다 | `layer`, `gates`, `metrics_before`, `metrics_after`, `motivated_by`(실제 실행), `practice_evidence`(공상), `gate_evidence`(시험 실행) |
 

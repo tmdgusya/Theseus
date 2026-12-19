@@ -2,6 +2,8 @@
 
 ## 2026-12-19
 
+- Creation: [항해일지](architecture/logbook.md)와 결정 [Theseus는 항해일지를 쓴다](decisions/2026-12-19-logbook.md). 출처 인용 의무, 엔진이 찍는 서명과 꿈 표시(☾), 정정은 덧붙이기, 당직이 끝나면 Canon에 봉인. host API `log`, 온톨로지 `Logbook`, TUI 일지 뷰. `spec/Logbook.tla` TLC 통과, 변형 6개 검출. 미결 질문 L1 추가.
+
 - Verification: 결정 [공상 과제는 현실에 닻을 내린다](decisions/2026-12-19-fantasy-tasks.md)를 사용자가 승인, stable로.
 
 - Creation: [공상 과제와 계보](architecture/fantasy-tasks.md)와 결정(draft). 철학팀(배·실·설계도·비판자) 네 명의 독립 제안을 종합. 실행의 기원 `origin`(waking/dream/gate)과 판자 벡터 `plank_set`을 Ledger에 추가, Improvement에 `motivated_by`·`practice_evidence`·`gate_evidence` 분리, `theseus why`. `spec/Fantasy.tla` TLC 통과, 변형 8개 검출. D2 해결, D3 추가.
