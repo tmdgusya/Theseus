@@ -159,6 +159,7 @@ impl Assembler {
             BlockKind::Text => (
                 AssistantContent::Text {
                     text: String::new(),
+                    opaque: None,
                 },
                 StreamEvent::TextStart { index },
             ),
@@ -199,7 +200,7 @@ impl Assembler {
         };
         let index = open.index;
         let event = match &mut self.message.content[index] {
-            AssistantContent::Text { text } => {
+            AssistantContent::Text { text, .. } => {
                 text.push_str(delta);
                 StreamEvent::TextDelta {
                     index,
@@ -232,7 +233,7 @@ impl Assembler {
             return "";
         };
         match &self.message.content[open.index] {
-            AssistantContent::Text { text } | AssistantContent::Thinking { text, .. } => text,
+            AssistantContent::Text { text, .. } | AssistantContent::Thinking { text, .. } => text,
             AssistantContent::ToolCall(_) => "",
         }
     }
@@ -242,9 +243,9 @@ impl Assembler {
             return;
         };
         match &mut self.message.content[open.index] {
-            AssistantContent::Thinking { opaque, .. }
+            AssistantContent::Text { opaque, .. }
+            | AssistantContent::Thinking { opaque, .. }
             | AssistantContent::ToolCall(ToolCall { opaque, .. }) => *opaque = Some(value),
-            AssistantContent::Text { .. } => {}
         }
     }
 
@@ -273,7 +274,7 @@ impl Assembler {
             index, raw_args, ..
         } = self.open.remove(position);
         let event = match &mut self.message.content[index] {
-            AssistantContent::Text { text } => StreamEvent::TextEnd {
+            AssistantContent::Text { text, .. } => StreamEvent::TextEnd {
                 index,
                 text: text.clone(),
             },

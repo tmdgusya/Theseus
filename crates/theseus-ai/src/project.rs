@@ -16,12 +16,13 @@ use crate::types::{
 
 /// An assistant block as the target model should see it.
 pub(crate) enum Replay<'a> {
-    Text(Cow<'a, str>),
-    /// Same provider, api and model: hand back the producing api's data untouched.
-    Thinking {
-        text: &'a str,
-        opaque: &'a Value,
+    Text {
+        text: Cow<'a, str>,
+        /// As for thinking: only for the model that wrote the text.
+        opaque: Option<&'a Value>,
     },
+    /// Same provider, api and model: hand back the producing api's data untouched.
+    Thinking { text: &'a str, opaque: &'a Value },
     ToolCall {
         id: String,
         call: &'a ToolCall,
@@ -52,16 +53,22 @@ pub(crate) fn assistant_blocks<'a>(
         .content
         .iter()
         .filter_map(|block| match block {
-            AssistantContent::Text { text } if text.is_empty() => None,
-            AssistantContent::Text { text } => Some(Replay::Text(Cow::Borrowed(text))),
+            AssistantContent::Text { text, opaque } => {
+                let opaque = opaque.as_ref().filter(|_| same_model);
+                (!text.is_empty() || opaque.is_some()).then_some(Replay::Text {
+                    text: Cow::Borrowed(text),
+                    opaque,
+                })
+            }
             AssistantContent::Thinking {
                 text,
                 opaque: Some(opaque),
             } if same_model => Some(Replay::Thinking { text, opaque }),
             AssistantContent::Thinking { text, .. } if text.trim().is_empty() => None,
-            AssistantContent::Thinking { text, .. } => Some(Replay::Text(Cow::Owned(format!(
-                "<thinking>\n{text}\n</thinking>"
-            )))),
+            AssistantContent::Thinking { text, .. } => Some(Replay::Text {
+                text: Cow::Owned(format!("<thinking>\n{text}\n</thinking>")),
+                opaque: None,
+            }),
             AssistantContent::ToolCall(call) => Some(Replay::ToolCall {
                 id: tool_id(&call.id.0),
                 call,

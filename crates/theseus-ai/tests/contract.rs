@@ -42,7 +42,10 @@ fn usage() -> Usage {
 }
 
 fn text(text: &str) -> AssistantContent {
-    AssistantContent::Text { text: text.into() }
+    AssistantContent::Text {
+        text: text.into(),
+        opaque: None,
+    }
 }
 
 fn run_call() -> ToolCall {

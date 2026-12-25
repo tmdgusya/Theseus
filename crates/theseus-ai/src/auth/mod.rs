@@ -4,7 +4,7 @@
 //! into [`Access`] for one request. The rules are `spec/Connection.tla`: a stored credential owns
 //! its provider, and the environment is read only when nothing is stored.
 
-mod aws;
+pub(crate) mod aws;
 mod gcp;
 
 use std::collections::BTreeMap;
@@ -165,15 +165,22 @@ impl Keyring {
                 .entry("x-goog-user-project".into())
                 .or_insert(project);
         }
+        let mut vars: BTreeMap<String, String> = endpoint
+            .vars
+            .iter()
+            .filter_map(|name| Some((name.clone(), self.var(name)?)))
+            .collect();
+        // An adapter reads no files, so a region kept in an AWS profile reaches it as a setting.
+        if let Auth::Aws(_) = &endpoint.auth
+            && let Some(region) = aws::profile_region(&*self.env)
+        {
+            vars.insert("AWS_REGION".into(), region);
+        }
         Ok(Access {
             base_url: self.base_url(endpoint)?,
             credential,
             headers,
-            vars: endpoint
-                .vars
-                .iter()
-                .filter_map(|name| Some((name.clone(), self.var(name)?)))
-                .collect(),
+            vars,
             source,
         })
     }

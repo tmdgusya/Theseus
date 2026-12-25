@@ -120,6 +120,11 @@ impl ResponsesWire {
                     key,
                     &(joined(&item["content"], "text", "") + &refusals),
                 );
+                let mut opaque = json!({"id": item["id"]});
+                if item["phase"].is_string() {
+                    opaque["phase"] = item["phase"].clone();
+                }
+                asm.set_opaque(key, opaque);
             }
             Item::Thinking { .. } => {
                 let summary = joined(&item["summary"], "text", "\n\n");

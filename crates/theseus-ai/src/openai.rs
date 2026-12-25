@@ -84,7 +84,7 @@ fn request_body(
                 let mut out = json!({"role": "assistant"});
                 for block in assistant_blocks(assistant, &target, tool_id) {
                     match block {
-                        Replay::Text(chunk) => texts.push(chunk.into_owned()),
+                        Replay::Text { text: chunk, .. } => texts.push(chunk.into_owned()),
                         Replay::Thinking {
                             text: thought,
                             opaque,

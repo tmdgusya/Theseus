@@ -1,0 +1,16 @@
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}
+
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "Let me "}]}]}, "finish_reason": null}]}
+
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": null}]}
+
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "think."}]}]}, "finish_reason": null}]}
+
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"content": [{"type": "text", "text": "Computing."}]}, "finish_reason": null}]}
+
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"id": "aB3dE6gH9", "index": 0, "function": {"name": "run", "arguments": "{\"code\":"}}]}, "finish_reason": null}]}
+
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"id": "null", "index": 0, "function": {"name": "", "arguments": " \"1 + 1\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17, "prompt_tokens_details": {"cached_tokens": 4}}}
+
+data: [DONE]
+

@@ -123,7 +123,10 @@ async fn sent(name: &str, messages: Vec<Message>) -> Value {
 }
 
 fn text(text: &str) -> AssistantContent {
-    AssistantContent::Text { text: text.into() }
+    AssistantContent::Text {
+        text: text.into(),
+        opaque: None,
+    }
 }
 
 fn thinking(text: &str, opaque: Value) -> AssistantContent {
@@ -328,10 +331,10 @@ async fn a_signature_on_text_goes_back_on_that_text() {
     let turn = final_message(&play(GEMINI, "text.sse").await).clone();
     assert_eq!(
         turn.content,
-        [
-            text("Hello, world"),
-            thinking("", json!({"thoughtSignature": TEXT_SIGNATURE})),
-        ]
+        [AssistantContent::Text {
+            text: "Hello, world".into(),
+            opaque: Some(json!({"thoughtSignature": TEXT_SIGNATURE})),
+        }]
     );
     let messages = vec![
         Message::user("Hi"),

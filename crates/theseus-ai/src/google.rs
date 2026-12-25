@@ -4,8 +4,7 @@
 //! protocol of its own, in [`interactions`].
 //!
 //! Gemini signs parts of its reply (`thoughtSignature`) and wants each signature back on the same
-//! part. A tool call and a thought keep theirs in `opaque`. Text has no such place, so its
-//! signature follows it in an empty thinking block, which only the same model ever sees again.
+//! part, so every kind of block keeps its own in `opaque`.
 
 mod interactions;
 
@@ -278,25 +277,19 @@ fn model_parts(assistant: &AssistantMessage, model: &Model) -> Vec<Value> {
     let tool_id = |id: &str| normalize_tool_id(id, MAX_TOOL_ID);
     for block in assistant_blocks(assistant, &model.reference(), tool_id) {
         let (mut part, signature) = match block {
-            Replay::Text(text) if text.trim().is_empty() => continue,
-            Replay::Text(text) => (json!({"text": text}), None),
+            Replay::Text { text, opaque } => {
+                let signature = opaque.and_then(signature_of);
+                if text.trim().is_empty() && signature.is_none() {
+                    continue;
+                }
+                (json!({"text": text}), signature)
+            }
             Replay::Thinking { text, opaque } => {
                 let signature = signature_of(opaque);
-                if opaque["thought"] == true {
-                    if text.trim().is_empty() && signature.is_none() {
-                        continue;
-                    }
-                    (json!({"thought": true, "text": text}), signature)
-                } else {
-                    let Some(signature) = signature else { continue };
-                    match parts.last_mut() {
-                        Some(last) if is_unsigned_text(last) => {
-                            last["thoughtSignature"] = json!(signature);
-                            continue;
-                        }
-                        _ => (json!({"text": ""}), Some(signature)),
-                    }
+                if text.trim().is_empty() && signature.is_none() {
+                    continue;
                 }
+                (json!({"thought": true, "text": text}), signature)
             }
             // A call without a signature goes as it is: Google takes one from another model.
             Replay::ToolCall { id, call, opaque } => {
@@ -321,12 +314,6 @@ fn model_parts(assistant: &AssistantMessage, model: &Model) -> Vec<Value> {
         parts.push(part);
     }
     parts
-}
-
-fn is_unsigned_text(part: &Value) -> bool {
-    part.get("text").is_some()
-        && part.get("thought").is_none()
-        && part.get("thoughtSignature").is_none()
 }
 
 /// The stored signature, if Google would read it: the field is bytes, so anything but base64
@@ -547,26 +534,18 @@ impl GenerateContentWire {
 
     fn close(&mut self, asm: &mut Assembler) {
         let Some(open) = self.open.take() else { return };
-        if open.thought {
-            let mut opaque = json!({"thought": true});
-            if let Some(signature) = open.signature {
-                opaque["thoughtSignature"] = json!(signature);
-            }
-            asm.set_opaque(open.key, opaque);
-            asm.end(open.key);
-        } else {
-            asm.end(open.key);
-            if let Some(signature) = open.signature {
-                self.sign_text(asm, &signature);
-            }
+        let mut opaque = json!({});
+        if let Some(signature) = open.signature {
+            opaque["thoughtSignature"] = json!(signature);
         }
-    }
-
-    /// Keeps the signature of the text before it.
-    fn sign_text(&mut self, asm: &mut Assembler, signature: &str) {
-        let key = self.begin(asm, BlockKind::Thinking);
-        asm.set_opaque(key, json!({"thoughtSignature": signature}));
-        asm.end(key);
+        // A thought is marked even unsigned, so it goes back as a thought.
+        if open.thought {
+            opaque["thought"] = json!(true);
+        }
+        if opaque != json!({}) {
+            asm.set_opaque(open.key, opaque);
+        }
+        asm.end(open.key);
     }
 
     fn text(&mut self, asm: &mut Assembler, part: &Value) {
@@ -581,9 +560,6 @@ impl GenerateContentWire {
             .is_none_or(|open| open.thought != thought)
         {
             self.close(asm);
-            if text.is_empty() && !thought {
-                return self.sign_text(asm, signature);
-            }
             let kind = if thought {
                 BlockKind::Thinking
             } else {

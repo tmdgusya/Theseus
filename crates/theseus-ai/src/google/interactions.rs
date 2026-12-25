@@ -144,7 +144,7 @@ fn model_steps(assistant: &AssistantMessage, model: &Model, steps: &mut Vec<Valu
     let mut signed = false;
     for block in assistant_blocks(assistant, &model.reference(), str::to_owned) {
         match block {
-            Replay::Text(text) => {
+            Replay::Text { text, .. } => {
                 let text = json!({"type": "text", "text": text});
                 match steps.last_mut() {
                     Some(last) if last["type"] == "model_output" => {

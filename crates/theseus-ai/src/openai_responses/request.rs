@@ -10,6 +10,7 @@ use crate::project::{
 use crate::types::{AssistantMessage, Context, Message, ModelRef, ToolSpec, UserContent};
 
 const MAX_TOOL_ID: usize = 64;
+const MAX_ITEM_ID: usize = 64;
 const MAX_CACHE_KEY: usize = 64;
 /// The API rejects a smaller output cap.
 const MIN_OUTPUT: u32 = 16;
@@ -143,14 +144,25 @@ fn replay(assistant: &AssistantMessage, target: &ModelRef, items: &mut Vec<Value
     for block in assistant_blocks(assistant, target, tool_id) {
         let item = match block {
             Replay::Thinking { opaque, .. } => opaque.clone(),
-            Replay::Text(text) => json!({
-                "type": "message",
-                "role": "assistant",
-                // The field is required, but nothing is stored under it: any unique id will do.
-                "id": format!("msg_{}", items.len()),
-                "status": "completed",
-                "content": [{"type": "output_text", "text": text, "annotations": []}],
-            }),
+            Replay::Text { text, opaque } => {
+                let id = opaque.and_then(|opaque| opaque["id"].as_str());
+                let mut item = json!({
+                    "type": "message",
+                    "role": "assistant",
+                    // The field is required, but nothing is stored under it: any unique id will do.
+                    "id": match id {
+                        Some(id) if id.len() <= MAX_ITEM_ID => id.to_owned(),
+                        _ => format!("msg_{}", items.len()),
+                    },
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": text, "annotations": []}],
+                });
+                // Without it a model takes its own comments on the way for final answers.
+                if let Some(phase) = opaque.and_then(|opaque| opaque.get("phase")) {
+                    item["phase"] = phase.clone();
+                }
+                item
+            }
             Replay::ToolCall { id, call, opaque } => {
                 let arguments = match &call.arguments {
                     Value::String(raw) => raw.clone(),

@@ -71,7 +71,7 @@ fn request_body(
                 let blocks: Vec<Value> = assistant_blocks(assistant, &target, tool_id)
                     .into_iter()
                     .map(|block| match block {
-                        Replay::Text(text) => json!({"type": "text", "text": text}),
+                        Replay::Text { text, .. } => json!({"type": "text", "text": text}),
                         // A block without a signature proves nothing; only some hosts take it back.
                         Replay::Thinking { text, opaque }
                             if opaque["signature"] == ""

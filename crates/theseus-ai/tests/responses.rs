@@ -86,7 +86,18 @@ async fn sent(name: &str, context: &Context, options: Options) -> (Recorded, Vec
 }
 
 fn text(text: &str) -> AssistantContent {
-    AssistantContent::Text { text: text.into() }
+    AssistantContent::Text {
+        text: text.into(),
+        opaque: None,
+    }
+}
+
+/// Finished text, with what the API wants back beside it.
+fn said(text: &str, opaque: Value) -> AssistantContent {
+    AssistantContent::Text {
+        text: text.into(),
+        opaque: Some(opaque),
+    }
 }
 
 fn call(id: &str, code: &str, item: &str) -> ToolCall {
@@ -201,7 +212,7 @@ async fn items_that_only_arrive_whole_are_read() {
     assert_eq!(
         message.content,
         [
-            text("Calling."),
+            said("Calling.", json!({"id": "msg_1", "phase": "commentary"})),
             AssistantContent::ToolCall(call("call_run_1", "1 + 1", "fc_1")),
         ]
     );
@@ -209,6 +220,34 @@ async fn items_that_only_arrive_whole_are_read() {
     assert_eq!(
         (usage.input, usage.cache_read, usage.cache_write),
         (10, 4, 6)
+    );
+}
+
+#[tokio::test]
+async fn a_comment_on_the_way_goes_back_as_one_but_only_to_its_model() {
+    let mut context = ask("Go.");
+    let (events, _) = stream(OPENAI, "terse.sse", &context).await;
+    let turn = final_message(&events).clone();
+    let results: Vec<Message> = turn
+        .tool_calls()
+        .map(|call| Message::tool_result(call, "2", false))
+        .collect();
+    context.messages.push(Message::Assistant(turn));
+    context.messages.extend(results);
+
+    let (own, _) = sent(OPENAI, &context, Options::default()).await;
+    let item = &own.body["input"][2];
+    assert_eq!(
+        (&item["id"], &item["phase"]),
+        (&json!("msg_1"), &json!("commentary"))
+    );
+
+    let (other, _) = sent(AZURE, &context, Options::default()).await;
+    let item = &other.body["input"][2];
+    assert_eq!(
+        (&item["id"], item.get("phase")),
+        (&json!("msg_2"), None),
+        "{item}"
     );
 }
 
@@ -221,7 +260,7 @@ async fn a_turn_that_did_not_finish_says_why() {
         (
             "refusal.sse",
             AiError::Refusal,
-            vec![text("I can't help with that.")],
+            vec![said("I can't help with that.", json!({"id": "msg_a0"}))],
         ),
         (
             "stream_error.sse",

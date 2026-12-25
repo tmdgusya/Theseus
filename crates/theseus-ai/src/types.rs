@@ -143,8 +143,12 @@ pub enum UserContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AssistantContent {
+    /// `opaque` is as for thinking: a signature, or what the text is for (a comment on the way, or
+    /// the final answer).
     Text {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opaque: Option<Value>,
     },
     /// Reasoning. `text` may be a summary or empty. `opaque` is whatever the producing api
     /// needs back, verbatim, when the same model sees this message again (a signed block,
@@ -213,7 +217,7 @@ impl AssistantMessage {
         self.content
             .iter()
             .filter_map(|block| match block {
-                AssistantContent::Text { text } => Some(text.as_str()),
+                AssistantContent::Text { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()
