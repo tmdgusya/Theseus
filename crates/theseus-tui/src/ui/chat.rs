@@ -484,15 +484,23 @@ impl Tui {
                     task,
                     title,
                     status,
+                    stopped,
                     report,
                 } => {
                     let (knot, style) = match status {
                         TaskStatus::Done => (span("░", s.base), s.base),
+                        _ if *stopped => (span("■", s.dim), s.base),
                         _ => (span("✗", s.red), s.red),
                     };
-                    let head = format!("{title} · {status}");
+                    let head = match stopped {
+                        true => format!("{title} · stopped"),
+                        false => format!("{title} · {status}"),
+                    };
                     block(&mut out, knot, &head, style.patch(s.bold), w, s);
-                    if let Some(report) = report {
+                    if *stopped {
+                        let line = "You stopped it. What it had done stays.";
+                        block(&mut out, span("│", s.dim), line, s.base, w, s);
+                    } else if let Some(report) = report {
                         block(&mut out, span("│", s.dim), report, s.base, w, s);
                     }
                     let why = format!("/why {task} shows what it was for");
@@ -548,7 +556,9 @@ impl Tui {
                     .snap
                     .open_petitions()
                     .any(|p| self.snap.exec_task.get(&p.execution) == Some(&o.task));
-                let line = if asks {
+                let line = if o.stopped {
+                    "stopping".to_owned()
+                } else if asks {
                     "waits for your answer".to_owned()
                 } else {
                     let planks = "█".repeat(o.steps.min(24));
@@ -556,7 +566,14 @@ impl Tui {
                     format!("{} at work · {} {steps} {planks}", self.oars(), o.steps)
                 };
                 out.push(Said::new(span("│", s.dim), span(line, s.base)));
+                if !o.stopped {
+                    out.push(self.choice_row(&[(Choice::Stop(o.task), "Stop it")], s));
+                }
             }
+            _ if o.stopped => out.push(Said::new(
+                span("│", s.dim),
+                span("stopped · see below", s.dim),
+            )),
             status => out.push(Said::new(
                 span("│", s.dim),
                 span(format!("{status} · its report is below"), s.dim),

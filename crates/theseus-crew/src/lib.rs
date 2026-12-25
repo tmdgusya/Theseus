@@ -10,6 +10,8 @@
 //!   most `max` at once, under an autonomy level that says when to ask the sovereign first.
 //! - [`talk`] is the conversation: replies to the sovereign, and the Tasks offered in them, which
 //!   sail only once the sovereign starts them (`spec/Conversation.tla`).
+//! - [`stop`] is the sovereign's word that a Task is worked on no longer, and [`interrupted`] the
+//!   work a process that died left, for whoever opens the ledger next to go on with.
 //! - [`settle`] rolls a Task's status up from its own report and its children's, and says when
 //!   the last Task of a Voyage finished.
 //! - Every crew run carries the rigging in force for its role ([`theseus_night::rigging`]): its
@@ -24,6 +26,7 @@ mod dispatch;
 mod model;
 mod role;
 mod sail;
+mod stop;
 pub mod talk;
 
 use std::fmt;
@@ -41,6 +44,7 @@ pub use dispatch::{DispatchOptions, Tally, dispatch};
 pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
 pub use sail::{Order, begin, can_start, connected, model_alias, rollup, sail, settle, start};
+pub use stop::{Interrupted, interrupted, is_manned, put_ashore, put_stopped_ashore, stop};
 pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,7 +130,7 @@ pub struct Setup {
     /// Asked before anything is recorded for an answer, a started offer or a new Task. `None`: a
     /// model only has to be in the catalog, and a missing credential fails the run.
     pub reach: Option<Reach>,
-    /// Cancelling it aborts every run driven with this setup.
+    /// Cancelling it aborts every run driven with this setup, where [`stop`] ends one Task.
     pub cancel: CancellationToken,
 }
 

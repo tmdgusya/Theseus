@@ -18,6 +18,8 @@ pub struct Call<'a> {
     pub canon: Option<&'a Canon>,
     pub execution: &'a Execution,
     pub seq: Seq,
+    /// Whether the execution was stopped: a call that takes long looks here while it waits.
+    pub stopped: &'a dyn Fn() -> bool,
 }
 
 pub type Handler = fn(&Call<'_>, &[Value]) -> Result<Value, ScriptError>;

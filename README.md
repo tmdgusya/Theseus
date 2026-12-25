@@ -97,9 +97,10 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 
 | Command | What it does |
 |---|---|
-| `theseus tui` | Opens the bridge: a conversation with Theseus, and the World, Thread, Deck and Log views (`Tab`). A bare `theseus` on a terminal does the same. Just type: Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it". `/models` connects a model without leaving the bridge; until Theseus can answer, the opening screen says so and a message stays in the box. `/task <goal>` sets a goal without talking first, and `/` lists the commands. `/dispatch` and `/log seal [YYYY-MM-DD]` work as on the command line, and `/why <ref>` opens the record in its view. |
+| `theseus tui` | Opens the bridge: a conversation with Theseus, and the World, Thread, Deck and Log views (`Tab`). A bare `theseus` on a terminal does the same. Just type: Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it". `/models` connects a model without leaving the bridge; until Theseus can answer, the opening screen says so and a message stays in the box. `/task <goal>` sets a goal without talking first, and `/` lists the commands. "Stop it" under work that is under way, or `/stop task/N`, stops that Task alone. Work that was cut short when Theseus was closed or killed goes on when the bridge opens again; work you stopped does not. `/dispatch` and `/log seal [YYYY-MM-DD]` work as on the command line, and `/why <ref>` opens the record in its view. |
 | `theseus say <message>` | One message of the same conversation from the command line, and its answer. `--new` begins a new conversation, `--model` picks the model. |
 | `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |
+| `theseus stop task/N` | Stops one Task that is being worked on, in whatever process, with the commands it runs, and waits until its crew is back. What it had done stays, the other Tasks go on, and nothing takes it up again. |
 | `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
 | `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy L0\|L1\|L2` (default L1). |
 | `theseus crew [role]` | Lists the roles: what each may call, its models, its turn budget, and where it is defined. |
@@ -108,7 +109,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 | `theseus login [provider]` | Signs in, or stores an API key (`--key`). Without a provider, lists them. `theseus logout <provider>` forgets what was stored. |
 | `theseus petitions` | Lists the Petitions waiting for you. |
 | `theseus answer <petition> <text>` | Answers a Petition. The decision goes into the logbook, signed `captain`. |
-| `theseus resume` | Continues every run that has not ended, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
+| `theseus resume` | Continues every run that has not ended, that you did not stop and that no other process is working on, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
 | `theseus exec <file>` | Runs a TypeScript file as one execution, outside any run. |
 | `theseus why <ref>` | Follows `exec/N`, `exec/N#SEQ`, `petition/N` or `log/N` back to its purpose; `<plank>@vN` (e.g. `procedure/honestSh@v1`) traces an applied plank back through its improvement, gates and rehearsals to the waking runs that motivated it. |
 | `theseus budget` | Prints the budgets in force and a day's spend (`--date`) by origin, role and model. |

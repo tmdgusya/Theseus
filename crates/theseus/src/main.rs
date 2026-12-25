@@ -141,6 +141,12 @@ enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Stop a Task that is being worked on, in whatever process, and wait until its crew is back.
+    /// What it had done stays, and nothing takes it up again.
+    Stop {
+        /// task/N
+        task: String,
+    },
     /// Send proposed Tasks whose dependencies are done to crews of their roles, several at once.
     Dispatch {
         /// Crews at sea at once.
@@ -390,6 +396,7 @@ fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<
             Ok(Some(ExitCode::SUCCESS))
         }
         Command::Start { .. }
+        | Command::Stop { .. }
         | Command::Answer { .. }
         | Command::Why { .. }
         | Command::Log { .. }
@@ -629,12 +636,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             models,
             output,
         } => {
-            let id = TaskId(
-                task.strip_prefix("task/")
-                    .unwrap_or(&task)
-                    .parse()
-                    .map_err(|_| format!("not a Task: {task:?}"))?,
-            );
+            let id = task_id(&task)?;
             let show = output.show(false);
             let setup = connected(setup(&cli.db, models, observer(&sink, show)));
             talk::start_offer(&setup, &cli.world, id, model.as_deref())?;
@@ -644,6 +646,19 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 print::run_exit(&Ledger::open(&cli.db)?, id, &exit);
             }
             Ok(exit_code(&exit))
+        }
+        Command::Stop { task } => {
+            let id = task_id(&task)?;
+            let none = Models {
+                catalog: None,
+                max_turns: None,
+            };
+            let setup = setup(&cli.db, none, observer(&sink, Show::Nothing));
+            theseus_crew::stop(&setup, id)?;
+            theseus_crew::put_ashore(&setup, id)?;
+            let t = Ledger::open(&cli.db)?.task(id)?;
+            println!("{id} {:?} stopped; what it had done stays", t.title);
+            Ok(ExitCode::SUCCESS)
         }
         Command::Dispatch {
             max,
@@ -731,10 +746,16 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     print::run_exit(&ledger, task, &exit);
                 }
             }
+            theseus_crew::put_stopped_ashore(&setup)?;
             for run in ledger.open_runs()? {
-                let task = ledger.run(run)?.task;
-                if ledger.is_conversation(task)? {
-                    continue; // another process is answering
+                let run = ledger.run(run)?;
+                let task = run.task;
+                // another process is answering, or is at it; a dream is the keeper's
+                if ledger.is_conversation(task)?
+                    || run.origin == Origin::Dream
+                    || theseus_crew::is_manned(&setup, task)?
+                {
+                    continue;
                 }
                 let exit = runtime.block_on(theseus_crew::sail(&setup, task))?;
                 theseus_crew::settle(&setup, &ledger, task)?;
@@ -916,12 +937,17 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let at_sea = aboard.load(std::sync::atomic::Ordering::SeqCst);
             if at_sea > 0 {
                 eprintln!(
-                    "theseus: {at_sea} voyage(s) still at sea stopped where they stood; `theseus resume` sails them on"
+                    "theseus: {at_sea} voyage(s) still at sea stopped where they stood; they go on when you open theseus here again"
                 );
             }
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn task_id(task: &str) -> Result<TaskId, String> {
+    let n = task.strip_prefix("task/").unwrap_or(task).parse();
+    n.map(TaskId).map_err(|_| format!("not a Task: {task:?}"))
 }
 
 /// `setup`, which records nothing for a model that cannot be called and names the command that

@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: the user can stop one Task alone, and work that was cut short goes on when Theseus is opened again. A stop is written in the Ledger, final, and holds across processes and crashes. `spec/Conversation.tla` and `spec/Dispatch.tla` gained `Stop` and pass TLC (381,254 and 1,112,683 states), 9 new mutations detected. [Conversation](architecture/conversation.md), [TUI](architecture/tui.md), [Crew Swarm](architecture/crew-swarm.md) and [Formal foundation](architecture/formal-foundation.md) updated.
+
 - Update: [Each project folder has its own World](decisions/2026-12-25-world-per-project.md) is built. Theseus finds the project from any folder in it, writes nothing before the first goal, and commits the World to the current branch after the agreement. `spec/Genesis.tla` now has branches and passes TLC (40,808 states), 14 mutations detected.
 
 - Creation: the Decision [Each project folder has its own World](decisions/2026-12-25-world-per-project.md) (draft). The user chose one World per project folder, which answers Q2; how Theseus finds the project and when it writes is proposed there and not built.

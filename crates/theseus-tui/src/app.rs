@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
-use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
+use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId, TaskStatus};
 
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
@@ -89,6 +89,8 @@ pub(crate) struct Aside {
 pub(crate) enum Choice {
     Start(TaskId),
     Later(TaskId),
+    /// Work that is under way.
+    Stop(TaskId),
     Answer(PetitionId),
     Discuss(PetitionId),
 }
@@ -732,12 +734,12 @@ impl Tui {
             return false;
         }
         let what = if n == 1 {
-            "1 voyage at sea stops".to_owned()
+            "1 voyage at sea waits".to_owned()
         } else {
-            format!("{n} voyages at sea stop")
+            format!("{n} voyages at sea wait")
         };
         self.notice = Some((
-            format!("{what} where it stands if you quit · Ctrl+C again to quit"),
+            format!("{what} until you open Theseus here again · Ctrl+C again to quit"),
             true,
         ));
         self.quitting = true;
@@ -783,7 +785,11 @@ impl Tui {
         match k.code {
             KeyCode::Left | KeyCode::Right if !choices.is_empty() => {
                 let to = match (at, k.code) {
-                    (None, _) => 0,
+                    // never first on a stop that merely stands higher up
+                    (None, _) => choices
+                        .iter()
+                        .position(|c| !matches!(c, Choice::Stop(_)))
+                        .unwrap_or(0),
                     (Some(i), KeyCode::Left) => i.saturating_sub(1),
                     (Some(i), _) => (i + 1).min(choices.len() - 1),
                 };
@@ -823,16 +829,21 @@ impl Tui {
         c.at = c.top.unwrap_or(last);
     }
 
-    /// What the conversation lets the sovereign choose now: the offers not started, then the
-    /// petitions that wait.
+    /// What the conversation lets the sovereign choose now, from the top: to start the offers not
+    /// started, to stop those under way, then to answer the petitions that wait.
     pub(crate) fn choices(&self) -> Vec<Choice> {
-        let mut offers: Vec<_> = self.snap.talk.open_offers().take(OFFERS).collect();
-        offers.reverse();
+        let talk = &self.snap.talk;
+        let open: Vec<TaskId> = talk.open_offers().take(OFFERS).map(|o| o.task).collect();
         let mut out = Vec::new();
-        for o in offers {
-            out.push(Choice::Start(o.task));
-            if !o.put_off {
-                out.push(Choice::Later(o.task));
+        for o in talk.offers() {
+            if o.status == TaskStatus::Active && !o.stopped {
+                out.push(Choice::Stop(o.task));
+            }
+            if open.contains(&o.task) {
+                out.push(Choice::Start(o.task));
+                if !o.put_off {
+                    out.push(Choice::Later(o.task));
+                }
             }
         }
         for p in self.snap.open_petitions() {
@@ -851,6 +862,11 @@ impl Tui {
                 return;
             }
             Choice::Discuss(p) => return self.ask(Prompt::Discuss(p), None),
+            Choice::Stop(t) => {
+                let reply = self.bridge.stop(t);
+                self.hear(reply);
+                return self.refresh();
+            }
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
         };
@@ -1083,9 +1099,13 @@ impl Tui {
                 let Some(p) = p else {
                     return Err(format!("{id} is not in the ledger"));
                 };
-                if p.answer.is_none() {
+                if p.open {
                     self.view = View::Deck;
                     self.deck = Some(DeckKey::Petition(id));
+                } else if p.answer.is_none() {
+                    // stopped with what asked it
+                    self.view = View::Deck;
+                    self.deck = Some(DeckKey::Exec(p.execution));
                 } else {
                     let cite = Cite::Ref(Ref::Petition(id));
                     let decision = self.snap.log.iter().find_map(|e| {
@@ -1455,6 +1475,12 @@ impl Tui {
                     word => Some(word),
                 };
                 self.ask(Prompt::Answer(p), prefill);
+            }
+            (KeyCode::Enter, DeckKey::Exec(e)) => {
+                // only written out: it takes a second Enter to stop anything
+                if let Some(task) = self.snap.stoppable(e) {
+                    self.insert(&format!("/stop {task}"));
+                }
             }
             _ => {}
         }

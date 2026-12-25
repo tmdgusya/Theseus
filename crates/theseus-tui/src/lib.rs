@@ -83,6 +83,11 @@ pub trait Bridge {
     fn decide(&mut self, _offer: TaskId, _start: bool) -> Reply {
         Err("nothing starts here".into())
     }
+    /// The sovereign stops a Task that is being worked on, and that one alone. Its crew comes back
+    /// on its own time; that shows in the ledger.
+    fn stop(&mut self, _task: TaskId) -> Reply {
+        Err("nothing stops here".into())
+    }
     /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
     fn speaking(&self) -> Option<Speaking> {
         None

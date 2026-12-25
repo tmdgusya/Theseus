@@ -24,6 +24,12 @@ fn type_error(message: impl Into<String>) -> ScriptError {
     ScriptError::new("TypeError", message)
 }
 
+/// A call cut short, or an execution ended, because the run was stopped. The name tells it apart
+/// from everything that went wrong.
+pub(crate) fn stopped(message: &str) -> ScriptError {
+    ScriptError::new(crate::STOPPED, message)
+}
+
 fn ledger_error(e: theseus_ledger::Error) -> ScriptError {
     ScriptError::new("LedgerError", e.to_string())
 }
@@ -110,7 +116,41 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     Ok(Value::Null)
 }
 
-pub fn sh(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+/// Kills the process group of a command when this process dies before it, however it dies: a
+/// command left behind would go on beside the script that a resume runs again. It is a shell that
+/// waits for the end of a pipe only this process holds open.
+#[cfg(unix)]
+struct Watchdog(std::process::Child);
+
+/// Kills the process group named by the first argument. The shell's own `kill`: the program of that
+/// name in procps takes `-KILL -<group>` without a word and kills nothing.
+#[cfg(unix)]
+const KILL_GROUP: &str = "kill -KILL -$0 2>/dev/null";
+
+#[cfg(unix)]
+impl Watchdog {
+    fn over(group: u32) -> Option<Watchdog> {
+        let mut dog = Command::new("sh");
+        dog.args(["-c", &format!("read _; {KILL_GROUP}")])
+            .arg(group.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut dog, 0);
+        dog.spawn().ok().map(Watchdog)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Watchdog {
+    /// The command is over: called off before the pipe closes.
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let cmd = str_arg(args, 0, "sh(cmd)")?;
     let opts = args.get(1).cloned().unwrap_or(Value::Null);
     let timeout = opts
@@ -130,6 +170,17 @@ pub fn sh(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().map_err(|e| io_error("sh", e))?;
+    #[cfg(unix)]
+    let _watchdog = Watchdog::over(child.id());
+    let kill = |child: &mut std::process::Child| {
+        #[cfg(unix)]
+        let _ = Command::new("sh")
+            .args(["-c", KILL_GROUP])
+            .arg(child.id().to_string())
+            .status();
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -157,14 +208,14 @@ pub fn sh(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         if let Some(status) = child.try_wait().map_err(|e| io_error("sh", e))? {
             break (status.code(), false);
         }
+        if (call.stopped)() {
+            kill(&mut child);
+            return Err(stopped(
+                "the command was killed because the run was stopped; it may have taken effect in part",
+            ));
+        }
         if Instant::now() >= deadline {
-            #[cfg(unix)]
-            let _ = Command::new("kill")
-                .arg("-KILL")
-                .arg(format!("-{}", child.id()))
-                .status();
-            let _ = child.kill();
-            let _ = child.wait();
+            kill(&mut child);
             break (None, true);
         }
         thread::sleep(pause);
@@ -364,15 +415,23 @@ pub fn budget_remaining(call: &Call<'_>, _: &[Value]) -> Result<Value, ScriptErr
     )
 }
 
-pub fn sleep(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+pub fn sleep(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let ms = args
         .first()
         .and_then(Value::as_f64)
         .ok_or_else(|| type_error("sleep(ms) must be a number"))?;
-    thread::sleep(Duration::from_secs_f64(
-        (ms.max(0.0) / 1000.0).min(SLEEP_CAP.as_secs_f64()),
-    ));
-    Ok(Value::Null)
+    let until = Instant::now()
+        + Duration::from_secs_f64((ms.max(0.0) / 1000.0).min(SLEEP_CAP.as_secs_f64()));
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(Value::Null);
+        }
+        if (call.stopped)() {
+            return Err(stopped("woken because the run was stopped"));
+        }
+        thread::sleep(left.min(Duration::from_millis(20)));
+    }
 }
 
 pub fn date_now(_: &Call<'_>, _: &[Value]) -> Result<Value, ScriptError> {

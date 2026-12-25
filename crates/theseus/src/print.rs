@@ -87,7 +87,7 @@ pub fn ending(exit: &Exit) -> String {
             crate::budget::stopped(u64::from(*turns), spend.as_ref())
         }
         Exit::Ended(StopReason::Error { error }) => error.to_string(),
-        Exit::Ended(StopReason::Aborted) => "aborted".into(),
+        Exit::Ended(StopReason::Aborted) => "stopped".into(),
         Exit::Suspended { call } => format!("{call} waits for the sovereign"),
     }
 }

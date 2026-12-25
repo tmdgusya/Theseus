@@ -401,6 +401,35 @@ fn parse_call(call: &ToolCall) -> Result<RunCall, ToolError> {
     }
 }
 
+/// Ends a run that no loop drives any more (AgentLoop.tla `AbortSettle`): every call without a
+/// result gets one that says it was stopped, and the loop ends as aborted. One that had ended
+/// stays as it was. Returns how the run ended.
+pub fn abort<T: Transcript>(transcript: &mut T) -> Result<StopReason, LoopError> {
+    let failed = |e: T::Error| LoopError::Transcript(e.into());
+    let calls = match phase(&transcript.load().map_err(failed)?) {
+        Phase::Ended(reason) => return Ok(reason),
+        Phase::Executing { calls, .. } => calls,
+        Phase::Requesting { .. } => Vec::new(),
+    };
+    let mut entries: Vec<Entry> = calls
+        .iter()
+        .map(|call| {
+            Entry::Message(error_result(
+                call,
+                ToolError {
+                    name: "Aborted".into(),
+                    message:
+                        "the run was stopped before this script ended; the journal has what it did"
+                            .into(),
+                },
+            ))
+        })
+        .collect();
+    entries.push(Entry::End(StopReason::Aborted));
+    transcript.append(&entries).map_err(failed)?;
+    Ok(StopReason::Aborted)
+}
+
 fn error_result(call: &ToolCall, error: ToolError) -> Message {
     Message::tool_result(call, json!({ "error": error }).to_string(), true)
 }

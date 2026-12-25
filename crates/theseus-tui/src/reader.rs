@@ -149,6 +149,8 @@ pub struct Petition {
     pub question: String,
     pub answer: Option<String>,
     pub answered_at: Option<String>,
+    /// It waits for an answer: it has none, and what asked was not stopped.
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +161,21 @@ pub struct Task {
     pub serves: String,
     pub status: TaskStatus,
     pub parent: Option<TaskId>,
+    /// The sovereign stopped it. Its status follows once its crew is back.
+    pub stopped: bool,
+    /// A conversation: it stands, and is no work.
+    pub talk: bool,
+}
+
+impl Task {
+    /// Where it stands, in a word.
+    pub fn stands(&self) -> &'static str {
+        match (self.stopped, self.status) {
+            (true, TaskStatus::Active) => "stopping",
+            (true, TaskStatus::Failed) => "stopped",
+            (_, status) => status.as_str(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -209,10 +226,17 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn open_petitions(&self) -> impl Iterator<Item = &Petition> {
-        self.petitions.iter().filter(|p| p.answer.is_none())
+        self.petitions.iter().filter(|p| p.open)
     }
     pub fn task(&self, id: TaskId) -> Option<&Task> {
         self.tasks.iter().find(|t| t.id == id)
+    }
+    /// The Task `exec` works for, while it can be stopped.
+    pub fn stoppable(&self, exec: ExecutionId) -> Option<TaskId> {
+        let e = self.execs.iter().find(|e| e.id == exec)?;
+        let t = self.task(*self.exec_task.get(&exec)?)?;
+        let at_work = t.status == TaskStatus::Active && !t.stopped && !t.talk;
+        (at_work && e.origin == Origin::Waking).then_some(t.id)
     }
     /// The open petition an execution is parked on, if any.
     pub fn asks(&self, exec: ExecutionId) -> Option<&Petition> {
@@ -320,7 +344,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         )?,
         petitions: collect(
             &tx,
-            "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions ORDER BY id",
+            &format!("SELECT {PETITION_COLUMNS} FROM petitions ORDER BY id"),
             [],
             petition_row,
         )?,
@@ -335,7 +359,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     if has_table(&tx, "tasks")? {
         snap.tasks = collect(
             &tx,
-            "SELECT id, title, serves, status, parent FROM tasks ORDER BY id",
+            &format!("SELECT {} FROM tasks ORDER BY id", task_columns(&tx)?),
             [],
             task_row,
         )?;
@@ -359,6 +383,22 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     snap.talk = talk::read(&tx)?;
     tx.finish()?;
     Ok(snap)
+}
+
+/// SQL that says whether `table`, which a ledger may not have yet, names the row of `tasks` at hand.
+pub(crate) fn named_in(conn: &Connection, table: &str) -> rusqlite::Result<String> {
+    Ok(match has_table(conn, table)? {
+        true => format!("EXISTS (SELECT 1 FROM {table} x WHERE x.task_id = tasks.id)"),
+        false => "0".into(),
+    })
+}
+
+fn task_columns(conn: &Connection) -> rusqlite::Result<String> {
+    Ok(format!(
+        "id, title, serves, status, parent, {}, {}",
+        named_in(conn, "stops")?,
+        named_in(conn, "conversations")?
+    ))
 }
 
 pub(crate) fn collect<T, P: rusqlite::Params>(
@@ -415,6 +455,11 @@ fn exec_row(r: &Row) -> rusqlite::Result<Exec> {
     })
 }
 
+/// The last says whether it still waits: it has no answer, and what asked was not stopped.
+const PETITION_COLUMNS: &str = "id, execution_id, seq, question, answer, answered_at,
+     answer IS NULL AND EXISTS (
+       SELECT 1 FROM executions e WHERE e.id = execution_id AND e.status = 'parked')";
+
 fn petition_row(r: &Row) -> rusqlite::Result<Petition> {
     Ok(Petition {
         id: PetitionId(r.get(0)?),
@@ -423,6 +468,7 @@ fn petition_row(r: &Row) -> rusqlite::Result<Petition> {
         question: r.get(3)?,
         answer: r.get(4)?,
         answered_at: r.get(5)?,
+        open: r.get(6)?,
     })
 }
 
@@ -464,6 +510,8 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         serves: r.get(2)?,
         status: parse(3, &r.get::<_, String>(3)?)?,
         parent: r.get::<_, Option<i64>>(4)?.map(TaskId),
+        stopped: r.get(5)?,
+        talk: r.get(6)?,
     })
 }
 
@@ -592,7 +640,8 @@ pub fn calls(conn: &Connection, id: ExecutionId) -> Vec<Call> {
 /// Whether execution `id` is parked on a petition nobody has answered yet.
 pub fn waits(conn: &Connection, id: ExecutionId) -> bool {
     conn.query_row(
-        "SELECT 1 FROM petitions WHERE execution_id = ?1 AND answer IS NULL",
+        "SELECT 1 FROM petitions p JOIN executions e ON e.id = p.execution_id
+         WHERE e.id = ?1 AND e.status = 'parked' AND p.answer IS NULL",
         [id.0],
         |_| Ok(()),
     )
@@ -605,8 +654,7 @@ pub fn waits(conn: &Connection, id: ExecutionId) -> bool {
 /// The petition asked at call `seq` of execution `id`, if one was.
 pub fn petition_at(conn: &Connection, id: ExecutionId, seq: Seq) -> Option<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
-         WHERE execution_id = ?1 AND seq = ?2",
+        &format!("SELECT {PETITION_COLUMNS} FROM petitions WHERE execution_id = ?1 AND seq = ?2"),
         params![id.0, seq],
         petition_row,
     )
@@ -617,7 +665,7 @@ pub fn petition_at(conn: &Connection, id: ExecutionId, seq: Seq) -> Option<Petit
 
 pub fn petition(conn: &Connection, id: PetitionId) -> Option<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions WHERE id = ?1",
+        &format!("SELECT {PETITION_COLUMNS} FROM petitions WHERE id = ?1"),
         [id.0],
         petition_row,
     )
@@ -660,7 +708,10 @@ pub fn task(conn: &Connection, id: TaskId) -> Option<Task> {
         return None;
     }
     conn.query_row(
-        "SELECT id, title, serves, status, parent FROM tasks WHERE id = ?1",
+        &format!(
+            "SELECT {} FROM tasks WHERE id = ?1",
+            task_columns(conn).ok()?
+        ),
         [id.0],
         task_row,
     )

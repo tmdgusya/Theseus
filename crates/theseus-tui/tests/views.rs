@@ -32,6 +32,7 @@ enum Sent {
     Correct(EntryId, String),
     Discuss(PetitionId, String),
     Decide(TaskId, bool),
+    Stop(TaskId),
     Hush,
     SignIn(Job, String),
     Answered(Job, String),
@@ -99,6 +100,14 @@ impl Bridge for Recorder {
         if let Some(path) = self.ledger.borrow().as_ref() {
             let l = Ledger::open(path).map_err(|e| e.to_string())?;
             l.decide_offer(offer, start).map_err(|e| e.to_string())?;
+        }
+        Ok(String::new())
+    }
+    fn stop(&mut self, task: TaskId) -> Reply {
+        self.sent.borrow_mut().push(Sent::Stop(task));
+        if let Some(path) = self.ledger.borrow().as_ref() {
+            let l = Ledger::open(path).map_err(|e| e.to_string())?;
+            l.stop_task(task).map_err(|e| e.to_string())?;
         }
         Ok(String::new())
     }
@@ -606,7 +615,12 @@ fn quitting_with_voyages_at_sea_asks_once_more() {
     let mut h = harness(120, 40);
     h.sent.at_sea.set(1);
     assert!(h.ctrl('c'));
-    assert!(h.screen().contains("Ctrl+C again to quit"));
+    let s = h.screen();
+    let said = "1 voyage at sea waits until you open Theseus here again";
+    assert!(
+        s.contains(said) && s.contains("Ctrl+C again to quit"),
+        "{s}"
+    );
     assert!(!h.ctrl('c'));
     assert!(!harness(120, 40).ctrl('c'));
 }
@@ -1538,6 +1552,133 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     let s = h.screen();
     assert!(s.contains("░  Every open issue has a label · done"), "{s}");
     assert!(s.contains("│  12 labelled"), "{s}");
+}
+
+#[test]
+fn work_under_way_can_be_stopped_where_it_was_offered() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("What needs work?"), "Two things.");
+    let first = talk.offer(run, "c1", "Label the issues");
+    let second = talk.offer(run, "c2", "Close the stale ones");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talk.l.decide_offer(first, true).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Stop it") && s.contains("Start it"), "{s}");
+    // the first choice is never the one that ends work, though it stands higher up
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent(), [Sent::Decide(second, true)]);
+    let crew = talk.l.create_run(&talk.run(first)).unwrap();
+    talk.l.create_run(&talk.run(second)).unwrap();
+    h.tui.refresh();
+    assert_eq!(h.screen().matches("Stop it").count(), 2);
+
+    // past the petition that waits, back up to the first
+    for key in [KeyCode::Right, KeyCode::Left, KeyCode::Left, KeyCode::Enter] {
+        h.press(key);
+    }
+    assert_eq!(h.sent(), [Sent::Stop(first)]);
+    let s = h.screen();
+    assert!(s.contains("stopping"), "{s}");
+    assert_eq!(s.matches("Stop it").count(), 1, "the other goes on:\n{s}");
+
+    talk.end(crew, serde_json::json!({ "reason": "aborted" }));
+    talk.l.set_task_status(first, TaskStatus::Failed).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("■  Label the issues · stopped"), "{s}");
+    assert!(s.contains("You stopped it. What it had done stays."), "{s}");
+    assert!(!s.contains("failed"), "a stop is no failure:\n{s}");
+    h.go(View::Thread);
+    assert!(!h.screen().contains("stopping"));
+}
+
+#[test]
+fn enter_on_work_on_deck_writes_its_stop_out_and_stops_nothing_yet() {
+    let mut h = harness(120, 40);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    let task = l
+        .create_task(&NewTask {
+            title: "Sweep the deck".into(),
+            serves: "goals/voyage-hygiene.md".into(),
+            status: TaskStatus::Active,
+            parent: None,
+            created_by: None,
+        })
+        .unwrap();
+    let run = NewRun {
+        task,
+        origin: Origin::Waking,
+        role: "crew".into(),
+        model: "deep".into(),
+        plank_set: PlankSet::default(),
+        world: None,
+    };
+    let run = l.create_run(&run).unwrap();
+    let code = NewExecution {
+        run_id: None,
+        code: "1".into(),
+        origin: Origin::Waking,
+        plank_set: PlankSet::default(),
+        role: "crew".into(),
+        model: None,
+    };
+    l.create_call_execution(run, "c1", &code).unwrap();
+    h.tui.refresh();
+    h.go(View::Deck);
+    for _ in 0..12 {
+        if h.screen().contains("stop its task") {
+            break;
+        }
+        h.press(KeyCode::Down);
+    }
+    assert!(h.screen().contains("stop its task"), "{}", h.screen());
+    h.press(KeyCode::Enter);
+    assert!(h.sent().is_empty(), "written out, not sent");
+    let line = format!("/stop {task}");
+    assert!(h.screen().contains(&line), "{}", h.screen());
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent(), [Sent::Submit(line)]);
+}
+
+#[test]
+fn a_question_whose_work_was_stopped_asks_nobody_any_more() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let task = talk
+        .l
+        .create_task(&NewTask {
+            title: "Pick a colour".into(),
+            serves: "goals/voyage-hygiene.md".into(),
+            status: TaskStatus::Active,
+            parent: None,
+            created_by: None,
+        })
+        .unwrap();
+    let run = talk.l.create_run(&talk.run(task)).unwrap();
+    let code = NewExecution {
+        run_id: None,
+        code: "1".into(),
+        origin: Origin::Waking,
+        plank_set: PlankSet::default(),
+        role: "crew".into(),
+        model: None,
+    };
+    let exec = talk.l.create_call_execution(run, "c1", &code).unwrap();
+    let asked = talk.l.park(exec, 1, "Which colour?", None).unwrap();
+    h.tui.refresh();
+    assert!(h.screen().contains("⚑ 2 needs you") || h.screen().contains("⚑ 2 need you"));
+    talk.l.stop_task(task).unwrap();
+    talk.l
+        .fail_unfinished(run, &serde_json::json!({ "status": "failed" }))
+        .unwrap();
+    h.tui.refresh();
+    assert!(h.screen().contains("⚑ 1 needs you"), "{}", h.screen());
+    h.keys(&format!("/why {asked}"));
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("Pick a colour"), "{}", h.screen());
 }
 
 #[test]

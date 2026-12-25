@@ -20,10 +20,12 @@ The user talks with Theseus in plain words. Theseus answers, looks things up, an
 
 - **Talk is not work.** Theseus answers in the built-in role `theseus`. It reads files and the Canon, and its one effect is `thread.propose`. A World may change its instructions and its model in `crew/theseus.md`, but a grant of `sh`, `fs.write`, `fs.edit`, `memo.set` or `petition.ask` is refused.
 - **The sovereign starts work.** An offer is a proposed Task. No crew sails on it, from any command, until the user starts it. "Not yet" is written down, and leaves the offer open.
+- **The sovereign stops work.** A stop ends one Task that is under way, with the commands it runs, and leaves the others at work. It is written in the Ledger before anything acts on it, so it reaches a crew in another process and holds after a crash. It is final: no crew takes the Task up again. What the Task had done stays, and the conversation is told that it was stopped.
 - **Every answer has a source.** A conversation is a standing Task that serves the Vision, and each answer is a Run of that Task. Budgets, the journal, resumption after a crash and the role's chain of models are the same as for any crew. `theseus why` leads from a crew's effect to its Task, to the answer that offered it, and to the message that was answered.
 - **What happened comes back.** The commit that ends offered work also writes its end into the conversation, so a crash cannot separate the two.
 - **Talking a Petition over does not answer it.** The message names the Petition, and the Petition stays open.
 - **Nothing said is lost or answered twice.** A message is in the Ledger before anything answers it. Messages are answered one at a time, in order, by one process. What a dead process left is answered the next time the bridge opens or `theseus resume` runs.
+- **Work goes on by itself.** Work that a dead or closed process left in the middle goes on from its journal the next time the bridge opens, and the bridge says so. Nobody has to ask twice. One crew is at a Task at a time, also across processes. When none of its models can be called, it waits until one is connected.
 
 ## What the model is given
 
@@ -33,10 +35,10 @@ The user talks with Theseus in plain words. Theseus answers, looks things up, an
 
 ## Where it is used
 
-| | Say something | Start an offer | Put it off | Stop an answer | Begin again |
-|---|---|---|---|---|---|
-| Bridge | a plain line | `←→` and `Enter`, or `/start` | the same, or `/later` | `Esc` or `/stop` | `/new` |
-| Command line | `theseus say` | `theseus start task/N` | | `Ctrl+C` | `theseus say --new` |
+| | Say something | Start an offer | Put it off | Stop its work | Stop an answer | Begin again |
+|---|---|---|---|---|---|---|
+| Bridge | a plain line | `←→` and `Enter`, or `/start` | the same, or `/later` | `←→` and `Enter`, or `/stop task/N` | `Esc` or `/stop` | `/new` |
+| Command line | `theseus say` | `theseus start task/N` | | `theseus stop task/N` | `Ctrl+C` | `theseus say --new` |
 
 `/task <goal>` on the bridge still sets a goal without talking first.
 

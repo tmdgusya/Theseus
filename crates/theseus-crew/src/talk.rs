@@ -25,6 +25,7 @@ use crate::sail::{
     Plan, attempt, connected, open_world, report_of, retry_due, role_chain, sail_planned, usable,
     vision,
 };
+use crate::stop::Manned;
 use crate::{Failure, Setup, fail, settle};
 
 /// What a conversation's Task is called.
@@ -194,7 +195,8 @@ impl Talker {
         // The sovereign is here, so Theseus is awake; a keeper that wants to sleep before more
         // crews sail holds back work, not an answer.
         let _berth = setup.depart().ok();
-        let exit = sail_planned(setup, talk, None).await?;
+        let manned = Manned::take(setup, talk)?;
+        let exit = sail_planned(setup, talk, None, &manned).await?;
         let message = ledger
             .message_of(run)
             .map_err(fail)?
@@ -265,11 +267,15 @@ pub fn start_offer(
 
 /// Takes up what a process that died left of started offers. One whose last run had ended is
 /// settled, which tells the conversation; the others, not taken up yet or due a retry, are
-/// returned for [`sail_offer`]. A run still open is `theseus resume`'s, like any other.
+/// returned for [`sail_offer`]. A run still open goes on like any other
+/// ([`crate::interrupted`]), and one the sovereign stopped does not ([`crate::put_stopped_ashore`]).
 pub fn left_ashore(setup: &Setup) -> Result<Vec<TaskId>, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let mut ashore = Vec::new();
     for task in ledger.started_idle().map_err(fail)? {
+        if ledger.is_stopped(task).map_err(fail)? {
+            continue;
+        }
         match ledger.runs_of(task).map_err(fail)?.last() {
             Some(last) if !retry_due(&ledger, last)? => settle(setup, &ledger, task)?,
             _ => ashore.push(task),
@@ -288,8 +294,9 @@ pub async fn sail_offer(
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let t = ledger.task(task).map_err(fail)?;
     let plan = offer_plan(setup, &ledger, world, &t, model)?;
+    let manned = Manned::take(setup, task)?;
     let _berth = setup.depart()?;
-    let exit = sail_planned(setup, task, Some(&plan)).await?;
+    let exit = sail_planned(setup, task, Some(&plan), &manned).await?;
     settle(setup, &ledger, task)?;
     Ok(exit)
 }
@@ -361,6 +368,12 @@ fn short(text: &str, max: usize) -> String {
 
 /// A finished Task in a line, with what its crew reported.
 fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure> {
+    if status == TaskStatus::Failed.as_str() && ledger.is_stopped(task.id).map_err(fail)? {
+        return Ok(format!(
+            "the sovereign stopped {} \"{}\" before it was finished; what it had done stays",
+            task.id, task.title
+        ));
+    }
     let last = ledger.runs_of(task.id).map_err(fail)?.pop();
     let said = last.as_ref().and_then(report_of).map_or_else(
         || "without a report".to_owned(),
