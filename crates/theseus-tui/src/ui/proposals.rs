@@ -2,7 +2,7 @@
 //! it came from and what it does, line by line. What comes is bright, what goes is dim: red stays
 //! for what stands in the way.
 
-use theseus_canon::{Change, DiffLine};
+use theseus_canon::{Change, ConceptId, DiffLine};
 use theseus_ledger::{ALTERED, Base, Inscription, Proposal, ProposalId, Ref, Verdict, revealed};
 
 use super::chat::{Said, bare};
@@ -19,7 +19,20 @@ const BESIDE: u16 = 90;
 impl Tui {
     /// `Add “Pears”`, `Change “Be tidy”`, `Retire “Old rule”`.
     fn proposal_title(&self, p: &Proposal) -> String {
-        let known = self.bundle.read(&p.target).map(why::title);
+        // a change that is over is named by the page it was made to
+        let was = match &p.base {
+            Base::Text(text) => ConceptId::new(&p.target)
+                .ok()
+                .and_then(|id| Concept::parse(&id, text)?.title),
+            Base::Absent | Base::Unknown => None,
+        };
+        let now = || {
+            self.bundle
+                .read(&p.target)
+                .map(|c| why::title(c).to_owned())
+        };
+        let known = was.or_else(now);
+        let known = known.as_deref();
         let (verb, title) = match p.op() {
             "create" => ("Add", p.title()),
             "deprecate" => ("Retire", known),

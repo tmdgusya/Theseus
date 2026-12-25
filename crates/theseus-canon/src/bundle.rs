@@ -271,7 +271,7 @@ impl Bundle {
     }
 
     /// Builds a bundle from file contents alone; `root` is only consulted for links that leave it.
-    fn build(
+    pub(crate) fn build(
         root: PathBuf,
         files: BTreeSet<ConceptId>,
         markdown: BTreeMap<ConceptId, String>,

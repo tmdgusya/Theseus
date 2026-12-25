@@ -832,6 +832,10 @@ impl Tui {
     /// Takes what git's threads have read.
     fn hear_git(&mut self) {
         let (news, pages) = self.git.heard();
+        self.git.ask();
+        if news && self.log.open.is_some() {
+            self.reopen_why(); // it may name what was just read
+        }
         self.dirty |= news || !pages.is_empty();
         for read in pages {
             self.page_read(read);
@@ -2658,7 +2662,7 @@ impl Tui {
             .find(|e| e.id == id)
             .and_then(|e| e.cites.get(n).cloned());
         self.log.why = match cite {
-            Some(c) => why::chain(self.reader.conn(), &self.bundle, &c),
+            Some(c) => why::chain(self.reader.conn(), self.worlds(&|c| self.git.world(c)), &c),
             None => Vec::new(),
         };
     }

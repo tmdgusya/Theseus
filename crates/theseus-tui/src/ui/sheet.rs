@@ -7,7 +7,7 @@ use crate::changed::{Part, Seen};
 use crate::git::Change;
 use crate::sheet::{Loaded, Page};
 use crate::story;
-use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
+use theseus_canon::{Commit, Commits, ConceptId, Measure};
 
 /// A piece of text with one look.
 type Piece = (String, Style);
@@ -175,25 +175,55 @@ pub(super) fn abbrev(hash: &str) -> &str {
     hash.get(..7).unwrap_or(hash)
 }
 
-/// What a commit of Theseus's own did, in plain words. `None`: its subject is someone's own.
-fn told(bundle: &Bundle, subject: &str) -> Option<String> {
-    let (verb, what) = subject.strip_prefix("canon: ")?.split_once(' ')?;
-    let done = match verb {
-        "creation" => "Added",
-        "update" => "Changed",
-        "deprecation" => "Retired",
-        "verify" => "Confirmed",
-        "seal" => return Some(format!("Closed the {what}")),
-        _ => return None,
+/// What a commit of Theseus's own did, in plain words, by the names that its pages had then. `None`:
+/// its subject is someone's own.
+fn told(c: &Commit) -> Option<String> {
+    let said = c.subject.strip_prefix("canon: ")?;
+    if let Some(what) = said.strip_prefix("seal ") {
+        return Some(format!("Closed the {what}"));
+    }
+    let title = |path: &str| {
+        c.titles
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| path.to_owned())
     };
-    let title = bundle.read(what).map_or(what, why::title);
-    Some(format!("{done} “{title}”"))
+    let mut out = String::new();
+    let mut last = "";
+    let (all, taken_back) = match said.strip_prefix("withdraw the verification of ") {
+        Some(all) => (all, true),
+        None => (said, false),
+    };
+    for one in all.split(", ") {
+        let (verb, what) = match taken_back {
+            true => ("withdraw", one),
+            false => one
+                .split_once(' ')
+                .filter(|(_, what)| what.ends_with(".md"))?,
+        };
+        let done = match verb {
+            "creation" => "Added",
+            "update" => "Changed",
+            "deprecation" => "Retired",
+            "verify" => "Confirmed",
+            "withdraw" => "No longer confirmed:",
+            "restore" => "Put back",
+            _ => return None,
+        };
+        match (out.is_empty(), done == last) {
+            (true, _) => out.push_str(done),
+            (_, true) => out.push(','),
+            _ => out.push_str(&format!(", {}", done.to_lowercase())),
+        }
+        last = done;
+        out.push_str(&format!(" “{}”", title(what)));
+    }
+    Some(out)
 }
 
 /// A change of the World as the Log shows it among the logbook's entries: set off by `±` and its
 /// name, and led to by its commit, which takes `cursor` as an entry's citation would.
 pub(super) fn change_rows(
-    bundle: &Bundle,
     change: &Change,
     cursor: Option<Style>,
     w: usize,
@@ -205,7 +235,7 @@ pub(super) fn change_rows(
         if cursor.is_some() { s.bold } else { s.dim },
     );
     let lead = [span("±", s.bold), time];
-    let text = match told(bundle, &c.subject) {
+    let text = match told(c) {
         Some(done) => vec![(clean(&done), s.base)],
         None => {
             let own = c.subject.strip_prefix("canon: ").unwrap_or(&c.subject);
@@ -305,7 +335,8 @@ impl Tui {
                     when(commit),
                     clean(&commit.author)
                 );
-                let mut head = flow(&[(clean(&commit.subject), s.bold)], &[], &[], w);
+                let said = told(commit).unwrap_or_else(|| commit.subject.clone());
+                let mut head = flow(&[(clean(&said), s.bold)], &[], &[], w);
                 head.truncate(3);
                 head.push(Line::from(span(about, s.dim)));
                 let rows = match text {
@@ -330,7 +361,12 @@ impl Tui {
                 let mut head = flow(&[(clean(&about), s.bold)], &[], &[], w);
                 head.truncate(3);
                 head.push(Line::from(span(format!("Why · {cite}"), s.dim)));
-                let rows = why_rows(&why::chain(conn, &self.bundle, cite), "", w, s);
+                let rows = why_rows(
+                    &why::chain(conn, self.worlds(&|c| self.git.world(c)), cite),
+                    "",
+                    w,
+                    s,
+                );
                 (head, plain(rows))
             }
             Page::Changes { task, seen } => {
@@ -483,7 +519,7 @@ impl Tui {
                 let mut line = vec![
                     span(format!("{}  ", when(c)), s.dim),
                     span(format!("{}  ", cell(&clean(&c.author), by)), s.dim),
-                    span(clean(&c.subject), s.base),
+                    span(clean(&told(c).unwrap_or_else(|| c.subject.clone())), s.base),
                 ];
                 if let Some(was) = c.paths.last().filter(|p| *p != id.as_str()) {
                     line.push(span(format!("  as {was}"), s.dim));

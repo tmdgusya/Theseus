@@ -6103,3 +6103,110 @@ fn a_world_whose_page_says_nothing_is_no_project_without_a_goal() {
         "{s}"
     );
 }
+
+/// What happened is told in the words of then: a rule replaced twice, a goal that was renamed and
+/// then dropped, and a page that is gone keep the names they had.
+#[test]
+fn the_past_is_told_by_the_names_of_then() {
+    const RULE: &str = "always/rule-1.md";
+    const SHIP: &str = "goals/ship.md";
+    let mut h = harness(130, 60);
+    let rule = |said: &str| {
+        format!("---\ntype: Way\ntitle: {said}\nstatus: stable\ntheseus:\n  said: {said}\n---\n")
+    };
+    let goal = |title: &str, status: &str| {
+        format!(
+            "---\ntype: Goal\ntitle: {title}\nstatus: {status}\ntheseus:\n  horizon: voyage\n  relations:\n    - {{rel: serves, to: epoch-maintenance.md}}\n---\n"
+        )
+    };
+    std::fs::create_dir_all(h.fx.world.join("always")).unwrap();
+    let day = |hour: u32| format!("2026-02-03T{hour:02}:00:00Z");
+    let changes = [
+        (RULE, rule("only one emoji"), "creation"),
+        (SHIP, goal("Ship it", "stable"), "creation"),
+        (RULE, rule("two are fine"), "update"),
+        (RULE, rule("none at all"), "update"),
+        (SHIP, goal("Sell it", "stable"), "update"),
+        (SHIP, goal("Sell it", "deprecated"), "deprecation"),
+    ];
+    let dates: Vec<_> = (0..6).map(|i| day(8 + i)).collect();
+    let subjects: Vec<_> = (changes.iter())
+        .map(|(page, _, verb)| format!("canon: {verb} {page}"))
+        .collect();
+    let all: Vec<_> = (changes.iter().zip(&dates).zip(&subjects))
+        .map(|(((page, text, _), date), subject)| {
+            (date.as_str(), subject.as_str(), *page, text.as_str())
+        })
+        .collect();
+    keep_in_git(&h, &all);
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let out = git.args(args).current_dir(&h.fx.world).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    // the crew was told what the work is for while the goal had its first name
+    let then = git(&["rev-parse", "HEAD~4"]);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("Sell pears"), "I can.");
+    let mut work = talk.work("Print the boxes", talk.id, None);
+    work.serves = SHIP.into();
+    let e = talk.script(run, "c1");
+    work.created_by = Some((e, 1));
+    let task = talk.l.create_task(&work).unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talk.l.decide_offer(task, true).unwrap();
+    let crew = talk.l.create_run(&talk.run(task)).unwrap();
+    let held = theseus_ledger::Held {
+        commit: Some(then),
+        rules: Vec::new(),
+    };
+    talk.l.hold_to(crew, &held).unwrap();
+    std::fs::remove_file(h.fx.world.join(RULE)).unwrap();
+
+    h.go(View::Log);
+    h.settled("Feb 3 day");
+    while !h.screen().contains("Retired") {
+        h.press(KeyCode::PageUp);
+    }
+    let s = h.screen();
+    let lines = [
+        "Added “only one emoji”",
+        "Added “Ship it”",
+        "Changed “two are fine”",
+        "Changed “none at all”",
+        "Changed “Sell it”",
+        "Retired “Sell it”",
+    ];
+    let at: Vec<_> = lines.iter().map(|l| row_of(&s, l)).collect();
+    assert!(at.is_sorted(), "{s}");
+
+    h.submit(&format!("/history {RULE}"));
+    let s = h.settled("Added “only one emoji”");
+    assert!(
+        s.contains("Changed “two are fine”") && s.contains("Changed “none at all”"),
+        "{s}"
+    );
+    for _ in 0..2 {
+        h.press(KeyCode::Down);
+    }
+    h.press(KeyCode::Enter);
+    let s = h.settled("+ title: only one emoji");
+    assert!(s.contains("Added “only one emoji”"), "{s}");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+
+    // the work serves what it was given for, and what became of that is said
+    h.submit(&format!("/why {task}"));
+    let s = h.settled("It serves “Ship it”");
+    let story = told(&s);
+    assert!(
+        story.contains(
+            "◀ It serves “Ship it”, for “Halve the maintenance burden”, for “Theseus”, the Vision. It was dropped since"
+        ),
+        "{story}"
+    );
+    assert!(!s.contains("serves Goal Sell it"), "{s}");
+    h.press(KeyCode::Esc);
+    h.go(View::Chat);
+    h.settled("serves Ship it");
+}

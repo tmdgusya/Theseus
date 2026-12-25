@@ -353,7 +353,11 @@ impl Tui {
         out.extend(self.ran(&p.runs, &p.steps, w, s));
         out.push(Line::default());
         if let Some(cite) = self.cite_of(key) {
-            let chain = why::chain(self.reader.conn(), &self.bundle, &cite);
+            let chain = why::chain(
+                self.reader.conn(),
+                self.worlds(&|c| self.git.world(c)),
+                &cite,
+            );
             out.extend(why_rows(&chain, "", w, s));
         }
         out

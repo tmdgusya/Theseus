@@ -1053,13 +1053,10 @@ impl Tui {
         let Some(t) = self.snap.task(id) else {
             return Vec::new();
         };
-        let serves = self
-            .bundle
-            .read(&t.serves)
-            .map_or(t.serves.as_str(), why::title);
+        let serves = self.called_at(&t.serves, self.told_at(id).as_deref());
         let serves = match serves == t.title {
             true => "its goal",
-            false => serves,
+            false => &serves,
         };
         let mut out = vec![
             Line::from(span(t.title.clone(), s.bold)),
@@ -1068,7 +1065,11 @@ impl Tui {
             Line::default(),
         ];
         out.extend(why_rows(
-            &why::chain(self.reader.conn(), &self.bundle, &Cite::Task(id)),
+            &why::chain(
+                self.reader.conn(),
+                self.worlds(&|c| self.git.world(c)),
+                &Cite::Task(id),
+            ),
             "",
             w,
             s,
@@ -1308,7 +1309,7 @@ impl Tui {
                 Item::Entry(i) => i,
                 Item::Change(k) => {
                     let at = selected.then_some(cursor);
-                    let change = sheet::change_rows(&self.bundle, &self.git.changes[k], at, w, s);
+                    let change = sheet::change_rows(&self.git.changes[k], at, w, s);
                     rows.extend(change.into_iter().map(|l| (l, Some(item))));
                     continue;
                 }
