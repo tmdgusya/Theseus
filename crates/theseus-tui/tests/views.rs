@@ -70,7 +70,12 @@ impl Bridge for Recorder {
         Err("corrections attach to the next watch".into())
     }
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
-        &[("/dispatch", "Send crews to the tasks that are ready")]
+        &[
+            ("/dispatch", "Send crews to the tasks that are ready"),
+            ("/dream", "Show the dream"),
+            ("/dream now", "Dream now"),
+            ("/dream off", "Stop dreaming"),
+        ]
     }
     fn discuss(&mut self, petition: PetitionId, text: &str) -> Reply {
         let sent = Sent::Discuss(petition, text.to_owned());
@@ -829,7 +834,7 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("› /why "));
     h.press(KeyCode::Esc);
-    h.keys("/di");
+    h.keys("/dis");
     assert!(!h.screen().contains("/why"));
     h.press(KeyCode::Enter);
     assert_eq!(
@@ -841,6 +846,7 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("/dispatch   Send crews"), "{s}");
+    assert!(s.contains("/dream      Show the dream: now, off"), "{s}");
     assert_eq!(h.sent.sent.borrow().len(), 1);
 }
 

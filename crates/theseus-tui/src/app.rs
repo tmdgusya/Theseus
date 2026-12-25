@@ -1020,10 +1020,20 @@ impl Tui {
              When it sees work to do it offers a task, {starts}. How the work ended comes back \
              here.\n\nCommands\n",
         );
-        let all = self.all_commands();
-        let wide = all.iter().map(|(name, _)| name.len()).fold(11, usize::max);
-        for (name, what) in all {
-            out.push_str(&format!("{name:<wide$} {what}\n"));
+        // one line for a command and what may follow it, so that help fits a screen
+        let mut rows: Vec<(&str, &str, Vec<&str>)> = Vec::new();
+        for (name, what) in self.all_commands() {
+            match (rows.last_mut(), name.split_once(' ')) {
+                (Some((last, _, more)), Some((first, rest))) if *last == first => more.push(rest),
+                _ => rows.push((name, what, Vec::new())),
+            }
+        }
+        for (name, what, more) in rows {
+            out.push_str(&format!("{name:<11} {what}"));
+            if !more.is_empty() {
+                out.push_str(&format!(": {}", more.join(", ")));
+            }
+            out.push('\n');
         }
         out.push_str(
             "\nViews (Tab, or F1 to F5)\n\
