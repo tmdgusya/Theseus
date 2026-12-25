@@ -2748,6 +2748,20 @@ mod tests {
         assert_eq!(page.superseded_by.as_ref().unwrap().as_str(), "world.md");
         let l = ledger(d);
         assert!(l.proposals().unwrap().iter().all(|p| !p.waits()));
+        let told: Vec<_> = l
+            .logbook(None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.text)
+            .collect();
+        assert!(
+            told[0].starts_with("The sovereign set a goal: "),
+            "{told:?}"
+        );
+        assert!(
+            told[1].starts_with("The sovereign dropped a goal: "),
+            "{told:?}"
+        );
         helm.submit(&format!("/goal drop {id}")).unwrap();
         assert_eq!(news(&mut helm).unwrap_err(), "this goal is dropped already");
         helm.submit("/goal drop world.md").unwrap();

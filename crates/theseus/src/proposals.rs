@@ -546,7 +546,14 @@ impl Scribe<'_> {
         let head = match (decision.verdict, p.author, again) {
             (_, _, true) => format!("Tried again: {what}"),
             (Verdict::Rejected, ..) => format!("The sovereign rejected {what}"),
-            (_, ProposalAuthor::Human, _) => format!("The sovereign set a goal: {{{id}.target}}"),
+            (_, ProposalAuthor::Human, _) => {
+                let did = if p.op() == "deprecate" {
+                    "dropped"
+                } else {
+                    "set"
+                };
+                format!("The sovereign {did} a goal: {{{id}.target}}")
+            }
             _ => format!("The sovereign approved {what}"),
         };
         let tail = match (&p.inscription, &decision.reason) {

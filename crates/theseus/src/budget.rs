@@ -207,6 +207,7 @@ pub fn today(ledger: Option<&Ledger>, limits: &Limits) -> Result<String, String>
         out.push("You set the limit of a day here. To change it, say so.".to_owned());
     }
     let (how, file) = match limits.source.strip_suffix(" does not exist") {
+        Some(file) if picked => ("For a task or a run, write one under [budget] in", file),
         Some(file) => ("To set a limit, write it under [budget] in", file),
         None => ("The limits are under [budget] in", limits.source.as_str()),
     };

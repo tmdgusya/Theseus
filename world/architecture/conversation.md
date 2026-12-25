@@ -81,6 +81,8 @@ A user who says "stop dreaming" or "show me what happened" must not be sent to a
 - **Only what still makes sense.** An option that is so already, or whose Task is over, loses its button and says why. A later answer that offers something else takes the place of the cards before it. "Not now" closes a card; ask again to get a new one.
 - **Looking needs no choice.** Opening a view or the reason behind something changes nothing in the World, the Ledger or the way the ship runs, so there is nothing to decide, and asking twice for it would be a confirmation dialog. It opens when the answer has ended, only if the user is still in the conversation with nothing typed or picked, and `Esc` goes back. Otherwise it waits as a button.
 
+A limit for a day, in dollars, is set the same way. It holds until `[budget]` in `config.toml` changes: whichever changed last holds, and `/budget` says which. A goal the user drops is deprecated in favour of what it served; its page and its history stay, and new work cannot serve it. "Use another model" opens `/models`.
+
 `theseus why offer/N` leads from a card to the answer that offered it and the message that asked, and says what was chosen and what came of it.
 
 An earlier conversation is never lost: `/back`, or asking for it, goes back to it. Work put off there can be started from any conversation.
@@ -114,8 +116,9 @@ A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
 
 - The World's articles and the role's instructions, as for any crew.
 - The earlier messages and answers of this conversation. The newest 240,000 bytes are kept, not counting [pictures](#pictures); older ones stay in the Ledger.
-- With each message, a brief: what ended or was decided since the last one, which crews are at work, which work and which Petitions and changes to the World wait, how the ship is set, and the conversations before this one.
-- What the bridge can do, generated from the table.
+- With each message, a brief: what ended or was decided since the last one. With the newest message only, where the ship stands: which crews are at work, which work and which Petitions and changes to the World wait, how the ship is set, and the conversations before this one. Where it stood ten messages ago would only cost tokens and mislead.
+- What the bridge can do, generated from the table. `bridge.offer` answers with the words on the buttons, so an answer can name them.
+- The roles, each by what it may do, generated from what each may call.
 
 ## Where it is used
 
