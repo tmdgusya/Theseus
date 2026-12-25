@@ -12,8 +12,8 @@ const MAX_CRASHES: u32 = 1;
 const MAX_SWITCHES: u32 = 2;
 /// What `tlc2.TLC -dump dot,actionlabels` reports for Genesis.cfg: distinct states, and distinct
 /// edges by action name.
-const TLC_STATES: usize = 40808;
-const TLC_EDGES: usize = 72112;
+const TLC_STATES: usize = 43140;
+const TLC_EDGES: usize = 82888;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Page {
@@ -95,10 +95,12 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
     let mut event = |name, e: Event| {
         if let Ok(g) = Genesis::apply(s.g.as_ref(), &e, "") {
             let writer = s.writer && !g.is_over();
+            // the spec has one "none", before a goal and after one that never had a card
+            let g = Some(g).filter(|g| g.stage != Stage::Dropped || g.card > 0);
             out.push((
                 name,
                 State {
-                    g: Some(g),
+                    g,
                     writer,
                     ..s.clone()
                 },
@@ -114,11 +116,15 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
         );
     }
     for question in Line::QUESTIONS {
-        for text in [Some("given".into()), None] {
+        // the last answer lays a new version of the card, and the model has so many
+        let lays = question == Line::Rule && s.g.as_ref().is_some_and(|g| g.card == MAX_CARDS);
+        for text in [Some("given".into()), None].into_iter().filter(|_| !lays) {
             event("Answer", Event::Answered { question, text });
         }
     }
     let card = s.g.as_ref().map_or(0, |g| g.card);
+    event("StepBack", Event::SteppedBack);
+    event("StartOver", Event::StartedOver);
     if card < MAX_CARDS {
         for line in [Line::Goal, Line::Who, Line::Why, Line::Rule] {
             let text = if line == Line::Goal { "goal" } else { "given" };
@@ -155,7 +161,8 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
         };
         out.push(("HandEdit", n));
     }
-    if stage.is_some() && !over && s.crashes < MAX_CRASHES {
+    let stated = stage.is_some_and(|s| s != Stage::Dropped);
+    if stated && !over && s.crashes < MAX_CRASHES {
         out.push((
             "Crash",
             State {
@@ -273,6 +280,21 @@ fn the_code_reaches_exactly_what_the_spec_does() {
         for (name, n) in steps(&s) {
             // AgreedWasShown and HandIsKept, on the step
             assert!(name != "Agree" || s.shown == n.g.as_ref().unwrap().card);
+            // VersionIsOneCard and AnswersAreKept
+            let said = |s: &State| {
+                let g = s.g.as_ref()?;
+                Some((g.stage, Line::QUESTIONS.map(|q| g.answer(q).clone())))
+            };
+            let card = |s: &State| s.g.as_ref().map_or(0, |g| g.card);
+            let lays = n.g.as_ref().is_some_and(|g| g.stage == Stage::Card) && said(&s) != said(&n);
+            assert!(!lays || card(&n) > card(&s), "VersionIsOneCard {s:?}");
+            let given = |s: &State| {
+                said(s).map_or(0, |(_, a)| a.iter().filter(|a| **a != Answer::None).count())
+            };
+            assert!(
+                given(&n) >= given(&s) || ["StepBack", "StartOver"].contains(&name),
+                "AnswersAreKept {s:?}"
+            );
             for (was, is) in s.sea.canons.iter().zip(&n.sea.canons) {
                 assert!(was[1].by != "hand" || was == is, "HandIsKept {s:?}");
             }

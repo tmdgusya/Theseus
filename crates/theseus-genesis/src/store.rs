@@ -5,7 +5,7 @@ use std::path::Path;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use theseus_ledger::Ledger;
 
-use crate::machine::{Event, Genesis};
+use crate::machine::{Event, Genesis, Stage};
 use crate::{Error, Result};
 
 const SCHEMA: &str = include_str!("schema.sql");
@@ -26,9 +26,9 @@ impl Store {
         Ok(Store { conn })
     }
 
-    /// Where Genesis stands; `None` before a goal was stated.
+    /// Where Genesis stands; `None` before a goal was stated, and once it was dropped.
     pub fn load(&self) -> Result<Option<Genesis>> {
-        fold(&self.conn)
+        Ok(fold(&self.conn)?.filter(|g| g.stage != Stage::Dropped))
     }
 
     /// Appends `event` if the state it meets takes it. Two processes that append at once are put
@@ -46,6 +46,11 @@ impl Store {
         tx.commit()?;
         Ok(after)
     }
+}
+
+/// Where Genesis stands in the ledger `conn` reads; `None` when no goal stands in it.
+pub fn recall(conn: &Connection) -> Option<Genesis> {
+    fold(conn).ok()?.filter(|g| g.stage != Stage::Dropped)
 }
 
 fn fold(conn: &Connection) -> Result<Option<Genesis>> {

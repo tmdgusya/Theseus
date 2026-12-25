@@ -351,7 +351,7 @@ impl Tui {
         let sky = if gone < 1.0 {
             0
         } else {
-            self.globe(buf, body, open.len(), s)
+            self.globe(buf, body, rows.len() + open.len(), s)
         };
         rows.extend(open);
         let body = Rect {
@@ -890,6 +890,9 @@ impl Tui {
             Prompt::Say if self.at_home() => "Type here".to_owned(),
             Prompt::Say if self.first_goal_hint().is_some() => {
                 self.first_goal_hint().unwrap_or_default().to_owned()
+            }
+            Prompt::Say if self.first_goal.is_none() && self.is_blank() => {
+                "Type your first goal".to_owned()
             }
             Prompt::Say if self.blocked().is_some() => {
                 let how = match self.view {

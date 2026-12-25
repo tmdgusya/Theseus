@@ -166,6 +166,10 @@ fn it_does_not_get_in_the_way_of_the_first_message() {
     );
     s.press(KeyCode::Char('i'));
     s.press(KeyCode::Enter);
+    // before there is a goal, what is typed comes back once and is sent by a pick
+    assert!(s.shows().contains("Is this your first goal?"));
+    s.press(KeyCode::Down);
+    s.press(KeyCode::Enter);
     assert_eq!(*s.engine.sent.borrow(), ["hi"]);
     assert_eq!(*s.engine.picked.borrow(), [false; 0]);
 
