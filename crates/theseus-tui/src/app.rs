@@ -889,7 +889,7 @@ impl Tui {
     /// Opens what `line` shows, from the conversation.
     fn show(&mut self, line: &str) {
         let reply = self.say(line);
-        if reply.is_ok() {
+        if reply.is_ok() && self.view != View::Chat {
             self.notice = Some(("opened for you · Esc goes back to the talk".into(), false));
         }
         self.hear(reply);
