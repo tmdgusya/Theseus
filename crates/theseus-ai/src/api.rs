@@ -32,7 +32,9 @@ pub struct Options {
     /// Output token cap. `None`: the model's `max_output` where the api requires a cap.
     pub max_output: Option<u32>,
     pub stop: Vec<String>,
-    /// Names the conversation, for providers that keep one on the same server.
+    /// Names the conversation this request continues or begins. Providers that keep one on the same
+    /// server are told it, and its prefix is cached where that has to be asked for. Writing a cache
+    /// costs extra, so a request that nothing follows leaves this out.
     pub session: Option<String>,
     /// Retries for 429, 5xx and connection failures. `None`: 2.
     pub max_retries: Option<u32>,

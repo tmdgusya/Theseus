@@ -200,8 +200,47 @@ fn request_body(
     if let Some(level) = thinking_level(model, options.thinking, warnings) {
         set_thinking(&mut body, model, level, options.max_output, warnings);
     }
+    if model.compat.cache_control && options.session.is_some() {
+        mark_cache(&mut body);
+    }
     apply_extra(&mut body, options, &ApiId::OPENAI_COMPLETIONS, warnings);
     body
+}
+
+/// Anthropic's cache marks, which OpenRouter passes on: the system prompt, the last tool, and the
+/// last message with text.
+fn mark_cache(body: &mut Value) {
+    fn mark(message: &mut Value) -> bool {
+        let text = |text: &str| json!({"type": "text", "text": text, "cache_control": {"type": "ephemeral"}});
+        match &mut message["content"] {
+            Value::String(content) if !content.is_empty() => {
+                message["content"] = json!([text(content)]);
+                true
+            }
+            Value::Array(parts) => match parts.iter_mut().rfind(|part| part["type"] == "text") {
+                Some(part) => {
+                    part["cache_control"] = json!({"type": "ephemeral"});
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+    if let Some(messages) = body["messages"].as_array_mut() {
+        let system = usize::from(messages.first().is_some_and(|m| m["role"] == "system"));
+        let (system, rest) = messages.split_at_mut(system);
+        system.iter_mut().for_each(|message| {
+            mark(message);
+        });
+        rest.iter_mut().rev().any(mark);
+    }
+    if let Some(tool) = body["tools"]
+        .as_array_mut()
+        .and_then(|tools| tools.last_mut())
+    {
+        tool["cache_control"] = json!({"type": "ephemeral"});
+    }
 }
 
 /// Thinking on or off, and how much, in the host's dialect.

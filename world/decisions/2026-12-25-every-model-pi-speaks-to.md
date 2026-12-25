@@ -22,4 +22,4 @@ theseus:
 - **An adapter only translates.** It builds a call and reads the reply. Access, sending, retries, framing and cancellation are in one place, so eleven protocols fail the same way.
 - **A stored credential owns its provider.** The environment is read only when nothing is stored, and never as a fallback after a failed refresh: that would bill another account without a word. Crews in several processes share one stored sign-in, and a refresh token works once. `spec/Connection.tla` states what must hold, and the Rust state machine reaches exactly its states.
 - **Anthropic is reached by API key only.** pi can also sign in with a Claude subscription by presenting itself as Claude Code. Theseus does not.
-- **Some sign-ins use a vendor's own OAuth client**, as pi does: GitHub Copilot, OpenAI Codex, Kimi, Meta and xAI know no other. Whether to keep them is the owner's call, and the reason this Decision is a draft.
+- **Some sign-ins use a vendor's own OAuth client**, as pi does: GitHub Copilot, OpenAI Codex, Kimi, Meta and xAI know no other. The owner was told so and chose to keep them (2026-12-25).

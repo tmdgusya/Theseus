@@ -46,12 +46,13 @@ KEPT = {
     "allowEmptySignature": "allow_empty_signature",
     "requiresToolCallId": "requires_tool_call_id",
     "supportsReasoningReplay": "reasoning_replay",
+    "supportsCacheControlOnTools": "cache_control_on_tools",
     "sendSessionAffinityHeaders": "session_headers",
     "sessionAffinityFormat": "session_format",
 }
 DROPPED = {
     "allowedFallbackModels", "cacheControlFormat", "forceAdaptiveThinking", "supportsAdditionalTools",
-    "supportsCacheControlOnTools", "supportsEagerToolInputStreaming",
+    "supportsEagerToolInputStreaming",
     "supportsExplicitPromptCacheMode", "supportsLongCacheRetention", "supportsMidConvoEffort",
     "supportsMidConvoSystemMessages", "supportsMidConvoToolAdditions",
     "supportsMidConvoToolChanges", "supportsOpenAIGrammarTools", "supportsStore",
@@ -96,6 +97,8 @@ def compat(model):
             out[KEPT[key]] = value
         elif key not in DROPPED:
             sys.exit(f"{model['provider']}/{model['id']}: unknown compat key {key}")
+    if model.get("compat", {}).get("cacheControlFormat") == "anthropic":
+        out["cache_control"] = True
     if model["api"] == "anthropic-messages":
         adaptive = model.get("compat", {}).get("forceAdaptiveThinking")
         out["thinking_format"] = "adaptive" if adaptive else "budget"

@@ -140,6 +140,23 @@ fn is_claude(model: &Model) -> bool {
     named(model, &["claude"])
 }
 
+/// Whether Bedrock caches this model's prompts where a cache point says so.
+fn caches(model: &Model) -> bool {
+    is_claude(model)
+        && named(
+            model,
+            &[
+                "fable-5",
+                "opus-5",
+                "sonnet-5",
+                "haiku-5",
+                "-4-",
+                "3-7-sonnet",
+                "3-5-haiku",
+            ],
+        )
+}
+
 fn request_body(r: &Request<'_>, region: &str, warnings: &mut Vec<String>) -> Value {
     let (model, context, options) = (r.model, r.context, r.options);
     let claude = is_claude(model);
@@ -189,6 +206,20 @@ fn request_body(r: &Request<'_>, region: &str, warnings: &mut Vec<String>) -> Va
         };
         if let Some(fields) = fields {
             body["additionalModelRequestFields"] = fields;
+        }
+    }
+    if options.session.is_some() && caches(model) {
+        let point = json!({"cachePoint": {"type": "default"}});
+        if let Some(system) = body["system"].as_array_mut() {
+            system.push(point.clone());
+        }
+        if let Some(last) = body["messages"]
+            .as_array_mut()
+            .and_then(|all| all.last_mut())
+            && last["role"] == "user"
+            && let Some(content) = last["content"].as_array_mut()
+        {
+            content.push(point);
         }
     }
     apply_extra(

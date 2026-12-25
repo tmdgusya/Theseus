@@ -161,8 +161,38 @@ fn request_body(
             }
         }
     }
+    if options.session.is_some() {
+        mark_cache(&mut body, model);
+    }
     apply_extra(&mut body, options, &ApiId::ANTHROPIC_MESSAGES, warnings);
     body
+}
+
+/// Asks for the tools, the system prompt and the conversation so far to be cached, each as a prefix
+/// of its own: the next turn repeats all three, another run of the same role the first two.
+fn mark_cache(body: &mut Value, model: &Model) {
+    let mark = || json!({"type": "ephemeral"});
+    if let Some(system) = body.get_mut("system") {
+        *system = json!([{"type": "text", "text": system.take(), "cache_control": mark()}]);
+    }
+    if model.compat.cache_control_on_tools != Some(false)
+        && let Some(tool) = body["tools"]
+            .as_array_mut()
+            .and_then(|tools| tools.last_mut())
+    {
+        tool["cache_control"] = mark();
+    }
+    // Thinking takes no mark, but a request ends with the user's or a tool's words.
+    if let Some(last) = body["messages"]
+        .as_array_mut()
+        .and_then(|all| all.last_mut())
+        && last["role"] == "user"
+        && let Some(block) = last["content"]
+            .as_array_mut()
+            .and_then(|blocks| blocks.last_mut())
+    {
+        block["cache_control"] = mark();
+    }
 }
 
 fn content_blocks(

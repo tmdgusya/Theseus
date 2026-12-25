@@ -279,6 +279,76 @@ async fn an_unsigned_thought_goes_back_as_a_thought_only_where_it_is_taken() {
     }
 }
 
+/// Every `cache_control` or `cachePoint` in `value`, as paths.
+fn cache_marks(value: &Value, at: &str, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "cache_control" || key == "cachePoint" {
+                    found.push(at.to_owned());
+                }
+                cache_marks(value, &format!("{at}/{key}"), found);
+            }
+        }
+        Value::Array(items) => {
+            for (i, value) in items.iter().enumerate() {
+                cache_marks(value, &format!("{at}/{i}"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_asks_for_its_prefix_to_be_cached_and_a_single_question_does_not() {
+    let claude = "anthropic/claude-opus-5-5";
+    let catalog = Catalog::load("").unwrap();
+    let find = |test: &dyn Fn(&Model) -> bool| {
+        let model = catalog.models().find(|m| test(m)).unwrap();
+        format!("{}/{}", model.provider, model.id)
+    };
+    let routed = find(&|m| m.compat.cache_control);
+    let fireworks = find(&|m| m.compat.cache_control_on_tools == Some(false));
+    let bedrock_claude =
+        find(&|m| m.provider.0 == "amazon-bedrock" && m.id.contains("claude-opus-5"));
+    let messages = "/messages/0/content/0";
+    for (name, expected) in [
+        (claude, &[messages, "/system/0", "/tools/0"][..]),
+        (&fireworks, &[messages, "/system/0"]),
+        (&routed, &[messages, "/messages/1/content/0", "/tools/0"]),
+        (&any_of("groq", "openai-completions"), &[]),
+        (&bedrock_claude, &["/messages/0/content/1", "/system/1"]),
+        (
+            &find(&|m| {
+                m.provider.0 == "amazon-bedrock"
+                    && !m.id.contains("claude")
+                    && !m.name.contains("Claude")
+            }),
+            &[],
+        ),
+    ] {
+        for session in [Some("run-7".to_owned()), None] {
+            let expected = if session.is_some() { expected } else { &[] };
+            let refuse = Reply::Status {
+                code: 400,
+                headers: Vec::new(),
+                body: "{}".into(),
+            };
+            let server = Server::start(vec![refuse]).await;
+            let options = Options {
+                session,
+                ..no_retries()
+            };
+            let model = bundled(name, &server.base_url);
+            collect(&support::client(), &model, &ask("x"), &options, None).await;
+            let mut found = Vec::new();
+            cache_marks(&server.requests()[0].body, "", &mut found);
+            found.sort();
+            assert_eq!(found, expected, "{name}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn every_bundled_model_of_both_protocols_reaches_its_host() {
     let catalog = Catalog::load("").unwrap();

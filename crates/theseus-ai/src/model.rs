@@ -63,6 +63,10 @@ pub struct Compat {
     pub requires_assistant_content: bool,
     /// openai-completions: ask Z.ai to stream tool calls.
     pub zai_tool_stream: bool,
+    /// openai-completions: takes Anthropic's `cache_control` marks.
+    pub cache_control: bool,
+    /// anthropic-messages: takes a `cache_control` mark on a tool. `None`: yes.
+    pub cache_control_on_tools: Option<bool>,
     /// anthropic-messages: replay thinking blocks that carry no signature.
     pub allow_empty_signature: bool,
     /// google-*: function calls and responses carry ids.
