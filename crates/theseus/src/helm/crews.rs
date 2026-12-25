@@ -2,7 +2,7 @@
 //! that only read, `/budget` and `/crew`. What each does is `theseus-crew`'s and the CLI's; here
 //! it is put in words for the box.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -55,7 +55,7 @@ impl<'a> Ask<'a> {
 }
 
 /// `“A”, “B” and “C”`; past four, how many more there are.
-pub(super) fn names(ledger: &Ledger, tasks: &[TaskId]) -> String {
+fn names(ledger: &Ledger, tasks: &[TaskId]) -> String {
     let mut all: Vec<String> = tasks.iter().take(4).map(|t| named(ledger, *t)).collect();
     if tasks.len() > all.len() {
         all.push(format!("{} more", tasks.len() - all.len()));
@@ -83,7 +83,7 @@ impl Helm {
         }
     }
 
-    pub(super) fn stop(&self, task: TaskId) -> Reply {
+    fn stop(&self, task: TaskId) -> Reply {
         let ctx = &self.ctx;
         let done = block_on(theseus_crew::stop(
             &ctx.setup,
@@ -121,9 +121,8 @@ impl Helm {
             also = " This is pilot mode now, so that nothing I offer starts by itself.";
         }
         let fleet = &self.ctx.setup.fleet;
-        // before the halt, which ends their waiting
-        let waiting = self.started_waiting()?;
         fleet.halt();
+        lock(&self.ctx.held).clear();
         {
             let mut flight = lock(&self.ctx.flight);
             if matches!(*flight, Flight::Again(_)) {
@@ -132,9 +131,7 @@ impl Helm {
         }
         let mut stopping = Vec::new();
         let mut refused = Vec::new();
-        let mut out: BTreeSet<TaskId> = fleet.aboard().into_iter().collect();
-        out.extend(waiting);
-        for task in out {
+        for task in fleet.aboard() {
             match self.stop(task) {
                 Ok(_) => stopping.push(task),
                 // it went with the work it is part of, or came home by itself meanwhile

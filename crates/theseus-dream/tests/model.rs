@@ -8,15 +8,14 @@
 //!    refinement's parameters and the extensions, check every property after every step.
 //! 3. Liveness: bounded schedules, random then weakly fair (round robin over the spec's `WF`
 //!    actions), must digest full pressure and apply what a dream staged.
-//! 4. Mutants: the spec's seeded bugs, each caught by its property.
+//! 4. Mutants: the spec's eight seeded bugs, each caught by its property.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use theseus_dream::spec::{
-    Action, Constants, Mode, Phase, Vars, called_dream_runs_on, dream_within_budget,
-    no_swap_while_sailing, sailing_means_awake, sleeps_first, type_ok, waiting_calls_the_dream,
-    wake_only_after_report,
+    Action, Constants, Mode, Phase, Vars, dream_within_budget, no_swap_while_sailing,
+    sailing_means_awake, sleep_before_autonomy, type_ok, wake_only_after_report,
 };
 use theseus_dream::{Clock, should_sleep};
 use theseus_ledger::content_hash;
@@ -30,13 +29,13 @@ const TLC: Constants = Constants {
 };
 const MAX_ARRIVALS: u32 = 2;
 
-/// What `tlc2.TLC -dump dot,actionlabels` reports for Dreaming.cfg: 2944 distinct states, 9821
-/// distinct labelled edges (TLC writes a Tick twice when both of its disjuncts hold), depth 34.
-const TLC_STATES: usize = 2944;
-const TLC_EDGES: usize = 9821;
-const TLC_DEPTH: usize = 34;
-const TLC_STATE_DIGEST: &str = "8a365a9504e46c4bdd190c91df118d35b91e37607e0545e9fb5a971ccd50869d";
-const TLC_EDGE_DIGEST: &str = "0056796898340c124ee3086ef84213ac8e16b7de412d1e27abee42878f8f31ed";
+/// What `tlc2.TLC -dump dot,actionlabels` reports for Dreaming.cfg: 1226 distinct states, 3402
+/// distinct labelled edges (TLC writes a Tick twice when both of its disjuncts hold), depth 33.
+const TLC_STATES: usize = 1226;
+const TLC_EDGES: usize = 3402;
+const TLC_DEPTH: usize = 33;
+const TLC_STATE_DIGEST: &str = "55c4305ac771f1d461576c7c4e89538b551e8755119e416d3644a7baba3b883e";
+const TLC_EDGE_DIGEST: &str = "6a51b3b25002064fb1c7fced00e949d2ec70d083cac5f82ff7d744ce35a9a4b4";
 
 type Next = dyn Fn(&Vars, &Constants, Action) -> Option<Vars>;
 
@@ -74,7 +73,7 @@ fn tla_bool(b: bool) -> &'static str {
 /// A state as TLC prints it, in a fixed variable order.
 fn tla(v: &Vars, arrivals: u32) -> String {
     format!(
-        "mode={} user={} crew={} idle={} pressure={} alarm={} since={} phase={} spent={} staged={} plank={} waits={} kept={} arrivals={arrivals}",
+        "mode={} user={} crew={} idle={} pressure={} alarm={} since={} phase={} spent={} staged={} plank={} arrivals={arrivals}",
         match v.mode {
             Mode::Awake => "awake",
             Mode::Dreaming => "dreaming",
@@ -89,8 +88,6 @@ fn tla(v: &Vars, arrivals: u32) -> String {
         v.spent,
         tla_bool(v.staged),
         u8::from(v.plank),
-        tla_bool(v.waits),
-        tla_bool(v.kept),
     )
 }
 
@@ -111,34 +108,25 @@ fn check_step(k: &Constants, before: Option<&Vars>, after: &Vars) -> Result<(), 
     if !type_ok(after, k) {
         return fail("TypeOK");
     }
-    if !waiting_calls_the_dream(after, k) {
-        return fail("WaitingCallsTheDream");
-    }
     if let Some(before) = before {
-        if !sleeps_first(before, after, k) {
-            return fail("SleepsFirst");
-        }
-        if !called_dream_runs_on(before, after) {
-            return fail("CalledDreamRunsOn");
-        }
         if !no_swap_while_sailing(before, after) {
             return fail("NoSwapWhileSailing");
         }
         if !wake_only_after_report(before, after) {
             return fail("WakeOnlyAfterReport");
         }
+        if !sleep_before_autonomy(before, after, k) {
+            return fail("SleepBeforeAutonomy");
+        }
     }
     Ok(())
 }
 
 /// The spec's actions with their unit parameters.
-const SPEC_ACTIONS: [Action; 13] = [
+const SPEC_ACTIONS: [Action; 10] = [
     Action::UserArrive,
     Action::UserLeave,
     Action::CrewStart,
-    Action::Pick,
-    Action::TakeBack,
-    Action::KeeperFails,
     Action::CrewEnd,
     Action::Tick { elapsed: 1 },
     Action::Alarm,
@@ -167,6 +155,12 @@ fn explore(next: &Next) -> Result<Graph, Violation> {
     let mut depth = 0;
     while let Some(((v, arrivals), d)) = queue.pop_front() {
         depth = depth.max(d);
+        if v.user && !v.crew && next(&v, &k, Action::CrewStart).is_none() {
+            return Err(Violation {
+                property: "UserNeverWaits",
+                state: tla(&v, arrivals),
+            });
+        }
         for a in SPEC_ACTIONS {
             if a == Action::UserArrive && arrivals >= MAX_ARRIVALS {
                 continue;
@@ -251,8 +245,7 @@ fn concrete(p: &Profile, rng: &mut Rng, v: &Vars, a: Action, valid: bool) -> Act
 const EXTENSIONS: [Action; 3] = [Action::Experience { finished: 1 }, Action::Off, Action::On];
 
 /// The spec's weakly fair actions: `WF_vars` in `Spec`.
-const FAIR: [Action; 8] = [
-    Action::CrewStart,
+const FAIR: [Action; 7] = [
     Action::UserLeave,
     Action::CrewEnd,
     Action::Tick { elapsed: 1 },
@@ -316,10 +309,6 @@ fn fair_schedule(
         let mut moved = false;
         for i in 0..FAIR.len() {
             let a = concrete(p, rng, &v, FAIR[(turn + i) % FAIR.len()], true);
-            // Fair only for the work that waits: `WF_vars(waits /\ CrewStart)`.
-            if a == Action::CrewStart && !v.waits {
-                continue;
-            }
             if let Some(n) = next(&v, &k, a) {
                 check_step(&k, Some(&v), &n)?;
                 v = n;
@@ -339,18 +328,11 @@ fn fair_schedule(
             state: tla(trace.last().expect("a behavior has a state"), arrivals),
         })
     };
-    if !leads_to(
-        &trace,
-        |v| v.pressure == k.pressure && v.kept,
-        |v| v.pressure == 0 || !v.kept,
-    ) {
+    if !leads_to(&trace, |v| v.pressure == k.pressure, |v| v.pressure == 0) {
         return fail("PressureIsDigested");
     }
-    if !leads_to(&trace, |v| v.staged && v.kept, |v| !v.staged || !v.kept) {
+    if !leads_to(&trace, |v| v.staged, |v| !v.staged) {
         return fail("StagedIsApplied");
-    }
-    if !leads_to(&trace, |v| v.waits, |v| !v.waits) {
-        return fail("PickedWorkSails");
     }
     Ok(trace.len() - 1)
 }
@@ -449,7 +431,7 @@ fn the_clock_keeps_every_property_over_ten_thousand_random_steps() {
     );
 }
 
-// ── mutants: the spec's six seeded bugs ────────────────────────────────────────────────────────
+// ── mutants: the spec's eight seeded bugs ──────────────────────────────────────────────────────
 
 fn ashore(v: &Vars) -> Vars {
     Vars {
@@ -507,11 +489,10 @@ fn wakes_without_a_report(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
     v.next(k, a)
 }
 
-/// Wakes without clearing the experience it digested. (With picked work waiting, that breaks
-/// `WaitingCallsTheDream` first.)
+/// Wakes without clearing the experience it digested.
 fn forgets_to_digest(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
     let n = v.next(k, a)?;
-    if a == Action::Wake && !v.waits {
+    if a == Action::Wake {
         return Some(Vars {
             pressure: v.pressure,
             ..n
@@ -528,27 +509,22 @@ fn never_applies(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
     v.next(k, a)
 }
 
-/// What the user says while their work waits calls the dream off.
-fn a_word_calls_it_off(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
-    if a == Action::UserArrive && v.waits {
-        let n = Vars {
-            waits: false,
-            ..v.clone()
-        };
-        return n.next(k, a).map(|n| Vars { waits: true, ..n });
+/// Keeps the user's own crews in port until Theseus has slept.
+fn makes_the_user_wait(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
+    if a == Action::CrewStart && v.pressure == k.pressure {
+        return None;
     }
     v.next(k, a)
 }
 
-/// Picked work sails although a sleep is due.
-fn sails_past_the_sleep(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
-    if a == Action::CrewStart && v.waits {
-        return Vars {
+/// Lets crews sail past a full pile of experience with nobody aboard.
+fn never_makes_a_crew_wait(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
+    if a == Action::CrewStart {
+        let empty = Vars {
             pressure: 0,
             ..v.clone()
-        }
-        .next(k, a)
-        .map(|n| Vars {
+        };
+        return empty.next(k, a).map(|n| Vars {
             pressure: v.pressure,
             ..n
         });
@@ -556,26 +532,17 @@ fn sails_past_the_sleep(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
     v.next(k, a)
 }
 
-/// Keeps the port shut when nobody is left to dream.
-fn waits_for_a_dead_keeper(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
-    if a == Action::CrewStart && v.pressure == k.pressure && !v.off {
-        return None;
-    }
-    v.next(k, a)
-}
-
 #[test]
 fn each_seeded_bug_is_caught_by_its_property() {
-    let mutants: [(&str, &Next); 9] = [
-        ("WaitingCallsTheDream", &a_word_calls_it_off),
-        ("SleepsFirst", &sails_past_the_sleep),
-        ("PickedWorkSails", &waits_for_a_dead_keeper),
+    let mutants: [(&str, &Next); 8] = [
         ("SailingMeansAwake", &sleeps_while_sailing),
         ("DreamWithinBudget", &ignores_the_budget),
         ("NoSwapWhileSailing", &swaps_while_sailing),
         ("WakeOnlyAfterReport", &wakes_without_a_report),
         ("PressureIsDigested", &forgets_to_digest),
         ("StagedIsApplied", &never_applies),
+        ("UserNeverWaits", &makes_the_user_wait),
+        ("SleepBeforeAutonomy", &never_makes_a_crew_wait),
     ];
     for (property, mutant) in mutants {
         let caught = check(mutant).expect_err(property);

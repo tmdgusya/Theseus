@@ -1038,9 +1038,6 @@ impl Tui {
                 if !o.put_off {
                     choices.push((Choice::Later(o.task), "Not yet"));
                 }
-                if self.waits(o.task) {
-                    out.push(Said::new(span("│", s.dim), span(AFTER_DREAM, s.base)));
-                }
                 out.push(self.choice_row(&choices, s));
             }
             TaskStatus::Active => {
@@ -1076,14 +1073,6 @@ impl Tui {
                         self.parts(o.task)
                     }
                     Standing::Starting => "setting out".to_owned(),
-                    Standing::Waits => {
-                        out.push(Said::new(span("│", s.dim), span(AFTER_DREAM, s.base)));
-                        let line = "/dream off starts it now, and I stop looking back";
-                        out.push(Said::new(span("│", s.dim), span(line, s.dim)));
-                        let hold = [(Choice::Stop(o.task), "Do not start it")];
-                        out.push(self.choice_row(&hold, s));
-                        return;
-                    }
                     Standing::Left => return self.left(out, o.task, w, s),
                 };
                 out.push(Said::new(span("│", s.dim), span(line, s.dim)));

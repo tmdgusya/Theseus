@@ -67,8 +67,10 @@ impl Context {
     }
 
     fn act_under(&self, order: ModeChangeId, crews: bool) -> Result<(), String> {
+        // It would start what no crew may take up yet.
         if self.shut() {
-            return self.yolo_after_the_dream(order);
+            self.keep_back(Voyage::Dispatch(Sender::Order(order)));
+            return Ok(());
         }
         let ledger = self.ledger()?;
         for task in ledger.covered_offers(order).map_err(text)? {

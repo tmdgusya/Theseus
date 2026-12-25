@@ -243,9 +243,7 @@ impl Talker {
             .map_err(fail)?;
         // The sovereign is here, so Theseus is awake; a keeper that wants to sleep before more
         // crews sail holds back work, not an answer.
-        let berth = setup.depart();
-        let harbor = setup.harbor.as_ref().filter(|_| berth.is_err());
-        let _talks = harbor.and_then(|h| h.talks());
+        let _berth = setup.depart().ok();
         // The lock on answering is this process's already; `/stop all` is about work, not talk.
         let exit = attempts(setup, talk, None).await?;
         let message = ledger
@@ -424,6 +422,7 @@ pub async fn sail_offer(
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let t = ledger.task(task).map_err(fail)?;
     let plan = offer_plan(setup, &ledger, world, &t, model)?;
+    let _berth = setup.depart()?;
     let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok(exit)
