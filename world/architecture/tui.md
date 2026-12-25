@@ -126,6 +126,7 @@ Theseus and its crew write Markdown, and the bridge draws it. What the user type
 | **History** | [Logbook](logbook.md): entries by watch (☀ day · ☾ night), with the changes to the World from git between them. Times are on the operator's clock. A watch keeps its UTC day and says when that day begins here. Press `Enter` on a citation to unfold how it came to be |
 | **Knowledge** | Philosophy, Ontology (Kind tree, instances), concept details and relations. Move between concepts by following relations; `PgDn` reads the page |
 
+- **A result names the files its work changed**, with how many lines came and went; "Show changes" opens the lines. Nothing is said when nothing changed. Only recorded writes are shown as the work's own ([What work changed](harness-engine.md#what-work-changed)).
 - **Reading opens whole over the view**, and `Esc` goes back. `/why` tells the story in plain words first, then the records. Changes to the World come from git and are never written into the logbook.
 - **Work shows as under way only while a process holds it.** In Work, `→` then `Enter` stops the work under the cursor.
 

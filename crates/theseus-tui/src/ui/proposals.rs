@@ -346,9 +346,7 @@ impl Tui {
         let mut lines = theseus_canon::diff(&was.0, &now.0);
         let texts = lines.len();
         lines.extend(theseus_canon::diff(&was.1, &now.1));
-        let count = |f: fn(&DiffLine<'_>) -> bool| lines.iter().filter(|l| f(l)).count();
-        let come = count(|l| matches!(l, DiffLine::New(_)));
-        let go = count(|l| matches!(l, DiffLine::Gone(_)));
+        let (come, go) = theseus_canon::tally(&lines);
         let whole = if base.is_empty() {
             " · a new file"
         } else {

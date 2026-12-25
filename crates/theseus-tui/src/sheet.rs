@@ -5,15 +5,26 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use theseus_canon::{Commit, Commits, Concept, ConceptId, Diff};
 
+use theseus_ledger::TaskId;
+
 use crate::Reply;
 use crate::app::{Tui, View, WorldKey};
+use crate::changed::Seen;
 use crate::git::Read;
 use crate::model::Node;
 use crate::reader::Cite;
 use crate::why;
 
 /// The commands these pages answer, as the list `/` opens shows them.
-pub(crate) const COMMANDS: [(&str, &str); 2] = [
+pub(crate) const COMMANDS: [(&str, &str); 4] = [
+    (
+        "/changes",
+        "Show which files the last work changed, line by line",
+    ),
+    (
+        "/changes ",
+        "The same for other work, such as /changes task/4",
+    ),
     (
         "/read ",
         "Read something Theseus knows, such as /read charter",
@@ -58,6 +69,8 @@ pub(crate) enum Page {
     },
     /// Why a record is there: its story, then the records behind it.
     Why(Cite),
+    /// The files that work changed.
+    Changes { task: TaskId, seen: Seen },
     /// Where a plank came from.
     Lineage { plank: String, text: String },
 }
@@ -95,7 +108,7 @@ impl Tui {
     }
 
     /// Puts `page` on top of the pages open on this view.
-    fn open_page(&mut self, page: Page) {
+    pub(crate) fn open_page(&mut self, page: Page) {
         if self.sheets.on != Some(self.view) {
             self.close_pages();
             self.sheets.on = Some(self.view);
@@ -220,9 +233,12 @@ impl Tui {
         true
     }
 
-    /// `/read` and `/history`, typed on the view `from`; `None` when `line` is neither.
+    /// `/read`, `/history` and `/changes`, typed on the view `from`; `None` when `line` is none.
     pub(crate) fn page_command(&mut self, line: &str, from: View) -> Option<Reply> {
         let (verb, arg) = line.split_once(' ').unwrap_or((line, ""));
+        if verb == "/changes" {
+            return Some(self.open_changes(arg.trim()));
+        }
         let read = match verb {
             "/read" => true,
             "/history" => false,

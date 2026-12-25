@@ -7,6 +7,7 @@
 
 pub mod bridge;
 mod effects;
+mod folder;
 pub mod keep;
 mod listing;
 mod policy;

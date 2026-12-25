@@ -765,6 +765,15 @@ pub static ACTIONS: &[Action] = &[
         look: false,
     },
     Action {
+        name: "changes",
+        wants: Some(&WORK),
+        line: "/changes {}",
+        button: "Show changes",
+        says: "The files {} changed, line by line",
+        note: "",
+        look: true,
+    },
+    Action {
         name: "why",
         wants: Some(&RECORD),
         line: "/why {}",

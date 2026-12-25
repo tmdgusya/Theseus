@@ -17,10 +17,10 @@ use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
 use theseus_ledger::{
-    ActOption, Attempt, Brief, Budgets, Cap, Decider, EntryId, EntryKind, ExecutionId, Hold,
-    Inscription, Ledger, MessageId, Mode, NewExecution, NewLogEntry, NewModeChange, NewProposal,
-    NewRun, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet, ProposalAuthor, ProposalId,
-    Quoted, Ref, RunId, TaskId, TaskStatus, Verdict,
+    ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
+    Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, NewChange, NewExecution,
+    NewLogEntry, NewModeChange, NewProposal, NewRun, NewTask, OfferId, Orders, Origin, PetitionId,
+    PlankSet, ProposalAuthor, ProposalId, Quoted, Ref, RunId, TaskId, TaskStatus, Verdict,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{begins, clock, day, moment};
@@ -2891,6 +2891,114 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     let s = h.screen();
     assert!(!s.contains("Try again"), "{s}");
     assert!(s.contains(&format!("{next} · serves")), "{s}");
+}
+
+/// A crew's call that wrote `became` to a file which held `was`, as the journal has it.
+fn wrote(l: &Ledger, id: ExecutionId, seq: u32, path: &str, was: Option<&str>, became: &str) {
+    let key = CallKey {
+        name: "fs.write".into(),
+        args_hash: String::new(),
+    };
+    l.commit_intent(id, seq, &key, Grade::Safe).unwrap();
+    let left_out = (path == ".env").then_some(LeftOut::Secret);
+    let change = NewChange {
+        path,
+        new: was.is_none(),
+        was: was.map(str::as_bytes),
+        becomes: became,
+        left_out,
+    };
+    l.record_change(id, seq, &change).unwrap();
+    l.commit_done(id, seq, &serde_json::json!({ "ok": null }))
+        .unwrap();
+}
+
+fn concluded(talk: &Talk, task: TaskId, crew: RunId) {
+    let report = serde_json::json!({ "status": "done", "summary": "All sorted" });
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": report } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
+}
+
+#[test]
+fn a_result_names_the_files_it_changed_and_opens_their_lines() {
+    let mut h = at_ease(120, 60);
+    let (talk, task, crew) = under_way(&h);
+    let id = talk.script(crew, "s2");
+    wrote(
+        &talk.l,
+        id,
+        1,
+        "notes/a.md",
+        Some("one\ntwo\n"),
+        "one\nthree\nfour\n",
+    );
+    wrote(&talk.l, id, 2, "b.md", None, "hello\n");
+    wrote(&talk.l, id, 3, ".env", Some("KEY=1\n"), "KEY=hunter2\n");
+    let sh = CallKey {
+        name: "sh".into(),
+        args_hash: String::new(),
+    };
+    talk.l.commit_intent(id, 4, &sh, Grade::Once).unwrap();
+    let look = Look {
+        files: vec!["built.txt".into()],
+        ..Look::default()
+    };
+    talk.l.record_look(id, 4, &look).unwrap();
+    talk.l
+        .commit_done(id, 4, &serde_json::json!({ "ok": { "code": 0 } }))
+        .unwrap();
+    concluded(&talk, task, crew);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("notes/a.md  +2 -1"), "{s}");
+    assert!(s.contains("b.md  +1 -0 · new"), "{s}");
+    assert!(s.contains(".env  not shown, it may hold secrets"), "{s}");
+    assert!(
+        s.contains(
+            "1 file changed while its commands ran, by them or by something else: built.txt"
+        ),
+        "{s}"
+    );
+    assert!(s.contains(" Show changes    Why "), "{s}");
+
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("What it changed"), "{s}");
+    for line in ["- two", "+ three", "+ four", "+ hello", "built.txt"] {
+        assert!(s.contains(line), "{line}: {s}");
+    }
+    assert!(
+        s.contains("nobody saw who") && !s.contains("hunter2"),
+        "{s}"
+    );
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("Show changes"));
+}
+
+#[test]
+fn a_result_that_changed_nothing_says_nothing_of_it() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, crew) = under_way(&h);
+    let id = talk.script(crew, "s2");
+    // written, and put back as it was
+    wrote(&talk.l, id, 1, "a.md", Some("one\n"), "two\n");
+    wrote(&talk.l, id, 2, "a.md", Some("two\n"), "one\n");
+    concluded(&talk, task, crew);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Sort the notes · done"), "{s}");
+    assert!(!s.contains("Show changes") && !s.contains("a.md"), "{s}");
+    h.keys(&format!("/changes {task}"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("No change to a file is on record for it."),
+        "{s}"
+    );
 }
 
 #[test]

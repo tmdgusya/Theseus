@@ -20,6 +20,7 @@ use theseus_ledger::{
 use crate::acts::State;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::attach::{self, Attachments};
+use crate::changed::Changed;
 use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
 use crate::fonts::FontLine;
 use crate::genesis::FirstGoal;
@@ -162,6 +163,8 @@ pub(crate) enum Choice {
     Rewrite,
     /// Why it was asked; on the Deck.
     Why(PetitionId),
+    /// The files work changed, line by line.
+    Changes(TaskId),
     /// Why work was done, and where a card led.
     WhyWork(TaskId),
     WhyCard(OfferId),
@@ -198,6 +201,7 @@ impl Choice {
             | Choice::Stop(t)
             | Choice::Again(t)
             | Choice::TalkOver(t)
+            | Choice::Changes(t)
             | Choice::WhyWork(t) => (0, t.0),
             Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) | Choice::WhyCard(o) => (1, o.0),
             Choice::Resend | Choice::Rewrite => (5, 0),
@@ -213,8 +217,11 @@ impl Choice {
     }
 
     /// It only shows something: nothing waits for it.
-    fn reads(self) -> bool {
-        matches!(self, Choice::WhyWork(_) | Choice::WhyCard(_))
+    pub(crate) fn reads(self) -> bool {
+        matches!(
+            self,
+            Choice::Changes(_) | Choice::WhyWork(_) | Choice::WhyCard(_)
+        )
     }
 }
 
@@ -401,6 +408,8 @@ pub struct Tui {
     pub(crate) idle: BTreeMap<TaskId, Instant>,
     /// Those of them that were left, and not only between two hands.
     pub(crate) left: BTreeSet<TaskId>,
+    /// What the work in the talk changed.
+    pub(crate) changed: Changed,
     /// How the long texts of the conversation break into rows.
     pub(crate) wrapped: RefCell<crate::ui::chat::Wrapped>,
 
@@ -515,6 +524,7 @@ impl Tui {
             sea: Sea::default(),
             idle: BTreeMap::new(),
             left: BTreeSet::new(),
+            changed: Changed::default(),
             wrapped: RefCell::default(),
             world_print: fingerprint(&opts.world),
             git: Git::new(opts.world.clone()),
@@ -865,6 +875,9 @@ impl Tui {
                 }
             }
             self.snap = snap;
+            if let Some(conn) = self.reader.conn() {
+                self.changed.read(conn, &self.snap.talk);
+            }
             if let Some(group) = tail {
                 self.follow(&group);
             }
@@ -1347,8 +1360,13 @@ impl Tui {
         cards.extend(back.map(|o| Choice::Start(o.task)));
         let newest = cards.iter().find_map(|c| on(c.card()));
         let newest = newest.or_else(nearest);
+        // nothing waits: the first there is to read on the last row
+        let last = choices.iter().rfind(|c| c.reads()).map(|c| c.card());
         newest
-            .or_else(|| choices.iter().rposition(|c| c.reads()))
+            .or_else(|| {
+                let card = last?;
+                choices.iter().position(|c| c.reads() && c.card() == card)
+            })
             .unwrap_or(0)
     }
 
@@ -1382,6 +1400,7 @@ impl Tui {
                     if undone.contains(task) {
                         out.extend([Choice::Again(*task), Choice::TalkOver(*task)]);
                     }
+                    out.extend(self.changed.of(*task).map(|_| Choice::Changes(*task)));
                     out.push(Choice::WhyWork(*task));
                     continue;
                 }
@@ -1502,6 +1521,7 @@ impl Tui {
             }
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
+            Choice::Changes(t) => return self.show(&format!("/changes {t}")),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
             Choice::WhyCard(o) => return self.show(&format!("/why {o}")),
             Choice::AllHelp => return self.hear(Ok(self.all_help())),
@@ -2020,7 +2040,7 @@ impl Tui {
         Ok(String::new())
     }
 
-    fn show_task(&mut self, id: TaskId) -> Result<(), String> {
+    pub(crate) fn show_task(&mut self, id: TaskId) -> Result<(), String> {
         if self.snap.task(id).is_none() {
             return Err(format!("there is no {id}"));
         }

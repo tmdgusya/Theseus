@@ -1556,7 +1556,7 @@ impl Tui {
                         ("Enter", "answer · it is final"),
                         ("Esc", "leave it"),
                     ]),
-                    Some(Choice::WhyWork(_) | Choice::WhyCard(_) | Choice::AllHelp) => {
+                    Some(c) if c.reads() || c == Choice::AllHelp => {
                         pairs(&[("←→", "choose"), ("Enter", "read it"), ("Esc", "leave it")])
                     }
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
