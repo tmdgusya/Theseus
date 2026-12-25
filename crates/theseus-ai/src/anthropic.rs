@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::adapter::{Adapter, Request};
 use crate::api::Options;
+use crate::auth::{Access, Credential};
 use crate::error::AiError;
 use crate::event::{Assembler, BlockKind, Finish};
 use crate::headers;
@@ -19,6 +20,8 @@ use crate::types::{ApiId, Context, Message, ToolCallId, UserContent};
 
 const VERSION: &str = "2023-06-01";
 const MAX_TOOL_ID: usize = 64;
+/// What a Claude subscription call must say it is. An API key call does not.
+const CLAUDE_CODE_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 
 pub(crate) struct AnthropicMessages;
 
@@ -27,7 +30,13 @@ impl Adapter for AnthropicMessages {
     type Wire = AnthropicWire;
 
     fn call(&self, r: &Request<'_>, warnings: &mut Vec<String>) -> Result<HttpCall, AiError> {
-        let body = request_body(r.model, r.context, r.options, warnings);
+        let body = request_body(
+            r.model,
+            r.context,
+            r.options,
+            subscription(r.access),
+            warnings,
+        );
         let mut defaults = vec![("anthropic-version", VERSION.to_owned())];
         defaults.extend(headers::session(
             r.model,
@@ -44,10 +53,21 @@ impl Adapter for AnthropicMessages {
     }
 }
 
+/// A Claude Pro/Max access token. The sign-in stores one; an API key does not look like this.
+fn subscription(access: &Access) -> bool {
+    match &access.credential {
+        Credential::Key(secret) | Credential::Bearer(secret) => {
+            secret.expose().contains("sk-ant-oat")
+        }
+        Credential::None | Credential::Aws { .. } => false,
+    }
+}
+
 fn request_body(
     model: &Model,
     context: &Context,
     options: &Options,
+    subscription: bool,
     warnings: &mut Vec<String>,
 ) -> Value {
     let target = model.reference();
@@ -127,7 +147,13 @@ fn request_body(
     let max_tokens = options.max_output.unwrap_or(model.max_output);
     let mut body =
         json!({"model": model.id, "max_tokens": max_tokens, "stream": true, "messages": messages});
-    if !context.system.is_empty() {
+    if subscription {
+        let mut system = vec![json!({"type": "text", "text": CLAUDE_CODE_IDENTITY})];
+        if !context.system.is_empty() {
+            system.push(json!({"type": "text", "text": context.system}));
+        }
+        body["system"] = json!(system);
+    } else if !context.system.is_empty() {
         body["system"] = json!(context.system);
     }
     if !context.tools.is_empty() {
@@ -173,7 +199,20 @@ fn request_body(
 fn mark_cache(body: &mut Value, model: &Model) {
     let mark = || json!({"type": "ephemeral"});
     if let Some(system) = body.get_mut("system") {
-        *system = json!([{"type": "text", "text": system.take(), "cache_control": mark()}]);
+        match system {
+            Value::Array(blocks) => {
+                for block in blocks.iter_mut().filter(|block| block["type"] == "text") {
+                    block["cache_control"] = mark();
+                }
+            }
+            other => {
+                *other = json!([{
+                    "type": "text",
+                    "text": other.take(),
+                    "cache_control": mark()
+                }]);
+            }
+        }
     }
     if model.compat.cache_control_on_tools != Some(false)
         && let Some(tool) = body["tools"]

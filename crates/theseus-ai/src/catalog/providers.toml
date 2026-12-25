@@ -20,6 +20,7 @@ key_env = ["ANT_LING_API_KEY"]
 name = "Anthropic"
 base_url_env = "ANTHROPIC_BASE_URL"
 key_env = ["ANTHROPIC_API_KEY"]
+login = "anthropic"
 
 [providers.azure]
 name = "Azure OpenAI"
