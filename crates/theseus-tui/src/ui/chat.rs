@@ -3,12 +3,20 @@
 //! the opening screen it comes from the ship. The thread is red there, where the first message
 //! is what to do next, and dim once the talk is under way.
 
+use std::num::NonZeroU16;
 use std::time::Instant;
 
+use ratatui::buffer::CellDiffOption;
+use ratatui::widgets::Widget;
+use ratatui_image::Image;
+use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
+
+use super::md::{self, Link};
 use super::*;
 use theseus_ledger::TaskStatus;
 
 use crate::app::{CAST_OFF, EXAMPLES, OPENING};
+use crate::pictures::Shown;
 use crate::talk::{Offer, Reply, What};
 
 /// Widest the conversation gets: longer lines are hard to read.
@@ -92,6 +100,9 @@ pub(super) struct Said {
     pub line: Line<'static>,
     /// It holds the choice under the cursor.
     picked: bool,
+    links: Vec<Link>,
+    /// The picture it is a row of, which of them it is, and the column the picture begins at.
+    picture: Option<(Rc<SlicedProtocol>, u16, u16)>,
 }
 
 impl Said {
@@ -100,6 +111,8 @@ impl Said {
             knot,
             line: line.into(),
             picked: false,
+            links: Vec::new(),
+            picture: None,
         }
     }
 }
@@ -121,7 +134,119 @@ fn block(out: &mut Vec<Said>, knot: Span<'static>, text: &str, style: Style, w: 
     }
 }
 
+/// Lets the terminal open what the `cols` cells from `(x, y)` lead to. Each cell carries the
+/// whole address, because only the cells that change are sent.
+fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
+    let mut at = x;
+    while at < (x + cols).min(buf.area.right()) {
+        let Some(cell) = buf.cell_mut((at, y)) else {
+            return;
+        };
+        let w = (width(cell.symbol()) as u16).max(1);
+        let symbol = format!("\x1b]8;;{to}\x1b\\{}\x1b]8;;\x1b\\", cell.symbol());
+        cell.set_symbol(&symbol);
+        if let Some(w) = NonZeroU16::new(w) {
+            cell.set_diff_option(CellDiffOption::ForcedWidth(w));
+        }
+        at += w;
+    }
+}
+
 impl Tui {
+    /// What Theseus or its crew wrote, as Markdown, its first row hung on `knot`.
+    fn written(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        text: &str,
+        base: Style,
+        w: usize,
+        s: Sty,
+    ) {
+        let key = (text.to_owned(), base, w, self.palette.name);
+        let known = self.laid.borrow().get(&key).cloned();
+        let rows = known.unwrap_or_else(|| {
+            let rows = Rc::new(md::rows(text, base, w, s));
+            let mut laid = self.laid.borrow_mut();
+            if laid.len() >= LAID {
+                laid.clear();
+            }
+            laid.insert(key, rows.clone());
+            rows
+        });
+        let from = out.len();
+        for row in rows.iter() {
+            match row {
+                md::Row::Text(line, links) => out.push(Said {
+                    links: links.clone(),
+                    ..Said::new(span("│", s.dim), line.clone())
+                }),
+                md::Row::Picture { lead, src, alt } => self.picture(out, lead, src, alt, w, s),
+            }
+        }
+        if let Some(first) = out.get_mut(from) {
+            first.knot = knot;
+        }
+    }
+
+    /// A picture and, under it, what it shows; or why it is not there.
+    fn picture(
+        &self,
+        out: &mut Vec<Said>,
+        lead: &[Span<'static>],
+        src: &str,
+        alt: &str,
+        w: usize,
+        s: Sty,
+    ) {
+        let used: usize = lead.iter().map(|l| width(&l.content)).sum();
+        let room = w.saturating_sub(used);
+        let mut lead = lead.to_vec();
+        // a list's mark stands beside the first row only
+        let mut hang = |line: Line<'static>| {
+            let mut spans = lead.clone();
+            spans.extend(line.spans);
+            for l in &mut lead {
+                if l.content != "┆ " {
+                    l.content = " ".repeat(width(&l.content)).into();
+                }
+            }
+            Said::new(span("│", s.dim), spans)
+        };
+        let web = src.contains("://") && !src.starts_with("file://");
+        let shown = match web {
+            true => Shown::Not("on the web".into()),
+            false => {
+                let file = md::file(src);
+                self.pictures.show(&file, room as u16, self.look())
+            }
+        };
+        match shown {
+            Shown::Not(why) => {
+                let text = format!("{} · {why}", md::named(alt, src));
+                let mut said = hang(span(fit(&text, room), s.dim).into());
+                if let Some(to) = md::address(src) {
+                    let cols = width(&text).min(room) as u16;
+                    said.links.push((used as u16, cols, to));
+                }
+                out.push(said);
+                return;
+            }
+            Shown::Waiting(rows) => {
+                out.push(hang(span("drawing…", s.dim).into()));
+                out.extend((1..rows).map(|_| hang(Line::default())));
+            }
+            Shown::Ink(rows) => out.extend(rows.iter().map(|r| hang(r.clone()))),
+            Shown::Pixels(p) => out.extend((0..p.size().height).map(|i| Said {
+                picture: Some((p.clone(), i, used as u16)),
+                ..hang(Line::default())
+            })),
+        }
+        if !alt.trim().is_empty() {
+            out.push(hang(span(fit(alt.trim(), room), s.dim).into()));
+        }
+    }
+
     /// How many rows the box takes, its frame included.
     pub(super) fn box_height(&self, area: Rect) -> u16 {
         let line = &self.console.line;
@@ -341,7 +466,15 @@ impl Tui {
                 height: 1,
             };
             put(buf, line, 0, &said.line);
+            for (from, cols, to) in &said.links {
+                lead_to(buf, (line.x + from, y), *cols, to);
+            }
         }
+        // What is written over a picture would stay on it, so it ends above the list of commands
+        // and above the count of rows below.
+        let over = self.commands().len().max(usize::from(at < last));
+        let free = shown.saturating_sub(over);
+        self.draw_pictures(buf, &rows[at..at + shown][..free], (col.x + 3, first));
         if at < last {
             let more = Line::from(vec![
                 span(format!(" ↓ {} more · ", last - at), s.dim),
@@ -361,6 +494,45 @@ impl Tui {
             shown > 0,
             s,
         )
+    }
+
+    /// Draws the pictures among `rows`, the first of which is at `(x, y)`: of each, the part
+    /// that is in sight.
+    fn draw_pictures(&self, buf: &mut Buffer, rows: &[Said], (x, y): (u16, u16)) {
+        let mut i = 0;
+        while i < rows.len() {
+            let Some((picture, skip, from)) = &rows[i].picture else {
+                i += 1;
+                continue;
+            };
+            let left = usize::from(picture.size().height - skip);
+            let n = left.min(rows.len() - i) as u16;
+            let area = Rect {
+                x: x + from,
+                y: y + i as u16,
+                width: picture.size().width,
+                height: n,
+            };
+            match picture.as_ref() {
+                // one picture for each row
+                SlicedProtocol::Sliced(slices) => {
+                    let rows = slices.iter().skip(usize::from(*skip)).take(usize::from(n));
+                    for (dy, slice) in (0..).zip(rows) {
+                        let row = Rect {
+                            y: area.y + dy,
+                            height: 1,
+                            ..area
+                        };
+                        Image::new(slice).render(row, buf);
+                    }
+                }
+                whole => {
+                    let up = SignedPosition::from((0, -(*skip as i16)));
+                    SlicedImage::new(whole, up).render(area, buf);
+                }
+            }
+            i += usize::from(n);
+        }
     }
 
     /// The opening scene, moved up by how far the ship is gone.
@@ -432,7 +604,7 @@ impl Tui {
                     match reply {
                         Reply::Given { text, failed } => {
                             if !text.is_empty() {
-                                block(&mut out, span("│", s.dim), text, s.base, w, s);
+                                self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                                 out.push(bare(s));
                             }
                             if let Some(why) = failed {
@@ -450,7 +622,7 @@ impl Tui {
                                 _ => heard,
                             };
                             if !text.is_empty() {
-                                block(&mut out, span("│", s.dim), text, s.base, w, s);
+                                self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                             }
                             let doing = if now.is_some_and(|n| n.looking) {
                                 "looking it up"
@@ -464,7 +636,7 @@ impl Tui {
                             out.push(bare(s));
                         }
                         Reply::Open(text) => {
-                            block(&mut out, span("│", s.dim), text, s.base, w, s);
+                            self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                             let line = "not finished · it goes on when Theseus next answers";
                             out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                             out.push(bare(s));
@@ -501,7 +673,7 @@ impl Tui {
                         let line = "You stopped it. What it had done stays.";
                         block(&mut out, span("│", s.dim), line, s.base, w, s);
                     } else if let Some(report) = report {
-                        block(&mut out, span("│", s.dim), report, s.base, w, s);
+                        self.written(&mut out, span("│", s.dim), report, s.base, w, s);
                     }
                     let why = format!("/why {task} shows what it was for");
                     out.push(Said::new(span("│", s.dim), span(why, s.dim)));
@@ -511,7 +683,7 @@ impl Tui {
         }
         aside(&mut out, i64::MAX);
         for p in self.snap.open_petitions() {
-            block(&mut out, span("⚑", s.red), &p.question, s.bold, w, s);
+            self.written(&mut out, span("⚑", s.red), &p.question, s.bold, w, s);
             let choices = [
                 (Choice::Answer(p.id), "Answer"),
                 (Choice::Discuss(p.id), "Talk it over"),
