@@ -24,7 +24,8 @@ use ratatui::text::{Line, Span};
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::SlicedProtocol;
 
-use crate::art::{self, ColorMode, Ink, Palette, Renderer};
+use crate::art::{self, ColorMode, Ink, Palette, Renderer, Rgb};
+use crate::svg;
 
 /// Most rows a picture takes.
 const ROWS: u16 = 20;
@@ -55,7 +56,7 @@ type Key = (Print, (u16, u16), String);
 
 struct Order {
     key: Key,
-    turn: Orientation,
+    kind: Kind,
     look: Look,
     /// `None`: in ink.
     picker: Option<Picker>,
@@ -85,14 +86,28 @@ pub(crate) enum Shown {
     Not(String),
 }
 
-type Head = Result<((u32, u32), Orientation), String>;
+/// What a file's beginning tells of it.
+#[derive(Debug, Clone, Copy)]
+struct Head {
+    /// Its size in pixels, the way up it is meant to be seen.
+    size: (u32, u32),
+    /// It has no size of its own, only a shape, and takes the room there is.
+    grows: bool,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Pixels(Orientation),
+    Svg,
+}
 
 pub(crate) struct Pictures {
     /// The folders a picture may be in: the project's, and that of its World.
     within: Vec<PathBuf>,
     /// What the terminal can draw. `None`: nothing, so pictures are drawn in ink.
     picker: Option<Picker>,
-    heads: RefCell<HashMap<Print, Head>>,
+    heads: RefCell<HashMap<Print, Result<Head, String>>>,
     /// Each with the frame it was last asked for in.
     made: RefCell<HashMap<Key, (State, u64)>>,
     frame: Cell<u64>,
@@ -173,7 +188,7 @@ impl Pictures {
             .entry(print.clone())
             .or_insert_with(|| head(&print.path))
             .clone();
-        let ((w, h), turn) = match head {
+        let head = match head {
             Ok(head) => head,
             Err(why) => return Shown::Not(why),
         };
@@ -181,7 +196,7 @@ impl Pictures {
             let f = p.font_size();
             (f.width.max(1), f.height.max(1))
         });
-        let cells = cells((w, h), font, (width.max(1), ROWS));
+        let cells = cells(head.size, head.grows, font, (width.max(1), ROWS));
         let drawn = match &self.picker {
             Some(_) => look.palette.name.to_owned(),
             None => format!("{} {} {:?}", look.palette.name, look.renderer, look.mode),
@@ -200,7 +215,7 @@ impl Pictures {
         made.insert(key.clone(), (State::Waiting, self.frame.get()));
         self.order(Order {
             key,
-            turn,
+            kind: head.kind,
             look,
             picker: self.picker.clone(),
         });
@@ -265,9 +280,20 @@ fn decoder(path: &Path) -> Result<impl ImageDecoder + use<>, String> {
     reader.into_decoder().map_err(|e| e.to_string())
 }
 
-/// How large a picture is, the way up it is meant to be seen.
-fn head(path: &Path) -> Head {
-    let mut decoder = decoder(path)?;
+fn head(path: &Path) -> Result<Head, String> {
+    let mut decoder = match decoder(path) {
+        Ok(decoder) => decoder,
+        Err(why) => {
+            return match svg::size(path) {
+                Some((size, own)) => Ok(Head {
+                    size,
+                    grows: !own,
+                    kind: Kind::Svg,
+                }),
+                None => Err(why),
+            };
+        }
+    };
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 {
         return Err("it is empty".into());
@@ -283,37 +309,49 @@ fn head(path: &Path) -> Head {
             | Orientation::Rotate90FlipH
             | Orientation::Rotate270FlipH
     );
-    Ok((if across { (h, w) } else { (w, h) }, turn))
+    Ok(Head {
+        size: if across { (h, w) } else { (w, h) },
+        grows: false,
+        kind: Kind::Pixels(turn),
+    })
 }
 
 /// The cells a picture of `(w, h)` pixels takes: its own size, or as large as `max` lets it be.
-fn cells((w, h): (u32, u32), font: (u16, u16), max: (u16, u16)) -> (u16, u16) {
+fn cells((w, h): (u32, u32), grows: bool, font: (u16, u16), max: (u16, u16)) -> (u16, u16) {
     let (w, h) = (f64::from(w), f64::from(h));
     let (fw, fh) = (f64::from(font.0), f64::from(font.1));
     let k = (f64::from(max.0) * fw / w)
         .min(f64::from(max.1) * fh / h)
-        .min(1.0);
+        .min(if grows { f64::MAX } else { 1.0 });
     let fit = |px: f64, cell: f64, max: u16| ((px * k / cell).ceil() as u16).clamp(1, max);
     (fit(w, fw, max.0), fit(h, fh, max.1))
 }
 
 fn make(order: &Order) -> Result<Made, String> {
     let (print, (cols, rows), _) = &order.key;
-    let mut img = DynamicImage::from_decoder(decoder(&print.path)?).map_err(|e| e.to_string())?;
-    img.apply_orientation(order.turn);
-    let bg = order.look.palette.bg;
+    let font = order.picker.as_ref().map(Picker::font_size);
+    let font = font.map_or((10, 20), |f| (f.width.max(1), f.height.max(1)));
+    let (w, h) = (
+        u32::from(*cols) * u32::from(font.0),
+        u32::from(*rows) * u32::from(font.1),
+    );
+    let img: DynamicImage = match order.kind {
+        Kind::Svg => svg::draw(&print.path, (w, h))?.into(),
+        Kind::Pixels(turn) => {
+            let img = DynamicImage::from_decoder(decoder(&print.path)?);
+            let mut img = img.map_err(|e| e.to_string())?;
+            img.apply_orientation(turn);
+            img
+        }
+    };
+    let bg = ground(&img, order.look.palette);
     let Some(picker) = &order.picker else {
         let ink = Ink::new(order.look.palette, order.look.mode);
         let style = Style::new().fg(ink.ink).bg(ink.bg);
-        let rows = field(&img, (*cols, *rows), order.look);
+        let rows = field(&img, (*cols, *rows), order.look, bg);
         let line = |r| Line::from(Span::styled(r, style));
         return Ok(Made::Ink(rows.into_iter().map(line).collect()));
     };
-    let font = picker.font_size();
-    let (w, h) = (
-        u32::from(*cols) * u32::from(font.width),
-        u32::from(*rows) * u32::from(font.height),
-    );
     // never larger than it is, on whole cells of the background
     let img = match img.width() > w || img.height() > h {
         true => img.resize(w, h, imageops::FilterType::Triangle),
@@ -326,14 +364,41 @@ fn make(order: &Order) -> Result<Made, String> {
         .map_err(|e| e.to_string())
 }
 
-/// `img` as a brightness field in `(cols, rows)` cells. Its own darkest and brightest tones are
+fn light(r: u8, g: u8, b: u8) -> f64 {
+    (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
+}
+
+/// What `img` is laid on where it can be seen through: the background, or the ink if too much
+/// would be lost on that. Most such pictures were drawn with a white page in mind, so on a dark
+/// background a few dark lines or words are too much; on a light one, only most of the picture.
+fn ground(img: &DynamicImage, palette: Palette) -> Rgb {
+    if !img.color().has_alpha() {
+        return palette.bg;
+    }
+    let Rgb(r, g, b) = palette.bg;
+    let bg = light(r, g, b);
+    let img = img.to_rgba8();
+    let some = (img.pixels().len() / 40_000) | 1;
+    let (mut all, mut seen, mut lost) = (0.0, 0.0, 0.0);
+    for Rgba([r, g, b, a]) in img.pixels().step_by(some) {
+        let a = f64::from(*a) / 255.0;
+        all += 1.0;
+        seen += a;
+        if (light(*r, *g, *b) - bg).abs() < 0.2 {
+            lost += a;
+        }
+    }
+    let much = if bg < 0.5 { 0.01 } else { 0.5 };
+    match seen < all * 0.99 && lost > seen * much {
+        true => palette.ink,
+        false => palette.bg,
+    }
+}
+
+/// `img`, laid on `bg`, as a brightness field in `(cols, rows)` cells. Its own darkest and brightest tones are
 /// taken as black and white, so that a pale screenshot still has a shape.
-fn field(img: &DynamicImage, (cols, rows): (u16, u16), look: Look) -> Vec<String> {
+fn field(img: &DynamicImage, (cols, rows): (u16, u16), look: Look, bg: Rgb) -> Vec<String> {
     let (w, h) = (u32::from(cols) * 2, u32::from(rows) * 4);
-    let bg = look.palette.bg;
-    let light = |r: u8, g: u8, b: u8| {
-        (0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)) / 255.0
-    };
     let small = img
         .resize_exact(w, h, imageops::FilterType::Triangle)
         .to_rgba8();
@@ -348,8 +413,8 @@ fn field(img: &DynamicImage, (cols, rows): (u16, u16), look: Look) -> Vec<String
     sorted.sort_by(f64::total_cmp);
     let (low, high) = (sorted[sorted.len() / 50], sorted[sorted.len() * 49 / 50]);
     // on a light palette the ink is what is dark
-    let dark_ink =
-        light(look.palette.ink.0, look.palette.ink.1, look.palette.ink.2) < light(bg.0, bg.1, bg.2);
+    let Palette { ink, bg: paper, .. } = look.palette;
+    let dark_ink = light(ink.0, ink.1, ink.2) < light(paper.0, paper.1, paper.2);
     let tone = |v: f64| {
         let v = match high - low {
             gap if gap > 0.05 => ((v - low) / gap).clamp(0.0, 1.0),
@@ -377,11 +442,14 @@ mod tests {
 
     #[test]
     fn a_picture_keeps_its_shape_and_never_grows() {
-        assert_eq!(cells((100, 100), (10, 20), (80, 20)), (10, 5));
-        assert_eq!(cells((1600, 400), (10, 20), (80, 20)), (80, 10));
-        assert_eq!(cells((400, 1600), (10, 20), (80, 20)), (10, 20));
-        assert_eq!(cells((1, 1), (10, 20), (80, 20)), (1, 1));
-        assert_eq!(cells((9000, 1), (10, 20), (80, 20)), (80, 1));
+        assert_eq!(cells((100, 100), false, (10, 20), (80, 20)), (10, 5));
+        assert_eq!(cells((1600, 400), false, (10, 20), (80, 20)), (80, 10));
+        assert_eq!(cells((400, 1600), false, (10, 20), (80, 20)), (10, 20));
+        assert_eq!(cells((1, 1), false, (10, 20), (80, 20)), (1, 1));
+        assert_eq!(cells((9000, 1), false, (10, 20), (80, 20)), (80, 1));
+        // a drawing that has only a shape takes the room
+        assert_eq!(cells((1000, 500), true, (10, 20), (30, 20)), (30, 8));
+        assert_eq!(cells((1000, 1000), true, (10, 20), (99, 20)), (40, 20));
     }
 
     #[test]
@@ -397,8 +465,42 @@ mod tests {
             palette,
             mode: ColorMode::TrueColor,
         };
-        assert_eq!(field(&half, (4, 2), look(art::AEGEAN)), ["██  ", "██  "]);
-        assert_eq!(field(&half, (4, 2), look(art::ARIADNE)), ["  ██", "  ██"]);
+        assert_eq!(
+            field(&half, (4, 2), look(art::AEGEAN), art::AEGEAN.bg),
+            ["██  ", "██  "]
+        );
+        assert_eq!(
+            field(&half, (4, 2), look(art::ARIADNE), art::ARIADNE.bg),
+            ["  ██", "  ██"]
+        );
+    }
+
+    #[test]
+    fn lines_drawn_for_a_white_page_are_not_lost_on_a_dark_one() {
+        let lines = |v: u8, a: u8| {
+            let img = RgbaImage::from_fn(40, 40, |x, _| match x % 4 {
+                0 => Rgba([v, v, v, 255]),
+                _ => Rgba([0, 0, 0, a]),
+            });
+            DynamicImage::from(img)
+        };
+        let on = |img, palette: Palette| ground(&img, palette) == palette.bg;
+        assert!(!on(lines(0, 0), art::AEGEAN));
+        assert!(on(lines(0, 0), art::ARIADNE));
+        assert!(on(lines(255, 0), art::AEGEAN));
+        assert!(!on(lines(255, 0), art::ARIADNE));
+        // white boxes joined by a few black lines
+        let boxes = |palette| {
+            let img = RgbaImage::from_fn(40, 40, |x, y| match (x, y) {
+                (0..15, _) => Rgba([255; 4]),
+                (_, 0..1) => Rgba([0, 0, 0, 255]),
+                _ => Rgba([0; 4]),
+            });
+            on(img.into(), palette)
+        };
+        assert!(!boxes(art::AEGEAN));
+        // nothing to see through: a dark picture stays as it is
+        assert!(on(lines(0, 255), art::AEGEAN));
     }
 
     #[test]
