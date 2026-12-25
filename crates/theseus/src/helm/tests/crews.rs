@@ -327,6 +327,11 @@ fn budget_and_crew_answer_before_anything_is_started_and_write_nothing() {
         all.contains("scout · ") && all.contains("mock:crew.json"),
         "{all}"
     );
+    assert!(
+        all.contains("  may read files, change files, run commands, ask you")
+            || all.contains("may read files, change files, run commands"),
+        "{all}"
+    );
     let one = helm.submit("/crew scout").unwrap();
     assert!(
         one.starts_with("scout · ") && !one.contains("shipwright"),

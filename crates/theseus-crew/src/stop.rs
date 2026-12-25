@@ -86,7 +86,11 @@ pub async fn stop(
             out.returning.push(*id);
         } else {
             let aboard = setup.fleet.board(&setup.db, *id, &setup.cancel);
-            idle.push(aboard.map_err(|why| Failure(format!("{why}. Stop it there")))?);
+            let title = ledger.task(*id).map_err(fail)?.title;
+            idle.push(aboard.map_err(|Failure(why)| {
+                let why = why.replacen(&id.to_string(), &format!("“{title}”"), 1);
+                Failure(format!("{why}. Stop it there"))
+            })?);
         }
     }
     let mut stopped = vec![task];

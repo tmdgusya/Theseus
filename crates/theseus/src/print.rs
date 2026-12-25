@@ -274,12 +274,51 @@ pub fn crew_member(role: &Role) -> String {
     out
 }
 
+/// `/crew`: each role in three lines.
+pub fn crew_brief(crew: &Crew) -> String {
+    let mut out = String::new();
+    for role in crew.roles() {
+        let _ = writeln!(out, "{} · {}", role.name, role.summary);
+        let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
+        let _ = writeln!(out, "  may {}", may(role));
+        let _ = writeln!(out, "  on {}\n", models.join(", or else "));
+    }
+    out.push_str("/crew scout shows one of them in full.");
+    out
+}
+
+/// What a role is allowed to do, in words. The exact calls are its grant.
+fn may(role: &Role) -> String {
+    let has = |any: &[&str]| any.iter().any(|f| role.grant.functions().contains(f));
+    let all = [
+        (["fs.read", "fs.list"], "read files"),
+        (["fs.write", "fs.edit"], "change files"),
+        (["sh", "sh"], "run commands"),
+        (
+            ["canon.propose", "canon.propose"],
+            "suggest what to remember",
+        ),
+        (["thread.propose", "thread.propose"], "offer more work"),
+        (["petition.ask", "petition.ask"], "ask you"),
+    ];
+    let can: Vec<&str> = all
+        .iter()
+        .filter(|(f, _)| has(f))
+        .map(|(_, what)| *what)
+        .collect();
+    match can.is_empty() {
+        true => "read what Theseus knows, and nothing else".into(),
+        false => can.join(", "),
+    }
+}
+
 fn role_block(out: &mut String, role: &Role) {
     let _ = writeln!(out, "{} · {}", role.name, role.title);
     if !role.summary.is_empty() {
         let _ = writeln!(out, "  {}", role.summary);
     }
     let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
+    let _ = writeln!(out, "  may       {}", may(role));
     let _ = writeln!(out, "  models    {}", models.join(" → "));
     let _ = writeln!(out, "  grant     {}", role.grant.functions().join(" "));
     let _ = writeln!(out, "  budget    {} turns", role.turns);

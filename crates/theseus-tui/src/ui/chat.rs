@@ -567,7 +567,10 @@ impl Tui {
                             span("│", s.dim),
                             span(steps(format!("{} at work", self.oars())), s.base),
                         ));
-                        format!("/stop {} stops it", o.task)
+                        match self.away(o.task) {
+                            Some(who) => format!("{who} does it; it can be stopped there"),
+                            None => format!("/stop {} stops it", o.task),
+                        }
                     }
                     Standing::Stopping => "stopping…".to_owned(),
                     Standing::Parts => {

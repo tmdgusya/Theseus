@@ -1013,9 +1013,12 @@ impl Tui {
                 "parked",
             ),
             (
-                count(&|e| matches!(e.status, Status::Failed | Status::Diverged)),
+                count(&|e| {
+                    !self.was_stopped(e) && matches!(e.status, Status::Failed | Status::Diverged)
+                }),
                 "failed",
             ),
+            (count(&|e| self.was_stopped(e)), "stopped"),
             (count(&|e| e.status == Status::Done), "done"),
         ];
         let more = if execs.len() == reader::EXEC_LIMIT {
@@ -1046,7 +1049,8 @@ impl Tui {
         let gutter = self
             .mark(Fresh::Exec(e.id))
             .map_or_else(|| " ".to_owned(), String::from);
-        let failed = matches!(e.status, Status::Failed | Status::Diverged);
+        let stopped = self.was_stopped(e);
+        let failed = !stopped && matches!(e.status, Status::Failed | Status::Diverged);
         let task = self
             .snap
             .exec_task
@@ -1063,6 +1067,7 @@ impl Tui {
         };
         let note = match e.status {
             Status::Parked => Some(self.state(e)),
+            Status::Failed if stopped => Some("stopped".into()),
             Status::Failed => Some(e.cause().unwrap_or_else(|| "failed".into())),
             Status::Diverged => Some("diverged from its journal".into()),
             Status::Running if self.stopping(e) => Some("stopping…".into()),
@@ -1077,6 +1082,7 @@ impl Tui {
             span(
                 match self.cut_off(e) {
                     true => "▒ ".to_owned(),
+                    false if stopped => "░ ".to_owned(),
                     false => format!("{} ", exec_glyph(e.status)),
                 },
                 if failed { s.red } else { s.base },

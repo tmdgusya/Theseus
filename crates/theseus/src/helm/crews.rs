@@ -290,7 +290,7 @@ impl Helm {
         };
         let said = match role {
             Some(role) => print::crew_member(crew.role(role).map_err(text)?),
-            None => print::crew(&crew),
+            None => print::crew_brief(&crew),
         };
         Ok(said.trim_end().to_owned())
     }

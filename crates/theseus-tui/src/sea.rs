@@ -20,7 +20,8 @@ const UNDONE: usize = 2;
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Sea {
-    tasks: BTreeSet<TaskId>,
+    /// Work with somebody on it, and who that is.
+    tasks: BTreeMap<TaskId, String>,
     /// Executions that belong to no run.
     scripts: BTreeSet<ExecutionId>,
     /// Somebody answers in a conversation.
@@ -54,8 +55,8 @@ impl Sea {
     pub(crate) fn look(db: &Path, snap: &Snapshot) -> Sea {
         let mut sea = Sea::default();
         for t in snap.tasks.iter().filter(|t| t.status == TaskStatus::Active) {
-            if !snap.talks.contains(&t.id) && held(db, &t.id).is_some() {
-                sea.tasks.insert(t.id);
+            if let Some(who) = held(db, &t.id).filter(|_| !snap.talks.contains(&t.id)) {
+                sea.tasks.insert(t.id, who);
             }
         }
         for e in snap.execs.iter().filter(|e| working(e)) {
@@ -80,7 +81,7 @@ impl Tui {
         let mut idle = BTreeMap::new();
         for t in &self.snap.tasks {
             // one that waits for an answer has not been left: its crew comes back for it
-            if t.status != TaskStatus::Active || sea.tasks.contains(&t.id) || self.asks(t.id) {
+            if t.status != TaskStatus::Active || sea.tasks.contains_key(&t.id) || self.asks(t.id) {
                 continue;
             }
             // Cut off before this bridge opened; what can start by itself is given its moment.
@@ -113,7 +114,7 @@ impl Tui {
             && match self.snap.exec_task.get(&e.id) {
                 _ if e.origin != Origin::Waking => self.sea.dreaming,
                 Some(t) if self.snap.talks.contains(t) => self.sea.talking,
-                Some(t) => self.sea.tasks.contains(t),
+                Some(t) => self.sea.tasks.contains_key(t),
                 None => self.sea.scripts.contains(&e.id),
             }
     }
@@ -130,14 +131,29 @@ impl Tui {
         self.live(e) && task.is_some_and(|t| self.snap.stops.contains(t))
     }
 
+    /// Another process works on `task`, and only there can it be stopped.
+    pub(crate) fn away(&self, task: TaskId) -> Option<&str> {
+        let who = self.sea.tasks.get(&task)?;
+        (who != "this theseus").then_some(who)
+    }
+
     fn asks(&self, task: TaskId) -> bool {
         let mut open = self.snap.open_petitions();
         open.any(|p| self.snap.exec_task.get(&p.execution) == Some(&task))
     }
 
+    /// `e` ended because the sovereign stopped its work: no failure to act on.
+    pub(crate) fn was_stopped(&self, e: &Exec) -> bool {
+        let task = self.snap.exec_task.get(&e.id);
+        let aborted = || Some(e.outcome.as_ref()?.pointer("/error/name")? == "Aborted");
+        e.status == Status::Failed
+            && task.is_some_and(|t| self.snap.stops.contains(t))
+            && aborted() == Some(true)
+    }
+
     /// Where `task`, which is under way as far as the ledger knows, stands.
     pub(crate) fn standing(&self, task: TaskId) -> Standing {
-        let aboard = self.sea.tasks.contains(&task);
+        let aboard = self.sea.tasks.contains_key(&task);
         if self.snap.stops.contains(&task) && aboard {
             Standing::Stopping
         } else if self.asks(task) {
@@ -211,6 +227,13 @@ impl Tui {
             (Some(t), _) if self.snap.talks.contains(&t) => (
                 "Enter stops Theseus's answer · any other key lets it go on".into(),
                 true,
+            ),
+            (Some(t), _) if self.away(t).is_some() => (
+                format!(
+                    "{} works on it; stop it there",
+                    self.away(t).unwrap_or_default()
+                ),
+                false,
             ),
             (Some(_), Some(title)) => (
                 format!("Enter stops “{title}” · any other key lets it go on"),

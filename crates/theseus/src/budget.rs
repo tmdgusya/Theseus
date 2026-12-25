@@ -75,7 +75,7 @@ pub fn report(
     let e = |e: theseus_host::ledger::Error| e.to_string();
     let Some(ledger) = ledger else {
         return Ok(format!(
-            "budgets  {}\n         from {}\nspent    nothing: nothing has been started here yet\n",
+            "budgets  {} ({})\nspent    nothing: nothing has been started here yet\n",
             caps(&limits.budgets),
             limits.source
         ));
@@ -96,7 +96,7 @@ pub fn report(
         }
     }
     let spent = ledger.spend(SpendOf::Day(Some(&day))).map_err(e)?;
-    let _ = writeln!(out, "{day} (UTC)  spent {}", spend(&spent));
+    let _ = writeln!(out, "{day} (UTC)\n         spent {}", spend(&spent));
     if day == ledger.day(None).map_err(e)? {
         let left = ledger.remaining(None).map_err(e)?;
         let _ = writeln!(out, "         left today {}", remaining(&left));
