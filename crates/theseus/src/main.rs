@@ -2,6 +2,7 @@ mod autonomy;
 mod budget;
 mod config;
 mod connect;
+mod fonts;
 mod helm;
 mod keep;
 mod logbook;
@@ -244,6 +245,11 @@ enum Command {
         #[command(subcommand)]
         action: DreamAction,
     },
+    /// Show whether every character Theseus prints has a font here, or install the missing ones.
+    Fonts {
+        #[command(subcommand)]
+        action: Option<fonts::Command>,
+    },
     #[command(flatten)]
     Connect(connect::cli::Command),
 }
@@ -319,9 +325,14 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    // Connecting a model needs no ship, and lays none down.
-    if let Some(Command::Connect(command)) = cli.command {
-        return match connect::cli::run(command) {
+    // Connecting a model and installing fonts need no ship, and lay none down.
+    if let Some(Command::Connect(_) | Command::Fonts { .. }) = &cli.command {
+        let ran = match cli.command {
+            Some(Command::Connect(command)) => connect::cli::run(command),
+            Some(Command::Fonts { action }) => fonts::run(action.as_ref()),
+            _ => Ok(()),
+        };
+        return match ran {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 complain!("theseus: {e}");
@@ -376,6 +387,7 @@ fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
                 provider: Some(_), ..
             }) => "theseus login",
             Command::Connect(Connect::Logout { .. }) => "theseus logout",
+            Command::Fonts { action: Some(_) } => "theseus fonts install",
             Command::Connect(Connect::Model { alias: Some(_), .. }) => "theseus model",
             Command::Connect(
                 Connect::Models { .. } | Connect::Model { .. } | Connect::Login { .. },
@@ -383,6 +395,7 @@ fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
             | Command::Tui(_)
             | Command::Crew { .. }
             | Command::Exec { .. }
+            | Command::Fonts { action: None }
             | Command::Petitions
             | Command::Proposals
             | Command::Why { .. }
@@ -449,9 +462,11 @@ impl Cli {
 fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<ExitCode>, String> {
     let nothing = format!("nothing has been started in {project} yet");
     match command {
-        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } | Command::Connect(_) => {
-            Ok(None)
-        }
+        Command::Tui(_)
+        | Command::Crew { .. }
+        | Command::Exec { .. }
+        | Command::Fonts { .. }
+        | Command::Connect(_) => Ok(None),
         Command::Run { .. } | Command::Say { .. } | Command::Watch { .. } => {
             if theseus_genesis::Ship::is_blank(world) {
                 return Err(format!(
@@ -938,6 +953,10 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::Fonts { action } => {
+            fonts::run(action.as_ref())?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Petitions
         | Command::Proposals
         | Command::Why { .. }
@@ -974,6 +993,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 connector,
             )
             .limits(budget::Limits::read(&config))
+            .with_fonts(fonts::Machine::this())
             .keep(ship, keeping)
             .take_up();
             let aboard = helm.aboard();

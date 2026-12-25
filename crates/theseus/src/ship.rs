@@ -113,6 +113,11 @@ fn var(k: &str) -> Option<PathBuf> {
 }
 
 fn home() -> Option<PathBuf> {
+    home_of(var)
+}
+
+/// Where Theseus keeps what is the user's own, by the variables `var` tells.
+pub fn home_of(var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     var("THESEUS_HOME")
         .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("theseus")))
         .or_else(|| var("HOME").map(|h| h.join(".local/share/theseus")))

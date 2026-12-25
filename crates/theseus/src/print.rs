@@ -244,12 +244,12 @@ pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     match exit {
         Exit::Suspended { call } => match waiting(ledger, task, call) {
             Some(p) => say!(
-                "⏸ {run} waits for the sovereign: {} asks {:?}\n  answer with: theseus answer {} \"<answer>\", then: theseus resume",
+                "⚑ {run} waits for the sovereign: {} asks {:?}\n  answer with: theseus answer {} \"<answer>\", then: theseus resume",
                 p.id,
                 p.question,
                 p.id.0
             ),
-            None => say!("⏸ {run} waits on {call}"),
+            None => say!("▒ {run} waits on {call}"),
         },
         Exit::Ended(StopReason::Stop) => {
             say!("■ {run} ended: the model stopped without a report")

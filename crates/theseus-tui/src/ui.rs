@@ -9,6 +9,7 @@
 mod acts;
 pub(crate) mod chat;
 mod first_goal;
+mod fonts;
 mod markdown;
 mod models;
 mod proposals;
@@ -1489,6 +1490,9 @@ impl Tui {
             return keys;
         }
         match self.view {
+            View::Chat if self.on_fonts() => {
+                pairs(&[("Enter", "do it"), ("←→", "choose"), ("Esc", "leave it")])
+            }
             View::Chat if self.at_home() => {
                 let enter = match self.blocked() {
                     Some(_) if self.example.is_none() => "connect a model",

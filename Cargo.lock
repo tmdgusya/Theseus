@@ -2986,6 +2986,8 @@ dependencies = [
  "chrono",
  "clap",
  "ratatui",
+ "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

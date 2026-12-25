@@ -423,6 +423,7 @@ fn a_command_run_by_a_script_decides_nothing_for_the_user() {
         "log seal --date 2026-01-01",
         "dream off",
         "logout openai",
+        "fonts install",
         "tui --autonomy yolo",
         "",
     ] {

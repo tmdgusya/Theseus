@@ -18,6 +18,7 @@ use theseus_ledger::{
 use crate::acts::State;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
+use crate::fonts::FontLine;
 use crate::genesis::FirstGoal;
 use crate::git::Git;
 use crate::model::{self, Item, Node, WatchGroup, WorldRow};
@@ -335,7 +336,7 @@ pub struct Tui {
     started: Instant,
     last_poll: Option<Instant>,
     /// Something on screen changed since the last frame.
-    dirty: bool,
+    pub(crate) dirty: bool,
     /// The minute the last frame was drawn in: elapsed times tick by the minute.
     drawn_minute: i64,
     /// A readable ledger has been seen: what changes after that is news.
@@ -384,6 +385,8 @@ pub struct Tui {
     pub(crate) console: Console,
     /// The example under the cursor on the opening screen.
     pub(crate) example: Option<usize>,
+    /// The line about fonts there.
+    pub(crate) fonts: FontLine,
     /// The command under the cursor in the list `/` opens.
     pub(crate) command: usize,
     /// The arrows chose it, rather than what was typed.
@@ -484,6 +487,7 @@ impl Tui {
                 asides: Vec::new(),
             },
             example: None,
+            fonts: FontLine::default(),
             command: 0,
             commanded: false,
             chat: ChatScroll::default(),
@@ -799,6 +803,7 @@ impl Tui {
             self.dirty = true;
         }
         self.listen();
+        self.hear_fonts();
         if self.motion {
             let before = self.fresh.len();
             self.fresh.retain(|_, at| at.elapsed() < SETTLE);
@@ -1112,13 +1117,14 @@ impl Tui {
             return;
         }
         if self.at_home() {
-            let last = self.examples().len() - 1;
+            let last = self.home_rows().saturating_sub(1);
             match k.code {
-                KeyCode::Down | KeyCode::Right => {
+                code if self.font_key(code) => {}
+                KeyCode::Down | KeyCode::Right if self.home_rows() > 0 => {
                     self.example = Some(self.example.map_or(0, |i| (i + 1).min(last)));
                 }
                 KeyCode::Up | KeyCode::Left => {
-                    self.example = self.example.and_then(|i| i.checked_sub(1))
+                    self.example = self.example.and_then(|i| i.checked_sub(1));
                 }
                 KeyCode::Esc => self.example = None,
                 KeyCode::Enter => match self.example.take() {

@@ -14,6 +14,7 @@
 //! [`AWAY`] of silence; crews ask it before they sail; `/dream now|off|on` is `theseus dream`.
 
 mod crews;
+mod fonts;
 mod improve;
 mod writing;
 mod yolo;
@@ -121,6 +122,8 @@ const COMMANDS: &[(&str, &str)] = &[
         "/improve hull sovereign",
         "Approve every program change myself",
     ),
+    ("/fonts", "Show whether every character has a font here"),
+    ("/fonts install", "Install the fonts that are missing"),
 ];
 
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
@@ -193,6 +196,8 @@ pub struct Helm {
     limits: Result<Limits, String>,
     /// `/models`: how they stand, signing in, storing keys.
     desk: Desk,
+    /// Whether the terminal has fonts for what the bridge shows. `None`: nobody asked.
+    fonts: Option<fonts::Fonts>,
 }
 
 /// What a voyage's thread takes with it. Each thread opens its own ledger and runtime.
@@ -245,6 +250,8 @@ enum Said<'a> {
     Autonomy(Option<Mode>),
     /// `/improve hull <mode>`; `None`: `/improve`, how Theseus may change itself.
     Improve(Option<HullMode>),
+    /// `/fonts`: what is missing; `true`: `/fonts install`.
+    Fonts(bool),
     Unknown(&'a str),
 }
 
@@ -311,6 +318,8 @@ impl Said<'_> {
                 Ok(mode) => Said::Autonomy(Some(mode)),
                 Err(_) => Said::Unknown(line),
             },
+            ["fonts"] => Said::Fonts(false),
+            ["fonts", "install"] => Said::Fonts(true),
             ["improve"] | ["improve", "hull"] => Said::Improve(None),
             ["improve", "hull", mode] => match mode.parse() {
                 Ok(mode) => Said::Improve(Some(mode)),
@@ -414,6 +423,7 @@ impl Helm {
             genesis: None,
             unkept: None,
             limits: Err("this bridge was given no budgets".into()),
+            fonts: None,
         }
     }
 
@@ -1090,7 +1100,10 @@ impl Bridge for Helm {
         );
         // the mode is kept aboard until there is a ledger, and looking needs none
         let ready = starts
-            || matches!(said, Said::Autonomy(_) | Said::Improve(None))
+            || matches!(
+                said,
+                Said::Autonomy(_) | Said::Improve(None) | Said::Fonts(_)
+            )
             || matches!(&said, Said::Crews(ask) if ask.only_reads());
         if !ready && !self.ctx.setup.db.exists() {
             return Err("nothing has been started here yet; tell me what you want done".into());
@@ -1131,6 +1144,7 @@ impl Bridge for Helm {
             Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
             Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
             Said::Improve(None) => improve::status(&self.ctx.setup.db),
+            Said::Fonts(install) => self.fonts_said(install),
             Said::Answer(petition, answer) => self.answer_petition(petition, answer),
             Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
         }
@@ -1216,7 +1230,10 @@ impl Bridge for Helm {
     }
 
     fn moot(&self, line: &str) -> Option<String> {
-        self.ctx.moot(&Said::parse(line))
+        match Said::parse(line) {
+            Said::Fonts(true) => self.fonts_moot(),
+            said => self.ctx.moot(&said),
+        }
     }
 
     fn speaking(&self) -> Option<Speaking> {
@@ -1326,6 +1343,14 @@ impl Bridge for Helm {
         self.ctx.aboard.load(Ordering::SeqCst)
     }
 
+    fn fonts(&mut self) -> Option<theseus_tui::Fonts> {
+        self.fonts.as_ref()?.line()
+    }
+
+    fn pick_fonts(&mut self, yes: bool) -> Reply {
+        self.fonts_picked(yes)
+    }
+
     fn roster(&mut self) -> Option<Arc<Roster>> {
         self.desk.roster()
     }
@@ -1369,6 +1394,7 @@ impl Bridge for Helm {
 #[cfg(test)]
 mod tests {
     mod crews;
+    mod fonts;
 
     use std::collections::BTreeMap;
     use std::process::Command;
