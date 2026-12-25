@@ -189,6 +189,20 @@ impl Ledger {
             .transpose()
     }
 
+    /// The message whose answer offered `task`, or the work that it tries again.
+    pub fn asked_in(&self, task: TaskId) -> Result<Option<MessageId>> {
+        let sql = "WITH RECURSIVE line (id) AS (
+               SELECT ?1 UNION SELECT y.of FROM tries y JOIN line ON y.task_id = line.id)
+             SELECT c.run_id FROM line l JOIN tasks t ON t.id = l.id
+             JOIN run_calls c ON c.execution_id = t.created_by_execution
+             ORDER BY t.id LIMIT 1";
+        let run = self.conn.query_row(sql, [task.0], |r| Ok(RunId(r.get(0)?)));
+        Ok(match run.optional()? {
+            Some(run) => self.message_of(run)?.map(|m| m.id),
+            None => None,
+        })
+    }
+
     /// The Tasks Theseus offered while answering `message`, oldest first.
     pub fn offers(&self, message: MessageId) -> Result<Vec<Task>> {
         self.task_list(

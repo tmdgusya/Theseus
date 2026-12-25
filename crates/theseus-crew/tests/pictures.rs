@@ -431,7 +431,10 @@ async fn work_that_comes_of_a_message_is_given_its_picture() {
     talk::sail_offer(&s.setup, &world, task, None)
         .await
         .unwrap();
-    assert_eq!(seen(&s.kept.to("eye2")[0]), [ONE]);
+    let asked = &s.kept.to("eye2")[0];
+    assert_eq!(seen(asked), [ONE]);
+    let led = "The person sent the pictures above with the message that led to this Task.";
+    assert!(asked.to_string().contains(led), "{asked}");
     // work ordered on its own has none
     let order = Order {
         goal: "Look around".into(),
@@ -444,6 +447,41 @@ async fn work_that_comes_of_a_message_is_given_its_picture() {
         .await
         .unwrap();
     assert_eq!(seen(&s.kept.to("eye2")[1]), Vec::<String>::new());
+}
+
+/// Work asked for after a picture of something else: its crew is shown the picture, and told that it
+/// came with an earlier message, not with the one that led to its work.
+#[tokio::test]
+async fn an_older_picture_is_not_said_to_have_come_with_the_work() {
+    let script = |host: &str, n: usize| match (host, n) {
+        ("eye", 0) => Some(text("An error.")),
+        ("eye", n) => proposes(host, n - 1),
+        _ => proposes(host, n),
+    };
+    let s = ship("eye/m", "eye2/m", Box::new(script));
+    s.say(
+        "[Image 1: error.png] What is this?",
+        &[picture(1, b"one")],
+        None,
+    );
+    s.answer().await.unwrap();
+    s.say("and fix the links", &[], None);
+    s.answer().await.unwrap();
+    let task = s.ledger().tasks(TaskStatus::Proposed).unwrap()[0].id;
+    let world = s.world();
+    talk::start_offer(&s.setup, &world, task, None).unwrap();
+    talk::sail_offer(&s.setup, &world, task, None)
+        .await
+        .unwrap();
+    let asked = &s.kept.to("eye2")[0];
+    assert_eq!(seen(asked), [ONE]);
+    let asked = asked.to_string();
+    assert!(
+        !asked.contains("with the message that led to this Task."),
+        "{asked}"
+    );
+    assert!(asked.contains("earlier in the talk"), "{asked}");
+    assert!(asked.contains("What is this?"), "{asked}");
 }
 
 /// A role's file in the project names the provider its crew runs on. Work that starts by itself

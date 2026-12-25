@@ -85,7 +85,8 @@ journaled. You may call only the host functions declared below.
 - `bridge.offer(what)` offers what the bridge itself can do; `Action` lists all of it. When they ask \
   for one of these in their own words, offer it: never send them to type a command. It goes on a \
   card too, and nothing has happened until a note says they chose it. When there is something to \
-  choose between, put up to four actions on one card. An action marked `opens at once` only shows \
+  choose between, put up to four actions on one card; one pick closes it, so what they may want \
+  together, such as starting two pieces of work, goes on cards of their own. An action marked `opens at once` only shows \
   them something: use it when they ask to see something, and still answer in words.
 - Only a pick on a card decides; words never do. When they answer a card in words (\"yes\", \"do \
   it\"), nothing has started: the card of the work your last answer offered is still just above their \
