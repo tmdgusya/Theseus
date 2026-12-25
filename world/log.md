@@ -2,6 +2,10 @@
 
 ## 2026-12-25
 
+- Update: a rule holds by the record of the pick, whatever becomes of its page ([Conversation](architecture/conversation.md#what-holds-from-now-on)), and one pick is one commit. A crew hears what the pages say as the person's only where the record says that they decided it. `spec/Canon.tla`, `spec/CanonCrash.tla` and `spec/CanonRules.tla` pass TLC (186,230, 89,465 and 14,454 states), 25 mutations detected.
+
+- Update: work offered anew closes the card it changes ([Conversation](architecture/conversation.md)), and nothing can start the old one: `spec/OfferAnew.tla` passes TLC (1,463,812 states), 7 mutations detected. A card nobody picked no longer follows the talk; Work lists it. Each crew is told which part of a message is its own.
+
 - Update: every view of the bridge is a list that opens ([TUI](architecture/tui.md#views)). Goals and Work are one view. Opened work reads like the talk, goes on live, and its box talks about that work.
 
 - Update: the card of the first goal says what each answer holds for, everything done here or this goal only, and the user can change it ([Genesis](architecture/cultivation-loop.md)). The project is called by its folder's name, and the first goal is a goal under it. One agreement is one commit, verified in it. `spec/Genesis.tla` and `spec/GenesisTalk.tla` pass TLC (34,110 and 174,106 states), 6 new mutations detected.

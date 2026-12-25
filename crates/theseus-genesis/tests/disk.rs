@@ -315,15 +315,18 @@ fn what_they_agreed_to_is_known_by_the_record() {
         let decided = Decisions::read(&conn).unwrap();
         decided.stands_in(b.read(id).unwrap())
     };
-    for id in ["world.md", "philosophy/what-wins.md"] {
+    let pages = [
+        ("world.md", FULL[1]),
+        ("philosophy/what-to-keep-to.md", FULL[2]),
+        (FIRST_GOAL, FULL[0]),
+    ];
+    for (id, said) in pages {
         assert!(theirs(id), "{id}");
         let path = s.world().join(id);
         let text = std::fs::read_to_string(&path).unwrap();
-        for (theirs, other) in [("salons", "banks"), ("Easy to use", "Hard to use")] {
-            if text.contains(theirs) {
-                std::fs::write(&path, text.replace(theirs, other)).unwrap();
-            }
-        }
+        let other = text.replace(said.unwrap(), "something else");
+        assert_ne!(other, text, "{id}");
+        std::fs::write(&path, other).unwrap();
         assert!(!theirs(id), "{id}");
     }
 }
