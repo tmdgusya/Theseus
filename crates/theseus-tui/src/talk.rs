@@ -395,6 +395,26 @@ pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
     .ok()
 }
 
+/// The pick that a part of started work was sent out under, and when. `None`: it was not.
+pub fn by_pick(conn: &Connection, task: TaskId) -> Option<String> {
+    if !has_table(conn, "part_picks").ok()? {
+        return None;
+    }
+    conn.query_row(
+        "SELECT p.part IS NOT NULL, p.work, p.at FROM dispatches d JOIN part_picks p ON p.id = d.pick
+         WHERE d.task_id = ?1 LIMIT 1",
+        [task.0],
+        |r| {
+            let (work, at) = (TaskId(r.get(1)?), crate::when::clock(&r.get::<_, String>(2)?));
+            Ok(match r.get(0)? {
+                true => format!("you started this part of {work} at {at}"),
+                false => format!("you started {work} and what it plans at {at}"),
+            })
+        },
+    )
+    .ok()
+}
+
 /// `how`: a Task's status, or `stopped`, which older ledgers call `failed`.
 fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
     let (status, stopped) = match how {

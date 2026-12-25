@@ -12,7 +12,9 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use theseus_ledger::{ActOption, KeptRule, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
+use theseus_ledger::{
+    ActOption, KeptRule, Part, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus,
+};
 use theseus_script::ScriptError;
 
 use theseus_canon::Status;
@@ -165,6 +167,37 @@ pub static OFFERED: Wants = Wants {
             }
         }
         Ok(named(&t))
+    },
+};
+
+/// Started work with parts that wait for the sovereign. The command names every one of them, so
+/// the card starts what it shows and no more (Parts.tla `StartParts`).
+pub static SPLIT: Wants = Wants {
+    ts: "TaskId",
+    fields: false,
+    read: |call, v| {
+        let t = task(call, v)?;
+        let waiting = call.ledger.waiting_parts().map_err(|e| e.to_string())?;
+        let parts: Vec<_> = waiting.iter().filter(|p| p.work == t.id).collect();
+        if parts.is_empty() {
+            return Err(format!("no part of {} waits to be started", t.id));
+        }
+        let ids: Vec<_> = parts.iter().map(|p| p.task.to_string()).collect();
+        let named = |p: &&Part| {
+            let serves = call.ledger.task(p.task).map_or(String::new(), |t| t.serves);
+            if serves == t.serves {
+                return format!("“{}”", p.title);
+            }
+            let goal = call.canon.and_then(|c| c.bundle().read(&serves));
+            let goal = goal.and_then(|g| g.title.as_deref()).unwrap_or(&serves);
+            format!("“{}” (for another goal: {goal})", p.title)
+        };
+        let titles: Vec<_> = parts.iter().map(named).collect();
+        Ok(Arg {
+            typed: ids.join(" "),
+            called: format!("“{}”: {}", t.title, titles.join(", ")),
+            ..Arg::default()
+        })
     },
 };
 
@@ -456,6 +489,15 @@ pub static ACTIONS: &[Action] = &[
         button: "Start it",
         says: "Start {}",
         note: "A crew takes it up at once, and tells you here how it went.",
+        look: false,
+    },
+    Action {
+        name: "start.parts",
+        wants: Some(&SPLIT),
+        line: "/start {}",
+        button: "Start them",
+        says: "Start the parts of {}",
+        note: "Crews take them up at once, as many as may work side by side.",
         look: false,
     },
     Action {

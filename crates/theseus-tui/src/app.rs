@@ -144,6 +144,8 @@ pub(crate) struct Aside {
 pub(crate) enum Choice {
     Start(TaskId),
     Later(TaskId),
+    /// Start the parts that work was split into and that its card names.
+    Parts(TaskId),
     /// Go on with work that was cut off.
     Continue(TaskId),
     /// Work that is under way.
@@ -197,6 +199,7 @@ impl Choice {
         match self {
             Choice::Start(t)
             | Choice::Later(t)
+            | Choice::Parts(t)
             | Choice::Continue(t)
             | Choice::Stop(t)
             | Choice::Again(t)
@@ -449,6 +452,8 @@ pub struct Tui {
     pub(crate) elsewhere: bool,
     /// Why options of open cards make no sense now, by card and place.
     pub(crate) moot: BTreeMap<(OfferId, usize), String>,
+    /// Open offers, and whether the crew of each only plans.
+    pub(crate) planners: BTreeMap<TaskId, bool>,
     /// The engine said something while another view was open.
     pub(crate) unread: bool,
     pub(crate) world: WorldSel,
@@ -554,6 +559,7 @@ impl Tui {
             speaking: None,
             elsewhere: false,
             moot: BTreeMap::new(),
+            planners: BTreeMap::new(),
             unread: false,
             world: WorldSel::default(),
             thread: None,
@@ -633,6 +639,7 @@ impl Tui {
             && self.opener.is_none()
             && !self.attached.waits()
             && self.left_elsewhere().is_empty()
+            && self.parts_to_start().is_empty()
             && self.needs_you() == 0
             && self.font_card().is_none()
     }
@@ -833,6 +840,7 @@ impl Tui {
             match load(&self.world_root) {
                 Ok(b) => {
                     self.bundle = b;
+                    self.planners.clear();
                     self.world_error = None;
                 }
                 Err(e) => self.world_error = Some(e.to_string()),
@@ -889,6 +897,7 @@ impl Tui {
         }
         self.dirty |= self.look_out();
         self.weigh_cards();
+        self.find_planners();
         self.loaded |= self.reader.health == Health::Ok;
         if self.reader.health != health {
             self.dirty = true;
@@ -1392,6 +1401,7 @@ impl Tui {
             }
         };
         let again = talk.unanswered().map(|(id, ..)| id.0);
+        let parts = self.parts_cards();
         let mut out = Vec::new();
         for line in &talk.lines {
             let (here, acts) = match &line.what {
@@ -1409,7 +1419,7 @@ impl Tui {
             for o in here {
                 if offers.contains(&o.task) && back != Some(o) {
                     start(&mut out, o);
-                } else if o.status == TaskStatus::Active {
+                } else if o.status == TaskStatus::Active && !parts.contains_key(&o.task) {
                     out.extend(self.under_way(o.task));
                 }
             }
@@ -1448,6 +1458,9 @@ impl Tui {
         }
         for task in self.left_elsewhere() {
             out.extend(self.under_way(task));
+        }
+        for work in parts.into_keys() {
+            out.extend([Choice::Parts(work), Choice::Stop(work)]);
         }
         for p in self.snap.open_petitions() {
             out.extend(self.question_choices(p.id).into_iter().map(|(c, _)| c));
@@ -1510,6 +1523,12 @@ impl Tui {
         self.chat.pick = None;
         self.chat.top = None;
         let (task, start) = match choice {
+            Choice::Parts(t) => {
+                if let Some(line) = self.start_parts(t) {
+                    self.order(&line);
+                }
+                return;
+            }
             Choice::Continue(t) => return self.order(&format!("/resume {t}")),
             Choice::Stop(t) => return self.order(&format!("/stop {t}")),
             Choice::Again(t) => return self.order(&format!("/again {t}")),
@@ -1535,7 +1554,8 @@ impl Tui {
             }
             _ => return self.choose_answer(choice),
         };
-        let reply = self.bridge.decide(task, start);
+        let plans = start && self.promises(task);
+        let reply = self.bridge.decide(task, start, plans);
         self.hear(reply);
         self.refresh();
     }

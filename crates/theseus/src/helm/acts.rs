@@ -53,7 +53,7 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
     let mut came = helm.submit(line);
     let sends = matches!(
         Said::parse(line),
-        Said::Decide(..) | Said::Goal(_) | Said::Crews(Ask::Again(_))
+        Said::Decide(..) | Said::Parts(_) | Said::Goal(_) | Said::Crews(Ask::Again(_))
     );
     if came.as_ref().is_ok_and(String::is_empty) && sends {
         came = Ok("a crew is on it".into());
@@ -102,6 +102,7 @@ impl Context {
                     || active.iter().any(|t| sent(t.id));
                 (!some).then(|| "no task is ready for a crew".into())
             }
+            Said::Parts(parts) => self.parts_moot(parts),
             Said::Decide(task, true) => {
                 let status = self.ledger().ok()?.task(*task).ok()?.status;
                 match status {

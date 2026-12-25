@@ -37,6 +37,8 @@ enum Sent {
     Correct(EntryId, String),
     Discuss(PetitionId, String),
     Decide(TaskId, bool),
+    /// Started from a card that said that it starts what it plans.
+    StartPlans(TaskId),
     Review(ProposalId, String),
     TalkOver(ProposalId, String),
     Choose(OfferId, Option<usize>),
@@ -121,11 +123,24 @@ impl Bridge for Recorder {
         self.sent.borrow_mut().push(sent);
         Ok(String::new())
     }
-    fn decide(&mut self, offer: TaskId, start: bool) -> Reply {
-        self.sent.borrow_mut().push(Sent::Decide(offer, start));
+    fn plans(&self, offer: TaskId) -> bool {
+        let ledger = self.ledger.borrow();
+        let l = ledger.as_ref().map(|path| Ledger::open(path).unwrap());
+        l.is_some_and(|l| l.task(offer).unwrap().role.as_deref() == Some("navigator"))
+    }
+    fn decide(&mut self, offer: TaskId, start: bool, plans: bool) -> Reply {
+        let sent = match plans {
+            true => Sent::StartPlans(offer),
+            false => Sent::Decide(offer, start),
+        };
+        self.sent.borrow_mut().push(sent);
         if let Some(path) = self.ledger.borrow().as_ref() {
             let l = Ledger::open(path).map_err(|e| e.to_string())?;
-            l.decide_offer(offer, start).map_err(|e| e.to_string())?;
+            match plans {
+                true => l.start_with_plans(offer),
+                false => l.decide_offer(offer, start),
+            }
+            .map_err(|e| e.to_string())?;
         }
         Ok(String::new())
     }
@@ -2170,6 +2185,16 @@ impl Talk {
         self.l.offer_acts(e, 1, options).unwrap()
     }
 
+    fn work(&self, title: &str, parent: TaskId, by: Option<(ExecutionId, u32)>) -> NewTask {
+        NewTask {
+            title: title.into(),
+            serves: "goals/voyage-hygiene.md".into(),
+            status: TaskStatus::Proposed,
+            parent: Some(parent),
+            created_by: by,
+        }
+    }
+
     fn offer(&self, run: RunId, call: &str, title: &str) -> TaskId {
         let e = self.l.create_call_execution(run, call, &script()).unwrap();
         self.l
@@ -2230,6 +2255,133 @@ fn a_card_shows_what_was_agreed_and_whose_words_they_are() {
     h.say(&format!("/why {task}"));
     let s = h.screen();
     assert!(s.contains(&format!("“use the median.” · {message}")), "{s}");
+}
+
+/// A plan offered in the talk, for a crew that only plans.
+fn plan(talk: &Talk) -> TaskId {
+    let run = talk.answer(talk.say("Survey the readers"), "I would plan it first.");
+    let exec = talk.script(run, "c1");
+    let new = talk.work("Plan the survey", talk.id, Some((exec, 1)));
+    let orders = Orders {
+        role: Some("navigator".into()),
+        ..Orders::default()
+    };
+    let task = talk.l.create_task_with(&new, &orders).unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    task
+}
+
+/// Parts.tla `Says`, `WordsAsShown`: the promise is on the card before it counts, and what counts
+/// is what the card said.
+#[test]
+fn the_card_of_a_plan_says_that_it_starts_what_it_plans() {
+    let promise = "it plans the work, and starts what it plans";
+    for (mode, says) in [
+        (Mode::Ask, false),
+        (Mode::Pilot, true),
+        (Mode::Auto, true),
+        (Mode::Yolo, false),
+    ] {
+        let mut h = opened(80, 50);
+        h.sent.mode.set(Some(mode));
+        let talk = Talk::new(&h);
+        let task = plan(&talk);
+        h.tui.refresh();
+        let s = h.screen();
+        assert_eq!(s.contains(promise), says, "{mode}:\n{s}");
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Enter);
+        let sent = h.sent.sent.borrow().clone();
+        let expected = match says {
+            true => Sent::StartPlans(task),
+            false => Sent::Decide(task, true),
+        };
+        assert_eq!(sent, [expected], "{mode}");
+    }
+    let mut h = opened(80, 50);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("Label them"), "I offer it.");
+    talk.offer(run, "c1", "Every issue has a label");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Start it") && !s.contains("plans"), "{s}");
+}
+
+/// Parts.tla `ToAsk`, `StartParts`: one card names every part that waits, and one pick starts
+/// those and no others.
+#[test]
+fn one_card_names_the_parts_that_wait_and_starts_them_with_one_pick() {
+    let mut h = opened(80, 60);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let work = plan(&talk);
+    talk.l.start_with_plans(work).unwrap();
+    let run = talk.l.create_run(&talk.run(work)).unwrap();
+    let near = talk.work("Ask ten readers", work, None);
+    let near = talk.l.create_task(&near).unwrap();
+    let mut far = talk.work("Send the letters", work, None);
+    far.serves = "world.md".into();
+    let far = talk.l.create_task(&far).unwrap();
+    h.tui.refresh();
+    assert!(!h.screen().contains("split up"), "it still plans");
+    let report = serde_json::json!({ "report": { "status": "done", "summary": "Planned." } });
+    let stop = serde_json::json!({ "reason": "concluded", "call": "c", "value": report });
+    talk.end(run, stop);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("it has 2 parts: 1 in line, 1 for you to start"),
+        "{s}"
+    );
+    assert!(
+        s.contains("◇  “Plan the survey” was split up, and one part waits for you"),
+        "{s}"
+    );
+    assert!(s.contains("• Send the letters · for another goal: "), "{s}");
+    assert!(
+        !s.contains("• Ask ten readers"),
+        "its start covers it:\n{s}"
+    );
+    assert_eq!(s.matches("Stop it").count(), 1, "{s}");
+
+    h.sent.mode.set(Some(Mode::Yolo));
+    let s = h.screen();
+    assert!(!s.contains("split up"), "yolo starts them by itself:\n{s}");
+    // whoever wants to be asked is asked about both
+    h.sent.mode.set(Some(Mode::Ask));
+    let s = h.screen();
+    assert!(
+        s.contains("• Ask ten readers") && s.contains("Start its 2 parts"),
+        "{s}"
+    );
+    let line = format!("/start {near} {far}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit(line.clone())]);
+    // asked for in words, the same start stands on the answer's card, and there alone
+    let run = talk.begin(talk.say("go on with it"));
+    let card = talk.card(run, &[option(&line, "Start them", "Start the parts")]);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Start them") && !s.contains("split up"), "{s}");
+    assert_eq!(s.matches("Stop it").count(), 1, "{s}");
+    talk.l.choose_act(card, None).unwrap();
+    h.tui.refresh();
+    assert!(
+        h.screen().contains("Start its 2 parts"),
+        "not now: it waits"
+    );
+
+    talk.l.start_parts(work, &[near, far]).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("split up") && s.contains("Stop it"), "{s}");
+    let line = "it has 2 parts: 2 in line";
+    assert!(s.contains(line), "the pick is seen to count:\n{s}");
 }
 
 /// Asked for in a talk, the models open as if `/models` had been typed.
@@ -5586,7 +5738,7 @@ fn work_whose_crew_only_planned_is_not_shown_at_work() {
     let hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
     h.tui.refresh();
     let s = h.screen();
-    assert!(s.contains("at work") && !s.contains("it planned"), "{s}");
+    assert!(s.contains("at work") && !s.contains("parts"), "{s}");
     talk.end(
         crew,
         serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": { "status": "done", "summary": "two steps" } } }),
@@ -5596,7 +5748,8 @@ fn work_whose_crew_only_planned_is_not_shown_at_work() {
     let s = h.screen();
     assert!(
         s.contains("│  two steps")
-            && s.contains("it planned 2 more tasks; /dispatch sends crews to them"),
+            && s.contains("it has 2 parts: 2 for you to start")
+            && s.contains("Start its 2 parts"),
         "{s}"
     );
     assert!(!s.contains("at work"), "{s}");

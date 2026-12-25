@@ -33,6 +33,7 @@ id_type!(DispatchId, "dispatch");
 id_type!(ModeChangeId, "autonomy");
 id_type!(OfferId, "offer");
 id_type!(AttachmentId, "picture");
+id_type!(PickId, "pick");
 
 /// Position of a host call within one execution. The first call is 1.
 pub type Seq = u32;
@@ -448,6 +449,8 @@ pub struct NewDispatch {
     pub gate: Option<ExecutionId>,
     /// The standing order it was sent under, without a word from the sovereign.
     pub standing: Option<ModeChangeId>,
+    /// The sovereign's pick that covers it, for a part of work they started.
+    pub pick: Option<PickId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -462,6 +465,30 @@ pub struct Dispatch {
     pub gate: Option<ExecutionId>,
     pub at: String,
     pub standing: Option<ModeChangeId>,
+    pub pick: Option<PickId>,
+}
+
+/// What the sovereign picked of the parts of some work (`spec/Parts.tla`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartPick {
+    pub id: PickId,
+    pub work: TaskId,
+    /// A card named the part. Otherwise the card of the work itself said that it starts what it
+    /// plans.
+    pub named: bool,
+    pub at: String,
+}
+
+/// A part of started work that nobody has decided yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub task: TaskId,
+    /// The work offered in a conversation that it is part of, however far down.
+    pub work: TaskId,
+    pub title: String,
+    /// The work was started with the promise that it starts what it plans, and that covers this
+    /// part, unless the sovereign wants to be asked first.
+    pub promised: bool,
 }
 
 // ── spend and budgets ───────────────────────────────────────────────────────────────────────

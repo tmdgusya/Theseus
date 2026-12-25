@@ -10,6 +10,7 @@ mod changes;
 mod hold;
 mod images;
 mod mode;
+mod parts;
 mod proposals;
 mod rules;
 mod spend;
@@ -21,9 +22,12 @@ mod verdict;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+    params,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -36,6 +40,7 @@ pub use images::{
     picture_bytes, picture_sends, pictures_of, pictures_offered, pictures_shown, said_again,
 };
 pub use mode::Start;
+pub use parts::waiting_parts;
 pub use proposals::*;
 pub use rules::{Held, Rule, held_to};
 pub use talk::CONVERSATION;
@@ -45,7 +50,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 17] = [
+const MIGRATIONS: [&str; 18] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -63,6 +68,7 @@ const MIGRATIONS: [&str; 17] = [
     include_str!("schema_v15.sql"),
     include_str!("schema_v16.sql"),
     include_str!("schema_v17.sql"),
+    include_str!("schema_v18.sql"),
 ];
 
 #[derive(Debug)]
@@ -110,8 +116,29 @@ pub fn content_hash(bytes: &[u8]) -> String {
 pub fn read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(PATIENCE)?;
     Ok(conn)
+}
+
+/// How long to wait for whoever else has the ledger file.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Turns the write-ahead log on, which a new ledger file does not have yet. Two processes that do
+/// so at once each hold what the other needs, so SQLite refuses one of them at once, whatever
+/// `busy_timeout` says. That one asks again.
+fn write_ahead(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            done => return Ok(done?),
+        }
+    }
 }
 
 fn version(conn: &Connection) -> Result<i64> {
@@ -169,14 +196,14 @@ pub struct Ledger {
 impl Ledger {
     pub fn open(path: &Path) -> Result<Ledger> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(PATIENCE)?;
         let found = version(&conn)?;
         if found > MIGRATIONS.len() as i64 {
             return Err(foreign(found));
         }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        write_ahead(&conn)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         let ledger = Ledger {
             conn,
             supposed: None,
@@ -1167,7 +1194,7 @@ fn task_row(row: &Row) -> Result<Task> {
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
 const DISPATCH_COLUMNS: &str =
-    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing";
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1181,6 +1208,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
         at: row.get(8)?,
         standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
+        pick: row.get::<_, Option<i64>>(10)?.map(PickId),
     })
 }
 
@@ -1243,8 +1271,8 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             d.task.0,
             d.autonomy.as_str(),
@@ -1253,7 +1281,8 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
             d.decision.as_str(),
             d.reason,
             d.gate.map(|g| g.0),
-            d.standing.map(|o| o.0)
+            d.standing.map(|o| o.0),
+            d.pick.map(|p| p.0)
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());

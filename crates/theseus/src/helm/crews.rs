@@ -6,13 +6,13 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use theseus_crew::{Crew, NoSeat, talk};
+use theseus_crew::{Crew, NoSeat, Sender, talk};
 use theseus_host::bridge;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{ExecutionId, Hold, Ledger, Mode, TaskId, TaskStatus, held};
 use theseus_tui::Reply;
 
-use super::{Aboard, Context, Flight, Helm, Sender, Voyage, block_on, text};
+use super::{Aboard, Context, Flight, Helm, Voyage, block_on, text};
 use crate::resume::Left;
 use crate::words::{self, named};
 use crate::{budget, lock, print};
@@ -145,16 +145,13 @@ impl Helm {
             standing.set(&self.ctx.setup.db, Mode::Pilot, "/stop all")?;
             also = " This is pilot mode now, so that nothing I offer starts by itself.";
         }
+        if let Flight::Out(errand) = &*lock(&self.ctx.flight) {
+            errand.forget();
+        }
         let fleet = &self.ctx.setup.fleet;
         fleet.halt();
         lock(&self.ctx.held).clear();
         lock(&self.ctx.queued).clear();
-        {
-            let mut flight = lock(&self.ctx.flight);
-            if matches!(*flight, Flight::Again(_)) {
-                *flight = Flight::Out;
-            }
-        }
         let mut stopping = Vec::new();
         let mut refused = Vec::new();
         for task in fleet.aboard() {
@@ -292,7 +289,7 @@ impl Helm {
                 loop {
                     let next = lock(&queue).pop_front();
                     let Some(voyage) = next else {
-                        return ctx.yolo(true);
+                        return ctx.crew_is_back();
                     };
                     let waits = voyage.task().map(|task| Queued(&ctx, task));
                     let fleet = &ctx.setup.fleet;
@@ -399,6 +396,7 @@ impl Helm {
             ctx.go(Voyage::Dispatch(Sender::Word));
         }
         self.send(jobs);
+        ctx.send_picked();
         let model = ctx.orders.model.as_deref();
         if !left.talks.is_empty() && talk::ready(&ctx.setup, &ctx.world, model).is_ok() {
             self.answer_waiting();

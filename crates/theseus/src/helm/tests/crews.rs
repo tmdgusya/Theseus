@@ -329,7 +329,7 @@ fn stopped_work_is_told_in_the_conversation_and_can_be_tried_again_once() {
     helm.submit("Sort my notes").unwrap();
     quiet(&helm);
     let offered = TaskId(2);
-    helm.decide(offered, true).unwrap();
+    helm.decide(offered, true, false).unwrap();
     until("the command runs", || d.join("pid").exists());
     helm.submit("/stop task/2").unwrap();
     quiet(&helm);
@@ -469,7 +469,7 @@ fn offered_work_goes_to_the_builder_unless_it_names_a_role() {
     helm.submit("the report. and dont ask so much jeez")
         .unwrap();
     quiet(&helm);
-    helm.decide(TaskId(2), true).unwrap();
+    helm.decide(TaskId(2), true, false).unwrap();
     quiet(&helm);
     let l = ledger(d);
     assert_eq!(l.runs_of(TaskId(2)).unwrap()[0].role, "shipwright");
@@ -643,13 +643,13 @@ fn yolo_does_not_start_what_a_stopped_answer_offered() {
     quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Proposed);
 
-    helm.decide(TaskId(2), true).unwrap();
+    helm.decide(TaskId(2), true, false).unwrap();
     quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Done, "their own start counts");
 }
 
 /// A script that leaves its Task's name in `out/` and works until there is a file `go`.
-fn until_go(d: &Path) -> String {
+pub(super) fn until_go(d: &Path) -> String {
     let d = d.display();
     format!(
         "const t = await thread.task();\nawait sh(`mkdir -p {d}/out; touch {d}/out/${{t.id.split('/')[1]}}; while ! test -e {d}/go; do sleep 0.05; done`);\nreport({{ status: 'done', summary: 'sorted' }});"
@@ -742,7 +742,7 @@ fn leaving_yolo_sends_nobody_after_the_crews_that_are_out() {
 
 /// Three crews of a dispatch were at sea when the process was killed, and one part was not decided
 /// yet. `by`: the standing order that had sent them.
-fn cut_off_dispatch(d: &Path, by: Option<ModeChangeId>) {
+fn cut_off_dispatch(d: &Path, by: Option<theseus_host::ledger::ModeChangeId>) {
     let l = ledger(d);
     // 2 and 3 were being worked on, and 4 had just been decided
     for task in [2, 3, 4].map(TaskId) {
@@ -755,6 +755,7 @@ fn cut_off_dispatch(d: &Path, by: Option<ModeChangeId>) {
             reason: "because".into(),
             gate: None,
             standing: by,
+            pick: None,
         })
         .unwrap();
         if task.0 < 4 {
@@ -859,7 +860,7 @@ fn yolo_starts_no_more_offers_than_may_be_out() {
     assert_eq!(out(d).len(), 2);
     // a pick starts one, whatever yolo may
     let next = l.tasks(TaskStatus::Proposed).unwrap()[0].id;
-    helm.decide(next, true).unwrap();
+    helm.decide(next, true, false).unwrap();
     quiet(&helm);
     assert_eq!(out(d).len(), 3);
 }
@@ -946,7 +947,42 @@ fn yolo_starts_only_what_this_bridges_own_answers_offered() {
     assert_eq!(l.started(TaskId(3)).unwrap().unwrap().standing, order);
     assert_eq!(status(d, 2), TaskStatus::Proposed, "still the other's");
     // whichever window it is started from, by hand it starts
-    yolo.decide(TaskId(2), true).unwrap();
+    yolo.decide(TaskId(2), true, false).unwrap();
     quiet(&yolo);
+    assert_eq!(status(d, 2), TaskStatus::Done);
+}
+
+/// Yolo also looks for offers on threads that nobody waits for. Work it starts there counts as
+/// under way from the moment that it has started, so nobody closes Theseus unwarned.
+#[test]
+fn work_that_yolo_starts_is_under_way_as_soon_as_it_has_started() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = "await thread.propose({ title: 'Sort the notes', role: 'crew' });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offer] }, { "text": "Here." }]),
+    );
+    turns(d, "crew.json", json!([{ "run": [until_go(d)] }]));
+    let mut helm = helm_as(
+        d,
+        None,
+        Standing::new(Mode::Yolo, Some("--autonomy".into())),
+    );
+    // the answer itself finds no seat, and leaves the offer to a later look
+    let seats = [TaskId(90), TaskId(91)].map(|t| helm.ctx.setup.fleet.seat(t, 2).unwrap());
+    helm.submit("Sort my notes").unwrap();
+    until("it is offered and the answer is over", || {
+        ledger(d).task(TaskId(2)).is_ok() && helm.at_sea() == 0
+    });
+    drop(seats);
+    until("it has started", || status(d, 2) == TaskStatus::Active);
+    assert!(helm.at_sea() > 0);
+    std::fs::write(d.join("go"), "").unwrap();
+    quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Done);
 }

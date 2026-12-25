@@ -30,7 +30,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use theseus_crew::talk::{self, Talker};
 use theseus_crew::{
-    CancellationToken, Crew, DispatchOptions, Fleet, Observer, Order, Setup, Signal,
+    CancellationToken, Crew, DispatchOptions, Errand, Fleet, Observer, Order, Sender, Setup, Signal,
 };
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
@@ -827,7 +827,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let options = DispatchOptions {
                 max,
                 autonomy: theseus_crew::fixed(autonomy),
-                standing: None,
+                errand: Errand::new(Sender::Word),
                 world: cli.world.clone(),
             };
             let tally = runtime.block_on(theseus_crew::dispatch(&setup, &options))?;
@@ -990,7 +990,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let options = DispatchOptions {
                 max,
                 autonomy: theseus_crew::fixed(autonomy),
-                standing: None,
+                errand: Errand::new(Sender::Word),
                 world: cli.world.clone(),
             };
             say!(

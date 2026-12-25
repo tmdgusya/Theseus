@@ -38,12 +38,12 @@ The user talks with Theseus in plain words. Theseus answers, looks things up, an
 
 The bridge has four modes. The name of the one in force is always beside the box, in a colour of its own. `Shift+Tab` goes to the next, `/autonomy <mode>` to the one named, and `/autonomy` says what each does.
 
-| Mode | Level | Work offered in the talk | Ready Tasks | Colour |
-|---|---|---|---|---|
-| `ask` | L0 | waits for the user | go out on `/dispatch`, each after a question | teal |
-| `pilot` (default) | L1 | waits for the user | go out on `/dispatch`; those outside a Voyage after a question | plain ink |
-| `auto` | L2 | waits for the user | go out on `/dispatch` | amber, blue where the thread is bronze or gold |
-| `yolo` | L2 | starts by itself | go out by themselves | magenta, the whole box |
+| Mode | Level | Work offered in the talk | [Parts](#parts-of-started-work) of started work | Other ready Tasks | Colour |
+|---|---|---|---|---|---|
+| `ask` | L0 | waits for the user | wait for the user | go out on `/dispatch`, each after a question | teal |
+| `pilot` (default) | L1 | waits for the user | start as far as the card said so | go out on `/dispatch`; those outside a Voyage after a question | plain ink |
+| `auto` | L2 | waits for the user | start as far as the card said so | go out on `/dispatch` | amber, blue where the thread is bronze or gold |
+| `yolo` | L2 | starts by itself | start by themselves | go out by themselves | magenta, the whole box |
 
 - **A mode is the sovereign's act.** Only a key or a command on the bridge changes it. The next decision is made under it, also when crews are at sea. Theseus may offer a change on a card, and only the user's pick makes it. The card for `yolo` says what goes unasked, what does not, and how to leave.
 - **Yolo is a standing order.** It covers what is offered while it is in force. Earlier offers, and those put off, keep waiting. Leaving yolo ends the order at once; work already started goes on. `/stop all` leaves yolo for `pilot`, or the next ready work would go out as soon as the rest has stopped. Ready Tasks go out once yolo has stood for two seconds, so passing it with `Shift+Tab` sends nobody. At most `--max` crews are out at once, those for offers and for ready Tasks together; the rest wait undecided and stay so if yolo is left.
@@ -100,6 +100,19 @@ A crew does not hear the talk. It gets the title of its work and a brief: `threa
 
 Work ordered outright (`/task`, a first goal) and offers from before version 14 of the Ledger have no brief.
 
+## Parts of started work
+
+A crew may split its work into parts. What was picked covers them only as far as the card said ([`spec/Parts.tla`](../../spec/Parts.tla)).
+
+- **The card says it first.** Where the crew only plans (its role may offer work and cannot change files or run commands, like the Navigator), the card of the offer says "it plans the work, and starts what it plans". Starting it from that card starts its own parts too, once the crew has reported that it is done. Any other crew's card promises nothing.
+- **Another goal asks.** The promise covers the parts that serve the goal on the card. A part for another goal, a part of a part, and the parts of a plan that failed wait.
+- **One card for all that wait.** It names each part, and says for which goal where that is another one. "Start its 3 parts" starts those three with one pick, and nothing that was planned after the card was drawn. "Stop it" ends the work with its parts.
+- **The mode still counts.** In `ask` the card promises nothing, and a promise made before rests until the mode is another. In `yolo` parts start under the standing order, and no card asks.
+- **A pick counts once.** Work tried again (`/again`) asks about its parts anew.
+- **Every start has a source.** `part_picks` keeps what was picked: the promise, or each part by name. A dispatch names its pick, the Ledger refuses one that the pick does not cover, and `/why task/N` shows it. A pick is written before anything acts on it, so after a crash the parts go out when the bridge opens.
+
+A picked part goes as soon as fewer than `--max` crews are out, also while others are at work. Until then the card counts it as "in line".
+
 ## What holds from now on
 
 "From now on, always commit when you are done." Said in the talk, it goes on a card with the button `Always`. One pick, and every piece of work that starts afterwards is held to it. There is no list to manage and no word to learn: a rule is changed or dropped by saying so.
@@ -137,10 +150,10 @@ A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
 
 ## Where it is used
 
-| | Say something | Start an offer | Put it off | Stop an answer | Stop work | Go on with work cut off | Try again | Begin again | Go back |
-|---|---|---|---|---|---|---|---|---|---|
-| Bridge | a plain line | `←→` and `Enter`, or `/start` | the same, or `/later` | `Esc` or `/stop` | Stop it, or `/stop task/N`, `/stop all` | by itself; if it could not, Continue or `/resume` | Try again, or `/again task/N` | `/new` | `/back` |
-| Command line | `theseus say` | `theseus start task/N` | | `Ctrl+C` | `theseus stop task/N` | `theseus resume` | | `theseus say --new` | |
+| | Say something | Start an offer | Start its parts | Put it off | Stop an answer | Stop work | Go on with work cut off | Try again | Begin again | Go back |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Bridge | a plain line | `←→` and `Enter`, or `/start` | by themselves where the card said so, else the same on their card, or `/start task/3 task/4` | the same, or `/later` | `Esc` or `/stop` | Stop it, or `/stop task/N`, `/stop all` | by itself; if it could not, Continue or `/resume` | Try again, or `/again task/N` | `/new` | `/back` |
+| Command line | `theseus say` | `theseus start task/N` | `theseus dispatch` | | `Ctrl+C` | `theseus stop task/N` | `theseus resume` | | `theseus say --new` | |
 
 `/task <goal>` on the bridge still sets a goal without talking first.
 
@@ -151,6 +164,7 @@ Every answer sends the conversation so far again, so all answers go to the provi
 ## Not built
 
 - Pictures with `theseus say`, with a command, or with the talk about a first goal.
+- The promise on the command line: `theseus start` starts the work alone.
 - Cards on the command line. `theseus say` prints them and says to pick on the bridge.
 - A summary of what no longer fits in the window.
 - Amending an offer in place. Say what should change, and Theseus offers it again.

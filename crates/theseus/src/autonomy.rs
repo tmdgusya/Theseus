@@ -163,7 +163,9 @@ impl Standing {
         }
         out.push_str(
             "\nIn ask, pilot and auto, work I offer here waits until you choose Start it, and \
-             ready work goes out when you say /dispatch.\n\n\
+             ready work goes out when you say /dispatch. In pilot and auto, work that only plans \
+             also starts what it plans for the same goal; its card says so. Other parts wait on one \
+             card.\n\n\
              Yolo covers what I offer from then on; earlier offers keep their choice. It never \
              answers a question that waits for you (a Petition), approves a change to your \
              principles (the Philosophy) or to my own core rules (the keel), or lifts a spending \

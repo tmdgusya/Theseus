@@ -10,8 +10,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Proposal, Ref, RunId, Seq,
-    Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
+    ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, Part, PetitionId, Proposal, Ref, RunId,
+    Seq, Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
 };
 
 use crate::RECORDS;
@@ -266,6 +266,8 @@ pub struct Snapshot {
     pub open_runs: BTreeSet<TaskId>,
     /// Work whose own run has ended while Tasks it was split into have not.
     pub split: BTreeSet<TaskId>,
+    /// The parts of started work that nobody has decided and no card has started yet.
+    pub parts: Vec<Part>,
     /// The conversation opened last.
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
@@ -535,10 +537,12 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             dream: sum(&tx, SpendOf::Day(None), " AND origin = 'dream'")?,
         });
     }
-    snap.proposals = theseus_ledger::waiting(&tx).map_err(|e| match e {
+    let sqlite = |e| match e {
         theseus_ledger::Error::Sqlite(e) => e,
         e => rusqlite::Error::ToSqlConversionFailure(Box::new(e)),
-    })?;
+    };
+    snap.proposals = theseus_ledger::waiting(&tx).map_err(sqlite)?;
+    snap.parts = theseus_ledger::waiting_parts(&tx).map_err(sqlite)?;
     if has_table(&tx, "dream_records")? {
         snap.nights = collect(
             &tx,

@@ -221,15 +221,23 @@ impl Ledger {
         } else {
             TalkKind::NotYet
         };
-        self.decide(task, kind, None)
+        self.decide(task, kind, None, false)
     }
 
-    /// Writes down what became of an open offer; `standing`: the order that decided it.
+    /// The same as starting it with [`Ledger::decide_offer`], from a card that said that the work
+    /// also starts what it plans (Parts.tla `Start`).
+    pub fn start_with_plans(&self, task: TaskId) -> Result<MessageId> {
+        self.decide(task, TalkKind::Started, None, true)
+    }
+
+    /// Writes down what became of an open offer; `standing`: the order that decided it; `plans`:
+    /// its card said that it starts what it plans.
     pub(crate) fn decide(
         &self,
         task: TaskId,
         kind: TalkKind,
         standing: Option<ModeChangeId>,
+        plans: bool,
     ) -> Result<MessageId> {
         let tx = self.write()?;
         let conversation: Option<i64> = tx
@@ -250,6 +258,9 @@ impl Ledger {
             params![conversation, kind.as_str(), task.0, standing.map(|o| o.0)],
         )?;
         let id = MessageId(tx.last_insert_rowid());
+        if plans {
+            tx.execute("INSERT INTO part_picks (work) VALUES (?1)", [task.0])?;
+        }
         tx.commit()?;
         Ok(id)
     }

@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: started work starts [its parts](architecture/conversation.md#parts-of-started-work) as far as the user picked them. A card says so before it counts, and one card names every part that waits. `spec/Parts.tla` and `spec/DispatchParts.tla` pass TLC (17,174 and 79,419 states), 17 mutations detected.
+
 - Update: a result names the files its work changed, and "Show changes" opens the lines ([Harness Engine](architecture/harness-engine.md#what-work-changed)). The Ledger keeps what a file held and what a call puts there before the call writes. What a command changed nobody sees, so the files that changed while it ran are named, and nobody is said to have done it. `spec/Changes.tla` passes TLC (134,769 states), 4 mutations detected.
 
 - Update: pictures go with a message ([Conversation](architecture/conversation.md#pictures)): kept once in the Ledger by hash, sent as the same bytes on a retry or a resume, and traceable with `/why picture/N`. A drawing (SVG) is sent as a picture of it. `spec/Pictures.tla` passes TLC (3,540 states), 7 mutations detected.

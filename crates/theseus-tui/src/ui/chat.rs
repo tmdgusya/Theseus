@@ -17,7 +17,7 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 use super::md::{self, Link};
 use super::models::{MEND, unreadable};
 use super::*;
-use theseus_ledger::{Attachment, Brief, Mode, TaskId, TaskStatus};
+use theseus_ledger::{Attachment, Brief, Mode, Part, TaskId, TaskStatus};
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
@@ -1067,6 +1067,9 @@ impl Tui {
                 out.push(bare(s));
             }
         }
+        for (work, parts) in self.parts_cards() {
+            self.parts_card(&mut out, work, &parts, w, s);
+        }
         for p in self.snap.open_petitions() {
             self.question(&mut out, p, w, s);
         }
@@ -1113,6 +1116,10 @@ impl Tui {
                 out.push(Said::new(span("│", s.dim), span(fit(&line, w), s.dim)));
             }
             TaskStatus::Proposed => {
+                if self.promises(o.task) {
+                    let line = "it plans the work, and starts what it plans";
+                    self.block(out, span("│", s.dim), line, s.base, w, s);
+                }
                 let mut choices = vec![(Choice::Start(o.task), "Start it")];
                 if !o.put_off {
                     choices.push((Choice::Later(o.task), "Not yet"));
@@ -1154,7 +1161,13 @@ impl Tui {
                         if let Some(said) = &o.said {
                             self.written(out, span("│", s.dim), said, s.base, w, s);
                         }
-                        self.parts(o.task)
+                        let line = span(fit(&self.parts_so_far(o.task), w), s.dim);
+                        out.push(Said::new(span("│", s.dim), line));
+                        // its card below has the choices
+                        if !self.parts_cards().contains_key(&o.task) {
+                            out.push(self.under_way_row(o.task, s));
+                        }
+                        return;
                     }
                     Standing::Starting => "setting out".to_owned(),
                     Standing::Left => return self.left(out, o.task, w, s),
@@ -1185,14 +1198,37 @@ impl Tui {
         }
     }
 
-    /// What a Task whose own part is done waits for.
-    fn parts(&self, task: TaskId) -> String {
-        let parts = self.snap.tasks.iter().filter(|t| t.parent == Some(task));
-        match parts.filter(|t| t.status == TaskStatus::Proposed).count() {
-            0 => "its own part is done; it waits for the work it was split into".to_owned(),
-            1 => "it planned one more task; /dispatch sends a crew to it".to_owned(),
-            n => format!("it planned {n} more tasks; /dispatch sends crews to them"),
+    /// The parts of `work` that wait for the sovereign, and one pick that starts them all
+    /// (Parts.tla `StartParts`). It names every one of them, and the goal of one that serves
+    /// another than the work does.
+    fn parts_card(&self, out: &mut Vec<Said>, work: TaskId, parts: &[&Part], w: usize, s: Sty) {
+        let Some(task) = self.snap.task(work) else {
+            return;
+        };
+        let head = match parts.len() {
+            1 => format!("“{}” was split up, and one part waits for you", task.title),
+            n => format!("“{}” was split up, and {n} parts wait for you", task.title),
+        };
+        self.block(out, span("◇", s.red), &head, s.bold, w, s);
+        for part in parts {
+            let mut line = format!("• {}", part.title);
+            let goal = self.snap.task(part.task).map(|t| t.serves.as_str());
+            if let Some(goal) = goal.filter(|g| *g != task.serves) {
+                let goal = self.bundle.read(goal).map_or(goal, why::title);
+                line.push_str(&format!(" · for another goal: {goal}"));
+            }
+            self.block(out, span("│", s.dim), &line, s.base, w, s);
         }
+        let start = match parts.len() {
+            1 => "Start this part".to_owned(),
+            n => format!("Start its {n} parts"),
+        };
+        let choices = [
+            (Choice::Parts(work), start.as_str()),
+            (Choice::Stop(work), "Stop it"),
+        ];
+        out.push(self.choice_row(&choices, s));
+        out.push(bare(s));
     }
 
     /// Work nobody is on: why, and what to do about it.

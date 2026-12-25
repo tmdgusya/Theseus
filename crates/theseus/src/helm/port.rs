@@ -7,8 +7,9 @@ use std::thread;
 
 use theseus_host::ledger::TaskId;
 
-use super::{Context, Sender, Voyage};
+use super::{Context, Voyage};
 use crate::lock;
+use theseus_crew::Sender;
 
 impl Context {
     /// No crew may leave now: Theseus sleeps first.

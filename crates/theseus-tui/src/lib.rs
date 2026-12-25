@@ -41,6 +41,7 @@ mod keys;
 mod mode;
 mod model;
 mod opener;
+mod parts;
 mod pictures;
 mod proposals;
 mod questions;
@@ -130,9 +131,15 @@ pub trait Bridge {
     fn discuss(&mut self, _petition: PetitionId, _text: &str) -> Reply {
         Err("nothing answers here".into())
     }
-    /// The sovereign starts a Task offered in the conversation, or (`false`) not yet.
-    fn decide(&mut self, _offer: TaskId, _start: bool) -> Reply {
+    /// The sovereign starts a Task offered in the conversation, or (`false`) not yet. `plans`: the
+    /// card they picked it on said that it also starts what it plans (Parts.tla `Start`).
+    fn decide(&mut self, _offer: TaskId, _start: bool, _plans: bool) -> Reply {
         Err("nothing starts here".into())
+    }
+    /// The crew that `offer` is for plans work and does none itself, so its card may say that it
+    /// starts what it plans. Asked once for each offer.
+    fn plans(&self, _offer: TaskId) -> bool {
+        false
     }
     /// The sovereign picked `option` of a card Theseus put in the conversation, or (`None`) not
     /// now. Only their own key press comes here (ConversationActs.tla `Choose`). What came of it
