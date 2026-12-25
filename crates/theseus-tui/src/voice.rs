@@ -1,8 +1,11 @@
 //! An answer as it flows onto the screen. A model sends its words in lumps, two now and twenty in
-//! a tenth of a second, and shown as they come they jerk. So each lump is laid out over the time
-//! until the next one is likely to come. Nothing is held back for longer than [`MOST`], and what
-//! is shown is always how the answer really begins.
+//! a tenth of a second, and shown as they come they jerk. So each lump has a time by which all of
+//! it is there, a little longer than the longest pause between two lumps of late, and the text goes
+//! at the slowest steady speed that keeps to that: it does not stop before the next lump comes.
+//! Nothing is held back for longer than [`MOST`], and what is shown is always how the answer
+//! really begins.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use unicode_width::UnicodeWidthChar;
@@ -12,15 +15,19 @@ use crate::Speaking;
 /// The least and the most time a lump takes to flow in.
 const LEAST: Duration = Duration::from_millis(16);
 const MOST: Duration = Duration::from_millis(100);
+/// From here on a pause is the model at a loss for words, and not how it sends them.
+const THINKS: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct Voice {
     /// All that was said so far.
     pub heard: Option<Speaking>,
-    /// The lump that flows in: from which byte and when, and when all of it is there.
-    lump: Option<(usize, Instant, Instant)>,
-    /// What passes between two lumps, on average.
-    gap: Duration,
+    /// How many bytes were on screen when the last lump came, and when that was.
+    from: Option<(usize, Instant)>,
+    /// The lumps on their way: up to which byte, and by when.
+    due: VecDeque<(usize, Instant)>,
+    /// The longest pause between two lumps of late.
+    pause: Duration,
 }
 
 impl Voice {
@@ -28,13 +35,44 @@ impl Voice {
     pub fn hear(&mut self, heard: Speaking, shown: usize, now: Instant) {
         let grew = |old: &Speaking| old.text.len() < heard.text.len();
         if self.heard.as_ref().is_none_or(grew) {
-            if let Some((_, since, _)) = self.lump {
-                let gap = now.saturating_duration_since(since).min(MOST);
-                self.gap = (self.gap * 3 + gap) / 4;
+            if let Some((_, last)) = self.from {
+                let pause = now.saturating_duration_since(last);
+                // a long one is remembered for a second or so
+                self.pause = self.pause * 49 / 50;
+                if pause < THINKS {
+                    self.pause = self.pause.max(pause.min(MOST));
+                }
             }
-            self.lump = Some((shown, now, now + self.gap.clamp(LEAST, MOST)));
+            let holds = (self.pause * 11 / 10 + LEAST / 2).clamp(LEAST, MOST);
+            self.due.retain(|(upto, _)| *upto > shown);
+            self.due.push_back((heard.text.len(), now + holds));
+            self.from = Some((shown, now));
         }
         self.heard = Some(heard);
+    }
+
+    /// How many bytes are due at `now`.
+    fn due_by(&self, now: Instant) -> usize {
+        let Some((mut at, mut then)) = self.from else {
+            return usize::MAX;
+        };
+        loop {
+            // the lump that wants the text to go fastest sets the speed until it is there
+            let speed = |(upto, by): &(usize, Instant)| {
+                let time = by.saturating_duration_since(then).as_secs_f64();
+                (upto - at) as f64 / time.max(f64::EPSILON)
+            };
+            let left = self.due.iter().filter(|(upto, _)| *upto > at);
+            let Some(&(upto, by)) = left.max_by(|a, b| speed(a).total_cmp(&speed(b))) else {
+                return at;
+            };
+            if now < by {
+                let part = now.saturating_duration_since(then).as_secs_f64()
+                    / (by - then).as_secs_f64().max(f64::EPSILON);
+                return at + ((upto - at) as f64 * part) as usize;
+            }
+            (at, then) = (upto, then.max(by));
+        }
     }
 
     /// How many bytes of it are on screen at `now`.
@@ -43,13 +81,10 @@ impl Voice {
             return 0;
         };
         let text = &heard.text;
-        let Some((from, since, until)) = self.lump.filter(|(.., until)| now < *until) else {
-            return text.len();
-        };
-        let part = now.saturating_duration_since(since).as_secs_f64()
-            / (until - since).as_secs_f64().max(f64::EPSILON);
-        let from = from.min(text.len());
-        let at = from + ((text.len() - from) as f64 * part) as usize;
+        let at = self.due_by(now).min(text.len());
+        if at == text.len() {
+            return at;
+        }
         let at = text.floor_char_boundary(at);
         // a mark goes with the letter it is on
         let marks = text[at..].chars();
@@ -78,35 +113,80 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lumps_flow_in_evenly_and_nothing_is_held_back_for_long() {
+    /// A model sends `sizes` of letters after `gaps` of ms, over and over, and the screen is drawn
+    /// 120 times a second. When the text grew and by how much, once it has begun to flow, and the
+    /// longest that something waited.
+    fn plays(sizes: &[usize], gaps: &[u64]) -> (Vec<(Duration, usize)>, Duration) {
         let ms = Duration::from_millis;
-        let (begun, words) = (Instant::now(), "word ".repeat(200));
-        let mut voice = Voice::default();
-        let (mut shown, mut steps) = (0, Vec::new());
-        // thirty letters every 60 ms, drawn 120 times a second
-        for frame in 0..200u32 {
-            let now = begun + Duration::from_secs(1) / 120 * frame;
-            let came = ((now - begun).as_millis() as usize / 60 + 1) * 30;
-            if voice.heard.as_ref().is_none_or(|h| h.text.len() < came) && came <= words.len() {
-                voice.hear(said(&words[..came]), shown, now);
-            }
-            let to = voice.upto(now);
-            assert!(to >= shown, "what was shown stays");
-            steps.push(to - shown);
-            shown = to;
-            let old = came.saturating_sub(60).min(words.len());
-            assert!(shown >= old, "{shown} of {came}: held back too long");
+        let words = "word ".repeat(4000);
+        let begun = Instant::now();
+        let (mut sent, mut all, mut at) = (Vec::new(), 0, ms(0));
+        while at < ms(4000) {
+            all += sizes[sent.len() % sizes.len()];
+            sent.push((at, all));
+            at += ms(gaps[sent.len() % gaps.len()]);
         }
-        let settled = &steps[60..180];
-        let most = settled.iter().max().unwrap();
-        assert!(*most <= 10, "no lumps: {settled:?}");
-        let still = settled.iter().filter(|n| **n == 0).count();
-        assert!(still < 20, "no stops: {settled:?}");
-        assert_eq!(
-            voice.upto(begun + ms(60_000)),
-            voice.heard.unwrap().text.len()
-        );
+        let end = sent[sent.len() - 1].0;
+        let mut voice = Voice::default();
+        let (mut shown, mut steps, mut waited) = (0, Vec::new(), ms(0));
+        let mut coming = sent.iter().peekable();
+        let mut due = sent.iter().peekable();
+        for frame in 0..600u32 {
+            let now = Duration::from_secs(1) / 120 * frame;
+            while let Some((_, upto)) = coming.next_if(|(at, _)| *at <= now) {
+                voice.hear(said(&words[..*upto]), shown, begun + now);
+            }
+            let to = voice.upto(begun + now);
+            assert!(to >= shown, "what was shown stays");
+            if to > shown && now > ms(1000) && now < end {
+                steps.push((now, to - shown));
+            }
+            shown = to;
+            while let Some((at, _)) = due.next_if(|(_, upto)| *upto <= shown) {
+                waited = waited.max(now.saturating_sub(*at));
+            }
+        }
+        assert!(due.next().is_none(), "all of it is there in the end");
+        (steps, waited)
+    }
+
+    #[test]
+    fn the_text_never_stops_between_lumps_and_nothing_is_held_back_for_long() {
+        // as the harness plays a provider, one that is quick, one that is slow, and an even one
+        let models: [(&[usize], &[u64]); 4] = [
+            (&[24], &[20, 5, 60, 10, 90, 15]),
+            (&[4, 7, 60], &[15, 15, 40]),
+            (&[8, 12], &[90, 30, 75]),
+            (&[30], &[60]),
+        ];
+        for (sizes, gaps) in models {
+            let (steps, waited) = plays(sizes, gaps);
+            let apart = steps.windows(2).map(|s| s[1].0 - s[0].0).max().unwrap();
+            let slow = sizes.iter().sum::<usize>() * 1000 / sizes.len()
+                < gaps.iter().sum::<u64>() as usize * 200 / gaps.len();
+            let most = Duration::from_millis(if slow { 42 } else { 26 });
+            assert!(apart <= most, "{gaps:?}: it stopped for {apart:?}");
+            let mut by: Vec<_> = steps.iter().map(|s| s.1).collect();
+            by.sort_unstable();
+            let (middle, most) = (by[by.len() / 2], by[by.len() - 1]);
+            assert!(
+                most <= middle * 4 + 2,
+                "{gaps:?}: {most} at once, not {middle}"
+            );
+            // it is heard at one frame, and shown whole at another
+            assert!(waited <= MOST + Duration::from_millis(17), "{waited:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_comes_after_a_pause_does_not_wait_for_the_next() {
+        let ms = Duration::from_millis;
+        let begun = Instant::now();
+        let mut voice = Voice::default();
+        voice.hear(said("One."), 0, begun);
+        voice.hear(said("One. Two."), 4, begun + ms(3000));
+        assert!(voice.upto(begun + ms(3000 + 17)) > 4);
+        assert_eq!(voice.upto(begun + ms(3000) + MOST), 9);
     }
 
     #[test]
