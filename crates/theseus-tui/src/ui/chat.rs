@@ -16,7 +16,7 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 
 use super::md::{self, Link};
 use super::*;
-use theseus_ledger::{Attachment, Mode, TaskId, TaskStatus};
+use theseus_ledger::{Attachment, Brief, Mode, TaskId, TaskStatus};
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
@@ -1085,6 +1085,9 @@ impl Tui {
             about.push_str(" · started by yolo");
         }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
+        if matches!(o.status, TaskStatus::Proposed | TaskStatus::Active) {
+            self.agreed(out, &o.brief, w, s);
+        }
         for line in &o.pictures {
             self.block(out, span("│", s.dim), line, s.dim, w, s);
         }
@@ -1150,6 +1153,17 @@ impl Tui {
                 span("│", s.dim),
                 span(format!("{status} · its report is below"), s.dim),
             )),
+        }
+    }
+
+    /// What its crew is told besides the title: the sovereign's words, and apart from them what
+    /// Theseus added (Briefing.tla `AgreedIsTold`).
+    fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
+        let said = brief.said.iter();
+        let said = said.map(|q| format!("you said: “{}”", q.words));
+        let added = brief.added.iter().map(|line| format!("I add: {line}"));
+        for line in said.chain(added) {
+            self.block(out, span("│", s.dim), &line, s.base, w, s);
         }
     }
 
