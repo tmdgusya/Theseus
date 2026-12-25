@@ -55,6 +55,7 @@ mod roster;
 mod screen;
 mod sea;
 mod sheet;
+mod signals;
 mod stage;
 mod story;
 mod svg;
@@ -67,7 +68,7 @@ mod why;
 mod woke;
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -84,6 +85,7 @@ use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, TaskId};
 use engine::Engine;
 use keys::{Keys, Listener};
 use screen::{Pace, Place, Screen};
+use signals::Heeds;
 use stage::Stage;
 use woke::Woke;
 
@@ -370,7 +372,10 @@ impl TuiOptions {
 /// read or the terminal cannot be driven; a missing or unreadable ledger is shown, not fatal.
 pub fn run(opts: TuiOptions) -> io::Result<()> {
     let mut tui = Tui::new(opts)?;
-    ratatui::try_init()?;
+    if !io::stdout().is_terminal() {
+        return Err(io::Error::other(NO_TERMINAL));
+    }
+    ratatui::try_init().map_err(|e| io::Error::other(format!("{NO_TERMINAL} ({e})")))?;
     // a panic hands the terminal back, but one that a thread keeps to itself ends nothing: the
     // screen says what is missing
     let hook = std::panic::take_hook();
@@ -386,6 +391,8 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
     ratatui::try_restore()?;
     result
 }
+
+const NO_TERMINAL: &str = "the bridge needs a terminal to draw on, and there is none here; `theseus --help` lists what works without one";
 
 /// Runs `tui` on the terminal until it is quit. This thread takes what comes in and draws, and
 /// waits for nothing else: keys are read, frames written, the ledger looked at and the engine
@@ -416,6 +423,7 @@ fn bridge(tui: &mut Tui) -> io::Result<()> {
     }
     execute!(io::stdout(), EnableBracketedPaste)?;
     let _keys = Listener::new(Keys::after(&typed), told.clone())?;
+    let _signals = Heeds::new(told.clone())?;
     tui.go_aside(told)?;
     tui.stage = Some(Box::new(Stage::new(
         terminal,
@@ -438,14 +446,9 @@ fn turns(tui: &mut Tui) -> io::Result<()> {
         stage.wait(tui, rest)?;
         tui.stage = Some(stage);
         while let Some(w) = tui.stage.as_mut().and_then(|s| s.first()) {
-            let keys = match &w {
-                Woke::Event(Event::Key(k), _) => k.kind != KeyEventKind::Release,
-                Woke::Event(Event::Paste(_), _) => true,
-                _ => false,
-            };
+            let keys = w.is_key();
             if let Some(stage) = &mut tui.stage {
                 stage.soon |= !matches!(w, Woke::Engine);
-                stage.meter.turn.keys += u32::from(keys);
             }
             let goes_on = tui.take_in(w)?;
             if let Some(stage) = &mut tui.stage {

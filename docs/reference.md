@@ -98,6 +98,8 @@ The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks
 - **To send a picture**, drop its file on the terminal, paste it with `Ctrl+V`, or type its path. Position, camera and other metadata are removed before it is sent. If the model takes no pictures, Theseus says so first and offers another connected model that does. A picture goes along with your next 3 messages too, and Theseus says when that begins and ends.
 - **Longer messages.** `Alt+Enter` starts a new line. Pasted text keeps its lines and is never sent by itself.
 - **A World file that cannot be read** is named at the top and left out; Theseus opens without it.
+- **Back to the shell for a moment.** `Ctrl+Z` stops Theseus, and with it all work under way; `fg` in the same shell goes on. `Ctrl+C` quits.
+- **What moves** is drawn as often as your terminal shows it, up to 240 times a second, less over ssh, in tmux and on battery. `--no-motion` keeps the screen still.
 - **Colours.** `Ctrl+T` goes through the five palettes; `--palette` opens in one: `aegean` (the usual one), `labyrinth`, `minotaur`, `ariadne` (light) or `athena`.
 
 ## Dreaming

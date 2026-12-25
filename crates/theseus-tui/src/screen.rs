@@ -73,6 +73,12 @@ impl Screen {
         })
     }
 
+    /// Begins the next frame with `takes`: others wrote to the terminal meanwhile.
+    pub fn anew(&mut self, takes: Vec<u8>) {
+        self.frame = takes;
+        self.cursor = None;
+    }
+
     fn out(&mut self) -> CrosstermBackend<&mut Vec<u8>> {
         CrosstermBackend::new(&mut self.frame)
     }

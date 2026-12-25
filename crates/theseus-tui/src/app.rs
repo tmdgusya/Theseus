@@ -5,8 +5,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -355,6 +356,10 @@ pub(crate) struct ChatScroll {
     pub at: usize,
     pub height: usize,
     pub rows: usize,
+    /// The first row it showed, which is another than `at` on the way there, and where it was
+    /// between two rows when.
+    pub seen: usize,
+    pub glides: Option<(f64, Instant)>,
     /// The choice under the cursor, and whether the next frame must bring it into sight.
     pub pick: Option<Choice>,
     pub reveal: bool,
@@ -365,6 +370,32 @@ pub(crate) struct ChatScroll {
     /// and how many rows the ship has above.
     pub home_box: u16,
     pub home_sky: u16,
+}
+
+/// Seconds after which a third of a jump is left.
+const GLIDE: f64 = 0.025;
+
+impl ChatScroll {
+    /// The first row to show on the way to `at`: a page goes by in a tenth of a second, so that
+    /// the eye can follow. Keys are not held up by that: they go on from `at`.
+    pub fn glide(&mut self, at: usize, may: bool) -> usize {
+        // the first step is there with the key
+        const BEGUN: f64 = 0.010;
+        let (to, page) = (at as f64, self.height as f64);
+        let left = match self.glides.take().filter(|_| may) {
+            Some((from, when)) => (from - to) * (-when.elapsed().as_secs_f64() / GLIDE).exp(),
+            None if may && at.abs_diff(self.seen) > 1 => {
+                (self.seen as f64 - to).clamp(-page, page) * (-BEGUN / GLIDE).exp()
+            }
+            None => 0.0,
+        };
+        self.seen = at;
+        if left.abs() >= 0.5 {
+            self.seen = (to + left).round() as usize;
+            self.glides = Some((to + left, Instant::now()));
+        }
+        self.seen
+    }
 }
 
 /// What the Log's cursor is on: a logbook entry, or a change of the World by its commit.
@@ -386,6 +417,13 @@ pub(crate) struct LogSel {
     pub scroll: usize,
     /// Entries that arrived while the TUI ran and have not been on screen yet.
     pub unseen: BTreeSet<EntryId>,
+}
+
+/// The watches of a snapshot and as many changes of the World, up to that last one.
+struct Watches {
+    of: Weak<Snapshot>,
+    changes: (usize, Option<String>),
+    all: Rc<Vec<WatchGroup>>,
 }
 
 /// Who looks at the ledger and the World.
@@ -532,8 +570,11 @@ pub struct Tui {
     pub(crate) turned: Option<Turned>,
     /// The terminal, while the bridge runs on one and nobody is at it.
     pub(crate) stage: Option<Box<Stage>>,
-    /// The engine is at what a key asked for.
-    pub(crate) asking: bool,
+    /// The words in the box are on their way.
+    pub(crate) sending: bool,
+    kept_watches: RefCell<Option<Watches>>,
+    /// What the box will hold once all that is typed already has come to it.
+    pub(crate) ahead: Option<Typed>,
 }
 
 impl Tui {
@@ -631,7 +672,9 @@ impl Tui {
             pictures,
             turned: None,
             stage: None,
-            asking: false,
+            sending: false,
+            kept_watches: RefCell::default(),
+            ahead: None,
         };
         tui.refresh();
         Ok(tui)
@@ -784,7 +827,10 @@ impl Tui {
         let scene = !self.connect.is_open()
             && (self.at_home() || self.first_goal.as_ref().is_some_and(FirstGoal::moves));
         let sails = |at: Instant| at.elapsed() < CAST_OFF + FRAME;
-        self.motion && (scene || self.cast_off.is_some_and(sails)) || self.voice.flows(shown)
+        let glides = self.chat.glides.is_some() && self.view == View::Chat;
+        self.motion && (scene || self.cast_off.is_some_and(sails))
+            || glides
+            || self.voice.flows(shown)
     }
 
     /// What of the screen the clock moves in steps: the oars, the marks of what came, and the
@@ -1196,11 +1242,9 @@ impl Tui {
     }
 
     fn follow(&mut self, (day, watch): &(String, Watch)) {
-        let last = self
-            .watches()
-            .into_iter()
-            .find(|g| &g.day == day && g.watch == *watch)
-            .and_then(|g| last_entry(&g));
+        let watches = self.watches();
+        let group = watches.iter().find(|g| &g.day == day && g.watch == *watch);
+        let last = group.and_then(last_entry);
         if let Some(i) = last {
             self.select_item(i);
         }
@@ -1909,6 +1953,12 @@ impl Tui {
     /// message goes to the conversation; an answer or a correction stays with the row it was
     /// about, and what came of it shows on the footer.
     pub(crate) fn submit(&mut self) {
+        self.sending = true;
+        self.submits_box();
+        self.sending = false;
+    }
+
+    fn submits_box(&mut self) {
         if self.open_models() {
             return;
         }
@@ -2189,7 +2239,8 @@ impl Tui {
         out.push_str(
             "\nShift+Tab changes how much Theseus does without asking: ask, pilot, auto, yolo.\n\
              To send a picture, drop its file here, paste it with Ctrl+V, or type its path.\n\
-             Alt+Enter starts a new line. Ctrl+T changes the theme. Ctrl+C quits.",
+             Alt+Enter starts a new line. Ctrl+T changes the theme.\n\
+             Ctrl+Z goes back to the shell until you type fg. Ctrl+C quits.",
         );
         out
     }
@@ -2712,8 +2763,25 @@ impl Tui {
 
     // ── Log ─────────────────────────────────────────────────────────────────────
 
-    pub(crate) fn watches(&self) -> Vec<WatchGroup> {
-        model::watches(&self.snap.log, &self.git.changes, &self.snap.nights)
+    pub(crate) fn watches(&self) -> Rc<Vec<WatchGroup>> {
+        let changes = &self.git.changes;
+        // a change names all that were before it
+        let head = changes.last().map(|c| c.commit.hash.clone());
+        let mut kept = self.kept_watches.borrow_mut();
+        let same = |w: &Watches| {
+            std::ptr::eq(w.of.as_ptr(), Arc::as_ptr(&self.snap))
+                && w.changes == (changes.len(), head.clone())
+        };
+        if let Some(watches) = kept.as_ref().filter(|w| same(w)) {
+            return watches.all.clone();
+        }
+        let all = Rc::new(model::watches(&self.snap.log, changes, &self.snap.nights));
+        *kept = Some(Watches {
+            of: Arc::downgrade(&self.snap),
+            changes: (changes.len(), head.clone()),
+            all: all.clone(),
+        });
+        all
     }
 
     /// The watch on screen: the chosen one, else the last night watch (the morning report), else
@@ -2868,5 +2936,27 @@ pub(crate) fn world_key(r: &WorldRow) -> WorldKey {
     match r {
         WorldRow::Group { ty, .. } => WorldKey::Group(ty.clone()),
         WorldRow::Concept { id } => WorldKey::Concept(id.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_goes_by_and_ends_where_it_should() {
+        let mut chat = ChatScroll {
+            height: 20,
+            ..ChatScroll::default()
+        };
+        assert_eq!(chat.glide(1, true), 1, "one row is one step");
+        let first = chat.glide(19, true);
+        assert!((2..19).contains(&first), "it moves with the key: {first}");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(chat.glide(19, true), 19);
+        assert!(chat.glides.is_none(), "and then it is still");
+        assert_eq!(chat.glide(900, false), 900, "at once where nothing moves");
+        let far = chat.glide(0, true);
+        assert!(far < 20, "no more than a page is seen of a long way: {far}");
     }
 }

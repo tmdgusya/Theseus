@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use ratatui::crossterm::event::Event;
+use ratatui::crossterm::event::{Event, KeyEventKind};
 
 use crate::engine::Round;
 use crate::look::Look;
@@ -16,6 +16,10 @@ use crate::screen::Sent;
 pub(crate) enum Woke {
     /// A key, a paste or a new size, and when it came.
     Event(Event, Instant),
+    /// The system asks the bridge to end.
+    End,
+    /// The bridge was stopped, and goes on.
+    Back,
     /// Keys cannot be read any more.
     Deaf(io::Error),
     /// The terminal took a frame, or cannot.
@@ -28,6 +32,17 @@ pub(crate) enum Woke {
     Round(Box<Round>),
     /// The worker of this name ended by a fault of ours.
     Died(&'static str),
+}
+
+impl Woke {
+    /// Somebody pressed something.
+    pub fn is_key(&self) -> bool {
+        match self {
+            Woke::Event(Event::Key(k), _) => k.kind != KeyEventKind::Release,
+            Woke::Event(Event::Paste(_), _) => true,
+            _ => false,
+        }
+    }
 }
 
 /// What the names of the bridge's threads begin with. A panic there is said on the screen, which

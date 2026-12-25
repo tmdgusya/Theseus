@@ -249,9 +249,14 @@ pub struct Snapshot {
     pub asking: BTreeSet<TaskId>,
     /// What else is known about each: its options, the work it is about.
     pub asked: BTreeMap<PetitionId, Asked>,
+    /// Those answered since the first line of the talk that is shown: the line each was answered
+    /// after, in that order.
+    pub answered: Vec<(i64, PetitionId)>,
     /// Every logbook entry, in the order written.
     pub log: Vec<Entry>,
     pub tasks: Table<Task>,
+    /// The work under way, oldest first.
+    pub active: Vec<TaskId>,
     /// The Tasks that are conversations: what they offered hangs under what it serves.
     pub talks: BTreeSet<TaskId>,
     /// The Task each execution of a run served, by execution.
@@ -586,6 +591,15 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     }
     snap.talk = talk::read(&tx)?;
     snap.asked = questions::read(&tx, snap.talk.id)?;
+    let first = snap.talk.lines.first().map_or(i64::MAX, |l| l.id);
+    let answered = snap.petitions.iter().filter_map(|p| {
+        let after = snap.asked.get(&p.id)?.after?;
+        (after >= first).then_some((after, p.id))
+    });
+    snap.answered = answered.collect();
+    snap.answered.sort_by_key(|(after, _)| *after);
+    let active = |t: &&Task| t.status == TaskStatus::Active && !snap.talks.contains(&t.id);
+    snap.active = snap.tasks.iter().filter(active).map(|t| t.id).collect();
     let open = snap.petitions.iter().filter(|p| p.open);
     snap.open = open.map(|p| p.id).collect();
     let about = snap.open.iter().filter_map(|p| snap.asked.get(p)?.work);

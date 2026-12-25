@@ -419,7 +419,6 @@ impl Tui {
         if self.stage.is_none() {
             return said.recv().ok();
         }
-        self.asking = true;
         self.dirty = true;
         let answer = loop {
             match said.try_recv() {
@@ -433,7 +432,6 @@ impl Tui {
                 self.hear_of(died);
             }
         };
-        self.asking = false;
         self.dirty = true;
         answer
     }

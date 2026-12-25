@@ -22,6 +22,7 @@ use theseus_ledger::{Attachment, Brief, Mode, Part, TaskId, TaskStatus};
 use super::question::rows_of;
 use crate::app::CAST_OFF;
 use crate::attach::{is_tag, spaced};
+use crate::connect::Typed;
 use crate::mode;
 use crate::pictures::Shown;
 use crate::sea::Standing;
@@ -160,6 +161,7 @@ impl Said {
     }
 
     fn of(knot: Span<'static>, line: Words) -> Said {
+        crate::table::looked_at();
         Said {
             knot,
             line,
@@ -442,9 +444,14 @@ impl Tui {
         }
     }
 
+    /// What is in the box, or will be in a moment.
+    fn box_line(&self) -> &Typed {
+        self.ahead.as_ref().unwrap_or(&self.console.line)
+    }
+
     /// How many rows the box takes, its frame included.
     pub(super) fn box_height(&self, area: Rect) -> u16 {
-        let line = &self.console.line;
+        let line = self.box_line();
         box_rows(&line.text, line.cursor, area) + 2
     }
 
@@ -668,9 +675,14 @@ impl Tui {
                 self.chat.top = (at < last).then_some(at);
             }
         }
+        let same = self.chat.rows == rows.len() && self.chat.height == height;
         self.chat.at = at;
         self.chat.rows = rows.len();
         self.chat.height = height;
+        // a picture costs more to move than there is to see of it
+        let near = self.chat.seen.min(at)..(self.chat.seen.max(at) + height).min(rows.len());
+        let glides = self.motion && same && !rows[near].iter().any(|r| r.picture.is_some());
+        let seen = self.chat.glide(at, glides);
         let shown = rows.len().min(height);
         let first = top - shown as u16;
         if sky > 0 {
@@ -678,7 +690,7 @@ impl Tui {
                 buf.set_span(col.x, y, &span("│", s.dim), 1);
             }
         }
-        for (i, said) in rows.iter().skip(at).take(shown).enumerate() {
+        for (i, said) in rows.iter().skip(seen).take(shown).enumerate() {
             let y = first + i as u16;
             buf.set_string(col.x, y, " ".repeat(usize::from(col.width)), s.base);
             buf.set_span(col.x, y, &said.knot, 1);
@@ -698,7 +710,7 @@ impl Tui {
         let list = self.command_rows(usize::from(col.width)).len();
         let over = list.max(usize::from(at < last));
         let free = shown.saturating_sub(over);
-        self.draw_pictures(buf, &rows[at..at + free], (col.x + 3, first));
+        self.draw_pictures(buf, &rows[seen..seen + free], (col.x + 3, first));
         if at < last {
             // it has a row of its own, so that no line is cut in half
             let (x, w) = (col.x + 1, usize::from(col.width) - 1);
@@ -844,9 +856,6 @@ impl Tui {
         let mut from = self.snap.talk.lines.first().map_or(i64::MAX, |l| l.id);
         let newest = self.snap.talk.newest().map(|(id, ..)| id);
         let back = self.snap.talk.brought_back();
-        let answered: Vec<(i64, &reader::Petition)> = (self.snap.petitions.iter())
-            .filter_map(|p| Some((self.snap.asked.get(&p.id)?.after?, p)))
-            .collect();
         if self.is_blank() && self.project.is_some() && self.talks() {
             let kept = "I keep this talk in .theseus/, which git does not see. Nothing else here \
                 changes until you agree to a goal.";
@@ -854,7 +863,7 @@ impl Tui {
             out.push(bare(s));
         }
         for line in &self.snap.talk.lines {
-            self.answers_told(&mut out, &answered, from, line.id, w, s);
+            self.answers_told(&mut out, from, line.id, w, s);
             from = line.id;
             aside(&mut out, line.id);
             match &line.what {
@@ -1057,7 +1066,7 @@ impl Tui {
                 }
             }
         }
-        self.answers_told(&mut out, &answered, from, i64::MAX, w, s);
+        self.answers_told(&mut out, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
         if self.help_is_folded() {
             out.push(self.choice_row(&[(Choice::AllHelp, "Every command, view and key")], s));
@@ -1393,8 +1402,8 @@ impl Tui {
             frame,
             joined,
             lead: if act { s.red } else { s.base },
-            text: &c.line.text,
-            cursor: c.line.cursor,
+            text: &self.box_line().text,
+            cursor: self.box_line().cursor,
             hint: &hint,
             foot: self.standing(usize::from(area.width).saturating_sub(self.mode_width()), s),
         };
@@ -1463,7 +1472,10 @@ impl Tui {
         let room = w.saturating_sub(6).max(1);
         let (rows, (cy, cx)) = typed(field.text, field.cursor, room);
         // words the engine is taking are on their way
-        let ink = if self.asking { dim } else { base };
+        let ink = match self.sending && self.ahead.is_none() {
+            true => dim,
+            false => base,
+        };
         for (i, row) in rows.iter().enumerate() {
             let (x, y) = (area.x + 4, area.y + 1 + i as u16);
             buf.set_stringn(x, y, spaced(row), room, ink);

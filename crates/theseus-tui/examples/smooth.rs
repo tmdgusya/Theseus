@@ -11,7 +11,8 @@
 //! The binary tells what each turn of its loop took (`THESEUS_FRAMES`, `src/meter.rs`); keys are timed
 //! from here, from the moment they are written to the terminal until the frame that shows them is
 //! written back. A "whole turn" is all that the thread does which takes keys, from waking until it waits
-//! again: the worst is the longest that a key could lie there. Times are in milliseconds: the middle, 95,
+//! again. While the engine works for one key the turns go on, and the next keys wait for it: letters
+//! are on screen by then, the rest shows in the time from key to frame. Times are in milliseconds: the middle, 95,
 //! 99 of a hundred, and the worst.
 
 use std::fs::{self, File, OpenOptions};

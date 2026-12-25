@@ -617,14 +617,9 @@ impl Tui {
 
     /// The work in hand: the latest Task under way, what it is for, and how many more there are.
     fn in_hand(&self, s: Sty, max: usize) -> Option<Line<'static>> {
-        let mut active = self
-            .snap
-            .tasks
-            .iter()
-            .rev()
-            .filter(|t| t.status == TaskStatus::Active && !self.snap.talks.contains(&t.id));
-        let task = active.next()?;
-        let more = match active.count() {
+        let active = &self.snap.active;
+        let task = self.snap.task(*active.last()?)?;
+        let more = match active.len() - 1 {
             0 => String::new(),
             n => format!(" and {n} more"),
         };

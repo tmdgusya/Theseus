@@ -8,13 +8,15 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
-use ratatui::crossterm::event::{Event, KeyEventKind};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 
 use crate::app::Tui;
+use crate::connect::Typed;
 use crate::engine::ENGINE;
 use crate::look::LEDGER;
 use crate::meter::{self, Meter};
-use crate::screen::{Pace, SLOWEST, Screen};
+use crate::screen::{Pace, SLOWEST, Screen, Sent};
+use crate::signals;
 use crate::woke::Woke;
 
 /// Something that is due and cannot be done yet is not looked at more often than this.
@@ -23,8 +25,10 @@ const LEAST: Duration = Duration::from_millis(2);
 pub(crate) struct Stage {
     pub terminal: Terminal<Screen>,
     woke: Receiver<Woke>,
-    /// What came and was not taken in yet, oldest first.
+    /// What came and was not taken in yet, oldest first, and how many keys at its beginning are
+    /// on screen already ([`Tui::foresees`]).
     later: VecDeque<Woke>,
+    seen: u32,
     pace: Pace,
     pub meter: Meter,
     /// Something waits to be seen that is not a step of a movement.
@@ -37,6 +41,7 @@ impl Stage {
             terminal,
             woke,
             later: VecDeque::new(),
+            seen: 0,
             pace,
             meter: Meter::new(),
             soon: true,
@@ -45,7 +50,42 @@ impl Stage {
 
     /// The first thing that waits, without waiting for one.
     pub fn first(&mut self) -> Option<Woke> {
-        self.later.pop_front()
+        let first = self.later.pop_front()?;
+        let key = first.is_key();
+        let seen = key && self.seen > 0;
+        self.seen -= u32::from(seen);
+        self.meter.turn.keys += u32::from(key && !seen);
+        Some(first)
+    }
+
+    /// The terminal took a frame.
+    fn sent(&mut self, sent: io::Result<Sent>) -> io::Result<()> {
+        let sent = sent?;
+        self.terminal.backend_mut().waits -= 1;
+        self.pace.read(sent.took);
+        self.meter.sent(&sent);
+        Ok(())
+    }
+
+    /// Waits until the terminal has all that was sent to it, unless it takes nothing.
+    pub fn settle(&mut self) -> io::Result<()> {
+        const MOST: Duration = Duration::from_millis(500);
+        let until = Instant::now() + MOST;
+        while self.terminal.backend().waits > 0 {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.woke.recv_timeout(left) {
+                Ok(Woke::Sent(sent)) => self.sent(sent)?,
+                Ok(w) => self.later.push_back(w),
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// The next frame is the whole screen, after `takes`.
+    pub fn anew(&mut self, takes: Vec<u8>) -> io::Result<()> {
+        self.terminal.backend_mut().anew(takes);
+        self.terminal.clear()
     }
 
     /// Waits until something came, the next frame may be drawn, or `rest` is over.
@@ -65,16 +105,23 @@ impl Stage {
         for w in all {
             match w {
                 Woke::Sent(sent) => {
-                    let sent = sent?;
-                    self.terminal.backend_mut().waits -= 1;
-                    self.pace.read(sent.took);
-                    self.meter.sent(&sent);
+                    self.sent(sent)?;
                     tui.aim_shown();
                 }
                 w => self.later.push_back(w),
             }
         }
         Ok(())
+    }
+
+    /// Has the box show what waits here for it.
+    fn foresee(&mut self, tui: &mut Tui) {
+        let shown = tui.foresees(&self.later);
+        if shown > self.seen {
+            self.meter.turn.keys += shown - self.seen;
+            self.soon = true;
+            self.seen = shown;
+        }
     }
 
     /// Draws a frame if there is something to show and the terminal is ready for one.
@@ -106,8 +153,14 @@ impl Tui {
     pub(crate) fn take_in(&mut self, woke: Woke) -> io::Result<bool> {
         match woke {
             Woke::Event(Event::Key(k), at) if k.kind != KeyEventKind::Release => {
+                if signals::stops(&k) {
+                    self.steps_aside()?;
+                    return Ok(true);
+                }
                 return Ok(self.key_at(k, at));
             }
+            Woke::End => return Ok(false),
+            Woke::Back => self.comes_back()?,
             Woke::Event(Event::Paste(text), _) => self.paste(&text),
             Woke::Event(Event::Resize(..), _) => self.touch(),
             Woke::Deaf(e) => return Err(e),
@@ -119,6 +172,38 @@ impl Tui {
             news => self.hear_of(news),
         }
         Ok(true)
+    }
+
+    /// While something is waited for, the box shows what is typed meanwhile: of the next message
+    /// if it is this one that is on its way. Those keys still wait in `later`, and do what they
+    /// do once the wait is over. How many they are.
+    fn foresees(&mut self, later: &VecDeque<Woke>) -> u32 {
+        if self.connect.is_open() {
+            return 0;
+        }
+        let mut next = match self.sending {
+            true => Typed::default(),
+            false => self.console.line.clone(),
+        };
+        let mut keys = 0;
+        for w in later.iter().filter(|w| matches!(w, Woke::Event(..))) {
+            match w {
+                Woke::Event(Event::Key(k), _) if k.kind == KeyEventKind::Release => {}
+                Woke::Event(Event::Key(k), _)
+                    if (k.modifiers - KeyModifiers::SHIFT).is_empty()
+                        && matches!(k.code, KeyCode::Char(_) | KeyCode::Backspace) =>
+                {
+                    next.edit(k.code);
+                    keys += 1;
+                }
+                _ => break,
+            }
+        }
+        if keys > 0 && self.ahead.as_ref() != Some(&next) {
+            self.ahead = Some(next);
+            self.touch();
+        }
+        keys
     }
 
     /// Goes on drawing until something comes that `wanted` takes, or until `until`. All else stays
@@ -142,7 +227,10 @@ impl Tui {
             }
             self.flow();
             let rest = left.min(self.next_step());
-            let turned = stage.wait(self, rest).and_then(|()| stage.draw(self));
+            let turned = stage.wait(self, rest).and_then(|()| {
+                stage.foresee(self);
+                stage.draw(self)
+            });
             stage.meter.end();
             if let Err(e) = turned {
                 stage.later.push_back(Woke::Deaf(e));
@@ -150,6 +238,7 @@ impl Tui {
             }
         };
         stage.meter.begin();
+        self.ahead = None;
         self.stage = Some(stage);
         found
     }
@@ -164,7 +253,7 @@ mod tests {
     use std::thread;
 
     use ratatui::backend::TestBackend;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::crossterm::event::KeyEvent;
     use ratatui::layout::Rect;
     use ratatui::{TerminalOptions, Viewport};
     use theseus_ledger::{EntryId, Ledger, Mode, PetitionId};
@@ -217,13 +306,14 @@ mod tests {
         }
     }
 
-    /// A terminal that notes what the engine was at whenever it got a frame.
-    struct Notes(Arc<AtomicUsize>, Arc<AtomicUsize>);
+    /// A terminal that notes what it gets while the engine is at work.
+    struct Notes(Arc<AtomicUsize>, Arc<Mutex<String>>);
 
     impl io::Write for Notes {
         fn write(&mut self, some: &[u8]) -> io::Result<usize> {
             if self.0.load(SeqCst) > 0 {
-                self.1.fetch_add(1, SeqCst);
+                let some = String::from_utf8_lossy(some);
+                self.1.lock().unwrap().push_str(&some);
             }
             Ok(some.len())
         }
@@ -233,19 +323,19 @@ mod tests {
     }
 
     /// The bridge in `dir`, run as on a terminal, while `plays` presses keys. How it looks at the
-    /// end, and how many frames went out while the engine was busy.
+    /// end, and what went out to the terminal while the engine was busy.
     fn run(
         dir: &Path,
         engine: &Slow,
         plays: impl FnOnce(&Sender<Woke>) + Send + 'static,
-    ) -> (String, usize) {
+    ) -> (String, String) {
         let db = dir.join("ledger.sqlite");
         let l = Ledger::open(&db).unwrap();
         l.open_conversation("Talk", "world.md").unwrap();
         let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
         let mut tui = Tui::new(TuiOptions::aside(&db, world, Box::new(engine.clone()))).unwrap();
         let (told, woke) = channel();
-        let frames = Arc::new(AtomicUsize::new(0));
+        let frames = Arc::new(Mutex::new(String::new()));
         let notes = Notes(engine.busy.clone(), frames.clone());
         let screen = Screen::new(notes, false, told.clone()).unwrap();
         let fixed = TerminalOptions {
@@ -266,7 +356,8 @@ mod tests {
         keys.join().unwrap();
         let mut seen = Terminal::new(TestBackend::new(100, 30)).unwrap();
         seen.draw(|f| tui.render(f)).unwrap();
-        (seen.backend().to_string(), frames.load(SeqCst))
+        let frames = frames.lock().unwrap().clone();
+        (seen.backend().to_string(), frames)
     }
 
     fn press(told: &Sender<Woke>, code: KeyCode, with: KeyModifiers) {
@@ -305,7 +396,27 @@ mod tests {
             seen.contains("› three"),
             "what was typed meanwhile is in the box: {seen}"
         );
-        assert!(frames > 0, "the box says that it is on its way");
+        assert!(!frames.is_empty(), "the box says that it is on its way");
+    }
+
+    #[test]
+    fn what_is_typed_while_a_message_goes_out_is_seen_at_once() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (seen, frames) = run(dir.path(), &engine, |told| types(told, "one\n~#"));
+        assert!(frames.contains('~') && frames.contains('#'), "{frames}");
+        assert!(seen.contains("› ~#"), "{seen}");
+        assert_eq!(*engine.took.lock().unwrap(), ["one"]);
+    }
+
+    #[test]
+    fn the_bridge_ends_when_the_system_asks_it_to() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (seen, _) = run(dir.path(), &engine, |told| {
+            types(told, "ab");
+            told.send(Woke::End).unwrap();
+            let _ = told.send(Woke::Event(Event::Paste("cd".into()), Instant::now()));
+        });
+        assert!(seen.contains("› ab") && !seen.contains("abcd"), "{seen}");
     }
 
     #[test]

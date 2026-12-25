@@ -16,6 +16,7 @@ resvg = { version = "0.51", default-features = false, features = ["memmap-fonts"
 rustix = { version = "1", features = ["event", "process", "stdio", "time"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = "1"
+signal-hook = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 theseus-canon = { path = "../theseus-canon" }
@@ -25,6 +26,7 @@ theseus-ledger = { path = "../theseus-ledger" }
 theseus-pictures = { path = "../theseus-pictures" }
 
 [dev-dependencies]
+rusqlite = { version = "0.37", features = ["hooks"] }
 rustix = { version = "1", features = ["pty", "termios"] }
 tempfile = "3"
 
