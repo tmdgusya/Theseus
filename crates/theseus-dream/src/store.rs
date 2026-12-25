@@ -237,16 +237,6 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// A dream was called for `by`, work that waits for it, and the keeper has it already.
-    pub(crate) fn called(&self, by: &str) -> Result<(), DreamError> {
-        self.conn.execute(
-            "INSERT INTO dream_orders (at, kind, by, taken_at, said)
-             VALUES (?1, 'now', ?2, ?1, 'it starts when the dream is over')",
-            params![stamp(Utc::now()), by],
-        )?;
-        Ok(())
-    }
-
     /// The orders no keeper has taken yet, oldest first.
     pub fn orders(&self) -> Result<Vec<(i64, Order)>, DreamError> {
         let mut stmt = self

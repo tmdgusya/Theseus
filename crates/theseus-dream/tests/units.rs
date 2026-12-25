@@ -179,10 +179,14 @@ fn dream_off_blocks_sleep_and_sends_a_dream_to_its_report() {
 }
 
 #[test]
-fn a_crew_cannot_launch_once_enough_experience_waits_for_sleep() {
+fn with_enough_experience_a_crew_sails_only_while_the_user_is_aboard() {
     let t = at("2026-12-19T12:00:00Z");
     let mut c = clock(t);
     c.vars.pressure = c.constants.pressure;
+    assert!(c.vars.user);
+    c.apply(Action::CrewStart).unwrap();
+    c.apply(Action::CrewEnd).unwrap();
+    c.apply(Action::UserLeave).unwrap();
     assert!(c.apply(Action::CrewStart).is_err(), "sleep first");
     c.apply(Action::Off).unwrap();
     c.apply(Action::CrewStart).unwrap();

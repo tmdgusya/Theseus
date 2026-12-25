@@ -17,7 +17,7 @@ theseus-pictures = { path = "../theseus-pictures" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
 
 [dev-dependencies]
 tempfile = "3"

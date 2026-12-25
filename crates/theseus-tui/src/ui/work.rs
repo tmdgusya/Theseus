@@ -105,8 +105,8 @@ impl Tui {
                 out[i].steps.push(e);
             }
         }
-        // started or about to be, and nothing ran for it yet
-        for id in self.snap.unbegun.iter().copied().chain(self.waiting()) {
+        // started, and nothing ran for it yet
+        for &id in &self.snap.unbegun {
             if let Some(t) = self
                 .snap
                 .task(id)
@@ -165,9 +165,6 @@ impl Tui {
             word,
             why: None,
         };
-        if self.waits(id) {
-            return shown(Stand::Waits, "▒", "waits for the dream");
-        }
         let why = || {
             let run = p.runs.first().and_then(|r| r.said.clone());
             run.or_else(|| p.steps.first().and_then(|e| e.cause()))
@@ -179,7 +176,6 @@ impl Tui {
                 Standing::Works => shown(Stand::Works, "█", "working"),
                 Standing::Parts => shown(Stand::Waits, "▒", "waits for its parts"),
                 Standing::Starting => shown(Stand::Waits, "▒", "setting out"),
-                Standing::Waits => shown(Stand::Waits, "▒", "waits for the dream"),
                 Standing::Left => Shown {
                     why: Some(self.why_left(id)),
                     ..shown(Stand::Left, "▒", "cut off")
