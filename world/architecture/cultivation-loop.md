@@ -21,7 +21,7 @@ theseus:
 As of commit `2d68708` (2026-12-19), Genesis and the seven-step loop are not built. There is no Captain state machine. What exists:
 
 - Step 4 Dispatch is `theseus dispatch` and `/dispatch` in the TUI. The user starts it. Its autonomy levels match this page. L0 asks before every dispatch. L1 dispatches Tasks inside a Voyage and asks for the rest. L2 dispatches a Task outside any Voyage and proposes a Voyage for it. The level is the `--autonomy` option, not a stored setting.
-- Step 6 Inscribe exists as a library function in `theseus-canon` (`Canon.tla`'s propose, approve, inscribe and verify), but no command calls it.
+- Steps 5 and 6 have no Captain. The sovereign decides each Proposal on the bridge or with `theseus approve` and `theseus reject`, and an approved one is inscribed at once ([how](knowledge-store.md)).
 - The night is in tested libraries (`theseus-dream`, `theseus-night`) that no command runs yet.
 
 ## Genesis — creating the world (once)

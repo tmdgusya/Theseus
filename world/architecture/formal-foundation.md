@@ -38,7 +38,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 | `Fantasy.tla` | Fantasy tasks and lineage: real anchors, a dream never becomes knowledge, a gate, or a motive, oracle discrimination, immutable lineage | Articles 2·4·8 | ✅ TLC passed (659,749 states, 8 mutations caught) |
 | `Dreaming.tla` | Dreaming: conditions for sleep, user and Crew come first, budget, report, no plank replacement during a voyage | Articles 1·5·6·8 | ✅ TLC passed (1,078 states, 6 mutations caught) |
 | `SelfImprove.tla` | Self-improvement: rigging, hull, keel, gates, hull mode, regression rollback | Articles 1·3·4·7·8 | ✅ TLC passed (104,120 states, 5 mutations caught) |
-| `Canon.tla` | Proposal → approval → Inscribe → verification | Articles 1·3·4 | ✅ TLC passed (113,940 states) |
+| `Canon.tla` | Proposal → approval → Inscribe → verification, and a crash between a decision, its commit and the record of it (`CanonCrash.tla`) | Articles 1·3·4·5 | ✅ TLC passed (635,374 and 54,063 states, 6 mutations caught) |
 | `Thread.tla` | Goal graph: no orphans; when a parent is deprecated, children are propagated to review | Article 2 | Planned |
 | `Dispatch.tla` | Swarm: DAG dependencies, concurrency limits, autonomy gates, provider fallback, retries, a crash mid-swarm | Articles 1·5 | ✅ TLC passed (84,742 states, 9 mutations caught) |
 | `Conversation.tla` | [Conversation](conversation.md): ordered answers, offers only the sovereign starts, results that come back, a crash | Articles 1·2·3·5 | ✅ TLC passed (105,930 states, 10 mutations caught) |
