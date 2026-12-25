@@ -68,6 +68,29 @@ impl Default for DreamConfig {
     }
 }
 
+const HH_MM: &str = "takes a time as HH:MM, such as 03:30";
+
+/// The names of the `[dreaming]` table, and what is said of its time: all of the file that is
+/// ever told in a message.
+const SETTINGS: &[&str] = &[
+    "dreaming",
+    "time",
+    "idle_minutes",
+    "executions",
+    "gap_hours",
+    "daily_budget",
+    "budget_share",
+    "model",
+    "enabled",
+    "risk_after",
+    "observations_dir",
+    "repeats",
+    "similarity",
+    "anticipate",
+    "max_output",
+    HH_MM,
+];
+
 /// The `[dreaming]` table as written. Every key is optional.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -103,8 +126,7 @@ impl TryFrom<String> for Time {
 
     fn try_from(t: String) -> Result<Time, String> {
         let time = NaiveTime::parse_from_str(&t, "%H:%M");
-        time.map(Time)
-            .map_err(|_| format!("dreaming.time must be HH:MM, not {t:?}"))
+        time.map(Time).map_err(|_| HH_MM.to_owned())
     }
 }
 
@@ -112,7 +134,7 @@ impl DreamConfig {
     /// Reads the `[dreaming]` table of a TOML document; a missing table or key keeps its default.
     pub fn from_toml(text: &str) -> Result<DreamConfig, DreamError> {
         let file: File = toml::from_str(text)
-            .map_err(|e| DreamError::Config(theseus_ai::toml_flaw(text, &e)))?;
+            .map_err(|e| DreamError::Config(theseus_ai::toml_flaw(text, &e, SETTINGS)))?;
         let raw = file.dreaming.unwrap_or_default();
         let d = DreamConfig::default();
         let config = DreamConfig {

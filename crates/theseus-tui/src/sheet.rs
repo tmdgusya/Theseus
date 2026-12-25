@@ -91,6 +91,8 @@ pub(crate) struct Sheets {
     pages: Vec<Sheet>,
     /// They were opened from the talk by a choice there, so closing the last goes back to it.
     from_talk: bool,
+    /// They were asked for in the talk, by a choice or in words: gone once another view is up.
+    passing: bool,
 }
 
 impl Tui {
@@ -124,6 +126,17 @@ impl Tui {
     /// The open pages were asked for in the talk.
     pub(crate) fn pages_of_the_talk(&mut self) {
         self.sheets.from_talk = !self.sheets.pages.is_empty();
+    }
+
+    /// The open pages were asked for in the talk by a typed line: `Esc` shows what they are about.
+    pub(crate) fn passing_pages(&mut self) {
+        self.sheets.passing = !self.sheets.pages.is_empty();
+    }
+
+    pub(crate) fn close_passing_pages(&mut self) {
+        if self.sheets.passing {
+            self.close_pages();
+        }
     }
 
     pub(crate) fn close_pages(&mut self) {

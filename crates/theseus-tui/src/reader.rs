@@ -10,8 +10,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, Part, PetitionId, Proposal, Ref, RunId,
-    Seq, Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
+    ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, Part, PetitionId, Proposal, ProposalId,
+    Ref, RunId, Seq, Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
 };
 
 use crate::RECORDS;
@@ -232,6 +232,22 @@ pub struct Try {
     pub said: Option<String>,
 }
 
+/// Work that is over, however it ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ended {
+    pub task: TaskId,
+    pub at: String,
+    /// What it reported at its end, or what ended it.
+    pub said: Option<String>,
+}
+
+impl Ended {
+    /// `YYYY-MM-DD`, UTC.
+    pub fn day(&self) -> &str {
+        self.at.get(..10).unwrap_or(&self.at)
+    }
+}
+
 /// Everything the views show from the ledger, read in one pass.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -272,6 +288,10 @@ pub struct Snapshot {
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
     pub today: Option<Today>,
+    /// Work that ended, oldest first, at most [`EXEC_LIMIT`].
+    pub ended: Vec<Ended>,
+    /// What each change to the World is about: its page, and the title it gives that page.
+    pub titles: BTreeMap<ProposalId, (String, Option<String>)>,
     /// When Theseus slept: from, and until, `None` while it still does.
     pub nights: Vec<(String, Option<String>)>,
 }
@@ -553,6 +573,8 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
     }
+    snap.titles = theseus_ledger::titles(&tx).map_err(sqlite)?;
+    snap.ended = ended(&tx, &snap)?;
     snap.talk = talk::read(&tx)?;
     snap.asked = questions::read(&tx, snap.talk.id)?;
     let open = snap.petitions.iter().filter(|p| p.open);
@@ -561,6 +583,67 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     snap.asking = about.collect();
     tx.finish()?;
     Ok(snap)
+}
+
+/// The work that is over, and when it was: nothing writes that down for itself. Work ends with the
+/// last run of its own and of what it was split into, or when the sovereign stopped it.
+fn ended(conn: &Connection, snap: &Snapshot) -> rusqlite::Result<Vec<Ended>> {
+    if !has_table(conn, "runs")? {
+        return Ok(Vec::new());
+    }
+    let mut at: BTreeMap<TaskId, String> = BTreeMap::new();
+    let mut later = |task: TaskId, when: String| {
+        let last = at.entry(task).or_default();
+        if *last < when {
+            *last = when;
+        }
+    };
+    let row = |r: &Row| Ok((TaskId(r.get(0)?), r.get::<_, String>(1)?));
+    let runs = "SELECT task_id, max(ended_at) FROM runs
+                WHERE origin = 'waking' AND ended_at IS NOT NULL GROUP BY task_id";
+    for (task, when) in collect(conn, runs, [], row)? {
+        later(task, when);
+    }
+    if has_table(conn, "stops")? {
+        for (task, when) in collect(conn, "SELECT task_id, at FROM stops", [], row)? {
+            later(task, when);
+        }
+    }
+    // a part is written down after what it was split from
+    for t in snap.tasks.iter().rev() {
+        if let (Some(whole), Some(when)) = (t.parent, at.get(&t.id).cloned())
+            && let Some(last) = at.get_mut(&whole)
+            && *last < when
+        {
+            *last = when;
+        }
+    }
+    let over = |t: &&Task| {
+        let ended = [
+            TaskStatus::Done,
+            TaskStatus::Partial,
+            TaskStatus::Blocked,
+            TaskStatus::Failed,
+        ];
+        ended.contains(&t.status) && !snap.talks.contains(&t.id)
+    };
+    let mut out: Vec<Ended> = (snap.tasks.iter().filter(over))
+        .filter_map(|t| {
+            Some(Ended {
+                task: t.id,
+                at: at.remove(&t.id)?,
+                said: None,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.at.cmp(&b.at));
+    out.drain(..out.len().saturating_sub(EXEC_LIMIT));
+    for e in &mut out {
+        if !snap.task(e.task).is_some_and(Task::was_stopped) {
+            e.said = talk::report(conn, e.task.0)?;
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn collect<T, P: rusqlite::Params>(

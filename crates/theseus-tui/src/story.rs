@@ -14,7 +14,7 @@ use crate::genesis::{CARD, label, line};
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
 use crate::when::moment;
 use crate::worlds::{Past, Stood, Worlds, since};
-use crate::{talk, why};
+use crate::{flat, talk, why};
 
 /// One thing that happened: the mark the conversation gives it, and the sentence.
 pub(crate) type Told = (&'static str, String);
@@ -357,7 +357,7 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
 fn this_step(conn: &Connection, task: TaskId, e: &Exec) -> Told {
     let report = e.outcome.as_ref().and_then(|o| {
         let said = o.pointer("/completion/report/summary")?.as_str()?;
-        (!said.is_empty()).then(|| said.to_owned())
+        (!said.is_empty()).then(|| flat(said))
     });
     let tail = |text: Option<String>| text.map_or_else(String::new, |t| format!(": {t}"));
     match e.status {
@@ -413,7 +413,7 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
         return Some((ENDED, "What it did until then stays".into()));
     }
     let report = talk::report(conn, task.id.0).ok().flatten();
-    let tail = report.map_or_else(String::new, |r| format!(": {r}"));
+    let tail = report.map_or_else(String::new, |r| format!(": {}", flat(&r)));
     Some(match task.status {
         TaskStatus::Proposed => return None,
         TaskStatus::Active => (GOING, format!("{UNFINISHED}{tail}")),
@@ -424,8 +424,8 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
     })
 }
 
-/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the Vision`: the way up, by the
-/// names of then. What became of the goal since is said after it.
+/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the purpose of this
+/// project`: the way up, by the names of then. What became of the goal since is said after it.
 fn serves(conn: &Connection, worlds: Worlds<'_>, task: &Task) -> String {
     let id = task.serves.as_str();
     match worlds.of(Some(conn), task.id) {
@@ -477,7 +477,7 @@ fn way_up(bundle: &Bundle, task: &Task) -> String {
         }
     }
     text.push_str(match up.end {
-        ThreadEnd::Vision => ", the Vision",
+        ThreadEnd::Vision => ", the purpose of this project",
         _ => ", and nothing says yet what that is for",
     });
     text

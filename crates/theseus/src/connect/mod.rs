@@ -489,7 +489,7 @@ mod tests {
             std::fs::write(&file, bad).unwrap();
             let c = connector(dir.path(), KEYED);
             let why = c.set_alias("deep", OPUS).unwrap_err().to_string();
-            let place = format!("{}, line {line}: ", file.display());
+            let place = format!("{}, line {line}, column ", file.display());
             assert!(why.starts_with(&place), "{why}");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
         }

@@ -848,8 +848,8 @@ impl Tui {
             .filter_map(|p| Some((self.snap.asked.get(&p.id)?.after?, p)))
             .collect();
         if self.is_blank() && self.project.is_some() && self.talks() {
-            let kept = "I keep this talk in .theseus/, which git does not see. Nothing else here \
-                changes until you agree to a goal.";
+            let kept = "I keep this talk on this computer, in the folder .theseus/, which git skips. \
+                Nothing else here changes until you agree to a goal.";
             self.block(&mut out, span("│", s.dim), kept, s.dim, w, s);
             out.push(bare(s));
         }
@@ -1101,7 +1101,7 @@ impl Tui {
         };
         self.block(out, knot, &o.title, s.bold, w, s);
         let goal = self.called_at(&o.serves, o.told_at.as_deref());
-        let mut about = format!("{} · serves {goal}", o.task);
+        let mut about = format!("serves {goal}");
         if let Some(role) = &o.role {
             about.push_str(&format!(" · for the {role}"));
         }

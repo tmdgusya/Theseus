@@ -82,6 +82,33 @@ pub struct Proposal {
     pub inscription: Option<(Inscription, String)>,
 }
 
+/// The `title:` in the frontmatter of a page.
+fn title_in(page: &str) -> Option<&str> {
+    let title = page
+        .lines()
+        .skip(1)
+        .take_while(|l| l.trim_end() != "---")
+        .find_map(|l| l.strip_prefix("title:"))?;
+    Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
+}
+
+/// The page every proposal is about, and its title as the change writes it: `None` where it
+/// writes none.
+pub fn titles(conn: &Connection) -> Result<BTreeMap<ProposalId, (String, Option<String>)>> {
+    if !has_table(conn, "proposals")? {
+        return Ok(BTreeMap::new());
+    }
+    // a title stands at the head of a page: the rest of a long one is not read
+    let mut stmt =
+        conn.prepare("SELECT id, target, substr(change ->> '$.text', 1, 4000) FROM proposals")?;
+    let rows = stmt.query_map([], |r| {
+        let text: Option<String> = r.get(2)?;
+        let title = text.as_deref().and_then(title_in).map(str::to_owned);
+        Ok((ProposalId(r.get(0)?), (r.get(1)?, title)))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 impl Proposal {
     /// `create`, `update` or `deprecate`.
     pub fn op(&self) -> &str {
@@ -90,13 +117,7 @@ impl Proposal {
 
     /// The `title:` in the frontmatter of the text it would write.
     pub fn title(&self) -> Option<&str> {
-        let title = self.change["text"]
-            .as_str()?
-            .lines()
-            .skip(1)
-            .take_while(|l| l.trim_end() != "---")
-            .find_map(|l| l.strip_prefix("title:"))?;
-        Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
+        title_in(self.change["text"].as_str()?)
     }
 
     pub fn approved(&self) -> bool {

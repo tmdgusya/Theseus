@@ -75,15 +75,11 @@ fn offer(m: &Machine, lack: &Result<Lack, Why>) -> Option<Line> {
         Ok(lack) => {
             let signs = lack.lines || lack.dots || !lack.signs.is_empty();
             let what = match (lack.korean, signs) {
-                (true, true) => "Korean text and some signs have",
-                (true, false) => "Korean text has",
-                _ => "Some signs have",
+                (true, true) => "Korean and symbols",
+                (true, false) => "Korean",
+                _ => "Some symbols",
             };
-            (
-                format!("{what} no font here yet."),
-                "Font missing",
-                "Install",
-            )
+            (format!("{what} may show as boxes."), "Boxes?", "Get a font")
         }
         // whoever sits at the other end knows what they see
         Err(_) if m.place() == Place::Ssh => (

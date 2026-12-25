@@ -60,7 +60,7 @@ pub fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
                 _ => "has ended",
             };
             match report["summary"].as_str().filter(|s| !s.is_empty()) {
-                Some(summary) => format!("{work} {how}: {summary}"),
+                Some(summary) => format!("{work} {how}: {}", theseus_tui::flat(summary)),
                 None => format!("{work} {how}."),
             }
         }
