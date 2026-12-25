@@ -483,24 +483,38 @@ fn glyph(
     t: f64,
     stage: u8,
 ) -> (char, bool) {
-    let (mut bits, mut top, mut bot, mut red) = (0u32, 0.0, 0.0, false);
+    let mut red = false;
     let (c, rw) = (f64::from(col), f64::from(row));
-    for sy in 0..4usize {
-        for sx in 0..2usize {
-            let (fx, fy) = (sx as f64, sy as f64);
-            let x = cam.cx + (c - f64::from(cols) / 2.0 + (fx + 0.5) / 2.0) * cam.s;
-            let y = cam.cy + (rw - f64::from(rows) / 2.0 + (fy + 0.5) / 4.0) * 2.0 * cam.s;
-            let (b, rd) = field(x, y, t, stage);
+    let ch = shade(r, (col, row), |sx, sy| {
+        let (fx, fy) = (sx as f64, sy as f64);
+        let x = cam.cx + (c - f64::from(cols) / 2.0 + (fx + 0.5) / 2.0) * cam.s;
+        let y = cam.cy + (rw - f64::from(rows) / 2.0 + (fy + 0.5) / 4.0) * 2.0 * cam.s;
+        let (b, rd) = field(x, y, t, stage);
+        red |= rd;
+        b
+    });
+    (ch, red)
+}
+
+/// The glyph of cell `(col, row)`, whose brightness at each of its 2×4 points `at(x, y)` gives.
+pub(crate) fn shade(
+    r: Renderer,
+    (col, row): (u16, u16),
+    mut at: impl FnMut(usize, usize) -> f64,
+) -> char {
+    let (mut bits, mut top, mut bot) = (0u32, 0.0, 0.0);
+    for (sy, dots) in DOT.iter().enumerate() {
+        for (sx, dot) in dots.iter().enumerate() {
+            let b = at(sx, sy);
             if sy < 2 {
                 top += b;
             } else {
                 bot += b;
             }
-            red |= rd;
             let threshold =
                 BAYER[((usize::from(row) * 4 + sy) % 4) * 4 + (usize::from(col) * 2 + sx) % 4];
             if b > threshold {
-                bits |= DOT[sy][sx];
+                bits |= dot;
             }
         }
     }
@@ -509,14 +523,13 @@ fn glyph(
     let v = (top + bot) / 2.0;
     let half =
         |gap: f64| ((top - bot).abs() > gap).then_some(if top > bot { '▀' } else { '▄' });
-    let ch = match r {
+    match r {
         Renderer::Braille if bits == 0 => ' ',
         Renderer::Braille => char::from_u32(0x2800 + bits).unwrap_or(' '),
         Renderer::Block => half(0.4).unwrap_or(RAMP_BLOCK[quantize(v)]),
         Renderer::Ascii => char::from(RAMP_ASCII[((v * 9.4).round() as usize).min(9)]),
         Renderer::Silhouette => half(0.5).unwrap_or(if v > 0.45 { '█' } else { ' ' }),
-    };
-    (ch, red)
+    }
 }
 
 /// The colours a drawing needs, resolved for the terminal once.

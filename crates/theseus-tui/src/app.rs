@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui_image::picker::Picker;
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
 use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId, TaskStatus};
@@ -17,8 +18,10 @@ use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
 use crate::genesis::FirstGoal;
 use crate::model::{self, Node, WatchGroup, WorldRow};
+use crate::pictures::{Look, Pictures};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
 use crate::roster::{Alias, Filter, Model, Provider, Roster};
+use crate::ui::Laid;
 use crate::why;
 use crate::{Bridge, Reply, Speaking, TuiOptions};
 
@@ -271,6 +274,9 @@ pub struct Tui {
     searched: Vec<String>,
     /// `/models`. While it is open the box and the keys are its own.
     pub(crate) connect: Connect,
+    pub(crate) pictures: Pictures,
+    /// What was written, laid out: it is drawn many times and changes seldom.
+    pub(crate) laid: RefCell<Laid>,
 }
 
 impl Tui {
@@ -332,9 +338,25 @@ impl Tui {
             roster: None,
             searched: Vec::new(),
             connect: Connect::new(),
+            pictures: Pictures::new(),
+            laid: RefCell::default(),
         };
         tui.refresh();
         Ok(tui)
+    }
+
+    /// Draws pictures with what the terminal said it can do. Without it they are drawn in ink.
+    pub(crate) fn draw_with(&mut self, picker: Picker) {
+        self.pictures.draw_with(picker);
+    }
+
+    /// How a picture is drawn now.
+    pub(crate) fn look(&self) -> Look {
+        Look {
+            renderer: self.renderer,
+            palette: self.palette,
+            mode: self.mode,
+        }
     }
 
     pub fn view(&self) -> View {
@@ -453,6 +475,7 @@ impl Tui {
 
     pub(crate) fn drawn(&mut self) {
         self.dirty = false;
+        self.pictures.next_frame();
         self.drawn_minute = now() / 60;
     }
 
@@ -474,7 +497,11 @@ impl Tui {
         let next_poll = self
             .last_poll
             .map_or(Duration::ZERO, |at| self.poll.saturating_sub(at.elapsed()));
-        if self.animating() || self.speaking.is_some() || self.connect.job().is_some() {
+        if self.animating()
+            || self.speaking.is_some()
+            || self.connect.job().is_some()
+            || self.pictures.pending()
+        {
             next_poll.min(FRAME)
         } else {
             next_poll
@@ -482,6 +509,7 @@ impl Tui {
     }
 
     pub fn refresh_if_due(&mut self) {
+        self.dirty |= self.pictures.arrived();
         let heard = self.bridge.speaking();
         let mut over = false;
         if heard != self.speaking {

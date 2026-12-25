@@ -29,6 +29,7 @@ mod connect;
 mod genesis;
 mod globe;
 mod model;
+mod pictures;
 mod reader;
 mod roster;
 mod talk;
@@ -45,6 +46,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use ratatui_image::picker::Picker;
 use theseus_genesis::{Event as GenesisEvent, Genesis};
 use theseus_ledger::{EntryId, PetitionId, TaskId};
 
@@ -211,6 +213,10 @@ impl TuiOptions {
 pub fn run(opts: TuiOptions) -> io::Result<()> {
     let mut tui = Tui::new(opts)?;
     let mut terminal = ratatui::try_init()?;
+    // asked before any key is read: the terminal answers where keys come from
+    if let Ok(picker) = Picker::from_query_stdio() {
+        tui.draw_with(picker);
+    }
     execute!(io::stdout(), EnableBracketedPaste)?;
     let result = (|| -> io::Result<()> {
         loop {

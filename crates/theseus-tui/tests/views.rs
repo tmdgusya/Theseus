@@ -2321,3 +2321,100 @@ fn models_opens_over_a_first_goal_and_gives_it_back() {
     assert!(h.sent().is_empty());
     assert_eq!(h.first().stage, Stage::Card);
 }
+
+/// The buffer as text, without the addresses its cells lead to.
+fn text_without_links(buf: &Buffer) -> String {
+    let mut bare = buf.clone();
+    for c in &mut bare.content {
+        if let Some((_, rest)) = c.symbol().split_once("\x1b\\") {
+            let symbol = rest.split('\x1b').next().unwrap_or_default().to_owned();
+            c.set_symbol(&symbol);
+        }
+    }
+    text(&bare)
+}
+
+#[test]
+fn an_answer_is_drawn_as_markdown_in_the_three_colours() {
+    let mut h = opened(100, 50);
+    let talk = Talk::new(&h);
+    let text = "## Models\n\n`deep` is **an alias**, see [here](https://a.b).\n\n\
+                | a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 1; // y\n```";
+    let run = talk.answer(talk.say("what is `deep`"), text);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let buf = h.draw();
+    let s = text_without_links(&buf);
+    // what was typed stays as it was typed
+    assert!(s.contains("●  what is `deep`"), "{s}");
+    assert!(
+        s.contains("│  deep is an alias, see here (https://a.b)."),
+        "{s}"
+    );
+    assert!(s.contains("a │ b") && s.contains("──┼──"), "{s}");
+    for mark in ["**", "##", "```", "|--"] {
+        assert!(!s.contains(mark), "{mark} is left:\n{s}");
+    }
+    // red stays with what asks for an act
+    let red = Color::Rgb(0xe8, 0x35, 0x2f);
+    for y in cell_of(&buf, "Models").1..=cell_of(&buf, "let x").1 {
+        assert!((0..100).all(|x| buf[(x, y)].fg != red), "red on row {y}");
+    }
+    let linked = |t: &str| buf.content.iter().any(|c| c.symbol().contains(t));
+    assert!(linked("\x1b]8;;https://a.b\x1b\\h\x1b]8;;"));
+}
+
+#[test]
+fn a_picture_is_drawn_in_ink_and_keeps_its_place_while_it_is_read() {
+    let mut h = opened(100, 50);
+    let talk = Talk::new(&h);
+    // a white square: a bitmap of 40×40 pixels, 24 bits, not compressed
+    let mut bmp = b"BM".to_vec();
+    for n in [
+        54 + 4800u32,
+        0,
+        54,
+        40,
+        40,
+        40,
+        1 | 24 << 16,
+        0,
+        4800,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        bmp.extend(n.to_le_bytes());
+    }
+    bmp.extend([255; 4800]);
+    let path = h.fx.world.join("white moon.bmp");
+    std::fs::write(&path, bmp).unwrap();
+    let text = format!(
+        "Look:\n\n- ![A moon]({})\n\n![Gone](gone.png)\n\n![Far](https://a.b/c.png)\n\nEnd",
+        path.display().to_string().replace(' ', "%20")
+    );
+    let run = talk.answer(talk.say("show me"), &text);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let before = text_without_links(&h.draw());
+    assert!(before.contains("– drawing…"), "{before}");
+    let since = Instant::now();
+    let after = loop {
+        h.tui.refresh_if_due();
+        let s = text_without_links(&h.draw());
+        if s.contains('⣿') {
+            break s;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "{s}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(after.contains("│  – ⣿⣿⣿⣿ "), "{after}");
+    assert_eq!(after.matches("⣿⣿⣿⣿").count(), 2, "{after}");
+    for s in [&before, &after] {
+        assert_eq!(row_of(s, "A moon"), row_of(s, "Look:") + 4, "{s}");
+        assert!(s.contains("Gone · gone.png · no such file"), "{s}");
+        assert!(s.contains("Far · https://a.b/c.png · on the web"), "{s}");
+    }
+    assert_eq!(row_of(&before, "End"), row_of(&after, "End"));
+}
