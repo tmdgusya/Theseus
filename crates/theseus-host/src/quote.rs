@@ -172,7 +172,7 @@ fn joins(before: Option<char>, mark: char, after: Option<char>) -> bool {
     };
     let both = |is: fn(char) -> bool| is(before) && is(after);
     both(char::is_numeric) && !mark.is_whitespace()
-        || both(char::is_alphanumeric) && "'’-_.".contains(mark)
+        || both(char::is_alphanumeric) && "'\u{2019}-_.".contains(mark)
 }
 
 /// Scripts written without spaces between words. The passage goes out to the next space there.
@@ -186,7 +186,7 @@ fn numbers(text: &str, from: usize, to: usize) -> Vec<&str> {
     let (mut found, mut at) = (Vec::new(), from);
     while let Some(n) = text[at..to].find(char::is_numeric) {
         let digit = at + n;
-        let sign = |c: char| "-+$€£¥₩<>=~^#.".contains(c);
+        let sign = |c: char| "-+$\u{20ac}\u{a3}\u{a5}\u{20a9}<>=~^#.".contains(c);
         let start = text[..digit].trim_end_matches(sign).len();
         let mut end = digit;
         while let Some(c) = text[end..].chars().next() {
@@ -478,6 +478,8 @@ mod tests {
             ("spend 20 dollars a day", "spend 2 dollars a day"),
             ("spend 1.5 dollars a day", "spend 15 dollars a day"),
             ("stay under -5 degrees", "stay under 5 degrees"),
+            ("at most \u{20ac}2 a day", "at most $2 a day"),
+            ("you can\u{2019}t push it", "you can push it"),
             ("wait 10 minutes", "wait 1 0 minutes"),
             ("show the minimum price", "show the maximum price"),
             ("include the blank days", "exclude the blank days"),
