@@ -250,9 +250,11 @@ mod tests {
             "proposals",
             "words",
             "resume",
+            "ship",
         ] {
             files.push(crates.join(format!("theseus/src/{one}.rs")));
         }
+        files.push(crates.join("theseus-genesis/src/place.rs"));
         files.retain(|f| f.exists() && !f.components().any(|c| c.as_os_str() == "tests"));
         // the why pages tell the record in its own words
         files.retain(|f| !f.ends_with("theseus-tui/src/why.rs"));

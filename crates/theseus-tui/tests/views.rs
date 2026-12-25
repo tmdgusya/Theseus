@@ -5821,3 +5821,20 @@ fn a_question_is_drawn_and_a_change_is_shown_as_it_is_written() {
         assert!(pane.contains(written), "{written}:\n{s}");
     }
 }
+
+/// A World's page that says nothing any more is told as broken, and no first goal is asked for.
+#[test]
+fn a_world_whose_page_says_nothing_is_no_project_without_a_goal() {
+    let mut h = blank(80, 24);
+    std::fs::write(h.fx.world.join("world.md"), "nothing of the kind\n").unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("it no longer says what this project is for"),
+        "{s}"
+    );
+    assert!(
+        s.contains("bring it back from git") && !s.contains("first goal"),
+        "{s}"
+    );
+}

@@ -548,8 +548,11 @@ impl Tui {
             }
         } else if let Some(why) = &self.adrift {
             out.extend(lines(why, s.red));
-        } else if let Some(why) = self.bundle.broken_page() {
-            out.extend(lines(&format!("✗ world.md is left out: {why}."), s.red));
+        } else if self.world_page_broken() {
+            // the top line says what is wrong with it
+            let page = self.world_root.join("world.md");
+            let text = format!("Mend {}, or bring it back from git.", page.display());
+            out.extend(lines(&text, s.base));
         } else if self.unread().is_some() {
             // said below, whatever else there is to say
         } else if self.no_model() {

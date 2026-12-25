@@ -4,6 +4,8 @@
 
 - Update: Theseus answers before there is a World ([Conversation](architecture/conversation.md#before-there-is-a-world)): it reads and changes nothing, the talk is recorded from its first message, and a goal may come out of it by a pick. A folder that is only named `world/` is told from a damaged World by the Ledger and git ([decision](decisions/2026-12-25-world-per-project.md)), and a goal's pages never go among other files. `spec/GenesisTalk.tla` passes TLC (243,950 states), 9 mutations detected.
 
+- Update: what was agreed reaches the work ([Conversation](architecture/conversation.md#what-was-agreed)). An offer carries the person's own words and what Theseus adds, its card shows them apart, and every run of it is told them unchanged. `spec/Briefing.tla` passes TLC (1,243,312 states), 9 mutations detected.
+
 - Update: a yes or no is picked, never read out of words ([Conversation](architecture/conversation.md)). `spec/ConversationAnswers.tla` passes TLC (15,587 states).
 
 - Update: pictures go with a message ([Conversation](architecture/conversation.md#pictures)): kept once in the Ledger by hash, sent as the same bytes on a retry or a resume, and traceable with `/why picture/N`. A drawing (SVG) is sent as a picture of it. `spec/Pictures.tla` passes TLC (3,540 states), 7 mutations detected.

@@ -233,7 +233,7 @@ impl Bundle {
         }
         let said = |c: &Concept| c.is_type("World") || c.is_vision();
         (self.files.iter().any(page) && !self.concepts().any(said))
-            .then_some("it no longer says what this project is for. Bring it back from git")
+            .then_some("it no longer says what this project is for")
     }
 
     /// The bundle of a World nobody has written yet: `root` need not exist.
