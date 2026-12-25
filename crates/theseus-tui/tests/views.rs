@@ -6092,8 +6092,9 @@ fn an_answer_given_in_another_window_says_so_and_offers_no_stop() {
     let s = h.screen();
     assert!(s.contains(elsewhere) && !s.contains("not finished"), "{s}");
     assert!(!s.contains("Esc stop"), "{s}");
-    // that window died
-    drop(lock);
+    // that window died. Unlocked and not only closed: a process that another test starts just now
+    // has the file open too, until it becomes the program it is for
+    lock.unlock().unwrap();
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("not finished") && !s.contains(elsewhere), "{s}");
