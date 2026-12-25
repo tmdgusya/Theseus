@@ -19,7 +19,7 @@ use ratatui::layout::Position;
 use theseus_ledger::disguises;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::{DeckKey, LogKey, Prompt, Tui, View};
+use crate::app::{Choice, DeckKey, LogKey, Prompt, Tui, View};
 use crate::attach::spaced;
 use crate::is_command;
 use crate::model::Item;
@@ -423,6 +423,8 @@ struct Before {
     models: bool,
     line: String,
     armed: bool,
+    /// The choice under the cursor says what the words on the card mean.
+    means: bool,
     cursors: Vec<(&'static str, String)>,
 }
 
@@ -552,6 +554,7 @@ impl<S: Ship> Walker<S> {
             models: tui.connect.is_open(),
             line: tui.console.line.text.clone(),
             armed: tui.armed.is_some(),
+            means: matches!(tui.chat.pick, Some(Choice::Verdict(_, false))),
             cursors: self.cursors(),
         }
     }
@@ -677,6 +680,9 @@ impl<S: Ship> Walker<S> {
             }
             // a question that was decided takes the draft of another answer along
             if decided && *place == "a draft" {
+                continue;
+            }
+            if decided && *place == "a card" && before.means {
                 continue;
             }
             // new letters may stand between the old ones
