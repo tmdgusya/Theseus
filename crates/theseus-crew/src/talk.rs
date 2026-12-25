@@ -12,16 +12,19 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use theseus_ai::Message;
+use theseus_ai::AssistantMessage;
 use theseus_host::canon::{Change, diff_text};
 use theseus_host::ledger::{
-    self, ActOffer, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId, Origin,
-    Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus, held,
+    self, ActOffer, Attachment, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId,
+    Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus,
+    held,
 };
 use theseus_loop::Exit;
+use theseus_pictures::LATER;
 
 use crate::dispatch::plan_for;
-use crate::model::canonical_spec;
+use crate::model::{canonical_spec, resolve};
+use crate::pictures::{OLD, PAST, SPENT, Shown, aged, blind_words};
 use crate::role::{Crew, VOICE};
 use crate::sail::{
     Order, Plan, attempt, attempts, chart, connected, open_world, report_of, retry_due, role_chain,
@@ -73,6 +76,9 @@ journaled. You may call only the host functions declared below.
   everyday ones: the project, a goal, a task, what waits for them, the reason, the logbook, and the \
   views Goals, Work, History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
   or an id like task/4, unless they said it first.
+- A picture they send stands in their message after its tag, like [Image 1: error.png]. The crew \
+  of a Task you offer is given the latest pictures you were shown; still put in the Task what \
+  matters of them.
 - End by answering in text. `report` is not needed here.";
 
 /// The World's Vision, and a new conversation that serves it. Earlier ones stay in the ledger.
@@ -131,6 +137,68 @@ fn unanswered(why: Failure) -> Failure {
         return why;
     }
     Failure(format!("no model is connected. {why}"))
+}
+
+/// A model that could answer a message now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Eyes {
+    /// What names it: an alias, `provider/id` or `mock:<file>`.
+    pub spec: String,
+    pub name: String,
+    /// It takes pictures.
+    pub sees: bool,
+}
+
+/// The models that would answer, in the order they are tried, and whether each takes pictures.
+/// Without a World yet there is nobody to show one to.
+pub fn eyes(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Vec<Eyes>, Failure> {
+    let chain = plan(setup, world, model)?.chain;
+    chain.iter().map(|spec| eyes_of(setup, spec)).collect()
+}
+
+/// [`Eyes`] of one model, by its name.
+pub fn eyes_of(setup: &Setup, spec: &str) -> Result<Eyes, Failure> {
+    let model = resolve(spec, setup.catalog.as_deref(), 0)
+        .map_err(Failure)?
+        .model;
+    Ok(Eyes {
+        spec: spec.to_owned(),
+        sees: model.accepts_images(),
+        name: model.name,
+    })
+}
+
+/// The plan to answer `message`: by the model picked for it, if one was, and where it has pictures
+/// only by models that take them (Pictures.tla `OnlyToSeeing`).
+fn plan_for_message(
+    setup: &Setup,
+    ledger: &Ledger,
+    world: &Path,
+    model: Option<&str>,
+    message: MessageId,
+) -> Result<Plan, Failure> {
+    let picked = ledger.message_model(message).map_err(fail)?;
+    let mut plan = plan(setup, world, picked.as_deref().or(model))?;
+    if ledger.attachments(message).map_err(fail)?.is_empty() {
+        return Ok(plan);
+    }
+    let (mut can, mut blind) = (Vec::new(), None);
+    for spec in &plan.chain {
+        let eyes = eyes_of(setup, spec)?;
+        match eyes.sees {
+            true => can.push(spec.clone()),
+            false => blind = blind.or(Some(eyes.name)),
+        }
+    }
+    if can.is_empty() {
+        let name = blind.unwrap_or_default();
+        return Err(Failure(format!(
+            "your message has a picture, and {}; it is answered once a model that does is connected",
+            blind_words(&name)
+        )));
+    }
+    plan.chain = can;
+    Ok(plan)
 }
 
 /// Whether Theseus can answer now; `Err` says what is missing. Where there is no World yet, that
@@ -223,7 +291,7 @@ impl Talker {
                 let Some(message) = ledger.waiting_message(talk).map_err(fail)? else {
                     return Ok(None);
                 };
-                let plan = plan(setup, world, model)?;
+                let plan = plan_for_message(setup, &ledger, world, model, message.id)?;
                 let at = plan.world.display().to_string();
                 attempt(
                     setup,
@@ -261,12 +329,16 @@ pub fn answer(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
         return Ok(String::new());
     };
     let last = ledger.last_attempt(first).map_err(fail)?;
-    let mut said: Vec<String> = transcript(ledger, last)?
-        .iter()
-        .filter_map(|m| match m {
-            Message::Assistant(a) => Some(a.text().trim().to_owned()),
-            _ => None,
+    let mut said: Vec<String> = bodies(ledger, last)?
+        .into_iter()
+        .filter(|m| m["role"] == "assistant")
+        .map(|m| {
+            serde_json::from_value::<AssistantMessage>(m)
+                .map(|a| a.text().trim().to_owned())
+                .map_err(|e| Failure(format!("{last}: unreadable transcript entry: {e}")))
         })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
         .filter(|t| !t.is_empty())
         .collect();
     let run = ledger.run(last).map_err(fail)?;
@@ -433,42 +505,54 @@ pub async fn sail_offer(
 
 // ── what the model is shown ─────────────────────────────────────────────────────
 
-fn transcript(ledger: &Ledger, run: RunId) -> Result<Vec<Message>, Failure> {
-    ledger
-        .session(run)
-        .map_err(fail)?
-        .into_iter()
+fn bodies(ledger: &Ledger, run: RunId) -> Result<Vec<Value>, Failure> {
+    let entries = ledger.session(run).map_err(fail)?.into_iter();
+    Ok(entries
         .filter(|e| e.kind == EntryKind::Message)
-        .map(|e| serde_json::from_value(e.body))
-        .collect::<Result<_, _>>()
-        .map_err(|e| Failure(format!("{run}: unreadable transcript entry: {e}")))
+        .map(|e| e.body)
+        .collect())
 }
 
-/// The conversation before `message`, as the model saw and said it, and how many of the oldest
+/// The conversation before `message`, as its transcripts keep it, and how many of the oldest
 /// exchanges no longer fit. They are dropped whole and several at a time, so the start of what is
-/// sent stays the same from one message to the next.
-pub(crate) fn history(ledger: &Ledger, message: &Talk) -> Result<(Vec<Message>, usize), Failure> {
+/// sent stays the same from one message to the next. With them the pictures in it, and why one is
+/// left out: it goes with the next [`LATER`] messages, as far as a request has room; `own` are those of `message`.
+pub(crate) fn history(
+    ledger: &Ledger,
+    message: &Talk,
+    own: &[Attachment],
+) -> Result<(Vec<Value>, usize, Vec<Shown>), Failure> {
     let mut exchanges = Vec::new();
     for m in ledger.talk(message.conversation).map_err(fail)? {
         if m.id >= message.id {
             break;
         }
         if let Some(first) = m.reply {
-            let messages = transcript(ledger, ledger.last_attempt(first).map_err(fail)?)?;
+            let messages = bodies(ledger, ledger.last_attempt(first).map_err(fail)?)?;
             let size = serde_json::to_string(&messages).map_err(fail)?.len();
-            exchanges.push((size, messages));
+            exchanges.push((size, messages, ledger.attachments(m.id).map_err(fail)?));
         }
     }
-    let cut = window(
-        &exchanges.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-        HISTORY,
-    );
-    let kept = exchanges
-        .into_iter()
-        .skip(cut)
-        .flat_map(|(_, m)| m)
-        .collect();
-    Ok((kept, cut))
+    let sizes: Vec<_> = exchanges.iter().map(|(n, ..)| *n).collect();
+    let cut = window(&sizes, HISTORY);
+    let weight = |p: &[Attachment]| (p.len(), p.iter().map(|p| p.size).sum());
+    let weights: Vec<_> = exchanges.iter().map(|(.., p)| weight(p)).collect();
+    let spent = exchanges.len().saturating_sub(LATER);
+    let aged = spent + aged(&[&weights[spent..], &[weight(own)]].concat());
+    let (mut kept, mut pictures) = (Vec::new(), Vec::new());
+    for (i, (_, messages, of_it)) in exchanges.into_iter().enumerate() {
+        let why = match () {
+            () if i < cut => Some(PAST),
+            () if i < spent => Some(SPENT),
+            () if i < aged => Some(OLD),
+            () => None,
+        };
+        pictures.extend(of_it.into_iter().map(|p| (p, why.map(str::to_owned))));
+        if i >= cut {
+            kept.extend(messages);
+        }
+    }
+    Ok((kept, cut, pictures))
 }
 
 /// How many of the oldest `sizes` to drop: each time the rest pass `limit`, down to half of it.
@@ -803,10 +887,12 @@ pub(crate) fn played(ledger: &Ledger, talk: TaskId, model: &str) -> Result<usize
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use theseus_ai::Message;
     use theseus_host::ledger::{Attempt, NewRun, Origin, PlankSet};
     use theseus_loop::{Entry, StopReason, Transcript};
 
     use super::*;
+    use crate::pictures::Sight;
     use crate::sail::LedgerTranscript;
 
     #[test]
@@ -829,6 +915,8 @@ mod tests {
         let mut kept = LedgerTranscript {
             ledger: &ledger,
             run,
+            sight: Sight::of(&ledger, run, Vec::new(), None).unwrap(),
+            opening: None,
         };
         let asked: Message =
             serde_json::from_value(json!({ "role": "user", "content": [{ "type": "text", "text": "Tell me about pears" }] }))
@@ -846,7 +934,7 @@ mod tests {
             all.into_iter().find(|m| m.id == id).unwrap()
         };
         assert_eq!(answer(&ledger, &message(first)).unwrap(), "Pears are sw");
-        assert_eq!(transcript(&ledger, run).unwrap().len(), 1);
+        assert_eq!(bodies(&ledger, run).unwrap().len(), 1);
         // the next message says what became of it
         let second = ledger.say(talk, "And plums?", None).unwrap();
         let setup = Setup {

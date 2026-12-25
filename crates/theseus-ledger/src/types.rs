@@ -30,6 +30,7 @@ id_type!(ProposalId, "proposal");
 id_type!(DispatchId, "dispatch");
 id_type!(ModeChangeId, "autonomy");
 id_type!(OfferId, "offer");
+id_type!(AttachmentId, "picture");
 
 /// Position of a host call within one execution. The first call is 1.
 pub type Seq = u32;

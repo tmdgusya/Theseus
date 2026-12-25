@@ -18,6 +18,7 @@ use theseus_ledger::{
 
 use crate::acts::State;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
+use crate::attach::{self, Attachments};
 use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
 use crate::fonts::FontLine;
 use crate::genesis::FirstGoal;
@@ -164,6 +165,10 @@ pub(crate) enum Choice {
     Send,
     Reword,
     JustTalk,
+    /// A message whose model takes no pictures: asked of another, sent without, or changed.
+    AskOther(usize),
+    Unpictured,
+    Rework,
     /// An option of a card, by its place there.
     Do(OfferId, usize),
     NotNow(OfferId),
@@ -171,6 +176,8 @@ pub(crate) enum Choice {
     Change(ProposalId, Pick),
     /// What a card only shows.
     Look(OfferId),
+    /// The card about fonts: do it, or not now.
+    Font(bool),
 }
 
 impl Choice {
@@ -190,6 +197,8 @@ impl Choice {
             }
             Choice::Send | Choice::Reword | Choice::JustTalk => (3, 0),
             Choice::Change(p, _) => (4, p.0),
+            Choice::Font(_) => (6, 0),
+            Choice::AskOther(_) | Choice::Unpictured | Choice::Rework => (7, 0),
         }
     }
 }
@@ -418,6 +427,8 @@ pub struct Tui {
     pub(crate) given: BTreeSet<PetitionId>,
     /// Words that may be an answer, waiting for the sovereign to say so.
     pub(crate) held: Option<Held>,
+    /// The pictures whose tags are in the box.
+    pub(crate) attached: Attachments,
     /// Questions that words other than their options are not asked about any more.
     pub(crate) talked: BTreeSet<PetitionId>,
     /// What was typed for each prompt and set aside with Esc.
@@ -513,6 +524,7 @@ impl Tui {
             proposals: ProposalSel::default(),
             given: BTreeSet::new(),
             held: None,
+            attached: Attachments::default(),
             talked: BTreeSet::new(),
             drafts: BTreeMap::new(),
             log: LogSel::default(),
@@ -534,7 +546,7 @@ impl Tui {
 
     /// Draws pictures with what the terminal said it can do. Without it they are drawn in ink.
     pub(crate) fn draw_with(&mut self, picker: Picker) {
-        self.pictures.draw_with(picker);
+        self.pictures.draw_with(picker, self.motion);
     }
 
     /// How a picture is drawn now.
@@ -579,8 +591,10 @@ impl Tui {
             && self.snap.talk.lines.is_empty()
             && self.first_goal.is_none()
             && self.opener.is_none()
+            && !self.attached.waits()
             && self.left_elsewhere().is_empty()
             && self.needs_you() == 0
+            && self.font_card().is_none()
     }
 
     /// What a first message can be.
@@ -676,8 +690,7 @@ impl Tui {
     }
 
     pub(crate) fn drawn(&mut self) {
-        self.dirty = false;
-        self.pictures.next_frame();
+        self.dirty = self.pictures.next_frame();
         self.drawn_minute = now() / 60;
     }
 
@@ -699,10 +712,12 @@ impl Tui {
         let next_poll = self
             .last_poll
             .map_or(Duration::ZERO, |at| self.poll.saturating_sub(at.elapsed()));
+        let next_poll = self.pictures.due().map_or(next_poll, |d| next_poll.min(d));
         if self.animating()
             || self.speaking.is_some()
             || self.git.busy()
             || self.connect.job().is_some()
+            || self.making_pictures()
             || self.pictures.pending()
         {
             next_poll.min(FRAME)
@@ -724,6 +739,7 @@ impl Tui {
             self.dirty = true;
         }
         self.hear_git();
+        self.hear_pictures();
         if over || self.last_poll.is_none_or(|at| at.elapsed() >= self.poll) {
             self.refresh();
         } else if self.connect.job().is_some() {
@@ -938,6 +954,7 @@ impl Tui {
             }
         }
         self.notice = None;
+        self.hold_pictures();
         let quitting = std::mem::take(&mut self.quitting);
         let armed = self.armed.take();
         self.opening = None;
@@ -962,6 +979,9 @@ impl Tui {
                     ));
                 }
                 KeyCode::Char('u') => self.clear_box(),
+                KeyCode::Char('v') if !self.connect.is_open() => {
+                    self.paste_clipboard();
+                }
                 KeyCode::Char('e')
                     if self.view == View::Log && !self.typing() && self.sheet().is_none() =>
                 {
@@ -990,6 +1010,9 @@ impl Tui {
             KeyCode::BackTab => self.next_mode(),
             KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::ALT) => {
                 self.insert(ch.encode_utf8(&mut [0; 4]));
+                if ch == ' ' {
+                    self.name_picture();
+                }
             }
             KeyCode::Char(_) => {}
             KeyCode::Enter if armed.is_some() && self.view == View::Deck && !self.typing() => {
@@ -1013,7 +1036,7 @@ impl Tui {
             for ch in entry::one_line(text).chars() {
                 self.drive(Did::Typed(KeyCode::Char(ch)));
             }
-        } else {
+        } else if !self.paste_pictures(text) {
             self.insert(&entry::pasted(text));
         }
     }
@@ -1100,6 +1123,9 @@ impl Tui {
     fn lost_by_quitting(&self) -> Option<String> {
         if let Some(h) = &self.held {
             return Some(format!("“{}” is not sent yet", short(&h.words, 24)));
+        }
+        if let Some((words, _)) = self.unseen() {
+            return Some(format!("“{}” is not sent yet", short(&words, 24)));
         }
         let reworded = self.first_goal.as_ref().and_then(|f| f.reworded.as_ref());
         if let Some(words) = self.opener.as_ref().map(|o| &o.words).or(reworded) {
@@ -1240,7 +1266,7 @@ impl Tui {
         let calm = |c: &&Choice| !matches!(c, Choice::Stop(_));
         let on = |card: (u8, i64)| choices.iter().position(|c| calm(&c) && c.card() == card);
         let nearest = || choices.iter().rfind(calm).and_then(|c| on(c.card()));
-        if self.held.is_some() {
+        if self.held.is_some() || self.attached.waits() {
             return nearest().unwrap_or(0);
         }
         let mut cards = Vec::new();
@@ -1331,6 +1357,9 @@ impl Tui {
                 out.extend([Choice::Resend, Choice::Rewrite]);
             }
         }
+        if self.font_card().is_some() {
+            out.extend([Choice::Font(true), Choice::Font(false)]);
+        }
         if let Some(o) = back {
             start(&mut out, o);
         }
@@ -1344,6 +1373,7 @@ impl Tui {
             out.extend([Pick::Open, Pick::Talk].map(|pick| Choice::Change(p.id, pick)));
         }
         out.extend(self.held_choices().into_iter().map(|(c, _)| c));
+        out.extend(self.unseen_choices().into_iter().map(|(c, _)| c));
         out
     }
 
@@ -1408,9 +1438,13 @@ impl Tui {
             }
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
+            Choice::Font(yes) => return self.pick_font(yes),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
             Choice::Resend | Choice::Rewrite => return self.say_again(choice),
+            Choice::AskOther(_) | Choice::Unpictured | Choice::Rework => {
+                return self.choose_unseen(choice);
+            }
             _ => return self.choose_answer(choice),
         };
         let reply = self.bridge.decide(task, start);
@@ -1420,7 +1454,7 @@ impl Tui {
 
     /// The newest message once more: sent as it was, or back in the box to be changed.
     fn say_again(&mut self, how: Choice) {
-        let Some((_, text, about)) = self.snap.talk.unanswered() else {
+        let Some((id, text, about)) = self.snap.talk.unanswered() else {
             return;
         };
         let text = text.to_owned();
@@ -1434,8 +1468,14 @@ impl Tui {
             }
             _ => Prompt::Say,
         };
+        let text = self.pictures_again(id, &text);
         if how == Choice::Rewrite {
             return self.ask(about, Some(&text));
+        }
+        if self.attached.mentioned(&text) {
+            // as if it were typed again: another model may answer now
+            self.ask(about, Some(&text));
+            return self.submit();
         }
         let reply = match about {
             Prompt::Discuss(p) => self.bridge.discuss(p, &text),
@@ -1508,6 +1548,9 @@ impl Tui {
     fn box_key(&mut self, k: KeyEvent) {
         let listed = self.commands().len();
         let home = self.at_home();
+        if self.tag_key(k.code) {
+            return;
+        }
         let c = &mut self.console;
         match k.code {
             KeyCode::Esc if c.prompt != Prompt::Say => self.set_aside(),
@@ -1550,7 +1593,7 @@ impl Tui {
     /// Sends what is in the box. A refusal keeps the line and the prompt, to try again. A
     /// message goes to the conversation; an answer or a correction stays with the row it was
     /// about, and what came of it shows on the footer.
-    fn submit(&mut self) {
+    pub(crate) fn submit(&mut self) {
         if self.open_models() {
             return;
         }
@@ -1581,13 +1624,16 @@ impl Tui {
             self.notice = Some(("nothing to send yet".into(), false));
             return;
         }
+        if self.pictures_wait(command) {
+            return;
+        }
         let prompt = self.console.prompt;
         let said = prompt == Prompt::Say && !command;
         if said && (self.first_words(&text) || self.first_goal_said(&text)) {
             return;
         }
         let words = prompt == Prompt::Say && !command;
-        if words && self.hold(&text) {
+        if words && !self.attached.mentioned(&text) && self.hold(&text) {
             return;
         }
         let asides = self.console.asides.len();
@@ -1602,8 +1648,8 @@ impl Tui {
                 }
                 reply
             }
-            Prompt::Discuss(p) => self.bridge.discuss(p, &text),
-            Prompt::DiscussChange(p) => self.bridge.discuss_proposal(p, &text),
+            Prompt::Discuss(p) => self.deliver(&text, Some(Ref::Petition(p))),
+            Prompt::DiscussChange(p) => self.deliver(&text, Some(Ref::Proposal(p))),
             Prompt::Reject(p) => return self.reject_because(p, &text),
             // an answer is final: it is read once more on its card before it is sent
             Prompt::Answer(p) => return self.put_on_card(p, &text, true),
@@ -1645,6 +1691,7 @@ impl Tui {
                 self.talk_again();
             }
         }
+        self.drop_pictures();
         // The engine may have written already; show it now rather than at the next poll.
         self.refresh();
         match prompt {
@@ -1691,7 +1738,7 @@ impl Tui {
         let told = line.starts_with("/answer ") && reply.is_ok();
         if !told && reply.as_ref().map_or(true, |said| !said.is_empty()) {
             self.chat.from = Some(self.console.asides.len());
-            self.aside(Speaker::You, line.to_owned());
+            self.aside(Speaker::You, attach::spaced(line));
         }
         reply
     }
@@ -1743,7 +1790,7 @@ impl Tui {
         }
         match line.strip_prefix("/why") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => self.why(rest.trim()),
-            _ => self.bridge.submit(line),
+            _ => self.deliver(line, None),
         }
     }
 
@@ -1789,6 +1836,7 @@ impl Tui {
         }
         out.push_str(
             "\nShift+Tab changes how much Theseus does without asking: ask, pilot, auto, yolo.\n\
+             To send a picture, drop its file here, paste it with Ctrl+V, or type its path.\n\
              Alt+Enter starts a new line. Ctrl+T changes the theme. Ctrl+C quits.",
         );
         out

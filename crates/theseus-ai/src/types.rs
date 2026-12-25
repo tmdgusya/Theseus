@@ -126,6 +126,19 @@ impl Message {
     }
 }
 
+/// Something a user says in words alone.
+impl From<&str> for Message {
+    fn from(text: &str) -> Self {
+        Message::user(text)
+    }
+}
+
+impl From<Vec<UserContent>> for Message {
+    fn from(content: Vec<UserContent>) -> Self {
+        Message::User { content }
+    }
+}
+
 /// Content a user message or a tool result carries.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

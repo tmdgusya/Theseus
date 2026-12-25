@@ -2,6 +2,12 @@
 
 ## 2026-12-25
 
+- Update: pictures go with a message ([Conversation](architecture/conversation.md#pictures)): kept once in the Ledger by hash, sent as the same bytes on a retry or a resume, and traceable with `/why picture/N`. A drawing (SVG) is sent as a picture of it. `spec/Pictures.tla` passes TLC (3,540 states), 7 mutations detected.
+
+- Update: the [TUI](architecture/tui.md#what-is-written) plays pictures that move, a few times, while they are in sight.
+
+- Update: the [TUI](architecture/tui.md#what-is-written) draws SVG, in a process of its own with limits on time and memory, and lays a see-through picture on a light ground where its lines would be lost on the dark one.
+
 - Update: the [TUI](architecture/tui.md#what-is-written) draws what Theseus writes. Markdown is laid out in the three colors, with weight in place of syntax colors, and pictures of the project are shown as pictures, or in ink by the scene's renderers where the terminal cannot. Nothing is fetched from the web. The role `theseus` now knows that it can show a picture.
 
 - Update: the [TUI](architecture/tui.md) has one way to choose on every card, reads a rejection back before it is sent, shows a change by its text first, and asks for the first model by its provider.

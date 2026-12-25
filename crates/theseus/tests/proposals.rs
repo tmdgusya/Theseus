@@ -424,6 +424,8 @@ fn a_command_run_by_a_script_decides_nothing_for_the_user() {
         "dream off",
         "logout openai",
         "fonts install",
+        "fonts set --yes",
+        "fonts undo",
         "tui --autonomy yolo",
         "",
     ] {

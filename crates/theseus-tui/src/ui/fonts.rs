@@ -1,7 +1,9 @@
 //! What stands under the box of the opening screen: what a first message can be, and the line
 //! about fonts when there is one.
 
+use super::chat::{Said, bare};
 use super::*;
+use crate::app::Choice;
 use crate::fonts::{Fonts, ROWS};
 
 impl Tui {
@@ -9,7 +11,7 @@ impl Tui {
     pub(super) fn home_list(&mut self, w: usize, s: Sty) -> Vec<Line<'static>> {
         let room = w.saturating_sub(2);
         let mut last = match &self.fonts.said {
-            None => Vec::new(),
+            None | Some(Fonts::Card { .. }) => Vec::new(),
             Some(Fonts::Offer { text, short, yes }) => {
                 vec![self.offer_line(text, short, yes, room, s)]
             }
@@ -36,6 +38,20 @@ impl Tui {
             .collect();
         out.append(&mut last);
         out
+    }
+
+    /// The card about fonts, at the end of the conversation.
+    pub(super) fn font_rows(&self, out: &mut Vec<Said>, w: usize, s: Sty) {
+        let Some((text, more, yes)) = self.font_card() else {
+            return;
+        };
+        self.block(out, span("◇", s.base), text, s.bold, w, s);
+        if !more.is_empty() {
+            self.block(out, span("│", s.dim), more, s.base, w, s);
+        }
+        let choices = [(Choice::Font(true), yes), (Choice::Font(false), "Not now")];
+        out.push(self.choice_row(&choices, s));
+        out.push(bare(s));
     }
 
     fn offer_line(&self, text: &str, short: &str, yes: &str, room: usize, s: Sty) -> Line<'static> {

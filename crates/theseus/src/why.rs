@@ -350,6 +350,14 @@ impl Why<'_> {
                 format!("{} \"{}\"", m.id, m.text.unwrap_or_default()),
             );
         }
+        for send in self.ledger.image_sends(run_id).map_err(err)? {
+            let picture = self.ledger.attachment(send.attachment).map_err(err)?;
+            let picture = crate::pictures::named(&picture);
+            match send.left_out {
+                None => self.field(depth, "shown", picture),
+                Some(why) => self.field(depth, "not shown", format!("{picture}: {why}")),
+            }
+        }
         self.spend(depth, SpendOf::Run(run_id), &run_id.to_string())?;
         let spec = run
             .plank_set

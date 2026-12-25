@@ -16,10 +16,11 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 
 use super::md::{self, Link};
 use super::*;
-use theseus_ledger::{Mode, TaskId, TaskStatus};
+use theseus_ledger::{Attachment, Mode, TaskId, TaskStatus};
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
+use crate::attach::{is_tag, spaced};
 use crate::mode;
 use crate::pictures::Shown;
 use crate::sea::Standing;
@@ -321,6 +322,40 @@ pub(super) fn bare(s: Sty) -> Said {
     Said::new(span("│", s.dim), Line::default())
 }
 
+/// The rows of a picture, each as `hang` begins it, `from` columns in.
+fn drawn(
+    out: &mut Vec<Said>,
+    shown: Shown,
+    from: u16,
+    s: Sty,
+    hang: &mut dyn FnMut(Line<'static>) -> Said,
+) {
+    match shown {
+        Shown::Waiting(rows) => {
+            out.push(hang(span("drawing…", s.dim).into()));
+            out.extend((1..rows).map(|_| hang(Line::default())));
+        }
+        Shown::Ink(rows) => out.extend(rows.iter().map(|r| hang(r.clone()))),
+        Shown::Pixels(p) => out.extend((0..p.size().height).map(|i| Said {
+            picture: Some((p.clone(), i, from)),
+            ..hang(Line::default())
+        })),
+        Shown::Not(_) => {}
+    }
+}
+
+/// What tmux hands on to its terminal lands where the cursor is there, which follows only what
+/// tmux draws itself and when: it may still be in the box. Wiping a cell takes it along at once.
+fn in_place(buf: &mut Buffer, at: (u16, u16)) {
+    if let Some(cell) = buf.cell_mut(at)
+        && cell.symbol().starts_with("\x1bPtmux;")
+    {
+        // in the terminal's own colour, and with the colours of the cell kept
+        let symbol = format!("\x1b7\x1b[49m\x1b[X\x1b8{}", cell.symbol());
+        cell.set_symbol(&symbol);
+    }
+}
+
 impl Tui {
     /// `text` wrapped, its first row hung on `knot`.
     pub(super) fn block(
@@ -407,15 +442,7 @@ impl Tui {
                 out.push(said);
                 return;
             }
-            Shown::Waiting(rows) => {
-                out.push(hang(span("drawing…", s.dim).into()));
-                out.extend((1..rows).map(|_| hang(Line::default())));
-            }
-            Shown::Ink(rows) => out.extend(rows.iter().map(|r| hang(r.clone()))),
-            Shown::Pixels(p) => out.extend((0..p.size().height).map(|i| Said {
-                picture: Some((p.clone(), i, used as u16)),
-                ..hang(Line::default())
-            })),
+            shown => drawn(out, shown, used as u16, s, &mut hang),
         }
         let alt = theseus_ledger::plain(alt.trim());
         if !alt.is_empty() {
@@ -693,6 +720,25 @@ impl Tui {
         )
     }
 
+    /// The pictures of a message, under its words. Its tags name them already, so one that cannot
+    /// be drawn only says why.
+    fn sent(&self, out: &mut Vec<Said>, pictures: &[Attachment], w: usize, s: Sty) {
+        let mut hang = |line: Line<'static>| Said::new(span("│", s.dim), line.spans);
+        for picture in pictures {
+            let ledger = self.reader.path();
+            match self
+                .pictures
+                .show_sent(ledger, picture, w as u16, self.look())
+            {
+                Shown::Not(why) => {
+                    let text = format!("{} · {why}", picture.tag());
+                    out.push(hang(span(fit(&text, w), s.dim).into()));
+                }
+                shown => drawn(out, shown, 0, s, &mut hang),
+            }
+        }
+    }
+
     /// Draws the pictures among `rows`, the first of which is at `(x, y)`: of each, the part
     /// that is in sight.
     fn draw_pictures(&self, buf: &mut Buffer, rows: &[Said], (x, y): (u16, u16)) {
@@ -702,6 +748,7 @@ impl Tui {
                 i += 1;
                 continue;
             };
+            self.pictures.in_sight(picture);
             let left = usize::from(picture.size().height - skip);
             let n = left.min(rows.len() - i) as u16;
             let area = Rect {
@@ -727,6 +774,9 @@ impl Tui {
                     let up = SignedPosition::from((0, -(*skip as i16)));
                     SlicedImage::new(whole, up).render(area, buf);
                 }
+            }
+            if !matches!(picture.as_ref(), SlicedProtocol::Kitty(_)) {
+                (area.y..area.y + n).for_each(|y| in_place(buf, (area.x, y)));
             }
             i += usize::from(n);
         }
@@ -804,9 +854,12 @@ impl Tui {
                     reply,
                     offers,
                     acts,
+                    earlier,
+                    pictures,
                     ..
                 } => {
                     self.block(&mut out, span("●", s.base), text, s.bold, w, s);
+                    self.sent(&mut out, pictures, w, s);
                     if let Some((of, words)) = about {
                         let what = match of {
                             Ref::Proposal(_) => "change",
@@ -814,6 +867,9 @@ impl Tui {
                         };
                         let text = format!("about the {what}: {}", md::flat(words));
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
+                    }
+                    for line in earlier {
+                        self.block(&mut out, span("│", s.dim), line, s.dim, w, s);
                     }
                     out.push(bare(s));
                     match reply {
@@ -981,6 +1037,7 @@ impl Tui {
         }
         self.answers_told(&mut out, &answered, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
+        self.font_rows(&mut out, w, s);
         if let Some(o) = back {
             self.offer(&mut out, o, w, s);
             out.push(bare(s));
@@ -999,6 +1056,7 @@ impl Tui {
             self.question(&mut out, p, w, s);
         }
         self.held_card(&mut out, w, s);
+        self.unseen_card(&mut out, w, s);
         self.wrapped.borrow_mut().sweep();
         out
     }
@@ -1027,6 +1085,9 @@ impl Tui {
             about.push_str(" · started by yolo");
         }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
+        for line in &o.pictures {
+            self.block(out, span("│", s.dim), line, s.dim, w, s);
+        }
         match o.status {
             TaskStatus::Proposed if o.follows.is_some() => {
                 let first = o.follows.as_deref().unwrap_or_default();
@@ -1316,7 +1377,14 @@ impl Tui {
         let room = w.saturating_sub(6).max(1);
         let (rows, (cy, cx)) = typed(field.text, field.cursor, room);
         for (i, row) in rows.iter().enumerate() {
-            buf.set_stringn(area.x + 4, area.y + 1 + i as u16, row, room, base);
+            let (x, y) = (area.x + 4, area.y + 1 + i as u16);
+            buf.set_stringn(x, y, spaced(row), room, base);
+            for word in row.split(' ').filter(|w| is_tag(w)) {
+                let from = word.as_ptr() as usize - row.as_ptr() as usize;
+                let left = width(&row[..from]).min(room);
+                let x = x + left as u16;
+                buf.set_stringn(x, y, spaced(word), room - left, panel(s.bold));
+            }
         }
         if field.text.is_empty() {
             // one column in, so that the cursor does not sit on the first letter
@@ -1402,6 +1470,19 @@ impl Tui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_tmux_a_picture_takes_the_cursor_along() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 9, 2));
+        buf[(3, 0)].set_symbol("\x1bPtmux;picture");
+        in_place(&mut buf, (3, 0));
+        in_place(&mut buf, (3, 1));
+        assert_eq!(
+            buf[(3, 0)].symbol(),
+            "\x1b7\x1b[49m\x1b[X\x1b8\x1bPtmux;picture"
+        );
+        assert_eq!(buf[(3, 1)].symbol(), " ");
+    }
 
     #[test]
     fn the_box_shows_line_breaks_and_tabs() {
