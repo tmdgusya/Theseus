@@ -6,6 +6,7 @@
 
 mod acts;
 mod brief;
+mod changes;
 mod hold;
 mod images;
 mod mode;
@@ -32,6 +33,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub use brief::{Agreed, Brief, Quoted, Spoken, agreed};
+pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_of};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
     Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, newly_sent_again,
@@ -48,7 +50,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 17] = [
+const MIGRATIONS: [&str; 18] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -65,6 +67,7 @@ const MIGRATIONS: [&str; 17] = [
     include_str!("schema_v14.sql"),
     include_str!("schema_v15.sql"),
     include_str!("schema_v16.sql"),
+    include_str!("schema_v17.sql"),
     include_str!("schema_v18.sql"),
 ];
 

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use theseus_ai::AssistantMessage;
-use theseus_host::canon::{ALL_WORK, Bundle, Change, Concept, Way, diff_text};
+use theseus_host::canon::{ALL_WORK, Bundle, Change, Concept, Way, diff, diff_text, tally};
 use theseus_host::ledger::{
     self, ActOffer, Attachment, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId,
     Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus,
@@ -700,9 +700,50 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
         (None, None) => "without a report".to_owned(),
     };
     Ok(format!(
-        "{} \"{}\" ended {status}, {said}",
-        task.id, task.title
+        "{} \"{}\" ended {status}, {said}{}",
+        task.id,
+        task.title,
+        changed(ledger, task.id)?
     ))
+}
+
+/// The files `task` changed, as far as is on record; empty when none are.
+fn changed(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
+    const FILES: usize = 8;
+    let changes = ledger.changes_of(task).map_err(fail)?;
+    let list = |names: Vec<String>, n: usize| {
+        let more = n.saturating_sub(names.len());
+        let more = (more > 0).then(|| format!(" and {more} more"));
+        format!("{}{}", names.join(", "), more.unwrap_or_default())
+    };
+    let mut out = String::new();
+    if !changes.files.is_empty() {
+        let named = changes.files.iter().take(FILES).map(|f| {
+            let lines = f.rewrites.iter().map(|r| {
+                let was = r.was.as_deref().unwrap_or_default();
+                tally(&diff(was, &r.became))
+            });
+            let (come, go) = lines.fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
+            let path = short(&f.path, 80);
+            let unsure = f.rewrites.iter().any(|r| r.unsure);
+            match f.left_out {
+                Some(_) => path,
+                None if unsure => format!("{path} (cut off, so perhaps not)"),
+                None => format!("{path} (+{come} -{go})"),
+            }
+        });
+        let named = list(named.collect(), changes.files.len());
+        out.push_str(&format!("; files it wrote: {named}"));
+    }
+    let look = &changes.meanwhile;
+    if !look.files.is_empty() {
+        let named = look.files.iter().take(FILES).map(|n| short(n, 80));
+        let named = list(named.collect(), look.files.len() + look.more);
+        out.push_str(&format!(
+            "; changed while its commands ran, by whom nobody saw: {named}"
+        ));
+    }
+    Ok(out)
 }
 
 /// The user message of a reply: what became of offers since the message before, where the ship

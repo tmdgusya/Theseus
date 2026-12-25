@@ -29,6 +29,7 @@ mod app;
 pub mod art;
 mod ask;
 mod attach;
+mod changed;
 mod connect;
 mod entry;
 mod film;

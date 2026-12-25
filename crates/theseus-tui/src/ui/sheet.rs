@@ -3,6 +3,7 @@
 //! out, what stayed is dim, and red still means only "act now".
 
 use super::*;
+use crate::changed::{Part, Seen};
 use crate::git::Change;
 use crate::sheet::{Loaded, Page};
 use crate::story;
@@ -332,6 +333,14 @@ impl Tui {
                 let rows = why_rows(&why::chain(conn, &self.bundle, cite), "", w, s);
                 (head, plain(rows))
             }
+            Page::Changes { task, seen } => {
+                let title = self.snap.task(*task).map_or("", |t| &t.title);
+                let mut head = flow(&[(clean(title), s.bold)], &[], &[], w);
+                head.truncate(3);
+                let line = format!("What it changed · {task}");
+                head.push(Line::from(span(line, s.dim)));
+                (head, plain(changed_rows(seen, w, s)))
+            }
             Page::Lineage { plank, text } => {
                 let head = vec![Line::from(span(format!("Why {plank}"), s.bold))];
                 let rows = text.lines().flat_map(|l| {
@@ -523,6 +532,62 @@ impl File {
     }
 }
 
+/// A line of a diff on as many rows as it takes: what comes is ink, what goes is struck out.
+fn diff_row(sign: Option<char>, body: &str, w: usize, s: Sty, out: &mut Vec<Line<'static>>) {
+    let (sign, style) = match sign {
+        Some('+') => ("+ ", s.base),
+        Some('-') => ("- ", s.dim.add_modifier(Modifier::CROSSED_OUT)),
+        _ => ("  ", s.dim),
+    };
+    let lead = if sign == "+ " { s.bold } else { style };
+    let body = clean(body);
+    if body.starts_with(' ') {
+        // indented: code, or a list whose shape matters
+        for (i, part) in chop(&body, w.saturating_sub(2).max(2))
+            .into_iter()
+            .enumerate()
+        {
+            let sign = if i == 0 { sign } else { "  " };
+            out.push(Line::from(vec![span(sign, lead), span(part, style)]));
+        }
+    } else {
+        let rest = [span("  ", style)];
+        out.extend(flow(&[(body, style)], &[span(sign, lead)], &rest, w));
+    }
+}
+
+/// The page of what work changed: each file with its lines, then what nobody saw.
+fn changed_rows(seen: &Seen, w: usize, s: Sty) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    for f in &seen.files {
+        let file = File {
+            name: clean(&f.path),
+            note: f.note.clone(),
+        };
+        file.draw(w, s, &mut out);
+        for part in &f.parts {
+            match part {
+                Part::Said(text) => {
+                    out.extend(flow(&[(text.clone(), s.dim)], &[], &[], w));
+                }
+                Part::Line(sign, body) => diff_row(Some(*sign), body, w, s, &mut out),
+            }
+        }
+    }
+    for (head, text, names) in &seen.unseen {
+        if !out.is_empty() {
+            out.push(Line::default());
+        }
+        out.extend(flow(&[(head.clone(), s.bold)], &[], &[], w));
+        out.extend(names.iter().flat_map(|n| {
+            let lead = [span("  ", s.base)];
+            flow(&[(clean(n), s.base)], &lead, &lead, w)
+        }));
+        out.extend(flow(&[(text.clone(), s.dim)], &[], &[], w));
+    }
+    out
+}
+
 /// `git show`'s output for reading: each file under its name, git's own bookkeeping left out.
 fn diff_rows(text: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -572,26 +637,9 @@ fn diff_rows(text: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
             }
             continue;
         }
-        let (sign, style) = match line.chars().next() {
-            Some('+') => ("+ ", s.base),
-            Some('-') => ("- ", s.dim.add_modifier(Modifier::CROSSED_OUT)),
-            Some('\\') => continue,
-            _ => ("  ", s.dim),
-        };
-        let lead = if sign == "+ " { s.bold } else { style };
-        let body = clean(line.get(1..).unwrap_or(""));
-        if body.starts_with(' ') {
-            // indented: code, or a list whose shape matters
-            for (i, part) in chop(&body, w.saturating_sub(2).max(2))
-                .into_iter()
-                .enumerate()
-            {
-                let sign = if i == 0 { sign } else { "  " };
-                out.push(Line::from(vec![span(sign, lead), span(part, style)]));
-            }
-        } else {
-            let rest = [span("  ", style)];
-            out.extend(flow(&[(body, style)], &[span(sign, lead)], &rest, w));
+        let sign = line.chars().next();
+        if sign != Some('\\') {
+            diff_row(sign, line.get(1..).unwrap_or(""), w, s, &mut out);
         }
     }
     if let Some(f) = file {
