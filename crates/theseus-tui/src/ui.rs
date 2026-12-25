@@ -1049,14 +1049,16 @@ impl Tui {
             Some(DeckKey::Proposal(_)) => (area.width * 2 / 5).min(60),
             _ => (area.width * 3 / 5).max(40),
         }
-        .min(area.width);
+        .min(area.width.saturating_sub(2)); // the column of the box ends there
         let left = Rect { width: lw, ..area };
         let right = Rect {
             x: area.x + lw + 3,
             width: area.width.saturating_sub(lw + 4),
             ..area
         };
-        divider(buf, area, area.x + lw + 1, s);
+        if right.width > 0 {
+            divider(buf, area, area.x + lw + 1, s);
+        }
         let w = usize::from(lw);
         let mut rows: Vec<Row> = Vec::new();
         let open: Vec<_> = self.snap.open_petitions().collect();

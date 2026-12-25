@@ -16,7 +16,7 @@ const CARD: usize = 3;
 const BESIDE: u16 = 90;
 
 impl Tui {
-    /// `Add Pears`, `Change Be tidy`, `Retire Old rule`.
+    /// `Add “Pears”`, `Change “Be tidy”`, `Retire “Old rule”`.
     fn proposal_title(&self, p: &Proposal) -> String {
         let known = self.bundle.read(&p.target).map(why::title);
         let (verb, title) = match p.op() {
@@ -24,7 +24,7 @@ impl Tui {
             "deprecate" => ("Retire", known),
             _ => ("Change", known),
         };
-        format!("{verb} {}", title.unwrap_or(&p.target))
+        format!("{verb} “{}”", title.unwrap_or(&p.target))
     }
 
     /// What the box calls the change it is about.
@@ -68,7 +68,11 @@ impl Tui {
             let gutter = self
                 .mark(Fresh::Proposal(p.id))
                 .map_or_else(|| " ".to_owned(), String::from);
-            let whose = if p.sovereign { "Sovereign · " } else { "" };
+            let whose = if p.sovereign {
+                "Only you decide · "
+            } else {
+                ""
+            };
             let text = format!("{whose}{}: {}", self.proposal_title(p), p.rationale);
             let mut lines = wrap(&text, w.saturating_sub(3));
             let most = if self.proposals.page.get() {
@@ -219,7 +223,7 @@ impl Tui {
         }
         if p.sovereign {
             say(
-                "Sovereign: this is what the World stands on, and only you can change it",
+                "The project stands on this, and only you can change it",
                 s.bold,
             );
         }

@@ -380,7 +380,8 @@ impl Tui {
             && let Some(picked) = rows.iter().position(|r| r.picked)
         {
             // the choice, with the row or two that say what it is about
-            if picked < at + 2 || picked >= at + height {
+            let covered = usize::from(at < last);
+            if picked < at + 2 || picked + covered >= at + height {
                 at = picked.saturating_sub(height / 2).min(last);
                 self.chat.top = (at < last).then_some(at);
             }
@@ -408,8 +409,11 @@ impl Tui {
             put(buf, line, 0, &said.line);
         }
         if at < last {
+            // it has a row of its own, so that no line is cut in half
+            let (x, w) = (col.x + 1, usize::from(col.width) - 1);
+            buf.set_string(x, top - 1, " ".repeat(w), s.base);
             let more = Line::from(vec![
-                span(format!(" ↓ {} more · ", last - at), s.dim),
+                span(format!(" ↓ {} more · ", last - at + 1), s.dim),
                 span("End", s.bold),
                 span(" latest ", s.dim),
             ]);

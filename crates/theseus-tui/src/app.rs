@@ -1626,7 +1626,9 @@ impl Tui {
         let mut rows: Vec<(&str, &str, Vec<&str>)> = Vec::new();
         for (name, what) in self.all_commands() {
             match (rows.last_mut(), name.split_once(' ')) {
-                (Some((last, _, more)), Some((first, rest))) if *last == first => more.push(rest),
+                (Some((last, _, more)), Some((first, rest))) if *last == first => {
+                    more.extend(Some(rest).filter(|r| !r.is_empty()));
+                }
                 _ => rows.push((name, what, Vec::new())),
             }
         }

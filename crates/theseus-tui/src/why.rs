@@ -468,7 +468,12 @@ impl Why<'_> {
             self.push(depth, Mark::Field, label, text);
         }
         if let Some(at) = story::stopped(conn, t.id) {
-            self.push(depth, Mark::Field, "stopped", format!("{at} · by you"));
+            self.push(
+                depth,
+                Mark::Field,
+                "stopped",
+                format!("{} · by you", moment(&at)),
+            );
         }
         if let Some(of) = story::tries(conn, t.id) {
             self.push(depth, Mark::Field, "tries", format!("{of} again"));

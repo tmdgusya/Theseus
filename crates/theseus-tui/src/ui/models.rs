@@ -226,7 +226,7 @@ fn place(step: &Step) -> (String, String) {
         Step::Closed => (String::new(), String::new()),
         Step::Aliases => (
             String::new(),
-            "Which one gets a model? `deep` does the thinking, `fast` the short jobs.".into(),
+            "Which one gets a model? deep does the thinking, fast the short jobs.".into(),
         ),
         Step::Providers { alias } => (
             alias.clone(),

@@ -631,7 +631,7 @@ fn deck_puts_what_needs_you_first_as_a_card() {
     );
     // and Esc comes back to the question
     h.press(KeyCode::Esc);
-    assert!(h.screen().contains(" Why it asks  Go ahead "));
+    assert!(h.screen().contains(" Why it asks   Go ahead "));
 }
 
 #[test]
@@ -2387,6 +2387,82 @@ fn everything_on_every_screen_can_be_read_in_every_palette() {
     }
 }
 
+/// The same for each kind of card, `/help`, `/models` and yolo.
+#[test]
+fn every_card_and_models_can_be_read_in_every_palette() {
+    for palette in PALETTES {
+        for color in [ColorMode::TrueColor, ColorMode::Ansi256] {
+            let mut h = with_proposals(100, 46);
+            let (talk, task, crew) = under_way(&h);
+            talk.l.stop_task(task).unwrap();
+            talk.end(crew, serde_json::json!({ "reason": "aborted" }));
+            talk.l.set_task_status(task, TaskStatus::Blocked).unwrap();
+            let run = talk.answer(talk.say("What needs work?"), "The issues pile up.");
+            talk.offer(run, "c2", "Every open issue has a label");
+            talk.card(run, &[option("/dream off", "Stop dreaming", "Dreams end")]);
+            talk.end(run, serde_json::json!({ "reason": "stop" }));
+            let asking = talk.l.create_execution(&script()).unwrap();
+            let own = ["yes".to_owned(), "no".to_owned()];
+            talk.l
+                .park(asking, 1, "Shall I throw the old ones away?", None, &own)
+                .unwrap();
+            let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
+            opts.motion = false;
+            opts.color = Some(color);
+            opts.palette = palette;
+            h.tui = Tui::new(opts).unwrap();
+            let check = |h: &mut Harness, what: &str| {
+                let buf = h.draw();
+                let faint = faint(&buf);
+                let name = palette.name;
+                assert!(
+                    faint.is_empty(),
+                    "{name} {color:?}, {what}: {faint:#?}\n{}",
+                    text(&buf)
+                );
+            };
+            let s = h.screen();
+            for card in [
+                "Start it",
+                "Stop dreaming",
+                "Start it again",
+                "throw the old",
+            ] {
+                assert!(s.contains(card), "{card}:\n{s}");
+            }
+            for mode in [None, Some(Mode::Pilot), Some(Mode::Yolo)] {
+                h.sent.mode.set(mode);
+                check(&mut h, "the cards");
+                for _ in 0..12 {
+                    h.press(KeyCode::Left);
+                    check(&mut h, "a choice");
+                }
+                h.press(KeyCode::Esc);
+            }
+            h.go(View::Deck);
+            for _ in 0..6 {
+                h.press(KeyCode::Down);
+                check(&mut h, "a row of Work");
+                h.press(KeyCode::Right);
+                check(&mut h, "a row of Work, →");
+            }
+            h.keys("/help");
+            h.press(KeyCode::Enter);
+            check(&mut h, "/help");
+            *h.sent.roster.borrow_mut() = Some(roster());
+            h.tui.refresh();
+            h.keys("/models");
+            h.press(KeyCode::Enter);
+            check(&mut h, "/models");
+            h.press(KeyCode::Enter);
+            check(&mut h, "the providers");
+            h.press(KeyCode::Down);
+            h.press(KeyCode::Enter);
+            check(&mut h, "the models");
+        }
+    }
+}
+
 #[test]
 fn the_box_is_the_brightest_thing_on_every_view() {
     let mut h = opened(120, 40);
@@ -2504,7 +2580,7 @@ fn the_deck_s_choices_stay_on_screen_when_the_question_does_not_fit() {
     h.go(View::Deck);
     for word in ["why", "answer · it is final"] {
         let s = h.screen();
-        assert!(s.contains(" approve  reject "), "{s}");
+        assert!(s.contains(" approve   reject "), "{s}");
         assert!(s.contains(&format!("Enter {word}")), "{s}");
         h.press(KeyCode::Right);
     }
@@ -2573,8 +2649,8 @@ fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
     assert_eq!(h.tui.view(), View::Deck);
     let s = h.screen();
     assert!(s.contains("Needs you 2"), "{s}");
-    assert!(s.contains("⚑ Change Halve the maintenance burden"), "{s}");
-    assert!(s.contains(" Why  Approve  Reject  Say why not… "), "{s}");
+    assert!(s.contains("⚑ Change “Halve the maintenance burden”"), "{s}");
+    assert!(s.contains(" Why   Approve   Reject   Say why not… "), "{s}");
     let right = right_pane(&s);
     for has in [
         "goals/epoch-maintenance.md",
@@ -2588,7 +2664,7 @@ fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
     ] {
         assert!(right.contains(has), "{has}:\n{s}");
     }
-    assert!(!right.contains("Sovereign"), "{s}");
+    assert!(!right.contains("The project stands"), "{s}");
     // nothing here is red but the flag: what goes is struck out
     let buf = h.draw();
     let gone = buf[cell_of(&buf, "description: Halve the human")].clone();
@@ -2628,7 +2704,7 @@ fn approving_is_one_pick_and_what_went_wrong_stays_in_sight() {
         right.contains("Approved, but not in the World yet: log.md has changes"),
         "{s}"
     );
-    assert!(s.contains(" Why  Try again "), "{s}");
+    assert!(s.contains(" Why   Try again "), "{s}");
     assert!(s.contains("Talk to Theseus"), "the box talks:\n{s}");
     // the cursor is back on the choice that decides nothing
     h.press(KeyCode::Enter);
@@ -2650,7 +2726,7 @@ fn a_change_to_the_vision_says_whose_it_is_and_a_rejection_may_say_why() {
     assert!(h.screen().contains("Why · proposal/2"), "{}", h.screen());
     h.press(KeyCode::Esc);
     let s = h.screen();
-    assert!(s.contains("⚑ Sovereign · Change"), "{s}");
+    assert!(s.contains("⚑ Only you decide · Change"), "{s}");
     let right = right_pane(&s);
     assert!(right.contains("only you can change it"), "{s}");
     assert!(
@@ -2728,18 +2804,23 @@ fn on_a_small_screen_a_change_is_read_before_it_can_be_decided() {
         h.press(KeyCode::F(3));
         let s = h.screen();
         assert!(s.contains("⚑ Change"), "{w}×{ht}:\n{s}");
-        assert!(s.contains(" Read it  Why  Talk it over "), "{w}×{ht}:\n{s}");
+        assert!(
+            s.contains(" Read it   Why   Talk it over "),
+            "{w}×{ht}:\n{s}"
+        );
         assert!(!s.contains("Approve"), "{w}×{ht}:\n{s}");
         h.press(KeyCode::Down);
         let s = h.screen();
-        assert!(s.contains("⚑ Sovereign"), "{w}×{ht}:\n{s}");
-        assert!(s.contains(" Read it  Why "), "{w}×{ht}:\n{s}");
+        assert!(s.contains("⚑ Only you decide"), "{w}×{ht}:\n{s}");
+        assert!(s.contains(" Read it   Why "), "{w}×{ht}:\n{s}");
         h.press(KeyCode::Up);
         h.press(KeyCode::Enter);
         let s = h.screen();
         assert!(s.contains("goals/epoch-maintenance.md"), "{w}×{ht}:\n{s}");
         assert!(
-            s.contains(" Why  Approve  Reject  Say why not… "),
+            [" Why ", " Approve ", " Reject ", " Say why not… "]
+                .iter()
+                .all(|c| s.contains(c)),
             "{w}×{ht}:\n{s}"
         );
         h.press(KeyCode::End);
