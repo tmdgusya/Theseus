@@ -176,6 +176,7 @@ impl Tui {
                 return Ok(self.key_at(k, at));
             }
             Woke::End => return Ok(false),
+            Woke::Stop => self.steps_aside()?,
             Woke::Back => self.comes_back()?,
             Woke::Event(Event::Paste(text), _) => self.paste(&text),
             Woke::Event(Event::Resize(..), _) => self.touch(),

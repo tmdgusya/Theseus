@@ -19,6 +19,8 @@ pub(crate) enum Woke {
     Event(Event, Instant),
     /// The system asks the bridge to end.
     End,
+    /// Somebody outside asks it to stand still.
+    Stop,
     /// The bridge was stopped, and goes on.
     Back,
     /// Keys cannot be read any more.

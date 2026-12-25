@@ -1,9 +1,11 @@
-//! What the system and the shell tell the bridge: to end, or that it goes on after it was stopped.
+//! What the system and the shell tell the bridge: to end, to stand still, or that it goes on.
 //! Either way the terminal is as it should be: the shell has its own back, and the bridge draws
 //! the whole screen anew.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use ratatui::crossterm::cursor::Show;
@@ -15,7 +17,8 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::crossterm::{execute, queue};
 use rustix::process::{Pid, Signal, getpgid, getppid, getsid, kill_current_process_group};
-use signal_hook::consts::{SIGCONT, SIGINT, SIGTERM};
+use signal_hook::consts::{SIGCONT, SIGINT, SIGTERM, SIGTSTP};
+use signal_hook::flag::register_conditional_default;
 use signal_hook::iterator::{Handle, Signals};
 
 use crate::app::Tui;
@@ -23,6 +26,19 @@ use crate::woke::{Woke, worker};
 
 /// The thread that hears signals.
 pub(crate) const SIGNALS: &str = "signals";
+
+/// SIGTSTP stops this process, as it does any other: while no bridge has the terminal, and when
+/// the bridge has given it back. Else it is heard, for the shell must get its screen first.
+fn stops_now() -> io::Result<&'static AtomicBool> {
+    static STOPS: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    if STOPS.get().is_none() {
+        let stops = Arc::new(AtomicBool::new(true));
+        // before the thread that hears it is told of it, which takes the word back
+        register_conditional_default(SIGTSTP, stops.clone())?;
+        let _ = STOPS.set(stops);
+    }
+    Ok(STOPS.get().expect("set above"))
+}
 
 /// Hears signals on a thread of its own, until it is dropped.
 pub(crate) struct Heeds {
@@ -32,13 +48,18 @@ pub(crate) struct Heeds {
 
 impl Heeds {
     pub fn new(told: Sender<Woke>) -> io::Result<Heeds> {
-        let mut signals = Signals::new([SIGTERM, SIGINT, SIGCONT])?;
+        let stops = stops_now()?;
+        stops.store(false, SeqCst);
+        let mut signals = Signals::new([SIGTERM, SIGINT, SIGTSTP, SIGCONT])?;
         let handle = signals.handle();
         let to = told.clone();
         let hear = move || {
             for signal in signals.forever() {
                 let heard = match signal {
                     SIGCONT => Woke::Back,
+                    // the bridge asked for this one, and it has stood still
+                    SIGTSTP if stops.swap(false, SeqCst) => continue,
+                    SIGTSTP => Woke::Stop,
                     _ => Woke::End,
                 };
                 if to.send(heard).is_err() {
@@ -58,6 +79,9 @@ impl Drop for Heeds {
         self.handle.close();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+        if let Ok(stops) = stops_now() {
+            stops.store(true, SeqCst);
         }
     }
 }
@@ -96,6 +120,7 @@ impl Tui {
             out,
             "Theseus stands still, and so does all it was doing. `fg` goes on."
         )?;
+        stops_now()?.store(true, SeqCst);
         kill_current_process_group(Signal::TSTP)?;
         // the shell brought it back, or nobody could stop it
         self.comes_back()
