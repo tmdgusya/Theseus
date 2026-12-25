@@ -446,7 +446,8 @@ impl Writer<'_> {
             None => style,
         };
         self.segs.push(Seg {
-            text: text.to_owned(),
+            // a tab has no width of its own, so the words around it would close up
+            text: text.replace('\t', "    "),
             style,
             link: link.and_then(|l| l.0.clone()),
             kind,
@@ -1236,6 +1237,14 @@ mod tests {
             "Shall I rm the old ones? a b"
         );
         assert_eq!(flat("[a]: https://b.c"), "[a]: https://b.c");
+    }
+
+    #[test]
+    fn a_tab_leaves_a_gap() {
+        let rows = drawn("one\ttwo\n\n| a |\n|---|\n| three\tfour |", 40);
+        let all: String = rows.iter().map(|r| format!("{r}\n")).collect();
+        assert!(all.contains("one    two"), "{all}");
+        assert!(all.contains("three    four"), "{all}");
     }
 
     #[test]
