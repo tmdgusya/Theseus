@@ -15,7 +15,7 @@ The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get on
 
 ## The 29 models
 
-`spec/check.sh` checks one model per `.cfg` file. Twenty-six are protocol specs; three of them, `StandingOrder`, `DispatchLevels` and `DispatchParts`, check another one while the sovereign changes the autonomy mode, in a smaller world of their own, and `OfferAnew` checks `Conversation` while work is offered anew. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-25.
+`spec/check.sh` checks one model per `.cfg` file. Twenty-seven are protocol specs; three of them, `StandingOrder`, `DispatchLevels` and `DispatchParts`, check another one while the sovereign changes the autonomy mode, in a smaller world of their own, and `OfferAnew` checks `Conversation` while work is offered anew. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-26.
 
 | Module | What it formalizes | Key properties | States |
 |---|---|---|---|

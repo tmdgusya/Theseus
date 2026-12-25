@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-26
+
+- Update: the drawing thread of the bridge waits for nothing, and says all the same when the folder, the disk, the ledger's file or git gives way ([TUI](architecture/tui.md)). Work shows a goal's day and sign, and how a goal ended.
+
 ## 2026-12-25
 
 - Update: a goal can be set for the next days, with a day and a sign that it is reached, and can be reached, dropped and taken up again, all by talking ([Conversation](architecture/conversation.md)). `spec/Goals.tla` is new. A typed "yes" under a card lights its button and still decides nothing (`ConversationActs.tla`, `Nod`).
