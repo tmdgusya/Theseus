@@ -12,7 +12,9 @@ mod types;
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -70,6 +72,33 @@ pub fn content_hash(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// A connection to the ledger file at `path` that cannot write it, for a crate whose own tables
+/// are there. The file must exist.
+pub fn read_only(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    Ok(conn)
+}
+
+/// [`read_only`], when `table` is there: a crate's tables join the ledger the first time it
+/// writes. `None` when they have not, or there is no ledger yet.
+pub fn read_only_with(path: &Path, table: &str) -> Result<Option<Connection>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let conn = read_only(path)?;
+    let there = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    Ok(there.then_some(conn))
+}
+
 pub struct Ledger {
     conn: Connection,
 }
@@ -97,6 +126,23 @@ impl Ledger {
         }
         tx.commit()?;
         Ok(ledger)
+    }
+
+    /// The ledger at `path` for a caller that only reads: nothing is created or migrated. `None`
+    /// when there is none; one that an older build left is an error.
+    pub fn open_existing(path: &Path) -> Result<Option<Ledger>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = read_only(path)?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version != MIGRATIONS.len() as i64 {
+            return Err(Error::Invalid(format!(
+                "it is at schema version {version} and this build reads {}",
+                MIGRATIONS.len()
+            )));
+        }
+        Ok(Some(Ledger { conn }))
     }
 
     /// A transaction that holds the write lock from its first statement. Crew runs write one

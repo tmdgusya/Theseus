@@ -1,4 +1,5 @@
-//! `theseus why` as the Log view unfolds it: from a cited record up Ariadne's thread, through the
+//! `theseus why` as the bridge unfolds it: first the story in plain words (`story.rs`), then the
+//! records it is told from, from a cited record up Ariadne's thread, through the
 //! execution, its run and Task, and the Canon path from the Task's concept to the Vision. Where
 //! the thread breaks, the chain says so in a line of its own; it never fills a gap.
 
@@ -10,10 +11,14 @@ use theseus_canon::{Bundle, Concept, ThreadEnd};
 use theseus_ledger::{Cap, ExecutionId, Measure, Origin, Overrun, Ref, RunId, Seq, Spend, SpendOf};
 
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
-use crate::talk;
+use crate::{story, talk};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
+    /// A sentence of the story, led by its glyph.
+    Told(&'static str),
+    /// Where the story ends and the records behind it begin.
+    Records,
     /// The record itself.
     Head,
     /// A field of the record above: `label  value`.
@@ -38,7 +43,8 @@ pub struct Line {
     pub text: String,
 }
 
-/// The chain for one citation. Without a ledger connection only the citation itself is known.
+/// The chain for one citation: its story, when it has one, then the records. Without a ledger
+/// connection only the citation itself is known.
 pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Line> {
     let mut w = Why {
         conn,
@@ -53,7 +59,15 @@ pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Lin
             "",
             format!("{cite} — the ledger cannot be read"),
         ),
-        Some(_) => w.cite(cite, 0),
+        Some(conn) => {
+            for (glyph, text) in story::story(conn, bundle, cite) {
+                w.push(0, Mark::Told(glyph), "", text);
+            }
+            if !w.out.is_empty() {
+                w.push(0, Mark::Records, "", "The records behind it");
+            }
+            w.cite(cite, 0);
+        }
     }
     w.out
 }
@@ -272,6 +286,10 @@ impl Why<'_> {
             if seq.is_some() { "exec" } else { "" },
             format!("{id} · {state}{origin} · {crew} · {when}"),
         );
+        if let Some(s) = e.summary() {
+            self.push(depth, Mark::Field, "outcome", s);
+        }
+        self.spend(depth, SpendOf::Execution(id), Cap::default());
         let planks: Vec<String> = e
             .plank_set
             .iter()
@@ -309,10 +327,6 @@ impl Why<'_> {
                 n => format!("{n} calls · {}{more}", shown.join(" · ")),
             },
         );
-        if let Some(s) = e.summary() {
-            self.push(depth, Mark::Field, "outcome", s);
-        }
-        self.spend(depth, SpendOf::Execution(id), Cap::default());
         match reader::run_of(conn, id) {
             Some((run, task)) => {
                 let state = match (&run.stop, run.ended) {
@@ -368,11 +382,40 @@ impl Why<'_> {
         );
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
+            self.origin(conn, t, depth);
             if let Some(said) = talk::by_order(conn, t.id) {
-                self.push(depth, Mark::Field, "started", said);
+                self.push(depth, Mark::Field, "order", said);
             }
         }
         self.thread(&t.serves, Some("serves"), depth);
+    }
+
+    /// Where a Task came from, by its records: the message, the call that offered it, and what
+    /// was decided about it.
+    fn origin(&mut self, conn: &Connection, t: &Task, depth: u16) {
+        if let Some((exec, seq)) = story::creator(conn, t.id) {
+            let run = reader::run_of(conn, exec).map(|(run, _)| run.id);
+            let by = run.map_or_else(String::new, |run| format!(" · run/{run}"));
+            if let Some((id, text)) = run.and_then(|run| talk::message_of(conn, run)) {
+                let said = format!("{id} “{}”", short(&text, 80));
+                self.push(depth, Mark::Field, "asked", said);
+            }
+            self.push(depth, Mark::Field, "offered", format!("{exec}#{seq}{by}"));
+        }
+        for d in story::decisions(conn, t.id) {
+            let label = if d.started { "started" } else { "not yet" };
+            let by = if d.standing {
+                "a standing order"
+            } else {
+                "you"
+            };
+            let text = format!("talk/{} · {} · by {by}", d.message, d.at);
+            self.push(depth, Mark::Field, label, text);
+        }
+        if let Some(p) = t.parent.and_then(|p| reader::task(conn, p)) {
+            let text = format!("{} “{}”", p.id, p.title);
+            self.push(depth, Mark::Field, "part of", text);
+        }
     }
 
     /// What `of` spent, against `cap` where it caps; nothing when it made no request.
