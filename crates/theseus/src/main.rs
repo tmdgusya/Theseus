@@ -5,6 +5,7 @@ mod connect;
 mod fonts;
 mod helm;
 mod keep;
+mod literals;
 mod logbook;
 mod pictures;
 mod print;

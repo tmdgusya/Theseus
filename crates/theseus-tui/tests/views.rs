@@ -452,10 +452,11 @@ fn day_watch_shows_the_captain_and_the_correction() {
     h.press(KeyCode::PageDown);
     let s = h.screen();
     assert!(s.contains("☀ day watch · "), "{s}");
-    // the captain's line is signed Captain and set off by a bar
-    let cap = row_of(&s, "Captain's decision on petition/1");
+    // what the user decided is told as theirs and set off by a bar
+    let cap = row_of(&s, "You answered “");
     assert!(s.lines().nth(cap).unwrap().contains("│ ▌"), "{s}");
-    assert!(s.contains("— Theseus"), "{s}");
+    assert!(s.contains("[petition/1]  — you"), "{s}");
+    assert!(!s.contains("Captain"), "{s}");
     // the correction points back, and the wrong line is struck through and linked forward
     assert!(s.contains("correction ↑"), "{s}");
     let link = format!("→ correction {}", h.fx.ids.correction);
@@ -1186,9 +1187,11 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
     let mut h = opened(120, 40);
     h.keys("/");
     let s = h.screen();
-    for name in ["/why", "/dispatch", "/help"] {
+    // the few that come first, and how to find the others
+    for name in ["/why", "/open", "/help", "type a letter to find"] {
         assert!(row_of(&s, name) < row_of(&s, "Talk to Theseus"), "{s}");
     }
+    assert!(!s.contains("/dispatch"), "{s}");
     // a command that wants more is filled in, not sent
     h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
@@ -1209,10 +1212,17 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
         h.sent.sent.borrow().as_slice(),
         [Sent::Submit("/dispatch".into())]
     );
-    // help names the same commands, and never reaches the bridge
-    h.keys("/help");
+    // help says the one thing that matters, and the rest when it is asked; it never reaches the
+    // bridge
+    h.say("/help");
+    let s = h.screen();
+    assert!(s.contains("Typing never decides."), "{s}");
+    assert!(!s.contains("/dispatch   Send crews"), "{s}");
+    h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter read it"), "{}", h.screen());
     h.press(KeyCode::Enter);
     let s = h.screen();
+    assert!(!s.contains("Every command, view and key"), "said:\n{s}");
     assert!(s.contains("/dispatch   Send crews"), "{s}");
     assert!(s.contains("/dream      Show the dream: now, off"), "{s}");
     assert_eq!(h.sent.sent.borrow().len(), 1);
@@ -1387,11 +1397,11 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
     assert!(right.starts_with("Triage issues needs you"), "{right}");
     assert!(right.contains("· failed: empty r"), "{right}");
 
-    // An answered petition: the Captain's decision in the Log, the petition unfolded.
+    // An answered petition: the user's decision in the Log, the petition unfolded.
     let s = why(&mut h, &ids.answered.to_string());
     assert_eq!(h.tui.view(), View::Log);
     assert!(
-        s.contains(&format!("Captain's decision on {}", ids.answered)),
+        s.contains("You answered “") && s.contains(&format!("[{} ▾]", ids.answered)),
         "{s}"
     );
     assert!(right_pane(&s).contains("answered"), "{s}");
@@ -1470,8 +1480,11 @@ fn budget_row(buf: &Buffer) -> (String, Vec<(String, Color)>) {
 #[test]
 fn with_no_cap_the_header_says_so_in_words_and_draws_no_bar() {
     let mut h = harness(120, 40);
-    let (line, _) = budget_row(&h.draw());
-    assert_eq!(line, "today  nothing spent   no daily cap");
+    let s = h.screen();
+    assert!(
+        !s.contains("today") && !s.contains("cap"),
+        "nothing to tell yet:\n{s}"
+    );
     common::spend(&h.fx, &daily(None), 700_000, 120_000);
     h.tui.refresh();
     let s = h.screen();
@@ -2207,6 +2220,140 @@ fn a_question_at_the_first_goals_card_leaves_nothing_picked_there_either() {
     assert!(h.screen().contains("pick with ← → first"), "{}", h.screen());
 }
 
+/// Why finished work was done is a choice under it, and never where the arrows begin while
+/// something waits.
+#[test]
+fn a_result_offers_why_and_what_waits_still_comes_first() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, crew) = under_way(&h);
+    let report = serde_json::json!({ "status": "done", "summary": "in order" });
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": report } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("│   Why "), "{s}");
+    assert!(!s.contains("/why"), "no command to copy:\n{s}");
+    h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter read it"), "{}", h.screen());
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("The work is done: in order"), "{s}");
+    assert!(h.sent.sent.borrow().is_empty(), "it only shows");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert_eq!(h.tui.view(), View::Chat);
+
+    let run = talk.answer(talk.say("And the pears"), "I can.");
+    let pears = talk.offer(run, "c2", "Count the pears");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(pears, true)]);
+}
+
+/// The logbook keeps what the engine wrote; History says it to the user, with the ids beside it.
+#[test]
+fn history_tells_a_decided_change_as_the_users_own() {
+    let mut h = with_proposals(140, 70);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    let id = ProposalId(1);
+    let write = |seq: u32, signer: &str, text: &str| {
+        l.append_log(&NewLogEntry {
+            execution: h.fx.ids.dream,
+            seq,
+            watch: "day".into(),
+            kind: "decision".into(),
+            text: text.into(),
+            template: None,
+            cites: vec![Ref::Proposal(id)],
+            signer: signer.into(),
+            dream: false,
+            corrects: None,
+        })
+        .unwrap()
+    };
+    let world = "It is in the World: commit 0123456789.";
+    let stored = format!("The sovereign approved {id}, to update goals/a.md. {world}");
+    let entry = write(90, "operator", &stored);
+    let no = format!("The sovereign rejected {id}, to update goals/b.md: too long");
+    write(91, "operator", &no);
+    let goal = format!("The sovereign set a goal: goals/c.md. {world}");
+    write(92, "operator", &goal);
+    // a crew's own words are left alone
+    let crew = format!("The sovereign approved {id}, to update goals/d.md");
+    write(93, "scout", &crew);
+    h.tui.refresh();
+    h.keys(&format!("/why {entry}"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    for told in [
+        "You approved a change: to update goals/a.md. It is in the World.",
+        "You said no to a change: to update goals/b.md: too long",
+        "You set a goal: goals/c.md. It is in the World.",
+        crew.as_str(),
+    ] {
+        assert!(s.contains(told), "{told}:\n{s}");
+    }
+    assert!(!s.contains("commit 0123"), "{s}");
+    assert!(s.contains("— you") && s.contains("— scout"), "{s}");
+    assert_eq!(l.log_entry(entry).unwrap().unwrap().text, stored);
+}
+
+#[test]
+fn a_refused_call_is_not_told_as_done() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, _) = under_way(&h);
+    let step = talk.l.resumable().unwrap().pop().unwrap();
+    let call = |seq, name: &str, result: serde_json::Value| {
+        let key = theseus_ledger::CallKey {
+            name: name.into(),
+            args_hash: "0".into(),
+        };
+        let grade = theseus_ledger::Grade::Once;
+        talk.l.commit_intent(step, seq, &key, grade).unwrap();
+        talk.l.commit_done(step, seq, &result).unwrap();
+    };
+    let err = |name: &str| serde_json::json!({ "err": { "name": name, "message": "no" } });
+    call(1, "sh", err("NotGranted"));
+    call(2, "fs.edit", err("Denied"));
+    call(3, "fs.write", err("Error"));
+    let why = |h: &mut Harness| {
+        h.say(&format!("/why {task}"));
+        let s = h.screen();
+        h.press(KeyCode::Esc);
+        s
+    };
+    let s = why(&mut h);
+    let did = s.contains("ran a command") || s.contains("wrote to a file");
+    assert!(!did, "{s}");
+    let kept = "It tried to write to a file and to run a command, and was refused";
+    assert!(s.contains(kept), "{s}");
+    // one that ran and failed did run
+    call(4, "sh", err("Error"));
+    call(5, "fs.write", serde_json::json!({ "ok": null }));
+    let s = why(&mut h);
+    let did = "It wrote to a file once and ran a command";
+    assert!(s.contains(did), "{s}");
+}
+
+#[test]
+fn a_name_keeps_its_underscores() {
+    let mut h = at_ease(120, 50);
+    let talk = Talk::new(&h);
+    let words =
+        "Changed tidy/__main__.py, __init__.py and a/_b_/c. __This stands out__, _so does this_.";
+    let run = talk.answer(talk.say("What changed?"), words);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    let shown = "Changed tidy/__main__.py, __init__.py and a/_b_/c. This stands out, so does this.";
+    assert!(s.contains(shown), "{s}");
+}
+
 /// The mode is beside the box on every view, by name and in its own colour; Shift+Tab goes round
 /// them; in yolo the whole box takes the colour, but not while it takes the user's own decision.
 #[test]
@@ -2647,7 +2794,7 @@ fn a_piece_of_work_is_one_row_with_what_ran_beside_it() {
     );
     assert_eq!(rows.matches("Sort the notes").count(), 1, "{s}");
     assert!(
-        rows.contains("░ Talking with you"),
+        rows.contains("░ Your talk with Theseus"),
         "Theseus's own is one quiet row:\n{s}"
     );
     for word in ["exec", "Execution", "task/"] {
@@ -3007,10 +3154,18 @@ fn the_command_list_scrolls_on_a_small_screen_and_covers_what_is_behind() {
         assert!(line.starts_with("  "), "stray letters: {line:?}\n{s}");
     }
     // at every step the command under the cursor is on screen, and says in full what it does
-    for name in ["/why", "/models", "/read", "/history", "/dispatch"] {
+    for name in ["/why", "/models", "/open"] {
         h.press(KeyCode::Down);
         let buf = h.draw();
         assert_eq!(buf[cell_of(&buf, name)].bg, INK, "{}", text(&buf));
+    }
+    h.press(KeyCode::Esc);
+    // and one that a lone `/` leaves out is found by its letters
+    for name in ["/read", "/history", "/dispatch", "/proposals"] {
+        h.keys(&name[..3]);
+        let s = h.screen();
+        assert!(s.contains(&format!("    {name}")), "{s}");
+        h.press(KeyCode::Esc);
     }
 }
 
@@ -3196,7 +3351,8 @@ fn approving_is_one_pick_and_what_went_wrong_stays_in_sight() {
     assert_eq!(h.sent.sent.borrow().last(), Some(&review("try again")));
     let s = h.screen();
     assert!(s.contains("Needs you 1"), "{s}");
-    assert!(s.contains("✓ in the World, commit 0123456789"), "{s}");
+    assert!(s.contains("✓ in the World · "), "{s}");
+    assert!(!s.contains("0123456789"), "the hash is behind why:\n{s}");
 }
 
 /// An approved change is written by git, whose hooks may take minutes. Meanwhile it needs nobody,
@@ -3975,6 +4131,8 @@ fn work_that_no_talk_began_says_so() {
 fn times_are_the_operators_and_the_logbooks_day_is_said_where_it_differs() {
     let mut h = harness(120, 40);
     if let Some(from) = theseus_tui::when::today_begins() {
+        common::spend(&h.fx, &daily(None), 700_000, 0);
+        h.tui.refresh();
         assert!(h.screen().contains(&format!("no daily cap  since {from}")));
     }
     h.go(View::Log);
@@ -4784,8 +4942,8 @@ fn models_is_a_command_like_the_others() {
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("Whose model shall I think with?"));
     h.press(KeyCode::Esc);
-    h.keys("/help");
-    h.press(KeyCode::Enter);
+    h.say("/help all");
+    h.press(KeyCode::Home);
     assert!(h.screen().contains("/models     Connect a model"));
     assert!(h.sent().is_empty(), "the bridge never sees it");
 }
@@ -4898,10 +5056,10 @@ fn models_opens_over_a_first_goal_and_gives_it_back() {
 fn a_long_reply_opens_at_its_beginning() {
     let mut h = at_ease(80, 20);
     h.say("hello");
-    h.say("/help");
+    h.say("/help all");
     let s = h.screen();
     assert!(
-        s.contains("●  /help") && s.contains("Say it in your own words"),
+        s.contains("●  /help all") && s.contains("│  Commands"),
         "{s}"
     );
     assert!(s.contains("more · End latest"), "{s}");

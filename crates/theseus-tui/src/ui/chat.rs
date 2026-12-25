@@ -190,15 +190,6 @@ impl Said {
             _ => &[],
         }
     }
-
-    /// Puts `more` at the end of the row, where it still fits `w` columns.
-    pub fn append(&mut self, more: Span<'static>, w: usize) {
-        let mut line = self.line();
-        if line.width() + more.width() <= w {
-            line.push_span(more);
-            self.line = Words::Line(line);
-        }
-    }
 }
 
 /// From this many bytes on, the rows of a plain text are kept from one frame to the next. Those of
@@ -833,6 +824,7 @@ impl Tui {
                 told += 1;
             }
         };
+        let live = self.choices();
         let again = self.snap.talk.unanswered();
         // the answer being given belongs to the first message without one
         let mut speaking = self.speaking.as_ref();
@@ -1013,20 +1005,17 @@ impl Tui {
                         let line = "you stopped it; what it did until then stays";
                         out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                     }
-                    if self.choices().contains(&Choice::Again(*task)) {
-                        let again = if *stopped {
-                            "Start it again"
-                        } else {
-                            "Try again"
-                        };
-                        let choices = [
-                            (Choice::Again(*task), again),
-                            (Choice::TalkOver(*task), "Talk it over"),
-                        ];
-                        out.push(self.choice_row(&choices, s));
-                    }
-                    let why = format!("/why {task} shows what it was for");
-                    out.push(Said::new(span("│", s.dim), span(why, s.dim)));
+                    let again = if *stopped {
+                        "Start it again"
+                    } else {
+                        "Try again"
+                    };
+                    let choices = [
+                        (Choice::Again(*task), again),
+                        (Choice::TalkOver(*task), "Talk it over"),
+                        (Choice::WhyWork(*task), "Why"),
+                    ];
+                    out.push(self.choices_among(&live, &choices, s));
                     out.push(bare(s));
                 }
                 What::Again(offer) => {
@@ -1037,6 +1026,10 @@ impl Tui {
         }
         self.answers_told(&mut out, &answered, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
+        if self.help_is_folded() {
+            out.push(self.choice_row(&[(Choice::AllHelp, "Every command, view and key")], s));
+            out.push(bare(s));
+        }
         self.font_rows(&mut out, w, s);
         if let Some(o) = back {
             self.offer(&mut out, o, w, s);
@@ -1181,7 +1174,11 @@ impl Tui {
     /// A row of choices, the one under the cursor reversed. One that can no longer be chosen
     /// here says how else it can.
     pub(super) fn choice_row(&self, choices: &[(Choice, &str)], s: Sty) -> Said {
-        let live = self.choices();
+        self.choices_among(&self.choices(), choices, s)
+    }
+
+    /// The same, for whoever draws many: `live` is all that can be chosen now.
+    fn choices_among(&self, live: &[Choice], choices: &[(Choice, &str)], s: Sty) -> Said {
         let mut spans = Vec::new();
         let mut picked = false;
         for (choice, word) in choices {
@@ -1431,11 +1428,13 @@ impl Tui {
         let w = usize::from(below.width);
         let bg = self.ink().surface;
         let rows = self.command_rows(w);
-        let cut = rows.len() > room && room > 1;
-        let h = rows.len().min(if cut { room - 1 } else { room });
+        let unlisted = self.commands_unlisted();
+        let cut = rows.len() + usize::from(unlisted > 0) > room && room > 1;
+        let foot = cut || unlisted > 0 && room > 1;
+        let h = rows.len().min(if foot { room - 1 } else { room });
         let end = rows.iter().rposition(|r| r.0 == at).unwrap_or(0) + 1;
         let skip = end.saturating_sub(h);
-        let top = below.y - h as u16 - u16::from(cut);
+        let top = below.y - h as u16 - u16::from(foot);
         for y in top..below.y {
             let all = " ".repeat(usize::from(buf.area.width));
             buf.set_string(buf.area.x, y, all, s.base);
@@ -1450,7 +1449,7 @@ impl Tui {
             buf.set_string(below.x, y, cell(&line, w), what_st);
             buf.set_stringn(below.x + 2, y, name, w.saturating_sub(2), name_st);
         }
-        if cut {
+        if foot {
             let seen = |i: usize| (skip..skip + h).any(|r| rows[r].0 == i);
             let up = (0..list.len()).take_while(|i| !seen(*i)).count();
             let down = (0..list.len()).rev().take_while(|i| !seen(*i)).count();
@@ -1460,6 +1459,9 @@ impl Tui {
             }
             if down > 0 {
                 more.push(format!("↓ {down} more"));
+            }
+            if unlisted > 0 {
+                more.push(format!("type a letter to find {unlisted} more"));
             }
             let line = cell(&format!("  {}", more.join("   ")), w);
             buf.set_string(below.x, below.y - 1, line, s.dim.bg(bg));

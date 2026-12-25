@@ -146,7 +146,7 @@ impl Context {
             ];
             if let Some(on) = ctx.dreams() {
                 out.push(format!(
-                    "looking back over finished work while the sovereign is away (dreaming) is {}",
+                    "looking back over finished work while the user is away (dreaming) is {}",
                     if on { "on" } else { "off" }
                 ));
             }

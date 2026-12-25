@@ -44,6 +44,7 @@ mod pictures;
 mod proposals;
 mod questions;
 mod reader;
+mod record;
 mod roster;
 mod sea;
 mod sheet;

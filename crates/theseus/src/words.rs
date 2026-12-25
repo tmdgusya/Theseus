@@ -11,8 +11,11 @@ use theseus_tui::Reply;
 
 use crate::{budget, exit_code, print};
 
-/// A Task by its title.
+/// A Task by its title; a conversation by the name the bridge has for it.
 pub fn named(ledger: &Ledger, task: TaskId) -> String {
+    if ledger.is_conversation(task).unwrap_or(false) {
+        return "Your talk with Theseus".into();
+    }
     ledger
         .task(task)
         .map_or_else(|_| task.to_string(), |t| quoted(&t.title))
@@ -143,4 +146,145 @@ pub fn stuck(work: &str, why: &str) -> String {
 fn last_reason(ledger: &Ledger, task: TaskId) -> Option<String> {
     let all = ledger.dispatches(task).ok()?;
     Some(all.last()?.reason.trim_end_matches('.').to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::literals::{literals, sources};
+
+    /// Our own words. Whoever talks with Theseus never has to learn them.
+    const INNER: [&str; 15] = [
+        "voyage",
+        "voyages",
+        "epoch",
+        "epochs",
+        "l0",
+        "l1",
+        "l2",
+        "dispatcher",
+        "sovereign",
+        "sovereign's",
+        "vision",
+        "canon",
+        "ledger",
+        "inscribe",
+        "inscription",
+    ];
+
+    /// What never reaches a card or a notice, by its file and a piece of it.
+    const ELSEWHERE: &[(&str, &str)] = &[
+        // scripts the engine runs, and what they fail with
+        (
+            "theseus/src/proposals.rs",
+            "// The sovereign set this goal.",
+        ),
+        ("theseus/src/proposals.rs", "return await canon.propose("),
+        ("theseus-tui/src/lib.rs", "// The sovereign set this goal."),
+        // the logbook's record, which the bridge tells in its own words (record.rs)
+        ("theseus/src/proposals.rs", "The sovereign rejected {what}"),
+        ("theseus/src/proposals.rs", "The sovereign set a goal: "),
+        ("theseus/src/proposals.rs", "The sovereign approved {what}"),
+        ("theseus/src/proposals.rs", ". It is in the World: commit "),
+        ("theseus-tui/src/record.rs", "The sovereign approved "),
+        ("theseus-tui/src/record.rs", "The sovereign rejected "),
+        ("theseus-tui/src/record.rs", "The sovereign set a goal: "),
+        // the page of a goal, as a file
+        ("theseus/src/proposals.rs", "---\\ntype: Goal"),
+        // `theseus why proposal/N`, on the command line
+        (
+            "theseus/src/proposals.rs",
+            "in the World since {at}, commit ",
+        ),
+        ("theseus/src/proposals.rs", "Philosophy or the Vision: "),
+        ("theseus/src/proposals.rs", "the sovereign"),
+        // what an error begins with, which is taken off
+        ("theseus/src/words.rs", "ledger: no "),
+    ];
+
+    /// The first inner word of a sentence, or that it shows a commit's hash. Commands keep their
+    /// names, and a single word is a key or a label, not a sentence.
+    fn inner(said: &str) -> Option<String> {
+        let said = said.replace("/improve hull sovereign", "");
+        if said.contains("commit {") {
+            return Some("a commit's hash".into());
+        }
+        let bare = |w: &str| {
+            let end = |c: char| !c.is_alphanumeric();
+            w.trim_matches(end).to_lowercase()
+        };
+        let words: Vec<String> = said.split_whitespace().map(bare).collect();
+        if words.iter().filter(|w| !w.is_empty()).count() < 2 {
+            return None;
+        }
+        words.into_iter().find(|w| INNER.contains(&w.as_str()))
+    }
+
+    #[test]
+    fn no_card_or_notice_speaks_our_inner_words() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        sources(&crates.join("theseus-tui/src"), &mut files);
+        sources(&crates.join("theseus/src/helm"), &mut files);
+        for one in [
+            "helm",
+            "acts",
+            "autonomy",
+            "budget",
+            "proposals",
+            "words",
+            "resume",
+        ] {
+            files.push(crates.join(format!("theseus/src/{one}.rs")));
+        }
+        files.retain(|f| f.exists() && !f.components().any(|c| c.as_os_str() == "tests"));
+        // the why pages tell the record in its own words
+        files.retain(|f| !f.ends_with("theseus-tui/src/why.rs"));
+        files.retain(|f| !f.ends_with("theseus-tui/src/story.rs"));
+        let (mut found, mut used) = (Vec::new(), vec![false; ELSEWHERE.len()]);
+        let mut read = 0;
+        for file in &files {
+            let source = std::fs::read_to_string(file).unwrap();
+            for said in literals(&source) {
+                read += 1;
+                let sql = ["SELECT ", "FROM ", "INSERT "];
+                if sql.iter().any(|k| said.contains(k)) {
+                    continue;
+                }
+                let Some(word) = inner(said) else {
+                    continue;
+                };
+                let known = ELSEWHERE
+                    .iter()
+                    .position(|(f, piece)| file.ends_with(f) && said.contains(piece));
+                match known {
+                    Some(i) => used[i] = true,
+                    None => found.push(format!("{word}: “{said}” in {}", file.display())),
+                }
+            }
+        }
+        assert!(read > 2000, "only {read} literals were read");
+        assert!(
+            found.is_empty(),
+            "a card or a notice says these. Say it in the words of whoever reads it: {found:#?}"
+        );
+        for (i, (file, piece)) in ELSEWHERE.iter().enumerate() {
+            assert!(used[i], "“{piece}” is not in {file} any more");
+        }
+    }
+
+    #[test]
+    fn inner_words_are_found_in_sentences_only() {
+        assert_eq!(inner("task/3 is in no Voyage; at L2 it").unwrap(), "voyage");
+        assert_eq!(inner("at L2, the crew").unwrap(), "l2");
+        assert!(inner("it is in the World, commit {commit}").is_some());
+        for fine in [
+            "sovereign",
+            "/improve hull sovereign makes them wait",
+            "you undo it",
+        ] {
+            assert_eq!(inner(fine), None, "{fine}");
+        }
+    }
 }
