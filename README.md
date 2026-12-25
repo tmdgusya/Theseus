@@ -4,6 +4,16 @@
 
 Theseus is an autonomous AI agent. You give it a goal, and it works toward that goal inside a **World**: a Markdown knowledge bundle (the Canon) that holds the project's Philosophy, Ontology and goals. The model never calls tools one by one. It writes a TypeScript script, and every host call in that script goes through a journal in SQLite (the Ledger), so a non-idempotent effect never runs twice, even across a crash. Every execution, logbook line and spend row traces back through its Task to the World's Vision. The core protocols are written in TLA+ first, and the real binary's runs are replayed against those specs.
 
+## Install
+
+```bash
+git clone https://github.com/tmdgusya/Theseus && cd Theseus
+./install.sh          # builds and installs theseus into ~/.local/bin; run it again to upgrade
+theseus               # opens the bridge (the TUI)
+```
+
+Run anywhere, `theseus` uses `world/` in the current directory if there is one. Otherwise it uses your own ship in `~/.local/share/theseus` (or `$THESEUS_HOME`), and lays down a starter World there on first run. Edit its vision in `world/world.md`. To give the crew real models, see the catalog below.
+
 ## Build and run
 
 `mise.toml` pins the Rust toolchain (`stable`). The workspace needs Rust 1.100 or later (edition 2024).

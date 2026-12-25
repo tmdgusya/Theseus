@@ -3,6 +3,7 @@ mod helm;
 mod keep;
 mod logbook;
 mod print;
+mod ship;
 mod why;
 
 use std::collections::BTreeMap;
@@ -43,11 +44,17 @@ struct Cli {
     /// Append every event (loop, engine and crew) to this file as a JSON line.
     #[arg(long, global = true)]
     events: Option<PathBuf>,
-    /// The ledger.
-    #[arg(long, global = true, default_value = ".theseus/ledger.sqlite")]
+    /// The ledger (default: `.theseus/ledger.sqlite` beside a `world/` here, else the user's ship).
+    #[arg(long = "db", global = true, value_name = "DB")]
+    db_arg: Option<PathBuf>,
+    /// The World: the Canon bundle Tasks serve, `canon.*` reads, and `crew/` overrides roles in
+    /// (default: `world/` here if there is one, else the user's ship, laid down on first run in
+    /// `$THESEUS_HOME` or `~/.local/share/theseus`).
+    #[arg(long = "world", global = true, value_name = "WORLD")]
+    world_arg: Option<PathBuf>,
+    #[arg(skip)]
     db: PathBuf,
-    /// The World: the Canon bundle Tasks serve, `canon.*` reads, and `crew/` overrides roles in.
-    #[arg(long, global = true, default_value = "world")]
+    #[arg(skip)]
     world: PathBuf,
     /// The ship's configuration; its `[budget]` caps spend (default: config.toml beside the ledger).
     #[arg(long, global = true)]
@@ -234,7 +241,15 @@ enum LogAction {
 }
 
 fn main() -> ExitCode {
-    match main_with(Cli::parse()) {
+    let mut cli = Cli::parse();
+    match ship::locate(cli.world_arg.take(), cli.db_arg.take()) {
+        Ok((world, db)) => (cli.world, cli.db) = (world, db),
+        Err(e) => {
+            eprintln!("theseus: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match main_with(cli) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("theseus: {e}");
