@@ -636,12 +636,12 @@ impl Tui {
             View::Deck => (
                 "No work yet. What Theseus does for you will be listed here, and you can open it to see into it.",
                 "Tell Theseus what you want done, such as",
-                "Fix the failing tests",
+                "Sum up what is in this folder",
             ),
             View::Log | View::Chat => (
                 "Nothing happened yet. What Theseus does, and why, is written here.",
                 "Give it something to do, such as",
-                "Fix the failing tests",
+                "Sum up what is in this folder",
             ),
             View::World => (
                 "Nothing is written down about this project yet.",
@@ -995,28 +995,6 @@ impl Tui {
         } else {
             ("☀", "day")
         };
-        let mut title = format!(" · {sym} {name}");
-        if let Some(from) = when::begins(&group.day) {
-            title.push_str(&format!(" · UTC day, from {from}"));
-        }
-        let last = wi + 1 == watches.len();
-        if let Some(e) = &self.git.error {
-            title.push_str(&format!(" · changes of the World cannot be read: {e}"));
-        } else if last && wi == 0 && self.git.more {
-            title.push_str(" · older changes of the World are not shown");
-        }
-        let title = vec![
-            span(format!(" {}", group.label()), s.bold),
-            span(title, s.dim),
-        ];
-        let mut rows: Vec<(Line<'static>, Option<Item>)> = Vec::new();
-        if items.start == 0 {
-            if wi > 0 {
-                rows.push((Line::default(), None));
-            }
-            rows.push((clip(title, w), None));
-        }
-        let cursor = self.cursor(s);
         let on = |item: Item| {
             when::day(match item {
                 Item::Entry(i) => &self.snap.log[i].at,
@@ -1024,9 +1002,33 @@ impl Tui {
                 Item::Ended(k) => &self.snap.ended[k].at,
             })
         };
-        // a watch keeps its UTC day: where the operator's date is another, it is said
+        // a watch keeps its UTC day; what is said is the date on the operator's clock
+        let first = (group.items.first()).map_or_else(|| group.day.clone(), |i| on(*i));
+        let above = wi.checked_sub(1).map(|i| &watches[i]);
+        let last = wi + 1 == watches.len();
+        let goes_on = above.is_some_and(|a| {
+            a.watch == group.watch && a.items.last().is_some_and(|i| on(*i) == first)
+        });
+        let mut title = format!(" · {sym} {name}");
+        if let Some(e) = &self.git.error {
+            title.push_str(&format!(" · changes of the World cannot be read: {e}"));
+        } else if last && wi == 0 && self.git.more {
+            title.push_str(" · older changes of the World are not shown");
+        }
+        let title = vec![
+            span(format!(" {}", when::label(&first)), s.bold),
+            span(title, s.dim),
+        ];
+        let mut rows: Vec<(Line<'static>, Option<Item>)> = Vec::new();
+        if items.start == 0 && !goes_on {
+            if wi > 0 {
+                rows.push((Line::default(), None));
+            }
+            rows.push((clip(title, w), None));
+        }
+        let cursor = self.cursor(s);
         let before = items.start.checked_sub(1).map(|i| on(group.items[i]));
-        let mut date = before.unwrap_or_else(|| group.day.clone());
+        let mut date = before.unwrap_or(first);
         for &item in group.items.get(items).unwrap_or_default() {
             crate::table::looked_at();
             let selected = sel == Some(item);
@@ -1042,7 +1044,7 @@ impl Tui {
                 Item::Entry(i) => i,
                 Item::Change(k) => {
                     let at = selected.then_some(cursor);
-                    let change = sheet::change_rows(&self.git.changes[k], at, w, s);
+                    let change = sheet::change_rows(&self.git.changes[k], &self.bundle, at, w, s);
                     rows.extend(change.into_iter().map(|l| (l, Some(item))));
                     continue;
                 }
@@ -1601,22 +1603,25 @@ fn goal_stands(c: &Concept) -> Option<String> {
     Some(format!("{reach}{}", why::over(c).unwrap_or("under way")))
 }
 
-/// `stable`, `draft`, `deprecated`, how a goal ended, or a dash when the concept says nothing.
+/// How settled a concept is, or how a goal ended, in a word.
 fn concept_status(c: &Concept) -> &'static str {
     match c.status {
         _ if let Some(over) = why::over(c) => over,
-        Some(theseus_canon::Status::Stable) => "stable",
+        Some(theseus_canon::Status::Stable) => "settled",
         Some(theseus_canon::Status::Draft) => "draft",
-        Some(theseus_canon::Status::Deprecated) => "deprecated",
-        None => "—",
+        Some(theseus_canon::Status::Deprecated) => "no longer holds",
+        None => "not said whether it is settled",
     }
 }
 
 /// Who vouched for a concept last, and when.
 fn verified(c: &Concept) -> String {
     match c.verified.last() {
-        Some(v) => format!("verified {} {}", v.by, when::day(&v.at)),
-        None => "unverified".into(),
+        Some(v) => {
+            let by = v.by.strip_prefix("human:").unwrap_or(&v.by);
+            format!("confirmed by {by} on {}", when::label(&when::day(&v.at)))
+        }
+        None => "not confirmed by anybody yet".into(),
     }
 }
 

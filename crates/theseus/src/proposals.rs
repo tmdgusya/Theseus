@@ -1046,8 +1046,11 @@ fn change(p: &Proposal) -> Result<Change, String> {
 }
 
 /// Where a commit went, for whoever keeps their history themselves.
-fn committed_to(canon: &Canon) -> String {
-    (canon.branch()).map_or_else(String::new, |to| format!(", and committed to {to}"))
+fn committed_to(world: &Canon) -> String {
+    if canon::own_repository(world.bundle().root()) {
+        return String::new();
+    }
+    (world.branch()).map_or_else(String::new, |to| format!(", and committed to {to}"))
 }
 
 fn short(commit: &str) -> &str {

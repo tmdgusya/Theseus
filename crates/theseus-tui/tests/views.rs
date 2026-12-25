@@ -23,7 +23,7 @@ use theseus_ledger::{
     PlankSet, ProposalAuthor, ProposalId, Quoted, Ref, RunId, TaskId, TaskStatus, Verdict,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
-use theseus_tui::when::{begins, clock, day, moment};
+use theseus_tui::when::{clock, day, moment};
 use theseus_tui::{
     Alias, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
     Speaking, Tui, TuiOptions, View, WithPictures,
@@ -1135,7 +1135,7 @@ fn world_lists_the_canon_by_type_and_opens_what_it_goes_with() {
     // Enter opens the first, → goes to what it goes with, and Enter opens that the same way
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(s.contains("Vision · stable · verified human:owner"), "{s}");
+    assert!(s.contains("Vision · settled · confirmed by owner"), "{s}");
     h.press(KeyCode::Right);
     assert!(h.screen().contains("→ grounded_in"), "{}", h.screen());
     h.press(KeyCode::Enter);
@@ -1146,7 +1146,7 @@ fn world_lists_the_canon_by_type_and_opens_what_it_goes_with() {
         s.contains(ship.split(" — ").next().unwrap()),
         "{ship}:\n{s}"
     );
-    assert!(s.contains("Principle · stable"), "{s}");
+    assert!(s.contains("Principle · settled"), "{s}");
     // Esc comes back the way one went, to the same row
     h.press(KeyCode::Esc);
     assert!(h.screen().contains("→ grounded_in"));
@@ -2837,6 +2837,46 @@ fn plan(talk: &Talk) -> TaskId {
     task
 }
 
+/// The name of a role means nothing to who never picked one.
+#[test]
+fn a_card_leaves_the_role_to_its_why() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let task = plan(&talk);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("Plan the survey") && !s.contains("navigator"),
+        "{s}"
+    );
+    h.say(&format!("/why {task}"));
+    assert!(h.screen().contains("navigator"), "{}", h.screen());
+}
+
+/// Two buttons of one name in a row say nothing about which is which.
+#[test]
+fn opened_work_names_the_button_of_a_card_apart_from_its_own() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, _) = under_way(&h);
+    let _hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    let about = Some(Ref::Task(task));
+    let asked = talk.l.say(talk.id, "is it worth it?", about).unwrap();
+    let run = talk.answer(asked, "I would stop it here.");
+    talk.card(
+        run,
+        &[option(&format!("/stop {task}"), "Stop it", "Stop the work")],
+    );
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    let row = s
+        .lines()
+        .find(|l| l.contains("Yes, stop it") && l.contains("Why"));
+    let row = row.unwrap_or_else(|| panic!("{s}"));
+    assert_eq!(row.matches("Stop it").count(), 1, "{s}");
+}
+
 /// Parts.tla `Says`, `WordsAsShown`: the promise is on the card before it counts, and what counts
 /// is what the card said.
 #[test]
@@ -3669,6 +3709,7 @@ fn the_mode_is_always_beside_the_box_and_shift_tab_goes_round() {
 
 #[test]
 fn what_yolo_started_says_so_on_its_card_and_in_its_why_chain() {
+    let at = "2026-12-25T10:30:00.000Z";
     let mut h = opened(120, 50);
     h.sent.mode.set(Some(Mode::Yolo));
     let talk = Talk::new(&h);
@@ -3681,7 +3722,7 @@ fn what_yolo_started_says_so_on_its_card_and_in_its_why_chain() {
                 was: Some(Mode::Pilot),
                 mode: Mode::Yolo,
                 how: "Shift+Tab".into(),
-                at: "2026-12-25T10:30:00.000Z".into(),
+                at: at.into(),
             },
         )
         .unwrap();
@@ -3702,10 +3743,7 @@ fn what_yolo_started_says_so_on_its_card_and_in_its_why_chain() {
     assert!(s.contains(told), "{s}");
     assert!(!s.contains("You started it"), "{s}");
     assert!(
-        s.contains(&format!(
-            "you set yolo at {} with Shift+Tab",
-            clock("2026-07-12T10:30:00.000Z")
-        )),
+        s.contains(&format!("you set yolo at {} with Shift+Tab", clock(at))),
         "{s}"
     );
     assert!(s.contains(&format!("({order})")), "{s}");
@@ -5401,9 +5439,12 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
             ),
         ],
     );
-    let s = h.settled("Jan 4 · ☾ night");
-    for watch in ["Jan 2 · ☀ day", "Jan 4 · ☾ night", "Jan 4 · ☀ day"] {
-        assert!(s.contains(watch), "{watch}: {s}");
+    let on = |at: &str| theseus_tui::when::label(&day(at));
+    let night = format!("{} · ☾ night", on("2026-01-04T02:30:00Z"));
+    let s = h.settled(&night);
+    for at in ["2026-01-02T10:00:00Z", "2026-01-04T12:00:00Z"] {
+        let watch = format!("{} · ☀ day", on(at));
+        assert!(s.contains(&watch), "{watch}: {s}");
     }
     // the logbook's own newest night is still what it opens on
     assert!(s.contains("Rehearsed triageIssues"), "{s}");
@@ -5411,7 +5452,10 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
     let s = h.screen();
     let noon = format!("±{}  World one more hour", clock("2026-01-04T12:00:00Z"));
     assert!(s.contains(&noon), "{s}");
-    assert!(s.contains("] goals/epoch-maintenance.md  — Ariadne"), "{s}");
+    assert!(
+        s.contains("        Halve the maintenance burden  — Ariadne"),
+        "{s}"
+    );
     assert!(s.contains("  Added “Halve the maintenance burden”"), "{s}");
     assert!(s.contains("Enter open"), "{s}");
     h.ctrl('e');
@@ -5601,17 +5645,16 @@ fn times_are_the_operators_and_the_logbooks_day_is_said_where_it_differs() {
     let s = h.screen();
     assert!(s.contains(&clock(&last)), "{last}: {s}");
     let utc_day = &last[..10];
-    match begins(utc_day) {
-        Some(from) => assert!(s.contains(&format!("UTC day, from {from}")), "{s}"),
-        None => assert!(!s.contains("UTC"), "{s}"),
-    }
+    assert!(!s.contains("UTC"), "{s}");
+    // what is said is the operator's date, and no date stands over nothing
+    let label = |day: &str| theseus_tui::when::label(day);
+    assert!(s.contains(&label(&day(&last))), "{s}");
     if day(&last) != utc_day {
-        let date = theseus_tui::when::label(&day(&last));
-        assert!(
-            s.lines()
-                .any(|l| l.trim_end().ends_with(&format!("  {date}"))),
-            "{s}"
-        );
+        let bare = |l: &str| l.contains(&label(utc_day)) && l.contains("day");
+        let rows: Vec<&str> = s.lines().collect();
+        for pair in rows.windows(2).filter(|p| bare(p[0])) {
+            assert!(!pair[1].contains(&label(&day(&last))), "{s}");
+        }
     }
 }
 

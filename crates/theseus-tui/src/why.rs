@@ -512,6 +512,9 @@ impl Why<'_> {
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
             self.origin(conn, t, depth);
+            if let Some(role) = talk::role(conn, t.id) {
+                self.push(depth, Mark::Field, "role", role);
+            }
             let held = theseus_ledger::held_to(conn, t.id).unwrap_or_default();
             if let Some(held) = held {
                 for rule in &held.rules {

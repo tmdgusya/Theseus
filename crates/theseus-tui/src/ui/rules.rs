@@ -17,6 +17,9 @@ fn says(way: &Way) -> String {
 impl Tui {
     /// Some keep the history of their repository themselves.
     fn commits(&self) -> String {
+        if theseus_canon::own_repository(&self.world_root) {
+            return "A change to its page is kept in git, so it can be undone.".into();
+        }
         let to = (self.kept.branch.as_ref()).map_or_else(
             || "what you have checked out".to_owned(),
             |branch| format!("the branch you are on, {branch}"),

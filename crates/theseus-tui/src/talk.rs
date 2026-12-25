@@ -87,7 +87,6 @@ pub struct Offer {
     pub task: TaskId,
     pub title: String,
     pub serves: String,
-    pub role: Option<String>,
     pub status: TaskStatus,
     /// The sovereign said not yet, and has not started it since.
     pub put_off: bool,
@@ -676,7 +675,7 @@ pub(crate) fn status_of(conn: &Connection, t: &str) -> rusqlite::Result<String> 
 }
 
 /// What an [`Offer`] is read from, after its status.
-const OFFER: &str = "t.id, t.title, t.serves, t.role,
+const OFFER: &str = "t.id, t.title, t.serves,
     EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
     (SELECT count(*) FROM runs r CROSS JOIN run_calls c ON c.run_id = r.id
      JOIN executions e ON e.id = c.execution_id
@@ -689,18 +688,17 @@ const OFFER: &str = "t.id, t.title, t.serves, t.role,
      WHERE e.task_id = t.id AND d.status <> 'done' ORDER BY d.id LIMIT 1)";
 
 fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
-    let status: TaskStatus = parse(9, &r.get::<_, String>(9)?)?;
+    let status: TaskStatus = parse(8, &r.get::<_, String>(8)?)?;
     Ok(Offer {
         task: TaskId(r.get(0)?),
         title: r.get(1)?,
         serves: r.get(2)?,
-        role: r.get(3)?,
-        put_off: status == TaskStatus::Proposed && r.get::<_, bool>(4)?,
+        put_off: status == TaskStatus::Proposed && r.get::<_, bool>(3)?,
         status,
-        steps: r.get::<_, i64>(5)?.max(0) as usize,
-        under_way: r.get(6)?,
-        by_order: r.get(7)?,
-        follows: r.get(8)?,
+        steps: r.get::<_, i64>(4)?.max(0) as usize,
+        under_way: r.get(5)?,
+        by_order: r.get(6)?,
+        follows: r.get(7)?,
         replaced: None,
         said: None,
         brief: Brief::default(),
@@ -754,6 +752,12 @@ pub(crate) fn waiting(conn: &Connection) -> rusqlite::Result<Vec<Offer>> {
     all.retain(|o| o.status == TaskStatus::Proposed);
     all.reverse();
     Ok(all)
+}
+
+/// The role whose crew does the work, where one was named.
+pub fn role(conn: &Connection, task: TaskId) -> Option<String> {
+    let sql = "SELECT role FROM tasks WHERE id = ?1";
+    conn.query_row(sql, [task.0], |r| r.get(0)).ok()?
 }
 
 fn offer_of(conn: &Connection, task: i64) -> rusqlite::Result<Offer> {

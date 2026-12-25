@@ -66,7 +66,7 @@ pub(crate) fn word(mode: Mode) -> &'static str {
     match mode {
         Mode::Ask => "you start every piece",
         Mode::Pilot => "you start work, its parts follow",
-        Mode::Auto => "as pilot, /dispatch never asks",
+        Mode::Auto => "as pilot, with fewer questions",
         Mode::Yolo => "starts work by itself",
     }
 }

@@ -528,6 +528,14 @@ impl Tui {
         put(Choice::WhyWork(task), "Why");
         // what Theseus offers in its answer about it
         let mut offered = self.offered_here(task);
+        // two buttons of one name in a row: that one is the answer to what Theseus asks
+        for (_, word) in &mut offered {
+            if out.iter().any(|(_, own)| own == word) {
+                let mut rest = word.chars();
+                let first = rest.next().map(|c| c.to_lowercase().to_string());
+                *word = format!("Yes, {}{}", first.unwrap_or_default(), rest.as_str());
+            }
+        }
         offered.append(&mut out);
         out = offered;
         // what it asks comes before everything else

@@ -22,6 +22,11 @@ const GRACE: Duration = Duration::from_secs(2);
 /// Most of what git said that is told on, in characters from its end.
 const SAID: usize = 400;
 
+/// The World at `root` has a repository of its own: Theseus made one, for the project had none.
+pub fn own_repository(root: &Path) -> bool {
+    root.join(".git").exists()
+}
+
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
     git_within(dir, args, LIMIT)
 }
