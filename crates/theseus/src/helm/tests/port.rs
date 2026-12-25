@@ -112,6 +112,7 @@ fn task(l: &Ledger) -> TaskId {
     let orders = Orders {
         role: Some("scout".into()),
         after: Vec::new(),
+        ..Orders::default()
     };
     l.create_task_with(&new, &orders).unwrap()
 }

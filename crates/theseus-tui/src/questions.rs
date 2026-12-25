@@ -5,6 +5,9 @@
 //! Which typed words come back to be asked about is [`Tui::hold`]'s rule. It is there so that an
 //! answer is never lost in the talk, and so that talk is not asked about over and over:
 //!
+//! A yes or no that a program reads takes no words as its answer: its card offers the verdicts, and
+//! the words only go along with the one that is picked.
+//!
 //! - words that are one of the options always come back: they are hardly anything else;
 //! - other words come back once for each question. After "Just talking", or when the sovereign
 //!   simply types on, they are talk, and the footer says that the question still waits;
@@ -14,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params};
-use theseus_ledger::{PetitionId, Ref, TaskId};
+use theseus_ledger::{PetitionId, Ref, TaskId, VERDICTS, Verdict};
 
 use crate::Reply;
 use crate::app::{Choice, Prompt, Speaker, Tui, View};
@@ -149,10 +152,10 @@ impl Tui {
     /// What can be picked about a question: its own options, words of one's own, a talk.
     pub(crate) fn question_choices(&self, p: PetitionId) -> Vec<(Choice, String)> {
         let options = self.snap.options(p);
-        let other = if options.is_empty() {
-            "Write an answer…"
-        } else {
-            "Something else…"
+        let other = match options {
+            [] => "Write an answer…",
+            some if some == VERDICTS => "Answer in words…",
+            _ => "Something else…",
         };
         options
             .iter()
@@ -183,10 +186,23 @@ impl Tui {
         } else {
             (Choice::JustTalk, "Just talking")
         };
-        let mut out = vec![back];
-        if self.snap.waits(h.petition) {
-            out.insert(0, (Choice::Send, "Send it"));
+        let options = self.snap.options(h.petition);
+        let named = options.iter().any(|o| plain(o) == plain(&h.words));
+        let mut out = match self.snap.waits(h.petition) {
+            true if options == VERDICTS => vec![
+                (Choice::Verdict(Verdict::Approved, !named), "Approve"),
+                (Choice::Verdict(Verdict::Rejected, false), "Reject"),
+            ],
+            true => vec![(Choice::Send, "Send it")],
+            false => Vec::new(),
+        };
+        if options == VERDICTS && !named && !out.is_empty() {
+            out.push((
+                Choice::Verdict(Verdict::Rejected, true),
+                "Reject, and say this",
+            ));
         }
+        out.push(back);
         out.into_iter().map(|(c, w)| (c, w.to_owned())).collect()
     }
 
@@ -308,6 +324,14 @@ impl Tui {
                     && !self.answer_with(h.petition, &h.words)
                 {
                     self.held = Some(h);
+                }
+            }
+            Choice::Verdict(verdict, with) => {
+                if let Some(h) = self.held.take() {
+                    let words = with.then_some(h.words.as_str());
+                    if !self.answer_with(h.petition, &verdict.with(words)) {
+                        self.held = Some(h);
+                    }
                 }
             }
             Choice::Reword => {

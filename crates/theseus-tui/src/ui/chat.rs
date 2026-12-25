@@ -136,7 +136,7 @@ pub(super) struct Said {
     pub knot: Span<'static>,
     line: Words,
     /// It holds the choice under the cursor.
-    picked: bool,
+    pub picked: bool,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
@@ -1253,7 +1253,7 @@ impl Tui {
                 (format!(" Talk it over: {} ", self.change_name(p)), s.bold)
             }
             Prompt::Reject(p) => (format!(" ⚑ Why not: {} ", self.change_name(p)), s.red),
-            Prompt::Change(line) => (format!(" {} ", crate::genesis::label(line)), s.bold),
+            Prompt::Change(line) => (format!(" {} ", crate::genesis::question(line)), s.bold),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log

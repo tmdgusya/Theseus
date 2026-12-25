@@ -259,17 +259,58 @@ fn guarded_policy_parks_once_calls_and_follows_the_answer() {
     };
     assert!(question.contains("sh"), "{question}");
     assert_eq!(lines(), 0);
-    e.answer(petition, "approve").unwrap();
-    assert_eq!(returned(e.run(approved).unwrap()), json!("ran"));
+    // a yes in words is neither: it is not taken for a no, and the question still waits
+    for unclear in ["네 좋아요, 그렇게 해주세요", "yes", "no"] {
+        let why = e.answer(petition, unclear).unwrap_err().to_string();
+        assert!(why.contains("`approve` or `reject`"), "{why}");
+        assert_eq!(e.ledger.open_petitions().unwrap().len(), 1);
+    }
+    e.answer(petition, "approve: 네 좋아요").unwrap();
+    let RunOutcome::Done {
+        completion,
+        console,
+    } = e.run(approved).unwrap()
+    else {
+        panic!("expected it to run")
+    };
+    assert_eq!(completion, Completion::Return(json!("ran")));
+    assert!(
+        console[0].ends_with("with approve, and said: 네 좋아요"),
+        "{console:?}"
+    );
     assert_eq!(lines(), 1);
 
     let refused = launch(&e, &code, Origin::Waking);
     let RunOutcome::Parked { petition, .. } = e.run(refused).unwrap() else {
         panic!("expected to park")
     };
-    e.answer(petition, "no").unwrap();
+    e.answer(petition, "reject: 다음 주에요").unwrap();
     assert_eq!(returned(e.run(refused).unwrap()), json!("Denied"));
     assert_eq!(lines(), 1);
+    let journal = e.ledger.journal(refused).unwrap();
+    let why = journal.last().unwrap().result.as_ref().unwrap().to_string();
+    assert!(
+        why.contains("the sovereign said no") && why.contains("다음 주에요"),
+        "{why}"
+    );
+
+    // a script that asks for a verdict itself compares it with the one word
+    let code = "const a = await petition.ask({ question: 'Go?', options: ['approve', 'reject'] });\nreturn a === 'approve';";
+    let asks = launch(&e, code, Origin::Waking);
+    let RunOutcome::Parked { petition, .. } = e.run(asks).unwrap() else {
+        panic!("expected to park")
+    };
+    assert!(e.answer(petition, "네").is_err());
+    e.answer(petition, "Approve: 네, 짧게요").unwrap();
+    let RunOutcome::Done {
+        completion,
+        console,
+    } = e.run(asks).unwrap()
+    else {
+        panic!("expected it to end")
+    };
+    assert_eq!(completion, Completion::Return(json!(true)));
+    assert!(console[0].contains("네, 짧게요"), "{console:?}");
 }
 
 #[test]

@@ -40,9 +40,9 @@ use theseus_genesis::{Event, Genesis, Stage, Store};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, ModeChangeId, OfferId, Origin, PetitionId, ProposalId, Ref,
-    TaskId, answered_elsewhere,
+    TaskId, Verdict, answered_elsewhere,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, VERDICTS};
+use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{
@@ -1309,7 +1309,11 @@ impl Bridge for Helm {
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         self.heard();
         let mut engine = self.ctx.engine()?;
-        let asked = engine.ledger.petition(petition).map_err(text)?.execution;
+        let question = engine.ledger.petition(petition).map_err(text)?;
+        let yes = (question.asks_verdict() || question.options.is_empty())
+            .then(|| Verdict::said(answer).map(|(v, _)| v == Verdict::Approved))
+            .flatten();
+        let asked = question.execution;
         crate::answer(&mut engine, petition, answer).map_err(text)?;
         let next = resumption(&engine.ledger, asked)?;
         let gate = engine.ledger.dispatch_by_gate(asked).map_err(text)?;
@@ -1323,14 +1327,20 @@ impl Bridge for Helm {
         // what the dispatcher sent out goes on once the crews at sea are back
         let busy = matches!(next, Voyage::Dispatch(_)) && *lock(&self.ctx.flight) != Flight::Ashore;
         self.ctx.go(next);
-        Ok(match work {
-            Some(work) if gate.is_some() && answer != VERDICTS[0] => {
-                format!("{work} does not start.")
-            }
+        let gate = gate.is_some();
+        let comes = match work {
+            Some(work) if gate && yes != Some(true) => format!("{work} does not start."),
             Some(work) if busy => format!("{work} goes on when the crews that are out are back."),
-            Some(work) if gate.is_some() => format!("{work} starts now."),
+            Some(work) if gate => format!("{work} starts now."),
+            Some(work) if yes == Some(false) => format!("{work} goes on without it."),
             Some(work) => format!("{work} goes on."),
-            None => "Thank you. What asked goes on now.".into(),
+            None if yes == Some(false) => "What asked for it leaves it.".into(),
+            None => "What asked goes on now.".into(),
+        };
+        Ok(match yes {
+            Some(true) => format!("You approved it. {comes}"),
+            Some(false) => format!("You rejected it. {comes}"),
+            None => comes,
         })
     }
 
@@ -1478,7 +1488,9 @@ mod tests {
     use ratatui::crossterm::event::KeyCode;
     use serde_json::json;
     use theseus_ai::Keyring;
-    use theseus_host::ledger::{CAPTAIN, DispatchDecision, Ref, Status, TalkKind, TaskStatus};
+    use theseus_host::ledger::{
+        CAPTAIN, DispatchDecision, Ref, Status, TalkKind, TaskStatus, VERDICTS,
+    };
 
     use theseus_tui::{Tui, TuiOptions};
 
@@ -3168,9 +3180,24 @@ mod tests {
         assert!(asked.question.contains("“Survey the notes”"), "{asked:?}");
         assert_eq!(asked.options, VERDICTS);
         quiet(&helm);
-        let said = helm.answer_petition(PetitionId(1), "approve").unwrap();
-        assert_eq!(said, "“Survey the notes” starts now.");
+        // words are not a verdict in any language, and nothing is decided by them
+        let unclear = helm
+            .answer_petition(PetitionId(1), "네 좋아요")
+            .unwrap_err();
+        assert!(unclear.contains("`approve` or `reject`"), "{unclear}");
+        assert_eq!(ledger(d).petition(PetitionId(1)).unwrap().answer, None);
+        let said = helm
+            .answer_petition(PetitionId(1), "approve: 네 좋아요")
+            .unwrap();
+        assert_eq!(said, "You approved it. “Survey the notes” starts now.");
         quiet(&helm); // its crew asks in turn
+        let told = ledger(d)
+            .dispatches(TaskId(3))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .reason;
+        assert!(told.contains("said \"네 좋아요\""), "{told}");
 
         // The crew's own petition: its Task is the dispatcher's, so the dispatcher sails it on.
         let said = helm.answer_petition(PetitionId(2), "yes").unwrap();

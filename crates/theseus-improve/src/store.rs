@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
-use theseus_ledger::{ExecutionId, Ledger, NewExecution, PetitionId, PlankSet, Ref, content_hash};
+use theseus_ledger::{
+    ExecutionId, Ledger, NewExecution, PetitionId, PlankSet, Ref, Verdict, content_hash,
+};
 
 use crate::exam::{ExamScore, Leak};
 use crate::gate::{GateKind, GateReport, GateRun};
@@ -745,9 +747,9 @@ impl Store {
     }
 }
 
-/// The sovereign's word for yes, as the crew's dispatcher reads it.
+/// Whether the sovereign said yes.
 pub(crate) fn approves(answer: Option<&str>) -> bool {
-    answer.is_some_and(|a| a.trim().eq_ignore_ascii_case("approve"))
+    matches!(answer.and_then(Verdict::said), Some((Verdict::Approved, _)))
 }
 
 fn hull_mode(conn: &Connection) -> Result<HullMode> {
