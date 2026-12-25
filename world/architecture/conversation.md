@@ -14,29 +14,46 @@ theseus:
 
 # Conversation
 
-The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), written before the code.
+The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code.
 
 ## Rules
 
-- **Talk is not work.** Theseus answers in the built-in role `theseus`. It reads files and the Canon, and its one effect is `thread.propose`. A World may change its instructions and its model in `crew/theseus.md`, but a grant of `sh`, `fs.write`, `fs.edit`, `memo.set` or `petition.ask` is refused.
+- **Talk is not work.** Theseus answers in the built-in role `theseus`. It reads files and the Canon, and all it can do is offer: a Task with `thread.propose`, or something the bridge does with `bridge.offer`. A World may change its instructions and its model in `crew/theseus.md`, but a grant of `sh`, `fs.write`, `fs.edit`, `memo.set` or `petition.ask` is refused.
 - **The sovereign starts work.** An offer is a proposed Task. No crew sails on it, from any command, until the user starts it. "Not yet" is written down, and leaves the offer open.
+- **Typing never decides.** A card decides, and only when the user picks a button on it. "Yes, do it" is a message like any other, so the newest work offered stays on its card just above the box while the talk goes on, and Theseus says which button to pick.
 - **Every answer has a source.** A conversation is a standing Task that serves the Vision, and each answer is a Run of that Task. Budgets, the journal, resumption after a crash and the role's chain of models are the same as for any crew. `theseus why` leads from a crew's effect to its Task, to the answer that offered it, and to the message that was answered.
 - **What happened comes back.** The commit that ends offered work also writes its end into the conversation, so a crash cannot separate the two.
 - **Talking a Petition over does not answer it.** The message names the Petition, and the Petition stays open.
 - **Nothing said is lost or answered twice.** A message is in the Ledger before anything answers it. Messages are answered one at a time, in order, by one process. What a dead process left is answered the next time the bridge opens or `theseus resume` runs.
 
+## Everything the bridge does can be asked for
+
+A user who says "stop dreaming" or "show me what happened" must not be sent to a command. Theseus calls `bridge.offer({ do, with? })`, and a card appears under its answer: what will happen, what to know first, and a button that names the act beside "Not now".
+
+- **A closed table.** What can be offered is `ACTIONS` in `crates/theseus-host/src/bridge.rs`: a name, the command line it stands for, the words on the card, and what its argument must be. The model writes a name from the table, never a command. The host checks that what the argument names exists. The types the model sees are generated from the table, so one entry adds a command.
+- **Only the role that talks has it.** A World cannot grant `bridge.offer` to a crew role, and `grant: all` does not include it.
+- **No setting runs an offer.** The bridge carries one out only when the user picks it, whatever the autonomy. Otherwise a model could raise its own autonomy, or approve its own change. The cards are in tables of their own, which nothing that starts Tasks reads.
+- **On record first, and once.** The choice is in the Ledger before anything is done. The bridge then does what typing the command would do, and records what came of it. If the process dies in between, the card says that nobody knows how it went, and nothing is done again.
+- **Only what still makes sense.** An option that is so already, or whose Task is over, loses its button and says why. A later answer that offers something else takes the place of the cards before it. "Not now" closes a card; ask again to get a new one.
+- **Looking needs no choice.** Opening a view or the reason behind something changes nothing in the World, the Ledger or the way the ship runs, so there is nothing to decide, and asking twice for it would be a confirmation dialog. It opens when the answer has ended, only if the user is still in the conversation with nothing typed or picked, and `Esc` goes back. Otherwise it waits as a button.
+
+`theseus why offer/N` leads from a card to the answer that offered it and the message that asked, and says what was chosen and what came of it.
+
+An earlier conversation is never lost: `/back`, or asking for it, goes back to it. Work put off there can be started from any conversation.
+
 ## What the model is given
 
 - The World's articles and the role's instructions, as for any crew.
 - The earlier messages and answers of this conversation. The newest 240,000 bytes are kept; older ones stay in the Ledger.
-- With each message, a brief: what ended or was decided since the last one, which crews are at work, and which Petitions wait.
+- With each message, a brief: what ended or was decided since the last one, which crews are at work, which work and which Petitions wait, how the ship is set, and the conversations before this one.
+- What the bridge can do, generated from the table.
 
 ## Where it is used
 
-| | Say something | Start an offer | Put it off | Stop an answer | Begin again |
-|---|---|---|---|---|---|
-| Bridge | a plain line | `←→` and `Enter`, or `/start` | the same, or `/later` | `Esc` or `/stop` | `/new` |
-| Command line | `theseus say` | `theseus start task/N` | | `Ctrl+C` | `theseus say --new` |
+| | Say something | Start an offer | Put it off | Stop an answer | Begin again | Go back |
+|---|---|---|---|---|---|---|
+| Bridge | a plain line | `←→` and `Enter`, or `/start` | the same, or `/later` | `Esc` or `/stop` | `/new` | `/back` |
+| Command line | `theseus say` | `theseus start task/N` | | `Ctrl+C` | `theseus say --new` | |
 
 `/task <goal>` on the bridge still sets a goal without talking first.
 
@@ -44,6 +61,7 @@ A model must be configured for the role. Without one nothing is recorded, and th
 
 ## Not built
 
+- Cards on the command line. `theseus say` prints them and says to pick on the bridge.
 - A summary of what no longer fits in the window.
 - Amending an offer in place. Say what should change, and Theseus offers it again.
 - The Genesis conversation, which builds a World rather than working in one.

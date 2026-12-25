@@ -6,6 +6,7 @@
 //! the button, the command or the citation Enter acts on. What is chosen but not under the
 //! cursor sits on the surface colour.
 
+mod acts;
 mod chat;
 mod first_goal;
 mod markdown;

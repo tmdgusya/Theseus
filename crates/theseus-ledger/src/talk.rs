@@ -30,14 +30,46 @@ impl Ledger {
         Ok(id)
     }
 
-    /// The conversation opened last.
+    /// The conversation opened last: begun, or gone back to.
     pub fn conversation(&self) -> Result<Option<TaskId>> {
         Ok(self
             .conn
-            .query_row("SELECT max(task_id) FROM conversations", [], |r| {
-                r.get::<_, Option<i64>>(0)
-            })?
-            .map(TaskId))
+            .query_row(
+                "SELECT conversation FROM conversation_opens ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0).map(TaskId),
+            )
+            .optional()?)
+    }
+
+    /// Goes back to an earlier conversation, which goes on where it stopped.
+    pub fn reopen_conversation(&self, conversation: TaskId) -> Result<()> {
+        if !self.is_conversation(conversation)? {
+            return Err(Error::Invalid(format!(
+                "{conversation} is not a conversation"
+            )));
+        }
+        self.conn.execute(
+            "INSERT INTO conversation_opens (conversation) VALUES (?1)",
+            [conversation.0],
+        )?;
+        Ok(())
+    }
+
+    /// The other conversations in which something was said, the one opened last first, each with
+    /// its first message.
+    pub fn earlier_conversations(&self) -> Result<Vec<Talk>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM talk t
+             JOIN (SELECT conversation c, max(id) opened FROM conversation_opens GROUP BY c) o
+               ON o.c = t.conversation
+             WHERE t.id = (SELECT min(id) FROM talk
+                           WHERE conversation = t.conversation AND kind = 'said')
+               AND o.opened < (SELECT max(id) FROM conversation_opens)
+             ORDER BY o.opened DESC"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok(talk_row(r)))?;
+        rows.map(|r| r?).collect()
     }
 
     /// Every conversation, oldest first.

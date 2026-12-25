@@ -6,7 +6,7 @@
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
 //! a command from the box, an answer to a petition, a logbook correction) goes out through a
 //! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
-//! say about it later through [`Bridge::news`]. `/why`, `/read`, `/history` and `/help` stay in the
+//! say about it later through [`Bridge::news`]. `/why`, `/open`, `/read`, `/history` and `/help` stay in the
 //! TUI: they only read. The World's history comes from git, read on threads of its own.
 //!
 //! ```no_run
@@ -22,6 +22,7 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+mod acts;
 mod app;
 pub mod art;
 mod genesis;
@@ -45,7 +46,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use theseus_genesis::{Event as GenesisEvent, Genesis};
-use theseus_ledger::{EntryId, PetitionId, TaskId};
+use theseus_ledger::{EntryId, OfferId, PetitionId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
@@ -79,6 +80,17 @@ pub trait Bridge {
     /// The sovereign starts a Task offered in the conversation, or (`false`) not yet.
     fn decide(&mut self, _offer: TaskId, _start: bool) -> Reply {
         Err("nothing starts here".into())
+    }
+    /// The sovereign picked `option` of a card Theseus put in the conversation, or (`None`) not
+    /// now. Only their own key press comes here (ConversationActs.tla `Choose`). What came of it
+    /// shows on the card, through the ledger.
+    fn choose(&mut self, _offer: OfferId, _option: Option<usize>) -> Reply {
+        Err("nothing is done here".into())
+    }
+    /// Why a command line makes no sense now, such as switching on what is on; `None`: it can be
+    /// chosen. Asked at every poll while a card offers it.
+    fn moot(&self, _line: &str) -> Option<String> {
+        None
     }
     /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
     fn speaking(&self) -> Option<Speaking> {

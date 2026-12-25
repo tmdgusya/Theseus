@@ -531,7 +531,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."
                 ));
             }
-            (articles, history, talk::brief(&ledger, m)?)
+            (articles, history, talk::brief(setup, &ledger, m)?)
         }
         None => (
             ARTICLES.to_owned(),

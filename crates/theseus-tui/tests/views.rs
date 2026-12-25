@@ -14,8 +14,9 @@ use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
 use theseus_ledger::{
-    Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution, NewLogEntry,
-    NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
+    ActOption, Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution,
+    NewLogEntry, NewRun, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet, Ref, RunId,
+    TaskId, TaskStatus,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{begins, clock, day, moment};
@@ -29,6 +30,7 @@ enum Sent {
     Correct(EntryId, String),
     Discuss(PetitionId, String),
     Decide(TaskId, bool),
+    Choose(OfferId, Option<usize>),
     Hush,
 }
 
@@ -43,6 +45,8 @@ struct Recorder {
     /// When set, a plain line begins a first goal, kept in this ledger.
     first: Rc<RefCell<Option<PathBuf>>>,
     speaking: Rc<RefCell<Option<Speaking>>>,
+    /// A command that makes no sense now, and why.
+    moot: Rc<RefCell<Option<(String, String)>>>,
 }
 
 impl Bridge for Recorder {
@@ -85,6 +89,23 @@ impl Bridge for Recorder {
             l.decide_offer(offer, start).map_err(|e| e.to_string())?;
         }
         Ok(String::new())
+    }
+    fn choose(&mut self, offer: OfferId, option: Option<usize>) -> Reply {
+        self.sent.borrow_mut().push(Sent::Choose(offer, option));
+        if let Some(path) = self.ledger.borrow().as_ref() {
+            let l = Ledger::open(path).map_err(|e| e.to_string())?;
+            l.choose_act(offer, option).map_err(|e| e.to_string())?;
+            if option.is_some() {
+                l.act_came(offer, &Ok("it is done".into()))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(String::new())
+    }
+    fn moot(&self, line: &str) -> Option<String> {
+        let moot = self.moot.borrow();
+        let (of, why) = moot.as_ref()?;
+        (of == line).then(|| why.clone())
     }
     fn speaking(&self) -> Option<Speaking> {
         self.speaking.borrow().clone()
@@ -1380,6 +1401,28 @@ fn a_first_goal_fits_small_terminals_and_goes_on_after_a_restart() {
 
 // ── the conversation ────────────────────────────────────────────────────────────
 
+fn script() -> NewExecution {
+    NewExecution {
+        run_id: None,
+        code: "1".into(),
+        origin: Origin::Waking,
+        plank_set: PlankSet::default(),
+        role: "theseus".into(),
+        model: None,
+    }
+}
+
+fn option(line: &str, button: &str, says: &str) -> ActOption {
+    ActOption {
+        name: line.into(),
+        line: line.into(),
+        button: button.into(),
+        says: says.into(),
+        note: "What was learned stays.".into(),
+        look: line.starts_with("/open"),
+    }
+}
+
 /// A conversation written through the ledger's own API, as the engine writes it.
 struct Talk {
     l: Ledger,
@@ -1437,16 +1480,16 @@ impl Talk {
         run
     }
 
+    fn card(&self, run: RunId, options: &[ActOption]) -> OfferId {
+        let e = self
+            .l
+            .create_call_execution(run, "card", &script())
+            .unwrap();
+        self.l.offer_acts(e, 1, options).unwrap()
+    }
+
     fn offer(&self, run: RunId, call: &str, title: &str) -> TaskId {
-        let code = NewExecution {
-            run_id: None,
-            code: "1".into(),
-            origin: Origin::Waking,
-            plank_set: PlankSet::default(),
-            role: "theseus".into(),
-            model: None,
-        };
-        let e = self.l.create_call_execution(run, call, &code).unwrap();
+        let e = self.l.create_call_execution(run, call, &script()).unwrap();
         self.l
             .create_task(&NewTask {
                 title: title.into(),
@@ -1475,14 +1518,16 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     // a stray Enter starts nothing
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty());
+    // the arrows begin at the card nearest the box, here a question; the offer is before it
     // not yet: written down, and it can still be started
     h.press(KeyCode::Right);
-    h.press(KeyCode::Right);
+    h.press(KeyCode::Left);
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("you said not yet"), "{s}");
     assert!(!s.contains("Not yet"), "said once is enough:\n{s}");
     h.press(KeyCode::Right);
+    h.press(KeyCode::Left);
     assert!(h.screen().contains("Enter do it"));
     h.press(KeyCode::Enter);
     assert_eq!(
@@ -2257,4 +2302,194 @@ fn times_are_the_operators_and_the_logbooks_day_is_said_where_it_differs() {
             "{s}"
         );
     }
+}
+
+// ── what the bridge can do, offered on a card ───────────────────────────────────
+
+#[test]
+fn a_card_waits_for_a_pick_and_shrinks_to_what_came_of_it() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let stop = option("/dream off", "Stop dreaming", "Stop looking back over work");
+    let run = talk.answer(talk.say("stop that"), "I can stop it.");
+    let card = talk.card(run, std::slice::from_ref(&stop));
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("◇  Stop looking back over work"), "{s}");
+    assert!(s.contains("What was learned stays. · /dream off"), "{s}");
+    assert!(
+        s.contains(" Stop dreaming ") && s.contains(" Not now "),
+        "{s}"
+    );
+    // neither a stray Enter nor words do it
+    h.press(KeyCode::Enter);
+    h.keys("yes, do it");
+    h.press(KeyCode::Enter);
+    let typed = Sent::Submit("yes, do it".into());
+    assert_eq!(
+        h.sent.sent.borrow().as_slice(),
+        std::slice::from_ref(&typed)
+    );
+    // not now closes it
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Left);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("you said not now"), "{s}");
+    assert!(!s.contains(" Stop dreaming "), "{s}");
+
+    // several on one card, one of them so already
+    *h.sent.moot.borrow_mut() = Some(("/b".into(), "it is so already".into()));
+    let run = talk.answer(talk.say("which are there?"), "Three.");
+    let three = [
+        option("/a", "Ask me", "Ask before each task"),
+        option("/b", "Go ahead", "Start tasks by itself"),
+        option("/c", "Never ask", "Do everything"),
+    ];
+    let second = talk.card(run, &three);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Go ahead · it is so already"), "{s}");
+    // the fixture's question is nearest the box: back over Not now and Never ask
+    for _ in 0..3 {
+        h.press(KeyCode::Left);
+    }
+    h.press(KeyCode::Enter);
+    let sent = [
+        typed,
+        Sent::Choose(card, None),
+        Sent::Choose(second, Some(2)),
+    ];
+    assert_eq!(h.sent.sent.borrow().as_slice(), sent);
+    let s = h.screen();
+    assert!(
+        s.contains("◆  Do everything") && s.contains("│  it is done"),
+        "{s}"
+    );
+    assert!(!s.contains(" Ask me "), "{s}");
+}
+
+#[test]
+fn a_card_makes_way_for_a_later_one() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    for n in ["one", "two"] {
+        let run = talk.answer(talk.say(n), "Here.");
+        talk.card(run, &[option(&format!("/{n}"), n, &format!("Do {n}"))]);
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+    }
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("offered something else since"), "{s}");
+    assert!(
+        s.contains(" two    Not now ") && s.matches(" Not now ").count() == 1,
+        "{s}"
+    );
+}
+
+#[test]
+fn what_was_asked_for_opens_by_itself_unless_the_box_is_in_use() {
+    let look = [option("/open log", "Open it", "What happened, and when")];
+    for busy in [false, true] {
+        let mut h = opened(120, 50);
+        let talk = Talk::new(&h);
+        let run = talk.answer(talk.say("show me what happened"), "Here it is.");
+        h.tui.refresh();
+        talk.card(run, &look);
+        if busy {
+            h.keys("and");
+        }
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+        h.tui.refresh();
+        if busy {
+            assert_eq!(h.tui.view(), View::Chat, "a hand on the keys is not moved");
+            assert!(h.screen().contains(" Open it "));
+        } else {
+            assert_eq!(h.tui.view(), View::Log);
+            assert!(h.screen().contains("Esc goes back to the talk"));
+            h.press(KeyCode::Esc);
+            assert_eq!(h.tui.view(), View::Chat);
+            // once: it does not open again at the next look
+            talk.say("thanks");
+            h.tui.refresh();
+            assert_eq!(h.tui.view(), View::Chat);
+        }
+        assert!(h.sent.sent.borrow().is_empty(), "looking decides nothing");
+    }
+    // one left from before the bridge opened waits for a pick
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("show me"), "Here.");
+    talk.card(run, &look);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    assert_eq!(h.tui.view(), View::Chat);
+    h.press(KeyCode::Left);
+    h.press(KeyCode::Left);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.tui.view(), View::Log);
+}
+
+#[test]
+fn work_offered_stays_beside_the_box_while_the_talk_goes_on() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("What needs work?"), "The issues.");
+    let task = talk.offer(run, "c1", "Every open issue has a label");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    let run = talk.answer(
+        talk.say("yes, please fix it"),
+        "Pick Start it and I will begin.",
+    );
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("Every open issue has a label · its card is below"),
+        "{s}"
+    );
+    assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
+    assert!(
+        row_of(&s, "Pick Start it") < row_of(&s, "serves Repo hygiene"),
+        "{s}"
+    );
+    h.press(KeyCode::Left);
+    h.press(KeyCode::Left);
+    h.press(KeyCode::Left);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
+}
+
+#[test]
+fn of_a_plan_only_the_step_that_can_start_has_a_button() {
+    let mut h = opened(120, 60);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("tidy it all"), "In six steps.");
+    let mut after = Vec::new();
+    for n in 1..=6 {
+        let e = talk
+            .l
+            .create_call_execution(run, &format!("c{n}"), &script())
+            .unwrap();
+        let step = NewTask {
+            title: format!("Step {n}"),
+            serves: "goals/voyage-hygiene.md".into(),
+            status: TaskStatus::Proposed,
+            parent: Some(talk.id),
+            created_by: Some((e, 1)),
+        };
+        let orders = Orders {
+            after: after.clone(),
+            ..Orders::default()
+        };
+        after = vec![talk.l.create_task_with(&step, &orders).unwrap()];
+    }
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
+    assert!(row_of(&s, " Start it ") < row_of(&s, "comes after “Step 1”"));
+    assert!(s.contains("comes after “Step 5”"), "{s}");
 }
