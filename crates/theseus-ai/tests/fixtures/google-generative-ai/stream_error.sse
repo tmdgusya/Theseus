@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Partial"}]},"index":0}],"modelVersion":"gemini-3-test","responseId":"resp_1"}
+
+data: {"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}
+

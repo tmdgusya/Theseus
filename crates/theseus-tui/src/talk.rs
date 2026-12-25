@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use theseus_ledger::{MessageId, ModeChangeId, PetitionId, TalkKind, TaskId, TaskStatus};
 
+use crate::acts::{self, Act, State};
 use crate::reader::{collect, has_table, json, parse};
 
 /// Lines of the log shown: the newest. Older ones stay in the ledger.
@@ -31,6 +32,8 @@ pub enum What {
         about: Option<(PetitionId, String)>,
         reply: Reply,
         offers: Vec<Offer>,
+        /// What else Theseus offered in its answer: things the bridge can do.
+        acts: Vec<Act>,
     },
     /// Work offered here ended. `report`: what its crew said about it.
     Ended {
@@ -67,6 +70,8 @@ pub struct Offer {
     pub steps: usize,
     /// It started by itself, under the sovereign's standing order.
     pub by_order: bool,
+    /// The work it follows, while that is not done: it cannot start before.
+    pub follows: Option<String>,
 }
 
 impl Conversation {
@@ -83,6 +88,30 @@ impl Conversation {
             .filter(|o| o.status == TaskStatus::Proposed)
     }
 
+    /// The newest message: its line, whether its answer is settled, and what was offered in it.
+    pub fn newest(&self) -> Option<(i64, bool, &[Act])> {
+        self.lines.iter().rev().find_map(|l| match &l.what {
+            What::Said { reply, acts, .. } => {
+                Some((l.id, matches!(reply, Reply::Given { .. }), acts.as_slice()))
+            }
+            What::Ended { .. } => None,
+        })
+    }
+
+    /// Work offered and not decided whose card the talk has moved on from: the newest, which is
+    /// shown again beside the box, so that a "yes" typed there still finds its button. Not while
+    /// a newer answer has something else to choose.
+    pub fn brought_back(&self) -> Option<&Offer> {
+        let newest = self
+            .open_offers()
+            .find(|o| !o.put_off && o.follows.is_none())?;
+        let last = self.lines.last()?;
+        let there = matches!(&last.what, What::Said { offers, .. } if offers.contains(newest));
+        let (_, _, acts) = self.newest()?;
+        let other = acts.iter().any(|a| !a.look && a.state == State::Open);
+        (!there && !other).then_some(newest)
+    }
+
     pub fn last(&self) -> i64 {
         self.lines.last().map_or(0, |l| l.id)
     }
@@ -93,8 +122,14 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     if !has_table(conn, "conversations")? {
         return Ok(Conversation::default());
     }
-    let id: Option<i64> =
-        conn.query_row("SELECT max(task_id) FROM conversations", [], |r| r.get(0))?;
+    // the one opened last: begun, or gone back to
+    let last = if has_table(conn, "conversation_opens")? {
+        "SELECT conversation FROM conversation_opens
+         WHERE id = (SELECT max(id) FROM conversation_opens)"
+    } else {
+        "SELECT max(task_id) FROM conversations"
+    };
+    let id: Option<i64> = conn.query_row(last, [], |r| r.get(0)).optional()?.flatten();
     let Some(id) = id else {
         return Ok(Conversation::default());
     };
@@ -134,6 +169,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                     about: about.map(|(p, q)| (PetitionId(p), q)),
                     reply,
                     offers,
+                    acts: acts::read(conn, id)?,
                 }
             }
         };
@@ -302,7 +338,9 @@ fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
             "{RUNS} SELECT t.id, t.title, t.serves, t.role, t.status,
                EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
                (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id WHERE r.task_id = t.id),
-               EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND standing IS NOT NULL)
+               EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND standing IS NOT NULL),
+               (SELECT d.title FROM task_deps e JOIN tasks d ON d.id = e.after
+                WHERE e.task_id = t.id AND d.status <> 'done' ORDER BY d.id LIMIT 1)
              FROM tasks t WHERE t.created_by_execution IN (
                SELECT execution_id FROM run_calls WHERE run_id IN (SELECT id FROM line))
              ORDER BY t.id"
@@ -319,6 +357,7 @@ fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
                 status,
                 steps: r.get::<_, i64>(6)?.max(0) as usize,
                 by_order: r.get(7)?,
+                follows: r.get(8)?,
             })
         },
     )

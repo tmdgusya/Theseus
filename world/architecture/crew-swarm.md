@@ -25,6 +25,7 @@ As of commit `83f8488` (2026-12-19), `theseus-crew` and `theseus dispatch` build
 - Voyages: when `settle` finishes the last unfinished Task of a Voyage, it emits `CrewEvent::VoyageClosed`, and the harbor tells the keeper.
 - Settling: a Task whose last run is a dream earns no status from it. Dispatch never settles the standing Task "Tend Theseus".
 - Built differently: the concurrency limit is the `--max` option, not a Ledger budget. Budgets cap spend per day, per Task and per run (`[budget]` in the configuration). There is no Voyage budget. A crew's briefing holds its Task, the Goal it serves, the Thread up to the Vision, its parent, and its dependencies with their reports. Related Principles and Index search are not in it.
+- The Shipwright may ask the user (`petition.ask`). It meets choices that only the user can make, such as the number of columns in a table. Its instructions tell it to look first and to ask only what it cannot find out.
 - Not built: a failed Task does not record an Observation, the Navigator does not replan, and a repeated failure does not raise a Petition. Proposals stop at the Ledger, because no Captain Inscribe runs yet.
 
 ## Principles

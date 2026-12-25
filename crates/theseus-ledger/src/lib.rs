@@ -4,6 +4,7 @@
 //! knows the write is durable (WAL, `synchronous = FULL`). Append-only rules live in the schema
 //! as triggers.
 
+mod acts;
 mod mode;
 mod spend;
 mod talk;
@@ -23,13 +24,15 @@ pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
     include_str!("schema_v6.sql"),
+    include_str!("schema_v7.sql"),
+    include_str!("schema_v8.sql"),
 ];
 
 #[derive(Debug)]
@@ -285,20 +288,26 @@ impl Ledger {
     /// Opens a petition for call `seq` and parks the execution, in one transaction. With
     /// `intent`, the call's journal intent commits in the same transaction (a `park`-grade call);
     /// without, the call has not been journaled (a policy asked before letting it run).
+    /// `options`: the answers it offers; none, or at least two.
     pub fn park(
         &self,
         id: ExecutionId,
         seq: Seq,
         question: &str,
         intent: Option<(&CallKey, Grade)>,
+        options: &[String],
     ) -> Result<PetitionId> {
+        let options_json = match options {
+            [] => None,
+            some => Some(serde_json::to_string(some)?),
+        };
         let tx = self.write()?;
         if let Some((key, grade)) = intent {
             insert_intent(&tx, id, seq, key, grade)?;
         }
         tx.execute(
-            "INSERT INTO petitions (execution_id, seq, question) VALUES (?1, ?2, ?3)",
-            params![id.0, seq, question],
+            "INSERT INTO petitions (execution_id, seq, question, options) VALUES (?1, ?2, ?3, ?4)",
+            params![id.0, seq, question, options_json],
         )?;
         let petition = PetitionId(tx.last_insert_rowid());
         let n = tx.execute(
@@ -364,7 +373,7 @@ impl Ledger {
     /// Petitions still waiting for the sovereign, oldest first.
     pub fn open_petitions(&self) -> Result<Vec<Petition>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
+            "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
              WHERE answer IS NULL ORDER BY id",
         )?;
         let rows = stmt.query_map([], petition_row)?;
@@ -378,7 +387,7 @@ impl Ledger {
     pub fn petition_at(&self, id: ExecutionId, seq: Seq) -> Result<Option<Petition>> {
         self.conn
             .query_row(
-                "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
+                "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
                  WHERE execution_id = ?1 AND seq = ?2",
                 params![id.0, seq],
                 petition_row,
@@ -1111,7 +1120,7 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
 
 fn petition_by_id(conn: &Connection, id: PetitionId) -> Result<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions WHERE id = ?1",
+        "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions WHERE id = ?1",
         [id.0],
         petition_row,
     )
@@ -1127,6 +1136,16 @@ fn petition_row(row: &Row) -> rusqlite::Result<Petition> {
         question: row.get(3)?,
         answer: row.get(4)?,
         answered_at: row.get(5)?,
+        options: match row.get::<_, Option<String>>(6)? {
+            Some(json) => serde_json::from_str(&json).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?,
+            None => Vec::new(),
+        },
     })
 }
 

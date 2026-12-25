@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use theseus_crew::Failure;
+use theseus_host::bridge::OFFER;
 use theseus_host::canon::{Canon, ThreadEnd};
 use theseus_host::ledger::{
-    ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task,
+    ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task,
 };
 
 use crate::budget;
@@ -136,6 +137,39 @@ impl Why<'_> {
         Ok(())
     }
 
+    /// A card this call put in the conversation: what it offered, what the sovereign decided and
+    /// what came of it.
+    fn card(&mut self, card: &ActOffer, depth: usize) {
+        let words: Vec<String> = card
+            .options
+            .iter()
+            .map(|o| format!("“{}” ({})", o.button, o.line))
+            .collect();
+        self.field(
+            depth,
+            "card",
+            format!("{} · {}", card.id, words.join(" or ")),
+        );
+        let decided = match (&card.choice, card.chosen()) {
+            _ if card.look => "nothing to decide: it only shows something".to_owned(),
+            (None, _) => "not decided".into(),
+            (Some(c), None) => format!("you said not now at {}", c.at),
+            (Some(c), Some(o)) => format!("you chose “{}” ({}) at {}", o.button, o.line, c.at),
+        };
+        self.field(depth, "decided", decided);
+        if card.chosen().is_some() {
+            let came = match card.choice.as_ref().and_then(|c| c.came.as_ref()) {
+                Some(Ok(said)) if said.is_empty() => "done".to_owned(),
+                Some(Ok(said)) => said.clone(),
+                Some(Err(why)) => format!("refused or failed: {why}"),
+                None => {
+                    "not known: the process ended before it was told; it is not done again".into()
+                }
+            };
+            self.field(depth, "result", came);
+        }
+    }
+
     fn execution(
         &mut self,
         id: ExecutionId,
@@ -149,6 +183,9 @@ impl Why<'_> {
                     format!("{id}#{seq} · {} · {} · {}", j.key.name, j.grade, j.state),
                 ),
                 None => self.line(depth, format!("{id}#{seq} · not in the journal")),
+            }
+            if let Some(card) = self.ledger.act_offer_at(id, seq).map_err(err)? {
+                self.card(&card, depth);
             }
         }
         if !self.seen.insert(id.to_string()) {
@@ -193,6 +230,13 @@ impl Why<'_> {
             self.field(depth, "rigging", lineage.trim_end());
         }
         let journal = self.ledger.journal(id).map_err(err)?;
+        if seq.is_none() {
+            for j in journal.iter().filter(|j| j.key.name == OFFER) {
+                if let Some(card) = self.ledger.act_offer_at(id, j.seq).map_err(err)? {
+                    self.card(&card, depth);
+                }
+            }
+        }
         let calls: Vec<String> = journal
             .iter()
             .map(|j| {

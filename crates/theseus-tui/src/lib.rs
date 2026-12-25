@@ -6,8 +6,10 @@
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
 //! a command from the box, an answer to a petition, a logbook correction) goes out through a
 //! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
-//! say about it later through [`Bridge::news`]. `/why`, `/read`, `/history` and `/help` stay in the
-//! TUI: they only read. The World's history comes from git, read on threads of its own.
+//! say about it later through [`Bridge::news`]. `/why`, `/open`, `/read`, `/history` and `/help`
+//! stay in the TUI: they only read. The World's history comes from git, read on threads of its
+//! own. `/models` is a flow of its own (`spec/Connect.tla`): the TUI walks it over the
+//! [`Roster`] the bridge hands it, and the bridge signs in, stores keys and names models.
 //!
 //! ```no_run
 //! # use theseus_tui::{Bridge, Reply, TuiOptions};
@@ -22,14 +24,18 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+mod acts;
 mod app;
 pub mod art;
+mod connect;
 mod genesis;
 mod git;
 mod globe;
 mod mode;
 mod model;
+mod questions;
 mod reader;
+mod roster;
 mod sheet;
 mod story;
 mod talk;
@@ -38,17 +44,21 @@ mod why;
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use theseus_genesis::{Event as GenesisEvent, Genesis};
-use theseus_ledger::{EntryId, Mode, PetitionId, TaskId};
+use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
+pub use connect::{Heard, Job, Question};
+pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
@@ -68,8 +78,8 @@ pub struct Speaking {
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A message, or a slash command the TUI does not answer itself. A message the engine took
-    /// shows in the conversation through the ledger, and so does its answer.
+    /// A message, or a slash command the TUI does not answer itself (`/models` is one it does). A
+    /// message the engine took shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
     /// The sovereign talks an open petition over. It is a message like any other: the petition
     /// stays open.
@@ -79,6 +89,17 @@ pub trait Bridge {
     /// The sovereign starts a Task offered in the conversation, or (`false`) not yet.
     fn decide(&mut self, _offer: TaskId, _start: bool) -> Reply {
         Err("nothing starts here".into())
+    }
+    /// The sovereign picked `option` of a card Theseus put in the conversation, or (`None`) not
+    /// now. Only their own key press comes here (ConversationActs.tla `Choose`). What came of it
+    /// shows on the card, through the ledger.
+    fn choose(&mut self, _offer: OfferId, _option: Option<usize>) -> Reply {
+        Err("nothing is done here".into())
+    }
+    /// Why a command line makes no sense now, such as switching on what is on; `None`: it can be
+    /// chosen. Asked at every poll while a card offers it.
+    fn moot(&self, _line: &str) -> Option<String> {
+        None
     }
     /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
     fn speaking(&self) -> Option<Speaking> {
@@ -138,6 +159,34 @@ pub trait Bridge {
     /// then asks once more.
     fn at_sea(&self) -> usize {
         0
+    }
+    /// The models as they stand, if that changed since the last call. Asked at every poll.
+    fn roster(&mut self) -> Option<Arc<Roster>> {
+        None
+    }
+    /// What the background jobs below have to say since the last call, oldest first. A job's last
+    /// word is `SignInEnded` or `KeyStored`, and the roster shows its outcome by then.
+    fn heard(&mut self) -> Vec<(Job, Heard)> {
+        Vec::new()
+    }
+    /// Signs in to `provider` in the background.
+    fn sign_in(&mut self, _job: Job, _provider: &str) {}
+    /// Answers what `job` last asked.
+    fn answer(&mut self, _job: Job, _answer: Hidden) {}
+    /// Stores a key for `provider` in the background, with the settings that belong to it.
+    fn store_key(
+        &mut self,
+        _job: Job,
+        _provider: &str,
+        _key: Hidden,
+        _settings: Vec<(String, String)>,
+    ) {
+    }
+    /// Stops `job`. It may still be heard of, and what a provider has already granted is kept.
+    fn cancel(&mut self, _job: Job) {}
+    /// Lets `alias` name `model` (`provider/id`), if its provider can be called right now.
+    fn set_alias(&mut self, _alias: &str, _model: &str) -> Reply {
+        Err("this bridge names no models".into())
     }
 }
 
@@ -215,4 +264,31 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::try_restore()?;
     result
+}
+
+/// Reads a line from the terminal without showing it. `None`: Ctrl-C, Ctrl-D or Esc.
+pub fn read_hidden() -> io::Result<Option<String>> {
+    enable_raw_mode()?;
+    let mut line = connect::Typed::default();
+    let read = loop {
+        let key = match event::read() {
+            Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => key,
+            Ok(_) => continue,
+            Err(e) => break Err(e),
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Enter => break Ok(Some(line.text)),
+            KeyCode::Esc | KeyCode::Char('c' | 'd') if ctrl || key.code == KeyCode::Esc => {
+                break Ok(None);
+            }
+            KeyCode::Char(_) if ctrl => {}
+            code => {
+                line.edit(code);
+            }
+        }
+    };
+    disable_raw_mode()?;
+    eprintln!();
+    read
 }

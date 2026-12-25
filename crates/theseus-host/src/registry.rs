@@ -9,7 +9,7 @@ use theseus_canon::Canon;
 use theseus_ledger::{Execution, Grade, Ledger, Seq};
 use theseus_script::ScriptError;
 
-use crate::effects;
+use crate::{bridge, effects};
 
 /// What a handler may touch: the ledger, the Canon (when the engine reads a World), and which
 /// call it is.
@@ -129,6 +129,11 @@ pub static REGISTRY: &[HostFn] = &[
         kind: Kind::Effect(Fixed(Safe), effects::thread_propose),
     },
     HostFn {
+        name: bridge::OFFER,
+        sig: Some("(what: Action | Action[]): Promise<string>"),
+        kind: Kind::Effect(Fixed(Safe), bridge::offer),
+    },
+    HostFn {
         name: "fs.read",
         sig: Some("(path: string): Promise<string>"),
         kind: Kind::Effect(Fixed(Pure), effects::fs_read),
@@ -167,7 +172,7 @@ pub static REGISTRY: &[HostFn] = &[
     },
     HostFn {
         name: "petition.ask",
-        sig: Some("(p: { question: string }): Promise<string>"),
+        sig: Some("(p: { question: string; options?: string[] }): Promise<string>"),
         kind: Kind::Park,
     },
     HostFn {
@@ -223,7 +228,8 @@ pub fn host_functions() -> impl Iterator<Item = &'static str> {
     REGISTRY.iter().filter(|f| !f.is_shim()).map(|f| f.name)
 }
 
-/// Which declared host functions an execution may call. The shims behind JS builtins and
+/// Which declared host functions an execution may call; `All` is every one but [`bridge::OFFER`],
+/// which has to be named. The shims behind JS builtins and
 /// `report` (charter article 5: an execution ends only by reporting) are always allowed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Grant {
@@ -240,7 +246,8 @@ impl Grant {
         f.is_shim()
             || matches!(f.kind, Kind::Report)
             || match self {
-                Grant::All => true,
+                // offering a choice belongs to the one who talks with the sovereign
+                Grant::All => f.name != bridge::OFFER,
                 Grant::Only(names) => names.contains(f.name),
             }
     }
@@ -258,7 +265,8 @@ impl Grant {
 const PREAMBLE: &str = "\
 // Theseus host API. Every call is journaled; the comment after each function is its effect grade.
 // pure: a read. safe: idempotent. once: never repeated after a crash; you get an `Interrupted` error
-// instead and decide. park: the execution waits for the sovereign.
+// instead and decide. park: the execution waits for the sovereign, who may pick one of the 2 to 6 short
+// `options` of a question, or write another answer; either comes back as text.
 type Ref = string; // \"exec/12\", \"exec/12#3\", \"petition/4\", \"log/7\"
 type EntryId = number;
 // Log text may hold `{ref.field}` placeholders, e.g. `{exec/12.status}`; the engine fills them from
@@ -290,6 +298,9 @@ pub fn host_api_hash(grant: &Grant) -> String {
 /// The declarations shown to the model: only what `grant` binds.
 pub fn declarations(grant: &Grant) -> String {
     let mut out = String::from(PREAMBLE);
+    if matches!(grant, Grant::Only(names) if names.contains(bridge::OFFER)) {
+        out.push_str(&bridge::declarations());
+    }
     let mut namespace: Option<&str> = None;
     for f in REGISTRY.iter().filter(|f| !f.is_shim() && grant.allows(f)) {
         let sig = f.sig.unwrap_or_default();

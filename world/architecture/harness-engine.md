@@ -26,12 +26,14 @@ The model thinks, the script shows the plan, and the journal remembers what happ
 As of commit `2d68708` (2026-12-19), `theseus-ai`, `theseus-loop`, `theseus-script`, `theseus-host`, `theseus-ledger`, `theseus-canon` and `theseus-crew` are built. These parts differ from the text below:
 
 - §1 Crates: there is no `theseus-captain`. The build adds `theseus-dream`, `theseus-fantasy`, `theseus-improve` and `theseus-night` for the night. The binary depends on `ai`, `crew`, `fantasy`, `host`, `loop` and `tui`.
-- §2.1 Catalog: the Apis are `anthropic-messages`, `openai-completions` and `mock`. The catalog is TOML: a bundled layer of providers with no models, under the user's `~/.config/theseus/models.toml`. There is no JSON catalog from models.dev and no `refresh()`. Credentials come from an environment variable or a key in the catalog. There is no OS keyring.
+- §2.1 Catalog (2026-12-25): eleven Apis and `mock`: `anthropic-messages`, `openai-completions`, `openai-responses`, `azure-openai-responses`, `openai-codex-responses`, `google-generative-ai`, `google-vertex`, `google-interactions`, `bedrock-converse-stream`, `mistral-conversations` and `pi-messages`. The models are imported from pi ([Decision](../decisions/2026-12-25-every-model-pi-speaks-to.md)). There is no `refresh()` for dynamic providers.
+- §2.4 Options: there is no `cache` policy and no `tool_strict`. `session` names the conversation for hosts that keep one on the same server. Where a cache has to be asked for (Claude, on Anthropic, Bedrock and OpenRouter), a request with a session asks for it; one without does not, because writing a cache costs extra.
+- §2.7 Cost: always estimated from catalog prices, with their tiers for long inputs. A cost the provider reports is not read.
 - §0 and §4.5 Budget: budgets are not a `Deny` policy on every host call. The loop checks the meter between turns and ends the run with a budget stop (§2.7). Scripts read `budget.remaining()`.
 - §3.4 Session tree: each run's session is one linear chain, because a trigger refuses an entry whose parent is not the run's last entry. A retry on the next model is a new run of the same Task.
 - §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task` and `propose`; `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
 - §4.5 Policies: `Yolo` is the default and `Sovereign` parks a `canon.propose` that touches the Philosophy or the Vision. `Guarded` exists, but no option or setting selects it.
-- §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator and the generic `crew` role have `petition.ask`.
+- §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator, the Shipwright and the generic `crew` role have `petition.ask`. It takes `{ question, options? }`, with two to six short options the user can pick from.
 - §6 Run modes: there is no `theseus rpc`. `--print` and `--json` are options of `run`, `dispatch` and `resume`. A bare `theseus` on a terminal opens the TUI in the same process as the engine.
 
 ## 0. Design rules derived from the Philosophy
@@ -118,7 +120,7 @@ pub struct Model {
 }
 ```
 
-- **Catalog**: a JSON file bundled at build time (generated from public metadata such as models.dev), with the user's `~/.config/theseus/models.toml` overrides layered on top. `refresh()` updates dynamic providers (Ollama's `/api/tags`, etc.).
+- **Catalog**: a JSON file bundled at build time (imported from pi by `scripts/import-pi-catalog.py`), under how each provider is keyed (`providers.toml`), under the user's `~/.config/theseus/models.toml`. Each layer patches the one before key by key. `refresh()` updates dynamic providers (Ollama's `/api/tags`, etc.).
 - **Model alias**: the upper layers of Theseus speak in aliases instead of concrete model IDs (`captain`, `deep`, `fast`, `cheap`, `vision`).
   The alias → `provider/model` mapping lives in config. Switching vendors takes one line of config.
 
@@ -210,7 +212,8 @@ The cache hit rate also depends on this invariant.
 
 ### 2.7 Auth, usage, cost
 
-- The provider owns auth. Order: `CredentialStore` (OS keyring) → environment variables → ambient (local providers need no auth). OAuth subscription providers plug into the same trait.
+- **The keyring owns auth**, by the rules of [`Connection.tla`](../../spec/Connection.tla). A credential stored in `~/.config/theseus/auth.json` (mode 0600: an API key with its settings, or a sign-in) owns its provider. Only when nothing is stored does the environment count: key variables, then AWS profiles or Google's default credentials.
+- A sign-in's token is refreshed five minutes before it expires, under a lock all processes share, because a refresh token works once. Whoever gets the lock looks again first. Once an exchange has started it is finished and stored even if the run is aborted. A failed refresh is an error, never a reason to try the environment.
 - `Usage { input, output, cache_read, cache_write, cost: Cost, cost_source: Reported | Estimated }`.
   If the provider reports cost, that value is used; otherwise it is estimated from catalog prices. The budget hook uses this value.
 - **Metering.** Every model request that goes out is one append-only `spend` row in the Ledger, written by whoever made it: the loop's `Meter` for a run's turn (answered, failed or aborted), the caller of a host call such as a dream's `model.ask`. The Ledger stamps origin and role from the run or execution, so spend is attributed run → Task, origin, role and the model that answered. Cost is recorded only when the model has a price; otherwise it is unknown, not zero.

@@ -4,9 +4,12 @@
 //! and a settled concept carries no mark. Reverse video is the cursor and nothing else; what is
 //! chosen but not under the cursor sits on the surface colour.
 
+mod acts;
 mod chat;
 mod first_goal;
 mod markdown;
+mod models;
+mod question;
 mod sheet;
 
 use ratatui::Frame;
@@ -19,7 +22,7 @@ use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
-    self, ANSWERS, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
+    self, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
 };
 use crate::art::{self, Ink};
 use crate::model::{self, Item, Node, ThreadRow, WorldRow};
@@ -194,9 +197,14 @@ fn divider(buf: &mut Buffer, area: Rect, x: u16, s: Sty) {
 /// Draws `rows` into `area`, scrolled so the marked rows show. Marked rows take `mark`, and a
 /// red glyph keeps its red under it.
 fn list(buf: &mut Buffer, area: Rect, rows: &[Row], mark: Style, s: Sty) {
+    list_with(buf, area, rows, 0, mark, s);
+}
+
+/// The same, with the `below` rows under the marked ones in sight too.
+fn list_with(buf: &mut Buffer, area: Rect, rows: &[Row], below: usize, mark: Style, s: Sty) {
     let h = usize::from(area.height);
     let at = rows.iter().position(|(_, m)| *m).unwrap_or(0);
-    let end = rows.iter().rposition(|(_, m)| *m).unwrap_or(at);
+    let end = rows.iter().rposition(|(_, m)| *m).unwrap_or(at) + below;
     let mut top = at.saturating_sub(h.saturating_sub(1).min(h * 2 / 3));
     if end >= top + h {
         top = (end + 1).saturating_sub(h).min(at);
@@ -372,7 +380,9 @@ impl Tui {
             height: 1,
             ..area
         };
-        let cursor = if self.at_home() {
+        let cursor = if self.connect.is_open() {
+            self.models(buf, area, s)
+        } else if self.at_home() {
             self.home(buf, area, s)
         } else {
             let bh = self.box_height(area);
@@ -958,15 +968,30 @@ impl Tui {
                 false,
             ));
         }
+        let mut below = 0;
         for p in &open {
             let here = sel == Some(DeckKey::Petition(p.id));
+            let choices = if here {
+                self.deck_choice_rows(p.id, w, s)
+            } else {
+                Vec::new()
+            };
+            below = below.max(choices.len());
             let gutter = self
                 .mark(Fresh::Petition(p.id))
                 .map_or_else(|| " ".to_owned(), String::from);
-            for (k, text) in wrap(&p.question, w.saturating_sub(3))
-                .into_iter()
-                .enumerate()
-            {
+            let mut question = wrap(&p.question, w.saturating_sub(3));
+            // on a small screen the choices stay in sight, and the end of a long question gives way
+            let room = usize::from(area.height)
+                .saturating_sub(choices.len())
+                .max(1);
+            if here && question.len() > room {
+                question.truncate(room);
+                if let Some(last) = question.last_mut() {
+                    *last = format!("{} … F1 shows all", fit(last, w.saturating_sub(18)));
+                }
+            }
+            for (k, text) in question.into_iter().enumerate() {
                 let mut line = if k == 0 {
                     vec![span(gutter.clone(), s.base), span("⚑ ", s.red)]
                 } else {
@@ -975,18 +1000,7 @@ impl Tui {
                 line.push(span(text, s.base));
                 rows.push((Line::from(line), here));
             }
-            if here {
-                let mut line = vec![span("  ", s.base)];
-                for (i, word) in ANSWERS.iter().enumerate() {
-                    let style = if i == self.answer {
-                        self.cursor(s)
-                    } else {
-                        s.dim
-                    };
-                    line.push(span(format!(" {word} "), style));
-                }
-                rows.push((Line::from(line), false));
-            }
+            rows.extend(choices.into_iter().map(|line| (line, false)));
         }
         for p in &receipts {
             let text = format!(
@@ -1025,7 +1039,7 @@ impl Tui {
                     .map(|l| (l, here)),
             );
         }
-        list(buf, left, &rows, self.cursor(s), s);
+        list_with(buf, left, &rows, below, self.cursor(s), s);
         let rw = usize::from(right.width);
         let out = match sel {
             Some(DeckKey::Petition(p)) => self.petition_pane(p, rw, s),
@@ -1172,17 +1186,12 @@ impl Tui {
             .execs
             .iter()
             .find(|e| e.id == p.execution)
-            .map_or_else(|| p.execution.to_string(), |e| e.role.clone());
-        let mut out: Vec<Line<'static>> = wrap(&format!("{id} · asked by {asker}"), w)
+            .map_or_else(|| "crew".to_owned(), |e| e.role.clone());
+        let mut out: Vec<Line<'static>> = wrap(&format!("The {asker} asks"), w)
             .into_iter()
             .map(|l| Line::from(span(l, s.dim)))
             .collect();
-        let task = self
-            .snap
-            .exec_task
-            .get(&p.execution)
-            .and_then(|t| self.snap.task(*t));
-        if let Some(t) = task {
+        if let Some(t) = self.snap.work_of(id) {
             out.extend(
                 wrap(&format!("for {}", t.title), w)
                     .into_iter()
@@ -1191,7 +1200,10 @@ impl Tui {
         }
         out.extend(
             wrap(
-                &format!("{}#{} waits until you answer", p.execution, p.seq),
+                &format!(
+                    "It waits until you answer · {id} · {}#{}",
+                    p.execution, p.seq
+                ),
                 w,
             )
             .into_iter()
@@ -1453,12 +1465,15 @@ impl Tui {
 
     /// The keys that do something right now, where the cursor is.
     fn keys(&self) -> Vec<(String, String)> {
+        if self.connect.is_open() {
+            return self.models_keys();
+        }
         if !self.commands().is_empty() {
             return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", "clear")]);
         }
         if self.typing() {
             return pairs(match self.console.prompt {
-                Prompt::Say if self.console.input.starts_with('/') => {
+                Prompt::Say if self.console.line.text.starts_with('/') => {
                     &[("Enter", "run"), ("Esc", "clear")]
                 }
                 Prompt::Change(_) => &[("Enter", "put it on the card"), ("Esc", "set aside")],
@@ -1467,9 +1482,10 @@ impl Tui {
                 }
                 Prompt::Say => &[("Enter", "send"), ("Esc", "clear")],
                 Prompt::Discuss(_) => &[("Enter", "send · it stays open"), ("Esc", "set aside")],
-                Prompt::Answer(_) => {
-                    &[("Enter", "send · an answer is final"), ("Esc", "set aside")]
-                }
+                Prompt::Answer(_) => &[
+                    ("Enter", "read it once more, then send"),
+                    ("Esc", "set aside"),
+                ],
                 Prompt::Correct(_) => &[
                     ("Enter", "append a correction · the entry stays as written"),
                     ("Esc", "set aside"),
@@ -1488,6 +1504,11 @@ impl Tui {
             }
             View::Chat => {
                 let mut out = match self.chat.pick {
+                    Some(Choice::Reply(..) | Choice::Send) => pairs(&[
+                        ("←→", "choose"),
+                        ("Enter", "answer · it is final"),
+                        ("Esc", "leave it"),
+                    ]),
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
                     None if self.speaking.is_some() => pairs(&[("Esc", "stop"), ("/", "commands")]),
                     None => pairs(&[("Enter", "send"), ("/", "commands")]),
@@ -1497,9 +1518,6 @@ impl Tui {
                 }
                 if self.chat.rows > self.chat.height {
                     out.extend(pairs(&[("↑↓", "scroll")]));
-                }
-                if self.snap.open_petitions().next().is_some() {
-                    out.extend(pairs(&[("F4", "answer ⚑")]));
                 }
                 out
             }
@@ -1551,8 +1569,12 @@ impl Tui {
                     .filter(|k| keys.contains(k))
                     .or_else(|| keys.first().copied());
                 match sel {
-                    Some(DeckKey::Petition(_)) => {
-                        let enter = ANSWERS[self.answer];
+                    Some(DeckKey::Petition(p)) => {
+                        let enter = match self.deck_choices(p).get(self.answer) {
+                            Some((Choice::Why(_), _)) => "why",
+                            Some((Choice::Reply(..), _)) => "answer · it is final",
+                            _ => "write",
+                        };
                         pairs(&[("↑↓", "move"), ("←→", "answer"), ("Enter", enter)])
                     }
                     Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move"), ("Enter", "read why")]),
@@ -1602,7 +1624,12 @@ impl Tui {
             return;
         }
         let left = keys_line(&self.keys(), s);
-        let right = keys_line(&pairs(&[("Tab", "views"), ("Ctrl+C", "quit")]), s);
+        let views = if self.connect.is_open() {
+            "F1-F5"
+        } else {
+            "Tab"
+        };
+        let right = keys_line(&pairs(&[(views, "views"), ("Ctrl+C", "quit")]), s);
         let lw: usize = left.iter().map(|sp| width(&sp.content)).sum();
         let rw: usize = right.iter().map(|sp| width(&sp.content)).sum();
         if lw + rw + 2 <= w {

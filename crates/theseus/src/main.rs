@@ -1,12 +1,14 @@
 mod autonomy;
 mod budget;
 mod config;
+mod connect;
 mod helm;
 mod keep;
 mod logbook;
 mod print;
 mod ship;
 mod why;
+mod words;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -25,8 +27,8 @@ use theseus_crew::{CancellationToken, Crew, DispatchOptions, Observer, Order, Se
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    Autonomy, EntryId, ExecutionId, Ledger, Mode, Origin, PetitionId, PlankSet, Ref, RunId, Seq,
-    Status, TaskId,
+    Autonomy, EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, PlankSet, Ref,
+    RunId, Seq, Status, TaskId,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
@@ -179,7 +181,7 @@ enum Command {
     Answer { petition: String, text: String },
     /// List the petitions waiting for the sovereign.
     Petitions,
-    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N or log/N; or a plank
+    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N, log/N or offer/N; or a plank
     /// the night applied, `<plank>@v<N>` (such as procedure/guard@v1), back to the waking runs
     /// that motivated it.
     Why { target: String },
@@ -221,6 +223,8 @@ enum Command {
         #[command(subcommand)]
         action: DreamAction,
     },
+    #[command(flatten)]
+    Connect(connect::cli::Command),
 }
 
 #[derive(Subcommand)]
@@ -285,6 +289,16 @@ enum LogAction {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
+    // Connecting a model needs no ship, and lays none down.
+    if let Some(Command::Connect(command)) = cli.command {
+        return match connect::cli::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("theseus: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     cli.found = cli.world_arg.is_none() && cli.db_arg.is_none();
     let berth = ship::locate(cli.world_arg.take(), cli.db_arg.take())
         .and_then(|berth| cli.enter(berth.project.as_deref()).map(|()| berth));
@@ -358,7 +372,9 @@ impl Cli {
 fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<ExitCode>, String> {
     let nothing = format!("nothing has been started in {project} yet");
     match command {
-        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } => Ok(None),
+        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } | Command::Connect(_) => {
+            Ok(None)
+        }
         Command::Run { .. } | Command::Say { .. } | Command::Watch { .. } => {
             if theseus_genesis::Ship::is_blank(world) {
                 return Err(format!(
@@ -487,6 +503,8 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         planks,
         observer,
         harbor: None,
+        standing: None,
+        reach: None,
         cancel: CancellationToken::new(),
     }
 }
@@ -583,7 +601,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             output,
         } => {
             let show = output.show(false);
-            let setup = setup(&cli.db, models, observer(&sink, Show::Nothing));
+            let setup = connected(setup(&cli.db, models, observer(&sink, Show::Nothing)));
             let model = model.as_deref();
             talk::ready(&setup, &cli.world, model)?;
             let conversation = if new {
@@ -624,7 +642,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .map_err(|_| format!("not a Task: {task:?}"))?,
             );
             let show = output.show(false);
-            let setup = setup(&cli.db, models, observer(&sink, show));
+            let setup = connected(setup(&cli.db, models, observer(&sink, show)));
             talk::start_offer(&setup, &cli.world, id, model.as_deref())?;
             let exit =
                 runtime.block_on(talk::sail_offer(&setup, &cli.world, id, model.as_deref()))?;
@@ -781,6 +799,9 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     "{} · {}#{}{task}\n    {}",
                     p.id, p.execution, p.seq, p.question
                 );
+                if !p.options.is_empty() {
+                    println!("    options: {}", p.options.join(" | "));
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -789,12 +810,21 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 print!("{}", theseus_night::lineage(&cli.db, name, version)?);
                 return Ok(ExitCode::SUCCESS);
             }
+            let ledger = Ledger::open(&cli.db)?;
+            // a card leads to the call that offered it
+            let card = target.strip_prefix("offer/").and_then(|n| n.parse().ok());
+            let target = match card {
+                Some(n) => {
+                    let card = ledger.act_offer(OfferId(n))?;
+                    Ref::Call(card.execution, card.seq).to_string()
+                }
+                None => target,
+            };
             let target: Ref = target.parse().map_err(|e| {
                 format!(
                     "{target}: {e}; or name a plank as <plank>@v<N>, such as procedure/guard@v1"
                 )
             })?;
-            let ledger = Ledger::open(&cli.db)?;
             print!("{}", why::why(&ledger, &cli.db, &cli.world, target)?);
             Ok(ExitCode::SUCCESS)
         }
@@ -865,7 +895,12 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::Connect(command) => {
+            connect::cli::run(command)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Tui(args) => {
+            let connector = connect::Connector::new(args.models.catalog.as_deref());
             let ship = ship(args.models.catalog.clone());
             let autonomy = autonomy::Standing::open(args.autonomy, &config)?;
             autonomy.record(&cli.db)?;
@@ -888,6 +923,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     max: args.max,
                     autonomy,
                 },
+                connector,
             )
             .keep(ship, keeping)
             .take_up();
@@ -907,6 +943,16 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+/// `setup`, which records nothing for a model that cannot be called and names the command that
+/// connects it.
+fn connected(setup: Setup) -> Setup {
+    let connector = Arc::new(connect::Connector::new(setup.catalog.as_deref()));
+    Setup {
+        reach: Some(connector.reach(connect::Trouble::on_the_command_line)),
+        ..setup
     }
 }
 

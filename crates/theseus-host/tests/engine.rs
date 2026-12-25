@@ -355,6 +355,32 @@ fn only_granted_functions_are_declared_and_an_ungranted_call_is_refused_in_the_j
 }
 
 #[test]
+fn a_question_carries_its_options_and_refuses_ones_that_cannot_be_buttons() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let id = launch(
+        &e,
+        "const bad = [];\n\
+         for (const options of [['8'], ['8', ' 8 '], ['8', ''], ['8', 'two\\nlines'], ['8', 9], '8 or 9']) {\n\
+           try { await petition.ask({ question: '8 or 9?', options } as any); bad.push('asked'); }\n\
+           catch (e: any) { bad.push(e.name); }\n\
+         }\n\
+         const a = await petition.ask({ question: '8 or 9?', options: ['8', '9'] });\n\
+         return [a, ...bad];",
+        Origin::Waking,
+    );
+    let RunOutcome::Parked { petition, .. } = e.run(id).unwrap() else {
+        panic!("it should wait");
+    };
+    assert_eq!(e.ledger.petition(petition).unwrap().options, ["8", "9"]);
+    // an answer of the sovereign's own is as good as an option
+    e.answer(petition, "10").unwrap();
+    let mut told = vec![json!("10")];
+    told.extend(std::iter::repeat_n(json!("TypeError"), 6));
+    assert_eq!(returned(e.run(id).unwrap()), json!(told));
+}
+
+#[test]
 fn full_declarations_carry_every_grade() {
     let dir = tempfile::tempdir().unwrap();
     let dts = engine(dir.path()).declarations();
@@ -363,7 +389,7 @@ fn full_declarations_carry_every_grade() {
         "  write(path: string, text: string): Promise<void>; // safe",
         "  edit(path: string, edits: Edit[]): Promise<void>; // once",
         "; // once (safe with idempotent: true)",
-        "  ask(p: { question: string }): Promise<string>; // park: waits for the sovereign's answer",
+        "  ask(p: { question: string; options?: string[] }): Promise<string>; // park: waits for the sovereign's answer",
     ] {
         assert!(dts.contains(line), "missing {line:?} in:\n{dts}");
     }

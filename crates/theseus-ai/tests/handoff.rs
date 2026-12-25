@@ -6,7 +6,7 @@ mod support;
 use serde_json::json;
 use support::{Reply, Server, collect, final_message, fixture, model, no_retries, run_tool};
 use theseus_ai::{
-    AiError, AssistantContent, AssistantMessage, Client, Context, Message, StopReason, StreamEvent,
+    AiError, AssistantContent, AssistantMessage, Context, Message, StopReason, StreamEvent,
 };
 
 const SIGNATURE: &str = "EpwBCkYIBxgCKkDfixtureSignature0123456789abcdef==";
@@ -22,7 +22,7 @@ async fn anthropic_turn() -> AssistantMessage {
     .await;
     let model = model(&server.base_url, "anthropic");
     let events = collect(
-        &Client::new(),
+        &support::client(),
         &model,
         &support::ask("What is 1 + 1?"),
         &no_retries(),
@@ -50,7 +50,7 @@ fn transcript(turn: &AssistantMessage) -> Context {
 async fn send(alias: &str, dir: &str, context: &Context) -> serde_json::Value {
     let server = Server::start(vec![Reply::Stream(fixture(dir, "round_trip.sse"))]).await;
     let model = model(&server.base_url, alias);
-    let events = collect(&Client::new(), &model, context, &no_retries(), None).await;
+    let events = collect(&support::client(), &model, context, &no_retries(), None).await;
     assert!(
         matches!(events.last(), Some(StreamEvent::Done { .. })),
         "{events:?}"

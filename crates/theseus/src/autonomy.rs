@@ -252,11 +252,11 @@ fn ignored(config: &Config, asked: Mode, level: Mode) -> String {
     )
 }
 
-/// What to know when yolo is chosen by name: what goes unasked, what does not, and the way out.
-pub const YOLO: &str = "Without asking, I now start whatever I offer you here, and send out all \
-    work that is ready. I still ask when work has a question for you, and before anything changes \
-    what the project is for, my own core rules, or a spending limit. To leave: Shift+Tab, or \
-    /autonomy pilot.";
+/// The answer to switching to yolo by name or on a card: what goes unasked, what does not, and the
+/// way out. A card shows four lines of it.
+pub const YOLO: &str = "yolo · I now start what I offer you here, and all work that is ready, \
+    without asking. I still ask when work has a question for you, and before changing what the \
+    project is for, my core rules or a spending limit. To leave: Shift+Tab, or /autonomy pilot.";
 
 /// `--autonomy` of `theseus dispatch` and `theseus watch`: a level, or the mode that names it.
 pub fn level(s: &str) -> Result<Autonomy, String> {

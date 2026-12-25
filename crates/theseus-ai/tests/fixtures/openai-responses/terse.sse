@@ -1,0 +1,6 @@
+data: {"type":"response.output_item.done","item":{"type":"message","id":"msg_1","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Calling."}]}}
+
+data: {"type":"response.output_item.done","item":{"type":"function_call","id":"fc_1","call_id":"call_run_1","name":"run","arguments":"{\"code\": \"1 + 1\"}"}}
+
+data: {"type":"response.done","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":6},"output_tokens":5}}}
+

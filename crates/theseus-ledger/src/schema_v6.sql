@@ -1,51 +1,95 @@
--- Version 6: standing orders (spec/Conversation.tla SetMode, StartByOrder). The sovereign sets how
--- much Theseus may do by itself, for one session of the bridge at a time. Under `yolo` the work
--- Theseus offers starts by itself, and that start names the order it stands on.
+-- Version 6: what the bridge can do, offered in a conversation (`spec/ConversationActs.tla`). Kept
+-- apart from offered Tasks: nothing that starts Tasks, at any autonomy, can reach these.
 
--- Every mode set, in order. `session` is the change that opened the session, itself NULL there.
--- `was` is NULL where a session opened in a mode it was given. `how`: what the sovereign did, such
--- as a key, a command, an option or a configuration file. `newest_task`: the newest Task then; an
--- order covers only offers made after it.
-CREATE TABLE mode_changes (
-  id           INTEGER PRIMARY KEY,
-  session      INTEGER REFERENCES mode_changes (id),
-  was          TEXT CHECK (was IS NULL OR was IN ('ask', 'pilot', 'auto', 'yolo')),
-  mode         TEXT NOT NULL CHECK (mode IN ('ask', 'pilot', 'auto', 'yolo')),
-  who          TEXT NOT NULL CHECK (who = 'sovereign'),
-  how          TEXT NOT NULL CHECK (length(how) > 0),
-  newest_task  INTEGER NOT NULL,
-  at           TEXT NOT NULL
+-- One card. `options`: a JSON array of what it offers, each with the command line it stands for
+-- and the words it was shown in. `message`: what the sovereign said that it was offered in answer
+-- to. `look`: it only shows something, so there is nothing to decide.
+CREATE TABLE action_offers (
+  id            INTEGER PRIMARY KEY,
+  conversation  INTEGER NOT NULL REFERENCES conversations (task_id),
+  message       INTEGER NOT NULL REFERENCES talk (id),
+  execution     INTEGER NOT NULL REFERENCES executions (id),
+  seq           INTEGER NOT NULL,
+  options       TEXT NOT NULL CHECK (json_valid(options) AND json_array_length(options) > 0),
+  look          INTEGER NOT NULL CHECK (look IN (0, 1)),
+  at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  UNIQUE (execution, seq)
 );
-CREATE INDEX mode_changes_by_session ON mode_changes (session, id);
+CREATE INDEX action_offers_by_conversation ON action_offers (conversation, message);
 
-CREATE TRIGGER mode_changes_no_update BEFORE UPDATE ON mode_changes
-BEGIN SELECT RAISE(ABORT, 'mode_changes: append-only'); END;
+CREATE TRIGGER action_offers_no_update BEFORE UPDATE ON action_offers
+BEGIN SELECT RAISE(ABORT, 'action_offers: append-only'); END;
 
-CREATE TRIGGER mode_changes_no_delete BEFORE DELETE ON mode_changes
-BEGIN SELECT RAISE(ABORT, 'mode_changes: append-only'); END;
+CREATE TRIGGER action_offers_no_delete BEFORE DELETE ON action_offers
+BEGIN SELECT RAISE(ABORT, 'action_offers: append-only'); END;
 
--- The orders in force: a session's last change, where that is yolo.
-CREATE VIEW standing_orders AS
-  SELECT o.id, o.newest_task FROM mode_changes o
-  WHERE o.mode = 'yolo' AND NOT EXISTS (
-    SELECT 1 FROM mode_changes later
-    WHERE later.id > o.id AND later.session = coalesce(o.session, o.id));
+-- ConversationActs.tla OfferAct: only while the message is being answered.
+CREATE TRIGGER action_offers_answer_a_message BEFORE INSERT ON action_offers
+WHEN NOT EXISTS (
+  SELECT 1 FROM run_calls c JOIN runs r ON r.id = c.run_id JOIN talk m ON m.id = NEW.message
+  WHERE c.execution_id = NEW.execution AND r.status = 'running'
+    AND r.task_id = NEW.conversation AND m.conversation = NEW.conversation AND m.kind = 'said')
+BEGIN SELECT RAISE(ABORT, 'action_offers: offered only in answer to a message'); END;
 
--- The order an offer was started under; NULL: the sovereign started it.
-ALTER TABLE talk ADD COLUMN standing INTEGER REFERENCES mode_changes (id);
+-- What the sovereign decided, once for each card and before anything is done. `option`: which of
+-- the options, from 0; NULL: not now. `after`: the last line of the conversation then.
+CREATE TABLE action_choices (
+  offer   INTEGER PRIMARY KEY REFERENCES action_offers (id),
+  option  INTEGER,
+  after   INTEGER NOT NULL REFERENCES talk (id),
+  at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
 
--- Conversation.tla EveryStartCovered, NotYetHolds.
-CREATE TRIGGER talk_standing_covers BEFORE INSERT ON talk
-WHEN NEW.standing IS NOT NULL AND (
-  NEW.kind <> 'started'
-  OR NOT EXISTS (SELECT 1 FROM standing_orders WHERE id = NEW.standing AND newest_task < NEW.offer)
-  OR EXISTS (SELECT 1 FROM talk WHERE offer = NEW.offer AND kind = 'not_yet'))
-BEGIN SELECT RAISE(ABORT, 'talk: no standing order in force covers this offer'); END;
+CREATE TRIGGER action_choices_no_update BEFORE UPDATE ON action_choices
+BEGIN SELECT RAISE(ABORT, 'action_choices: a decision stays; ask Theseus again'); END;
 
--- The order a Task was sent under without a word from the sovereign; NULL: they asked for it.
-ALTER TABLE dispatches ADD COLUMN standing INTEGER REFERENCES mode_changes (id);
+CREATE TRIGGER action_choices_no_delete BEFORE DELETE ON action_choices
+BEGIN SELECT RAISE(ABORT, 'action_choices: append-only'); END;
 
-CREATE TRIGGER dispatches_standing_in_force BEFORE INSERT ON dispatches
-WHEN NEW.standing IS NOT NULL
-  AND NOT EXISTS (SELECT 1 FROM standing_orders WHERE id = NEW.standing)
-BEGIN SELECT RAISE(ABORT, 'dispatches: that standing order is not in force'); END;
+-- ConversationActs.tla Choose and Decline: what the card offers, while no later answer offered
+-- something else.
+CREATE TRIGGER action_choices_live BEFORE INSERT ON action_choices
+WHEN NOT EXISTS (
+    SELECT 1 FROM action_offers o WHERE o.id = NEW.offer AND NOT o.look
+      AND (NEW.option IS NULL OR NEW.option BETWEEN 0 AND json_array_length(o.options) - 1))
+  OR EXISTS (
+    SELECT 1 FROM action_offers o JOIN action_offers later
+      ON later.conversation = o.conversation AND later.message > o.message AND NOT later.look
+    WHERE o.id = NEW.offer)
+BEGIN SELECT RAISE(ABORT, 'action_choices: this is not on offer any more'); END;
+
+-- What came of a choice. Without one, the process died between the choice and its end: it is not
+-- done again.
+CREATE TABLE action_outcomes (
+  offer  INTEGER PRIMARY KEY REFERENCES action_choices (offer),
+  ok     INTEGER NOT NULL CHECK (ok IN (0, 1)),
+  text   TEXT NOT NULL,
+  at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TRIGGER action_outcomes_no_update BEFORE UPDATE ON action_outcomes
+BEGIN SELECT RAISE(ABORT, 'action_outcomes: append-only'); END;
+
+CREATE TRIGGER action_outcomes_no_delete BEFORE DELETE ON action_outcomes
+BEGIN SELECT RAISE(ABORT, 'action_outcomes: append-only'); END;
+
+CREATE TRIGGER action_outcomes_of_a_choice BEFORE INSERT ON action_outcomes
+WHEN NOT EXISTS (SELECT 1 FROM action_choices WHERE offer = NEW.offer AND option IS NOT NULL)
+BEGIN SELECT RAISE(ABORT, 'action_outcomes: nothing was chosen'); END;
+
+-- Which conversation the bridge is in: the one opened last, begun or gone back to.
+CREATE TABLE conversation_opens (
+  id            INTEGER PRIMARY KEY,
+  conversation  INTEGER NOT NULL REFERENCES conversations (task_id),
+  at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+INSERT INTO conversation_opens (conversation) SELECT task_id FROM conversations ORDER BY task_id;
+
+CREATE TRIGGER conversations_open AFTER INSERT ON conversations
+BEGIN INSERT INTO conversation_opens (conversation) VALUES (NEW.task_id); END;
+
+CREATE TRIGGER conversation_opens_no_update BEFORE UPDATE ON conversation_opens
+BEGIN SELECT RAISE(ABORT, 'conversation_opens: append-only'); END;
+
+CREATE TRIGGER conversation_opens_no_delete BEFORE DELETE ON conversation_opens
+BEGIN SELECT RAISE(ABORT, 'conversation_opens: append-only'); END;

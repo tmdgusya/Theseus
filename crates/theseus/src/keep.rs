@@ -156,6 +156,9 @@ fn repository(world: &Path) -> Result<PathBuf, String> {
 fn shipwright(ship: &Ship, crew: &Crew, notes: &mut Vec<String>) -> Result<Shipwright, String> {
     let root = repository(&ship.world)?;
     let dir = root.join("keel/exam");
+    if !dir.exists() {
+        return Err(format!("no exam set in {} yet", dir.display()));
+    }
     let exam = ExamSet::load(&dir)
         .map_err(|e| format!("no exam set to gate improvements at {}: {e}", dir.display()))?;
     let mut base = PlankSet::default();
@@ -262,16 +265,16 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
             let tell = |said: Reply| lock(&heard).push(said);
             let ran = runtime.block_on(keeper.run_with(|stepped| match stepped {
                 Stepped::Woke(r) => tell(Ok(format!(
-                    "Theseus woke from a dream ({}): spent {} of {} tokens; the morning report is in the night watch",
+                    "I looked back over the finished work. What I learned is in the logbook. ({}, {} of {} tokens)",
                     r.run, r.spent, r.cap
                 ))),
                 Stepped::Yielded(phase) => tell(Ok(format!(
-                    "the dream gave way at {phase}; it resumes there at the next sleep"
+                    "I stopped looking back over finished work, at {phase}. I go on from there the next time you are away."
                 ))),
                 Stepped::Awake => {}
             }));
             if let Err(e) = ran {
-                tell(Err(format!("the keeper stopped: {e}")));
+                tell(Err(format!("I cannot look back over finished work any more until you open me again: {e}")));
             }
         })
         .map_err(|e| e.to_string())?;
@@ -295,11 +298,11 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
                     for (id, order) in store.orders()? {
                         let said = match orders.obey(order) {
                             Ok(s) => s,
-                            Err(s) => format!("refused: {s}"),
+                            Err(s) => format!("not done: {s}"),
                         };
                         store.took(id, &said)?;
                         lock(&heard).push(Ok(format!(
-                            "/dream {} (from another process): {said}",
+                            "/dream {}, given in another window: {said}",
                             order.as_str()
                         )));
                     }
@@ -307,7 +310,7 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
             };
             if let Err(e) = taken() {
                 lock(&heard).push(Err(format!(
-                    "orders from other processes are no longer taken: {e}"
+                    "/dream given in another window does not reach me any more: {e}"
                 )));
             }
         })
@@ -343,7 +346,7 @@ impl Harbor for Port {
             self.handle.crew_start().map_err(|_| {
                 let clock = self.handle.clock();
                 format!(
-                    "Theseus sleeps before another crew sails: {} waking executions wait to be digested; /dream now (or theseus dream now) digests them, /dream off lets crews sail without",
+                    "I look back over the finished work before more starts ({} steps so far). /dream now (or theseus dream now) does it at once; /dream off lets work start without it",
                     clock.vars.pressure
                 )
             })?;
@@ -414,14 +417,12 @@ fn elsewhere(ship: &Ship, order: Order, holder: &str) -> Result<String, String> 
     let until = Instant::now() + PATIENCE;
     while Instant::now() < until {
         if let Some(said) = store.said(id).map_err(|e| e.to_string())? {
-            return Ok(format!(
-                "{holder} keeps this ship and took the order: {said}"
-            ));
+            return Ok(format!("{holder} looks after this and took it on: {said}"));
         }
         thread::sleep(Duration::from_millis(100));
     }
     Ok(format!(
-        "{holder} keeps this ship and has not taken the order in {}s; it takes it at its next look",
+        "{holder} looks after this and has not taken it on in {}s; it does so when it looks next",
         PATIENCE.as_secs()
     ))
 }
@@ -575,7 +576,8 @@ mod tests {
 
         let refused = port.depart().unwrap_err();
         assert!(
-            refused.contains("Theseus sleeps before another crew sails: 2 waking executions"),
+            refused
+                .contains("I look back over the finished work before more starts (2 steps so far)"),
             "{refused}"
         );
         assert!(!handle.clock().vars.crew);

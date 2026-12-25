@@ -1,0 +1,2 @@
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"content": "Hel"}, "finish_reason": null}]}
+
