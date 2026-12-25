@@ -588,7 +588,13 @@ impl Scribe<'_> {
         let head = match (decision.verdict, p.author) {
             // from before the ledger wrote the captain's line itself
             (Verdict::Rejected, _) => format!("The sovereign rejected {what}"),
-            (_, ProposalAuthor::Human) => format!("The goal the sovereign set, {{{id}.target}},"),
+            (_, ProposalAuthor::Human) => {
+                let did = match p.op() {
+                    "deprecate" => "dropped",
+                    _ => "set",
+                };
+                format!("The goal the sovereign {did}, {{{id}.target}},")
+            }
             _ => format!("{what},"),
         };
         let tail = match (&p.inscription, &decision.reason) {
