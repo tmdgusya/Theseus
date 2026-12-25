@@ -144,7 +144,7 @@ A person who opened Goals and Work could not tell what each tab was for, nor wha
 - **A page reads only what is on screen.** It opens on the newest 120 entries and reads older ones as one scrolls up, so a session of thousands of steps opens as fast as a short one.
 - **A result names the files its work changed**, with how many lines came and went; "Show changes" opens the lines. Nothing is said when nothing changed. Only recorded writes are shown as the work's own ([What work changed](harness-engine.md#what-work-changed)).
 - **Reading opens whole over the view**, and `Esc` goes back. `/why` tells the story in plain words first, then the records. Changes to the World come from git and are never written into the logbook.
-- **Work shows as under way only while a process holds it.** In Work, "Stop it" stands under the row of such work and on its page.
+- **Work shows as under way only while a process holds it.** In Work, "Stop it" stands under the row of such work and on its page. "Start it" opens the page of the work first, and a pick there counts once all its words were on the screen.
 
 ## Interaction
 
