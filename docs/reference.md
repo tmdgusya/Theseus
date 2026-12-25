@@ -99,7 +99,7 @@ The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks
 - **Longer messages.** `Alt+Enter` starts a new line. Pasted text keeps its lines and is never sent by itself.
 - **A World file that cannot be read** is named at the top and left out; Theseus opens without it.
 - **Back to the shell for a moment.** `Ctrl+Z` stops Theseus, and with it all work under way; `fg` in the same shell goes on. `Ctrl+C` quits.
-- **What moves** is drawn as often as your terminal shows it, up to 240 times a second, less over ssh, in tmux and on battery. `--no-motion` keeps the screen still.
+- **What moves** is drawn as often as your terminal shows it, up to 240 times a second, less over ssh, in tmux and on battery. The opening screen slows down after a minute without a key. `--no-motion` keeps the screen still.
 - **Colours.** `Ctrl+T` goes through the five palettes; `--palette` opens in one: `aegean` (the usual one), `labyrinth`, `minotaur`, `ariadne` (light) or `athena`.
 
 ## Dreaming

@@ -195,7 +195,12 @@ pub(crate) struct Pace {
     /// What a frame costs here, and what the terminal takes to read one, on average.
     cost: Duration,
     reads: Duration,
+    /// Nobody seems to look at what moves.
+    pub alone: bool,
 }
+
+/// Between two frames when nobody seems to look.
+const ALONE: Duration = Duration::from_millis(100);
 
 /// Where the bridge runs, as far as it matters for how often it draws.
 #[derive(Debug, Clone, Copy, Default)]
@@ -251,13 +256,15 @@ impl Pace {
             last: None,
             cost: Duration::ZERO,
             reads: Duration::ZERO,
+            alone: false,
         }
     }
 
     /// Between two frames of something that moves: the terminal has time to spare, and most of a
     /// core stays free for the work itself.
     pub fn between(&self) -> Duration {
-        (self.least.max(self.cost * 4).max(self.reads * 2)).min(SLOWEST)
+        let least = if self.alone { ALONE } else { self.least };
+        (least.max(self.cost * 4).max(self.reads * 2)).min(SLOWEST)
     }
 
     /// How long the next frame has to wait. One that shows a key waits only as long as nobody can
@@ -382,5 +389,8 @@ mod tests {
             pace.read(Duration::ZERO);
         }
         assert!(pace.between() < ms(9), "and more again when it keeps up");
+        pace.alone = true;
+        assert_eq!(pace.between(), ms(100), "nobody looks");
+        assert!(pace.wait(true) <= ms(4), "a key brings them back");
     }
 }

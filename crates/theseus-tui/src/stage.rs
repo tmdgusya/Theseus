@@ -30,10 +30,15 @@ pub(crate) struct Stage {
     later: VecDeque<Woke>,
     seen: u32,
     pace: Pace,
+    /// When the operator last did something.
+    touched: Instant,
     pub meter: Meter,
     /// Something waits to be seen that is not a step of a movement.
     pub soon: bool,
 }
+
+/// How long the opening scene moves at its best after the last key.
+const LOOKS: Duration = Duration::from_secs(60);
 
 impl Stage {
     pub fn new(terminal: Terminal<Screen>, woke: Receiver<Woke>, pace: Pace) -> Stage {
@@ -43,6 +48,7 @@ impl Stage {
             later: VecDeque::new(),
             seen: 0,
             pace,
+            touched: Instant::now(),
             meter: Meter::new(),
             soon: true,
         }
@@ -90,6 +96,8 @@ impl Stage {
 
     /// Waits until something came, the next frame may be drawn, or `rest` is over.
     pub fn wait(&mut self, tui: &mut Tui, rest: Duration) -> io::Result<()> {
+        // the opening scene moves for whoever looks at it, not for an empty chair
+        self.pace.alone = tui.at_home() && self.touched.elapsed() > LOOKS;
         // the terminal says when it has taken the last frame
         let wait = match tui.needs_draw() {
             true if self.terminal.backend().waits == 0 => self.pace.wait(self.soon),
@@ -108,7 +116,13 @@ impl Stage {
                     self.sent(sent)?;
                     tui.aim_shown();
                 }
-                w => self.later.push_back(w),
+                w => {
+                    if matches!(w, Woke::Event(..)) {
+                        self.touched = Instant::now();
+                        self.pace.alone = false;
+                    }
+                    self.later.push_back(w);
+                }
             }
         }
         Ok(())
