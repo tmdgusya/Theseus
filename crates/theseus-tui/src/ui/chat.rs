@@ -27,6 +27,8 @@ use crate::pictures::Shown;
 use crate::sea::Standing;
 use crate::talk::{Offer, Reply, What};
 
+/// The parts a card gives a row each.
+const LISTED: usize = 5;
 /// Widest the conversation gets: longer lines are hard to read.
 const COLUMN: u16 = 88;
 /// Most rows of a long message the box shows at once.
@@ -1221,14 +1223,23 @@ impl Tui {
             n => format!("“{}” was split up, and {n} parts wait for you", task.title),
         };
         self.block(out, span("◇", s.red), &head, s.bold, w, s);
-        for part in parts {
-            let mut line = format!("• {}", part.title);
+        let mut names = parts.iter().map(|part| {
+            let mut line = part.title.clone();
             let goal = self.snap.task(part.task).map(|t| t.serves.as_str());
             if let Some(goal) = goal.filter(|g| *g != task.serves) {
                 let goal = self.bundle.read(goal).map_or(goal, why::title);
                 line.push_str(&format!(" · for another goal: {goal}"));
             }
-            self.block(out, span("│", s.dim), &line, s.base, w, s);
+            line
+        });
+        for name in names.by_ref().take(LISTED) {
+            self.block(out, span("│", s.dim), &format!("• {name}"), s.base, w, s);
+        }
+        // its button starts them too, so they are named as well, on fewer rows
+        let more: Vec<String> = names.collect();
+        if !more.is_empty() {
+            let more = format!("• {}", more.join("; "));
+            self.block(out, span("│", s.dim), &more, s.base, w, s);
         }
         let start = match parts.len() {
             1 => "Start this part".to_owned(),
@@ -1236,6 +1247,7 @@ impl Tui {
         };
         let choices = [
             (Choice::Parts(work), start.as_str()),
+            (Choice::ShowParts(work), "Show its parts"),
             (Choice::Stop(work), "Stop it"),
         ];
         out.push(self.choice_row(&choices, s));
@@ -1251,6 +1263,7 @@ impl Tui {
     fn under_way_row(&self, task: TaskId, s: Sty) -> Said {
         let word = |c: Choice| match c {
             Choice::Continue(_) => (c, "Continue"),
+            Choice::ShowParts(_) => (c, "Show its parts"),
             _ => (c, "Stop it"),
         };
         let choices: Vec<_> = self.under_way(task).into_iter().map(word).collect();

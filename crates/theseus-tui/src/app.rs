@@ -167,6 +167,8 @@ pub(crate) enum Choice {
     Why(PetitionId),
     /// The files work changed, line by line.
     Changes(TaskId),
+    /// The parts of work, each with what it waits for.
+    ShowParts(TaskId),
     /// Why work was done, and where a card led.
     WhyWork(TaskId),
     WhyCard(OfferId),
@@ -205,6 +207,7 @@ impl Choice {
             | Choice::Again(t)
             | Choice::TalkOver(t)
             | Choice::Changes(t)
+            | Choice::ShowParts(t)
             | Choice::WhyWork(t) => (0, t.0),
             Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) | Choice::WhyCard(o) => (1, o.0),
             Choice::Resend | Choice::Rewrite => (5, 0),
@@ -223,7 +226,7 @@ impl Choice {
     pub(crate) fn reads(self) -> bool {
         matches!(
             self,
-            Choice::Changes(_) | Choice::WhyWork(_) | Choice::WhyCard(_)
+            Choice::Changes(_) | Choice::ShowParts(_) | Choice::WhyWork(_) | Choice::WhyCard(_)
         )
     }
 }
@@ -1459,7 +1462,11 @@ impl Tui {
             out.extend(self.under_way(task));
         }
         for work in parts.into_keys() {
-            out.extend([Choice::Parts(work), Choice::Stop(work)]);
+            out.extend([
+                Choice::Parts(work),
+                Choice::ShowParts(work),
+                Choice::Stop(work),
+            ]);
         }
         for p in self.snap.open_petitions() {
             out.extend(self.question_choices(p.id).into_iter().map(|(c, _)| c));
@@ -1541,7 +1548,9 @@ impl Tui {
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
             Choice::Changes(t) => return self.show(&format!("/changes {t}")),
-            Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
+            Choice::ShowParts(t) | Choice::WhyWork(t) => {
+                return self.show(&format!("/why {t}"));
+            }
             Choice::WhyCard(o) => return self.show(&format!("/why {o}")),
             Choice::AllHelp => return self.hear(Ok(self.all_help())),
             Choice::Font(yes) => return self.pick_font(yes),

@@ -224,6 +224,11 @@ impl Tui {
         }
     }
 
+    /// Why the engine has no crew for `task`, where it knows.
+    pub(crate) fn engine_says(&self, task: TaskId) -> Option<&str> {
+        self.sea.refused.get(&task).map(String::as_str)
+    }
+
     /// Work that was cut off and that the conversation on screen does not show by itself.
     pub(crate) fn left_elsewhere(&self) -> Vec<TaskId> {
         let shown: BTreeSet<TaskId> = self.snap.talk.offers().map(|o| o.task).collect();
@@ -238,7 +243,8 @@ impl Tui {
     /// What can be done with `task`, which is under way as far as the ledger knows.
     pub(crate) fn under_way(&self, task: TaskId) -> Vec<Choice> {
         match self.stands(task) {
-            Standing::Works | Standing::Asks | Standing::Parts => vec![Choice::Stop(task)],
+            Standing::Works | Standing::Asks => vec![Choice::Stop(task)],
+            Standing::Parts => vec![Choice::ShowParts(task), Choice::Stop(task)],
             Standing::Left => vec![Choice::Continue(task), Choice::Stop(task)],
             Standing::Stopping | Standing::Starting => Vec::new(),
         }

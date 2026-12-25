@@ -482,3 +482,49 @@ fn starting_what_is_not_there_says_so_and_creates_no_ledger() {
     let none = helm.submit("/start task/9").unwrap_err();
     assert!(none.contains("task/9"), "{none}");
 }
+
+/// Asked in the talk what a part waits for, an answer has what the screen says.
+#[test]
+fn an_answer_is_told_what_each_part_waits_for() {
+    let dir = planned(TWO);
+    let d = dir.path();
+    turns(
+        d,
+        "voice.json",
+        json!([
+            { "run": ["await thread.propose({ title: 'Plan the survey', role: 'navigator' });"] },
+            { "text": "I would plan it first." },
+            { "text": "One is under way." }
+        ]),
+    );
+    let split = "const part = (p: any) => thread.propose({ role: 'crew', ...p });
+const read = await part({ title: 'Read the messages' });
+await part({ title: 'Sort them', after: [read] });
+await part({ title: 'Send it', serves: 'goals/epoch.md' });
+report({ status: 'done', summary: 'planned' });";
+    turns(d, "plan.json", json!([{ "run": [split] }]));
+    turns(d, "crew.json", json!([{ "run": [until_go(d)] }]));
+    let mut helm = offered(d, Mode::Pilot);
+    helm.decide(TaskId(2), true, true).unwrap();
+    until("the first is under way", || {
+        held(&d.join("ledger.db"), &TaskId(3)).is_some()
+    });
+    helm.submit("what are they waiting for?").unwrap();
+    let l = ledger(d);
+    until("the answer began", || {
+        l.runs_of(TaskId(1)).unwrap().len() == 2
+    });
+    until("it is given", || helm.speaking().is_none());
+    let run = l.runs_of(TaskId(1)).unwrap().pop().unwrap().id;
+    let told = l.session(run).unwrap()[0].body.to_string();
+    for line in [
+        r#"task/3 \"Read the messages\" is being worked on"#,
+        r#"task/4 \"Sort them\" is a part of task/2, which starts what it plans, unless the mode is ask, after \"Read the messages\""#,
+        r#"task/5 \"Send it\" is a part of task/2 and waits for the sovereign"#,
+    ] {
+        assert!(told.contains(line), "{line}\n{told}");
+    }
+    std::fs::write(d.join("go"), "").unwrap();
+    until("both are done", || status(d, 4) == TaskStatus::Done);
+    quiet(&helm);
+}

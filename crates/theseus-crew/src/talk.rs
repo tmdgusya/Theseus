@@ -15,9 +15,9 @@ use serde_json::Value;
 use theseus_ai::AssistantMessage;
 use theseus_host::canon::{ALL_WORK, Bundle, Change, Concept, Way, diff, diff_text, tally};
 use theseus_host::ledger::{
-    self, ActOffer, Attachment, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId,
-    Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus,
-    held,
+    self, ActOffer, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger, MessageId,
+    ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
+    TaskStatus, held,
 };
 use theseus_loop::Exit;
 use theseus_pictures::LATER;
@@ -998,7 +998,25 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
             None => false,
         };
         let part = parts.iter().find(|p| p.task == t.id);
+        let mut after = Vec::new();
+        for before in &t.after {
+            let before = ledger.task(*before).map_err(fail)?;
+            if !finished(before.status) {
+                after.push(format!("\"{}\"", before.title));
+            }
+        }
+        let after = match after.is_empty() {
+            true => String::new(),
+            false => format!(", after {}", after.join(" and ")),
+        };
+        let picked = || ledger.pick_for(t.id, Autonomy::L0).map_err(fail);
+        let planned = || -> Result<bool, Failure> {
+            let runs = t.parent.map(|p| ledger.runs_of(p)).transpose();
+            let runs = runs.map_err(fail)?.unwrap_or_default();
+            Ok(runs.last().is_some_and(|r| r.status == RunStatus::Running))
+        };
         let how = match part {
+            _ if held.contains(&t.id) => "waits for the sovereign's answer".to_owned(),
             _ if offered => {
                 "was offered in a conversation and waits for the sovereign to start it".to_owned()
             }
@@ -1010,9 +1028,13 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
                 "is a part of {} and waits for the sovereign, on the card of that work's parts just above their box",
                 p.work
             ),
+            None if picked()?.is_some() => {
+                "was started by the sovereign, and goes when a crew is free".into()
+            }
+            None if planned()? => "is a part of work that is still being planned".into(),
             None => "is ready; it goes when crews are sent".into(),
         };
-        out.push(format!("{} \"{}\" {how}", t.id, t.title));
+        out.push(format!("{} \"{}\" {how}{after}", t.id, t.title));
     }
     let mut ended = Vec::new();
     for status in [

@@ -55,6 +55,7 @@ mod svg;
 mod table;
 mod talk;
 mod ui;
+mod waits;
 pub mod when;
 mod why;
 

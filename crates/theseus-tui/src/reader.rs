@@ -268,6 +268,8 @@ pub struct Snapshot {
     pub split: BTreeSet<TaskId>,
     /// The parts of started work that nobody has decided and no card has started yet.
     pub parts: Vec<Part>,
+    /// The Tasks that one which has not started comes after.
+    pub after: BTreeMap<TaskId, Vec<TaskId>>,
     /// The conversation opened last.
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
@@ -523,6 +525,18 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
                AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent = t.id
                            AND c.status IN ('proposed', 'active'))"
         ))?;
+    }
+    if has_table(&tx, "task_deps")? {
+        let after = collect(
+            &tx,
+            "SELECT d.task_id, d.after FROM task_deps d JOIN tasks t ON t.id = d.task_id
+             WHERE t.status = 'proposed' ORDER BY d.after",
+            [],
+            |r| Ok((TaskId(r.get(0)?), TaskId(r.get(1)?))),
+        )?;
+        for (task, before) in after {
+            snap.after.entry(task).or_default().push(before);
+        }
     }
     if has_table(&tx, "runs")? {
         snap.unbegun = tasks(

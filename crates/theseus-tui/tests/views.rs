@@ -2472,6 +2472,96 @@ fn one_card_names_the_parts_that_wait_and_starts_them_with_one_pick() {
     assert!(s.contains(line), "the pick is seen to count:\n{s}");
 }
 
+/// Every part is named with what it does or waits for, one choice away from the line that counts
+/// them, and that line stays one line however many there are.
+#[test]
+fn the_parts_of_work_are_shown_by_name_with_what_each_waits_for() {
+    let mut h = opened(80, 24);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let work = plan(&talk);
+    talk.l.start_with_plans(work).unwrap();
+    let run = talk.l.create_run(&talk.run(work)).unwrap();
+    let part = |title: &str, serves: &str, after: &[TaskId]| {
+        let mut new = talk.work(title, work, None);
+        new.serves = serves.into();
+        let after = after.to_vec();
+        let orders = Orders {
+            after,
+            ..Orders::default()
+        };
+        talk.l.create_task_with(&new, &orders).unwrap()
+    };
+    let goal = "goals/voyage-hygiene.md";
+    let read = part("Read the messages", goal, &[]);
+    let sort = part("Sort them by topic", goal, &[read]);
+    part("Find ten readers", goal, &[]);
+    part("Send the letters", "world.md", &[read, sort]);
+    let state = |h: &mut Harness, title: &str| {
+        h.say(&format!("/why {work}"));
+        let s = h.screen();
+        assert!(s.contains("Its parts"), "{s}");
+        let row = s.lines().find(|l| l.contains(&format!(" {title} · ")));
+        let row = row.unwrap_or_else(|| panic!("{title}\n{s}")).to_owned();
+        h.press(KeyCode::Esc);
+        row.trim().to_owned()
+    };
+    h.tui.refresh();
+    let planned = "▒ Find ten readers · until the plan is complete";
+    assert_eq!(state(&mut h, "Find ten readers"), planned);
+
+    let report = serde_json::json!({ "report": { "status": "done", "summary": "Planned." } });
+    let stop = serde_json::json!({ "reason": "concluded", "call": "c", "value": report });
+    talk.end(run, stop);
+    talk.l.set_task_status(read, TaskStatus::Active).unwrap();
+    talk.l.create_run(&talk.run(read)).unwrap();
+    let _hold = Hold::take(&h.fx.ledger, &read).unwrap().unwrap();
+    h.tui.refresh();
+    for (title, row) in [
+        ("Read the messages", "█ Read the messages · working"),
+        (
+            "Sort them by topic",
+            "▒ Sort them by topic · after “Read the messages”",
+        ),
+        (
+            "Find ten readers",
+            "▒ Find ten readers · until a crew is free",
+        ),
+        (
+            "Send the letters",
+            "▒ Send the letters · for you to start, after “Read the messages” and 1",
+        ),
+    ] {
+        assert_eq!(state(&mut h, title), row);
+    }
+
+    // from the talk, by hand: the choice stands on the card
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(s.contains("Show its parts"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Its parts") && s.contains("Find ten"), "{s}");
+    h.press(KeyCode::Esc);
+
+    // many: the card names each one its button starts, and still leaves room
+    h.sent.mode.set(Some(Mode::Ask));
+    for n in 1..=20 {
+        part(&format!("Letter {n}"), goal, &[]);
+    }
+    h.tui.refresh();
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(s.contains("Start its 23 parts"), "{s}");
+    let told = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    for n in 4..=20 {
+        assert!(told.contains(&format!("Letter {n}")), "{n}:\n{s}");
+    }
+    assert!(s.contains("was split up, and 23 parts wait for you"), "{s}");
+}
+
 /// Asked for in a talk, the models open as if `/models` had been typed.
 #[test]
 fn models_open_at_once_when_they_are_asked_for() {

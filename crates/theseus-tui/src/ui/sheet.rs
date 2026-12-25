@@ -8,6 +8,7 @@ use crate::git::Change;
 use crate::sheet::{Loaded, Page};
 use crate::story;
 use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
+use theseus_ledger::TaskId;
 
 /// A piece of text with one look.
 type Piece = (String, Style);
@@ -273,6 +274,30 @@ impl Tui {
     }
 
     /// The page being read, over the whole view.
+    /// What `work` was split into, each part by name with what it does or waits for.
+    fn part_rows(&self, work: TaskId, w: usize, s: Sty) -> Vec<Line<'static>> {
+        let parts = self.parts_of(work);
+        if parts.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec![Line::from(span("Its parts", s.bold))];
+        for part in parts {
+            let title = self.snap.task(part.task).map_or("", |t| &t.title);
+            let lead = " ".repeat((part.depth * 2).min(w / 3));
+            out.extend(flow(
+                &[
+                    (clean(title), s.base),
+                    (format!(" · {}", part.state), s.dim),
+                ],
+                &[span(format!("{lead}{} ", part.glyph), s.base)],
+                &[span(format!("{lead}  "), s.base)],
+                w,
+            ));
+        }
+        out.push(Line::default());
+        out
+    }
+
     pub(super) fn sheet_view(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
         // over the box, whatever room the views have
         let col = Rect {
@@ -330,7 +355,11 @@ impl Tui {
                 let mut head = flow(&[(clean(&about), s.bold)], &[], &[], w);
                 head.truncate(3);
                 head.push(Line::from(span(format!("Why · {cite}"), s.dim)));
-                let rows = why_rows(&why::chain(conn, &self.bundle, cite), "", w, s);
+                let mut rows = match cite {
+                    Cite::Task(task) => self.part_rows(*task, w, s),
+                    _ => Vec::new(),
+                };
+                rows.extend(why_rows(&why::chain(conn, &self.bundle, cite), "", w, s));
                 (head, plain(rows))
             }
             Page::Changes { task, seen } => {

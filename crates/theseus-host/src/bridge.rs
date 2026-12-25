@@ -869,7 +869,7 @@ pub static ACTIONS: &[Action] = &[
         line: "/why {}",
         button: "Open it",
         says: "The reason behind {}",
-        note: "",
+        note: "Work that was split up also shows its parts, and what each one waits for.",
         look: true,
     },
 ];
