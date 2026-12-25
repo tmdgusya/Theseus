@@ -57,7 +57,7 @@ impl Spec {
         self.mode == Mode::Yolo
             && self.since[t] == self.order
             && !self.log.contains(&(TalkKind::NotYet, t + 1))
-            && self.from[t].is_some_and(|i| self.reply[i] != Reply::Stopped)
+            && self.from[t].is_some_and(|i| self.reply[i] == Reply::Settled)
     }
     fn waiting(&self) -> Option<usize> {
         self.reply.iter().position(|r| *r == Reply::None)
@@ -499,7 +499,8 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                     2 => Op::ReplyStart(spec.waiting().unwrap_or(i)),
                     3 => Op::Propose(t),
                     4 => Op::ReplyEnd,
-                    5 => Op::Start(t),
+                    5 if rng.below(2) == 0 => Op::Start(t),
+                    5 => Op::ReplyEnd,
                     6 => Op::NotYet(t),
                     7 | 8 => Op::Sail(t),
                     9 => Op::End(t),
@@ -507,18 +508,20 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                     11 => Op::Stop(t),
                     12 => Op::Again(t, rng.below(TASKS)),
                     13 => Op::SetMode(Mode::ALL[rng.below(4)]),
-                    14 => Op::SetMode(Mode::Yolo),
                     15 if rng.below(3) == 0 => Op::StartByOrder(t, spec.order),
                     // mostly one the order covers, or hardly any would start by itself
-                    15 | 16 => {
+                    14..=16 => {
                         match (0..TASKS)
                             .find(|&t| spec.offer[t] == Offer::Offered && spec.covered(t))
                         {
                             Some(t) => Op::StartByOrder(t, spec.order),
-                            // what has to come first for one to be
-                            None if spec.open().is_none() => {
-                                Op::ReplyStart(spec.waiting().unwrap_or(i))
-                            }
+                            // or the next thing that has to come before one is
+                            None if spec.mode != Mode::Yolo => Op::SetMode(Mode::Yolo),
+                            None if spec.open().is_none() => match spec.waiting() {
+                                Some(i) => Op::ReplyStart(i),
+                                None => Op::Say,
+                            },
+                            None if spec.offer.contains(&Offer::Offered) => Op::ReplyEnd,
                             None => Op::Propose(t),
                         }
                     }
@@ -531,7 +534,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                     }
                     // seldom, or few Tasks would be left to offer
                     18 if rng.below(6) == 0 => Op::Order(t),
-                    18 => Op::SetMode(Mode::Yolo),
+                    18 => Op::Propose(t),
                     19 if rng.below(3) == 0 => Op::ReplyStop,
                     19 => Op::Propose(t),
                     _ => Op::Crash,

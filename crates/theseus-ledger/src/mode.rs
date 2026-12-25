@@ -84,7 +84,7 @@ impl Ledger {
                AND NOT EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet')
                AND NOT EXISTS (SELECT 1 FROM task_deps d JOIN tasks a ON a.id = d.after
                                WHERE d.task_id = t.id AND a.status <> 'done')
-               AND t.id NOT IN (SELECT task_id FROM offers_of_stopped_answers)
+               AND t.id NOT IN (SELECT task_id FROM offers_not_settled)
              ORDER BY t.id",
             order.0,
         )

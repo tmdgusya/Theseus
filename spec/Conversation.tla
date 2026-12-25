@@ -138,11 +138,11 @@ Start(t) ==
     /\ startedAt' = [startedAt EXCEPT ![t] = Standing]
     /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, again, crashes, orders, since, startedBy>>
 
-\* The standing order in force covers t: it was offered after the order was given, and the
-\* sovereign neither said "not yet" to it nor stopped the answer that offered it
+\* The standing order in force covers t: it was offered after the order was given, the answer
+\* that offered it is over, and the sovereign neither stopped that answer nor said "not yet"
 Covered(t) ==
     /\ Mode = "yolo" /\ since[t] = Standing /\ Of("not_yet", t) = {}
-    /\ reply[from[t]] # "stopped"
+    /\ reply[from[t]] \in Settled \ {"stopped"}
 
 \* Theseus starts an offered Task under the sovereign's standing order
 StartByOrder(t) ==
@@ -303,9 +303,8 @@ EveryStartCovered ==
 \* A standing order never starts what the sovereign said "not yet" to
 NotYetHolds == \A t \in Tasks : startedBy[t] # 0 => Of("not_yet", t) = {}
 
-\* Nor what an answer offered that they stopped
-StoppedAnswerWaits ==
-    [][\A t \in Tasks : startedBy'[t] # startedBy[t] => reply[from[t]] # "stopped"]_vars
+\* Nor what an answer offered that they stopped, even had it wanted to start before the stop
+StoppedAnswerWaits == \A t \in Tasks : startedBy[t] # 0 => reply[from[t]] # "stopped"
 
 \* Theseus never sets its own mode
 ModeOnlyBySovereign == \A k \in 1..Len(orders) : orders[k].who = "sovereign"
@@ -339,7 +338,7 @@ TalkDecidesNothing == petition # "theseus"
 Invariants == TypeOK /\ OneReplyAtATime /\ AnsweredInOrder /\ OfferIsTraced
               /\ NoWorkUnasked /\ ResultTold /\ StoppedToldAsStopped
               /\ TriedAgainOnce /\ TalkDecidesNothing
-              /\ EveryStartCovered /\ NotYetHolds /\ ModeOnlyBySovereign /\ SessionOpensAsConfigured
+              /\ EveryStartCovered /\ NotYetHolds /\ StoppedAnswerWaits /\ ModeOnlyBySovereign /\ SessionOpensAsConfigured
 
 LogAppendOnly ==
     [][ /\ Len(log) <= Len(log')

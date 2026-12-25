@@ -500,6 +500,9 @@ fn yolo_does_not_start_what_a_stopped_answer_offered() {
     helm.submit("/autonomy yolo").unwrap();
     helm.submit("Sort my notes").unwrap();
     until("it offered", || ledger(d).task(TaskId(2)).is_ok());
+    // whatever wakes yolo while the answer goes on: it can still be stopped
+    helm.ctx.yolo(true);
+    assert_eq!(status(d, 2), TaskStatus::Proposed);
     assert!(helm.hush());
     quiet(&helm);
     helm.ctx.yolo(true);
