@@ -48,7 +48,8 @@ pub enum Modality {
 pub struct Compat {
     /// How a thinking level goes on the wire. `None`: the api's own default.
     pub thinking_format: Option<ThinkingFormat>,
-    /// openai-completions, openai-responses: takes an effort field. `None`: yes.
+    /// openai-completions, openai-responses, mistral-conversations: takes an effort field. `None`:
+    /// yes. Without it Mistral thinks as a mode (`prompt_mode`).
     pub reasoning_effort: Option<bool>,
     /// openai-completions: the request field for the output cap. Default `max_completion_tokens`.
     pub max_tokens_field: Option<String>,
