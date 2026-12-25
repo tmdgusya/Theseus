@@ -185,9 +185,14 @@ mod tests {
             "// The sovereign dropped this goal.",
         ),
         ("theseus-tui/src/lib.rs", "// The sovereign set this goal."),
+        (
+            "theseus-tui/src/lib.rs",
+            "// The sovereign dropped this goal.",
+        ),
         // the logbook's record, which the bridge tells in its own words (record.rs)
         ("theseus/src/proposals.rs", "The sovereign rejected {what}"),
-        ("theseus/src/proposals.rs", "The sovereign {did} a goal: "),
+        ("theseus/src/proposals.rs", "The sovereign set a goal: "),
+        ("theseus/src/proposals.rs", "The sovereign dropped a goal: "),
         ("theseus/src/proposals.rs", "The sovereign approved {what}"),
         ("theseus/src/proposals.rs", ". It is in the World: commit "),
         ("theseus-tui/src/record.rs", "The sovereign approved "),

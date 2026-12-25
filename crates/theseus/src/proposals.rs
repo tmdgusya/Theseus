@@ -544,12 +544,11 @@ impl Scribe<'_> {
             (_, _, true) => format!("Tried again: {what}"),
             (Verdict::Rejected, ..) => format!("The sovereign rejected {what}"),
             (_, ProposalAuthor::Human, _) => {
-                let did = if p.op() == "deprecate" {
-                    "dropped"
-                } else {
-                    "set"
+                let did = match p.op() {
+                    "deprecate" => "The sovereign dropped a goal: ",
+                    _ => "The sovereign set a goal: ",
                 };
-                format!("The sovereign {did} a goal: {{{id}.target}}")
+                format!("{did}{{{id}.target}}")
             }
             _ => format!("The sovereign approved {what}"),
         };

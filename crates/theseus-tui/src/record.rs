@@ -111,10 +111,6 @@ mod tests {
                 "You approved a change: to update goals/a.md. It is in the World. A git hook changed it.",
             ),
             (
-                "The sovereign dropped a goal: goals/a.md. It is in the World: commit 0123456789.",
-                "You dropped a goal: goals/a.md. It is in the World.",
-            ),
-            (
                 "Captain's decision on proposal/1 (to update goals/a.md): approved",
                 "You approved a change: to update goals/a.md",
             ),
@@ -125,6 +121,10 @@ mod tests {
             (
                 "Captain's decision on proposal/1 (to update goals/a.md): rejected: too long",
                 "You said no to a change: to update goals/a.md: too long",
+            ),
+            (
+                "The sovereign dropped a goal: goals/a.md. It is in the World: commit 0123456789.",
+                "You dropped a goal: goals/a.md. It is in the World.",
             ),
         ];
         let came = [
