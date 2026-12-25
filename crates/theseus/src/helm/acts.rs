@@ -153,12 +153,12 @@ impl Context {
         Arc::new(move || {
             let mut out = vec![
                 match ctx.orders.autonomy.mode() {
-                    Mode::Ask => "work you offer waits for their pick; Theseus asks before any planned task goes to a crew (mode ask)",
+                    Mode::Ask => "work you offer waits for their pick, and so does each part of a plan; /dispatch asks before each ready task (mode ask)",
                     Mode::Pilot => {
-                        "work you offer waits for their pick; planned tasks that serve an agreed goal go to a crew without asking, any other after a question (mode pilot)"
+                        "work you offer waits for their pick; the parts of a started plan for the same goal follow by themselves, other parts wait for a pick; /dispatch sends ready tasks, and asks about those outside an agreed goal (mode pilot)"
                     }
                     Mode::Auto => {
-                        "work you offer waits for their pick; planned tasks go to a crew without asking, and Theseus sets goals for them itself (mode auto)"
+                        "work you offer waits for their pick; the parts of a started plan for the same goal follow by themselves, other parts wait for a pick; /dispatch sends all ready tasks without asking, and Theseus sets goals for them itself (mode auto)"
                     }
                     Mode::Yolo => {
                         "ready tasks go to a crew without asking, and a task Theseus offers now starts by itself (mode yolo); a card with an action still waits for their pick"

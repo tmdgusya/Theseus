@@ -10,6 +10,7 @@ rust-version.workspace = true
 theseus-canon = { path = "../theseus-canon" }
 theseus-ledger = { path = "../theseus-ledger" }
 theseus-script = { path = "../theseus-script" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 getrandom = "0.3"
 glob = "0.3"
 ignore = "0.4"

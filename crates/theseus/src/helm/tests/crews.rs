@@ -423,6 +423,10 @@ fn the_limit_of_a_day_is_picked_here_and_outlives_the_bridge() {
     );
     let card = card(&l);
     assert_eq!(card.options[0].says, "Spend at most $2.00 a day");
+    // the same clock as the line on top of the screen
+    let until = format!("until {}, when", theseus_host::bridge::day_begins());
+    let note = &card.options[0].note;
+    assert!(note.contains(&until) && !note.contains("UTC"), "{note}");
     helm.choose(card.id, Some(0)).unwrap();
     assert_eq!((day().cost, day().tokens), (Some(2.0), Some(9_000)));
     assert_eq!(helm.moot("/budget day 2").unwrap(), "it is so already");

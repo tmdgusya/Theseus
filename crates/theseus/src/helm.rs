@@ -110,10 +110,16 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/back", "Go back to the conversation before this one"),
     ("/dispatch", "Send crews to the tasks that are ready"),
     ("/autonomy", "Show how much Theseus may do by itself"),
-    ("/autonomy ask", "Ask me before each piece of work"),
-    ("/autonomy pilot", "Ask me only about work outside a goal"),
-    ("/autonomy auto", "Send out all ready work without asking"),
-    ("/autonomy yolo", "Also start whatever Theseus offers"),
+    (
+        "/autonomy ask",
+        "You start each piece of work, parts of a plan too",
+    ),
+    (
+        "/autonomy pilot",
+        "You start work, and the parts of its plan follow",
+    ),
+    ("/autonomy auto", "As pilot, and /dispatch never asks"),
+    ("/autonomy yolo", "What Theseus offers starts by itself"),
     (
         "/dream",
         "Show whether Theseus is dreaming, and what it may spend",
