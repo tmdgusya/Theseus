@@ -46,9 +46,9 @@ ActInit ==
 
 \* While answering, Theseus offers an act. Nothing happens yet
 OfferAct(a) ==
-    /\ talking /\ Open # {} /\ act[a] = "none"
+    /\ talking # "nobody" /\ Answering # {} /\ act[a] = "none"
     /\ act' = [act EXCEPT ![a] = "offered"]
-    /\ asked' = [asked EXCEPT ![a] = CHOOSE i \in Open : TRUE]
+    /\ asked' = [asked EXCEPT ![a] = CHOOSE i \in Answering : TRUE]
     /\ UNCHANGED <<vars, moot, picks, ran, yolo, hand>>
 
 \* The offer of a later answer takes the place of those before it

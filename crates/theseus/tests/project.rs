@@ -34,6 +34,7 @@ impl Home {
 
     fn theseus(&self, cwd: &str, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_theseus"))
+            .env_remove("THESEUS_UNDER")
             .args(args)
             .current_dir(self.at(cwd))
             .env("HOME", self.0.path())
@@ -149,6 +150,10 @@ fn the_home_directory_keeps_the_user_s_own_world() {
     let home = Home::new();
     home.ok("", &["petitions"]);
     assert!(home.at(".local/share/theseus/world/world.md").is_file());
-    assert!(home.at(".local/share/theseus/ledger.sqlite").is_file());
+    let ledger = home.at(".local/share/theseus/ledger.sqlite");
+    assert!(!ledger.exists(), "looking makes none");
+    home.write("one.js", "return 1;");
+    home.ok("", &["exec", "one.js"]);
+    assert!(ledger.is_file());
     assert!(!home.at(".theseus").exists() && !home.at("world").exists());
 }

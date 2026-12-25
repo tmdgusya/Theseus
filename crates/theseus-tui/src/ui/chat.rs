@@ -190,8 +190,8 @@ impl Tui {
         };
         let greeting = self.greeting(usize::from(text.width), area.height >= TALL, s);
         let said = greeting.len() as u16;
-        let examples = self.examples();
-        let shown = examples.len() as u16;
+        let list = self.home_list(usize::from(col.width.saturating_sub(2)), s);
+        let shown = list.len() as u16;
         // the turn of the thread, the greeting, a box of one row, the examples
         let rest = 2 + said + 1 + 3 + 1 + shown;
         let art = room.saturating_sub(rest).min(SCENE.1);
@@ -232,13 +232,7 @@ impl Tui {
         );
         if self.console.line.text.is_empty() {
             let rows = top + bh + under..area.y + room;
-            for (i, (y, text)) in rows.zip(examples).enumerate() {
-                let (lead, style) = if self.example == Some(i) {
-                    ("› ", s.bold)
-                } else {
-                    ("  ", s.dim)
-                };
-                let line = Line::from(vec![span(lead, s.red), span(text, style)]);
+            for (y, line) in rows.zip(list) {
                 let row = Rect {
                     x: col.x + 2,
                     y,
@@ -357,7 +351,7 @@ impl Tui {
         let sky = if gone < 1.0 {
             0
         } else {
-            self.globe(buf, body, open.len(), s)
+            self.globe(buf, body, rows.len() + open.len(), s)
         };
         rows.extend(open);
         let body = Rect {
@@ -681,7 +675,7 @@ impl Tui {
             self.offer(&mut out, o, w, s);
             out.push(bare(s));
         }
-        if let Some(p) = self.snap.proposals.first() {
+        if let Some(p) = self.change_shown() {
             self.change_card(&mut out, p, w, s);
         }
         for t in self.left_elsewhere() {
@@ -906,6 +900,9 @@ impl Tui {
             Prompt::Say if self.at_home() => "Type here".to_owned(),
             Prompt::Say if self.first_goal_hint().is_some() => {
                 self.first_goal_hint().unwrap_or_default().to_owned()
+            }
+            Prompt::Say if self.first_goal.is_none() && self.is_blank() => {
+                "Type your first goal".to_owned()
             }
             Prompt::Say if self.blocked().is_some() => {
                 let how = match self.view {

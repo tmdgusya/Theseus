@@ -325,24 +325,27 @@ fn elapsed(from: &str, now: DateTime<Utc>) -> Option<u64> {
     u64::try_from((now - from).num_seconds()).ok()
 }
 
-impl DreamKeeper {
-    /// Opens the keeper on the ledger at `ledger` and the World at `world`. The scheduler starts
-    /// from what the records say: the user aboard (the spec's `Init`), time and experience since
-    /// the last dream, a finished dream not yet applied, a dream that yielded and its phase.
-    pub fn open(
-        ledger: &Path,
-        world: &Path,
-        config: DreamConfig,
+/// The scheduler as the records leave it.
+struct Standing {
+    clock: Clock,
+    rearm: Rearm,
+    last_wake: Option<String>,
+    seen: u64,
+}
+
+impl Standing {
+    /// `store` is `None` where nothing was ever dreamt.
+    fn read(
+        store: Option<&Store>,
+        view: &LedgerView,
+        config: &DreamConfig,
         now: DateTime<Utc>,
-    ) -> Result<DreamKeeper, DreamError> {
+    ) -> Result<Standing, DreamError> {
         let mut constants = config.constants()?;
         let time = config.time;
         let rearm: Rearm = Arc::new(move |t| next_alarm(t, time, &Local));
-        let ledger_conn = Ledger::open(ledger)?;
-        let store = Store::open(ledger)?;
-        let view = LedgerView::open(ledger)?;
-        let last_wake = store.last_wake()?;
-        let current = store.current()?;
+        let last_wake = store.map(Store::last_wake).transpose()?.flatten();
+        let current = store.map(Store::current).transpose()?.flatten();
         if let Some(c) = &current {
             // A dream keeps the cap it fell asleep with, and the budget it has spent.
             constants.cap = c.cap.max(c.spent);
@@ -356,9 +359,9 @@ impl DreamKeeper {
         vars.pressure = u32::try_from(seen)
             .unwrap_or(u32::MAX)
             .min(constants.pressure);
-        vars.staged = store.staged()?.is_some();
-        vars.plank = store.applied_count()? % 2 == 1;
-        vars.off = !config.enabled || store.off()?;
+        vars.staged = store.map(Store::staged).transpose()?.flatten().is_some();
+        vars.plank = store.map(Store::applied_count).transpose()?.unwrap_or(0) % 2 == 1;
+        vars.off = !config.enabled || store.map(Store::off).transpose()?.unwrap_or(false);
         vars.phase = current.as_ref().map(|c| c.phase);
         vars.spent = current.as_ref().map_or(0, |c| c.spent);
         let since_wake = last_wake
@@ -378,6 +381,41 @@ impl DreamKeeper {
             at: now,
             alarm_at,
         };
+        Ok(Standing {
+            clock,
+            rearm,
+            last_wake,
+            seen,
+        })
+    }
+}
+
+/// The scheduler of the ledger at `ledger` as a keeper opened now would find it. It only reads.
+pub fn clock(ledger: &Path, config: &DreamConfig, now: DateTime<Utc>) -> Result<Clock, DreamError> {
+    let store = Store::open_read_only(ledger)?;
+    let view = LedgerView::open(ledger)?;
+    Ok(Standing::read(store.as_ref(), &view, config, now)?.clock)
+}
+
+impl DreamKeeper {
+    /// Opens the keeper on the ledger at `ledger` and the World at `world`. The scheduler starts
+    /// from what the records say: the user aboard (the spec's `Init`), time and experience since
+    /// the last dream, a finished dream not yet applied, a dream that yielded and its phase.
+    pub fn open(
+        ledger: &Path,
+        world: &Path,
+        config: DreamConfig,
+        now: DateTime<Utc>,
+    ) -> Result<DreamKeeper, DreamError> {
+        let ledger_conn = Ledger::open(ledger)?;
+        let store = Store::open(ledger)?;
+        let view = LedgerView::open(ledger)?;
+        let Standing {
+            clock,
+            rearm,
+            last_wake,
+            seen,
+        } = Standing::read(Some(&store), &view, &config, now)?;
         let mut steps: BTreeMap<Phase, Box<dyn Step>> = BTreeMap::new();
         for step in [
             Box::new(Replay) as Box<dyn Step>,

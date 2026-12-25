@@ -1,6 +1,5 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{fmt, fs, io};
@@ -8,6 +7,7 @@ use std::{fmt, fs, io};
 use chrono::NaiveDate;
 
 use crate::bundle::{Bundle, Concept, Diagnostic, Status};
+use crate::git::{COMMIT, git, git_within};
 use crate::history::{Commit, History};
 use crate::id::ConceptId;
 
@@ -315,6 +315,18 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error("git {0}")]
     Git(String),
+    #[error(
+        "git {0} took longer than {1}, so it was stopped. A commit hook may be slow, or waiting for something"
+    )]
+    Slow(String, String),
+    #[error(
+        "git could not sign the commit. If the key wants a passphrase, unlock it first, for instance by signing something in a terminal: nobody can type one here (git said: {0})"
+    )]
+    Unsigned(String),
+    #[error(
+        "a commit hook wanted the terminal, to ask something or to write there, and it has none here (git said: {0})"
+    )]
+    Terminal(String),
 }
 
 fn list(diagnostics: &[Diagnostic]) -> String {
@@ -330,6 +342,7 @@ fn list(diagnostics: &[Diagnostic]) -> String {
 pub struct Canon {
     bundle: Bundle,
     proposals: Vec<Proposal>,
+    commit_limit: Duration,
 }
 
 /// A change checked against a bundle and ready to write.
@@ -345,6 +358,7 @@ impl Canon {
         Ok(Self {
             bundle: Bundle::load(root)?,
             proposals: Vec::new(),
+            commit_limit: COMMIT,
         })
     }
 
@@ -659,6 +673,19 @@ impl Canon {
         }))
     }
 
+    /// Gives a commit this long, hooks included, instead of ten minutes.
+    pub fn set_commit_limit(&mut self, limit: Duration) {
+        self.commit_limit = limit;
+    }
+
+    /// `id` as `commit` has it, the way git would write it to disk.
+    pub fn committed(&self, commit: &str, id: &ConceptId) -> Result<String, Error> {
+        git(
+            self.root(),
+            &["cat-file", "--filters", &format!("{commit}:./{id}")],
+        )
+    }
+
     /// Refuses if git does not have `id` as it is on disk: a commit of ours would sweep up what
     /// someone else was still writing.
     pub fn require_clean(&self, id: &ConceptId) -> Result<(), Error> {
@@ -705,7 +732,8 @@ impl Canon {
             }]));
         }
         let mut written = Vec::new();
-        let result = commit(&root, current, &writes, &mut written, message);
+        let limit = self.commit_limit;
+        let result = commit(&root, current, &writes, &mut written, message, limit);
         if result.is_err() && !written.is_empty() {
             for id in &written {
                 let path = root.join(id.as_str());
@@ -758,6 +786,7 @@ fn commit<'a>(
     writes: &'a [(ConceptId, String)],
     written: &mut Vec<&'a ConceptId>,
     message: &str,
+    limit: Duration,
 ) -> Result<String, Error> {
     for (id, text) in writes {
         let path = root.join(id.as_str());
@@ -774,10 +803,18 @@ fn commit<'a>(
     }
     let paths: Vec<&str> = writes.iter().map(|(id, _)| id.as_str()).collect();
     git(root, &[&["add", "--"][..], &paths].concat())?;
-    git(
-        root,
-        &[&["commit", "--quiet", "-m", message, "--"][..], &paths].concat(),
-    )?;
+    let args = [&["commit", "--quiet", "-m", message, "--"][..], &paths].concat();
+    let head = || git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok();
+    let before = head();
+    if let Err(e) = git_within(root, &args, limit) {
+        // it may have been stopped after the commit, in a hook that runs then
+        let ours =
+            git(root, &["log", "-1", "--format=%B"]).is_ok_and(|m| m.trim() == message.trim());
+        return match head().filter(|now| ours && Some(now) != before.as_ref()) {
+            Some(now) => Ok(now.trim().to_owned()),
+            None => Err(e),
+        };
+    }
     Ok(git(root, &["rev-parse", "HEAD"])?.trim().to_owned())
 }
 
@@ -1123,19 +1160,6 @@ fn staged(path: &Path, text: &str) -> io::Result<PathBuf> {
             let _ = fs::remove_file(&tmp);
             Err(e)
         }
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(Error::Git(format!(
-            "{}: {}",
-            args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )))
     }
 }
 

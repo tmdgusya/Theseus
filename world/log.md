@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: the first goal is confirmed before the questions, and can be stepped back from or dropped until the agreement ([Genesis](architecture/cultivation-loop.md)). `spec/Genesis.tla` passes TLC (43,140 states), 17 mutations detected. `install.sh` and the opening screen add the fonts a computer lacks ([TUI](architecture/tui.md)).
+
 - Update: the [TUI](architecture/tui.md) can do by talking all that its commands do. Theseus offers it on a card and only a pick does it ([Conversation](architecture/conversation.md)). Questions are answered and changes to the World are decided there; approved ones are inscribed. Work can be stopped, continued and tried again. Four autonomy modes, up to yolo, are set with `Shift+Tab`: in yolo, Theseus starts what an answer offered once the answer is over, and what a stopped answer offered waits for the user. The views are now Goals, Work, History and Knowledge, and Work has one row for each piece of work.
 
 - Update: [Each project folder has its own World](decisions/2026-12-25-world-per-project.md) is built. Theseus finds the project from any folder in it, writes nothing before the first goal, and commits the World to the current branch after the agreement. `spec/Genesis.tla` now has branches and passes TLC (40,808 states), 14 mutations detected.

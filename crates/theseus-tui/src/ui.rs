@@ -9,6 +9,7 @@
 mod acts;
 mod chat;
 mod first_goal;
+mod fonts;
 mod markdown;
 mod models;
 mod proposals;
@@ -558,7 +559,7 @@ impl Tui {
         if working > 0 {
             state.push(span(format!("{} {working} working", self.oars()), s.dim));
         }
-        let open = self.snap.needs_you();
+        let open = self.needs_you();
         if open > 0 {
             let asked = self.snap.open_petitions().map(|p| Fresh::Petition(p.id));
             let proposed = self.snap.proposals.iter().map(|p| Fresh::Proposal(p.id));
@@ -883,7 +884,13 @@ impl Tui {
                         };
                         let room = room.saturating_sub(width(lead));
                         spans.push(span(lead, s.dim));
-                        spans.push(span(fit(c.map_or(id.as_str(), why::title), room), s.bold));
+                        spans.push(span(
+                            fit(
+                                &c.map_or_else(|| id.clone(), |c| why::called(&self.bundle, c)),
+                                room,
+                            ),
+                            s.bold,
+                        ));
                     }
                     Node::Task(id) => match self.snap.task(*id) {
                         Some(t) => {
@@ -895,7 +902,7 @@ impl Tui {
                             spans.push(span(format!("{} ", task_glyph(t.status)), gs));
                             let via = r.via.as_deref().map(via);
                             let room = room.saturating_sub(2 + via.as_deref().map_or(0, width));
-                            spans.push(span(fit(&t.title, room), s.base));
+                            spans.push(span(fit(self.work_title(t), room), s.base));
                             spans.extend(via.map(|v| span(v, s.dim)));
                         }
                         None => spans.push(span(id.to_string(), s.dim)),
@@ -923,15 +930,28 @@ impl Tui {
         reading(buf, right, out, s);
     }
 
+    /// A Task by its title, unless that only says its goal's over again, right under it.
+    fn work_title<'a>(&self, t: &'a Task) -> &'a str {
+        match self.bundle.read(&t.serves) {
+            Some(goal) if t.parent.is_none_or(|p| self.snap.talks.contains(&p)) => {
+                match goal.title.as_deref() == Some(t.title.as_str()) {
+                    true => "The work on it",
+                    false => &t.title,
+                }
+            }
+            _ => &t.title,
+        }
+    }
+
     /// How wide a row of the Goals is when nothing in it is cut.
     fn thread_need(&self, r: &ThreadRow) -> usize {
         let text = match &r.node {
             Node::Goal(id) => self.bundle.read(id).map_or(width(id), |c| {
                 let lead = if c.is_vision() { "Vision " } else { "" };
-                width(lead) + width(why::title(c))
+                width(lead) + width(&why::called(&self.bundle, c))
             }),
             Node::Task(id) => {
-                let title = self.snap.task(*id).map_or(0, |t| width(&t.title));
+                let title = (self.snap.task(*id)).map_or(0, |t| width(self.work_title(t)));
                 title + r.via.as_deref().map_or(0, |v| width(&via(v)))
             }
             Node::Broken => 0,
@@ -952,7 +972,7 @@ impl Tui {
             return Vec::new();
         };
         let mut out = vec![
-            Line::from(span(why::title(c).to_owned(), s.bold)),
+            Line::from(span(why::called(&self.bundle, c), s.bold)),
             Line::from(span(
                 format!("{} · {}", why::kind(c), concept_status(c)),
                 s.dim,
@@ -1012,6 +1032,10 @@ impl Tui {
             .bundle
             .read(&t.serves)
             .map_or(t.serves.as_str(), why::title);
+        let serves = match serves == t.title {
+            true => "its goal",
+            false => serves,
+        };
         let mut out = vec![
             Line::from(span(t.title.clone(), s.bold)),
             Line::from(span(format!("{} · serves {serves}", t.status), s.dim)),
@@ -1074,7 +1098,7 @@ impl Tui {
                     .find(|p| p.id == *id && p.answer.is_some())
             })
             .collect();
-        let needs = self.snap.needs_you();
+        let needs = self.needs_you();
         if needs > 0 {
             rows.push((
                 Line::from(vec![
@@ -1136,7 +1160,7 @@ impl Tui {
         let decided = self.proposal_receipts(w, s);
         let past = receipts.len() + decided.len();
         rows.extend(decided);
-        if needs > 0 || past > 0 {
+        if needs > 0 || past > 0 || !self.snap.proposals.is_empty() {
             rows.push((Line::default(), false));
         }
         self.work_rows(&mut rows, sel, w, s);
@@ -1492,6 +1516,9 @@ impl Tui {
             return keys;
         }
         match self.view {
+            View::Chat if self.on_fonts() => {
+                pairs(&[("Enter", "do it"), ("←→", "choose"), ("Esc", "leave it")])
+            }
             View::Chat if self.at_home() => {
                 let enter = match self.blocked() {
                     Some(_) if self.example.is_none() => "connect a model",
@@ -1499,9 +1526,12 @@ impl Tui {
                 };
                 pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
             }
-            View::Chat if !self.goal_choices().is_empty() => {
-                pairs(&[("↑↓", "choose"), ("Enter", "pick"), ("/", "commands")])
-            }
+            View::Chat if !self.goal_choices().is_empty() => pairs(&[
+                ("↑↓", "choose"),
+                ("Enter", "pick"),
+                ("Esc", "back"),
+                ("/", "commands"),
+            ]),
             View::Chat => {
                 let mut out = match self.chat.pick {
                     Some(Choice::Reply(..) | Choice::Send) => pairs(&[

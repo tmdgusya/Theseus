@@ -306,6 +306,42 @@ fn the_store_takes_only_what_follows_and_forgets_nothing() {
 }
 
 #[test]
+fn a_goal_is_dropped_and_an_answer_taken_back_until_the_agreement() {
+    let sea = Sea::new();
+    let store = sea.store();
+    let say = |e: Event| store.append(&e);
+    let answer = |question, text: &str| Event::Answered {
+        question,
+        text: Some(text.into()),
+    };
+    let begin = |goal: &str| Event::Begun { goal: goal.into() };
+    assert!(say(Event::StartedOver).is_err() && say(Event::SteppedBack).is_err());
+    say(begin("hi")).unwrap();
+    assert!(say(Event::SteppedBack).is_err(), "nothing is answered yet");
+    say(answer(Line::Who, "cancel")).unwrap();
+    let g = say(Event::SteppedBack).unwrap();
+    assert_eq!(
+        (g.asking(), g.who),
+        (Some(Line::Who), theseus_genesis::Answer::None)
+    );
+    say(Event::StartedOver).unwrap();
+    assert_eq!(store.load().unwrap(), None);
+    assert!(say(answer(Line::Who, "me")).is_err());
+    // a later goal starts empty, and its card is not the one a screen may still show
+    say(begin("Build a till")).unwrap();
+    let all = |say: &dyn Fn(Event) -> theseus_genesis::Result<Genesis>| {
+        Line::QUESTIONS.map(|q| say(answer(q, "x")).unwrap())[2].clone()
+    };
+    assert_eq!(all(&say).card, 1);
+    say(Event::StartedOver).unwrap();
+    assert_eq!(say(begin("Build a kiosk")).unwrap().who.text(), None);
+    assert_eq!(all(&say).card, 2);
+    assert!(say(Event::Agreed { card: 1 }).is_err());
+    say(Event::Agreed { card: 2 }).unwrap();
+    assert!(say(Event::StartedOver).is_err() && say(Event::SteppedBack).is_err());
+}
+
+#[test]
 fn one_pen() {
     let s = Sea::new();
     let (a, b) = (s.ship(), s.ship());

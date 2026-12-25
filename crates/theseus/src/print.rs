@@ -6,9 +6,36 @@ use std::path::Path;
 
 use theseus_ai::{Message, ToolCallId};
 use theseus_crew::{Crew, CrewEvent, Role, Tally};
-use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId};
+use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId, plain};
 use theseus_host::{declarations, host_api_hash};
 use theseus_loop::{Exit, LoopEvent, StopReason};
+
+/// Prints as `println!` does, for people: what a model or a page wrote cannot move the cursor,
+/// write over a line or turn one around ([`plain`]). Everything the command line says goes
+/// through here, or through [`show`], and what it says on stderr through [`complain!`].
+macro_rules! say {
+    ($($said:tt)*) => { println!("{}", theseus_host::ledger::plain(&format!($($said)*))) };
+}
+macro_rules! complain {
+    ($($said:tt)*) => { eprintln!("{}", theseus_host::ledger::plain(&format!($($said)*))) };
+}
+pub(crate) use {complain, say};
+
+/// [`say!`] for text that has its lines already.
+pub fn show(text: &str) {
+    print!("{}", plain(text));
+}
+
+/// Words of somebody else inside a line of ours: they cannot begin a line of their own.
+pub fn inline(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Words of somebody else that may take several lines, each of them under `margin` but the first.
+pub fn under(words: &str, margin: &str) -> String {
+    let words = words.trim_end().replace("\r\n", "\n").replace('\r', "\n");
+    words.replace('\n', &format!("\n{margin}"))
+}
 
 fn indent(text: &str, prefix: &str) -> String {
     text.lines()
@@ -33,20 +60,20 @@ pub fn short_model(spec: &str) -> String {
 
 pub fn loop_event(event: &LoopEvent) {
     match event {
-        LoopEvent::AgentStart { resumed: true } => println!("… resuming"),
-        LoopEvent::TurnStart { turn } => println!("── turn {turn}"),
+        LoopEvent::AgentStart { resumed: true } => say!("… resuming"),
+        LoopEvent::TurnStart { turn } => say!("── turn {turn}"),
         LoopEvent::MessageEnd {
             message: Message::Assistant(a),
         } => {
             let text = a.text();
             if !text.trim().is_empty() {
-                println!("{}", indent(text.trim(), "  "));
+                say!("{}", indent(text.trim(), "  "));
             }
         }
         LoopEvent::ToolExecutionStart { call, code } => {
-            println!("▶ run {call}");
+            say!("▶ run {call}");
             if let Some(code) = code {
-                println!("{}", indent(code.trim(), "  │ "));
+                say!("{}", indent(code.trim(), "  │ "));
             }
         }
         LoopEvent::MessageEnd {
@@ -63,7 +90,7 @@ pub fn loop_event(event: &LoopEvent) {
                     } else {
                         ""
                     };
-                    println!("{mark} {shown}{more}");
+                    say!("{mark} {shown}{more}");
                 }
             }
         }
@@ -110,18 +137,16 @@ pub fn crew_event(event: &CrewEvent) {
                 DispatchDecision::Asked => "?",
                 DispatchDecision::Declined | DispatchDecision::Held => "✗",
             };
-            println!(
-                "{mark} {task} {title:?} → {role} ({rule}) · {decision} at {autonomy}: {reason}"
-            );
+            say!("{mark} {task} {title:?} → {role} ({rule}) · {decision} at {autonomy}: {reason}");
             if let Some(petition) = petition {
-                println!(
+                say!(
                     "  answer with: theseus answer {} approve, then: theseus dispatch",
                     petition.0
                 );
             }
         }
         CrewEvent::CrewStart { task, role, crews } => {
-            println!("▶ {task} · the {role} sets out ({crews} at sea)");
+            say!("▶ {task} · the {role} sets out ({crews} at sea)");
         }
         CrewEvent::RunStart {
             task,
@@ -132,7 +157,7 @@ pub fn crew_event(event: &CrewEvent) {
         } => {
             let retry =
                 retry_of.map_or_else(String::new, |r| format!(", retrying {r} on the next model"));
-            println!("  {run} · {task} · {role} on {}{retry}", short_model(model));
+            say!("  {run} · {task} · {role} on {}{retry}", short_model(model));
         }
         CrewEvent::CrewEnd {
             task,
@@ -140,15 +165,15 @@ pub fn crew_event(event: &CrewEvent) {
             exit,
             crews,
         } => {
-            println!(
+            say!(
                 "■ {task} · the {role} is back: {} ({crews} at sea)",
                 ending(exit)
             );
         }
-        CrewEvent::TaskStopped { task } => println!("✕ {task} is stopped by the sovereign"),
-        CrewEvent::TaskSettled { task, status } => println!("↑ {task} is now {status}"),
+        CrewEvent::TaskStopped { task } => say!("✕ {task} is stopped by the sovereign"),
+        CrewEvent::TaskSettled { task, status } => say!("↑ {task} is now {status}"),
         CrewEvent::VoyageClosed { voyage } => {
-            println!("⚑ the Voyage {voyage} closed: every Task in it is finished")
+            say!("⚑ the Voyage {voyage} closed: every Task in it is finished")
         }
     }
 }
@@ -218,27 +243,29 @@ pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     let run = run.id;
     match exit {
         Exit::Suspended { call } => match waiting(ledger, task, call) {
-            Some(p) => println!(
-                "⏸ {run} waits for the sovereign: {} asks {:?}\n  answer with: theseus answer {} \"<answer>\", then: theseus resume",
-                p.id, p.question, p.id.0
+            Some(p) => say!(
+                "⚑ {run} waits for the sovereign: {} asks {:?}\n  answer with: theseus answer {} \"<answer>\", then: theseus resume",
+                p.id,
+                p.question,
+                p.id.0
             ),
-            None => println!("⏸ {run} waits on {call}"),
+            None => say!("▒ {run} waits on {call}"),
         },
         Exit::Ended(StopReason::Stop) => {
-            println!("■ {run} ended: the model stopped without a report")
+            say!("■ {run} ended: the model stopped without a report")
         }
-        Exit::Ended(_) => println!("■ {run} ended: {}", ending(exit)),
+        Exit::Ended(_) => say!("■ {run} ended: {}", ending(exit)),
     }
     if let Ok(spent) = ledger.spend(SpendOf::Run(run))
         && spent.requests > 0
     {
-        println!("  spent {}", crate::budget::spend(&spent));
+        say!("  spent {}", crate::budget::spend(&spent));
     }
 }
 
 pub fn tally(ledger: &Ledger, tally: &Tally) {
     for line in tally_lines(ledger, tally) {
-        println!("{line}");
+        say!("{line}");
     }
 }
 

@@ -6,9 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use theseus_ledger::{ExecutionId, Origin, Status, TaskId, TaskStatus, answering, held, kept};
+use theseus_ledger::{
+    ExecutionId, OfferId, Origin, Proposal, ProposalId, Status, TaskId, TaskStatus, answering,
+    held, kept,
+};
 
 use crate::Ashore;
+use crate::acts::{Act, State};
 use crate::app::{DeckKey, Tui};
 use crate::reader::{Exec, Snapshot};
 use crate::story;
@@ -26,6 +30,10 @@ pub(crate) struct Sea {
     tasks: BTreeMap<TaskId, String>,
     /// Executions that belong to no run.
     scripts: BTreeSet<ExecutionId>,
+    /// Changes that are being written into the World.
+    changes: BTreeSet<ProposalId>,
+    /// Cards whose pick is being carried out.
+    cards: BTreeSet<OfferId>,
     /// Somebody answers in a conversation.
     talking: bool,
     /// Somebody keeps the ship, and with it whatever is dreamt.
@@ -76,6 +84,18 @@ impl Sea {
                 None => {}
             }
         }
+        let approved = snap.proposals.iter().filter(|p| p.unfinished());
+        sea.changes = (approved.map(|p| p.id))
+            .filter(|p| held(db, p).is_some())
+            .collect();
+        for line in &snap.talk.lines {
+            let What::Said { acts, .. } = &line.what else {
+                continue;
+            };
+            let untold = |a: &&Act| matches!(a.state, State::Chosen(_, None));
+            let cards = acts.iter().filter(untold).map(|a| a.id);
+            sea.cards.extend(cards.filter(|a| held(db, a).is_some()));
+        }
         sea
     }
 }
@@ -91,6 +111,12 @@ impl Tui {
             if *why == Ashore::Dream && !self.snap.stops.contains(t) {
                 sea.tasks.remove(t);
             }
+        }
+        if let Some(DeckKey::Proposal(p)) = self.deck
+            && sea.changes.contains(&p) != self.writing(p)
+        {
+            // its choices are others now, and an Enter was meant for what was there
+            self.answer = 0;
         }
         let mut idle = BTreeMap::new();
         for t in &self.snap.tasks {
@@ -122,6 +148,27 @@ impl Tui {
         self.idle = idle;
         self.left = now;
         changed
+    }
+
+    /// `p` is approved, and somebody is writing it into the World now.
+    pub(crate) fn writing(&self, p: ProposalId) -> bool {
+        self.sea.changes.contains(&p)
+    }
+
+    /// What was picked on `card` is being carried out.
+    pub(crate) fn carrying(&self, card: OfferId) -> bool {
+        self.sea.cards.contains(&card)
+    }
+
+    /// How many things wait for the sovereign: questions, and changes to the World.
+    pub(crate) fn needs_you(&self) -> usize {
+        self.snap.needs_you() - self.sea.changes.len().min(self.snap.proposals.len())
+    }
+
+    /// The change the conversation has a card for: the first that waits, else one under way.
+    pub(crate) fn change_shown(&self) -> Option<&Proposal> {
+        let all = &self.snap.proposals;
+        all.iter().find(|p| !self.writing(p.id)).or(all.first())
     }
 
     /// Somebody runs `e` now.

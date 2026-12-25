@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::json;
-use theseus_host::ledger::{Ledger, TalkKind, TaskId, TaskStatus};
+use theseus_host::ledger::{Ledger, Mode, NewModeChange, TalkKind, TaskId, TaskStatus};
 
 fn write(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
@@ -56,6 +56,7 @@ fn theseus(dir: &Path, args: &[&str], crash: Option<&str>) -> Output {
         .args(args)
         .args(["--db", "ledger.db", "--events", "events.jsonl"])
         .current_dir(dir)
+        .env_remove("THESEUS_UNDER")
         .env_remove("THESEUS_CRASH_AT");
     if let Some(at) = crash {
         cmd.env("THESEUS_CRASH_AT", at);
@@ -177,4 +178,46 @@ fn a_provider_that_fails_hands_over_and_with_none_left_says_so() {
     );
     write(d, "world/crew/theseus.md", &role("fresh.json", ""));
     assert_eq!(ok(d, &["say", "Still there?"]), "Here.\n");
+}
+
+/// Killed between a failed answer and its retry, `theseus say` leaves an answer that is not over;
+/// and what it offered is never for a bridge's yolo to start, there or once the retry answered.
+#[test]
+fn what_a_say_offered_waits_for_the_sovereign_even_when_it_died_between_two_attempts() {
+    let dir = fixture();
+    let d = dir.path();
+    let offer = "await thread.propose({ title: 'Count the pears', role: 'scout' });";
+    let breaks = json!([{ "text": "I will look.", "run": [offer] }, { "end": "error" }]);
+    write(d, "mocks/breaks.json", &breaks.to_string());
+    let answers = json!([{ "text": "unused" }, { "text": "A scout can count them." }]);
+    write(d, "mocks/voice.json", &answers.to_string());
+    write(
+        d,
+        "world/crew/theseus.md",
+        &role("breaks.json", "mock:../mocks/voice.json"),
+    );
+    let l = ledger(d);
+    let yolo = NewModeChange {
+        session: None,
+        was: None,
+        mode: Mode::Yolo,
+        how: "--autonomy yolo".into(),
+        at: "2026-12-25T00:00:00.000Z".into(),
+    };
+    let order = l.record_mode_in(Some("a bridge"), &yolo).unwrap();
+    let died = theseus(d, &["say", "How many pears?"], Some("AgentEnd:1"));
+    assert!(!died.status.success());
+    let runs = l.runs_of(TaskId(1)).unwrap();
+    assert_eq!(runs.len(), 1, "the retry never began");
+    assert_eq!(runs[0].stop.as_ref().unwrap()["reason"], "error");
+    let waits = || {
+        assert_eq!(l.covered_offers(order).unwrap(), []);
+        assert!(l.start_by_order(TaskId(2), order).is_err());
+    };
+    waits();
+    ok(d, &["resume"]);
+    assert_eq!(l.runs_of(TaskId(1)).unwrap().len(), 2);
+    waits();
+    let done = ok(d, &["start", "task/2"]);
+    assert!(done.contains("four pears"), "{done}");
 }

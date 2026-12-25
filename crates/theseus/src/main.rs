@@ -2,11 +2,13 @@ mod autonomy;
 mod budget;
 mod config;
 mod connect;
+mod fonts;
 mod helm;
 mod keep;
 mod logbook;
 mod print;
 mod proposals;
+mod reading;
 mod resume;
 mod ship;
 mod why;
@@ -31,14 +33,15 @@ use theseus_crew::{
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    Autonomy, EntryId, ExecutionId, Hold, Ledger, Mode, OfferId, Origin, PetitionId, PlankSet, Ref,
-    RunId, Seq, Status, TaskId, kept,
+    Autonomy, EntryId, ExecutionId, Hold, Ledger, Mode, Origin, PetitionId, PlankSet, Ref, RunId,
+    Seq, Status, TaskId, kept, plain_json,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
 use theseus_tui::{Palette, Renderer, TuiOptions};
 
 use config::Config;
+use print::{complain, say, show};
 
 /// Which binary this is: the `binary` plank.
 pub const BINARY: &str = env!("THESEUS_GIT_SHA");
@@ -242,6 +245,11 @@ enum Command {
         #[command(subcommand)]
         action: DreamAction,
     },
+    /// Show whether every character Theseus prints has a font here, or install the missing ones.
+    Fonts {
+        #[command(subcommand)]
+        action: Option<fonts::Command>,
+    },
     #[command(flatten)]
     Connect(connect::cli::Command),
 }
@@ -308,12 +316,26 @@ enum LogAction {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
-    // Connecting a model needs no ship, and lays none down.
-    if let Some(Command::Connect(command)) = cli.command {
-        return match connect::cli::run(command) {
+    let under = std::env::var(theseus_host::UNDER).unwrap_or_default();
+    if !under.is_empty()
+        && let Some(what) = sovereigns(cli.command.as_ref())
+    {
+        complain!(
+            "theseus: `{what}` is for the user to say, and this is a script's command ({under}). A script asks with petition.ask and suggests changes with canon.propose"
+        );
+        return ExitCode::FAILURE;
+    }
+    // Connecting a model and installing fonts need no ship, and lay none down.
+    if let Some(Command::Connect(_) | Command::Fonts { .. }) = &cli.command {
+        let ran = match cli.command {
+            Some(Command::Connect(command)) => connect::cli::run(command),
+            Some(Command::Fonts { action }) => fonts::run(action.as_ref()),
+            _ => Ok(()),
+        };
+        return match ran {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("theseus: {e}");
+                complain!("theseus: {e}");
                 ExitCode::FAILURE
             }
         };
@@ -324,17 +346,66 @@ fn main() -> ExitCode {
     match berth {
         Ok(berth) => (cli.world, cli.db) = (berth.world, berth.db),
         Err(e) => {
-            eprintln!("theseus: {e}");
+            complain!("theseus: {e}");
             return ExitCode::FAILURE;
         }
     }
     match main_with(cli) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("theseus: {e}");
+            complain!("theseus: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// The name of `command` if it decides something in the user's name, and so is not for a crew to
+/// run. What only reads is for everyone, and so is `exec`: it runs a script as a crew's own are.
+fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
+    use connect::cli::Command as Connect;
+    Some(match command {
+        // the bridge takes the sovereign's word for everything, and may open in yolo
+        None | Some(Command::Tui(_)) => "theseus tui",
+        Some(command) => match command {
+            Command::Approve { .. } => "theseus approve",
+            Command::Reject { .. } => "theseus reject",
+            Command::Answer { .. } => "theseus answer",
+            Command::Start { .. } => "theseus start",
+            Command::Run { .. } => "theseus run",
+            Command::Say { .. } => "theseus say",
+            Command::Dispatch { .. } => "theseus dispatch",
+            Command::Resume { .. } => "theseus resume",
+            Command::Watch { .. } => "theseus watch",
+            Command::Log {
+                action: Some(LogAction::Seal { .. }),
+                ..
+            } => "theseus log seal",
+            Command::Dream {
+                action: DreamAction::Now { .. } | DreamAction::Off | DreamAction::On,
+            } => "theseus dream",
+            Command::Connect(Connect::Login {
+                provider: Some(_), ..
+            }) => "theseus login",
+            Command::Connect(Connect::Logout { .. }) => "theseus logout",
+            Command::Fonts { action: Some(_) } => "theseus fonts install",
+            Command::Connect(Connect::Model { alias: Some(_), .. }) => "theseus model",
+            Command::Connect(
+                Connect::Models { .. } | Connect::Model { .. } | Connect::Login { .. },
+            )
+            | Command::Tui(_)
+            | Command::Crew { .. }
+            | Command::Exec { .. }
+            | Command::Fonts { action: None }
+            | Command::Petitions
+            | Command::Proposals
+            | Command::Why { .. }
+            | Command::Budget { .. }
+            | Command::Log { action: None, .. }
+            | Command::Dream {
+                action: DreamAction::Status,
+            } => return None,
+        },
+    })
 }
 
 impl Cli {
@@ -391,9 +462,11 @@ impl Cli {
 fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<ExitCode>, String> {
     let nothing = format!("nothing has been started in {project} yet");
     match command {
-        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } | Command::Connect(_) => {
-            Ok(None)
-        }
+        Command::Tui(_)
+        | Command::Crew { .. }
+        | Command::Exec { .. }
+        | Command::Fonts { .. }
+        | Command::Connect(_) => Ok(None),
         Command::Run { .. } | Command::Say { .. } | Command::Watch { .. } => {
             if theseus_genesis::Ship::is_blank(world) {
                 return Err(format!(
@@ -411,7 +484,7 @@ fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<
         | Command::Dream {
             action: DreamAction::Status,
         } => {
-            println!("{nothing}");
+            say!("{nothing}");
             Ok(Some(ExitCode::SUCCESS))
         }
         Command::Start { .. }
@@ -449,7 +522,7 @@ impl Sink {
             // the event file still record everything.
             let mut out = std::io::stdout().lock();
             self.stdout = out
-                .write_all(line.as_bytes())
+                .write_all(format!("{}\n", plain_json(line.trim_end())).as_bytes())
                 .and_then(|()| out.flush())
                 .is_ok();
         }
@@ -564,9 +637,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     {
         return Ok(code);
     }
-    if matches!(command, Command::Proposals) {
-        print!("{}", proposals::list(&cli.db)?);
-        return Ok(ExitCode::SUCCESS);
+    if let Some(read) = reading::read(&command, !cli.found, &cli.db, &cli.world, &config) {
+        return Ok(read.map(|()| ExitCode::SUCCESS)?);
     }
     match command {
         Command::Crew { .. } => {}
@@ -601,6 +673,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         db: &cli.db,
         world: &cli.world,
         sink: &sink,
+        patience: proposals::PATIENCE,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -660,7 +733,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .ok_or("the answer did not end")?,
             )?);
             if show == Show::Run {
-                print!("{}", print::reply(&ledger, &message, &exit)?);
+                print::show(&print::reply(&ledger, &message, &exit)?);
             }
             Ok(exit_code(&exit))
         }
@@ -705,7 +778,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 print::tally(&Ledger::open(&cli.db)?, &tally);
             }
             for (task, failure) in &tally.failures {
-                eprintln!("theseus: {task}: {failure}");
+                complain!("theseus: {task}: {failure}");
             }
             Ok(if tally.failures.is_empty() {
                 ExitCode::SUCCESS
@@ -721,8 +794,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 Crew::builtin()
             };
             match role {
-                Some(name) => print!("{}", print::crew_role(crew.role(&name)?)),
-                None => print!("{}", print::crew(&crew)),
+                Some(name) => show(&print::crew_role(crew.role(&name)?)),
+                None => show(&print::crew(&crew)),
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -794,9 +867,9 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             for said in scribe.finish() {
                 match said {
-                    Ok(said) => println!("{said}"),
+                    Ok(said) => say!("{said}"),
                     Err(said) => {
-                        eprintln!("theseus: {said}");
+                        complain!("theseus: {said}");
                         code = ExitCode::FAILURE;
                     }
                 }
@@ -813,95 +886,30 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             );
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
             match answer(&mut engine, id, &text)? {
-                Some(entry) => println!("{id} answered; the captain's decision is {entry}"),
-                None => println!("{id} answered"),
+                Some(entry) => say!("{id} answered; the captain's decision is {entry}"),
+                None => say!("{id} answered"),
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Petitions => {
-            let ledger = Ledger::open(&cli.db)?;
-            let open = ledger.open_petitions()?;
-            if open.is_empty() {
-                println!("no petitions are waiting");
-            }
-            for p in open {
-                let task = match ledger.run_of(p.execution)? {
-                    Some(run) => {
-                        let task = ledger.task(ledger.run(run)?.task)?;
-                        format!(" · {run} · {} {:?}", task.id, task.title)
-                    }
-                    None => match ledger.dispatch_by_gate(p.execution)? {
-                        Some(d) => {
-                            let task = ledger.task(d.task)?;
-                            format!(" · dispatch gate · {} {:?}", task.id, task.title)
-                        }
-                        None => String::new(),
-                    },
-                };
-                println!(
-                    "{} · {}#{}{task}\n    {}",
-                    p.id, p.execution, p.seq, p.question
-                );
-                if !p.options.is_empty() {
-                    println!("    options: {}", p.options.join(" | "));
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Proposals => unreachable!("answered above, before a ledger is made"),
         Command::Approve { proposal } => {
             let id = proposals::parse_id(&proposal)?;
-            println!("{}", scribe.approve(id)?);
+            say!("{}", scribe.end(scribe.approve(id)?)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Reject { proposal, reason } => {
             let id = proposals::parse_id(&proposal)?;
-            println!("{}", scribe.decide(id, "reject", &reason.join(" "))?);
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Why { target } => {
-            if let Some((name, version)) = plank_target(&target) {
-                print!("{}", theseus_night::lineage(&cli.db, name, version)?);
-                return Ok(ExitCode::SUCCESS);
-            }
-            let ledger = Ledger::open(&cli.db)?;
-            // a card leads to the call that offered it
-            let card = target.strip_prefix("offer/").and_then(|n| n.parse().ok());
-            let target = match card {
-                Some(n) => {
-                    let card = ledger.act_offer(OfferId(n))?;
-                    Ref::Call(card.execution, card.seq).to_string()
-                }
-                None => target,
-            };
-            let target: Ref = target.parse().map_err(|e| {
-                format!(
-                    "{target}: {e}; or name a plank as <plank>@v<N>, such as procedure/guard@v1"
-                )
-            })?;
-            print!("{}", why::why(&ledger, &cli.db, &cli.world, target)?);
-            Ok(ExitCode::SUCCESS)
-        }
-        Command::Budget { date } => {
-            let ledger = Ledger::open(&cli.db)?;
-            let limits = budget::Limits::read(&config)?;
-            print!(
-                "{}",
-                budget::report(Some(&ledger), date.as_deref(), &limits)?
-            );
+            let decided = scribe.decide(id, "reject", &reason.join(" "))?;
+            say!("{}", scribe.end(decided)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Dream { action } => {
             let (order, catalog) = match action {
-                DreamAction::Status => {
-                    print!("{}", keep::status(&ship(None))?);
-                    return Ok(ExitCode::SUCCESS);
-                }
+                DreamAction::Status => unreachable!("it only reads"),
                 DreamAction::Now { catalog } => (DreamOrder::Now, catalog),
                 DreamAction::Off => (DreamOrder::Off, None),
                 DreamAction::On => (DreamOrder::On, None),
             };
-            println!("{}", keep::order(&ship(catalog), order)?);
+            say!("{}", keep::order(&ship(catalog), order)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Watch {
@@ -923,7 +931,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 standing: None,
                 world: cli.world.clone(),
             };
-            println!(
+            say!(
                 "theseus watch keeps {}: dreams when Theseus sleeps, dispatches at {autonomy} every {every}s",
                 cli.db.display()
             );
@@ -935,21 +943,25 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 Duration::from_secs(every.max(1)),
             )
         }
-        Command::Log { date, action: None } => {
-            let ledger = Ledger::open(&cli.db)?;
-            print!("{}", logbook::render(&ledger.logbook(date.as_deref())?));
-            Ok(ExitCode::SUCCESS)
-        }
         Command::Log {
             action: Some(LogAction::Seal { date }),
             ..
         } => {
-            println!(
+            say!(
                 "{}",
                 logbook::seal(&Ledger::open(&cli.db)?, &cli.world, &date)?
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::Fonts { action } => {
+            fonts::run(action.as_ref())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Petitions
+        | Command::Proposals
+        | Command::Why { .. }
+        | Command::Budget { .. }
+        | Command::Log { action: None, .. } => unreachable!("they only read"),
         Command::Connect(command) => {
             connect::cli::run(command)?;
             Ok(ExitCode::SUCCESS)
@@ -981,6 +993,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 connector,
             )
             .limits(budget::Limits::read(&config))
+            .with_fonts(fonts::Machine::this())
             .keep(ship, keeping)
             .take_up();
             let aboard = helm.aboard();
@@ -993,7 +1006,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             theseus_tui::run(opts)?;
             let at_sea = aboard.load(std::sync::atomic::Ordering::SeqCst);
             if at_sea > 0 {
-                eprintln!(
+                complain!(
                     "Work was cut off: Theseus closed before it was done.\nOpen Theseus again and type /resume to go on with it."
                 );
             }
@@ -1039,8 +1052,8 @@ fn watch(
     every: Duration,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let say = |said: theseus_tui::Reply| match said {
-        Ok(s) => println!("{} {s}", stamp()),
-        Err(s) => eprintln!("{} {s}", stamp()),
+        Ok(s) => say!("{} {s}", stamp()),
+        Err(s) => complain!("{} {s}", stamp()),
     };
     loop {
         kept.news().into_iter().for_each(say);
@@ -1118,7 +1131,7 @@ fn print(id: ExecutionId, outcome: RunOutcome) {
     ) {
         line.extend(fields);
     }
-    println!("{line}");
+    println!("{}", plain_json(&line.to_string()));
 }
 
 /// Test-only crash injection. `THESEUS_CRASH_AT=<seq>:<after-intent|after-effect|after-outcome>`

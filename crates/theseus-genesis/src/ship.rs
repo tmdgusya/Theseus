@@ -331,6 +331,9 @@ fn prose(text: &str) -> String {
 
 /// The whole file of a plank. The same card always gives the same text, which is how a plank is
 /// known again after a crash.
+/// How a vision begins that nobody has put into words yet.
+pub const UNDECIDED: &str = "Not decided yet.";
+
 fn page(g: &Genesis, p: Plank) -> String {
     let at = g.agreed.as_ref().map_or("", |(_, at)| at);
     let made = format!("generated: {{by: \"theseus/genesis\", at: \"{at}\"}}");
@@ -347,7 +350,7 @@ fn page(g: &Genesis, p: Plank) -> String {
         Plank::World => {
             let vision = match g.why.text() {
                 Some(why) => why.to_owned(),
-                None => format!("Not decided yet. The first goal is: {goal}"),
+                None => format!("{UNDECIDED} The first goal is: {goal}"),
             };
             let mut body = format!("{}\n", prose(&vision));
             if let Some(who) = g.who.text() {

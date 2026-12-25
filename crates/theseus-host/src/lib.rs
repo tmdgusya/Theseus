@@ -29,6 +29,11 @@ pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
 pub use theseus_script as script;
 
+/// Set for every command a script runs with `sh`, to the execution that ran it. Under it `theseus`
+/// refuses what only the sovereign decides. It stops accidents and plain attempts: a command can
+/// take the variable away, and nothing here is a sandbox.
+pub const UNDER: &str = "THESEUS_UNDER";
+
 use registry::{Call, HostFn, Kind, lookup};
 
 /// What a journaled call produced. Stored in `journal.result` and replayed verbatim.

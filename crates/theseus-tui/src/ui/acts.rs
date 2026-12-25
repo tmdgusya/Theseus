@@ -113,6 +113,7 @@ impl Tui {
                     Some(Ok(said)) if said.is_empty() => (span("◆", s.dim), s.base, "done"),
                     Some(Ok(said)) => (span("◆", s.dim), s.base, said.as_str()),
                     Some(Err(why)) => (span("✗", s.red), s.red, why.as_str()),
+                    None if self.carrying(a.id) => (span("◆", s.dim), s.base, "under way"),
                     None => (
                         span("✗", s.red),
                         s.red,

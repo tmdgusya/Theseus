@@ -82,12 +82,12 @@ impl Due {
 }
 
 /// A Task for the scout that nobody started.
-fn task(l: &Ledger, parent: Option<TaskId>) -> TaskId {
+fn task(l: &Ledger) -> TaskId {
     let new = NewTask {
         title: "Sort the notes".into(),
         serves: "world.md".into(),
         status: TaskStatus::Proposed,
-        parent,
+        parent: None,
         created_by: None,
     };
     let orders = Orders {
@@ -170,13 +170,14 @@ fn what_yolo_started_and_still_waits_is_called_back_when_it_is_left() {
     let mut due = Due::new(Mode::Pilot);
     due.helm.submit("/autonomy yolo").unwrap();
     let order = due.helm.ctx.orders.autonomy.order().unwrap();
-    let l = ledger(due.d());
-    let talk = l.open_conversation("Talk", "world.md").unwrap();
-    let offer = task(&l, Some(talk));
-    l.start_by_order(offer, order).unwrap();
+    due.helm.submit("what needs work?").unwrap();
+    due.waits(2);
     // the port shut between the start and the crew
+    let (l, offer) = (ledger(due.d()), TaskId(2));
+    l.start_by_order(offer, order).unwrap();
     due.helm.ctx.go(Voyage::Offer(offer));
-    due.waits(offer.0);
+    let fleet = due.helm.ctx.setup.fleet.clone();
+    until("a crew has it", || fleet.aboard().contains(&offer));
     let said = due.helm.submit("/autonomy pilot").unwrap();
     assert!(
         said.ends_with(" · “Sort the notes” does not start"),
@@ -190,7 +191,7 @@ fn what_yolo_started_and_still_waits_is_called_back_when_it_is_left() {
 fn a_dispatch_waits_for_the_dream_and_then_sends_the_ready_work() {
     let mut due = Due::new(Mode::Auto);
     let l = ledger(due.d());
-    let ready = task(&l, None);
+    let ready = task(&l);
     due.helm.submit("/dispatch").unwrap();
     due.waits(ready.0);
     let said = news(&mut due.helm).unwrap();
