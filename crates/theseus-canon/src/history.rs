@@ -67,6 +67,13 @@ pub struct Head {
     packed: [Option<SystemTime>; 2],
 }
 
+impl Head {
+    /// The branch that is checked out; `None`: none is.
+    pub fn branch(&self) -> Option<&str> {
+        self.head.trim().strip_prefix("ref: refs/heads/")
+    }
+}
+
 /// The git history of the World at `root`, which need not exist or be in a repository.
 #[derive(Clone, Debug)]
 pub struct History {

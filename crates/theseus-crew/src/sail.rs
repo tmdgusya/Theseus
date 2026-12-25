@@ -9,7 +9,8 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use theseus_ai::{AiError, CancellationToken, Message};
-use theseus_host::canon::{Bundle, Canon, Concept, History, Way};
+use theseus_genesis::{HeldRule, Rules};
+use theseus_host::canon::{Bundle, Canon, History};
 use theseus_host::ledger::{
     Attachment, Attempt, EntryKind, ExecutionId, Grade, Held, Ledger, MessageId, NewRun, NewSpend,
     NewTask, Orders, Origin, PlankSet, Rule, Run, RunId, RunStatus, Spender, Status, TaskId,
@@ -574,6 +575,20 @@ pub(crate) fn report_of(run: &Run) -> Option<(String, String)> {
     ))
 }
 
+/// The last thing the crew of `run` said.
+pub(crate) fn last_words(ledger: &Ledger, run: RunId) -> Option<String> {
+    let entries = ledger.session(run).ok()?;
+    let messages = entries
+        .into_iter()
+        .rev()
+        .filter(|e| e.kind == EntryKind::Message);
+    let mut texts = messages.filter_map(|e| match serde_json::from_value(e.body) {
+        Ok(theseus_ai::Message::Assistant(m)) => Some(m.text().trim().to_owned()),
+        _ => None,
+    });
+    texts.find(|t| !t.is_empty())
+}
+
 /// How a run ended that made no report, to follow "ended": what stopped it, or its last words.
 pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     let stop = run.stop.as_ref();
@@ -585,17 +600,7 @@ pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     if let Some(error) = error {
         return format!("without a report: {error}");
     }
-    let said = ledger.session(run.id).ok().and_then(|entries| {
-        let messages = entries
-            .into_iter()
-            .rev()
-            .filter(|e| e.kind == EntryKind::Message);
-        let mut texts = messages.filter_map(|e| match serde_json::from_value(e.body) {
-            Ok(theseus_ai::Message::Assistant(m)) => Some(m.text().trim().to_owned()),
-            _ => None,
-        });
-        texts.find(|t| !t.is_empty())
-    });
+    let said = last_words(ledger, run.id);
     match said {
         Some(said) => format!(
             "without a report. Its last words: “{}”",
@@ -605,18 +610,19 @@ pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     }
 }
 
-/// The rules in force in `world`, and where it stands.
-fn held_to(world: &Bundle) -> Held {
-    let rule = |(page, way): (&Concept, &Way)| Rule {
-        id: page.id.to_string(),
-        line: way.line(),
-        when: way.when.clone(),
-        said_in: way.said_in.clone(),
+/// The rules the user picked, and where the World stands.
+fn held_to(ledger: &Ledger, world: &Bundle) -> Result<Held, Failure> {
+    let rule = |h: HeldRule| Rule {
+        id: h.id.to_string(),
+        line: h.way.line(),
+        when: h.way.when,
+        said_in: h.way.said_in,
     };
-    Held {
+    let rules = Rules::read(ledger.reading(), world).map_err(fail)?;
+    Ok(Held {
         commit: History::new(world.root()).commit(),
-        rules: world.ways().into_iter().map(rule).collect(),
-    }
+        rules: rules.held.into_iter().map(rule).collect(),
+    })
 }
 
 /// Refuses a `thread.propose` that asks for a role the crew does not have, before it is
@@ -802,7 +808,8 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             let mut briefing = briefing(&ledger, &task, world, &words)?;
             told = words.iter().map(|w| w.id).collect();
             if !begun && let Some(world) = world {
-                ledger.hold_to(run_id, &held_to(world)).map_err(fail)?;
+                let held = held_to(&ledger, world)?;
+                ledger.hold_to(run_id, &held).map_err(fail)?;
             }
             if let Some((shown, _)) = along.first() {
                 briefing.insert_str(0, &with_pictures(&ledger, task.id, shown)?);

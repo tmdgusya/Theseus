@@ -116,6 +116,10 @@ impl Why<'_> {
             }
             Ref::Log(id) => self.log(id, depth),
             Ref::Word(id) => self.word(id, depth),
+            Ref::Task(id) => {
+                let task = self.ledger.task(id).map_err(err)?;
+                self.task(&task, depth, &self.world.clone())
+            }
             Ref::Proposal(id) => {
                 let p = self.ledger.proposal(id).map_err(err)?;
                 self.line(depth, proposals::headline(&p));

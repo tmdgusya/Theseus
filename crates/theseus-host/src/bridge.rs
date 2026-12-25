@@ -520,7 +520,7 @@ pub static ACTIONS: &[Action] = &[
         line: "/forget {}",
         button: "Drop it",
         says: "No longer hold work to {}",
-        note: "Work under way still follows it.",
+        note: keep::DROPS,
         look: false,
     },
     Action {
@@ -600,8 +600,8 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/stop all",
         button: "Stop all",
-        says: "Stop all work under way",
-        note: "What was done so far stays. It cannot go on later, only start again. If yolo is on, it ends too, or the next work would start by itself.",
+        says: "Stop all work, also what waits for an answer",
+        note: "Nothing goes on until you say so. What was done so far stays. Work that had begun cannot go on later, only start again; the rest waits for you to start it. If yolo is on, it ends too.",
         look: false,
     },
     Action {
@@ -637,7 +637,7 @@ pub static ACTIONS: &[Action] = &[
         line: "/budget day {}",
         button: "Set the limit",
         says: "Spend at most {} a day",
-        note: "At the limit all work stops, and my answers too, until 00:00 UTC, or until you set a higher one with /budget day. A model whose price I do not know is not counted.",
+        note: "At the limit all work stops, and my answers too, until {midnight}, when a new day is counted, or until you set a higher one with /budget day. A model whose price I do not know is not counted.",
         look: false,
     },
     Action {
@@ -672,7 +672,7 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/autonomy ask",
         button: "Switch to ask",
-        says: "Ask you before each piece of work",
+        says: "Wait until you start each piece of work, the parts of a plan too",
         note: "Work under way goes on.",
         look: false,
     },
@@ -681,8 +681,8 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/autonomy pilot",
         button: "Switch to pilot",
-        says: "Start work that serves an agreed goal without asking you",
-        note: "I still ask about any other work.",
+        says: "Wait until you start what I offer; the parts of its plan for the same goal follow by themselves",
+        note: "Parts for another goal wait for you.",
         look: false,
     },
     Action {
@@ -690,8 +690,8 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/autonomy auto",
         button: "Switch to auto",
-        says: "Start all work that is ready without asking you",
-        note: "It uses the model without asking again, within the limits set for it.",
+        says: "As in pilot, and /dispatch sends out all ready work without a question",
+        note: "What I offer still waits for you. The limits on what it may use stay.",
         look: false,
     },
     Action {
@@ -898,10 +898,21 @@ pub static ACTIONS: &[Action] = &[
         line: "/why {}",
         button: "Open it",
         says: "The reason behind {}",
-        note: "",
+        note: "Work that was split up also shows its parts, and what each one waits for.",
         look: true,
     },
 ];
+
+/// Stands in a note for the time at which the ledger's next day begins.
+const MIDNIGHT: &str = "{midnight}";
+
+/// When a day of the ledger (UTC) begins on the clock of whoever reads it: `09:00`.
+pub fn day_begins() -> String {
+    let tomorrow = chrono::Utc::now().date_naive() + chrono::Days::new(1);
+    let begins = tomorrow.and_time(chrono::NaiveTime::MIN).and_utc();
+    let here = begins.with_timezone(&chrono::Local);
+    here.format("%H:%M").to_string()
+}
 
 impl Action {
     fn option(&self, with: Option<&Arg>) -> ActOption {
@@ -916,7 +927,7 @@ impl Action {
             says: fill(self.says, |a| &a.called),
             note: with
                 .and_then(|a| a.note.clone())
-                .unwrap_or_else(|| self.note.to_owned()),
+                .unwrap_or_else(|| self.note.replace(MIDNIGHT, &day_begins())),
             look: self.look,
             keeps: with.and_then(|a| a.keeps.clone()),
         }
@@ -1026,7 +1037,9 @@ pub(crate) fn declarations(world: bool) -> String {
         let _ = writeln!(
             out,
             "  | {{ do: \"{}\"{with} }}{end} // {look}{}. {}",
-            a.name, a.says, a.note
+            a.name,
+            a.says,
+            a.note.replace(MIDNIGHT, &day_begins())
         );
     }
     out

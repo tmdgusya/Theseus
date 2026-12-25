@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use theseus_crew::Standing;
 use theseus_dream::{Order as DreamOrder, Store};
-use theseus_genesis::Store as Goals;
+use theseus_genesis::{Rules, Store as Goals};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
 use theseus_improve::Store as Improvements;
@@ -132,8 +132,11 @@ impl Context {
             }
             Said::Forget(id) => {
                 let world = Bundle::load(&self.world).ok()?;
-                let held = world.read(id).is_some_and(|c| c.in_force().is_some());
-                (!held).then(|| "it does not hold any more".into())
+                let rules = Rules::read(self.ledger().ok()?.reading(), &world).ok()?;
+                rules
+                    .get(id)
+                    .is_none()
+                    .then(|| "it does not hold any more".into())
             }
             Said::Back(Some(talk)) => (self.ledger().ok()?.conversation().ok()? == Some(*talk))
                 .then(|| "you are in it now".into()),
@@ -154,12 +157,12 @@ impl Context {
         Arc::new(move || {
             let mut out = vec![
                 match ctx.orders.autonomy.mode() {
-                    Mode::Ask => "work you offer waits for their pick; Theseus asks before any planned task goes to a crew (mode ask)",
+                    Mode::Ask => "work you offer waits for their pick, and so does each part of a plan; /dispatch asks before each ready task (mode ask)",
                     Mode::Pilot => {
-                        "work you offer waits for their pick; planned tasks that serve an agreed goal go to a crew without asking, any other after a question (mode pilot)"
+                        "work you offer waits for their pick; the parts of a started plan for the same goal follow by themselves, other parts wait for a pick; /dispatch sends ready tasks, and asks about those outside an agreed goal (mode pilot)"
                     }
                     Mode::Auto => {
-                        "work you offer waits for their pick; planned tasks go to a crew without asking, and Theseus sets goals for them itself (mode auto)"
+                        "work you offer waits for their pick; the parts of a started plan for the same goal follow by themselves, other parts wait for a pick; /dispatch sends all ready tasks without asking, and Theseus sets goals for them itself (mode auto)"
                     }
                     Mode::Yolo => {
                         "ready tasks go to a crew without asking, and a task Theseus offers now starts by itself (mode yolo); a card with an action still waits for their pick"

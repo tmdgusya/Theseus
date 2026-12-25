@@ -93,6 +93,16 @@ impl Ledger {
         rows.map(|r| r?).collect()
     }
 
+    /// The cards something was chosen on that nothing is told of yet, oldest first: it is under way,
+    /// or the process that had it is gone.
+    pub fn acts_without_end(&self) -> Result<Vec<ActOffer>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} WHERE c.option IS NOT NULL AND r.offer IS NULL ORDER BY o.id"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok(offer_row(r)))?;
+        rows.map(|r| r?).collect()
+    }
+
     /// The sovereign chooses `option` of a card (ConversationActs.tla `Choose`), or `None`: not now
     /// (`Decline`). Recorded before anything is done; refused for a card already decided, one that
     /// only shows something, and one that a later answer replaced.

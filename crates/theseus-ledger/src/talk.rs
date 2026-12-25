@@ -15,7 +15,7 @@ use crate::{
 pub const CONVERSATION: &str = "Talk with the sovereign";
 
 const COLUMNS: &str = "t.id, t.conversation, t.kind, t.text, t.about, t.offer, t.at,
-    (SELECT run_id FROM replies WHERE message = t.id), t.standing, t.proposal";
+    (SELECT run_id FROM replies WHERE message = t.id), t.standing, t.proposal, t.work";
 
 impl Ledger {
     /// Opens a conversation that serves the concept `serves`: a Task that stands as long as the
@@ -100,21 +100,22 @@ impl Ledger {
             .is_some())
     }
 
-    /// Records what the sovereign said (Conversation.tla `Say`). `about`: the petition they are
-    /// talking over, which stays open.
+    /// Records what the sovereign said (Conversation.tla `Say`). `about`: the petition or the change
+    /// they are talking over, which stays open, or the work they are talking about.
     pub fn say(&self, conversation: TaskId, text: &str, about: Option<Ref>) -> Result<MessageId> {
-        let (petition, proposal) = match about {
-            None => (None, None),
-            Some(Ref::Petition(p)) => (Some(p.0), None),
-            Some(Ref::Proposal(p)) => (None, Some(p.0)),
+        let (petition, proposal, work) = match about {
+            None => (None, None, None),
+            Some(Ref::Petition(p)) => (Some(p.0), None, None),
+            Some(Ref::Proposal(p)) => (None, Some(p.0), None),
+            Some(Ref::Task(t)) => (None, None, Some(t.0)),
             Some(other) => {
                 return Err(Error::Invalid(format!("{other} is not talked over")));
             }
         };
         self.conn.execute(
-            "INSERT INTO talk (conversation, kind, text, about, proposal)
-             VALUES (?1, 'said', ?2, ?3, ?4)",
-            params![conversation.0, text, petition, proposal],
+            "INSERT INTO talk (conversation, kind, text, about, proposal, work)
+             VALUES (?1, 'said', ?2, ?3, ?4, ?5)",
+            params![conversation.0, text, petition, proposal, work],
         )?;
         Ok(MessageId(self.conn.last_insert_rowid()))
     }
@@ -285,7 +286,10 @@ impl Ledger {
         )?;
         let id = MessageId(tx.last_insert_rowid());
         if plans {
-            tx.execute("INSERT INTO part_picks (work) VALUES (?1)", [task.0])?;
+            tx.execute(
+                "INSERT INTO part_picks (work, after_stop) SELECT ?1, id FROM last_all_stop",
+                [task.0],
+            )?;
         }
         tx.commit()?;
         Ok(id)
@@ -524,7 +528,8 @@ fn talk_row(r: &Row) -> Result<Talk> {
         text: r.get(3)?,
         about: match (r.get::<_, Option<i64>>(4)?, r.get::<_, Option<i64>>(9)?) {
             (Some(p), _) => Some(Ref::Petition(PetitionId(p))),
-            (None, p) => p.map(|p| Ref::Proposal(ProposalId(p))),
+            (None, Some(p)) => Some(Ref::Proposal(ProposalId(p))),
+            (None, None) => r.get::<_, Option<i64>>(10)?.map(|t| Ref::Task(TaskId(t))),
         },
         offer: r.get::<_, Option<i64>>(5)?.map(TaskId),
         at: r.get(6)?,

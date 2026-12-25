@@ -264,7 +264,7 @@ fn a_briefing_has_one_order_and_a_limit() {
         "Your Task is task/2 \"Work\".",
         "The person said, in these words:\n- \"use the median\"\nYour part of that: \"Work\". Leave anything else",
         "Theseus added, on the card they saw:",
-        "The person decided about the project:\n- Who it is for: my mom_and dad\n- Principle: Kind over exact 0. very",
+        "The project's pages also say this. The person has not decided it with Theseus, so tell nobody that they did:\n- Who it is for: my mom_and dad\n- Principle: Kind over exact 0. very",
         "… (cut here)",
         "2 more principles",
         "It serves world.md \"Fruit\".",

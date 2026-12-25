@@ -2,6 +2,11 @@
 
 ## 2026-12-25
 
+- Update: `/stop all` means that nothing goes on until the user says so ([Crew Swarm](architecture/crew-swarm.md)): it reaches work that waits for an answer, and what was picked and had not started waits on its card again. And only what was picked goes on after a crash. The model had let both through, for it took any new process to be sent by the user's word. The Ledger now keeps what each dispatch was for, and `spec/Dispatch.tla` has `StopAll` and `NothingUnsaid`. `Dispatch.tla`, `DispatchLevels.tla`, `DispatchParts.tla` and `Parts.tla` pass TLC (662,379, 710,554, 510,404 and 25,020 states), 9 new mutations detected.
+- Update: every view of the bridge is a list that opens ([TUI](architecture/tui.md#views)). Goals and Work are one view. Opened work reads like the talk, goes on live, and its box talks about that work.
+
+- Update: a file that a command deleted is named under the result as well ([Harness Engine](architecture/harness-engine.md#what-work-changed)). The names in the folder are taken before the command too. `spec/Changes.tla` passes TLC (569,701 states), 5 mutations detected.
+
 - Update: started work starts [its parts](architecture/conversation.md#parts-of-started-work) as far as the user picked them. A card says so before it counts, and one card names every part that waits. `spec/Parts.tla` and `spec/DispatchParts.tla` pass TLC (17,174 and 79,419 states), 17 mutations detected.
 
 - Update: a result names the files its work changed, and "Show changes" opens the lines ([Harness Engine](architecture/harness-engine.md#what-work-changed)). The Ledger keeps what a file held and what a call puts there before the call writes. What a command changed nobody sees, so the files that changed while it ran are named, and nobody is said to have done it. `spec/Changes.tla` passes TLC (134,769 states), 4 mutations detected.

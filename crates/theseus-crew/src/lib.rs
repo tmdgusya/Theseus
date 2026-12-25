@@ -55,7 +55,9 @@ pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
 pub use sail::{
     Order, begin, can_start, connected, model_alias, rollup, sail, settle, start, unreported,
 };
-pub use stop::{Interrupted, Stopped, clear_up, interrupted, put_ashore, stop};
+pub use stop::{
+    Interrupted, Stopped, clear_up, everything, interrupted, put_ashore, stop, stop_all,
+};
 pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
