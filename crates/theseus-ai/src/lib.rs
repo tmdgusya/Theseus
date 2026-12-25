@@ -23,28 +23,36 @@
 //! deep = "anthropic/claude-opus-5-5"
 //! ```
 
+mod adapter;
 mod anthropic;
 mod api;
+mod auth;
+mod aws_event_stream;
+mod bedrock;
+mod catalog;
 mod error;
 mod event;
+mod google;
 mod http;
 mod json;
+mod mistral;
 mod mock;
 mod model;
 mod openai;
+mod openai_responses;
+mod pi_messages;
 mod project;
 mod types;
 
 pub use api::{Api, Client, Options};
+pub use auth::{Access, Auth, Credential, Keyring, Secret, Standing};
+pub use catalog::{Catalog, Provider};
 pub use error::AiError;
 pub use event::{EventStream, StreamEvent};
 pub use mock::{MockApi, MockEnd, MockTurn};
-pub use model::{
-    Auth, Catalog, Compat, Endpoint, Modality, Model, ResolvedEndpoint, Secret, ThinkingFormat,
-    ThinkingLevel,
-};
+pub use model::{Compat, Endpoint, Modality, Model, SessionFormat, ThinkingFormat, ThinkingLevel};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
     ApiId, AssistantContent, AssistantMessage, Context, Cost, Message, ModelRef, Pricing,
-    ProviderId, StopReason, ToolCall, ToolCallId, ToolSpec, Usage, UserContent,
+    PricingTier, ProviderId, StopReason, ToolCall, ToolCallId, ToolSpec, Usage, UserContent,
 };

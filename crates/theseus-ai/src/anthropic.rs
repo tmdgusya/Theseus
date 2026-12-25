@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 
-use crate::api::{Api, Options};
+use crate::adapter::{Adapter, Request};
+use crate::api::Options;
 use crate::error::AiError;
-use crate::event::{Assembler, BlockKind, EventStream, Finish};
-use crate::http::{DEFAULT_MAX_RETRIES, HttpCall, SseEvent, Wire, rejected, stream_sse};
+use crate::event::{Assembler, BlockKind, Finish};
+use crate::http::{HttpCall, SseEvent, Wire};
 use crate::model::{Model, ThinkingFormat, ThinkingLevel};
 use crate::project::{
     Replay, apply_extra, assistant_blocks, normalize_tool_id, replayable, thinking_level,
@@ -19,62 +19,29 @@ use crate::types::{ApiId, Context, Message, ToolCallId, UserContent};
 const VERSION: &str = "2023-06-01";
 const MAX_TOOL_ID: usize = 64;
 
-pub(crate) struct AnthropicMessages {
-    http: reqwest::Client,
-}
+pub(crate) struct AnthropicMessages;
 
-impl AnthropicMessages {
-    pub(crate) fn new(http: reqwest::Client) -> Self {
-        AnthropicMessages { http }
+impl Adapter for AnthropicMessages {
+    const ID: ApiId = ApiId::ANTHROPIC_MESSAGES;
+    type Wire = AnthropicWire;
+
+    fn call(&self, r: &Request<'_>, warnings: &mut Vec<String>) -> Result<HttpCall, AiError> {
+        let body = request_body(r.model, r.context, r.options, warnings);
+        HttpCall::new(
+            r.access,
+            "/v1/messages",
+            |key| ("x-api-key", key.to_owned()),
+            &[("anthropic-version", VERSION)],
+            &body,
+        )
+    }
+
+    fn wire(&self, _: &Model) -> AnthropicWire {
+        AnthropicWire::default()
     }
 }
 
-impl Api for AnthropicMessages {
-    fn id(&self) -> ApiId {
-        ApiId::ANTHROPIC_MESSAGES
-    }
-
-    fn stream(
-        &self,
-        model: &Model,
-        context: &Context,
-        options: &Options,
-        cancel: CancellationToken,
-    ) -> EventStream {
-        let mut warnings = Vec::new();
-        let body = request_body(model, context, options, &mut warnings);
-        let call = model
-            .endpoint
-            .resolve(|var| std::env::var(var).ok())
-            .and_then(|endpoint| {
-                let auth = endpoint
-                    .api_key
-                    .as_ref()
-                    .map(|key| ("x-api-key", key.expose().to_owned()));
-                HttpCall::new(
-                    &endpoint,
-                    "/v1/messages",
-                    auth,
-                    &[("anthropic-version", VERSION)],
-                    &body,
-                )
-            });
-        match call {
-            Ok(call) => stream_sse(
-                self.http.clone(),
-                call,
-                AnthropicWire::default(),
-                model,
-                warnings,
-                options.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
-                cancel,
-            ),
-            Err(error) => rejected(model, error),
-        }
-    }
-}
-
-pub(crate) fn request_body(
+fn request_body(
     model: &Model,
     context: &Context,
     options: &Options,
@@ -103,7 +70,7 @@ pub(crate) fn request_body(
                     .map(|block| match block {
                         Replay::Text(text) => json!({"type": "text", "text": text}),
                         Replay::Thinking { opaque, .. } => opaque.clone(),
-                        Replay::ToolCall { id, call } => {
+                        Replay::ToolCall { id, call, .. } => {
                             let input = if call.arguments.is_object() {
                                 call.arguments.clone()
                             } else {
@@ -163,16 +130,11 @@ pub(crate) fn request_body(
         body["stop_sequences"] = json!(options.stop);
     }
     if let Some(level) = thinking_level(model, options.thinking, warnings) {
-        match (model.compat.thinking_format, level) {
-            (ThinkingFormat::Adaptive, ThinkingLevel::Off) => {
-                body["thinking"] = json!({"type": "disabled"})
-            }
-            (ThinkingFormat::Adaptive, level) => {
-                body["thinking"] = json!({"type": "adaptive"});
-                body["output_config"] = json!({"effort": level.as_str()});
-            }
-            (ThinkingFormat::Budget, ThinkingLevel::Off) => {}
-            (ThinkingFormat::Budget, level) => {
+        let budget = model.compat.thinking_format == Some(ThinkingFormat::Budget);
+        match level {
+            ThinkingLevel::Off if budget => {}
+            ThinkingLevel::Off => body["thinking"] = json!({"type": "disabled"}),
+            level if budget => {
                 let budget = budget_tokens(level).min(max_tokens.saturating_sub(1));
                 if budget >= 1024 {
                     body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
@@ -181,6 +143,10 @@ pub(crate) fn request_body(
                         "max_tokens {max_tokens} leaves no room for a thinking budget; thinking off"
                     ));
                 }
+            }
+            level => {
+                body["thinking"] = json!({"type": "adaptive"});
+                body["output_config"] = json!({"effort": model.thinking_word(level)});
             }
         }
     }
@@ -218,7 +184,7 @@ fn content_blocks(
 
 /// Reads `message_start … message_stop`. Block keys are the wire's content block indices.
 #[derive(Default)]
-struct AnthropicWire {
+pub(crate) struct AnthropicWire {
     stop: Option<Finish>,
     /// Signatures of open thinking blocks, by wire index.
     signatures: BTreeMap<u64, String>,
@@ -350,7 +316,7 @@ impl Wire for AnthropicWire {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Catalog;
+    use crate::catalog::Catalog;
 
     fn model(extra: &str) -> Model {
         let toml = format!(
@@ -426,6 +392,7 @@ mod tests {
                 id: ToolCallId(id.into()),
                 name: "run".into(),
                 arguments: json!({}),
+                opaque: None,
             })
             .into();
         let turn = AssistantMessage {

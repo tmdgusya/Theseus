@@ -50,6 +50,7 @@ fn run_call() -> ToolCall {
         id: ToolCallId("tc_run_1".into()),
         name: "run".into(),
         arguments: json!({"code": "1 + 1"}),
+        opaque: None,
     }
 }
 
@@ -245,6 +246,7 @@ fn scenarios() -> Vec<Scenario> {
                     id: ToolCallId(id.into()),
                     name: "run".into(),
                     arguments: json!({"code": code}),
+                    opaque: None,
                 };
                 vec![
                     Start,
@@ -565,7 +567,7 @@ async fn a_missing_key_fails_before_any_request() {
     for alias in ["anthropic", "openai"] {
         let mut model = model(&server.base_url, alias);
         model.endpoint.auth =
-            theseus_ai::Auth::Env("THESEUS_AI_TEST_VARIABLE_THAT_IS_NEVER_SET".into());
+            theseus_ai::Auth::Env(vec!["THESEUS_AI_TEST_VARIABLE_THAT_IS_NEVER_SET".into()]);
         let events = collect(&Client::new(), &model, &ask("hi"), &no_retries(), None).await;
         assert!(
             matches!(

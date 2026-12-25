@@ -19,6 +19,15 @@ pub struct ApiId(Cow<'static, str>);
 impl ApiId {
     pub const ANTHROPIC_MESSAGES: ApiId = ApiId(Cow::Borrowed("anthropic-messages"));
     pub const OPENAI_COMPLETIONS: ApiId = ApiId(Cow::Borrowed("openai-completions"));
+    pub const OPENAI_RESPONSES: ApiId = ApiId(Cow::Borrowed("openai-responses"));
+    pub const AZURE_OPENAI_RESPONSES: ApiId = ApiId(Cow::Borrowed("azure-openai-responses"));
+    pub const OPENAI_CODEX_RESPONSES: ApiId = ApiId(Cow::Borrowed("openai-codex-responses"));
+    pub const GOOGLE_GENERATIVE_AI: ApiId = ApiId(Cow::Borrowed("google-generative-ai"));
+    pub const GOOGLE_VERTEX: ApiId = ApiId(Cow::Borrowed("google-vertex"));
+    pub const GOOGLE_INTERACTIONS: ApiId = ApiId(Cow::Borrowed("google-interactions"));
+    pub const BEDROCK_CONVERSE_STREAM: ApiId = ApiId(Cow::Borrowed("bedrock-converse-stream"));
+    pub const MISTRAL_CONVERSATIONS: ApiId = ApiId(Cow::Borrowed("mistral-conversations"));
+    pub const PI_MESSAGES: ApiId = ApiId(Cow::Borrowed("pi-messages"));
     pub const MOCK: ApiId = ApiId(Cow::Borrowed("mock"));
 
     pub fn new(id: impl Into<String>) -> Self {
@@ -155,6 +164,10 @@ pub struct ToolCall {
     /// The parsed arguments. Arguments that were not valid JSON stay as the raw
     /// `Value::String` the model sent, so schema validation reports them.
     pub arguments: Value,
+    /// What the producing api needs back with this call when the same model sees it again (a
+    /// thought signature). It is never shown to another model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opaque: Option<Value>,
 }
 
 /// Why a turn ended. `Failed` carries the typed error, refusal and abort included.
@@ -241,15 +254,40 @@ pub struct Pricing {
     pub cache_read: f64,
     #[serde(default)]
     pub cache_write: f64,
+    /// Rates for the whole request once its input grows past a size.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<PricingTier>,
+}
+
+/// Rates that replace the base ones when a request has more than `above` input tokens, cached
+/// ones included. A rate left out is zero.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PricingTier {
+    pub above: u64,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
 }
 
 impl Pricing {
     pub fn cost(&self, usage: &Usage) -> Cost {
         let per = |tokens: u64, rate: f64| tokens as f64 * rate / 1_000_000.0;
-        let input = per(usage.input, self.input);
-        let output = per(usage.output, self.output);
-        let cache_read = per(usage.cache_read, self.cache_read);
-        let cache_write = per(usage.cache_write, self.cache_write);
+        let prompt = usage.input + usage.cache_read + usage.cache_write;
+        let tier = self
+            .tiers
+            .iter()
+            .filter(|tier| prompt > tier.above)
+            .max_by_key(|tier| tier.above);
+        let rates = match tier {
+            Some(t) => [t.input, t.output, t.cache_read, t.cache_write],
+            None => [self.input, self.output, self.cache_read, self.cache_write],
+        };
+        let input = per(usage.input, rates[0]);
+        let output = per(usage.output, rates[1]);
+        let cache_read = per(usage.cache_read, rates[2]);
+        let cache_write = per(usage.cache_write, rates[3]);
         Cost {
             input,
             output,
@@ -257,5 +295,35 @@ impl Pricing {
             cache_write,
             total: input + output + cache_read + cache_write,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_highest_tier_passed_prices_the_whole_request() {
+        let tier = |above, input| PricingTier {
+            above,
+            input,
+            ..PricingTier::default()
+        };
+        let pricing = Pricing {
+            input: 1.0,
+            tiers: vec![tier(200, 4.0), tier(100, 2.0)],
+            ..Pricing::default()
+        };
+        let input_cost = |input, cache_read| {
+            let usage = Usage {
+                input,
+                cache_read,
+                ..Usage::default()
+            };
+            pricing.cost(&usage).input * 1_000_000.0
+        };
+        assert_eq!(input_cost(100, 0), 100.0);
+        assert_eq!(input_cost(100, 1), 200.0);
+        assert_eq!(input_cost(201, 0), 804.0);
     }
 }

@@ -174,6 +174,7 @@ impl Assembler {
                     id: id.clone(),
                     name: name.clone(),
                     arguments: Value::Object(Default::default()),
+                    opaque: None,
                 }),
                 StreamEvent::ToolCallStart { index, id, name },
             ),
@@ -240,8 +241,10 @@ impl Assembler {
         let Some(open) = self.open.iter().find(|open| open.key == key) else {
             return;
         };
-        if let AssistantContent::Thinking { opaque, .. } = &mut self.message.content[open.index] {
-            *opaque = Some(value);
+        match &mut self.message.content[open.index] {
+            AssistantContent::Thinking { opaque, .. }
+            | AssistantContent::ToolCall(ToolCall { opaque, .. }) => *opaque = Some(value),
+            AssistantContent::Text { .. } => {}
         }
     }
 

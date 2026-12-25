@@ -1,0 +1,198 @@
+# How each bundled provider is reached and keyed. The models are in pi.json, imported from pi by
+# scripts/import-pi-catalog.py. The user's models.toml overrides both, key by key.
+#
+#   key_env   environment variables that may hold the key, first one set wins
+#   vars      other settings the provider reads: `{NAME}` in a base_url must be set, the rest may be
+#   auth      "aws" or "gcp" where a key is not the only way in
+#   login     the sign-in `theseus login` offers
+
+[providers.amazon-bedrock]
+name = "Amazon Bedrock"
+auth = "aws"
+key_env = ["AWS_BEARER_TOKEN_BEDROCK"]
+vars = ["AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE"]
+
+[providers.ant-ling]
+name = "Ant Ling"
+key_env = ["ANT_LING_API_KEY"]
+
+[providers.anthropic]
+name = "Anthropic"
+base_url_env = "ANTHROPIC_BASE_URL"
+key_env = ["ANTHROPIC_API_KEY"]
+
+[providers.azure]
+name = "Azure OpenAI"
+key_env = ["AZURE_OPENAI_API_KEY"]
+vars = ["AZURE_OPENAI_BASE_URL", "AZURE_OPENAI_RESOURCE_NAME", "AZURE_OPENAI_API_VERSION", "AZURE_OPENAI_DEPLOYMENT_NAME_MAP"]
+
+[providers.baseten]
+name = "Baseten"
+key_env = ["BASETEN_API_KEY"]
+
+[providers.cerebras]
+name = "Cerebras"
+key_env = ["CEREBRAS_API_KEY"]
+
+[providers.cloudflare-ai-gateway]
+name = "Cloudflare AI Gateway"
+key_env = ["CLOUDFLARE_API_KEY"]
+
+[providers.cloudflare-workers-ai]
+name = "Cloudflare Workers AI"
+key_env = ["CLOUDFLARE_API_KEY"]
+
+[providers.deepseek]
+name = "DeepSeek"
+key_env = ["DEEPSEEK_API_KEY"]
+
+[providers.fireworks]
+name = "Fireworks"
+key_env = ["FIREWORKS_API_KEY"]
+
+[providers.github-copilot]
+name = "GitHub Copilot"
+key_env = ["COPILOT_GITHUB_TOKEN"]
+login = "github-copilot"
+
+[providers.google]
+name = "Google Gemini"
+key_env = ["GEMINI_API_KEY"]
+
+[providers.google-ai-ultra]
+name = "Google AI Ultra"
+login = "google-ai-ultra"
+vars = ["GOOGLE_AI_ULTRA_CLIENT_ID", "GOOGLE_AI_ULTRA_CLIENT_SECRET"]
+
+[providers.google-vertex]
+name = "Google Vertex AI"
+auth = "gcp"
+key_env = ["GOOGLE_CLOUD_API_KEY"]
+vars = ["GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS"]
+
+[providers.groq]
+name = "Groq"
+key_env = ["GROQ_API_KEY"]
+
+[providers.huggingface]
+name = "Hugging Face"
+key_env = ["HF_TOKEN"]
+
+[providers.kimi-coding]
+name = "Kimi For Coding"
+key_env = ["KIMI_API_KEY"]
+login = "kimi-coding"
+
+[providers.meta]
+name = "Meta"
+key_env = ["META_API_KEY"]
+login = "meta"
+
+[providers.minimax]
+name = "MiniMax"
+key_env = ["MINIMAX_API_KEY"]
+
+[providers.minimax-cn]
+name = "MiniMax CN"
+key_env = ["MINIMAX_CN_API_KEY"]
+
+[providers.mistral]
+name = "Mistral"
+key_env = ["MISTRAL_API_KEY"]
+
+[providers.moonshotai]
+name = "Moonshot AI"
+key_env = ["MOONSHOT_API_KEY"]
+
+[providers.moonshotai-cn]
+name = "Moonshot AI CN"
+key_env = ["MOONSHOT_API_KEY"]
+
+[providers.nvidia]
+name = "NVIDIA"
+key_env = ["NVIDIA_API_KEY"]
+
+[providers.ollama]
+name = "Ollama"
+api = "openai-completions"
+base_url = "http://localhost:11434/v1"
+
+[providers.openai]
+name = "OpenAI"
+base_url_env = "OPENAI_BASE_URL"
+key_env = ["OPENAI_API_KEY"]
+
+[providers.openai-codex]
+name = "OpenAI Codex (ChatGPT plan)"
+login = "openai-codex"
+
+[providers.opencode]
+name = "OpenCode Zen"
+key_env = ["OPENCODE_API_KEY"]
+
+[providers.opencode-go]
+name = "OpenCode Go"
+key_env = ["OPENCODE_API_KEY"]
+
+[providers.openrouter]
+name = "OpenRouter"
+key_env = ["OPENROUTER_API_KEY"]
+login = "openrouter"
+
+[providers.qwen-token-plan]
+name = "Qwen Token Plan Team"
+key_env = ["QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"]
+
+[providers.qwen-token-plan-cn]
+name = "Qwen Token Plan Team CN"
+key_env = ["QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"]
+
+[providers.qwen-token-plan-individual]
+name = "Qwen Token Plan Individual"
+key_env = ["QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"]
+
+[providers.qwen-token-plan-individual-cn]
+name = "Qwen Token Plan Individual CN"
+key_env = ["QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"]
+
+[providers.radius]
+name = "Radius"
+key_env = ["RADIUS_API_KEY"]
+login = "radius"
+
+[providers.together]
+name = "Together"
+key_env = ["TOGETHER_API_KEY"]
+
+[providers.vercel-ai-gateway]
+name = "Vercel AI Gateway"
+key_env = ["AI_GATEWAY_API_KEY"]
+
+[providers.xai]
+name = "xAI"
+key_env = ["XAI_API_KEY"]
+login = "xai"
+
+[providers.xiaomi]
+name = "Xiaomi"
+key_env = ["XIAOMI_API_KEY"]
+
+[providers.xiaomi-token-plan-ams]
+name = "Xiaomi Token Plan (Amsterdam)"
+key_env = ["XIAOMI_TOKEN_PLAN_AMS_API_KEY"]
+
+[providers.xiaomi-token-plan-cn]
+name = "Xiaomi Token Plan (China)"
+key_env = ["XIAOMI_TOKEN_PLAN_CN_API_KEY"]
+
+[providers.xiaomi-token-plan-sgp]
+name = "Xiaomi Token Plan (Singapore)"
+key_env = ["XIAOMI_TOKEN_PLAN_SGP_API_KEY"]
+
+[providers.zai]
+name = "Z.ai"
+key_env = ["ZAI_API_KEY"]
+
+[providers.zai-coding-cn]
+name = "Z.ai Coding CN"
+key_env = ["ZAI_CODING_CN_API_KEY"]

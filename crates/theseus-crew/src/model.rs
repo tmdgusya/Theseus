@@ -125,7 +125,7 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
         Some(p) if catalog.is_some() => return Err(format!("{}: no such catalog", p.display())),
         _ => String::new(),
     };
-    let catalog = Catalog::from_toml(&[Catalog::BUILTIN, &user]).map_err(|e| e.to_string())?;
+    let catalog = Catalog::load(&user).map_err(|e| e.to_string())?;
     let model = catalog.resolve(spec).map_err(|e| {
         format!(
             "{e}; define it in {} or pass --model mock:<file>",

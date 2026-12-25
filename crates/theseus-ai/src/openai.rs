@@ -2,12 +2,12 @@
 //! many servers that speak the same protocol (OpenRouter, Ollama, vLLM, llama.cpp, ...).
 
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 
-use crate::api::{Api, Options};
+use crate::adapter::{Adapter, Request};
+use crate::api::Options;
 use crate::error::AiError;
-use crate::event::{Assembler, BlockKind, EventStream, Finish};
-use crate::http::{DEFAULT_MAX_RETRIES, HttpCall, SseEvent, Wire, rejected, stream_sse};
+use crate::event::{Assembler, BlockKind, Finish};
+use crate::http::{HttpCall, SseEvent, Wire, bearer};
 use crate::model::{Model, ThinkingLevel};
 use crate::project::{
     IMAGE_OMITTED, Replay, apply_extra, assistant_blocks, normalize_tool_id, replayable,
@@ -19,56 +19,23 @@ const MAX_TOOL_ID: usize = 40;
 /// Fields compatible servers stream reasoning in, in the order they are checked.
 const REASONING_FIELDS: [&str; 3] = ["reasoning_content", "reasoning", "reasoning_text"];
 
-pub(crate) struct OpenAiCompletions {
-    http: reqwest::Client,
-}
+pub(crate) struct OpenAiCompletions;
 
-impl OpenAiCompletions {
-    pub(crate) fn new(http: reqwest::Client) -> Self {
-        OpenAiCompletions { http }
+impl Adapter for OpenAiCompletions {
+    const ID: ApiId = ApiId::OPENAI_COMPLETIONS;
+    type Wire = CompletionsWire;
+
+    fn call(&self, r: &Request<'_>, warnings: &mut Vec<String>) -> Result<HttpCall, AiError> {
+        let body = request_body(r.model, r.context, r.options, warnings);
+        HttpCall::new(r.access, "/chat/completions", bearer, &[], &body)
+    }
+
+    fn wire(&self, _: &Model) -> CompletionsWire {
+        CompletionsWire::default()
     }
 }
 
-impl Api for OpenAiCompletions {
-    fn id(&self) -> ApiId {
-        ApiId::OPENAI_COMPLETIONS
-    }
-
-    fn stream(
-        &self,
-        model: &Model,
-        context: &Context,
-        options: &Options,
-        cancel: CancellationToken,
-    ) -> EventStream {
-        let mut warnings = Vec::new();
-        let body = request_body(model, context, options, &mut warnings);
-        let call = model
-            .endpoint
-            .resolve(|var| std::env::var(var).ok())
-            .and_then(|endpoint| {
-                let auth = endpoint
-                    .api_key
-                    .as_ref()
-                    .map(|key| ("authorization", format!("Bearer {}", key.expose())));
-                HttpCall::new(&endpoint, "/chat/completions", auth, &[], &body)
-            });
-        match call {
-            Ok(call) => stream_sse(
-                self.http.clone(),
-                call,
-                CompletionsWire::default(),
-                model,
-                warnings,
-                options.max_retries.unwrap_or(DEFAULT_MAX_RETRIES),
-                cancel,
-            ),
-            Err(error) => rejected(model, error),
-        }
-    }
-}
-
-pub(crate) fn request_body(
+fn request_body(
     model: &Model,
     context: &Context,
     options: &Options,
@@ -116,7 +83,7 @@ pub(crate) fn request_body(
                             }
                             None => texts.push(format!("<thinking>\n{thought}\n</thinking>")),
                         },
-                        Replay::ToolCall { id, call } => {
+                        Replay::ToolCall { id, call, .. } => {
                             let arguments = match &call.arguments {
                                 Value::String(raw) => raw.clone(),
                                 arguments => arguments.to_string(),
@@ -220,7 +187,7 @@ enum Slot {
 /// Reads chunks until `[DONE]`. The protocol has no block boundaries, so a block closes
 /// when the next delta is of another kind (or another tool call).
 #[derive(Default)]
-struct CompletionsWire {
+pub(crate) struct CompletionsWire {
     current: Option<(Slot, u64)>,
     next_key: u64,
     finish: Option<Finish>,
@@ -358,7 +325,7 @@ impl Wire for CompletionsWire {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Catalog;
+    use crate::catalog::Catalog;
 
     #[test]
     fn options_translate_to_completions_fields() {

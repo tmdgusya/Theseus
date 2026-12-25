@@ -25,6 +25,8 @@ pub(crate) enum Replay<'a> {
     ToolCall {
         id: String,
         call: &'a ToolCall,
+        /// As for thinking: only for the model that made the call.
+        opaque: Option<&'a Value>,
     },
 }
 
@@ -63,6 +65,7 @@ pub(crate) fn assistant_blocks<'a>(
             AssistantContent::ToolCall(call) => Some(Replay::ToolCall {
                 id: tool_id(&call.id.0),
                 call,
+                opaque: call.opaque.as_ref().filter(|_| same_model),
             }),
         })
         .collect()
