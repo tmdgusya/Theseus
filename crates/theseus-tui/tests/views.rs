@@ -5,6 +5,7 @@ mod common;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -751,6 +752,8 @@ fn the_first_key_is_typed_even_while_the_thread_still_runs() {
     let mut h = opened(120, 40);
     let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
     opts.color = Some(ColorMode::TrueColor);
+    // however slow the machine is, it is still running when the key comes
+    opts.opening = Duration::from_secs(24 * 60 * 60);
     h.tui = Tui::new(opts).unwrap();
     let s = h.screen();
     assert!(!s.contains('╭'), "the thread has only begun:\n{s}");
@@ -1938,6 +1941,48 @@ fn talking_a_petition_over_does_not_answer_it() {
     assert_eq!(h.sent.sent.borrow().as_slice(), [said.clone(), said]);
     assert_eq!(h.tui.view(), View::Chat);
     assert_eq!(talk.l.open_petitions().unwrap().len(), 1);
+}
+
+#[test]
+fn a_command_typed_while_a_question_is_talked_over_is_a_command() {
+    let mut h = opened(120, 50);
+    let open = h.fx.ids.open;
+    let over = format!(" Talk {open} over ");
+    h.go(View::Deck);
+    h.answer(4);
+    h.keys("/dis");
+    assert!(h.screen().contains("/dispatch"), "the commands are listed");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Enter again runs /dispatch"), "{s}");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent.sent.borrow().as_slice(),
+        [Sent::Submit("/dispatch".into())],
+        "not sent as talk"
+    );
+    // the question is still the one talked over
+    let s = h.screen();
+    assert!(s.contains(&over) && !s.contains("› /dispatch"), "{s}");
+    h.keys("/help");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("●  /help") && s.contains(&over), "{s}");
+    // a path is talk about it
+    h.keys("/etc/hosts is why");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent.sent.borrow().last(),
+        Some(&Sent::Discuss(open, "/etc/hosts is why".into()))
+    );
+    // a command that leaves the talk leaves the question too
+    h.go(View::Deck);
+    h.answer(4);
+    assert!(h.screen().contains(&over));
+    h.keys("/open work");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.tui.view(), View::Deck);
+    assert!(!h.screen().contains(&over));
 }
 
 #[test]

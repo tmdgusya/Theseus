@@ -1481,13 +1481,17 @@ impl Tui {
 
     /// The keys that do something right now, where the cursor is.
     fn keys(&self) -> Vec<(String, String)> {
+        let esc = match self.console.prompt {
+            Prompt::Say => "clear",
+            _ => "set aside",
+        };
         if !self.commands().is_empty() {
-            return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", "clear")]);
+            return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]);
         }
         if self.typing() {
             return pairs(match self.console.prompt {
-                Prompt::Say if self.console.input.starts_with('/') => {
-                    &[("Enter", "run"), ("Esc", "clear")]
+                p if p.talks() && self.console.input.starts_with('/') => {
+                    return pairs(&[("Enter", "run"), ("Esc", esc)]);
                 }
                 Prompt::Change(_) => &[("Enter", "put it on the card"), ("Esc", "set aside")],
                 Prompt::Say if self.awaits_agreement() => {

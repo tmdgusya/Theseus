@@ -168,6 +168,8 @@ pub struct TuiOptions {
     pub project: Option<String>,
     /// Run the thread from the ship to the box when the TUI opens. Off: it is there at once.
     pub splash: bool,
+    /// How long that takes.
+    pub opening: Duration,
     /// How often to look at the ledger and the Canon for changes.
     pub poll: Duration,
 }
@@ -188,6 +190,7 @@ impl TuiOptions {
             motion: true,
             project: None,
             splash: true,
+            opening: Duration::from_millis(1400),
             poll: Duration::from_millis(500),
         }
     }

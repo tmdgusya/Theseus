@@ -64,6 +64,13 @@ pub(crate) enum Prompt {
     Change(Line),
 }
 
+impl Prompt {
+    /// Enter sends talk, or runs a command. In the other boxes a `/` is a letter like any other.
+    pub(crate) fn talks(self) -> bool {
+        matches!(self, Prompt::Say | Prompt::Discuss(_))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Speaker {
     You,
@@ -158,8 +165,6 @@ const FRAME: Duration = Duration::from_millis(100);
 /// A running execution with no journal write for this long has gone quiet: it may be down.
 pub(crate) const QUIET_SECS: i64 = 600;
 
-/// How long the thread takes to run from the ship to the box when the TUI opens.
-pub(crate) const OPENING: Duration = Duration::from_millis(1400);
 /// How long the ship takes to sail off once the first message is sent.
 pub(crate) const CAST_OFF: Duration = Duration::from_millis(700);
 
@@ -252,7 +257,7 @@ pub struct Tui {
     pub(crate) sheets: Sheets,
 
     /// When the thread began to run from the ship to the box. `None`: it is there.
-    pub(crate) opening: Option<Instant>,
+    pub(crate) opening: Option<(Instant, Duration)>,
     /// When the first message sent the ship off.
     pub(crate) cast_off: Option<Instant>,
     pub(crate) view: View,
@@ -327,7 +332,7 @@ impl Tui {
             titled: None,
             reader: Reader::new(&opts.ledger),
             snap: Snapshot::default(),
-            opening: (opts.splash && opts.motion).then(Instant::now),
+            opening: (opts.splash && opts.motion).then(|| (Instant::now(), opts.opening)),
             cast_off: None,
             view: View::Chat,
             console: Console {
@@ -404,7 +409,7 @@ impl Tui {
     /// The commands that match what is typed, while a command is being typed.
     pub(crate) fn commands(&self) -> Vec<(&'static str, &'static str)> {
         let c = &self.console;
-        if c.prompt != Prompt::Say || !c.input.starts_with('/') {
+        if !c.prompt.talks() || !c.input.starts_with('/') {
             return Vec::new();
         }
         self.all_commands()
@@ -1158,8 +1163,8 @@ impl Tui {
             }
         }
         let mut text = entry::message(&self.console.input);
-        let talk = matches!(self.console.prompt, Prompt::Say | Prompt::Discuss(_));
-        if !talk || is_command(&text) {
+        let command = self.console.prompt.talks() && is_command(&text);
+        if !self.console.prompt.talks() || command {
             text = entry::one_line(&text);
         }
         if text.is_empty() {
@@ -1167,23 +1172,18 @@ impl Tui {
             return;
         }
         let prompt = self.console.prompt;
-        if prompt == Prompt::Say && !is_command(&text) && self.first_goal_said(&text) {
+        if prompt == Prompt::Say && !command && self.first_goal_said(&text) {
             return;
         }
         let reply = match prompt {
-            Prompt::Say => {
-                let home = self.at_home();
-                let from = self.view;
-                self.chat.top = None;
-                self.go(View::Chat);
-                let reply = self.say(&text, from);
-                // what the engine took without a word shows through the ledger
-                if reply.as_ref().map_or(true, |said| !said.is_empty()) {
-                    self.chat.from = Some(self.console.asides.len());
-                    self.aside(Speaker::You, text.clone());
+            Prompt::Say => self.speak(&text, command),
+            // a command is one also in the box a question is talked over in
+            Prompt::Discuss(_) if command => {
+                let reply = self.speak(&text, command);
+                // which stays, unless the command left the talk
+                if self.console.prompt != prompt && self.view == View::Chat {
+                    self.ask(prompt, None);
                 }
-                let went = home && !(is_command(&text) && reply == Ok(String::new()));
-                self.cast_off = (went && self.motion).then(Instant::now);
                 reply
             }
             Prompt::Discuss(p) => self.bridge.discuss(p, &text),
@@ -1195,8 +1195,7 @@ impl Tui {
             }),
         };
         let sent = reply.is_ok();
-        let talk = matches!(prompt, Prompt::Say | Prompt::Discuss(_));
-        if !talk {
+        if !prompt.talks() {
             self.notice = match &reply {
                 Ok(said) if said.is_empty() => None,
                 Ok(said) => Some((said.clone(), false)),
@@ -1208,10 +1207,14 @@ impl Tui {
             return;
         }
         self.drafts.remove(&prompt);
-        if prompt == Prompt::Say {
+        // else a command left the talk, and with it the question
+        if self.console.prompt == prompt {
             self.console.input.clear();
+            self.console.cursor = 0;
+            if !command {
+                self.talk_again();
+            }
         }
-        self.talk_again();
         // The engine may have written already; show it now rather than at the next poll.
         self.refresh();
         match prompt {
@@ -1233,12 +1236,29 @@ impl Tui {
                 }
             }
             Prompt::Change(_) => self.card_changed(),
-            Prompt::Discuss(_) => {
+            Prompt::Discuss(_) if !command => {
                 self.chat.top = None;
                 self.go(View::Chat);
             }
-            Prompt::Say => {}
+            Prompt::Say | Prompt::Discuss(_) => {}
         }
+    }
+
+    /// Talk, or a command, from whatever view it was typed on.
+    fn speak(&mut self, text: &str, command: bool) -> Reply {
+        let home = self.at_home();
+        let from = self.view;
+        self.chat.top = None;
+        self.go(View::Chat);
+        let reply = self.say(text, from);
+        // what the engine took without a word shows through the ledger
+        if reply.as_ref().map_or(true, |said| !said.is_empty()) {
+            self.chat.from = Some(self.console.asides.len());
+            self.aside(Speaker::You, text.to_owned());
+        }
+        let went = home && !(command && reply == Ok(String::new()));
+        self.cast_off = (went && self.motion).then(Instant::now);
+        reply
     }
 
     pub(crate) fn hear(&mut self, reply: Reply) {

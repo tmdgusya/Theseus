@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::*;
 use theseus_ledger::TaskStatus;
 
-use crate::app::{CAST_OFF, EXAMPLES, OPENING};
+use crate::app::{CAST_OFF, EXAMPLES};
 use crate::talk::{Offer, Reply, What};
 
 /// Widest the conversation gets: longer lines are hard to read.
@@ -265,7 +265,7 @@ impl Tui {
             .chain([(to.0, turn, '╭')])
             .chain((turn + 1..to.1).map(|y| (to.0, y, '│')))
             .collect();
-        let run = self.opening.map_or(1.0, |at| eased(at, OPENING));
+        let run = self.opening.map_or(1.0, |(at, takes)| eased(at, takes));
         let n = (path.len() as f64 * run).round() as usize;
         for (x, y, ch) in path.into_iter().take(n) {
             if let Some(c) = buf.cell_mut((x, y)) {
