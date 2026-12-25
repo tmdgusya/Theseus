@@ -18,14 +18,30 @@ pub enum Line {
 impl Line {
     pub const QUESTIONS: [Line; 3] = [Line::Who, Line::Why, Line::Rule];
 
-    /// What the sovereign is asked for this line.
+    /// What the sovereign is asked for this line. A letter has an answer to it as well as a program.
     pub fn question(self) -> &'static str {
+        match self {
+            Line::Who => "Who is it for?",
+            Line::Why => "What gets better when it is done?",
+            Line::Rule => "What must it keep to, or never do?",
+            Line::Goal => "What shall we work on?",
+        }
+    }
+
+    /// The same as it was asked when nothing said which project it was ([`Genesis::project`]).
+    fn asked_before(self) -> &'static str {
         match self {
             Line::Who => "Who will use it first?",
             Line::Why => "What gets better when it works?",
             Line::Rule => "If I can't have both, which wins: easy to use, or doing more?",
-            Line::Goal => "What shall we work on?",
+            Line::Goal => self.question(),
         }
+    }
+
+    /// Whether an answer to it holds for everything done in the project, until the sovereign says
+    /// otherwise: why the work matters is what the project is for, the rest is about the one goal.
+    fn is_wide(self) -> bool {
+        self == Line::Why
     }
 }
 
@@ -73,6 +89,9 @@ pub enum Event {
         goal: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         offer: Option<i64>,
+        /// What the project is called.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
     },
     /// `text`: `None` when the question was skipped.
     Answered {
@@ -82,6 +101,12 @@ pub enum Event {
     Edited {
         line: Line,
         text: String,
+    },
+    /// An answered line of the card holds for everything done in the project from then on, or for
+    /// the first goal alone.
+    Held {
+        line: Line,
+        everywhere: bool,
     },
     /// The answer given last was taken back: its question is open again.
     SteppedBack,
@@ -112,6 +137,8 @@ pub enum Refusal {
     NotAsked,
     #[error("the card is not open")]
     NoCard,
+    #[error("nothing is said there that could hold")]
+    NothingToHold,
     #[error("the card changed since you saw it; look again")]
     StaleCard,
     #[error("the first goal is not at that point")]
@@ -122,11 +149,19 @@ pub enum Refusal {
 pub struct Genesis {
     pub stage: Stage,
     pub goal: String,
+    /// The goal as it was stated, before its line of the card was changed.
+    pub stated: String,
+    /// What the project is called, which its World is titled with. `None`: the goal was stated
+    /// when nobody kept this. Its World is titled with the goal, and every answer holds for all of
+    /// the project.
+    pub project: Option<String>,
     /// The card the goal was picked on; `None`: the sovereign typed it.
     pub offer: Option<i64>,
     pub who: Answer,
     pub why: Answer,
     pub rule: Answer,
+    /// Whether each answer holds for all of the project, in the order of [`Line::QUESTIONS`].
+    wide: [bool; 3],
     /// The version of the card laid last; 0 before there was one. None is used twice, so a screen
     /// that shows an earlier card cannot agree to this one.
     pub card: u32,
@@ -156,6 +191,41 @@ impl Genesis {
             Line::Why => &self.why,
             Line::Rule => &self.rule,
             Line::Goal => &Answer::None,
+        }
+    }
+
+    /// What the sovereign was asked for `line`.
+    pub fn question(&self, line: Line) -> &'static str {
+        match self.project {
+            Some(_) => line.question(),
+            None => line.asked_before(),
+        }
+    }
+
+    /// What was answered on `line` of the card; nothing for the goal itself.
+    pub fn answer_of(&self, line: Line) -> Option<&str> {
+        Line::QUESTIONS
+            .contains(&line)
+            .then(|| self.answer(line))?
+            .text()
+    }
+
+    /// What was answered to `q`, if it holds for everything done in the project (`true`) or for
+    /// the first goal alone (`false`).
+    pub fn holds(&self, q: Line, everywhere: bool) -> Option<&str> {
+        let here = self.is_wide(q) == everywhere;
+        self.answer(q).text().filter(|_| here)
+    }
+
+    /// An answer to `q` holds for everything done in the project.
+    pub fn is_wide(&self, q: Line) -> bool {
+        let at = Line::QUESTIONS.iter().position(|l| *l == q);
+        at.is_some_and(|i| self.wide[i])
+    }
+
+    fn widen(&mut self, q: Line, wide: bool) {
+        if let Some(i) = Line::QUESTIONS.iter().position(|l| *l == q) {
+            self.wide[i] = wide;
         }
     }
 
@@ -208,13 +278,23 @@ impl Genesis {
         // a dropped goal leaves only the number its card had
         let last = before.map_or(0, |g| g.card);
         let Some(g) = before.filter(|g| g.stage != Stage::Dropped) else {
-            let Event::Begun { goal, offer } = event else {
+            let Event::Begun {
+                goal,
+                offer,
+                project,
+            } = event
+            else {
                 return Err(Refusal::NotBegun);
             };
+            let goal = words(goal)?;
+            let project = project.as_deref().and_then(|p| words(p).ok());
             return Ok(Genesis {
                 stage: Stage::Asking,
-                goal: words(goal)?,
+                stated: goal.clone(),
+                goal,
                 offer: *offer,
+                wide: Line::QUESTIONS.map(|q| project.is_none() || q.is_wide()),
+                project,
                 who: Answer::None,
                 why: Answer::None,
                 rule: Answer::None,
@@ -243,6 +323,7 @@ impl Genesis {
             Event::SteppedBack => {
                 let last = g.last_answered().ok_or(Refusal::NothingBefore)?;
                 g.set(last, Answer::None);
+                g.widen(last, g.project.is_none() || last.is_wide());
                 g.stage = Stage::Asking;
             }
             Event::StartedOver => {
@@ -252,6 +333,9 @@ impl Genesis {
                 g = Genesis {
                     stage: Stage::Dropped,
                     goal: String::new(),
+                    stated: String::new(),
+                    project: None,
+                    wide: [false; 3],
                     offer: None,
                     who: Answer::None,
                     why: Answer::None,
@@ -268,6 +352,16 @@ impl Genesis {
                     Line::Goal => g.goal = text,
                     q => g.set(*q, Answer::Given(text)),
                 }
+                g.card += 1;
+            }
+            Event::Held { line, everywhere } => {
+                if g.stage != Stage::Card {
+                    return Err(Refusal::NoCard);
+                }
+                if g.holds(*line, !everywhere).is_none() {
+                    return Err(Refusal::NothingToHold);
+                }
+                g.widen(*line, *everywhere);
                 g.card += 1;
             }
             Event::Agreed { card } => {
@@ -309,14 +403,14 @@ pub enum Plank {
 impl Plank {
     pub const ALL: [Plank; 3] = [Plank::Principle, Plank::World, Plank::Voyage];
 
-    /// No Principle is written for a rule that was skipped.
-    fn needed(self, g: &Genesis) -> bool {
-        self != Plank::Principle || g.rule.text().is_some()
+    /// No Principle is written for a rule that was skipped, or that is about the one goal.
+    pub fn needed(self, g: &Genesis) -> bool {
+        self != Plank::Principle || g.holds(Line::Rule, true).is_some()
     }
 
-    /// A Vision that was skipped stays a draft: nobody vouches for it.
-    fn vouchable(self, g: &Genesis) -> bool {
-        self != Plank::World || g.why.text().is_some()
+    /// A Vision that nobody stated stays a draft: nobody vouches for it.
+    pub fn vouchable(self, g: &Genesis) -> bool {
+        self != Plank::World || g.holds(Line::Why, true).is_some()
     }
 }
 
@@ -340,8 +434,10 @@ pub enum Found {
 /// Where the planks go and the first Task is kept.
 pub trait World {
     fn find(&self, g: &Genesis, p: Plank) -> Result<Found>;
-    fn write(&mut self, g: &Genesis, p: Plank) -> Result<()>;
-    fn vouch(&mut self, p: Plank) -> Result<()>;
+    /// Writes every plank that the card needs and that is not there, all of them or none, each
+    /// with the sovereign's verification where [`Plank::vouchable`] says so.
+    fn write(&mut self, g: &Genesis) -> Result<()>;
+    fn vouch(&mut self, g: &Genesis, p: Plank) -> Result<()>;
     /// The first Task, if it is there already.
     fn task(&self) -> Result<Option<i64>>;
     fn create_task(&mut self, g: &Genesis) -> Result<i64>;
@@ -349,7 +445,9 @@ pub trait World {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Step {
-    Write(Plank),
+    Write,
+    /// For a plank that an earlier version wrote, which vouched in a commit of its own, and did not
+    /// get to: [`Step::Write`] leaves none.
     Vouch(Plank),
     CreateTask,
     Launch(i64),
@@ -365,15 +463,14 @@ pub fn next(g: &Genesis, w: &impl World) -> Result<Option<Step>> {
     if let Some(task) = w.task()? {
         return Ok(Some(Step::Launch(task)));
     }
-    let mut todo = None;
+    let mut todo = Step::CreateTask;
     for p in Plank::ALL.into_iter().filter(|p| p.needed(g)) {
-        let step = match w.find(g, p)? {
+        match w.find(g, p)? {
             Found::Hand => return Ok(Some(Step::Yield)),
-            Found::Blank => Step::Write(p),
-            Found::Written if p.vouchable(g) => Step::Vouch(p),
-            Found::Written | Found::Vouched => continue,
-        };
-        todo = todo.or(Some(step));
+            Found::Blank => todo = Step::Write,
+            Found::Written if p.vouchable(g) && todo == Step::CreateTask => todo = Step::Vouch(p),
+            Found::Written | Found::Vouched => {}
+        }
     }
-    Ok(Some(todo.unwrap_or(Step::CreateTask)))
+    Ok(Some(todo))
 }

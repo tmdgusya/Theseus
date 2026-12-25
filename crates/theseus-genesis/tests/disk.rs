@@ -6,7 +6,7 @@ use std::process::Command;
 use theseus_canon::{Bundle, Status};
 use theseus_genesis::{
     Decisions, Error, Event, FIRST_GOAL, Genesis, Line, Refusal, STARTER, Ship, Stage, Step, Store,
-    carry_out,
+    carry_out, decided, for_goal,
 };
 use theseus_ledger::{Ledger, TaskStatus};
 
@@ -57,13 +57,22 @@ impl Sea {
         st.append(&Event::Begun {
             goal: goal.into(),
             offer: None,
+            project: Some("salon".into()),
         })
         .unwrap();
         for (question, text) in Line::QUESTIONS.into_iter().zip(answers) {
             let text = text.map(str::to_owned);
             st.append(&Event::Answered { question, text }).unwrap();
         }
-        st.append(&Event::Agreed { card: 1 }).unwrap()
+        if answers[2].is_some() {
+            st.append(&Event::Held {
+                line: Line::Rule,
+                everywhere: true,
+            })
+            .unwrap();
+        }
+        let card = st.load().unwrap().unwrap().card;
+        st.append(&Event::Agreed { card }).unwrap()
     }
     /// One life of a process with the pen, dead before step `n` of it.
     fn live(&self, n: usize) -> theseus_genesis::Result<Genesis> {
@@ -102,13 +111,9 @@ const FULL: [Option<&str>; 3] = [
     Some("No phone calls during a haircut"),
     Some("Easy to use, over doing more"),
 ];
-const COMMITS: [&str; 6] = [
-    "canon: creation philosophy/what-wins.md",
-    "canon: verify philosophy/what-wins.md",
-    "canon: update world.md",
-    "canon: verify world.md",
-    "canon: creation goals/first-goal.md",
-    "canon: verify goals/first-goal.md",
+/// One agreement, one commit.
+const COMMITS: [&str; 1] = [
+    "canon: creation philosophy/what-to-keep-to.md, update world.md, creation goals/first-goal.md",
 ];
 
 #[test]
@@ -120,7 +125,7 @@ fn an_agreement_is_written_whole_and_leads_back_to_the_vision() {
     let b = Bundle::load(s.world()).unwrap();
     assert!(b.diagnostics().is_empty(), "{:?}", b.diagnostics());
     assert!(b.warnings().is_empty(), "{:?}", b.warnings());
-    for id in ["world.md", "philosophy/what-wins.md", FIRST_GOAL] {
+    for id in ["world.md", "philosophy/what-to-keep-to.md", FIRST_GOAL] {
         assert_eq!(b.read(id).unwrap().status, Some(Status::Stable), "{id}");
     }
     let why = b.why(FIRST_GOAL).unwrap();
@@ -140,9 +145,9 @@ fn an_agreement_is_written_whole_and_leads_back_to_the_vision() {
 
 #[test]
 fn stopped_before_any_two_steps_it_ends_the_same() {
-    // 6 commits, the Task, and the launch
-    for first in 0..=8 {
-        for second in 0..=(8 - first) {
+    // the commit, the Task, and the launch
+    for first in 0..=3 {
+        for second in 0..=(3 - first) {
             let s = Sea::new();
             s.agree("Build a booking app", FULL);
             let _ = s.live(first);
@@ -157,21 +162,144 @@ fn stopped_before_any_two_steps_it_ends_the_same() {
 
 #[test]
 fn a_plank_torn_from_its_commit_is_written_again() {
-    // dead between the file and the commit of each of the six: put the file back as it was then
-    for n in 0..6 {
-        let s = Sea::new();
-        s.agree("Build a booking app", FULL);
-        let _ = s.live(n + 1);
-        for staged in [false, true] {
-            git(s.dir.path(), &["reset", "--quiet", "--soft", "HEAD~1"]);
-            if !staged {
-                git(s.dir.path(), &["reset", "--quiet"]);
-            }
-            let _ = s.live(1);
-            assert_eq!(s.commits().len(), n + 1, "{n} {staged}: {:?}", s.commits());
+    // dead between the files and the commit: put the files back as they were then
+    let s = Sea::new();
+    s.agree("Build a booking app", FULL);
+    let _ = s.live(1);
+    for staged in [false, true] {
+        git(s.dir.path(), &["reset", "--quiet", "--soft", "HEAD~1"]);
+        if !staged {
+            git(s.dir.path(), &["reset", "--quiet"]);
         }
-        s.live(usize::MAX).unwrap();
-        assert_eq!(s.commits(), COMMITS, "{n}");
+        let _ = s.live(1);
+        assert_eq!(s.commits(), COMMITS, "{staged}");
+    }
+    s.live(usize::MAX).unwrap();
+    assert_eq!(s.commits(), COMMITS);
+}
+
+/// A goal that was stated before the World had a name of its own reads as it did, and one that an
+/// earlier version stopped writing in the middle is finished.
+#[test]
+fn a_goal_from_before_is_written_as_it_was_agreed_to() {
+    let s = Sea::new();
+    let st = s.store();
+    st.append(&Event::Begun {
+        goal: "Build a booking app".into(),
+        offer: None,
+        project: None,
+    })
+    .unwrap();
+    for (question, text) in Line::QUESTIONS.into_iter().zip(FULL) {
+        let text = text.map(str::to_owned);
+        st.append(&Event::Answered { question, text }).unwrap();
+    }
+    st.append(&Event::Agreed { card: 1 }).unwrap();
+    s.live(usize::MAX).unwrap();
+    let b = Bundle::load(s.world()).unwrap();
+    let world = b.read("world.md").unwrap();
+    assert_eq!(world.title.as_deref(), Some("Build a booking app"));
+    assert!(world.text().contains("Who it is for: small salons"));
+    let rule = b.read("philosophy/what-wins.md").unwrap();
+    assert!(rule.text().contains("This wins when two good things"));
+    assert!(for_goal(&b, FIRST_GOAL).is_empty());
+
+    // the rule alone was written, and not vouched for yet
+    let page = rule.text().to_owned();
+    let page: Vec<_> = (page.lines())
+        .filter(|l| !l.starts_with("verified:") && !l.starts_with("  - {by:"))
+        .collect();
+    let page = page.join("\n").replace("status: stable", "status: draft") + "\n";
+    let d = s.dir.path();
+    git(d, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    std::fs::create_dir_all(s.world().join("philosophy")).unwrap();
+    std::fs::write(s.world().join("philosophy/what-wins.md"), page).unwrap();
+    git(d, &["add", "world"]);
+    git(
+        d,
+        &[
+            "commit",
+            "--quiet",
+            "-m",
+            "canon: creation\n\nProposed-by: captain",
+        ],
+    );
+    let mut ship = s.ship();
+    let mut agreed = s.store().load().unwrap().unwrap();
+    (agreed.stage, agreed.task) = (Stage::Agreed, None);
+    use theseus_genesis::World;
+    ship.write(&agreed).unwrap();
+    ship.vouch(&agreed, theseus_genesis::Plank::Principle)
+        .unwrap();
+    let b = Bundle::load(s.world()).unwrap();
+    for id in ["world.md", "philosophy/what-wins.md", FIRST_GOAL] {
+        assert_eq!(b.read(id).unwrap().status, Some(Status::Stable), "{id}");
+    }
+    ship.mend(&agreed).unwrap();
+    assert_eq!(s.commits().len(), 3, "{:?}", s.commits());
+}
+
+/// What holds for the first goal alone stands on its page, and binds nothing else.
+#[test]
+fn what_is_about_one_goal_is_written_there() {
+    let s = Sea::new();
+    let st = s.store();
+    let say = |e: Event| st.append(&e).unwrap();
+    say(Event::Begun {
+        goal: "Write an apology".into(),
+        offer: None,
+        project: Some("cafe".into()),
+    });
+    for (question, text) in
+        Line::QUESTIONS
+            .into_iter()
+            .zip(["a guest", "she comes back", "no *discount*"])
+    {
+        let text = Some(text.to_owned());
+        say(Event::Answered { question, text });
+    }
+    say(Event::Agreed { card: 1 });
+    s.live(usize::MAX).unwrap();
+    let b = Bundle::load(s.world()).unwrap();
+    assert!(b.diagnostics().is_empty(), "{:?}", b.diagnostics());
+    assert!(!s.world().join("philosophy").exists());
+    let world = b.read("world.md").unwrap();
+    assert_eq!(world.title.as_deref(), Some("cafe"));
+    assert_eq!(world.vision.as_deref(), Some("she comes back"));
+    assert_eq!(world.status, Some(Status::Stable));
+    assert_eq!(decided(&b).who, None);
+    assert_eq!(
+        for_goal(&b, FIRST_GOAL),
+        ["Who it is for: a guest", "What to keep to: no *discount*"]
+    );
+    assert!(for_goal(&b, "world.md").is_empty());
+}
+
+/// Nobody vouched for what a commit hook made of the pages, whenever the process died.
+#[test]
+fn what_a_hook_changed_is_not_vouched_for() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Sea::new();
+    s.agree("Build a booking app", FULL);
+    let hook = s.dir.path().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nf=world/goals/first-goal.md\ngrep -q tidied $f || { echo tidied >> $f; git add $f; }\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let status = |id: &str| Bundle::load(s.world()).unwrap().read(id).unwrap().status;
+    for torn in [false, true] {
+        if torn {
+            // dead between the two commits
+            git(s.dir.path(), &["reset", "--quiet", "--hard", "HEAD~1"]);
+            assert_eq!(status(FIRST_GOAL), Some(Status::Stable));
+        }
+        let _ = s.live(1);
+        assert_eq!(status(FIRST_GOAL), Some(Status::Draft), "{torn}");
+        assert_eq!(status("world.md"), Some(Status::Stable), "{torn}");
+        assert_eq!(s.commits().len(), 2, "{:?}", s.commits());
     }
 }
 
@@ -220,7 +348,7 @@ fn what_was_skipped_is_not_written_as_settled() {
 #[test]
 fn a_world_written_by_hand_stands() {
     // the hand comes before each step of the writing
-    for n in 0..=6 {
+    for n in 0..=1 {
         let s = Sea::new();
         s.agree("Build a booking app", FULL);
         let _ = s.live(n);
@@ -240,7 +368,7 @@ fn a_hand_that_comes_between_the_look_and_the_write_is_not_overwritten() {
     let (store, mut ship) = (s.store(), s.ship());
     let page = s.world().join("world.md");
     let stopped = carry_out(&store, &mut ship, |step| {
-        if step == Step::Write(theseus_genesis::Plank::World) {
+        if step == Step::Write {
             std::fs::write(&page, STARTER.replace("My ship", "Mine"))?;
         }
         Ok(())
@@ -264,12 +392,12 @@ fn whatever_is_typed_is_written_as_words() {
     assert_eq!(s.live(usize::MAX).unwrap().stage, Stage::Launched);
     let b = Bundle::load(s.world()).unwrap();
     assert!(b.diagnostics().is_empty(), "{:?}", b.diagnostics());
-    for id in ["world.md", "philosophy/what-wins.md", FIRST_GOAL] {
-        assert_eq!(
-            b.read(id).unwrap().title.as_deref(),
-            Some(g.goal.as_str()),
-            "{id}"
-        );
+    for id in ["world.md", "philosophy/what-to-keep-to.md", FIRST_GOAL] {
+        let title = match id {
+            "world.md" => "salon",
+            _ => &g.goal,
+        };
+        assert_eq!(b.read(id).unwrap().title.as_deref(), Some(title), "{id}");
     }
 }
 
@@ -286,18 +414,21 @@ fn the_store_takes_only_what_follows_and_forgets_nothing() {
         here.append(&Event::Begun {
             goal: " \n".into(),
             offer: None,
+            project: None,
         }),
         Refusal::Empty,
     );
     here.append(&Event::Begun {
         goal: "Sail".into(),
         offer: None,
+        project: None,
     })
     .unwrap();
     refused(
         there.append(&Event::Begun {
             goal: "Row".into(),
             offer: None,
+            project: None,
         }),
         Refusal::AlreadyBegun,
     );
@@ -354,6 +485,7 @@ fn a_goal_is_dropped_and_an_answer_taken_back_until_the_agreement() {
     let begin = |goal: &str| Event::Begun {
         goal: goal.into(),
         offer: None,
+        project: None,
     };
     assert!(say(Event::StartedOver).is_err() && say(Event::SteppedBack).is_err());
     say(begin("hi")).unwrap();
@@ -405,18 +537,13 @@ fn project() -> Sea {
     s
 }
 
-const NEW: [&str; 6] = [
-    "canon: creation philosophy/what-wins.md",
-    "canon: verify philosophy/what-wins.md",
-    "canon: creation world.md",
-    "canon: verify world.md",
-    "canon: creation goals/first-goal.md",
-    "canon: verify goals/first-goal.md",
+const NEW: [&str; 1] = [
+    "canon: creation philosophy/what-to-keep-to.md, creation world.md, creation goals/first-goal.md",
 ];
 
 #[test]
 fn a_project_gets_its_world_and_keeps_the_work_in_hand() {
-    for stop in 0..=8 {
+    for stop in 0..=3 {
         let s = project();
         let mine = git(s.dir.path(), &["status", "--porcelain", "*.rs"]);
         s.agree("Build a booking app", FULL);
@@ -428,7 +555,7 @@ fn a_project_gets_its_world_and_keeps_the_work_in_hand() {
         assert_eq!(s.live(usize::MAX).unwrap().stage, Stage::Launched);
         assert_eq!(s.commits(), NEW, "{stop}");
         assert_eq!(git(s.dir.path(), &["status", "--porcelain", "*.rs"]), mine);
-        let touched = git(s.dir.path(), &["log", "-6", "--name-only", "--format="]);
+        let touched = git(s.dir.path(), &["log", "-1", "--name-only", "--format="]);
         assert!(
             touched.lines().all(|l| l.starts_with("world/")),
             "{touched}"
@@ -449,7 +576,7 @@ fn a_repository_without_a_commit_and_a_folder_without_one() {
             theseus_genesis::identify(d);
         }
         s.agree("Write an essay", FULL);
-        for stop in [1, 3, usize::MAX] {
+        for stop in [0, 1, usize::MAX] {
             let _ = s.live(stop);
         }
         assert_eq!(
@@ -459,7 +586,7 @@ fn a_repository_without_a_commit_and_a_folder_without_one() {
         );
         assert_eq!(d.join(".git").exists(), in_git);
         assert_eq!(s.world().join(".git").exists(), !in_git);
-        assert_eq!(git(&s.world(), &["log", "--format=%s"]).lines().count(), 6);
+        assert_eq!(git(&s.world(), &["log", "--format=%s"]).lines().count(), 1);
     }
 }
 
@@ -506,7 +633,7 @@ fn the_world_follows_its_branch_and_is_found_from_another() {
     git(d, &["commit", "--quiet", "--all", "-m", "mine"]);
     git(d, &["branch", "other"]);
     s.agree("Build a booking app", FULL);
-    let _ = s.live(3);
+    let _ = s.live(1);
     git(d, &["checkout", "--quiet", "other"]);
     assert_eq!(s.live(usize::MAX).unwrap().stage, Stage::Launched);
     let b = Bundle::load(s.world()).unwrap();

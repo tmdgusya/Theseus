@@ -12,8 +12,8 @@ const MAX_CRASHES: u32 = 1;
 const MAX_SWITCHES: u32 = 2;
 /// What `tlc2.TLC -dump dot,actionlabels` reports for Genesis.cfg: distinct states, and distinct
 /// edges by action name.
-const TLC_STATES: usize = 43140;
-const TLC_EDGES: usize = 82888;
+const TLC_STATES: usize = 34110;
+const TLC_EDGES: usize = 78002;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Page {
@@ -56,16 +56,19 @@ impl World for Sea {
             _ => Found::Written,
         })
     }
-    fn write(&mut self, g: &Genesis, p: Plank) -> Result<()> {
-        assert_eq!(self.canon()[at(p)].by, "none", "written over");
-        *self.page(p) = Page {
-            by: "genesis",
-            card: g.card,
-            vouched: false,
-        };
+    fn write(&mut self, g: &Genesis) -> Result<()> {
+        for p in Plank::ALL.into_iter().filter(|p| p.needed(g)) {
+            if self.canon()[at(p)].by == "none" {
+                *self.page(p) = Page {
+                    by: "genesis",
+                    card: g.card,
+                    vouched: p.vouchable(g),
+                };
+            }
+        }
         Ok(())
     }
-    fn vouch(&mut self, p: Plank) -> Result<()> {
+    fn vouch(&mut self, _: &Genesis, p: Plank) -> Result<()> {
         self.page(p).vouched = true;
         Ok(())
     }
@@ -113,6 +116,7 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
             Event::Begun {
                 goal: "goal".into(),
                 offer: None,
+                project: Some("project".into()),
             },
         );
     }
@@ -136,6 +140,10 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
                     text: text.into(),
                 },
             );
+        }
+        for line in Line::QUESTIONS {
+            let everywhere = !s.g.as_ref().is_some_and(|g| g.is_wide(line));
+            event("Hold", Event::Held { line, everywhere });
         }
     }
     event("Agree", Event::Agreed { card: s.shown });
@@ -195,14 +203,11 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
             .unwrap()
             .expect("a pen with nothing to write")
         {
-            Step::Write(p) => {
-                n.sea.write(g, p).unwrap();
+            Step::Write => {
+                n.sea.write(g).unwrap();
                 "Write"
             }
-            Step::Vouch(p) => {
-                n.sea.vouch(p).unwrap();
-                "Vouch"
-            }
+            Step::Vouch(p) => panic!("{p:?} was written and not vouched for"),
             Step::CreateTask => {
                 n.sea.create_task(g).unwrap();
                 "CreateTask"
@@ -242,12 +247,23 @@ fn check(s: &State) {
             assert_eq!(p.card, agreed, "WrittenIsWhatWasAgreed {s:?}");
         }
         assert!(
-            !canon[1].vouched || matches!(g.why, Answer::Given(_)),
-            "SkippedIsNotSettled {s:?}"
+            !canon[1].vouched || g.holds(Line::Why, true).is_some(),
+            "SkippedIsNotSettled and OneGoalBindsNoOther {s:?}"
         );
         assert!(
-            !ours(&canon[0]) || matches!(g.rule, Answer::Given(_)),
-            "SkippedIsNotSettled {s:?}"
+            !ours(&canon[0]) || g.holds(Line::Rule, true).is_some(),
+            "SkippedIsNotSettled and OneGoalBindsNoOther {s:?}"
+        );
+    }
+    for canon in s.sea.canons.iter().filter(|c| c[1].by != "hand") {
+        let stands = |p: Plank| {
+            let page = &canon[at(p)];
+            !p.needed(g) || ours(page) && (page.vouched || !p.vouchable(g))
+        };
+        let nothing = canon.iter().all(|p| p.by == "none");
+        assert!(
+            nothing || Plank::ALL.into_iter().all(stands),
+            "WholeOrNothing {s:?}"
         );
     }
     assert!(s.sea.tasks <= 1, "OneFirstTask {s:?}");
@@ -284,13 +300,16 @@ fn the_code_reaches_exactly_what_the_spec_does() {
             // VersionIsOneCard and AnswersAreKept
             let said = |s: &State| {
                 let g = s.g.as_ref()?;
-                Some((g.stage, Line::QUESTIONS.map(|q| g.answer(q).clone())))
+                Some((
+                    g.stage,
+                    Line::QUESTIONS.map(|q| (g.answer(q).clone(), g.is_wide(q))),
+                ))
             };
             let card = |s: &State| s.g.as_ref().map_or(0, |g| g.card);
             let lays = n.g.as_ref().is_some_and(|g| g.stage == Stage::Card) && said(&s) != said(&n);
             assert!(!lays || card(&n) > card(&s), "VersionIsOneCard {s:?}");
             let given = |s: &State| {
-                said(s).map_or(0, |(_, a)| a.iter().filter(|a| **a != Answer::None).count())
+                said(s).map_or(0, |(_, a)| a.iter().filter(|a| a.0 != Answer::None).count())
             };
             assert!(
                 given(&n) >= given(&s) || ["StepBack", "StartOver"].contains(&name),

@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use theseus_genesis::{Decisions, Rules, decided};
+use theseus_genesis::{Decisions, Rules, decided, for_goal};
 use theseus_host::canon::{Bundle, Concept, Status, Way};
 use theseus_host::ledger::{Ledger, Task, Verdict};
 
@@ -31,6 +31,7 @@ pub fn briefing(ledger: &Ledger, task: &Task, world: Option<&Bundle>) -> Result<
         agreed(ledger, task)?,
         world.map_or_else(String::new, |w| rules(&Rules::of(&decisions, w))),
         world.map_or_else(String::new, |w| project(&decisions, w)),
+        world.map_or_else(String::new, |w| goals(&decisions, task, w)),
         thread(task, world),
         earlier(ledger, task)?,
         CLOSING.to_owned(),
@@ -140,6 +141,30 @@ fn about(world: &Bundle, counts: impl Fn(&Concept) -> bool) -> Vec<String> {
         ));
     }
     lines.iter().map(|l| cut(l, PROJECT_LINE)).collect()
+}
+
+/// What the person said that holds for the goals this work serves, and for no other work, and apart
+/// from it what the pages of those goals say that is not on record as theirs.
+fn goals(decisions: &Decisions, task: &Task, world: &Bundle) -> String {
+    let up = world.why(&task.serves);
+    let above = up.iter().flat_map(|w| w.hops.iter().map(|h| h.to.as_str()));
+    let up: Vec<_> = [task.serves.as_str()].into_iter().chain(above).collect();
+    let lines = |theirs: bool| {
+        let pages = up.iter().filter(move |id| {
+            let page = world.read(id);
+            page.is_some_and(|c| decisions.stands_in(c) == theirs)
+        });
+        let lines = pages.flat_map(|id| for_goal(world, id));
+        lines.map(|l| cut(&l, PROJECT_LINE)).collect::<Vec<_>>()
+    };
+    [
+        list("The person said about the goal this serves:", lines(true)),
+        list(
+            "The page of the goal also says this. The person has not decided it with Theseus, so tell nobody that they did:",
+            lines(false),
+        ),
+    ]
+    .concat()
 }
 
 /// What the Task serves, up to the Vision.

@@ -34,6 +34,10 @@ impl Tui {
         } else {
             format!("“{}” was not sent", h.words)
         };
+        let options = self.snap.options(h.petition);
+        let named = options
+            .iter()
+            .any(|o| crate::questions::plain(o) == crate::questions::plain(&h.words));
         let question = self
             .snap
             .petition(h.petition)
@@ -44,8 +48,14 @@ impl Tui {
             "This question has its answer: "
         };
         let about = fit(&format!("{about}{}", md::flat(question)), w);
+        let mut lines = vec![about];
+        if waits && !options.is_empty() && !named {
+            lines.push(
+                "These words are none of its choices. The work gets them as they are.".into(),
+            );
+        }
         let choices = self.held_choices();
-        self.card(out, span("◇", s.red), &head, &[about], &choices, w, s);
+        self.card(out, span("◇", s.red), &head, &lines, &choices, w, s);
         out.push(super::chat::bare(s));
     }
 
