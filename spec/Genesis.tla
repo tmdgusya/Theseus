@@ -25,7 +25,8 @@
 (* still shows a card from before cannot agree to a later one.              *)
 (*                                                                         *)
 (* What is typed while the card is open is talk. It is not an event here:  *)
-(* no action below takes it, so it cannot decide anything.                 *)
+(* no action below takes it, so it cannot decide anything. GenesisTalk.tla *)
+(* adds that talk, and the talk before there is a goal.                    *)
 (***************************************************************************)
 EXTENDS Naturals
 
