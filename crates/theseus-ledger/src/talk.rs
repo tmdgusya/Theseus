@@ -2,6 +2,8 @@
 //! of the work offered in reply. The order of replies and the rule that offered work waits for
 //! the sovereign are the schema's, so no caller can get around them.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::proposals::has_table;
@@ -228,6 +230,22 @@ impl Ledger {
             [run.0],
             |r| r.get(0),
         )?))
+    }
+
+    /// [`Ledger::last_attempt`] for every answer in `conversation`, by the run that first took the
+    /// message up. Asked for one at a time, each reads all the runs there are.
+    pub fn last_attempts(&self, conversation: TaskId) -> Result<BTreeMap<RunId, RunId>> {
+        let mut stmt = self.conn.prepare(
+            "WITH RECURSIVE line(first, id) AS (
+               SELECT p.run_id, p.run_id FROM talk t JOIN replies p ON p.message = t.id
+               WHERE t.conversation = ?1
+               UNION ALL SELECT l.first, r.id FROM runs r JOIN line l ON r.retry_of = l.id)
+             SELECT first, max(id) FROM line GROUP BY first",
+        )?;
+        let rows = stmt.query_map([conversation.0], |r| {
+            Ok((RunId(r.get(0)?), RunId(r.get(1)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The sovereign starts a Task offered in a conversation (Conversation.tla `Start`), which

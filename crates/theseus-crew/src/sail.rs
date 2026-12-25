@@ -736,6 +736,8 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     // A run that answers a message goes on from the conversation before it.
     let message = ledger.message_of(run_id).map_err(fail)?;
     let answered = match &message {
+        // only canned turns are counted, and counting reads the whole talk
+        Some(_) if !run.model.starts_with("mock:") => 0,
         Some(_) => talk::played(&ledger, task.id, &run.model)?,
         None => ledger
             .session(run_id)
