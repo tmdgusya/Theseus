@@ -5,6 +5,7 @@
 //! as triggers.
 
 mod acts;
+mod changes;
 mod hold;
 mod images;
 mod mode;
@@ -24,6 +25,7 @@ use rusqlite::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_of};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
     Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, newly_sent_again,
@@ -37,7 +39,7 @@ pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 14] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -51,6 +53,7 @@ const MIGRATIONS: [&str; 13] = [
     include_str!("schema_v11.sql"),
     include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
+    include_str!("schema_v17.sql"),
 ];
 
 #[derive(Debug)]

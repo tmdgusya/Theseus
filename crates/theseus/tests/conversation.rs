@@ -103,6 +103,39 @@ fn a_question_an_offer_the_work_and_a_word_of_thanks() {
     assert_eq!(kinds, [Said, Started, Ended, Said]);
 }
 
+#[test]
+fn the_talk_hears_which_files_the_work_changed() {
+    let dir = fixture();
+    let d = dir.path();
+    let grant = "    fallback: []\n    grant: all\n";
+    let scout = role("scout.json", "").replace("    fallback: []\n", grant);
+    assert!(scout.contains(grant), "{scout}");
+    write(d, "world/crew/scout.md", &scout);
+    let work = "await fs.write('pears.md', 'four\\n');
+        await sh('echo x > made.txt');
+        report({ status: 'done', summary: 'four pears' });";
+    write(
+        d,
+        "mocks/scout.json",
+        &json!([{ "run": [work] }]).to_string(),
+    );
+    ok(d, &["say", "How many pears?"]);
+    ok(d, &["start", "task/2"]);
+    ok(d, &["say", "thanks"]);
+    let l = ledger(d);
+    let last = l.runs_of(TaskId(1)).unwrap().pop().unwrap();
+    let heard = serde_json::to_string(&l.session(last.id).unwrap()[0].body).unwrap();
+    assert!(
+        heard.contains("; files it wrote: pears.md (+1 -0)"),
+        "{heard}"
+    );
+    let unseen = heard.split("by whom nobody saw: ").nth(1).unwrap_or(&heard);
+    assert!(
+        unseen.contains("made.txt") && !unseen.contains("pears.md"),
+        "{heard}"
+    );
+}
+
 /// Killed after any event of the answer, or of the work, the ledger goes on where it stood: one
 /// answer, one offer, one start, one result.
 #[test]

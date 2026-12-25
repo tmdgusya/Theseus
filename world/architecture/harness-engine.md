@@ -376,6 +376,16 @@ journal(execution_id, seq, fn, args_hash, grade, state /* intent|done */, result
 When calls go out concurrently, as with `Promise.all`, seq numbers follow **the order the calls were issued**, and the journal also records **the order results arrived**. Replay hands back results in the same order.
 (This concurrency extension is not yet in the spec. [open question F4](../open-questions.md).)
 
+#### What work changed
+
+Crews share one folder with each other, with their commands and with the user, so the folder alone cannot say who changed what. The Ledger says it, in the order of [`spec/Changes.tla`](../../spec/Changes.tla).
+
+- **A write is recorded before it is made.** `fs.write` and `fs.edit` commit what the file holds and what they put there (`file_changes`, with each text kept once by its hash), and only then write. When a write runs again after a crash and finds its own text, the first record stands. Whether the call came to pass is the journal's word: a refused or failed call changed nothing, and one cut off while writing is told as unsure.
+- **What a work changed** is the recorded calls of its Task and its parts, file by file. Calls that follow on each other are one change. When something else changed the file in between, that is said, and its lines are not shown as the work's own.
+- **What a command changed nobody sees.** After `sh`, the files of the folder that changed while it ran are named (`command_looks`), except those that hold what a recorded call put there. Nobody is said to have done it.
+- **Not known, and said so:** files a command deleted, files that git is told to leave out, what tools fetch or build (`node_modules`, `target` and the like), files outside the folder, commands cut off by a crash, and a folder too large to look over in half a second.
+- **Of a file that may hold secrets** (known by its name, such as `.env`) only the name is kept. Files that are no text, or over 256 KB, are named without their lines.
+
 ### 4.5 Policy hooks
 
 On top of the loop hooks (`transform_context`, `prepare_request`, `finish_turn`), policy applies to **every host call**.

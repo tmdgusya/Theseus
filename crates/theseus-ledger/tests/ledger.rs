@@ -938,3 +938,38 @@ fn no_part_of_stopped_work_is_sent_out() {
     l.record_dispatch(&decide(other, DispatchDecision::Dispatched))
         .unwrap();
 }
+
+#[test]
+fn what_a_call_changed_is_told_before_it_and_never_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+    let id = execution(&l, Origin::Waking);
+    let key = key("fs.write");
+    let put = |becomes: &'static str| NewChange {
+        path: "a.md",
+        new: false,
+        was: Some(b"before"),
+        becomes,
+        left_out: None,
+    };
+    assert!(l.record_change(id, 1, &put("x")).is_err(), "no such call");
+    l.commit_intent(id, 1, &key, Grade::Safe).unwrap();
+    l.record_change(id, 1, &put("x")).unwrap();
+    // nothing was written yet, so a second look at the file counts
+    l.record_change(id, 1, &put("y")).unwrap();
+    l.commit_done(id, 1, &json!({ "ok": null })).unwrap();
+    assert!(l.record_change(id, 1, &put("z")).is_err());
+    let conn = raw(dir.path());
+    for sql in [
+        "UPDATE file_changes SET path = 'b.md'",
+        "DELETE FROM file_changes",
+        "UPDATE texts SET text = ''",
+        "DELETE FROM texts",
+    ] {
+        rejected(&conn, sql);
+    }
+    assert_eq!(
+        l.last_put("a.md").unwrap(),
+        Some(theseus_ledger::content_hash(b"y"))
+    );
+}
