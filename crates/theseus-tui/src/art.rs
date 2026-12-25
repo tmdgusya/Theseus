@@ -6,6 +6,7 @@
 //! the red labyrinth on the sail. The ship is always black; only the moon, its reflection and the
 //! stars carry middle tones.
 
+use std::cell::RefCell;
 use std::f64::consts::PI;
 use std::fmt;
 use std::str::FromStr;
@@ -300,10 +301,15 @@ enum Ship {
     Eye,
 }
 
-fn ship(x: f64, y: f64, t: f64, st: u8) -> Option<Ship> {
+/// A point as the ship has it: from the middle of its deck.
+fn aboard(x: f64, y: f64) -> (f64, f64) {
     let k = 0.86;
     let lx = (x - 0.5) / k;
-    let ly = (y - (HORIZON - 0.016)) / k + 0.01 * lx;
+    (lx, (y - (HORIZON - 0.016)) / k + 0.01 * lx)
+}
+
+fn ship(x: f64, y: f64, t: f64, st: u8) -> Option<Ship> {
+    let (lx, ly) = aboard(x, y);
     if st >= 4 && (lx - 0.178).hypot(ly + 0.018) < 0.009 {
         return Some(Ship::Eye);
     }
@@ -453,6 +459,27 @@ pub fn field(x: f64, y: f64, t: f64, stage: u8) -> (f64, bool) {
     (lit, false)
 }
 
+/// [`field`] at a point where it is the same at any time; `None` where the oars swing, a star
+/// twinkles or the water runs.
+fn still(x: f64, y: f64, stage: u8) -> Option<(f64, bool)> {
+    let (lx, ly) = aboard(x, y);
+    let oars = (-0.24..0.18).contains(&lx) && (-0.02..0.085).contains(&ly);
+    let (mx, _, rad) = MOON;
+    let dy = y - HORIZON;
+    let moves = match dy < 0.0 {
+        true => {
+            let near =
+                |&(sx, sy, _): &(f64, f64, f64)| (x - sx).abs() < 0.003 && (y - sy).abs() < 0.003;
+            stage >= 6 && STARS.iter().any(near)
+        }
+        false => {
+            let path = dy < 0.036 && (x - mx).abs() < rad * (1.05 - dy * 4.0);
+            path || (x - mx).abs() < rad * 0.8 * (1.0 - (dy - 0.03) * 2.4)
+        }
+    };
+    (!moves && !oars).then(|| field(x, y, 0.0, stage))
+}
+
 // ── renderers ───────────────────────────────────────────────────────────────────
 
 /// How brightness becomes text.
@@ -528,26 +555,77 @@ pub struct Camera {
     pub s: f64,
 }
 
-/// Cell `(col, row)` of a `(cols, rows)` grid, sampled 2×4: its glyph, and whether it is red.
+/// The scene in one place and size. Most of it never moves, and is worked out once.
+struct Plate {
+    of: (Renderer, Camera, (u16, u16), u8),
+    /// Row by row.
+    cells: Vec<Spot>,
+}
+
+enum Spot {
+    /// How it looks at any time.
+    Still(char, bool),
+    /// Its 2×4 points.
+    Moves([Point; 8]),
+}
+
+#[derive(Clone, Copy)]
+enum Point {
+    Still(f64, bool),
+    Moves(f64, f64),
+}
+
+impl Plate {
+    fn new(r: Renderer, cam: Camera, (cols, rows): (u16, u16), stage: u8) -> Plate {
+        let cell = |col: u16, row: u16| {
+            let (c, rw) = (f64::from(col), f64::from(row));
+            let points: [Point; 8] = std::array::from_fn(|i| {
+                let (fx, fy) = ((i % 2) as f64, (i / 2) as f64);
+                let x = cam.cx + (c - f64::from(cols) / 2.0 + (fx + 0.5) / 2.0) * cam.s;
+                let y = cam.cy + (rw - f64::from(rows) / 2.0 + (fy + 0.5) / 4.0) * 2.0 * cam.s;
+                still(x, y, stage).map_or(Point::Moves(x, y), |(b, red)| Point::Still(b, red))
+            });
+            match points.iter().all(|p| matches!(p, Point::Still(..))) {
+                true => {
+                    let (ch, red) = glyph(r, (col, row), &points, 0.0, stage);
+                    Spot::Still(ch, red)
+                }
+                false => Spot::Moves(points),
+            }
+        };
+        Plate {
+            of: (r, cam, (cols, rows), stage),
+            cells: (0..rows)
+                .flat_map(|row| (0..cols).map(move |col| (col, row)))
+                .map(|(col, row)| cell(col, row))
+                .collect(),
+        }
+    }
+}
+
+/// Cell `(col, row)` with its 2×4 `points` at time `t`: its glyph, and whether it is red.
 fn glyph(
     r: Renderer,
-    cam: Camera,
-    (cols, rows): (u16, u16),
     (col, row): (u16, u16),
+    points: &[Point; 8],
     t: f64,
     stage: u8,
 ) -> (char, bool) {
     let mut red = false;
-    let (c, rw) = (f64::from(col), f64::from(row));
     let ch = shade(r, (col, row), |sx, sy| {
-        let (fx, fy) = (sx as f64, sy as f64);
-        let x = cam.cx + (c - f64::from(cols) / 2.0 + (fx + 0.5) / 2.0) * cam.s;
-        let y = cam.cy + (rw - f64::from(rows) / 2.0 + (fy + 0.5) / 4.0) * 2.0 * cam.s;
-        let (b, rd) = field(x, y, t, stage);
+        let (b, rd) = match points[sy * 2 + sx] {
+            Point::Still(b, red) => (b, red),
+            Point::Moves(x, y) => field(x, y, t, stage),
+        };
         red |= rd;
         b
     });
     (ch, red)
+}
+
+thread_local! {
+    /// The plate of the last frame.
+    static PLATE: RefCell<Option<Plate>> = const { RefCell::new(None) };
 }
 
 /// The glyph of cell `(col, row)`, whose brightness at each of its 2×4 points `at(x, y)` gives.
@@ -620,15 +698,25 @@ impl Ink {
 /// Paints the scene over `area` of `buf`.
 pub fn draw(buf: &mut Buffer, area: Rect, r: Renderer, cam: Camera, t: f64, stage: u8, ink: Ink) {
     let area = area.intersection(buf.area);
-    for row in 0..area.height {
-        for col in 0..area.width {
-            let (ch, red) = glyph(r, cam, (area.width, area.height), (col, row), t, stage);
+    let size = (area.width, area.height);
+    PLATE.with_borrow_mut(|kept| {
+        let plate = match kept.take() {
+            Some(plate) if plate.of == (r, cam, size, stage) => plate,
+            _ => Plate::new(r, cam, size, stage),
+        };
+        let places = (0..area.height).flat_map(|row| (0..area.width).map(move |col| (col, row)));
+        for ((col, row), cell) in places.zip(&plate.cells) {
+            let (ch, red) = match cell {
+                Spot::Still(ch, red) => (*ch, *red),
+                Spot::Moves(points) => glyph(r, (col, row), points, t, stage),
+            };
             let fg = if red { ink.thread } else { ink.ink };
             if let Some(cell) = buf.cell_mut((area.x + col, area.y + row)) {
                 cell.set_char(ch).set_style(Style::new().fg(fg).bg(ink.bg));
             }
         }
-    }
+        *kept = Some(plate);
+    });
 }
 
 // ── the opening scene ────────────────────────────────────────────────────────────
@@ -668,6 +756,37 @@ mod tests {
             field(0.5 + 0.008 * 0.86, HORIZON - 0.016 - 0.24 * 0.86, 0.0, 5),
             (0.0, false)
         );
+    }
+
+    #[test]
+    fn what_is_kept_of_the_scene_is_what_it_is_at_any_time() {
+        for stage in 0..=STAGE_MAX {
+            for i in 0..400 {
+                for k in 0..300 {
+                    let (x, y) = (f64::from(i) / 250.0 - 0.3, f64::from(k) / 300.0);
+                    let Some(kept) = still(x, y, stage) else {
+                        continue;
+                    };
+                    for t in [0.0, 0.7, 1.9, 33.3] {
+                        assert_eq!(field(x, y, t, stage), kept, "({x}, {y}) {t} {stage}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_of_the_scene_works_out_only_what_moves() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 120, 26));
+        let ink = Ink::new(AEGEAN, ColorMode::TrueColor);
+        let area = buf.area;
+        scene(&mut buf, area, 22, Renderer::Braille, 0.0, ink);
+        let moves = PLATE.with_borrow(|p| {
+            let cells = &p.as_ref().unwrap().cells;
+            let moves = |c: &&Spot| matches!(c, Spot::Moves(_));
+            cells.iter().filter(moves).count()
+        });
+        assert!((50..900).contains(&moves), "{moves} of {}", 120 * 26);
     }
 
     #[test]
