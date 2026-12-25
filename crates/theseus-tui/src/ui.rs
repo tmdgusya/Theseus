@@ -1249,12 +1249,18 @@ impl Tui {
                 };
                 pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
             }
-            View::Chat if !self.goal_choices().is_empty() => pairs(&[
-                ("↑↓", "choose"),
-                ("Enter", if self.chat.hidden { "show it" } else { "pick" }),
-                ("Esc", "back"),
-                ("/", "commands"),
-            ]),
+            View::Chat if !self.goal_choices().is_empty() => {
+                let esc = match &self.opener {
+                    _ if self.speaking.is_some() => Some("stop"),
+                    Some(o) if o.offered => Some("leave it"),
+                    _ => self.can_step_back().then_some("back"),
+                };
+                let enter = if self.chat.hidden { "show it" } else { "pick" };
+                let mut out = pairs(&[("↑↓", "choose"), ("Enter", enter)]);
+                out.extend(esc.map(|does| pairs(&[("Esc", does)])).unwrap_or_default());
+                out.extend(pairs(&[("/", "commands")]));
+                out
+            }
             View::Chat => {
                 let mut out = match self.chat.pick {
                     Some(_) if self.chat.hidden => {

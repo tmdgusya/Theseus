@@ -1604,7 +1604,9 @@ impl Tui {
             return Some(format!("“{}” is not sent yet", short(&words, 24)));
         }
         let reworded = self.first_goal.as_ref().and_then(|f| f.reworded.as_ref());
-        if let Some(words) = self.opener.as_ref().map(|o| &o.words).or(reworded) {
+        // what was answered as talk is in the ledger
+        let opener = self.opener.as_ref().filter(|o| !o.offered);
+        if let Some(words) = opener.map(|o| &o.words).or(reworded) {
             return Some(format!("“{}” is not saved yet", short(words, 24)));
         }
         let unsent = !self.console.line.text.trim().is_empty() || !self.drafts.is_empty();

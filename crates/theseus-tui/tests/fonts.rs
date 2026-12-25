@@ -162,18 +162,18 @@ fn it_does_not_get_in_the_way_of_the_first_message() {
     s.press(KeyCode::Down);
     s.press(KeyCode::Down);
     s.press(KeyCode::Down);
-    s.press(KeyCode::Char('h'));
+    s.press(KeyCode::Char('g'));
     assert!(
         !s.shows().contains("Not now"),
         "it gives way to what is typed"
     );
-    s.press(KeyCode::Char('i'));
+    s.press(KeyCode::Char('o'));
     s.press(KeyCode::Enter);
     // before there is a goal, what is typed comes back once and is sent by a pick
     assert!(s.shows().contains("Is this your first goal?"));
     s.press(KeyCode::Down);
     s.press(KeyCode::Enter);
-    assert_eq!(*s.engine.sent.borrow(), ["/genesis hi"]);
+    assert_eq!(*s.engine.sent.borrow(), ["/genesis go"]);
     assert_eq!(*s.engine.picked.borrow(), [false; 0]);
 
     // what comes of it is told in the talk, once
