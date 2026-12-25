@@ -43,12 +43,12 @@ pub fn install(m: &Machine, by: &str, fonts: &[&Font]) -> Result<String, Why> {
     // the licence is there before its font is
     let files: Vec<&File> = missing.iter().flat_map(|f| [&f.licence, &f.file]).collect();
     let bytes = fetch(&files)?;
-    write(&folder, &files, &bytes).map_err(|e| {
-        Why::again(match e.kind() {
-            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full".to_owned(),
-            _ => format!("{} cannot be written to", m.shown(&folder)),
-        })
-    })?;
+    let named: Vec<(&str, &[u8])> = files
+        .iter()
+        .zip(&bytes)
+        .map(|(f, bytes)| (f.name, bytes.as_slice()))
+        .collect();
+    write(m, &folder, &named)?;
     let mut unnoted = "";
     if !missing.is_empty() && note(m, by, "installed", &missing).is_err() {
         unnoted = " I could not note down that I did it.";
@@ -98,38 +98,39 @@ pub(super) fn placed(m: &Machine, font: &Font) -> bool {
 
 /// Writes them all under names that begin with a dot, which no program looks at, and only then
 /// gives them their own: a font is there whole or not at all.
-fn write(folder: &Path, files: &[&File], bytes: &[Vec<u8>]) -> std::io::Result<()> {
+pub(super) fn write(m: &Machine, folder: &Path, files: &[(&str, &[u8])]) -> Result<(), Why> {
     if files.is_empty() {
         return Ok(());
     }
-    fs::create_dir_all(folder)?;
-    let part = |f: &File| folder.join(format!(".{}.{}", f.name, std::process::id()));
-    let whole = files
-        .iter()
-        .zip(bytes)
-        .try_for_each(|(f, bytes)| {
-            let mut file = fs::File::create(part(f))?;
+    let part = |name: &str| folder.join(format!(".{name}.{}", std::process::id()));
+    let all = || {
+        fs::create_dir_all(folder)?;
+        for (name, bytes) in files {
+            let mut file = fs::File::create(part(name))?;
             file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| {
-            files
-                .iter()
-                .try_for_each(|f| fs::rename(part(f), folder.join(f.name)))
-        });
-    if whole.is_err() {
-        for f in files {
-            let _ = fs::remove_file(part(f));
+            file.sync_all()?;
         }
-    }
-    whole
+        (files.iter()).try_for_each(|(name, _)| fs::rename(part(name), folder.join(name)))
+    };
+    all().map_err(|e| {
+        for (name, _) in files {
+            let _ = fs::remove_file(part(name));
+        }
+        unwritten(m, folder, &e)
+    })
+}
+
+/// Why nothing could be written to `place`.
+pub(super) fn unwritten(m: &Machine, place: &Path, e: &std::io::Error) -> Why {
+    Why::again(match e.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full".to_owned(),
+        _ => format!("{} cannot be written to", m.shown(place)),
+    })
 }
 
 /// Adds a line to the record: `what` was done or said about fonts, by whom, and from where they
 /// came.
 pub fn note(m: &Machine, by: &str, what: &str, fonts: &[&Font]) -> Result<(), String> {
-    let path = m.record().ok_or("there is no home folder")?;
-    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
     let from: Vec<Value> = fonts
         .iter()
         .map(|f| {
@@ -139,10 +140,19 @@ pub fn note(m: &Machine, by: &str, what: &str, fonts: &[&Font]) -> Result<(), St
             })
         })
         .collect();
-    let line = json!({
-        "at": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        "by": by, "did": what, "folder": m.folder(), "fonts": from,
-    });
+    add(m, by, what, json!({ "folder": m.folder(), "fonts": from }))
+}
+
+/// Adds a line to the record: `what` was done, by whom, and `more` about it.
+pub(super) fn add(m: &Machine, by: &str, what: &str, mut more: Value) -> Result<(), String> {
+    let path = m.record().ok_or("there is no home folder")?;
+    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+    more["at"] = chrono::Utc::now()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+        .into();
+    more["by"] = by.into();
+    more["did"] = what.into();
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(shown)?;
     }
@@ -151,11 +161,11 @@ pub fn note(m: &Machine, by: &str, what: &str, fonts: &[&Font]) -> Result<(), St
         .append(true)
         .open(&path)
         .map_err(shown)?;
-    file.write_all(format!("{line}\n").as_bytes())
+    file.write_all(format!("{more}\n").as_bytes())
         .map_err(shown)
 }
 
-fn notes(m: &Machine) -> Vec<Value> {
+pub(super) fn notes(m: &Machine) -> Vec<Value> {
     let read = m.record().and_then(|p| fs::read_to_string(p).ok());
     let lines = read.unwrap_or_default();
     lines
@@ -164,11 +174,10 @@ fn notes(m: &Machine) -> Vec<Value> {
         .collect()
 }
 
-/// The person said what they think of the offer on the opening screen: it is not made again.
-pub fn settled(m: &Machine) -> bool {
-    notes(m)
-        .iter()
-        .any(|n| matches!(n["did"].as_str(), Some("not now" | "shown")))
+/// The person said what they think of an offer, in one of these `words`: it is not made again.
+pub fn settled(m: &Machine, words: &[&str]) -> bool {
+    let said = |n: &Value| n["did"].as_str().is_some_and(|did| words.contains(&did));
+    notes(m).iter().any(said)
 }
 
 /// When fonts were last installed, and how that was asked for.

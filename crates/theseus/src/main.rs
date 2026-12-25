@@ -6,6 +6,7 @@ mod fonts;
 mod helm;
 mod keep;
 mod logbook;
+mod pictures;
 mod print;
 mod proposals;
 mod reading;
@@ -322,6 +323,18 @@ enum LogAction {
 }
 
 fn main() -> ExitCode {
+    // a drawing is drawn by a process of its own, which is this
+    if let Some(drawn) = theseus_tui::draw_svg(
+        std::env::args_os()
+            .skip(1)
+            .map_while(|a| a.into_string().ok()),
+    ) {
+        return if drawn {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let mut cli = Cli::parse();
     let under = std::env::var(theseus_host::UNDER).unwrap_or_default();
     if !under.is_empty()
@@ -395,7 +408,15 @@ fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
                 provider: Some(_), ..
             }) => "theseus login",
             Command::Connect(Connect::Logout { .. }) => "theseus logout",
-            Command::Fonts { action: Some(_) } => "theseus fonts install",
+            Command::Fonts {
+                action: Some(fonts::Command::Install),
+            } => "theseus fonts install",
+            Command::Fonts {
+                action: Some(fonts::Command::Set { yes: true }),
+            } => "theseus fonts set",
+            Command::Fonts {
+                action: Some(fonts::Command::Undo),
+            } => "theseus fonts undo",
             Command::Connect(Connect::Model { alias: Some(_), .. }) => "theseus model",
             Command::Connect(
                 Connect::Models { .. } | Connect::Model { .. } | Connect::Login { .. },
@@ -403,7 +424,9 @@ fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
             | Command::Tui(_)
             | Command::Crew { .. }
             | Command::Exec { .. }
-            | Command::Fonts { action: None }
+            | Command::Fonts {
+                action: None | Some(fonts::Command::Set { yes: false }),
+            }
             | Command::Petitions
             | Command::Proposals
             | Command::Why { .. }
@@ -522,6 +545,7 @@ impl Sink {
         if let (Some(run), Value::Object(fields)) = (run, &mut value) {
             fields.insert("run".into(), json!(run.to_string()));
         }
+        theseus_crew::without_bytes(&mut value);
         let line = format!("{value}\n");
         if let Some(file) = &mut self.file {
             file.write_all(line.as_bytes()).expect("write event log");

@@ -14,7 +14,7 @@ theseus:
 
 # Conversation
 
-The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code. [`spec/ConversationAnswers.tla`](../../spec/ConversationAnswers.tla) adds the words typed while a question waits.
+The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code. [`spec/ConversationAnswers.tla`](../../spec/ConversationAnswers.tla) adds the words typed while a question waits, and [`spec/Pictures.tla`](../../spec/Pictures.tla) is about [pictures](#pictures).
 
 ## Rules
 
@@ -85,10 +85,23 @@ A user who says "stop dreaming" or "show me what happened" must not be sent to a
 
 An earlier conversation is never lost: `/back`, or asking for it, goes back to it. Work put off there can be started from any conversation.
 
+## Pictures
+
+A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
+
+- **What the box shows is what is sent.** A tag gets there when the user drops a file, pastes a picture, or types the path of one. The path of a picture in a sentence gets its tag before anything is sent: if Enter finds one without, it adds the tag and waits for another Enter. Taking the tag out takes the picture out. Nothing a crew writes and no file of the project can put one there.
+- **Only the pixels leave the machine.** What a file is, its content says. PNG, JPEG, GIF, WebP and drawings (SVG) are taken; each is decoded, turned upright and written anew as PNG or JPEG, so the position, the camera and anything hidden in the file stay here. Of a moving picture the first image is sent, and of a drawing a picture of it on white, made by the [guarded process](tui.md#what-is-written) that follows nothing the drawing refers to; the user is told of both. One over 4 million pixels, 6,000 on a side or 3 MB is scaled down, sharply enough for the text of a screenshot.
+- **The talk shows what was sent.** Under the words, the picture is drawn from the Ledger, not from the file.
+- **The same bytes every time.** The file is read when its tag appears. The bytes go into the Ledger with the message, in one commit, once by their hash. A fallback, a resumed answer and "Send it again" send those bytes, checked against the hash.
+- **A model that takes no pictures is said before anything is sent.** The message goes on a card: ask another connected model this once, send it without the picture, or change it. A fallback passes over such a model.
+- **A picture goes with the next 3 messages too, and then no more.** Every time it goes it is paid for, so the talk says once when it begins to go along and once when it no longer does. To show it for longer, send it again. At most 8 pictures, and 12 MB, go with a request: past that the oldest are left out first, and never a message's own. What is left out, for this or because the model takes none, is said to the model, to the user, and in the Ledger.
+- **The crew of offered work is shown the latest pictures its offer was made with**, if its model takes them; the offer's card names them. Work that a crew hands on gets words. A picture goes to a new provider only by the user's hand: work that yolo starts by itself does not take one to a provider that was not sent it before.
+- **`/why picture/N`** says which file it was, what was sent of it, which answers and crews it went to and which it was kept from. The Ledger has this in `images`, `attachments`, `message_models` and `image_sends`.
+
 ## What the model is given
 
 - The World's articles and the role's instructions, as for any crew.
-- The earlier messages and answers of this conversation. The newest 240,000 bytes are kept; older ones stay in the Ledger.
+- The earlier messages and answers of this conversation. The newest 240,000 bytes are kept, not counting [pictures](#pictures); older ones stay in the Ledger.
 - With each message, a brief: what ended or was decided since the last one, which crews are at work, which work and which Petitions and changes to the World wait, how the ship is set, and the conversations before this one.
 - What the bridge can do, generated from the table.
 
@@ -107,6 +120,7 @@ Every answer sends the conversation so far again, so all answers go to the provi
 
 ## Not built
 
+- Pictures with `theseus say`, with a command, or with the talk about a first goal.
 - Cards on the command line. `theseus say` prints them and says to pick on the bridge.
 - A summary of what no longer fits in the window.
 - Amending an offer in place. Say what should change, and Theseus offers it again.

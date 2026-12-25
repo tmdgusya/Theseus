@@ -1993,6 +1993,8 @@ fn the_globe_gives_way_to_the_talk_and_rests() {
     assert!(h.tui.animating());
     assert!(!h.screen().contains("Who will use it first?"), "it gathers");
     h.press(KeyCode::Down);
+    // while the box settles there is room for the last choices only
+    std::thread::sleep(std::time::Duration::from_millis(800));
     let s = h.screen();
     assert!(s.contains("›  Just me"), "{s}");
     std::thread::sleep(std::time::Duration::from_millis(5000));

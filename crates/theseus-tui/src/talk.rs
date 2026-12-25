@@ -4,8 +4,11 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    MessageId, ModeChangeId, PetitionId, ProposalId, Ref, TalkKind, TaskId, TaskStatus,
+    Attachment, MessageId, ModeChangeId, PetitionId, ProposalId, Ref, RunId, TalkKind, TaskId,
+    TaskStatus, newly_left_out, newly_sent_again, pictures_of, pictures_offered, pictures_shown,
 };
+
+use theseus_pictures::LATER;
 
 use crate::acts::{self, Act, State};
 use crate::reader::{collect, has_table, json, parse, short};
@@ -39,6 +42,10 @@ pub enum What {
         acts: Vec<Act>,
         /// The changes to the World it proposed.
         changes: Vec<ProposalId>,
+        /// The pictures that went with it.
+        pictures: Vec<Attachment>,
+        /// What is news about the pictures sent before it: that they go along, or no longer do.
+        earlier: Vec<String>,
     },
     /// Work the sovereign ordered outright, without an offer (Conversation.tla `Order`).
     Ordered(Offer),
@@ -91,6 +98,8 @@ pub struct Offer {
     pub follows: Option<String>,
     /// While it is not done: what its crew said when it came back.
     pub said: Option<String>,
+    /// The pictures its crew is shown, and those it is not, a line each.
+    pub pictures: Vec<String>,
 }
 
 impl Conversation {
@@ -250,6 +259,8 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                     offers,
                     acts: acts::read(conn, id)?,
                     changes,
+                    pictures: pictures_of(conn, MessageId(id)).unwrap_or_default(),
+                    earlier: run.map_or_else(Vec::new, |run| earlier_pictures(conn, run)),
                 }
             }
         };
@@ -259,6 +270,84 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
         id: Some(TaskId(id)),
         lines,
     })
+}
+
+/// What is news about the pictures sent before a message, from the attempts at its answer, `first`
+/// and its retries: that they go along, which is paid for again, or that they no longer do.
+fn earlier_pictures(conn: &Connection, first: i64) -> Vec<String> {
+    let last = "WITH RECURSIVE line(id) AS (SELECT ?1 UNION ALL
+                  SELECT r.id FROM runs r JOIN line l ON r.retry_of = l.id)
+                SELECT id FROM line ORDER BY id";
+    let runs = collect(conn, last, [first], |r| r.get(0).map(RunId)).unwrap_or_default();
+    let again = runs
+        .iter()
+        .flat_map(|run| newly_sent_again(conn, *run).unwrap_or_default());
+    let again: Vec<String> = again.map(|picture| picture.tag()).collect();
+    let news = runs
+        .iter()
+        .flat_map(|run| newly_left_out(conn, *run).unwrap_or_default());
+    // one line for each reason
+    let mut by_reason: Vec<(String, Vec<String>)> = Vec::new();
+    for (picture, why) in news {
+        match by_reason.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, tags)) => tags.push(picture.tag()),
+            None => by_reason.push((why, vec![picture.tag()])),
+        }
+    }
+    let line = |tags: &[String], one: &str, many: &str, why: &str| match tags {
+        [tag] => format!("{tag}, sent earlier, {one}: {why}"),
+        tags => format!("{} pictures sent earlier {many}: {why}", tags.len()),
+    };
+    let mut out = Vec::new();
+    if !again.is_empty() {
+        let why = format!("a picture goes with the {LATER} messages after its own");
+        out.push(line(&again, "goes along again", "go along again", &why));
+    }
+    let gone = |(why, tags): (String, Vec<String>)| {
+        line(&tags, "is not shown again", "are not shown again", &why)
+    };
+    out.extend(by_reason.into_iter().map(gone));
+    out
+}
+
+/// What the card of `task` says about pictures: those its crew gets, or is given without.
+fn pictures_with(conn: &Connection, task: TaskId) -> Vec<String> {
+    let along = pictures_offered(conn, task).unwrap_or_default();
+    if along.is_empty() {
+        return Vec::new();
+    }
+    let last = conn
+        .query_row(
+            "SELECT max(id) FROM runs WHERE task_id = ?1",
+            [task.0],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten();
+    let sends = last.map_or_else(Vec::new, |run| {
+        pictures_shown(conn, RunId(run)).unwrap_or_default()
+    });
+    let mut out = Vec::new();
+    let mut with = Vec::new();
+    for p in &along {
+        let send = sends.iter().find(|s| s.attachment == p.id);
+        match send.and_then(|s| s.left_out.as_ref()) {
+            Some(why) => out.push(format!("without {}: {why}", p.tag())),
+            None => with.push(p.tag()),
+        }
+    }
+    if !with.is_empty() {
+        let tags = with.join(" ");
+        // which model its crew will have is not settled before it sails
+        out.insert(
+            0,
+            match last {
+                Some(_) => format!("with {tags}"),
+                None => format!("with {tags}, if its model takes pictures"),
+            },
+        );
+    }
+    out
 }
 
 /// The message `run` answers, itself or as a retry of the run that first took it up.
@@ -512,6 +601,7 @@ fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
         by_order: r.get(8)?,
         follows: r.get(9)?,
         said: None,
+        pictures: Vec::new(),
     })
 }
 
@@ -519,8 +609,11 @@ fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
 fn works(conn: &Connection, with: &str, which: &str, of: i64) -> rusqlite::Result<Vec<Offer>> {
     let sql = format!("{with} SELECT {OFFER} FROM tasks t WHERE {which} ORDER BY t.id");
     let mut works = collect(conn, &sql, params![of], offer_row)?;
-    for work in works.iter_mut().filter(|w| w.status == TaskStatus::Active) {
-        work.said = report(conn, work.task.0)?;
+    for work in &mut works {
+        work.pictures = pictures_with(conn, work.task);
+        if work.status == TaskStatus::Active {
+            work.said = report(conn, work.task.0)?;
+        }
     }
     Ok(works)
 }

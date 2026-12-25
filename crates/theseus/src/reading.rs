@@ -6,7 +6,7 @@ use theseus_host::ledger::{Ledger, OfferId, Ref};
 
 use crate::config::Config;
 use crate::print::{inline, show, under};
-use crate::{Command, DreamAction, budget, keep, logbook, plank_target, proposals, why};
+use crate::{Command, DreamAction, budget, keep, logbook, pictures, plank_target, proposals, why};
 
 /// Prints what `command` asks to see. `None`: it does more than read. `named`: the user named the
 /// ledger, so one that is not there is a mistake and not a ship before its first work.
@@ -91,6 +91,9 @@ fn petitions(ledger: &Ledger) -> Result<String, String> {
 fn trace(ledger: &Ledger, db: &Path, world: &Path, target: &str) -> Result<String, String> {
     if let Some((name, version)) = plank_target(target) {
         return theseus_night::lineage(db, name, version).map_err(|e| e.to_string());
+    }
+    if let Some(id) = pictures::target(target) {
+        return pictures::why(ledger, id).map_err(|e| e.to_string());
     }
     // a card leads to the call that offered it
     let card = target.strip_prefix("offer/").and_then(|n| n.parse().ok());

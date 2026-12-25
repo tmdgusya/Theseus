@@ -126,6 +126,14 @@ impl Ledger {
         rows.map(|r| r?).collect()
     }
 
+    pub fn message(&self, id: MessageId) -> Result<Talk> {
+        let sql = format!("SELECT {COLUMNS} FROM talk t WHERE t.id = ?1");
+        self.conn
+            .query_row(&sql, [id.0], |r| Ok(talk_row(r)))
+            .optional()?
+            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+    }
+
     /// The oldest message of a conversation that no run has taken up.
     pub fn waiting_message(&self, conversation: TaskId) -> Result<Option<Talk>> {
         self.conn

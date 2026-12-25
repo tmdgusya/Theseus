@@ -2,7 +2,8 @@
 //!
 //! A canned-turns file is a JSON array of turns, or `{ "provider": "<name>", "turns": [...] }`
 //! to name the provider the turns stand in for (default `mock`), so tests can tell providers
-//! apart, with `"pricing": { "input": <USD per MTok>, ... }` to give it a price. A turn's
+//! apart, with `"pricing": { "input": <USD per MTok>, ... }` to give it a price, and
+//! `"images": false` for a model that takes no pictures. A turn's
 //! `"usage": { "input": n, "output": n, "cache_read": n, "cache_write": n }` is what the provider
 //! reports it used.
 
@@ -11,7 +12,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 use theseus_ai::{
-    AiError, Catalog, Client, MockApi, MockEnd, MockTurn, Model, Pricing, ProviderId, Usage,
+    AiError, Catalog, Client, MockApi, MockEnd, MockTurn, Modality, Model, Pricing, ProviderId,
+    Usage,
 };
 use theseus_host::ledger::content_hash;
 
@@ -67,8 +69,14 @@ enum CannedFile {
     Named {
         provider: String,
         pricing: Option<Pricing>,
+        #[serde(default = "yes")]
+        images: bool,
         turns: Vec<CannedTurn>,
     },
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// `spec` made independent of the working directory so a resumed run finds the same model: a
@@ -89,14 +97,15 @@ pub fn canonical_spec(spec: &str, base: &Path) -> Result<String, String> {
 pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Resolved, String> {
     if let Some(file) = spec.strip_prefix("mock:") {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-        let (provider, pricing, turns) =
+        let (provider, pricing, images, turns) =
             match serde_json::from_str(&text).map_err(|e| format!("{file}: canned turns: {e}"))? {
-                CannedFile::Turns(turns) => (None, None, turns),
+                CannedFile::Turns(turns) => (None, None, true, turns),
                 CannedFile::Named {
                     provider,
                     pricing,
+                    images,
                     turns,
-                } => (Some(provider), pricing, turns),
+                } => (Some(provider), pricing, images, turns),
             };
         let mock = MockApi::new(
             turns
@@ -110,6 +119,9 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
             model.provider = ProviderId(provider);
         }
         model.pricing = pricing.unwrap_or_default();
+        if !images {
+            model.input = vec![Modality::Text];
+        }
         return Ok(Resolved {
             client: Client::new().with(mock),
             reference: format!("{}/{}", model.provider, model.id),

@@ -72,6 +72,7 @@ crates/
 ├── theseus-script    # script runtime: TS type stripping, QuickJS, determinism shim, resource limits
 ├── theseus-host      # host API: capability implementations and effect grades, .d.ts generation
 ├── theseus-ledger    # SQLite: session tree, executions, journal, tasks, runs, budget
+├── theseus-pictures  # a picture made ready to leave the machine: by content, no metadata, bounded
 ├── theseus-canon     # OKF bundle parsing, validation, writing, git
 ├── theseus-crew      # role → agent, Charter policy, swarm dispatcher
 ├── theseus-captain   # cultivation loop state machine (deterministic skeleton)
@@ -204,7 +205,7 @@ Switching models leaves the transcript as it is. When building a request, the Ap
 |---|---|---|
 | `Thinking` + `meta` | Resend `meta.blob` byte for byte | If there is text, wrap it in `<thinking>` tags as Text; otherwise omit |
 | `ToolCall.id` | Unchanged | Remapped deterministically to fit the target Api's ID format rules |
-| Image | Unchanged | If the target lacks vision, `[image omitted]` text plus a warning |
+| Image | Unchanged | If the target lacks vision, `[image omitted]` text plus a warning. The crew never lets it come to this: it asks only models that take pictures, or leaves one out with a reason on record ([Conversation](conversation.md#pictures)) |
 
 **Append-only transcript invariant**: a message that has been sent is never modified. Some providers invalidate or reject
 signed reasoning when the earlier part of the conversation changes. So a change is always made by **appending a new message** (the same as the plank principle).
@@ -268,6 +269,7 @@ Every event is a serde enum and is broadcast with `tokio::sync::broadcast`. **Th
 
 - `AgentMessage = Llm(Message) | System(SystemNote) | Custom(..)`. Changes to system instructions are also expressed as messages appended to the transcript.
 - A session is an append-only tree of entries with parent pointers (Ledger `session_entries`). Rewinding, retrying with another model, and forking all add a new branch.
+- An entry names a picture by its hash (`{type: image, mime_type, sha256, attachment}`). The bytes are in the Ledger's `images`, once, and are put in when a request is built.
 - The user runs large models. There is no fallback path (code block parsing, etc.) for models that are weak at tool calling.
 
 ---

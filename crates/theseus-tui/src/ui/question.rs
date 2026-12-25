@@ -49,6 +49,16 @@ impl Tui {
         out.push(super::chat::bare(s));
     }
 
+    /// A message whose model takes no pictures, and the ways on.
+    pub(super) fn unseen_card(&self, out: &mut Vec<Said>, w: usize, s: Sty) {
+        let Some((words, why)) = self.unseen() else {
+            return;
+        };
+        let choices = self.unseen_choices();
+        self.card(out, span("◇", s.red), &words, &[why], &choices, w, s);
+        out.push(super::chat::bare(s));
+    }
+
     /// Questions answered between the line `from` of the conversation and `before`, as the ledger
     /// has them. Those answered on this screen show beside it already.
     pub(super) fn answers_told(

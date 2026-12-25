@@ -28,8 +28,10 @@ mod acts;
 mod app;
 pub mod art;
 mod ask;
+mod attach;
 mod connect;
 mod entry;
+mod film;
 mod fonts;
 mod genesis;
 mod git;
@@ -46,6 +48,7 @@ mod roster;
 mod sea;
 mod sheet;
 mod story;
+mod svg;
 mod table;
 mod talk;
 mod ui;
@@ -62,16 +65,20 @@ use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
 };
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use ratatui::crossterm::terminal::{
+    BeginSynchronizedUpdate, EndSynchronizedUpdate, disable_raw_mode, enable_raw_mode,
+};
 use theseus_genesis::{Event as GenesisEvent, Genesis};
 use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
+pub use attach::{Eyes, WithPictures};
 pub use connect::{Heard, Job, Question};
 pub use entry::is_command;
 pub use fonts::Fonts;
 pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
+pub use svg::child as draw_svg;
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
@@ -103,6 +110,16 @@ pub trait Bridge {
     /// A message, or a slash command the TUI does not answer itself (`/models` is one it does). A
     /// message the engine took shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
+    /// A message with pictures, or one for a model picked for it alone. Like any message, it shows
+    /// in the conversation through the ledger.
+    fn say_with(&mut self, _said: WithPictures) -> Reply {
+        Err("no picture can be sent here".into())
+    }
+    /// Which model would answer now, and whether it takes pictures. `None`: nothing would, or
+    /// nobody knows.
+    fn eyes(&self) -> Option<Eyes> {
+        None
+    }
     /// The sovereign talks an open petition over. It is a message like any other: the petition
     /// stays open.
     fn discuss(&mut self, _petition: PetitionId, _text: &str) -> Reply {
@@ -298,6 +315,13 @@ impl TuiOptions {
 pub fn run(opts: TuiOptions) -> io::Result<()> {
     let mut tui = Tui::new(opts)?;
     let mut terminal = ratatui::try_init()?;
+    // a panic hands the terminal back, but one that a picture's thread keeps to itself ends nothing
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() != Some(pictures::THREAD) {
+            hook(info);
+        }
+    }));
     // asked before any key is read: the terminal answers where keys come from
     let mut typed = Vec::new();
     if let Some(mut asked) = ask::Asked::new() {
@@ -319,7 +343,16 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
         loop {
             tui.refresh_if_due();
             if tui.needs_draw() {
+                // shown when it is whole: a frame of a picture is wiped before the next is drawn.
+                // Not in tmux, which would hold back all but the picture
+                let whole = tui.pictures.moving();
+                if whole {
+                    execute!(io::stdout(), BeginSynchronizedUpdate)?;
+                }
                 terminal.draw(|f| tui.render(f))?;
+                if whole {
+                    execute!(io::stdout(), EndSynchronizedUpdate)?;
+                }
             }
             let Some(event) = keys.next(tui.wait())? else {
                 continue;

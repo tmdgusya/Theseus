@@ -5,8 +5,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::machine::{Machine, Place};
-use super::{CASCADIA, D2CODING, DOTS, Font, KOREAN, LINES, SIGNS, install};
+use super::machine::{Machine, Place, Terminal};
+use super::spacing::loose;
+use super::{CASCADIA, D2CODING, DOTS, Font, KOREAN, LINES, SIGNS, install, mend};
 
 /// What no font here has.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -54,7 +55,7 @@ impl Why {
         }
     }
 
-    fn never(text: impl Into<String>) -> Why {
+    pub(super) fn never(text: impl Into<String>) -> Why {
         Why {
             text: text.into(),
             again: false,
@@ -87,8 +88,7 @@ pub fn elsewhere(place: Place) -> Option<Why> {
 pub(super) struct Installed {
     /// Every letter is as wide as the next, or exactly twice.
     pub(super) even: bool,
-    /// `first, last`, in order.
-    has: Vec<(u32, u32)>,
+    has: Letters,
 }
 
 impl Installed {
@@ -108,21 +108,34 @@ impl Installed {
         // are; the ones for Chinese, Japanese and Korean have signs two cells wide
         let even = spacing.parse().is_ok_and(|n: u32| n >= 90)
             || (family.contains("Mono") && !family.contains("CJK"));
-        let hex = |s| u32::from_str_radix(s, 16).ok();
-        let has = has.split_whitespace().filter_map(|r| {
-            let (first, last) = r.split_once('-').unwrap_or((r, r));
-            Some((hex(first)?, hex(last)?))
-        });
         Some(Installed {
             even,
-            has: has.collect(),
+            has: Letters::read(has),
         })
     }
 
     pub(super) fn has(&self, c: char) -> bool {
+        self.has.has(c)
+    }
+}
+
+/// The characters of a font as fontconfig writes them: `first, last`, in order.
+pub(super) struct Letters(Vec<(u32, u32)>);
+
+impl Letters {
+    pub(super) fn read(charset: &str) -> Letters {
+        let hex = |s| u32::from_str_radix(s, 16).ok();
+        let has = charset.split_whitespace().filter_map(|r| {
+            let (first, last) = r.split_once('-').unwrap_or((r, r));
+            Some((hex(first)?, hex(last)?))
+        });
+        Letters(has.collect())
+    }
+
+    pub(super) fn has(&self, c: char) -> bool {
         let c = u32::from(c);
-        let after = self.has.partition_point(|(first, _)| *first <= c);
-        after > 0 && self.has[after - 1].1 >= c
+        let after = self.0.partition_point(|(first, _)| *first <= c);
+        after > 0 && self.0[after - 1].1 >= c
     }
 }
 
@@ -163,17 +176,22 @@ pub fn peek(m: &Machine) -> Result<Lack, Why> {
         return Err(why);
     }
     let aside = Aside::new(m).map_err(|e| Why::again(e.to_string()))?;
-    let mut m = m.clone();
-    m.env
-        .insert("FONTCONFIG_FILE".into(), aside.0.join("fonts.conf").into());
-    look(&m)
+    look(&aside.machine(m))
 }
 
 /// A folder in the temporary one, removed when this goes.
-struct Aside(PathBuf);
+pub(super) struct Aside(PathBuf);
 
 impl Aside {
-    fn new(m: &Machine) -> std::io::Result<Aside> {
+    /// `m` as fontconfig sees it when what it keeps goes in here.
+    pub(super) fn machine(&self, m: &Machine) -> Machine {
+        let mut m = m.clone();
+        m.env
+            .insert("FONTCONFIG_FILE".into(), self.0.join("fonts.conf").into());
+        m
+    }
+
+    pub(super) fn new(m: &Machine) -> std::io::Result<Aside> {
         let tmp = m.env.get(&OsString::from("TMPDIR"));
         let tmp = tmp
             .filter(|t| !t.is_empty())
@@ -210,9 +228,17 @@ impl Drop for Aside {
     }
 }
 
-/// `theseus fonts` and `/fonts`: what is there, what is missing, and what to do about it.
-/// `how` is the command that installs.
-pub fn report(m: &Machine, how: &str) -> String {
+/// What to type to install, to have Korean set and to take that back.
+pub struct How {
+    pub install: &'static str,
+    pub set: &'static str,
+    pub undo: &'static str,
+}
+
+/// `theseus fonts` and `/fonts`: what is there, what is missing, how Korean stands, and what to
+/// do about it.
+pub fn report(m: &Machine, typed: &How) -> String {
+    let how = typed.install;
     let mut out = String::new();
     let mut say = |line: &str| {
         let _ = writeln!(out, "{line}");
@@ -287,10 +313,66 @@ pub fn report(m: &Machine, how: &str) -> String {
             }
         }
     }
+    for line in korean(m, typed) {
+        say(&line);
+    }
     if let Some(done) = install::last(m) {
         say(&done);
     }
     out.trim_end().to_owned()
+}
+
+/// How Korean letters stand in this terminal, and what mends it.
+fn korean(m: &Machine, typed: &How) -> Vec<String> {
+    let place = m.place();
+    // the letters have to be there first
+    if !matches!(place, Place::Here | Place::Mac) || peek(m).is_ok_and(|lack| lack.korean) {
+        return Vec::new();
+    }
+    let by_hand = |t: &Terminal| {
+        let has = m.ask("fc-list", &[D2CODING.name, "family"]);
+        let there = has.is_some_and(|said| !said.trim().is_empty());
+        let get = match there {
+            true => String::new(),
+            false => format!(" It is at {}", D2CODING.page),
+        };
+        let how = t.korean.unwrap_or(t.choose);
+        vec![
+            format!("By hand, D2Coding mends it in {}.{get}", t.name),
+            format!("  {how}"),
+        ]
+    };
+    match loose(m) {
+        Ok(None) => {
+            let back = match mend::is_set(m) {
+                true => format!(" {} takes back what I set.", typed.undo),
+                false => String::new(),
+            };
+            vec![format!("Korean letters stand as they should here.{back}")]
+        }
+        Ok(Some(found)) => {
+            let mut out = vec![found.told()];
+            match mend::plan(m, found) {
+                Ok(_) => out.push(format!(
+                    "I can mend that. {} shows the change first.",
+                    typed.set
+                )),
+                Err(why) => {
+                    out.push(format!("I cannot set it: {why}."));
+                    out.extend(m.terminal().map(by_hand).into_iter().flatten());
+                }
+            }
+            out
+        }
+        Err(why) => {
+            let mut out = vec![format!("How Korean letters stand cannot be told: {why}.")];
+            if let Some(t) = m.terminal() {
+                out.push("If you see a gap beside each of them:".into());
+                out.extend(by_hand(t));
+            }
+            out
+        }
+    }
 }
 
 fn spaced(signs: &str) -> String {

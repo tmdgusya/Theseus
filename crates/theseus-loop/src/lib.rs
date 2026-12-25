@@ -490,7 +490,7 @@ impl Agent {
         &mut self,
         transcript: &mut T,
         executor: &mut X,
-        prompt: &str,
+        prompt: impl Into<Message>,
     ) -> Result<Outcome, LoopError> {
         let mut entries = transcript
             .load()
@@ -502,7 +502,7 @@ impl Agent {
             self.commit(
                 transcript,
                 &mut entries,
-                vec![Entry::Message(Message::user(prompt))],
+                vec![Entry::Message(prompt.into())],
             )?;
         }
         // The turn this process has started and not yet ended, if any.

@@ -17,6 +17,13 @@ pub enum Fonts {
         short: String,
         yes: String,
     },
+    /// The same in the conversation, on a card: `more` is what stands under `text`, such as the
+    /// exact change that `yes` makes.
+    Card {
+        text: String,
+        more: String,
+        yes: String,
+    },
     /// It is being seen to.
     Busy(String),
     /// It was seen to, and how it went.
@@ -44,7 +51,7 @@ impl Tui {
     /// How many rows under the box can be picked.
     pub(crate) fn home_rows(&self) -> usize {
         match self.fonts.said {
-            None | Some(Fonts::Offer { .. }) => ROWS,
+            None | Some(Fonts::Offer { .. } | Fonts::Card { .. }) => ROWS,
             Some(_) => ROWS.saturating_sub(self.fonts.rows.max(1)),
         }
     }
@@ -82,15 +89,31 @@ impl Tui {
             KeyCode::Enter => {
                 let yes = !self.fonts.no;
                 self.example = None;
-                match self.bridge.pick_fonts(yes) {
-                    Ok(said) if said.is_empty() => {}
-                    Ok(said) => self.hear(Ok(said)),
-                    Err(why) => self.notice = Some((why, false)),
-                }
-                self.hear_fonts();
+                self.pick_font(yes);
             }
             _ => return false,
         }
         true
+    }
+
+    /// Yes or no to what is offered, on the opening screen or on the card.
+    pub(crate) fn pick_font(&mut self, yes: bool) {
+        match self.bridge.pick_fonts(yes) {
+            Ok(said) if said.is_empty() => {}
+            Ok(said) => self.hear(Ok(said)),
+            Err(why) => self.notice = Some((why, false)),
+        }
+        self.hear_fonts();
+    }
+
+    /// The card about fonts, unless something else goes on in the conversation: it waits for an
+    /// answer to end and for the first goal to be talked over.
+    pub(crate) fn font_card(&self) -> Option<(&str, &str, &str)> {
+        let busy =
+            self.speaking.is_some() || self.opener.is_some() || self.first_goal_open().is_some();
+        match &self.fonts.said {
+            Some(Fonts::Card { text, more, yes }) if !busy => Some((text, more, yes)),
+            _ => None,
+        }
     }
 }

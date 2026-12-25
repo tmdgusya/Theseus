@@ -1,0 +1,13 @@
+[package]
+name = "theseus-pictures"
+description = "A picture made ready to leave the machine: read by its content, without its metadata, no larger than models take."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+
+[lints]
+workspace = true
