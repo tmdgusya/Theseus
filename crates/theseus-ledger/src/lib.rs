@@ -27,7 +27,7 @@ use rusqlite::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub use brief::{Agreed, Brief, Quoted, Spoken, agreed};
+pub use brief::{Agreed, Brief, Quoted, Spoken, agreed, is_own, pasted};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
     Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, newly_sent_again,

@@ -2196,6 +2196,7 @@ fn a_card_shows_what_was_agreed_and_whose_words_they_are() {
     let quoted = |words: &str| Quoted {
         words: words.into(),
         message,
+        pasted: false,
     };
     let orders = Orders {
         brief: Brief {

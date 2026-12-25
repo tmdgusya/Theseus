@@ -212,7 +212,7 @@ enum Command {
         /// Why, for whoever proposed it.
         reason: Vec<String>,
     },
-    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N, log/N, proposal/N or offer/N; or a plank
+    /// Follow a record back to its purpose: task/N, exec/N, exec/N#SEQ, petition/N, log/N, proposal/N or offer/N; or a plank
     /// the night applied, `<plank>@v<N>` (such as procedure/guard@v1), back to the waking runs
     /// that motivated it.
     Why { target: String },

@@ -12,6 +12,8 @@ use crate::{Ledger, MessageId, Result, TaskId};
 pub struct Quoted {
     pub words: String,
     pub message: MessageId,
+    /// They pasted them, or some of them, into that message.
+    pub pasted: bool,
 }
 
 /// What a Task is offered with.
@@ -31,12 +33,44 @@ pub struct Agreed {
     pub planned: Vec<String>,
 }
 
-/// What the sovereign typed in a message. What they pasted into it counts as read, not said, and
-/// is left out.
+/// Longest paste that may be the sovereign's own words, in characters: a few sentences.
+const DICTATED: usize = 400;
+
+/// Whether what the sovereign pasted counts as said by them.
+///
+/// A paste alone does not tell whose words it holds. Tools that write down what somebody speaks
+/// paste it, and so does whoever puts a command into a sentence of their own; were all of that
+/// read text, a person who speaks could teach Theseus nothing. What is likely somebody else's is a
+/// log, a page or a mail, and those have line breaks or are long. So the line is drawn there. It
+/// cannot be right every time: one line of a page, pasted alone, counts as said. That is why the
+/// card says that it was pasted, and why only the sovereign's pick makes it hold.
+pub fn is_own(paste: &str) -> bool {
+    !paste.contains('\n') && paste.chars().count() <= DICTATED
+}
+
+/// What the sovereign said in a message: all of it but the pastes that are not their own words
+/// ([`is_own`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spoken {
     pub message: MessageId,
     pub text: String,
+    /// What of `text` they pasted.
+    pub pasted: Vec<String>,
+}
+
+impl Spoken {
+    fn leave_out(&mut self, paste: &str) {
+        // what stood around it is not one sentence without it
+        let whole = paste.trim();
+        if self.text.contains(whole) {
+            self.text = self.text.replace(whole, "\n");
+            return;
+        }
+        let lines = paste.lines().map(str::trim);
+        for line in lines.filter(|l| l.contains(char::is_alphanumeric)) {
+            self.text = self.text.replace(line, "\n");
+        }
+    }
 }
 
 /// In the transaction that makes `task`.
@@ -82,15 +116,31 @@ pub fn agreed(conn: &Connection, task: TaskId) -> Result<Agreed> {
     })?;
     for row in rows {
         match row? {
-            (words, Some(m), _) => out.brief.said.push(Quoted {
-                words,
-                message: MessageId(m),
-            }),
+            (words, Some(m), _) => {
+                let message = MessageId(m);
+                let from = |p: &String| is_own(p) && (p.contains(&*words) || words.contains(&**p));
+                out.brief.said.push(Quoted {
+                    pasted: pasted(conn, message)?.iter().any(from),
+                    words,
+                    message,
+                });
+            }
             (words, None, false) => out.brief.added.push(words),
             (words, None, true) => out.planned.push(words),
         }
     }
     Ok(out)
+}
+
+/// What of `message` was pasted into it, the longest piece first.
+pub fn pasted(conn: &Connection, message: MessageId) -> Result<Vec<String>> {
+    if !has_table(conn, "pasted")? {
+        return Ok(Vec::new());
+    }
+    let sql = "SELECT words FROM pasted WHERE message = ?1 ORDER BY length(words) DESC, id";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([message.0], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Every string in `value`, a line each.
@@ -121,14 +171,15 @@ impl Ledger {
             Ok(Spoken {
                 message: MessageId(r.get(0)?),
                 text: r.get(1)?,
+                pasted: Vec::new(),
             })
         })?;
         let mut spoken: Vec<Spoken> = rows.collect::<rusqlite::Result<_>>()?;
         for m in &mut spoken {
-            for words in self.pasted(m.message)? {
-                // what stood around it is not one sentence without it
-                m.text = m.text.replace(&words, "\n");
-            }
+            let (own, read) = self.pasted(m.message)?.into_iter().partition(|p| is_own(p));
+            let read: Vec<String> = read;
+            read.iter().for_each(|paste| m.leave_out(paste));
+            m.pasted = own;
         }
         Ok(spoken)
     }
@@ -158,9 +209,6 @@ impl Ledger {
 
     /// What of `message` was pasted into it, the longest piece first.
     pub fn pasted(&self, message: MessageId) -> Result<Vec<String>> {
-        let sql = "SELECT words FROM pasted WHERE message = ?1 ORDER BY length(words) DESC, id";
-        let mut stmt = self.conn.prepare(sql)?;
-        let rows = stmt.query_map([message.0], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        pasted(&self.conn, message)
     }
 }

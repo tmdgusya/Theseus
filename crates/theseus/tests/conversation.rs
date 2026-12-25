@@ -96,6 +96,16 @@ fn a_question_an_offer_the_work_and_a_word_of_thanks() {
     assert!(done.contains("four pears"), "{done}");
     let why = ok(d, &["why", "exec/2"]);
     assert!(why.contains("answers  talk/1 \"How many pears?\""), "{why}");
+    let why = ok(d, &["why", "task/2"]);
+    for part in ["task/2", "started", "run/", "exec/", "◀ part of task/1"] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    let none = theseus(d, &["why", "task/99"], None);
+    let said = String::from_utf8_lossy(&none.stderr).into_owned();
+    assert!(
+        !none.status.success() && said.contains("task/99 does not exist"),
+        "{said}"
+    );
     assert!(!theseus(d, &["start", "2"], None).status.success());
     assert_eq!(ok(d, &["say", "thanks"]), "You are welcome.\n");
     let kinds: Vec<TalkKind> = l.talk(TaskId(1)).unwrap().iter().map(|t| t.kind).collect();

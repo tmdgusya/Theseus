@@ -29,6 +29,14 @@ impl Ledger {
         Ok(at.optional()?)
     }
 
+    /// The executions of `run`, in their order.
+    pub fn calls_of(&self, run: RunId) -> Result<Vec<ExecutionId>> {
+        let sql = "SELECT execution_id FROM run_calls WHERE run_id = ?1 ORDER BY execution_id";
+        let mut stmt = self.conn.prepare(sql)?;
+        let ids = stmt.query_map([run.0], |r| r.get(0).map(ExecutionId))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The executions of `run` that have not ended: cut off, or waiting for the sovereign.
     pub fn unfinished_calls(&self, run: RunId) -> Result<Vec<ExecutionId>> {
         let mut stmt = self.conn.prepare(

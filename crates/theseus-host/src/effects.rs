@@ -810,6 +810,7 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
                 said.push(Quoted {
                     words: q.words,
                     message: q.message,
+                    pasted: q.pasted.is_some(),
                 });
             }
         }

@@ -1082,7 +1082,8 @@ impl Tui {
         } else if !self.paste_pictures(text) {
             let text = entry::pasted(text);
             self.insert(&text);
-            self.pasted.push(text);
+            // some tools that write down what is spoken end it with a line break
+            self.pasted.push(text.trim().to_owned());
         }
     }
 
@@ -1535,7 +1536,7 @@ impl Tui {
             }
             _ => Prompt::Say,
         };
-        let text = self.pictures_again(id, &text);
+        let text = self.attached_again(id, &text);
         if how == Choice::Rewrite {
             return self.ask(about, Some(&text));
         }
@@ -1544,11 +1545,12 @@ impl Tui {
             self.ask(about, Some(&text));
             return self.submit();
         }
-        let reply = match about {
-            Prompt::Discuss(p) => self.bridge.discuss(p, &text),
-            Prompt::DiscussChange(p) => self.bridge.discuss_proposal(p, &text),
-            _ => self.bridge.submit(&text),
+        let about = match about {
+            Prompt::Discuss(p) => Some(Ref::Petition(p)),
+            Prompt::DiscussChange(p) => Some(Ref::Proposal(p)),
+            _ => None,
         };
+        let reply = self.deliver(&text, about);
         self.hear(reply);
         self.refresh();
     }

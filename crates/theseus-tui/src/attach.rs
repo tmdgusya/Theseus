@@ -19,7 +19,7 @@ use std::thread;
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
-use theseus_ledger::{MessageId, NewAttachment, Original, Ref, content_hash, image_tag};
+use theseus_ledger::{MessageId, NewAttachment, Original, Ref, content_hash, image_tag, is_own};
 use theseus_pictures::{BYTES_PER_REQUEST, FILE, PER_REQUEST, Ready, is_picture};
 
 use crate::Reply;
@@ -406,6 +406,26 @@ impl Attachments {
     }
 }
 
+/// What of `piece` stands in `words` as it was pasted: all of it, or else its lines, or else the
+/// sentences of a line.
+fn left_of<'p>(piece: &'p str, words: &str) -> Vec<&'p str> {
+    let stands = |s: &str| s.contains(char::is_alphanumeric) && words.contains(s);
+    if stands(piece) {
+        return vec![piece];
+    }
+    let mut left = Vec::new();
+    for line in piece.lines().map(str::trim) {
+        match stands(line) {
+            true => left.push(line),
+            false => {
+                let sentences = line.split_inclusive(['.', '!', '?']).map(str::trim);
+                left.extend(sentences.filter(|s| *s != line && stands(s)));
+            }
+        }
+    }
+    left
+}
+
 impl Tui {
     /// Puts a picture in the box, where the cursor is. `Err`: why not.
     fn attach(
@@ -725,21 +745,18 @@ impl Tui {
         reply
     }
 
-    /// What of `words` was pasted into the box: the pieces as they were pasted, or, of one that was
-    /// changed since, the lines that still read so.
+    /// What of `words` was pasted into the box. Of a piece that was changed since, it is what still
+    /// reads as it did; and what is left of a page is still a page's, so it keeps a line break
+    /// ([`is_own`]).
     fn pasted_in(&self, words: &str) -> Vec<String> {
-        let stands = |piece: &str| !piece.is_empty() && words.contains(piece);
         let mut found: Vec<String> = Vec::new();
-        for piece in self.pasted.iter().map(|p| p.trim()) {
-            match stands(piece) {
-                true => found.push(piece.to_owned()),
-                false => found.extend(
-                    piece
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| stands(l))
-                        .map(str::to_owned),
-                ),
+        for piece in &self.pasted {
+            let left = left_of(piece.trim(), words);
+            match left.as_slice() {
+                [] => {}
+                [all] if *all == piece.trim() => found.push(piece.clone()),
+                _ if is_own(piece) => found.extend(left.iter().map(|&l| l.to_owned())),
+                _ => found.push(left.join("\n") + "\n"),
             }
         }
         found.sort();
@@ -757,10 +774,9 @@ impl Tui {
             .all
             .retain(|a| texts.iter().any(|t| t.contains(&a.tag)));
         texts.extend(self.held.as_ref().map(|h| &*h.words));
-        self.pasted.retain(|p| {
-            let mut lines = p.lines().map(str::trim).filter(|l| !l.is_empty());
-            lines.any(|l| texts.iter().any(|t| t.contains(l)))
-        });
+        texts.extend(self.opener.as_ref().map(|o| &*o.words));
+        self.pasted
+            .retain(|p| texts.iter().any(|t| !left_of(p.trim(), t).is_empty()));
     }
 
     /// Hears of pictures made ready, and sends the message that waited for them.
@@ -795,8 +811,11 @@ impl Tui {
     }
 
     /// `text`, a message of the ledger, as the box takes it: its pictures are attached again.
-    pub(crate) fn pictures_again(&mut self, message: MessageId, text: &str) -> String {
+    pub(crate) fn attached_again(&mut self, message: MessageId, text: &str) -> String {
         let again = (self.reader.conn()).map(|conn| theseus_ledger::said_again(conn, message));
+        let pasted = (self.reader.conn()).map(|conn| theseus_ledger::pasted(conn, message));
+        self.pasted
+            .extend(pasted.and_then(Result::ok).unwrap_or_default());
         let mut text = text.to_owned();
         for p in again.and_then(Result::ok).unwrap_or_default() {
             let tag = self.attached.tag("", &p.name);
