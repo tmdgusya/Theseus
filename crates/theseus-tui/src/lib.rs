@@ -55,6 +55,8 @@ mod svg;
 mod table;
 mod talk;
 mod ui;
+#[cfg(any(test, feature = "walk"))]
+pub mod walk;
 pub mod when;
 mod why;
 

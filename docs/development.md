@@ -70,6 +70,25 @@ The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or g
 - Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 43,140 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
 - CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
 
+## The random walk over the TUI
+
+A test presses keys nobody would think of (`crates/theseus-tui/src/walk.rs`). It types, pastes and resizes while messages, crews, cards and other windows change what is on the ship. After every step it checks what must always hold, such as: no panic, no half of a wide character, the cursor behind its letter, no typed word lost, Enter only does what is marked on the screen, Esc leads out. Two walks run with the tests: one on a ship made up for it (`crates/theseus-tui/src/walk/ship.rs`), one with the real engine on mock models (`crates/theseus/src/helm/tests/walk.rs`).
+
+The same seed is the same walk. Run more of them, and longer ones, after a change of the TUI:
+
+```bash
+WALK_FROM=1000 WALK_SEEDS=500 WALK_STEPS=80 cargo test -p theseus-tui --lib whatever_happens -- --nocapture
+WALK_FROM=1000 WALK_SEEDS=100 cargo test -p theseus --bins whatever_happens -- --nocapture
+```
+
+A fault ends the run with its seed, the shortest list of steps that shows it, and the screen. To walk such a list again, put the steps in a file, one a line:
+
+```bash
+WALK_FROM=113 WALK_FILE=/tmp/steps cargo test -p theseus-tui --lib a_walk_that_was -- --ignored --nocapture
+```
+
+When you mend a fault, keep its steps as a test in `crates/theseus-tui/src/walk/found.rs`. When you add something that can be picked or typed, teach the walk about it: what it may do to the ship (`ship.rs`), and what must hold (`Walker::check`).
+
 ## Pictures
 
 `scripts/pictures.py target/release/theseus` makes the pictures of the README again from a binary, in a real terminal. Its first lines say what it needs.

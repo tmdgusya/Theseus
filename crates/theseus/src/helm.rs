@@ -1585,6 +1585,7 @@ mod tests {
     mod pictures;
     mod port;
     mod rules;
+    mod walk;
 
     use std::process::Command;
     use std::time::{Duration, Instant};
