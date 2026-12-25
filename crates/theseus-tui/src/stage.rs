@@ -254,6 +254,8 @@ impl Tui {
         stage.meter.begin();
         self.ahead = None;
         self.stage = Some(stage);
+        // whoever waited goes on now, and what they do was not in the frames drawn meanwhile
+        self.dirty = true;
         found
     }
 }
@@ -342,13 +344,8 @@ mod tests {
         }
     }
 
-    /// The bridge in `dir`, run as on a terminal, while `plays` presses keys. How it looks at the
-    /// end, and what went out to the terminal before the engine had taken a message.
-    fn run(
-        dir: &Path,
-        engine: &Slow,
-        plays: impl FnOnce(&Sender<Woke>) + Send + 'static,
-    ) -> (String, String) {
+    /// The bridge in `dir`, as on a terminal, and what wakes it.
+    fn staged(dir: &Path, engine: &Slow) -> (Tui, Sender<Woke>) {
         let db = dir.join("ledger.sqlite");
         let l = Ledger::open(&db).unwrap();
         l.open_conversation("Talk", "world.md").unwrap();
@@ -364,6 +361,17 @@ mod tests {
         tui.go_aside(told.clone()).unwrap();
         let pace = Pace::new(Place::default(), None);
         tui.stage = Some(Box::new(Stage::new(terminal, woke, pace)));
+        (tui, told)
+    }
+
+    /// The bridge in `dir`, run as on a terminal, while `plays` presses keys. How it looks at the
+    /// end, and what went out to the terminal before the engine had taken a message.
+    fn run(
+        dir: &Path,
+        engine: &Slow,
+        plays: impl FnOnce(&Sender<Woke>) + Send + 'static,
+    ) -> (String, String) {
+        let (mut tui, told) = staged(dir, engine);
         let keys = thread::spawn(move || {
             plays(&told);
             // the first press may only say what quitting loses
@@ -419,6 +427,19 @@ mod tests {
             "what was typed meanwhile is in the box: {seen}"
         );
         assert!(frames.contains('~'), "the next is seen meanwhile");
+    }
+
+    /// A key that waits for something in the middle of its work, such as `/changes` for the
+    /// ledger, has a frame drawn then. What it does afterwards has to come on the screen too.
+    #[test]
+    fn what_a_key_does_after_it_waited_is_drawn_without_another_key() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        tui.dirty = true;
+        let waited = tui.meanwhile(Some(Instant::now() + LONG), |_| false);
+        assert!(waited.is_none());
+        assert!(!engine.frames.lock().unwrap().is_empty(), "it drew then");
+        assert!(tui.dirty);
     }
 
     #[test]
