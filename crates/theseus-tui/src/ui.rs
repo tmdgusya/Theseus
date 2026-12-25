@@ -1260,7 +1260,7 @@ impl Tui {
                 Item::Entry(i) => i,
                 Item::Change(k) => {
                     let at = selected.then_some(cursor);
-                    let change = sheet::change_rows(&self.git.changes[k], at, w, s);
+                    let change = sheet::change_rows(&self.bundle, &self.git.changes[k], at, w, s);
                     rows.extend(change.into_iter().map(|l| (l, Some(item))));
                     continue;
                 }
@@ -1471,7 +1471,7 @@ impl Tui {
                     &[("Enter", "send · it stays open"), ("Esc", "set aside")]
                 }
                 Prompt::Reject(_) => &[
-                    ("Enter", "reject · it is final"),
+                    ("Enter", "read it once more, then send"),
                     ("PgUp PgDn", "read"),
                     ("Esc", "set aside"),
                 ],
@@ -1497,7 +1497,7 @@ impl Tui {
                 pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
             }
             View::Chat if !self.goal_choices().is_empty() => {
-                pairs(&[("↑↓", "choose"), ("Enter", "pick"), ("/", "commands")])
+                pairs(&[("←→", "choose"), ("Enter", "pick"), ("/", "commands")])
             }
             View::Chat => {
                 let mut out = match self.chat.pick {
@@ -1574,13 +1574,17 @@ impl Tui {
                     .filter(|k| keys.contains(k))
                     .or_else(|| keys.first().copied());
                 match sel {
-                    Some(DeckKey::Petition(p)) => {
-                        let enter = match self.deck_choices(p).get(self.answer) {
-                            Some((Choice::Why(_), _)) => "why",
-                            Some((Choice::Reply(..), _)) => "answer · it is final",
+                    Some(DeckKey::Petition(_)) => {
+                        let enter = match self.answer {
+                            None => {
+                                let keys = [("←→", "choose"), ("Enter", "why"), ("↑↓", "move")];
+                                return pairs(&keys);
+                            }
+                            Some(Choice::Why(_)) => "why",
+                            Some(Choice::Reply(..)) => "answer · it is final",
                             _ => "write",
                         };
-                        pairs(&[("Enter", enter), ("←→", "answer"), ("↑↓", "move")])
+                        pairs(&[("Enter", enter), ("←→", "choose"), ("Esc", "leave it")])
                     }
                     Some(DeckKey::Proposal(p)) => self.proposal_keys(p),
                     Some(row) => {

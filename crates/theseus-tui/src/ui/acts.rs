@@ -65,14 +65,10 @@ impl Tui {
                         if let Some(why) = moot(0) {
                             return gone(out, &title, why);
                         }
-                        let known = format!("{} · {}", only.note, only.line);
-                        let known = if only.note.is_empty() {
-                            vec![only.line.clone()]
-                        } else if width(&known) > w {
-                            vec![only.note.clone(), only.line.clone()]
-                        } else {
-                            vec![known]
-                        };
+                        let known: Vec<String> = Some(only.note.clone())
+                            .filter(|note| !note.is_empty())
+                            .into_iter()
+                            .collect();
                         let row = [
                             (Choice::Do(a.id, 0), only.button.clone()),
                             (Choice::NotNow(a.id), "Not now".to_owned()),

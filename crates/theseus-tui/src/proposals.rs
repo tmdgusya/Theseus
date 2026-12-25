@@ -22,6 +22,9 @@ pub(crate) struct ProposalSel {
     pub rows: Cell<(usize, usize)>,
     /// The last frame had no room beside the cards, so what is read takes the whole view.
     pub page: Cell<bool>,
+    /// The rejection that waits to be read once more, with its reason if there is one: it is
+    /// final, so nothing is sent before it is picked again.
+    pub no: Option<(ProposalId, String)>,
     /// Decided from this Deck: they stay as receipts until the Deck is left.
     pub decided: Vec<ProposalId>,
 }
@@ -38,6 +41,9 @@ pub(crate) enum Pick {
     Reject,
     /// The same, with the reason typed first.
     Because,
+    /// The rejection as it was read back, and leaving the change as it is instead.
+    Final,
+    Keep,
     Talk,
 }
 
@@ -54,6 +60,8 @@ fn pick_word(pick: Pick) -> &'static str {
         Pick::Again => "Try again",
         Pick::Reject => "Reject",
         Pick::Because => "Say why not…",
+        Pick::Final => "Reject it",
+        Pick::Keep => "Keep it waiting",
         Pick::Talk => "Talk it over",
     }
 }
@@ -73,11 +81,30 @@ impl Tui {
         }
     }
 
-    /// What can be picked about `p` where its card is. The first decides nothing, so neither does a
-    /// stray Enter; and nothing is decided before the change itself is on screen, so on a narrow one
+    /// The rejection of `id` that was read back, and its reason.
+    pub(crate) fn rejecting(&self, id: ProposalId) -> Option<&str> {
+        let (of, why) = self.proposals.no.as_ref()?;
+        (*of == id).then_some(why.as_str())
+    }
+
+    /// What can be picked about `p` where its card is. Nothing is decided before the change itself is on screen, so on a narrow one
     /// it is opened first.
     pub(crate) fn change_choices(&self, p: &Proposal) -> Vec<(Choice, String)> {
         let paged = self.proposals.page.get();
+        if let Some(why) = self.rejecting(p.id) {
+            let other = if why.is_empty() {
+                "Say why not…"
+            } else {
+                "Change it"
+            };
+            return [
+                (Pick::Final, pick_word(Pick::Final)),
+                (Pick::Because, other),
+                (Pick::Keep, pick_word(Pick::Keep)),
+            ]
+            .map(|(pick, word)| (Choice::Change(p.id, pick), word.to_owned()))
+            .into();
+        }
         let picks: &[Pick] = if paged && self.proposals.read != Some(p.id) {
             &[Pick::Open, Pick::Why, Pick::Talk]
         } else if p.decision.is_some() {
@@ -104,12 +131,23 @@ impl Tui {
             Pick::Open => return self.show_change(id),
             Pick::Why => return self.read_why(Cite::Ref(Ref::Proposal(id))),
             Pick::Talk => return self.ask(Prompt::DiscussChange(id), None),
-            Pick::Because => return self.ask(Prompt::Reject(id), None),
-            Pick::Approve => "approve",
-            Pick::Again => "try again",
-            Pick::Reject => "reject",
+            Pick::Because => {
+                self.keep_waiting();
+                return self.ask(Prompt::Reject(id), None);
+            }
+            Pick::Reject => return self.read_back(id, String::new()),
+            Pick::Keep => {
+                self.keep_waiting();
+                return;
+            }
+            Pick::Final => {
+                let why = self.rejecting(id).unwrap_or_default();
+                format!("reject {why}").trim_end().to_owned()
+            }
+            Pick::Approve => "approve".to_owned(),
+            Pick::Again => "try again".to_owned(),
         };
-        self.decide_change(id, word);
+        self.decide_change(id, &word);
     }
 
     /// The change itself: beside its card, or on a page where there is no room for that.
@@ -117,21 +155,36 @@ impl Tui {
         self.go(View::Deck);
         self.deck_to(DeckKey::Proposal(id));
         self.proposals.read = Some(id);
-        self.answer = 0;
+        self.answer = None;
     }
 
-    /// The reason typed for a rejection: it is rejected with it, or the words stay in the box.
+    /// The reason typed for a rejection goes on the change's card, to be read once more. It stays
+    /// a draft until the rejection is sent, so it is never lost.
     pub(crate) fn reject_because(&mut self, id: ProposalId, why: &str) {
-        if self.decide_change(id, &format!("reject {why}")) {
-            self.console.line = Typed::default();
-            self.talk_again();
-        } else {
-            self.console.refused = Some(self.console.line.text.clone());
+        self.console.line = Typed::default();
+        self.talk_again();
+        self.drafts.insert(Prompt::Reject(id), why.to_owned());
+        if self.view != View::Deck {
+            self.go(View::Deck);
         }
+        self.deck_to(DeckKey::Proposal(id));
+        self.read_back(id, why.to_owned());
     }
 
-    /// Sends the sovereign's decision. `false`: it was refused, and nothing is decided.
-    fn decide_change(&mut self, id: ProposalId, words: &str) -> bool {
+    fn read_back(&mut self, id: ProposalId, why: String) {
+        self.proposals.no = Some((id, why));
+        self.answer = None;
+    }
+
+    /// The rejection that was read back is not sent, and its reason stays a draft. `false`: there
+    /// was none.
+    pub(crate) fn keep_waiting(&mut self) -> bool {
+        self.answer = self.answer.filter(|_| self.proposals.no.is_none());
+        self.proposals.no.take().is_some()
+    }
+
+    /// Sends the sovereign's decision.
+    fn decide_change(&mut self, id: ProposalId, words: &str) {
         let stood = self.decision_of(id);
         let reply = self.bridge.decide_proposal(id, words);
         self.notice = match &reply {
@@ -148,30 +201,28 @@ impl Tui {
             self.drafts.remove(&Prompt::Reject(id));
             self.decided(id);
         }
-        sent
     }
 
+    /// A key on a change while none of its choices is picked.
     pub(crate) fn proposal_key(&mut self, id: ProposalId, code: KeyCode) {
-        let Some(p) = self.proposal(id) else { return };
-        let choices = self.change_choices(p);
+        let open = self.proposals.read == Some(id);
         match code {
-            KeyCode::Left => self.answer = self.answer.saturating_sub(1),
-            KeyCode::Right => self.answer = (self.answer + 1).min(choices.len() - 1),
-            KeyCode::Enter => {
-                if let Choice::Change(id, pick) = choices[self.answer.min(choices.len() - 1)].0 {
-                    self.pick_change(id, pick);
-                }
+            KeyCode::Enter if self.rejecting(id).is_some() => {
+                self.notice = Some(("pick with ← → first".into(), false));
             }
-            KeyCode::PageDown if self.proposals.page.get() && self.proposals.read != Some(id) => {
-                self.show_change(id);
-            }
+            KeyCode::Enter if open => self.read_why(Cite::Ref(Ref::Proposal(id))),
+            KeyCode::Enter => self.show_change(id),
+            KeyCode::PageDown if self.proposals.page.get() && !open => self.show_change(id),
             code => self.scroll_proposal(code),
         }
     }
 
-    /// Back from a change read on a page of its own to the cards. `false`: none was.
+    /// Back from a change that is read to the cards. `false`: none was, or there is nothing else
+    /// to go to on a screen that has it beside them.
     pub(crate) fn close_proposal(&mut self) -> bool {
-        self.proposals.read.take().is_some() && self.proposals.page.get()
+        self.proposals.scroll = 0;
+        self.proposals.read.take().is_some()
+            && (self.proposals.page.get() || self.deck_rows().len() > 1)
     }
 
     pub(crate) fn scroll_proposal(&mut self, code: KeyCode) {
@@ -180,6 +231,8 @@ impl Tui {
         let page = height.saturating_sub(2).max(1);
         let at = self.proposals.scroll.min(last);
         self.proposals.scroll = match code {
+            KeyCode::Up => at.saturating_sub(1),
+            KeyCode::Down => (at + 1).min(last),
             KeyCode::PageUp => at.saturating_sub(page),
             KeyCode::PageDown => (at + page).min(last),
             KeyCode::Home => 0,
@@ -198,9 +251,10 @@ impl Tui {
     /// After a decision went out: a proposal that has ended leaves a receipt, one that did not
     /// reach the World stays under the cursor.
     pub(crate) fn decided(&mut self, id: ProposalId) {
-        self.answer = 0;
+        self.answer = None;
         self.proposals.scroll = 0;
         self.proposals.read = None;
+        self.proposals.no = None;
         if self.proposal(id).is_none() {
             self.proposals.decided.push(id);
             self.deck = None;

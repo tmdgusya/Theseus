@@ -113,7 +113,7 @@ impl Tui {
             ..body
         };
         let w = usize::from(text.width);
-        let (at, wants) = place(&connect.step);
+        let (at, wants) = place(&connect.step, self.no_model());
         // `true`: from the left edge of the screen
         let mut lines = vec![(
             Line::from(if at.is_empty() {
@@ -207,6 +207,7 @@ impl Tui {
         let esc = match self.connect.step {
             Step::SigningIn { .. } | Step::Storing { .. } => "cancel",
             Step::Aliases => "close",
+            Step::Providers { .. } if self.no_model() => "close",
             _ => "back",
         };
         out.extend(pairs(&[("Esc", esc)]));
@@ -219,14 +220,22 @@ impl Tui {
     }
 }
 
-/// Where a step is in the flow, and what it wants.
-fn place(step: &Step) -> (String, String) {
-    let of = |who: &For| format!("{} › {}", who.alias, who.provider.name);
+/// Where a step is in the flow, and what it wants. `first`: there is no model yet, so the two
+/// jobs are named only where the model for both is chosen.
+fn place(step: &Step, first: bool) -> (String, String) {
+    let of = |who: &For| match first {
+        true => who.provider.name.clone(),
+        false => format!("{} › {}", who.alias, who.provider.name),
+    };
     match step {
         Step::Closed => (String::new(), String::new()),
         Step::Aliases => (
             String::new(),
             "Which one gets a model? deep does the thinking, fast the short jobs.".into(),
+        ),
+        Step::Providers { .. } if first => (
+            String::new(),
+            "Whose model shall I think with? Pick one you have an account with, or that runs on this machine.".into(),
         ),
         Step::Providers { alias } => (
             alias.clone(),
@@ -254,6 +263,10 @@ fn place(step: &Step) -> (String, String) {
                 _ => "Starting the sign-in…",
             }
             .into(),
+        ),
+        Step::Models(who) if first => (
+            of(who),
+            "Which model? It takes both jobs: deep, the thinking, and fast, the short ones. /models can split them later.".into(),
         ),
         Step::Models(who) => (of(who), format!("Which model is `{}`?", who.alias)),
     }

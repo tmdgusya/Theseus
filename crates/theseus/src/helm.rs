@@ -48,7 +48,7 @@ use crate::connect::{Connector, Trouble};
 
 mod acts;
 
-use crate::autonomy::{Standing, YOLO};
+use crate::autonomy::{Standing, yolo_begins};
 use crate::keep::{self, Kept, Ship};
 use crate::proposals::{self, Scribe};
 use crate::{Shared, lock, logbook, words};
@@ -1102,7 +1102,7 @@ impl Bridge for Helm {
             Said::Autonomy(Some(mode)) => {
                 let begins = mode == Mode::Yolo && self.mode() != Some(mode);
                 let said = self.set_mode(mode, &format!("/autonomy {mode}"))?;
-                Ok(if begins { YOLO.into() } else { said })
+                Ok(if begins { yolo_begins() } else { said })
             }
             Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
             Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
@@ -3043,6 +3043,9 @@ mod tests {
                         break text;
                     }
                 };
+                if text.is_empty() {
+                    continue; // the desk only knocked, to see whether it is there
+                }
                 let talk = text.contains("talking with the sovereign");
                 lock(&log).push(text);
                 let code = json!({"code": "report({ status: 'done', summary: 'sorted' });"});
@@ -3181,11 +3184,9 @@ mod tests {
         let screen = bridge.until("I need a model to think with. Press Enter to connect one.");
         assert!(screen.contains("What shall we work on?"), "{screen}");
         bridge.say("How do I sort the notes?");
-        let screen = bridge.until("Which one gets a model?");
+        let screen = bridge.until("Whose model shall I think with?");
         assert!(screen.contains("I kept your message"), "{screen}");
         assert_eq!(ledger(d).conversation().unwrap(), None);
-        bridge.press(KeyCode::Enter);
-        bridge.until("Whose model?");
         bridge.say("harb");
         bridge.until("━ HARBOR_ACCOUNT ━");
         bridge.say("a1");
@@ -3193,7 +3194,7 @@ mod tests {
         bridge.tui.paste(&format!("{KEY}\n"));
         bridge.until(&"•".repeat(KEY.len()));
         bridge.press(KeyCode::Enter);
-        bridge.until("Which model is `deep`?");
+        bridge.until("It takes both jobs");
         bridge.press(KeyCode::Enter);
 
         // The message goes out by itself, and its answer shows under it.
@@ -3361,13 +3362,11 @@ mod tests {
         assert!(!d.join("world").exists(), "nothing was agreed to");
 
         bridge.say("/models");
-        bridge.until("Which one gets a model?");
-        bridge.press(KeyCode::Enter);
-        bridge.until("Whose model?");
+        bridge.until("Whose model shall I think with?");
         bridge.say("dock");
         bridge.until("━ API key ━");
         bridge.say("sk-1");
-        bridge.until("Which model is `deep`?");
+        bridge.until("It takes both jobs");
         bridge.press(KeyCode::Enter);
         // The card is there again with the same choice under the cursor, and now it starts.
         let screen = bridge.until("deep mini · fast mini");

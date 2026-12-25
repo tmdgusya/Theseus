@@ -4,6 +4,7 @@
 use super::chat::Said;
 use super::*;
 use crate::acts::State;
+use crate::app::Choice;
 use crate::talk::What;
 
 impl Tui {
@@ -86,13 +87,13 @@ impl Tui {
         w: usize,
         s: Sty,
     ) -> Vec<Line<'static>> {
-        let words: Vec<String> = choices.into_iter().map(|(_, word)| word).collect();
+        let (picks, words): (Vec<Choice>, Vec<String>) = choices.into_iter().unzip();
         rows_of(&words, w.saturating_sub(2), 1)
             .into_iter()
             .map(|row| {
                 let mut line = vec![span("  ", s.base)];
                 for i in row {
-                    let style = if i == self.answer {
+                    let style = if Some(picks[i]) == self.answer {
                         self.cursor(s)
                     } else {
                         s.button

@@ -165,10 +165,11 @@ impl Tui {
             .collect()
     }
 
-    /// The same on the Deck, led by why it was asked: Enter there on nothing decides nothing.
+    /// The same on the Deck, with why it was asked after them: as many presses pick the same
+    /// answer as in the talk.
     pub(crate) fn deck_choices(&self, p: PetitionId) -> Vec<(Choice, String)> {
-        let mut out = vec![(Choice::Why(p), "Why it asks".to_owned())];
-        out.extend(self.question_choices(p));
+        let mut out = self.question_choices(p);
+        out.push((Choice::Why(p), "Why it asks".to_owned()));
         out
     }
 

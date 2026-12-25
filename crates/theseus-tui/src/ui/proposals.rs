@@ -95,12 +95,34 @@ impl Tui {
                 rows.push((Line::from(line), here));
             }
             if here {
-                let choices = self.deck_choice_rows(self.change_choices(p), w, s);
+                let choices = self.change_rows(p, w, s);
                 below = choices.len();
                 rows.extend(choices.into_iter().map(|line| (line, false)));
             }
         }
         below
+    }
+
+    /// What stands under a change's card: a rejection to be read once more, then the choices.
+    fn change_rows(&self, p: &Proposal, w: usize, s: Sty) -> Vec<Line<'static>> {
+        let mut out = Vec::new();
+        if let Some(why) = self.rejecting(p.id) {
+            let ask = match why {
+                "" => "Reject it, without a reason? It is final.".to_owned(),
+                why => format!("Reject it, because “{why}”? It is final."),
+            };
+            let mut rows = wrap(&ask, w.saturating_sub(3));
+            if rows.len() > CARD {
+                rows.truncate(CARD);
+                rows[CARD - 1] = fit(&format!("{} …", rows[CARD - 1]), w.saturating_sub(3));
+            }
+            out.extend(
+                rows.into_iter()
+                    .map(|r| Line::from(vec![span("   ", s.base), span(r, s.bold)])),
+            );
+        }
+        out.extend(self.deck_choice_rows(self.change_choices(p), w, s));
+        out
     }
 
     /// What became of the changes decided on this Deck.
@@ -163,7 +185,7 @@ impl Tui {
         if area.width < 4 || area.height < 2 {
             return false;
         }
-        let choices = self.deck_choice_rows(self.change_choices(p), area.width.into(), s);
+        let choices = self.change_rows(p, area.width.into(), s);
         let rows = (choices.len() as u16).min(area.height - 1);
         let page = Rect {
             x: area.x + 1,
@@ -269,7 +291,11 @@ impl Tui {
             Base::Unknown => self.bundle.markdown(&p.target).unwrap_or(""),
         };
         let after = change.after(base);
-        let lines = theseus_canon::diff(base, &after);
+        // what people read first, then the header the machine reads
+        let (was, now) = (parts(base), parts(&after));
+        let mut lines = theseus_canon::diff(&was.0, &now.0);
+        let texts = lines.len();
+        lines.extend(theseus_canon::diff(&was.1, &now.1));
         let count = |f: fn(&DiffLine<'_>) -> bool| lines.iter().filter(|l| f(l)).count();
         let come = count(|l| matches!(l, DiffLine::New(_)));
         let go = count(|l| matches!(l, DiffLine::Gone(_)));
@@ -282,7 +308,18 @@ impl Tui {
             span("What changes ", s.bold),
             span(format!("+{come} -{go}{whole}"), s.dim),
         ])];
-        for line in lines {
+        for (n, line) in lines.into_iter().enumerate() {
+            if n == texts {
+                out.push(Line::default());
+                out.push(Line::from(span("Its header", s.bold)));
+                if base.is_empty() {
+                    // all of it is new: on as few rows as it takes
+                    let all = now.1.lines().map(str::trim).collect::<Vec<_>>();
+                    let rows = wrap(&all.join(" · "), w).into_iter();
+                    out.extend(rows.map(|l| Line::from(span(l, s.dim))));
+                    break;
+                }
+            }
             let (mark, text, style) = match line {
                 DiffLine::Same(l) => ("  ", l.to_owned(), s.dim),
                 DiffLine::New(l) => ("+ ", l.to_owned(), s.base),
@@ -306,24 +343,98 @@ impl Tui {
         let Some(p) = self.proposal(id) else {
             return Vec::new();
         };
-        let choices = self.change_choices(p);
-        let enter = match choices[self.answer.min(choices.len() - 1)].0 {
-            Choice::Change(_, Pick::Open) => "read it",
-            Choice::Change(_, Pick::Approve) => "approve · it is final",
-            Choice::Change(_, Pick::Again) => "try again",
-            Choice::Change(_, Pick::Reject) => "reject · it is final",
-            Choice::Change(_, Pick::Because | Pick::Talk) => "write",
-            _ => "why",
+        let picked = match self.answer {
+            Some(Choice::Change(of, pick)) if of == p.id => Some(pick),
+            _ => None,
         };
-        let mut out = pairs(&[("↑↓", "move"), ("←→", "choose"), ("Enter", enter)]);
+        let read = self.proposals.read == Some(id);
+        let rejecting = self.rejecting(id).is_some();
+        let enter = picked.map(|pick| match pick {
+            Pick::Open => "read it",
+            Pick::Approve => "approve · it is final",
+            Pick::Again => "try again",
+            Pick::Reject => "read it once more, then reject",
+            Pick::Final => "reject · it is final",
+            Pick::Because | Pick::Talk => "write",
+            Pick::Keep => "leave it",
+            Pick::Why => "why",
+        });
+        let choose = ("←→", "choose");
+        let mut out = match enter {
+            Some(enter) => pairs(&[("Enter", enter), choose]),
+            None if rejecting => pairs(&[choose]),
+            None => pairs(&[choose, ("Enter", if read { "why" } else { "read it" })]),
+        };
         let (rows, height) = self.proposals.rows.get();
-        let paged = self.proposals.page.get();
-        if rows > height && (!paged || self.proposals.read == Some(id)) {
-            out.extend(pairs(&[("PgUp PgDn", "read")]));
+        if read && rows > height {
+            out.extend(pairs(&[("↑↓", "read")]));
         }
-        if self.proposals.page.get() && self.proposals.read == Some(id) {
+        if !read && picked.is_none() {
+            out.extend(pairs(&[("↑↓", "move")]));
+            if rows > height && !self.proposals.page.get() {
+                out.extend(pairs(&[("PgUp PgDn", "read")]));
+            }
+        }
+        if rejecting || picked.is_some() {
+            out.extend(pairs(&[("Esc", "leave it")]));
+        } else if read {
             out.extend(pairs(&[("Esc", "back")]));
         }
         out
+    }
+}
+
+/// A file as people read it, and its header: its title, its description and the text, then the
+/// other lines of the frontmatter.
+fn parts(file: &str) -> (String, String) {
+    let Some((front, body)) = file
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+    else {
+        return (file.to_owned(), String::new());
+    };
+    let (mut said, mut header) = (String::new(), String::new());
+    let mut told = false;
+    for line in front.lines() {
+        // a value may go on over the lines below its name
+        let goes_on = line.starts_with([' ', '\t']);
+        let value = ["title:", "description:"]
+            .iter()
+            .find_map(|name| line.strip_prefix(name));
+        if !goes_on {
+            told = value.is_some();
+        }
+        if !told {
+            header.push_str(line);
+            header.push('\n');
+            continue;
+        }
+        let words = value.unwrap_or(line).trim();
+        let bare = ['"', '\'']
+            .iter()
+            .find_map(|q| words.strip_prefix(*q)?.strip_suffix(*q));
+        let words = bare.unwrap_or(words);
+        if !matches!(words, "" | ">" | "|" | ">-" | "|-") {
+            said.push_str(words);
+            said.push('\n');
+        }
+    }
+    if !said.is_empty() && !body.starts_with('\n') {
+        said.push('\n');
+    }
+    (said + body, header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parts;
+
+    #[test]
+    fn a_file_reads_as_its_title_and_text_and_no_line_of_its_header_is_lost() {
+        let file = "---\ntype: Goal\ntitle: \"Tidy links\"\ndescription: >-\n  Every link\n  leads somewhere.\ntheseus:\n  horizon: epoch\n---\nWhy.\n";
+        let (said, header) = parts(file);
+        assert_eq!(said, "Tidy links\nEvery link\nleads somewhere.\n\nWhy.\n");
+        assert_eq!(header, "type: Goal\ntheseus:\n  horizon: epoch\n");
+        assert_eq!(parts("Just text\n"), ("Just text\n".into(), String::new()));
     }
 }
