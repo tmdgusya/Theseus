@@ -69,6 +69,8 @@ mod talk;
 mod ui;
 mod voice;
 mod waits;
+#[cfg(any(test, feature = "walk"))]
+pub mod walk;
 pub mod when;
 mod why;
 mod woke;

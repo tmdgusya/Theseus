@@ -3680,8 +3680,14 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty(), "words are only begun");
-    assert!(h.screen().contains(" About “Sort the notes” "));
+    let s = h.screen();
+    assert!(s.contains(" About “Sort the notes” "), "{s}");
+    assert!(
+        s.contains("You asked for it yourself") || s.contains("did not work out"),
+        "{s}"
+    );
     h.press(KeyCode::Esc);
+    assert!(h.screen().contains("Talk it over"), "back in the talk");
     // the next try shows where it was asked for, and the first offers no other
     talk.l.try_again(task).unwrap();
     h.tui.refresh();

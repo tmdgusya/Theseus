@@ -20,6 +20,7 @@ use super::models::{MEND, unreadable};
 use super::*;
 use crate::ground::Trouble;
 use theseus_ledger::{Attachment, Brief, Mode, Part, TaskId, TaskStatus};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
@@ -76,29 +77,29 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
             rows.push(String::new());
             w = 0;
         }
-        for ch in word.chars() {
+        for ch in word.graphemes(true) {
             let cw = match ch {
-                '\n' => 0,
-                '\t' => (TAB - w % TAB).min(max.saturating_sub(w)).max(1),
-                _ => ch.width().unwrap_or(0),
+                "\n" => 0,
+                "\t" => (TAB - w % TAB).min(max.saturating_sub(w)).max(1),
+                _ => width(ch),
             };
-            if w + cw > max + usize::from(ch == ' ') {
+            if w + cw > max + usize::from(ch == " ") {
                 rows.push(String::new());
                 w = 0;
             }
             if i == cursor {
                 at = (rows.len() - 1, w);
             }
-            i += 1;
-            if ch == '\n' {
+            i += ch.chars().count();
+            if ch == "\n" {
                 rows.push(String::new());
                 w = 0;
                 continue;
             }
             if let Some(row) = rows.last_mut() {
                 match ch {
-                    '\t' => row.push_str(&" ".repeat(cw)),
-                    _ => row.push(ch),
+                    "\t" => row.push_str(&" ".repeat(cw)),
+                    _ => row.push_str(ch),
                 }
             }
             w += cw;
@@ -143,6 +144,8 @@ pub(crate) struct Said {
     line: Words,
     /// It holds the choice under the cursor.
     pub picked: bool,
+    /// For each choice of a row of them, a word and the room after it, whether it is that one.
+    apart: Vec<bool>,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
@@ -164,12 +167,47 @@ impl Said {
         Said::of(knot, Words::Line(line.into()))
     }
 
+    /// It is a row of choices that is wider than `w`.
+    fn breaks(&self, w: usize) -> bool {
+        match &self.line {
+            Words::Line(line) if self.apart.len() > 1 => line.width() > w + 2,
+            _ => false,
+        }
+    }
+
+    /// A row of choices on as many rows as it needs: one that cannot be seen cannot be picked.
+    fn broken(self, w: usize) -> Vec<Said> {
+        if !self.breaks(w) {
+            return vec![self];
+        }
+        let Words::Line(line) = self.line else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(Vec<Span<'static>>, bool)> = Vec::new();
+        for (pair, here) in line.spans.chunks(2).zip(self.apart) {
+            let wide = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+            match rows.last_mut() {
+                Some((row, picked)) if wide(row) + pair[0].width() <= w => {
+                    row.extend_from_slice(pair);
+                    *picked |= here;
+                }
+                _ => rows.push((pair.to_vec(), here)),
+            }
+        }
+        let row = |(spans, picked)| Said {
+            picked,
+            ..Said::new(self.knot.clone(), spans)
+        };
+        rows.into_iter().map(row).collect()
+    }
+
     fn of(knot: Span<'static>, line: Words) -> Said {
         crate::table::looked_at();
         Said {
             knot,
             line,
             picked: false,
+            apart: Vec::new(),
             begins: false,
             picture: None,
         }
@@ -690,7 +728,10 @@ impl Tui {
         let (mut rows, open) = match kept {
             Some(rows) => (rows, Vec::new()),
             None => {
-                let rows = self.said(w, s);
+                let mut rows = self.said(w, s);
+                if rows.iter().any(|r| r.breaks(w)) {
+                    rows = rows.into_iter().flat_map(|r| r.broken(w)).collect();
+                }
                 // what was said last and the card under it, if there is room for both
                 let newest = rows.iter().rposition(|r| r.is_theirs()).unwrap_or(0);
                 let was = self.unfold_card();
@@ -724,17 +765,19 @@ impl Tui {
             self.chat.top = Some(row);
         }
         let mut at = self.chat.top.unwrap_or(last).min(last);
+        let picked = rows.iter().position(|r| r.picked);
+        let below = |at: usize, row: usize| row + usize::from(at < last) >= at + height;
         if std::mem::take(&mut self.chat.reveal)
-            && let Some(picked) = rows.iter().position(|r| r.picked)
+            && let Some(picked) = picked
         {
             // the choice, with the row or two that say what it is about
-            let covered = usize::from(at < last);
-            if picked < at + 2 || picked + covered >= at + height {
+            if picked < at + 2 || below(at, picked) {
                 at = picked.saturating_sub(height / 2).min(last);
                 self.chat.top = (at < last).then_some(at);
             }
         }
         let same = self.chat.rows == rows.len() && self.chat.height == height;
+        self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row));
         self.chat.at = at;
         self.chat.rows = rows.len();
         self.chat.height = height;
@@ -1348,16 +1391,18 @@ impl Tui {
     /// The same, for whoever draws many: `live` is all that can be chosen now.
     fn choices_among(&self, live: &[Choice], choices: &[(Choice, &str)], s: Sty) -> Said {
         let mut spans = Vec::new();
-        let mut picked = false;
+        let mut apart = Vec::new();
         for (choice, word) in choices {
             if !live.contains(choice) {
                 if let Choice::Start(task) = choice {
                     spans.push(span(format!("/start {task} starts it"), s.dim));
+                    spans.push(span("  ", s.base));
+                    apart.push(false);
                 }
                 continue;
             }
             let here = self.chat.pick == Some(*choice);
-            picked |= here;
+            apart.push(here);
             let style = if here && !self.typing() {
                 s.sel
             } else {
@@ -1367,7 +1412,8 @@ impl Tui {
             spans.push(span("  ", s.base));
         }
         Said {
-            picked,
+            picked: apart.contains(&true),
+            apart,
             ..Said::new(span("│", s.dim), spans)
         }
     }
@@ -1685,6 +1731,11 @@ mod tests {
         assert_eq!(typed("ab\n", 3, 20).1, (1, 0));
         // a tab goes to its stop, not a fixed way
         assert_eq!(typed("a\tb", 2, 20).1, (0, 4));
+        // an emoji of several parts takes the columns of one, and a row never ends inside it
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(typed(family, 5, 20).1, (0, 2));
+        let (rows, at) = typed(&family.repeat(3), 15, 5);
+        assert_eq!((rows, at), (vec![family.repeat(2), family.into()], (1, 2)));
         assert_eq!(wrap("a\tb\n\tc", 20), ["a   b", "    c"]);
     }
 

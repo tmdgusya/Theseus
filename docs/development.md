@@ -88,6 +88,25 @@ What to hold, in a release build at 120x40 with 3,000 messages: a whole turn 4 m
 
 `THESEUS_FRAMES=<file>` has any bridge write what each turn took; `meter.rs` says what the columns are.
 
+## The random walk over the TUI
+
+A test presses keys nobody would think of (`crates/theseus-tui/src/walk.rs`). It types, pastes and resizes while messages, crews, cards and other windows change what is on the ship. After every step it checks what must always hold, such as: no panic, no half of a wide character, the cursor behind its letter, no typed word lost, Enter only does what is marked on the screen, Esc leads out. Two walks run with the tests: one on a ship made up for it (`crates/theseus-tui/src/walk/ship.rs`), one with the real engine on mock models (`crates/theseus/src/helm/tests/walk.rs`).
+
+The same seed is the same walk. Run more of them, and longer ones, after a change of the TUI:
+
+```bash
+WALK_FROM=1000 WALK_SEEDS=500 WALK_STEPS=80 cargo test -p theseus-tui --lib whatever_happens -- --nocapture
+WALK_FROM=1000 WALK_SEEDS=100 cargo test -p theseus --bins whatever_happens -- --nocapture
+```
+
+A fault ends the run with its seed, the shortest list of steps that shows it, and the screen. To walk such a list again, put the steps in a file, one a line:
+
+```bash
+WALK_FROM=113 WALK_FILE=/tmp/steps cargo test -p theseus-tui --lib a_walk_that_was -- --ignored --nocapture
+```
+
+When you mend a fault, keep its steps as a test in `crates/theseus-tui/src/walk/found.rs`. When you add something that can be picked or typed, teach the walk about it: what it may do to the ship (`ship.rs`), and what must hold (`Walker::check`).
+
 ## Pictures
 
 `scripts/pictures.py target/release/theseus` makes the pictures of the README again from a binary, in a real terminal. Its first lines say what it needs.

@@ -664,7 +664,14 @@ impl Tui {
             })
         });
         let mut out: Vec<_> = on.map(|word| pair(("Enter", word))).into_iter().collect();
-        out.extend([("Esc", "back"), ("←→", "choose"), ("↑↓", "read")].map(pair));
+        out.push(pair(("Esc", "back")));
+        if !self.work_choices(task).is_empty() {
+            out.push(pair(("←→", "choose")));
+        }
+        // there is more than fits, or something to go to
+        if s.rows > s.height || s.spots().len() > usize::from(s.at.is_some()) {
+            out.push(pair(("↑↓", "read")));
+        }
         out
     }
 

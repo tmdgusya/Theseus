@@ -23,13 +23,13 @@ mod work;
 use std::collections::BTreeSet;
 
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use theseus_canon::Concept;
-use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus, disguises};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::{self, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View};
 use crate::art::{self, Ink};
@@ -100,8 +100,38 @@ fn span(text: impl Into<String>, style: Style) -> Span<'static> {
     Span::styled(text.into(), style)
 }
 
-fn width(s: &str) -> usize {
-    UnicodeWidthStr::width(s)
+/// How many columns `s` takes in the frame: letter by letter, as they are put there. Some take
+/// more that way than as a whole, and control characters are left out.
+pub(crate) fn width(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.bytes().filter(|b| !b.is_ascii_control()).count();
+    }
+    let one = |g: &str| match g.contains(char::is_control) {
+        true => 0,
+        false => usize::from(g.cell_width()),
+    };
+    s.graphemes(true).map(one).sum()
+}
+
+/// Leaves out of a frame what a terminal would obey instead of show, wherever it came from: a
+/// title turned around would read as another one. Links are the TUI's own.
+fn undisguise(buf: &mut Buffer) {
+    for cell in &mut buf.content {
+        let symbol = cell.symbol();
+        if symbol.is_ascii() || !symbol.contains(disguises) {
+            continue;
+        }
+        let link = symbol.starts_with('\u{1b}');
+        let plain: String = symbol
+            .chars()
+            .filter_map(|c| match c {
+                '\u{2028}' | '\u{2029}' => Some(' '),
+                c if link && c.is_control() => Some(c),
+                c => (!disguises(c)).then_some(c),
+            })
+            .collect();
+        cell.set_symbol(if plain.is_empty() { " " } else { &plain });
+    }
 }
 
 /// `text` cut to `max` columns, with `…` when cut.
@@ -111,12 +141,12 @@ fn fit(text: &str, max: usize) -> String {
     }
     let mut out = String::new();
     let mut w = 0;
-    for ch in text.chars() {
-        let cw = ch.width().unwrap_or(0);
+    for ch in text.graphemes(true) {
+        let cw = width(ch);
         if w + cw + 1 > max {
             break;
         }
-        out.push(ch);
+        out.push_str(ch);
         w += cw;
     }
     out.push('…');
@@ -160,14 +190,14 @@ fn clip(spans: Vec<Span<'static>>, max: usize) -> Line<'static> {
 /// `line` with its tabs as spaces up to the next tab stop.
 fn untab(line: &str) -> String {
     let (mut out, mut w) = (String::with_capacity(line.len()), 0);
-    for ch in line.chars() {
-        if ch == '\t' {
+    for ch in line.graphemes(true) {
+        if ch == "\t" {
             let n = TAB - w % TAB;
             out.extend(std::iter::repeat_n(' ', n));
             w += n;
         } else {
-            out.push(ch);
-            w += ch.width().unwrap_or(0);
+            out.push_str(ch);
+            w += width(ch);
         }
     }
     out
@@ -188,14 +218,15 @@ fn wrap(text: &str, max: usize) -> Vec<String> {
                 line.clear();
                 w = 0;
             }
-            for ch in word.chars() {
-                let cw = ch.width().unwrap_or(0);
+            // what is one character to a person stays whole and is measured whole
+            for ch in word.graphemes(true) {
+                let cw = width(ch);
                 if w + cw > max {
                     lines.push(line.trim_end().to_owned());
                     line.clear();
                     w = 0;
                 }
-                line.push(ch);
+                line.push_str(ch);
                 w += cw;
             }
         }
@@ -371,7 +402,13 @@ impl Tui {
         let s = Sty::new(ink);
         let buf = f.buffer_mut();
         buf.set_style(area, s.base);
-        if area.height < 12 || area.width < 40 {
+        self.chat.hidden = false;
+        if self.chat.pick.is_some_and(|p| !self.choices().contains(&p)) {
+            // what it was on is not there to pick any more
+            self.chat.pick = None;
+        }
+        self.small = area.height < 12 || area.width < 40;
+        if self.small {
             buf.set_string(
                 area.x,
                 area.y,
@@ -433,6 +470,7 @@ impl Tui {
         };
         // last: what its keys do hangs on what was just laid out
         self.footer(buf, whole, s);
+        undisguise(buf);
         f.set_cursor_position(cursor);
     }
 
@@ -845,6 +883,14 @@ impl Tui {
         if first <= h && last < h {
             top = 0;
         }
+        self.log.over = (0, 0);
+        if last - first >= h && h > 0 {
+            // longer than the window: ↑ and ↓ go through it
+            let more = last + 1 - h - first;
+            self.log.scroll = self.log.scroll.min(more);
+            self.log.over = (self.log.scroll, more - self.log.scroll);
+            top = first + self.log.scroll;
+        }
         let mark = self.at(s);
         for (k, row) in rows.iter().skip(top).take(h).enumerate() {
             let y = area.y + k as u16;
@@ -1095,17 +1141,25 @@ impl Tui {
             }
             // citations, then who signed it, beside them
             let mut cites = vec![bar.clone(), span("       ", s.base)];
+            let mut used = 8;
             for (k, c) in e.cites.iter().enumerate() {
                 let mut style = s.dim;
+                // what is told in plain words names its record behind why
+                let text = match plain {
+                    Some(_) => "[why]".to_owned(),
+                    None => format!("[{c}]"),
+                };
+                if used > 8 && used + width(&text) > w {
+                    let next = vec![bar.clone(), span("       ", s.base)];
+                    let full = std::mem::replace(&mut cites, next);
+                    rows.push((Line::from(full), Some(item)));
+                    used = 8;
+                }
+                used += width(&text) + 1;
                 if selected && k == self.log.cite.min(e.cites.len() - 1) {
                     style = style.patch(cursor);
                 }
-                // what is told in plain words names its record behind why
-                let c = match plain {
-                    Some(_) => "why".to_owned(),
-                    None => c.to_string(),
-                };
-                cites.push(span(format!("[{c}]"), style));
+                cites.push(span(text, style));
                 cites.push(span(" ", s.base));
             }
             let sig = match plain {
@@ -1113,7 +1167,6 @@ impl Tui {
                 Some(_) => "— Theseus".to_owned(),
                 None => signature(&e.signer),
             };
-            let used: usize = cites.iter().map(|sp| width(&sp.content)).sum();
             let sig_style = if captain { s.bold } else { s.dim };
             if used + width(&sig) < w {
                 cites.push(span(" ", s.base));
@@ -1137,7 +1190,7 @@ impl Tui {
     // ── Console and footer ──────────────────────────────────────────────────────
 
     /// The keys that do something right now, where the cursor is.
-    fn keys(&self) -> Vec<(String, String)> {
+    pub(crate) fn keys(&self) -> Vec<(String, String)> {
         if self.connect.is_open() {
             return self.models_keys();
         }
@@ -1145,8 +1198,10 @@ impl Tui {
             true => "clear",
             false => "set aside",
         };
-        if !self.commands().is_empty() {
-            return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]);
+        match self.commands().len() {
+            0 => {}
+            1 => return pairs(&[("Enter", "run"), ("Esc", esc)]),
+            _ => return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]),
         }
         if self.typing() {
             return pairs(match self.console.prompt {
@@ -1196,12 +1251,15 @@ impl Tui {
             }
             View::Chat if !self.goal_choices().is_empty() => pairs(&[
                 ("↑↓", "choose"),
-                ("Enter", "pick"),
+                ("Enter", if self.chat.hidden { "show it" } else { "pick" }),
                 ("Esc", "back"),
                 ("/", "commands"),
             ]),
             View::Chat => {
                 let mut out = match self.chat.pick {
+                    Some(_) if self.chat.hidden => {
+                        pairs(&[("Enter", "show it"), ("Esc", "leave it")])
+                    }
                     Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => pairs(&[
                         ("←→", "choose"),
                         ("Enter", "answer · it is final"),
@@ -1211,10 +1269,14 @@ impl Tui {
                         pairs(&[("←→", "choose"), ("Enter", "read it"), ("Esc", "leave it")])
                     }
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
+                    None if self.hushed => Vec::new(),
                     None if self.speaking.is_some() => pairs(&[("Esc", "stop")]),
                     None if self.blocked().is_some() => pairs(&[("Enter", self.connects())]),
                     None => pairs(&[("Enter", "send")]),
                 };
+                if self.choices().len() < 2 && self.chat.pick.is_some() {
+                    out.retain(|(key, _)| key != "←→");
+                }
                 // the most useful first: a narrow footer drops the last
                 if self.chat.pick.is_none() && !self.choices().is_empty() {
                     out.extend(pairs(&[("←→", "choose")]));
@@ -1240,9 +1302,11 @@ impl Tui {
                     Some(WorldRow::Group { open: true, .. }) => "fold",
                     Some(WorldRow::Group { .. }) => "unfold",
                     Some(_) => "open",
-                    None => return Vec::new(),
+                    None => return pairs(&[("Esc", "back")]),
                 };
-                pairs(&[("Enter", enter), ("↑↓", "move")])
+                let mut out = pairs(&[("Enter", enter), ("↑↓", "move")]);
+                out.truncate(rows.len());
+                out
             }
             View::Deck => {
                 let rows = self.deck_rows();
@@ -1277,6 +1341,11 @@ impl Tui {
                     return Vec::new();
                 };
                 let mut out = pairs(&[("Enter", "open"), ("↑↓", "move")]);
+                if watches.iter().map(|g| g.items.len()).sum::<usize>() < 2
+                    && self.log.over == (0, 0)
+                {
+                    out.truncate(1);
+                }
                 if let Item::Entry(i) = item {
                     if self.snap.log[i].cites.len() > 1 {
                         out.extend(pairs(&[("←→", "which record")]));
@@ -1352,7 +1421,14 @@ impl Tui {
         let w = usize::from(chat::column(area).width);
         let text = self.notice.as_ref().map(|(text, _)| text);
         let mut lines = text.map_or_else(Vec::new, |t| wrap(t, w));
-        lines.truncate(3);
+        if lines.len() > 3 {
+            // what is left out is said to be
+            let rest = lines.split_off(3);
+            lines[2] = fit(&format!("{} {}", lines[2], rest[0]), w);
+            if !lines[2].ends_with('…') {
+                lines[2] = format!("{}…", fit(&lines[2], w.saturating_sub(1)));
+            }
+        }
         lines
     }
 }

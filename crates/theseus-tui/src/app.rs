@@ -16,7 +16,7 @@ use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
 use theseus_ledger::{
     EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId, TaskStatus,
-    Verdict,
+    Verdict, disguises,
 };
 
 use crate::acts::State;
@@ -317,6 +317,19 @@ pub(crate) enum Listed<'a> {
     Answer(&'a str, &'a str),
 }
 
+impl Listed<'_> {
+    /// What tells it from the other rows of its list.
+    pub(crate) fn name(&self) -> String {
+        match self {
+            Listed::Alias(a) => a.name.clone(),
+            Listed::Provider(p) => p.id.clone(),
+            Listed::Way(way) => format!("{way:?}"),
+            Listed::Model(m) => format!("{}/{}", m.provider, m.id),
+            Listed::Answer(answer, _) => (*answer).to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WorldKey {
     Group(String),
@@ -396,6 +409,8 @@ pub(crate) struct ChatScroll {
     /// The choice under the cursor, and whether the next frame must bring it into sight.
     pub pick: Option<Choice>,
     pub reveal: bool,
+    /// The last frame had no room for that choice: it was scrolled past, or lines came.
+    pub hidden: bool,
     /// The aside that the next frame shows from its beginning, when what follows it is longer
     /// than the screen.
     pub from: Option<usize>,
@@ -446,6 +461,10 @@ pub(crate) struct LogSel {
     pub watch: Option<(String, Watch)>,
     pub entry: Option<LogKey>,
     pub cite: usize,
+    /// How far the entry under the cursor is read, where it is longer than the window.
+    pub scroll: usize,
+    /// How many of its rows stand above and below the window.
+    pub over: (usize, usize),
     /// Entries that arrived while the TUI ran and have not been on screen yet.
     pub unseen: BTreeSet<EntryId>,
 }
@@ -597,6 +616,8 @@ pub struct Tui {
     world_asked: Print,
     /// The models as the engine last said they stand; `None`: it has not said yet.
     pub(crate) roster: Option<Arc<Roster>>,
+    /// The window of the last frame had no room for the bridge.
+    pub(crate) small: bool,
     /// What a filter looks at in each of its models, made once: there are many.
     searched: Vec<String>,
     /// `/models`. While it is open the box and the keys are its own.
@@ -715,6 +736,7 @@ impl Tui {
             adrift: None,
             world_asked: Default::default(),
             roster: None,
+            small: false,
             searched: Vec::new(),
             connect: Connect::new(),
             unsent: false,
@@ -1106,9 +1128,13 @@ impl Tui {
     /// Hears how the models stand and what the background jobs of `/models` say.
     fn listen(&mut self) {
         if let Some(roster) = self.bridge.roster() {
+            // the list may have another order now: its cursor stays on what it was on
+            let on = self.listed().get(self.connect.pick).map(Listed::name);
             self.searched = roster.models.iter().map(Model::searched).collect();
             self.mended |= self.unread().is_some() && roster.unread.is_none();
             self.roster = Some(roster);
+            let to = self.listed().iter().position(|l| Some(l.name()) == on);
+            self.connect.pick = to.unwrap_or(self.connect.pick);
             self.provider_first();
             self.dirty = true;
         }
@@ -1393,8 +1419,10 @@ impl Tui {
         self.opening = None;
         if let Some(wiped) = self.console.wiped.take() {
             match k.code {
-                // where ↑ chooses, it does only that
-                KeyCode::Up if !self.typing() && self.goal_choices().is_empty() => {
+                // a choice may have come up meanwhile
+                KeyCode::Up
+                    if self.console.line.text.is_empty() && self.goal_choices().is_empty() =>
+                {
                     self.console.line = Typed::new(wiped);
                     return true;
                 }
@@ -1412,7 +1440,9 @@ impl Tui {
                         false,
                     ));
                 }
-                KeyCode::Char('u') => self.clear_box(),
+                // the box of `/models` is its own: the message behind it waits
+                KeyCode::Char('u') if self.connect.is_open() => self.connect.clear(),
+                KeyCode::Char('u') => self.wipe(),
                 KeyCode::Char('v') if !self.connect.is_open() => {
                     self.paste_clipboard();
                 }
@@ -1426,6 +1456,11 @@ impl Tui {
             return true;
         }
         match k.code {
+            // it never does what could not be seen
+            KeyCode::Enter if self.small => {}
+            KeyCode::Enter if self.chat.hidden && !self.typing() && !self.connect.is_open() => {
+                self.chat.reveal = true;
+            }
             KeyCode::Enter
                 if k.modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
@@ -1442,7 +1477,7 @@ impl Tui {
             KeyCode::Tab if !self.commands().is_empty() => self.complete(),
             KeyCode::Tab => self.turn(1),
             KeyCode::BackTab => self.next_mode(),
-            KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::ALT) && !disguises(ch) => {
                 self.insert(ch.encode_utf8(&mut [0; 4]));
                 if ch == ' ' {
                     self.name_picture();
@@ -1451,6 +1486,10 @@ impl Tui {
             KeyCode::Char(_) => {}
             _ if self.typing() => self.box_key(k),
             _ => self.view_key(k),
+        }
+        // what was cleared just now has the first right to the box
+        if self.console.wiped.is_none() {
+            self.return_draft();
         }
         true
     }
@@ -1462,7 +1501,7 @@ impl Tui {
         self.dirty = true;
         self.opening = None;
         if self.connect.is_open() {
-            for ch in entry::one_line(text).chars() {
+            for ch in entry::one_line(&entry::pasted(text)).chars() {
                 self.drive(Did::Typed(KeyCode::Char(ch)));
             }
         } else if !self.paste_pictures(text) {
@@ -1893,8 +1932,8 @@ impl Tui {
         self.hear(reply);
     }
 
-    /// Opens work with its parts, from the conversation.
-    fn show_parts(&mut self, work: TaskId) {
+    /// Opens work on its page, from the conversation.
+    fn open_from_the_talk(&mut self, work: TaskId) {
         if let Err(why) = self.show_task(work) {
             return self.hear(Err(why));
         }
@@ -1920,15 +1959,13 @@ impl Tui {
             Choice::Continue(t) => return self.order(&format!("/resume {t}")),
             Choice::Stop(t) => return self.order(&format!("/stop {t}")),
             Choice::Again(t) => return self.order(&format!("/again {t}")),
-            Choice::TalkOver(t) => {
-                // its page, where the box is about it
-                return self.open_work(t);
-            }
+            // its page, where the box is about it
+            Choice::TalkOver(t) => return self.open_from_the_talk(t),
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
             Choice::Rule(of, pick) => return self.pick_rule(of, pick),
             Choice::Changes(t) => return self.show(&format!("/changes {t}")),
-            Choice::ShowParts(t) => return self.show_parts(t),
+            Choice::ShowParts(t) => return self.open_from_the_talk(t),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
             Choice::WhyCard(o) => return self.show(&format!("/why {o}")),
             Choice::AllHelp => return self.hear(Ok(self.all_help())),
@@ -1974,7 +2011,7 @@ impl Tui {
             && self.work_open() != Some(t)
             && (how == Choice::Rewrite || self.attached.mentioned(&text))
         {
-            self.open_work(t);
+            self.open_from_the_talk(t);
         }
         if how == Choice::Rewrite {
             return self.ask(about, Some(&text));
@@ -2053,6 +2090,7 @@ impl Tui {
     fn set_aside(&mut self) {
         self.stash();
         self.talk_again();
+        self.return_draft();
     }
 
     pub(crate) fn talk_again(&mut self) {
@@ -2060,28 +2098,32 @@ impl Tui {
         self.console.line = Typed::new(self.drafts.remove(&Prompt::Say).unwrap_or_default());
     }
 
+    /// Clears the box, until the next key with a way back.
+    fn wipe(&mut self) {
+        // where ↑ chooses, it does only that: Enter would send what came back
+        let chooses = !self.goal_choices().is_empty();
+        let wiped = std::mem::take(&mut self.console.line).text;
+        self.command = 0;
+        if !wiped.trim().is_empty() {
+            let way = match chooses {
+                true => "",
+                false => " · ↑ brings it back",
+            };
+            self.console.wiped = (!chooses).then_some(wiped);
+            self.notice = Some((format!("cleared{way}"), false));
+        }
+    }
+
     fn box_key(&mut self, k: KeyEvent) {
         let listed = self.commands().len();
         let home = self.at_home();
-        let chooses = !self.goal_choices().is_empty();
         if self.tag_key(k.code) {
             return;
         }
         let c = &mut self.console;
         match k.code {
             KeyCode::Esc if !c.prompt.is_open() => self.set_aside(),
-            KeyCode::Esc => {
-                let wiped = std::mem::take(&mut c.line).text;
-                if !wiped.trim().is_empty() {
-                    let way = if chooses {
-                        ""
-                    } else {
-                        " · ↑ brings it back"
-                    };
-                    c.wiped = (!chooses).then_some(wiped);
-                    self.notice = Some((format!("cleared{way}"), false));
-                }
-            }
+            KeyCode::Esc => self.wipe(),
             KeyCode::Enter => self.submit(),
             KeyCode::Backspace | KeyCode::Delete => {
                 if c.line.edit(k.code) {
@@ -2983,7 +3025,11 @@ impl Tui {
         let Some(item) = self.item_at(&watches[w]) else {
             return;
         };
+        let (above, below) = self.log.over;
         match k.code {
+            // an entry longer than the window is read before the next one comes
+            KeyCode::Up if above > 0 => self.log.scroll -= above.min(3),
+            KeyCode::Down if below > 0 => self.log.scroll += below.min(3),
             KeyCode::Left | KeyCode::Right => {
                 if let Item::Entry(e) = item {
                     let last = self.snap.log[e].cites.len().saturating_sub(1);
@@ -2991,6 +3037,8 @@ impl Tui {
                         KeyCode::Left => self.log.cite.saturating_sub(1),
                         _ => (self.log.cite + 1).min(last),
                     };
+                    // they stand at its end
+                    self.log.scroll = usize::MAX;
                 }
             }
             KeyCode::Enter => {
@@ -3028,6 +3076,10 @@ impl Tui {
                 let at = all().position(|(_, i)| i == item).unwrap_or(0);
                 if let Some((g, to)) = all().nth(moved(at, code, all().count())) {
                     self.select_item(g, to);
+                    if code == KeyCode::Up && to != item {
+                        // it is read backwards
+                        self.log.scroll = usize::MAX;
+                    }
                 }
             }
         }
@@ -3045,6 +3097,7 @@ impl Tui {
         let key = Some(self.log_key_of(item));
         if self.log.entry != key {
             self.log.cite = 0;
+            self.log.scroll = 0;
         }
         self.log.watch = Some((group.day.clone(), group.watch));
         self.log.entry = key;

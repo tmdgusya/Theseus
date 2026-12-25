@@ -178,6 +178,8 @@ impl Tui {
     /// Sends the sovereign's decision.
     fn decide_change(&mut self, id: ProposalId, words: &str) {
         let stood = self.decision_of(id);
+        // what goes out now is no draft that comes back to the box
+        let reason = self.drafts.remove(&Prompt::Reject(id));
         let words = words.to_owned();
         let reply = self.has_engine(move |b| b.decide_proposal(id, &words));
         self.notice = match &reply {
@@ -191,8 +193,9 @@ impl Tui {
         // an approval may stand although the change did not reach the World
         let sent = ok || self.decision_of(id) != stood;
         if sent {
-            self.drafts.remove(&Prompt::Reject(id));
             self.decided(id);
+        } else if let Some(reason) = reason {
+            self.drafts.insert(Prompt::Reject(id), reason);
         }
     }
 
