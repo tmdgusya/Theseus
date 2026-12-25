@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use theseus_canon::{Bundle, Canon, Change, Concept, ConceptId, Status, ThreadEnd, Why};
+use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
     EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, Ref, TaskId, TaskStatus,
 };
@@ -537,37 +537,14 @@ pub fn canon_why(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> 
 /// Parses the `Change` a script passes to `canon.propose`.
 pub(crate) fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
     let v = v.ok_or_else(|| type_error("canon.propose(change) needs a change"))?;
-    let field = |name: &str| {
-        v.get(name)
-            .and_then(Value::as_str)
-            .ok_or_else(|| type_error(format!("change.{name} must be a string")))
-    };
-    let id = |name: &str| {
-        ConceptId::new(field(name)?).map_err(|e| type_error(format!("change.{name}: {e}")))
-    };
-    match field("op")? {
-        "create" => Ok(Change::Create {
-            id: id("id")?,
-            text: field("text")?.to_owned(),
-        }),
-        "update" => Ok(Change::Update {
-            id: id("id")?,
-            text: field("text")?.to_owned(),
-        }),
-        "deprecate" => Ok(Change::Deprecate {
-            id: id("id")?,
-            superseded_by: id("supersededBy")?,
-        }),
-        op => Err(type_error(format!(
-            "change.op must be create, update or deprecate, not {op:?}"
-        ))),
-    }
+    Change::from_fields(|name| v.get(name).and_then(Value::as_str)).map_err(type_error)
 }
 
 pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let change = parse_change(args.first())?;
     let rationale = str_arg(args, 1, "canon.propose(_, rationale)")?;
-    let checked = canon(call)?
+    let canon = canon(call)?;
+    let checked = canon
         .check(&change)
         .map_err(|e| ScriptError::new("Rejected", e.to_string()))?;
     let id = call
@@ -579,6 +556,12 @@ pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErr
             change: args[0].clone(),
             rationale: rationale.to_owned(),
             sovereign: checked.sovereign,
+            author: call.author,
+            // what this execution's `canon.*` reads, and so what the change was made against
+            base: canon
+                .bundle()
+                .markdown(change.target().as_str())
+                .map(str::to_owned),
         })
         .map_err(ledger_error)?;
     Ok(json!(id.to_string()))

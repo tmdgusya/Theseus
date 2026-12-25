@@ -13,8 +13,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_ledger::{
-    Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution, NewLogEntry,
-    NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
+    Attempt, Budgets, Cap, Decider, EntryId, EntryKind, Inscription, Ledger, MessageId,
+    NewExecution, NewLogEntry, NewProposal, NewRun, NewTask, Origin, PetitionId, PlankSet,
+    ProposalAuthor, ProposalId, Ref, RunId, TaskId, TaskStatus, Verdict,
 };
 use theseus_tui::{Bridge, ColorMode, Reply, Speaking, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
@@ -26,6 +27,7 @@ enum Sent {
     Correct(EntryId, String),
     Discuss(PetitionId, String),
     Decide(TaskId, bool),
+    Review(ProposalId, String),
     Hush,
 }
 
@@ -77,6 +79,39 @@ impl Bridge for Recorder {
             l.decide_offer(offer, start).map_err(|e| e.to_string())?;
         }
         Ok(String::new())
+    }
+    /// As the engine does it: a file with uncommitted changes in the way stops an approval once.
+    fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
+        let sent = Sent::Review(proposal, answer.to_owned());
+        self.sent.borrow_mut().push(sent);
+        let path = self.ledger.borrow().clone().ok_or("no ledger")?;
+        let l = Ledger::open(&path).map_err(|e| e.to_string())?;
+        let fail = |e: theseus_ledger::Error| e.to_string();
+        if let Some(why) = answer.strip_prefix("reject") {
+            let why = Some(why.trim()).filter(|w| !w.is_empty());
+            l.decide_proposal(proposal, Verdict::Rejected, Decider::Human, why)
+                .map_err(fail)?;
+            return Ok(format!("{proposal} is rejected. Nothing changed"));
+        }
+        if answer == "approve" {
+            l.decide_proposal(proposal, Verdict::Approved, Decider::Human, None)
+                .map_err(fail)?;
+            let dirty = "log.md has changes that are not committed; commit or undo them first";
+            l.record_inscription(proposal, &Inscription::Failed(dirty.into()))
+                .map_err(fail)?;
+            return Err(format!(
+                "{proposal} is approved, but it is not in the World yet: {dirty}"
+            ));
+        }
+        if answer != "try again" {
+            return Err("say approve, or reject and why".into());
+        }
+        l.record_inscription(proposal, &Inscription::Begun(Default::default()))
+            .map_err(fail)?;
+        let commit = "0123456789abcdef".into();
+        l.record_inscription(proposal, &Inscription::Applied { commit })
+            .map_err(fail)?;
+        Ok(format!("{proposal} is approved"))
     }
     fn speaking(&self) -> Option<Speaking> {
         self.speaking.borrow().clone()
@@ -1388,4 +1423,237 @@ fn a_new_conversation_opens_on_the_first_screen() {
     Talk::new(&h);
     h.tui.refresh();
     assert!(h.screen().contains("What shall we work on"));
+}
+
+/// The open petition out of the way, `fix` proposes to say more under the Epoch, against the text
+/// it has now, and to change the Vision, against an older one.
+fn with_proposals(w: u16, ht: u16) -> Harness {
+    let mut h = opened(w, ht);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    l.answer(h.fx.ids.open, "approve", &serde_json::json!("approve"))
+        .unwrap();
+    let read = |id: &str| std::fs::read_to_string(h.fx.world.join(id)).unwrap();
+    let goal = read("goals/epoch-maintenance.md");
+    let lines: String = (1..40).map(|n| format!("- step {n}\n")).collect();
+    let better = goal.replace(
+        "Halve the human time it takes to look after the repo.",
+        "Halve it by spring.",
+    ) + "\n"
+        + &lines;
+    for (seq, target, text, base, sovereign) in [
+        (11, "goals/epoch-maintenance.md", better, goal, false),
+        (
+            12,
+            "world.md",
+            read("world.md") + "\nMore.\n",
+            "older".into(),
+            true,
+        ),
+    ] {
+        l.record_proposal(&NewProposal {
+            execution: h.fx.ids.fix,
+            seq,
+            target: target.into(),
+            change: serde_json::json!({ "op": "update", "id": target, "text": text }),
+            rationale: "A goal needs a day it is due".into(),
+            sovereign,
+            author: ProposalAuthor::Crew,
+            base: Some(base),
+        })
+        .unwrap();
+    }
+    *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+    h.tui.refresh();
+    h
+}
+
+#[test]
+fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
+    let mut h = with_proposals(140, 40);
+    let s = h.screen();
+    assert!(s.contains("⚑ 2 need you"), "home:\n{s}");
+    h.keys("/proposals");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.tui.view(), View::Deck);
+    let s = h.screen();
+    assert!(s.contains("Needs you 2"), "{s}");
+    assert!(s.contains("⚑ Change Halve the maintenance burden"), "{s}");
+    assert!(s.contains(" why  approve  reject "), "{s}");
+    let right = right_pane(&s);
+    for has in [
+        "goals/epoch-maintenance.md",
+        "A goal needs a day it is due",
+        "proposal/1 · proposed by scout",
+        "for Triage issues",
+        "What changes +41 -1",
+        "- description: Halve the human time it takes to look after the repo.",
+        "+ description: Halve it by spring.",
+        "more · PgDn",
+    ] {
+        assert!(right.contains(has), "{has}:\n{s}");
+    }
+    assert!(!right.contains("Sovereign"), "{s}");
+    // nothing here is red but the flag: what goes is struck out
+    let buf = h.draw();
+    let gone = buf[cell_of(&buf, "description: Halve the human")].clone();
+    assert!(gone.modifier.contains(Modifier::CROSSED_OUT));
+    assert_ne!(gone.fg, Color::Rgb(0xe8, 0x35, 0x2f));
+
+    for _ in 0..3 {
+        h.press(KeyCode::Enter);
+    }
+    let right = right_pane(&h.screen());
+    assert!(right.contains("▾ why it was proposed"), "{right}");
+    assert!(right.contains("Vision Theseus"), "{right}");
+    let sent = h.sent.sent.borrow().clone();
+    assert!(sent.is_empty(), "a stray Enter decides nothing: {sent:?}");
+    h.press(KeyCode::End);
+    assert!(right_pane(&h.screen()).contains("+ - step 39"));
+}
+
+#[test]
+fn approving_takes_two_enters_and_what_went_wrong_stays_in_sight() {
+    let mut h = with_proposals(140, 40);
+    h.keys("/proposals");
+    h.press(KeyCode::Enter);
+    h.answer(1);
+    let s = h.screen();
+    assert!(
+        s.contains("Your decision on proposal/1") && s.contains("› approve"),
+        "{s}"
+    );
+    assert!(h.sent.sent.borrow().is_empty(), "filled, not sent");
+    h.press(KeyCode::Enter);
+    let one = ProposalId(1);
+    let review = |a: &str| Sent::Review(one, a.into());
+    assert_eq!(h.sent.sent.borrow().as_slice(), [review("approve")]);
+    let s = h.screen();
+    let right = right_pane(&s);
+    assert!(
+        right.contains("Approved, but not in the World yet: log.md has changes"),
+        "{s}"
+    );
+    assert!(s.contains(" why  try again "), "{s}");
+    assert!(s.contains("Talk to Theseus"), "the box talks again:\n{s}");
+
+    h.answer(1);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().last(), Some(&review("try again")));
+    let s = h.screen();
+    assert!(s.contains("Needs you 1"), "{s}");
+    assert!(s.contains("✓ in the World, commit 0123456789"), "{s}");
+}
+
+#[test]
+fn a_change_to_the_vision_says_whose_it_is_and_a_rejection_says_why() {
+    let mut h = with_proposals(140, 40);
+    h.keys("/why proposal/2");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("⚑ Sovereign · Change"), "{s}");
+    let right = right_pane(&s);
+    assert!(right.contains("only you can change it"), "{s}");
+    assert!(
+        right.contains("The file changed after this was proposed"),
+        "{s}"
+    );
+    h.answer(2);
+    assert!(h.screen().contains("› reject"), "{}", h.screen());
+    h.keys("not yet");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent.sent.borrow().as_slice(),
+        [Sent::Review(ProposalId(2), "reject not yet".into())]
+    );
+    let s = h.screen();
+    assert!(
+        s.contains("Needs you 1") && s.contains("✓ rejected · Change"),
+        "{s}"
+    );
+}
+
+/// What is in the box is what was picked last, not what was set aside before.
+#[test]
+fn another_pick_wins_over_a_decision_set_aside() {
+    let mut h = with_proposals(140, 40);
+    h.keys("/proposals");
+    h.press(KeyCode::Enter);
+    h.answer(1);
+    assert!(h.screen().contains("› approve"));
+    h.press(KeyCode::Esc);
+    h.answer(1);
+    assert!(h.screen().contains("› reject"), "{}", h.screen());
+    h.keys("too long");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("› reject too long"), "{}", h.screen());
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Left);
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("› approve"), "{}", h.screen());
+    assert!(h.sent.sent.borrow().is_empty());
+}
+
+/// One that is decided is shown at the line of the log that tells of it.
+#[test]
+fn why_of_a_decided_change_opens_its_line_in_the_log() {
+    let mut h = with_proposals(140, 40);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    let one = ProposalId(1);
+    l.decide_proposal(one, Verdict::Rejected, Decider::Human, Some("too long"))
+        .unwrap();
+    l.append_log(&NewLogEntry {
+        execution: h.fx.ids.fix,
+        seq: 20,
+        watch: "day".into(),
+        kind: "decision".into(),
+        text: "The sovereign rejected proposal/1".into(),
+        template: None,
+        cites: vec![Ref::Proposal(one)],
+        signer: "watch operator".into(),
+        dream: false,
+        corrects: None,
+    })
+    .unwrap();
+    h.keys("/why proposal/1");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.tui.view(), View::Log);
+    let s = h.screen();
+    assert!(
+        s.contains("rejected by you") && s.contains("too long"),
+        "{s}"
+    );
+    h.keys("/why proposal/9");
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("proposal/9 is not in the ledger"));
+}
+
+#[test]
+fn a_change_can_be_read_on_a_small_screen_too() {
+    for (w, ht) in [(40, 12), (60, 16), (80, 24)] {
+        let mut h = with_proposals(w, ht);
+        h.keys("/proposals");
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert!(s.contains("⚑ Change"), "{w}×{ht}:\n{s}");
+        assert!(s.contains(" why  approve  reject "), "{w}×{ht}:\n{s}");
+        h.press(KeyCode::Down);
+        let s = h.screen();
+        assert!(s.contains("⚑ Sovereign"), "{w}×{ht}:\n{s}");
+        assert!(s.contains(" why  approve  reject "), "{w}×{ht}:\n{s}");
+        h.press(KeyCode::Up);
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert!(s.contains("goals/epoch-maintenance.md"), "{w}×{ht}:\n{s}");
+        assert!(s.contains(" why  approve  reject "), "{w}×{ht}:\n{s}");
+        h.press(KeyCode::End);
+        assert!(
+            h.screen().contains("+ - step 39"),
+            "{w}×{ht}:\n{}",
+            h.screen()
+        );
+        assert!(h.sent.sent.borrow().is_empty());
+        h.press(KeyCode::Enter);
+        assert!(h.screen().contains("⚑ Change"), "Enter goes back");
+    }
 }

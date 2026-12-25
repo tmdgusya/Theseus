@@ -124,6 +124,7 @@ pub enum Ref {
     Call(ExecutionId, Seq),
     Petition(PetitionId),
     Log(EntryId),
+    Proposal(ProposalId),
 }
 
 impl fmt::Display for Ref {
@@ -133,6 +134,7 @@ impl fmt::Display for Ref {
             Ref::Call(id, seq) => write!(f, "{id}#{seq}"),
             Ref::Petition(id) => write!(f, "{id}"),
             Ref::Log(id) => write!(f, "{id}"),
+            Ref::Proposal(id) => write!(f, "{id}"),
         }
     }
 }
@@ -140,7 +142,8 @@ impl fmt::Display for Ref {
 impl FromStr for Ref {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        let bad = || format!("not a ref (exec/N, exec/N#SEQ, petition/N, log/N): {s:?}");
+        let bad =
+            || format!("not a ref (exec/N, exec/N#SEQ, petition/N, log/N, proposal/N): {s:?}");
         let (kind, rest) = s.split_once('/').ok_or_else(bad)?;
         match kind {
             "exec" => match rest.split_once('#') {
@@ -152,6 +155,7 @@ impl FromStr for Ref {
             },
             "petition" => Ok(Ref::Petition(PetitionId(rest.parse().map_err(|_| bad())?))),
             "log" => Ok(Ref::Log(EntryId(rest.parse().map_err(|_| bad())?))),
+            "proposal" => Ok(Ref::Proposal(ProposalId(rest.parse().map_err(|_| bad())?))),
             _ => Err(bad()),
         }
     }
@@ -353,16 +357,13 @@ pub struct SessionEntry {
     pub at: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct NewProposal {
-    pub execution: ExecutionId,
-    pub seq: Seq,
-    pub target: String,
-    pub change: Value,
-    pub rationale: String,
-    /// Charter article 1 applies: the change touches Philosophy or the Vision.
-    pub sovereign: bool,
-}
+// Who wrote a change to the Canon (Canon.tla `Authors`). `human`: the sovereign, in their own words.
+string_enum!(ProposalAuthor { Crew = "crew", Captain = "captain", Human = "human" });
+
+string_enum!(Verdict { Approved = "approved", Rejected = "rejected" });
+
+// Who decided about a proposal (Canon.tla `Approve`).
+string_enum!(Decider { Captain = "captain", Human = "human" });
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewDispatch {

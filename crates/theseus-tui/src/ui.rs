@@ -5,6 +5,7 @@
 //! chosen but not under the cursor sits on the surface colour.
 
 mod chat;
+mod proposals;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -434,12 +435,11 @@ impl Tui {
         if running > 0 {
             state.push(span(format!("{} {running} running", self.oars()), s.dim));
         }
-        let open = self.snap.open_petitions().count();
+        let open = self.snap.needs_you();
         if open > 0 {
-            let new = self
-                .snap
-                .open_petitions()
-                .any(|p| self.mark(Fresh::Petition(p.id)).is_some());
+            let asked = self.snap.open_petitions().map(|p| Fresh::Petition(p.id));
+            let proposed = self.snap.proposals.iter().map(|p| Fresh::Proposal(p.id));
+            let new = asked.chain(proposed).any(|f| self.mark(f).is_some());
             if running > 0 {
                 state.push(span("   ", s.base));
             }
@@ -878,7 +878,21 @@ impl Tui {
     /// What needs you first, each petition a card: the whole question, then the keys that
     /// answer it. Then the executions, each led by its work.
     fn deck_view(&self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let lw = (area.width * 3 / 5).max(40).min(area.width);
+        let keys = self.deck_rows();
+        let sel = self
+            .deck
+            .filter(|k| keys.contains(k))
+            .or_else(|| keys.first().copied());
+        if self.proposal_page(buf, area, sel, s) {
+            return;
+        }
+        // a change to the World is read in the right pane, so it gets the room
+        let lw = match sel {
+            Some(DeckKey::Proposal(_)) if self.proposals.page.get() => area.width,
+            Some(DeckKey::Proposal(_)) => (area.width * 2 / 5).min(60),
+            _ => (area.width * 3 / 5).max(40),
+        }
+        .min(area.width);
         let left = Rect { width: lw, ..area };
         let right = Rect {
             x: area.x + lw + 3,
@@ -886,11 +900,6 @@ impl Tui {
             ..area
         };
         divider(buf, area, area.x + lw + 1, s);
-        let keys = self.deck_rows();
-        let sel = self
-            .deck
-            .filter(|k| keys.contains(k))
-            .or_else(|| keys.first().copied());
         let w = usize::from(lw);
         let mut rows: Vec<Row> = Vec::new();
         let open: Vec<_> = self.snap.open_petitions().collect();
@@ -904,11 +913,12 @@ impl Tui {
                     .find(|p| p.id == *id && p.answer.is_some())
             })
             .collect();
-        if !open.is_empty() {
+        let needs = self.snap.needs_you();
+        if needs > 0 {
             rows.push((
                 Line::from(vec![
                     span("Needs you ", s.bold),
-                    span(open.len().to_string(), s.dim),
+                    span(needs.to_string(), s.dim),
                 ]),
                 false,
             ));
@@ -943,6 +953,7 @@ impl Tui {
                 rows.push((Line::from(line), false));
             }
         }
+        self.proposal_cards(&mut rows, sel, w, s);
         for p in &receipts {
             let text = format!(
                 "answered “{}” · {}",
@@ -957,7 +968,10 @@ impl Tui {
                 false,
             ));
         }
-        if !open.is_empty() || !receipts.is_empty() {
+        let decided = self.proposal_receipts(w, s);
+        let past = receipts.len() + decided.len();
+        rows.extend(decided);
+        if needs > 0 || past > 0 {
             rows.push((Line::default(), false));
         }
         if self.snap.execs.is_empty() {
@@ -980,10 +994,14 @@ impl Tui {
                     .map(|l| (l, here)),
             );
         }
+        if matches!(sel, Some(DeckKey::Proposal(_))) {
+            proposals::keep_choices(&mut rows, usize::from(left.height));
+        }
         list(buf, left, &rows, self.cursor(s), s);
         let rw = usize::from(right.width);
         let out = match sel {
             Some(DeckKey::Petition(p)) => self.petition_pane(p, rw, s),
+            Some(DeckKey::Proposal(p)) => return self.proposal_pane(buf, right, p, s),
             Some(DeckKey::Exec(e)) => why_rows(
                 &why::chain(self.reader.conn(), &self.bundle, &Cite::Ref(Ref::Exec(e))),
                 "",
@@ -1426,6 +1444,11 @@ impl Tui {
                 Prompt::Answer(_) => {
                     &[("Enter", "send · an answer is final"), ("Esc", "set aside")]
                 }
+                Prompt::Decide(_) => &[
+                    ("Enter", "send · a decision is final"),
+                    ("PgUp PgDn", "read"),
+                    ("Esc", "set aside"),
+                ],
                 Prompt::Correct(_) => &[
                     ("Enter", "append a correction · the entry stays as written"),
                     ("Esc", "set aside"),
@@ -1448,7 +1471,7 @@ impl Tui {
                 if self.chat.rows > self.chat.height {
                     out.extend(pairs(&[("↑↓", "scroll")]));
                 }
-                if self.snap.open_petitions().next().is_some() {
+                if self.snap.needs_you() > 0 {
                     out.extend(pairs(&[("F4", "answer ⚑")]));
                 }
                 out
@@ -1490,6 +1513,7 @@ impl Tui {
                         };
                         pairs(&[("↑↓", "move"), ("←→", "answer"), ("Enter", enter)])
                     }
+                    Some(DeckKey::Proposal(p)) => self.proposal_keys(p),
                     Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move")]),
                     None => Vec::new(),
                 }

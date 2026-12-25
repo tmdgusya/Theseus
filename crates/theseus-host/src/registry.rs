@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 use theseus_canon::Canon;
-use theseus_ledger::{Execution, Grade, Ledger, Seq};
+use theseus_ledger::{Execution, Grade, Ledger, ProposalAuthor, Seq};
 use theseus_script::ScriptError;
 
 use crate::effects;
@@ -18,6 +18,8 @@ pub struct Call<'a> {
     pub canon: Option<&'a Canon>,
     pub execution: &'a Execution,
     pub seq: Seq,
+    /// Whose words a `canon.propose` carries.
+    pub author: ProposalAuthor,
 }
 
 pub type Handler = fn(&Call<'_>, &[Value]) -> Result<Value, ScriptError>;
@@ -259,7 +261,7 @@ const PREAMBLE: &str = "\
 // Theseus host API. Every call is journaled; the comment after each function is its effect grade.
 // pure: a read. safe: idempotent. once: never repeated after a crash; you get an `Interrupted` error
 // instead and decide. park: the execution waits for the sovereign.
-type Ref = string; // \"exec/12\", \"exec/12#3\", \"petition/4\", \"log/7\"
+type Ref = string; // \"exec/12\", \"exec/12#3\", \"petition/4\", \"log/7\", \"proposal/2\"
 type EntryId = number;
 // Log text may hold `{ref.field}` placeholders, e.g. `{exec/12.status}`; the engine fills them from
 // the cited record (the ref must be cited). Never type a number or id you could cite instead.

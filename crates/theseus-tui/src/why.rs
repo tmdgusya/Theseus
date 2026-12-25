@@ -7,7 +7,10 @@ use std::collections::BTreeSet;
 use rusqlite::Connection;
 use serde_json::Value;
 use theseus_canon::{Bundle, Concept, ThreadEnd};
-use theseus_ledger::{Cap, ExecutionId, Measure, Origin, Overrun, Ref, RunId, Seq, Spend, SpendOf};
+use theseus_ledger::{
+    Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId, Seq,
+    Spend, SpendOf, Verdict,
+};
 
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
 use crate::talk;
@@ -158,6 +161,25 @@ impl Why<'_> {
                 );
                 self.execution(p.execution, Some(p.seq), depth + 1);
             }
+            Ref::Proposal(id) => {
+                let found = |c| theseus_ledger::proposal(c, id).ok().flatten();
+                let Some(p) = self.conn.and_then(found) else {
+                    return self.push(
+                        depth,
+                        Mark::Broken,
+                        "",
+                        format!("{id} — not in this ledger"),
+                    );
+                };
+                self.proposal(&p, depth);
+                self.push(
+                    depth,
+                    Mark::Hop,
+                    "",
+                    format!("proposed by {}#{}", p.execution, p.seq),
+                );
+                self.execution(p.execution, Some(p.seq), depth + 1);
+            }
             Ref::Log(id) => {
                 if !self.seen.insert(id.to_string()) {
                     return self.push(depth, Mark::Head, "", format!("{id} (above)"));
@@ -200,6 +222,41 @@ impl Why<'_> {
                     self.cite(c, depth + 1);
                 }
             }
+        }
+    }
+
+    /// A proposed change: what it asks for, what was decided, and how that went.
+    fn proposal(&mut self, p: &Proposal, depth: u16) {
+        let stands = match (&p.decision, &p.inscription) {
+            (None, _) => "needs you",
+            (Some(d), _) if d.verdict == Verdict::Rejected => "rejected",
+            (_, Some((Inscription::Applied { .. }, _))) => "in the World",
+            (_, Some((Inscription::Refused(_), _))) => "approved, then refused",
+            _ => "approved, not in the World yet",
+        };
+        let head = format!("{} · {} {} · {stands}", p.id, p.op(), p.target);
+        self.push(depth, Mark::Head, "", head);
+        self.push(depth, Mark::Field, "because", p.rationale.clone());
+        if let Some(d) = &p.decision {
+            let by = match d.by {
+                Decider::Human => "you",
+                Decider::Captain => "the Captain",
+            };
+            let why = d
+                .reason
+                .as_ref()
+                .map_or(String::new(), |r| format!(": {r}"));
+            let said = format!("{} by {by} {}{why}", d.verdict, clock(&d.at));
+            self.push(depth, Mark::Field, "decided", said);
+        }
+        match &p.inscription {
+            Some((Inscription::Applied { commit }, _)) => {
+                self.push(depth, Mark::Field, "commit", commit.clone());
+            }
+            Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => {
+                self.push(depth, Mark::Field, "stopped", why.clone());
+            }
+            _ => {}
         }
     }
 

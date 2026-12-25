@@ -3,6 +3,7 @@ mod helm;
 mod keep;
 mod logbook;
 mod print;
+mod proposals;
 mod ship;
 mod why;
 
@@ -167,7 +168,22 @@ enum Command {
     Answer { petition: String, text: String },
     /// List the petitions waiting for the sovereign.
     Petitions,
-    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N or log/N; or a plank
+    /// List the changes to the World that crews propose and that wait for you.
+    Proposals,
+    /// Approve a proposed change: it is written into the World and committed. Run it again for a
+    /// change that is approved and could not be written.
+    Approve {
+        /// proposal/N
+        proposal: String,
+    },
+    /// Turn a proposed change down. Nothing in the World changes.
+    Reject {
+        /// proposal/N
+        proposal: String,
+        /// Why, for whoever proposed it.
+        reason: Vec<String>,
+    },
+    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N, log/N or proposal/N; or a plank
     /// the night applied, `<plank>@v<N>` (such as procedure/guard@v1), back to the waking runs
     /// that motivated it.
     Why { target: String },
@@ -413,6 +429,16 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             return Ok(ExitCode::from(2));
         }
     };
+    match &command {
+        Command::Proposals => {
+            print!("{}", proposals::list(&cli.db)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Approve { .. } | Command::Reject { .. } if !cli.db.exists() => {
+            return Err("nothing was proposed yet: there is no ledger here".into());
+        }
+        _ => {}
+    }
     if let Some(dir) = cli.db.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -444,6 +470,11 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         crash: CrashAt::from_env()?,
         counts: BTreeMap::new(),
     }));
+    let desk = proposals::Desk {
+        db: &cli.db,
+        world: &cli.world,
+        sink: &sink,
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -629,9 +660,19 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             }
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
+            desk.resume_goals(&mut engine)?;
             for id in engine.ledger.resumable()? {
                 if engine.ledger.run_of(id)?.is_none() {
                     print(id, engine.run(id)?);
+                }
+            }
+            for said in desk.finish() {
+                match said {
+                    Ok(said) => println!("{said}"),
+                    Err(said) => {
+                        eprintln!("theseus: {said}");
+                        code = ExitCode::FAILURE;
+                    }
                 }
             }
             Ok(code)
@@ -676,6 +717,17 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     p.id, p.execution, p.seq, p.question
                 );
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Proposals => unreachable!("answered above, before a ledger is made"),
+        Command::Approve { proposal } => {
+            let id = proposals::parse_id(&proposal)?;
+            println!("{}", desk.approve(id)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Reject { proposal, reason } => {
+            let id = proposals::parse_id(&proposal)?;
+            println!("{}", desk.decide(id, "reject", &reason.join(" "))?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Why { target } => {

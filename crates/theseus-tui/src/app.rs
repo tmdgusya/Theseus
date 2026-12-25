@@ -9,10 +9,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
-use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
+use theseus_ledger::{EntryId, ExecutionId, PetitionId, ProposalId, Ref, TaskId};
 
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::model::{self, Node, WatchGroup, WorldRow};
+use crate::proposals::ProposalSel;
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
 use crate::why;
 use crate::{Bridge, Reply, Speaking, TuiOptions};
@@ -54,6 +55,8 @@ pub(crate) enum Prompt {
     /// Talking a petition over, which leaves it open.
     Discuss(PetitionId),
     Answer(PetitionId),
+    /// Deciding a change to the World.
+    Decide(ProposalId),
     Correct(EntryId),
 }
 
@@ -80,6 +83,8 @@ pub(crate) enum Choice {
     Later(TaskId),
     Answer(PetitionId),
     Discuss(PetitionId),
+    /// Going to a change to the World that waits, on the Deck.
+    Review(ProposalId),
 }
 
 /// Offers with a choice in the conversation: the newest. `/start` takes any.
@@ -111,6 +116,7 @@ pub(crate) struct WorldSel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeckKey {
     Petition(PetitionId),
+    Proposal(ProposalId),
     Exec(ExecutionId),
 }
 
@@ -121,6 +127,7 @@ pub(crate) enum Fresh {
     Entry(EntryId),
     Exec(ExecutionId),
     Petition(PetitionId),
+    Proposal(ProposalId),
 }
 
 /// How long an arrival mark takes to settle, in four steps.
@@ -229,6 +236,7 @@ pub struct Tui {
     pub(crate) answer: usize,
     /// Petitions answered from this Deck: they stay as receipts until the Deck is left.
     pub(crate) answered: Vec<PetitionId>,
+    pub(crate) proposals: ProposalSel,
     /// What was typed for each prompt and set aside with Esc.
     pub(crate) drafts: BTreeMap<Prompt, String>,
     pub(crate) log: LogSel,
@@ -284,6 +292,7 @@ impl Tui {
             deck_open: None,
             answer: 0,
             answered: Vec::new(),
+            proposals: ProposalSel::default(),
             drafts: BTreeMap::new(),
             log: LogSel::default(),
         };
@@ -343,6 +352,10 @@ impl Tui {
     fn all_commands(&self) -> Vec<(&'static str, &'static str)> {
         let mut all = vec![("/why ", "Show the reason behind something, such as exec/4")];
         all.extend(self.bridge.commands());
+        all.push((
+            "/proposals",
+            "Look at the changes to the World that wait for you",
+        ));
         all.push(("/help", "Say what you can do here"));
         all
     }
@@ -517,6 +530,11 @@ impl Tui {
         for p in snap.open_petitions().filter(|p| !asked.contains(&p.id)) {
             fresh.push(Fresh::Petition(p.id));
         }
+        for p in &snap.proposals {
+            if !old.proposals.iter().any(|o| o.id == p.id) {
+                fresh.push(Fresh::Proposal(p.id));
+            }
+        }
         for f in fresh {
             self.fresh.insert(f, now);
         }
@@ -614,6 +632,7 @@ impl Tui {
         }
         if view != View::Deck {
             self.answered.clear();
+            self.proposals.decided.clear();
         }
     }
 
@@ -742,6 +761,7 @@ impl Tui {
         for p in self.snap.open_petitions() {
             out.extend([Choice::Answer(p.id), Choice::Discuss(p.id)]);
         }
+        out.extend(self.snap.proposals.first().map(|p| Choice::Review(p.id)));
         out
     }
 
@@ -754,6 +774,11 @@ impl Tui {
                 self.deck_to(DeckKey::Petition(p));
                 return;
             }
+            Choice::Review(p) => {
+                self.go(View::Deck);
+                self.deck_to(DeckKey::Proposal(p));
+                return;
+            }
             Choice::Discuss(p) => return self.ask(Prompt::Discuss(p), None),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
@@ -764,7 +789,7 @@ impl Tui {
     }
 
     /// Opens the box on `prompt`: with `prefill`, else with what was set aside for it.
-    fn ask(&mut self, prompt: Prompt, prefill: Option<&str>) {
+    pub(crate) fn ask(&mut self, prompt: Prompt, prefill: Option<&str>) {
         self.stash();
         let c = &mut self.console;
         c.prompt = prompt;
@@ -828,6 +853,9 @@ impl Tui {
             KeyCode::End => c.cursor = c.input.chars().count(),
             KeyCode::Up if listed > 0 => self.command = self.command.saturating_sub(1),
             KeyCode::Down if listed > 0 => self.command = (self.command + 1).min(listed - 1),
+            KeyCode::PageUp | KeyCode::PageDown if matches!(c.prompt, Prompt::Decide(_)) => {
+                self.scroll_proposal(k.code);
+            }
             // reading on while a message is half written
             KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
                 if c.prompt == Prompt::Say && !home =>
@@ -857,6 +885,10 @@ impl Tui {
             return;
         }
         let prompt = self.console.prompt;
+        let stood = match prompt {
+            Prompt::Decide(p) => self.standing(p),
+            _ => None,
+        };
         let reply = match prompt {
             Prompt::Say => {
                 let home = self.at_home();
@@ -873,9 +905,15 @@ impl Tui {
             }
             Prompt::Discuss(p) => self.bridge.discuss(p, &text),
             Prompt::Answer(p) => self.bridge.answer_petition(p, &text),
+            Prompt::Decide(p) => self.bridge.decide_proposal(p, &text),
             Prompt::Correct(e) => self.bridge.request_correction(e, &text),
         };
-        let sent = reply.is_ok();
+        let mut sent = reply.is_ok();
+        if let Prompt::Decide(p) = prompt {
+            // an approval may stand although the change did not reach the World
+            self.refresh();
+            sent |= self.standing(p) != stood;
+        }
         let talk = matches!(prompt, Prompt::Say | Prompt::Discuss(_));
         if !talk {
             self.notice = match &reply {
@@ -906,6 +944,7 @@ impl Tui {
                     self.deck = Some(DeckKey::Exec(e));
                 }
             }
+            Prompt::Decide(p) => self.decided(p),
             Prompt::Correct(e) => {
                 let fix = self.snap.log.iter().rev().find(|x| x.corrects == Some(e));
                 if let Some(fix) = fix {
@@ -938,8 +977,10 @@ impl Tui {
     /// `/why` the TUI answers itself, by going to the record, and `/help` too; every other line
     /// goes to the bridge.
     fn say(&mut self, line: &str) -> Reply {
-        if line == "/help" {
-            return Ok(self.help());
+        match line {
+            "/help" => return Ok(self.help()),
+            "/proposals" => return self.first_proposal(),
+            _ => {}
         }
         match line.strip_prefix("/why") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => self.why(rest.trim()),
@@ -971,7 +1012,7 @@ impl Tui {
     /// chain, a logbook entry (or the Captain's decision on an answered petition) in the Log with
     /// its first citation unfolded, a Task on the Thread, a concept in the World.
     fn why(&mut self, target: &str) -> Reply {
-        let usage = "/why <exec/N | petition/N | log/N | task/N | concept>";
+        let usage = "/why <exec/N | petition/N | proposal/N | log/N | task/N | concept>";
         if target.is_empty() {
             return Err(usage.into());
         }
@@ -1003,6 +1044,7 @@ impl Tui {
                     self.show_entry(entry, k);
                 }
             }
+            Cite::Ref(Ref::Proposal(id)) => self.why_proposal(id)?,
             Cite::Ref(Ref::Log(id)) => {
                 if !self.snap.log.iter().any(|e| e.id == id) {
                     return Err(format!("{id} is not in the logbook"));
@@ -1031,7 +1073,7 @@ impl Tui {
     }
 
     /// The Log at `id`, in its watch, with its citation `cite` unfolded.
-    fn show_entry(&mut self, id: EntryId, cite: usize) {
+    pub(crate) fn show_entry(&mut self, id: EntryId, cite: usize) {
         let Some(e) = self.snap.log.iter().find(|e| e.id == id) else {
             return;
         };
@@ -1186,6 +1228,7 @@ impl Tui {
     pub(crate) fn deck_rows(&self) -> Vec<DeckKey> {
         let petitions = self.snap.open_petitions().map(|p| DeckKey::Petition(p.id));
         petitions
+            .chain(self.snap.proposals.iter().map(|p| DeckKey::Proposal(p.id)))
             .chain(self.snap.execs.iter().map(|e| DeckKey::Exec(e.id)))
             .collect()
     }
@@ -1201,12 +1244,12 @@ impl Tui {
         let i = rows.iter().position(|r| Some(*r) == self.deck).unwrap_or(0);
         // the answer under the cursor belongs to the petition under the cursor
         if self.deck != Some(rows[i]) {
-            self.deck = Some(rows[i]);
-            self.answer = 0;
+            self.deck_to(rows[i]);
         }
         match (k.code, rows[i]) {
             (KeyCode::Up, _) => self.deck_to(rows[i.saturating_sub(1)]),
             (KeyCode::Down, _) => self.deck_to(rows[(i + 1).min(rows.len() - 1)]),
+            (code, DeckKey::Proposal(p)) => self.proposal_key(p, code),
             (KeyCode::Left, DeckKey::Petition(_)) => self.answer = self.answer.saturating_sub(1),
             (KeyCode::Right, DeckKey::Petition(_)) => {
                 self.answer = (self.answer + 1).min(ANSWERS.len() - 1);
@@ -1232,9 +1275,10 @@ impl Tui {
         }
     }
 
-    fn deck_to(&mut self, key: DeckKey) {
+    pub(crate) fn deck_to(&mut self, key: DeckKey) {
         if self.deck != Some(key) {
             self.deck = Some(key);
+            self.proposals.scroll = 0;
             self.answer = 0;
         }
     }

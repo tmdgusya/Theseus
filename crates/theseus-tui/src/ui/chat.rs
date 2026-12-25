@@ -144,7 +144,7 @@ impl Tui {
             0,
             &Line::from(span("I'm Theseus. What shall we work on?", s.bold)),
         );
-        let open = self.snap.open_petitions().count();
+        let open = self.snap.needs_you();
         let second = if open > 0 {
             Line::from(vec![
                 span(format!("⚑ {open} {}", needs(open)), s.red),
@@ -442,6 +442,13 @@ impl Tui {
             out.push(self.choice_row(&choices, s));
             out.push(bare(s));
         }
+        if let Some(p) = self.snap.proposals.first() {
+            let text = self.proposals_line(p);
+            block(&mut out, span("⚑", s.red), &text, s.bold, w, s);
+            let look = [(Choice::Review(p.id), "Look at it")];
+            out.push(self.choice_row(&look, s));
+            out.push(bare(s));
+        }
         out
     }
 
@@ -533,6 +540,7 @@ impl Tui {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
             Prompt::Discuss(p) => (format!(" Talk {p} over "), s.bold),
             Prompt::Answer(p) => (format!(" ⚑ Your answer to {p} "), s.red),
+            Prompt::Decide(p) => (format!(" ⚑ Your decision on {p} "), s.red),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log
@@ -573,6 +581,7 @@ impl Tui {
                 Prompt::Say => "Type a message, or / for commands".to_owned(),
                 Prompt::Discuss(_) => "Ask about it, or say what you think".to_owned(),
                 Prompt::Answer(_) => "Type your answer".to_owned(),
+                Prompt::Decide(_) => "approve, or reject and say why".to_owned(),
                 Prompt::Correct(_) => "What should it say?".to_owned(),
             };
             let aside = self.drafts.keys().filter(|p| **p != Prompt::Say).count();

@@ -4,6 +4,7 @@
 //! knows the write is durable (WAL, `synchronous = FULL`). Append-only rules live in the schema
 //! as triggers.
 
+mod proposals;
 mod spend;
 mod talk;
 mod types;
@@ -11,20 +12,24 @@ mod types;
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use proposals::*;
 pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
+    include_str!("schema_v6.sql"),
 ];
 
 #[derive(Debug)]
@@ -94,6 +99,17 @@ impl Ledger {
         }
         tx.commit()?;
         Ok(ledger)
+    }
+
+    /// The ledger at `path` for reading only, or `None` when there is none yet. Nothing is created
+    /// and nothing is migrated, so on an older ledger only what allows for one can be read.
+    pub fn open_existing(path: &Path) -> Result<Option<Ledger>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        Ok(Some(Ledger { conn }))
     }
 
     /// A transaction that holds the write lock from its first statement. Crew runs write one
@@ -403,7 +419,8 @@ impl Ledger {
     /// The origin of the record a ref points at, or `None` if the ref points at nothing. An
     /// execution's calls have its origin. A petition has its asker's origin while it is an open
     /// question; once the sovereign answers, it is the Captain's decision, `Waking` whoever asked
-    /// (Logbook.tla `DreamMarked`: a dream's question does not mark the answer as a dream). A log
+    /// (Logbook.tla `DreamMarked`: a dream's question does not mark the answer as a dream). A
+    /// proposal is the same: a dream's until it is decided, then the decision's. A log
     /// entry has the origin its dream mark says.
     pub fn origin_of(&self, r: &Ref) -> Result<Option<Origin>> {
         let (sql, a, b) = match *r {
@@ -421,6 +438,14 @@ impl Ledger {
             Ref::Petition(id) => (
                 "SELECT CASE WHEN p.answer IS NULL THEN e.origin ELSE 'waking' END
                  FROM petitions p JOIN executions e ON e.id = p.execution_id
+                 WHERE p.id = ?1 AND ?2 = 0",
+                id.0,
+                0,
+            ),
+            Ref::Proposal(id) => (
+                "SELECT CASE WHEN d.proposal IS NULL THEN e.origin ELSE 'waking' END
+                 FROM proposals p JOIN executions e ON e.id = p.execution_id
+                 LEFT JOIN proposal_decisions d ON d.proposal = p.id
                  WHERE p.id = ?1 AND ?2 = 0",
                 id.0,
                 0,
@@ -495,6 +520,31 @@ impl Ledger {
                     "question": p.question,
                     "answer": p.answer,
                     "answered_at": p.answered_at,
+                })
+            }
+            Ref::Proposal(id) => {
+                let p = self.proposal(id)?;
+                let d = p.decision.as_ref();
+                json!({
+                    "id": id.to_string(),
+                    "execution": p.execution.to_string(),
+                    "seq": p.seq,
+                    "op": p.op(),
+                    "target": p.target,
+                    "rationale": p.rationale,
+                    "author": p.author.as_str(),
+                    "sovereign": p.sovereign,
+                    "verdict": d.map(|d| d.verdict.as_str()),
+                    "decided_by": d.map(|d| d.by.as_str()),
+                    "reason": d.and_then(|d| d.reason.clone()),
+                    "commit": match &p.inscription {
+                        Some((Inscription::Applied { commit }, _)) => Some(commit),
+                        _ => None,
+                    },
+                    "error": match &p.inscription {
+                        Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => Some(why),
+                        _ => None,
+                    },
                 })
             }
             Ref::Log(id) => {
@@ -791,30 +841,6 @@ impl Ledger {
             )
             .optional()?
             .transpose()
-    }
-
-    // ── proposals ───────────────────────────────────────────────────────────────
-
-    /// Idempotent per `(execution, seq)`: a repeated call returns the first proposal's id.
-    pub fn record_proposal(&self, p: &NewProposal) -> Result<ProposalId> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO proposals (execution_id, seq, target, change, rationale, sovereign)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                p.execution.0,
-                p.seq,
-                p.target,
-                p.change.to_string(),
-                p.rationale,
-                p.sovereign
-            ],
-        )?;
-        let id = self.conn.query_row(
-            "SELECT id FROM proposals WHERE execution_id = ?1 AND seq = ?2",
-            params![p.execution.0, p.seq],
-            |r| r.get(0),
-        )?;
-        Ok(ProposalId(id))
     }
 }
 

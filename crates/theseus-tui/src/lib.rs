@@ -25,6 +25,7 @@
 mod app;
 pub mod art;
 mod model;
+mod proposals;
 mod reader;
 mod talk;
 mod ui;
@@ -38,7 +39,7 @@ use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
-use theseus_ledger::{EntryId, PetitionId, TaskId};
+use theseus_ledger::{EntryId, PetitionId, ProposalId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
@@ -88,6 +89,11 @@ pub trait Bridge {
     }
     /// The sovereign answers an open petition.
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;
+    /// The sovereign decides a change a crew proposes: `approve`, `reject`, `reject <why>`, or
+    /// `try again` for one that is approved and did not reach the World.
+    fn decide_proposal(&mut self, _proposal: ProposalId, _answer: &str) -> Reply {
+        Err("nothing decides proposals here".into())
+    }
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
     /// engine appends a correction that points back at `entry`. It is never signed by the Captain
     /// (Logbook.tla: a correction is a crew entry, and the Captain signs only decisions).

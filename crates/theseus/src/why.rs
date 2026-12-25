@@ -16,6 +16,7 @@ use theseus_host::ledger::{ExecutionId, JournalState, Ledger, Ref, Run, SpendOf,
 
 use crate::budget;
 use crate::print::short_model;
+use crate::proposals;
 
 pub fn why(ledger: &Ledger, db: &Path, world: &Path, target: Ref) -> Result<String, Failure> {
     let mut w = Why {
@@ -78,6 +79,19 @@ impl Why<'_> {
                 self.execution(p.execution, Some(p.seq), depth + 1)
             }
             Ref::Log(id) => self.log(id, depth),
+            Ref::Proposal(id) => {
+                let p = self.ledger.proposal(id).map_err(err)?;
+                self.line(depth, proposals::headline(&p));
+                for (name, value) in proposals::facts(&p) {
+                    self.field(depth, name, value);
+                }
+                if depth == 0 {
+                    let diff = proposals::diff(&p).map_err(Failure)?;
+                    self.field(depth, "diff", format!("\n{diff}"));
+                }
+                self.line(depth, format!("◀ proposed by {}#{}", p.execution, p.seq));
+                self.execution(p.execution, Some(p.seq), depth + 1)
+            }
         }
     }
 

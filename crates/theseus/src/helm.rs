@@ -26,12 +26,15 @@ use theseus_ai::StreamEvent;
 use theseus_crew::talk::{self, Talker};
 use theseus_crew::{CancellationToken, CrewEvent, DispatchOptions, Observer, Order, Setup, Signal};
 use theseus_dream::Order as DreamOrder;
-use theseus_host::ledger::{Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId};
+use theseus_host::ledger::{
+    Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, ProposalId, TaskId,
+};
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{Bridge, Reply, Speaking};
 
 use crate::keep::{self, Kept, Ship};
+use crate::proposals::{self, Desk};
 use crate::{Shared, exit_code, lock, logbook, print};
 
 /// Who signs what the engine runs at the operator's word outside any run: the scripts of `theseus
@@ -44,6 +47,15 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "/task ",
         "Give a crew a task now, without talking it through",
+    ),
+    ("/goal ", "Set a goal for the work to serve"),
+    (
+        "/approve ",
+        "Say yes to a change to the World, such as proposal/3",
+    ),
+    (
+        "/reject ",
+        "Say no to one, with why if you like: proposal/3 too long",
     ),
     ("/start ", "Start a task Theseus offered, such as task/4"),
     ("/later ", "Not yet: leave an offered task for later"),
@@ -126,6 +138,10 @@ enum Said<'a> {
     Words(&'a str),
     /// `/task`: straight to a crew.
     Goal(&'a str),
+    /// `/goal`: a Goal in the World, in the sovereign's own words.
+    SetGoal(&'a str),
+    /// `/approve proposal/N` and `/reject proposal/N why`: the verb, and the words after it.
+    Review(ProposalId, &'a str, &'a str),
     /// `/start` and `/later` (`false`).
     Decide(TaskId, bool),
     Stop,
@@ -147,6 +163,14 @@ impl Said<'_> {
             && !goal.is_empty()
         {
             return Said::Goal(goal);
+        }
+        if let Some(goal) = command.strip_prefix("goal ").map(str::trim)
+            && !goal.is_empty()
+        {
+            return Said::SetGoal(goal);
+        }
+        if let Some((proposal, verb, words)) = proposals::typed(command) {
+            return Said::Review(proposal, verb, words);
         }
         match command.split_whitespace().collect::<Vec<_>>().as_slice() {
             [verb @ ("start" | "later"), task] => {
@@ -382,9 +406,23 @@ impl Helm {
         });
     }
 
+    /// Carries out what was decided about proposals and an earlier process did not get to, on a
+    /// thread of its own.
+    fn finish_proposals(&self) {
+        let ctx = self.ctx.clone();
+        let aboard = Aboard::new(&self.aboard);
+        thread::spawn(move || {
+            let _aboard = aboard;
+            for said in ctx.desk().finish() {
+                ctx.tell(said);
+            }
+        });
+    }
+
     /// Takes up what an earlier process left: messages without an answer, and work the sovereign
     /// started that no crew took up.
     pub fn take_up(self) -> Helm {
+        self.finish_proposals();
         let ready = || -> Result<(bool, Vec<TaskId>), String> {
             let ledger = self.ctx.ledger()?;
             let ashore = talk::left_ashore(&self.ctx.setup).map_err(text)?;
@@ -472,6 +510,14 @@ impl Helm {
 }
 
 impl Context {
+    fn desk(&self) -> Desk<'_> {
+        Desk {
+            db: &self.setup.db,
+            world: &self.world,
+            sink: &self.sink,
+        }
+    }
+
     fn ledger(&self) -> Result<Ledger, String> {
         Ledger::open(&self.setup.db).map_err(text)
     }
@@ -672,6 +718,8 @@ impl Bridge for Helm {
                 .map(|_| String::new())
                 .map_err(text),
             Said::Goal(goal) => Ok(self.go(Voyage::Start(self.order(goal)))),
+            Said::Review(proposal, verb, words) => self.ctx.desk().decide(proposal, verb, words),
+            Said::SetGoal(words) => self.ctx.desk().goal(words),
             Said::Dispatch => Ok(self.go(Voyage::Dispatch)),
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
@@ -727,6 +775,11 @@ impl Bridge for Helm {
             }
             None => format!("{petition} answered; {then}"),
         })
+    }
+
+    fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
+        self.heard();
+        self.ctx.desk().answer(proposal, answer)
     }
 
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
@@ -1108,6 +1161,84 @@ mod tests {
         let refused = helm.request_correction(EntryId(99), "nothing").unwrap_err();
         assert!(refused.contains("log/99"), "{refused}");
         assert_eq!(l.logbook(None).unwrap().len(), 4);
+    }
+
+    /// `/goal` is the sovereign's own word: a Goal in the World at once, in their name. A crew's
+    /// change waits for them, and the bridge takes their decision on it.
+    #[test]
+    fn a_goal_is_set_and_a_proposed_change_is_decided_from_the_bridge() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Autonomy::L2);
+        let said = helm.submit("/goal Never lose a note: <again>").unwrap();
+        assert!(
+            said.contains("It is in goals/never-lose-a-note-again.md, commit "),
+            "{said}"
+        );
+        let page = std::fs::read_to_string(d.join("world/goals/never-lose-a-note-again.md"));
+        let page = page.unwrap();
+        for has in [
+            "title: \"Never lose a note: <again>\"",
+            "by: \"human:owner\"",
+            "horizon: epoch",
+            "state: active",
+            "{rel: serves, to: \"../world.md\"}",
+            "Never lose a note: \\<again\\>",
+        ] {
+            assert!(page.contains(has), "{has} not in {page}");
+        }
+        // the same goal twice is two files, never one overwritten
+        let twice = helm.submit("/goal Never lose a note: <again>").unwrap();
+        assert!(
+            twice.contains("goals/never-lose-a-note-again-2.md"),
+            "{twice}"
+        );
+        let l = ledger(d);
+        let own = l.proposal(ProposalId(1)).unwrap();
+        assert_eq!(own.author, theseus_host::ledger::ProposalAuthor::Human);
+        assert!(
+            !own.waits(),
+            "the sovereign is not asked about their own goal"
+        );
+        let log = l.logbook(None).unwrap();
+        assert_eq!(log[0].cites, [Ref::Proposal(ProposalId(1))]);
+        assert!(log[0].signer != CAPTAIN, "{}", log[0].signer);
+
+        let mut engine = helm.ctx.engine().unwrap();
+        engine.grant = Grant::only(["canon.propose"]);
+        let new = |name: &str| {
+            format!(
+                "return await canon.propose({{op: 'create', id: 'goals/{name}.md', text: '---\\ntype: Goal\\ntitle: {name}\\nstatus: draft\\ntheseus:\\n  horizon: epoch\\n  relations:\\n    - {{rel: serves, to: ../world.md}}\\n---\\n\\nx\\n'}}, 'because');"
+            )
+        };
+        for name in ["pears", "plums"] {
+            let launch = Launch {
+                code: new(name),
+                origin: Origin::Waking,
+                role: "scout".into(),
+                model: None,
+                run_id: None,
+            };
+            let id = engine.start(launch).unwrap();
+            engine.run(id).unwrap();
+        }
+        let told = helm.submit("/reject proposal/3 we have no pears");
+        assert_eq!(told.unwrap(), "proposal/3 is rejected. Nothing changed");
+        assert!(!d.join("world/goals/pears.md").exists());
+        let kept = l.proposal(ProposalId(3)).unwrap().decision.unwrap();
+        assert_eq!(kept.reason.as_deref(), Some("we have no pears"));
+        let twice = helm.submit("/approve proposal/3").unwrap_err();
+        assert_eq!(twice, "proposal/3 is already rejected");
+
+        let but = helm.decide_proposal(ProposalId(4), "approve but shorter");
+        assert!(but.unwrap_err().contains("reject it and say why"));
+        assert!(l.proposal(ProposalId(4)).unwrap().decision.is_none());
+        let told = helm.decide_proposal(ProposalId(4), "approve").unwrap();
+        assert!(
+            told.contains("goals/plums.md is in the World: commit"),
+            "{told}"
+        );
+        assert!(d.join("world/goals/plums.md").exists());
     }
 
     #[test]

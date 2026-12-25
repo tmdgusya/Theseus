@@ -16,7 +16,7 @@ use serde_json::Value;
 use theseus_canon::Canon;
 use theseus_ledger::{
     CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
-    PlankSet, Ref, RunId, Seq, Status, content_hash,
+    PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, content_hash,
 };
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
 
@@ -183,6 +183,9 @@ pub struct Engine {
     /// Planks the caller stamps on every execution it starts (binary sha, model, role), beside
     /// the ones the engine stamps itself.
     pub planks: PlankSet,
+    /// Whose words a `canon.propose` carries: a crew's, unless the caller runs a script that only
+    /// passes on what the sovereign said.
+    pub author: ProposalAuthor,
     subscribers: Vec<Subscriber>,
 }
 
@@ -196,6 +199,7 @@ impl Engine {
             runtime: Box::new(QuickJs),
             canon: None,
             planks: PlankSet::default(),
+            author: ProposalAuthor::Crew,
             subscribers: Vec::new(),
         }
     }
@@ -269,6 +273,7 @@ impl Engine {
             canon: self.canon.as_deref(),
             policy: self.policy.as_ref(),
             grant: &self.grant,
+            author: self.author,
             subscribers: &mut self.subscribers,
             execution,
             seq: 0,
@@ -402,6 +407,7 @@ struct Pass<'e> {
     canon: Option<&'e Canon>,
     policy: &'e dyn Policy,
     grant: &'e Grant,
+    author: ProposalAuthor,
     subscribers: &'e mut Vec<Subscriber>,
     execution: Execution,
     seq: Seq,
@@ -661,6 +667,7 @@ impl Pass<'_> {
             canon: self.canon,
             execution: &self.execution,
             seq,
+            author: self.author,
         };
         let result = match handler(&call, args) {
             Ok(v) => CallResult::Ok(v),

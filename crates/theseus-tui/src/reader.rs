@@ -10,8 +10,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Ref, RunId, Seq, Spend, SpendOf,
-    Status, TaskId, TaskStatus, Tokens,
+    Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Proposal, Ref, RunId, Seq, Spend,
+    SpendOf, Status, TaskId, TaskStatus, Tokens,
 };
 
 use crate::talk::{self, Conversation};
@@ -201,6 +201,8 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// The Task each execution of a run served, by execution.
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
+    /// The changes to the World that wait for the sovereign, oldest first.
+    pub proposals: Vec<Proposal>,
     /// The conversation opened last.
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
@@ -210,6 +212,10 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn open_petitions(&self) -> impl Iterator<Item = &Petition> {
         self.petitions.iter().filter(|p| p.answer.is_none())
+    }
+    /// How many things wait for the sovereign: questions, and changes to the World.
+    pub fn needs_you(&self) -> usize {
+        self.open_petitions().count() + self.proposals.len()
     }
     pub fn task(&self, id: TaskId) -> Option<&Task> {
         self.tasks.iter().find(|t| t.id == id)
@@ -356,6 +362,10 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             dream: sum(&tx, SpendOf::Day(None), " AND origin = 'dream'")?,
         });
     }
+    snap.proposals = theseus_ledger::waiting(&tx).map_err(|e| match e {
+        theseus_ledger::Error::Sqlite(e) => e,
+        e => rusqlite::Error::ToSqlConversionFailure(Box::new(e)),
+    })?;
     snap.talk = talk::read(&tx)?;
     tx.finish()?;
     Ok(snap)
