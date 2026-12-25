@@ -128,7 +128,7 @@ Just type. Theseus answers, looks things up and offers work, and nothing starts 
 
 - **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands, which do the same.
 - **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
-- **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.
+- **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.
 - **Stop work** with `/stop task/N` or `/stop all`. `Esc` stops only the answer, and what you have read stays.
 - **If Theseus closes while work is under way, that work stops.** Choose Continue when you are back, or type `/resume`.
 - **Read more.** `/read <thing>` reads something Theseus knows, `/history <thing>` shows how it changed, and `/why` tells how work came to be. `/budget` shows today's spend and the limits, `/crew` who does the work.

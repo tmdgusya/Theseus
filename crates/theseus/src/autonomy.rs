@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
@@ -22,6 +23,8 @@ use crate::lock;
 pub struct Standing(Arc<Mutex<State>>);
 
 struct State {
+    /// This bridge's name in the ledger: a standing order covers what its own answers offered.
+    bridge: String,
     mode: Mode,
     /// How it was set and when (local time), to say so. `None`: nobody set one.
     set: Option<(String, String)>,
@@ -42,6 +45,7 @@ impl Standing {
     /// default, which nobody has to have asked for.
     pub fn new(mode: Mode, given: Option<String>) -> Standing {
         let mut state = State {
+            bridge: name(),
             mode,
             set: None,
             session: None,
@@ -87,6 +91,10 @@ impl Standing {
     /// What the sovereign has to hear when the bridge opens; said once.
     pub fn notice(&self) -> Option<String> {
         lock(&self.0).notice.take()
+    }
+
+    pub fn bridge(&self) -> String {
+        lock(&self.0).bridge.clone()
     }
 
     pub fn mode(&self) -> Mode {
@@ -193,13 +201,23 @@ impl State {
                 session: self.session,
                 ..next.clone()
             };
-            let id = ledger.record_mode(&next).map_err(|e| e.to_string())?;
+            let id = ledger
+                .record_mode_in(Some(&self.bridge), &next)
+                .map_err(|e| e.to_string())?;
             self.session.get_or_insert(id);
             self.recorded = Some(id);
             self.waiting.remove(0);
         }
         Ok(())
     }
+}
+
+/// A name no other bridge has or had: its process, when it opened, and which one of that process.
+fn name() -> String {
+    static OPENED: AtomicU64 = AtomicU64::new(0);
+    let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.6fZ");
+    let nth = OPENED.fetch_add(1, Ordering::Relaxed);
+    format!("pid {} at {at} #{nth}", std::process::id())
 }
 
 /// What a mode does, in a line.

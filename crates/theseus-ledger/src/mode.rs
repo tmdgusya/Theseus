@@ -5,8 +5,8 @@
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::{
-    Error, Ledger, MessageId, Mode, ModeChange, ModeChangeId, NewModeChange, Result, TalkKind,
-    TaskId,
+    Error, Ledger, MessageId, Mode, ModeChange, ModeChangeId, NewModeChange, Result, RunId,
+    TalkKind, TaskId,
 };
 
 const COLUMNS: &str = "id, session, was, mode, who, how, at";
@@ -24,21 +24,43 @@ pub struct Start {
 }
 
 impl Ledger {
-    /// Records that the sovereign set the mode; the session's order before it is over.
+    /// Records that the sovereign set the mode; the session's order before it is over. No bridge
+    /// is named, so an order given so covers no offer.
     pub fn record_mode(&self, new: &NewModeChange) -> Result<ModeChangeId> {
+        self.record_mode_in(None, new)
+    }
+
+    /// The same in the bridge named so, whose own answers a standing order covers.
+    pub fn record_mode_in(
+        &self,
+        bridge: Option<&str>,
+        new: &NewModeChange,
+    ) -> Result<ModeChangeId> {
         self.conn.execute(
-            "INSERT INTO mode_changes (session, was, mode, who, how, newest_task, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(id), 0) FROM tasks), ?6)",
+            "INSERT INTO mode_changes (session, was, mode, who, how, newest_task, at, bridge)
+             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT coalesce(max(id), 0) FROM tasks), ?6, ?7)",
             params![
                 new.session.map(|s| s.0),
                 new.was.map(Mode::as_str),
                 new.mode.as_str(),
                 SOVEREIGN,
                 new.how,
-                new.at
+                new.at,
+                bridge
             ],
         )?;
         Ok(ModeChangeId(self.conn.last_insert_rowid()))
+    }
+
+    /// Records who takes up the answer that `run` is an attempt at (Conversation.tla `ReplyStart`,
+    /// `ReplyResume`): a bridge, or `None` for anything else, such as `theseus say`.
+    pub fn record_answerer(&self, run: RunId, bridge: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO answerers (run_id, bridge, newest_task)
+             VALUES (?1, ?2, (SELECT coalesce(max(id), 0) FROM tasks))",
+            params![run.0, bridge],
+        )?;
+        Ok(())
     }
 
     pub fn mode_change(&self, id: ModeChangeId) -> Result<ModeChange> {
@@ -74,12 +96,15 @@ impl Ledger {
             .is_some())
     }
 
-    /// The offers `order` covers and that can start now: made after it, not put off, waiting for
-    /// no other Task. Oldest first.
+    /// The offers `order` covers and that can start now: made after it by an answer of its own
+    /// bridge that is over and was not stopped, not put off, waiting for no other Task. Oldest
+    /// first.
     pub fn covered_offers(&self, order: ModeChangeId) -> Result<Vec<TaskId>> {
         self.task_ids(
             "SELECT t.id FROM tasks t JOIN conversations c ON c.task_id = t.parent
              JOIN standing_orders o ON o.id = ?1 AND t.id > o.newest_task
+             JOIN mode_changes m ON m.id = o.id
+             JOIN offer_givers g ON g.task_id = t.id AND g.bridge = m.bridge
              WHERE t.status = 'proposed'
                AND NOT EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet')
                AND NOT EXISTS (SELECT 1 FROM task_deps d JOIN tasks a ON a.id = d.after
