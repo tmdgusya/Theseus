@@ -611,7 +611,11 @@ fn an_agreement_is_written_and_verified_in_one_commit() {
     );
     for name in ["one", "two", "fact"] {
         let log = read(&root, "log.md");
-        assert_eq!(log.matches(&format!("(goals/{name}.md)")).count(), 1, "{log}");
+        assert_eq!(
+            log.matches(&format!("(goals/{name}.md)")).count(),
+            1,
+            "{log}"
+        );
     }
     // the commit says of each page who wrote it and who vouched for it
     let mut verify = |at: &str, by| canon.verify(&id(at), by).map(|_| ());

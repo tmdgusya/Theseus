@@ -1544,7 +1544,7 @@ impl Tui {
                 pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
             }
             View::Chat if !self.goal_choices().is_empty() => pairs(&[
-                ("←→", "choose"),
+                ("↑↓", "choose"),
                 ("Enter", "pick"),
                 ("Esc", "back"),
                 ("/", "commands"),

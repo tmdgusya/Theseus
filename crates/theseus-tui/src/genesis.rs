@@ -5,7 +5,9 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use theseus_genesis::{Event, Genesis, Line, STARTER, Ship, Stage, place, planks};
+use theseus_genesis::{
+    Answer, Asks, Event, Genesis, Line, STARTER, Ship, Stage, asks, place, planks,
+};
 
 use crate::app::{CAST_OFF, Prompt, Speaker, Tui};
 use crate::connect::Typed;
@@ -34,26 +36,41 @@ pub(crate) const CONNECT: &str = "Connect a model";
 /// The agreement while no model could take the work: it waits for one, and then goes on by itself.
 const CONNECT_FIRST: &str = "Looks right, connect a model and start";
 const TALK: &str = "None, just talking";
+/// What a line of the card can be told, once it is picked.
+const REWORD: &str = "Change the words";
+const WIDEN: &str = "Hold it for all work here from now on";
+const NARROW: &str = "Hold it for this goal only";
+const KEEP: &str = "Leave it as it is";
+/// The card, while what was said since has its place.
+const SHOW: &str = "Show the card";
+/// Words that may answer the question that is open, or may ask something.
+const MEANT: &str = "It is my answer";
+const ASKED: &str = "I am asking you";
 
 /// Why a question is asked, for whoever asks back.
 fn reason(q: Line) -> &'static str {
     match q {
-        Line::Who => "The first user decides what \"good enough\" means.",
+        Line::Who => "Whoever it is for decides what \"good enough\" means.",
         Line::Why => {
             "I check every later step against this, so I can drop work that does not help."
         }
-        Line::Rule => "It lets me settle small choices myself instead of asking you each time.",
+        Line::Rule => "I hold the work to it, and need not ask you about each small choice.",
         Line::Goal => "",
     }
 }
 
-fn suggestions(q: Line) -> &'static [&'static str] {
+fn suggestions(g: &Genesis, q: Line) -> &'static [&'static str] {
     match q {
         Line::Who => &["Just me", "My team", "Other people"],
-        Line::Why => &["It saves time", "It earns money", "I learn something"],
-        Line::Rule => &[
+        Line::Why => &["It saves time", "It earns money", "It makes somebody happy"],
+        // a goal from before was asked what wins
+        Line::Rule if g.project.is_none() => &[
             "Easy to use, over doing more",
             "Doing more, over easy to use",
+        ],
+        Line::Rule => &[
+            "Keep it short and simple",
+            "Leave what is there already as it is",
         ],
         Line::Goal => &[],
     }
@@ -62,10 +79,11 @@ fn suggestions(q: Line) -> &'static [&'static str] {
 /// The lines of the card, in its order.
 pub(crate) const CARD: [Line; 4] = [Line::Why, Line::Rule, Line::Who, Line::Goal];
 
-pub(crate) fn label(line: Line) -> &'static str {
+pub(crate) fn label(g: &Genesis, line: Line) -> &'static str {
     match line {
         Line::Why => "Why it matters",
-        Line::Rule => "What wins",
+        Line::Rule if g.project.is_none() => "What wins",
+        Line::Rule => "What to keep to",
         Line::Who => "Who it is for",
         Line::Goal => "First goal",
     }
@@ -76,6 +94,23 @@ pub(crate) fn line(g: &Genesis, l: Line) -> Option<&str> {
         Line::Goal => Some(&g.goal),
         q => g.answer(q).text(),
     }
+}
+
+/// What an answer on the card holds for; nothing for the goal itself or an open question.
+pub(crate) fn scope(g: &Genesis, l: Line) -> Option<&'static str> {
+    g.answer_of(l)?;
+    Some(match g.is_wide(l) {
+        true => "for all work here from now on",
+        false => "for this goal only",
+    })
+}
+
+/// What the first goal leaves in the conversation, each where it happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Piece {
+    Goal,
+    Answer(Line),
+    Agreed,
 }
 
 /// The globe over time.
@@ -163,9 +198,17 @@ impl Show {
 /// The first goal as this TUI shows it.
 pub(crate) struct FirstGoal {
     pub g: Genesis,
-    /// What was said beside the conversation before it, and the conversation's last line then.
-    pub since: usize,
-    pub after: i64,
+    /// What it left in the conversation, in order. With each, how much was said beside the
+    /// conversation before it, and the conversation's last line then.
+    pub told: Vec<(Piece, usize, i64)>,
+    /// The same of the last time that the card was read or touched.
+    read: (usize, i64),
+    /// The card gave its place to what was said since.
+    pub folded: bool,
+    /// The line of the card that was picked, to be told something.
+    pub on: Option<Line>,
+    /// Words that may be an answer or a question of the sovereign's own.
+    pub doubt: Option<String>,
     pub globe: Option<Show>,
     /// The next question waits for the globe until then.
     held: Option<Instant>,
@@ -183,10 +226,13 @@ pub(crate) struct FirstGoal {
 
 impl FirstGoal {
     fn new(g: Genesis, since: usize, after: i64) -> FirstGoal {
-        FirstGoal {
+        let mut f = FirstGoal {
             g,
-            since,
-            after,
+            told: vec![(Piece::Goal, since, after)],
+            read: (since, after),
+            folded: false,
+            on: None,
+            doubt: None,
             globe: None,
             held: None,
             pick: None,
@@ -194,13 +240,31 @@ impl FirstGoal {
             reworded: None,
             agreeing: None,
             writes: String::new(),
+        };
+        f.tell(since, after);
+        f
+    }
+
+    /// Notes where in the conversation the answers and the agreement came.
+    fn tell(&mut self, since: usize, after: i64) {
+        for q in Line::QUESTIONS {
+            let is = |t: &(Piece, usize, i64)| t.0 == Piece::Answer(q);
+            if *self.g.answer(q) == Answer::None {
+                self.told.retain(|t| !is(t));
+            } else if !self.told.iter().any(is) {
+                self.told.push((Piece::Answer(q), since, after));
+            }
+        }
+        let agreed = self.told.iter().any(|t| t.0 == Piece::Agreed);
+        if self.g.agreed.is_some() && !agreed {
+            self.told.push((Piece::Agreed, since, after));
         }
     }
 
-    /// The line of the card under the cursor, with the words that would stand there.
-    pub fn preview(&self) -> Option<(Line, &str)> {
-        let words = self.reworded.as_deref()?;
-        Some((*CARD.get(self.pick?)?, words))
+    /// What was said beside the conversation is gone, as with `/new`.
+    pub fn afresh(&mut self) {
+        self.read.0 = 0;
+        self.told.iter_mut().for_each(|t| t.1 = 0);
     }
 
     pub fn holds(&self) -> bool {
@@ -227,8 +291,8 @@ impl Tui {
     fn writes(&self, g: &Genesis) -> String {
         let world = self.world_root.display().to_string();
         let kept = match Ship::in_git(&self.world_root) {
-            true => "commit them on the branch you are on",
-            false => "commit them to a git repository of their own there",
+            true => "commit them to git, on the branch you are on",
+            false => "keep every earlier version of them there, with git",
         };
         let [first, second] = place::WORLDS;
         let beside = self.world_root.with_file_name(first);
@@ -267,7 +331,7 @@ impl Tui {
             }
             return;
         };
-        self.opener = None;
+        self.leave_opener(&g.stated);
         let now = Instant::now();
         let Some(f) = &mut self.first_goal else {
             if g.is_over() {
@@ -300,10 +364,6 @@ impl Tui {
         if f.g == g {
             return;
         }
-        // what was asked on the way to the agreement was said before it
-        if f.g.is_open() && !g.is_open() && f.after < last {
-            (f.since, f.after) = (asides, last);
-        }
         let (was, is) = (f.g.stage, g.stage);
         let answered = f.g.asking() != g.asking();
         if let Some(show) = &mut f.globe {
@@ -331,9 +391,12 @@ impl Tui {
         if was != is || answered || f.g.card != g.card {
             f.pick = None;
             f.reworded = None;
+            (f.on, f.doubt) = (None, None);
+            f.read = (asides, last);
             f.writes.clear();
         }
         f.g = g;
+        f.tell(asides, last);
         if is == Stage::Yielded {
             self.hear(Ok(
                 "You wrote your project's page yourself, so I follow that. What shall we work on?"
@@ -399,13 +462,18 @@ impl Tui {
         let Some(f) = self.first_goal_open() else {
             return Vec::new();
         };
+        let lines = CARD.map(|l| label(&f.g, l)).into_iter();
         match (f.g.stage, f.g.asking()) {
+            (Stage::Asking, Some(_)) if f.doubt.is_some() => vec![MEANT, ASKED],
             (Stage::Asking, Some(q)) => {
-                let own = suggestions(q).iter().copied();
+                let own = suggestions(&f.g, q).iter().copied();
                 own.chain([SKIP, OVER]).collect()
             }
-            (Stage::Card, _) if f.reworded.is_some() => {
-                CARD.map(label).into_iter().chain([TALK]).collect()
+            (Stage::Card, _) if f.reworded.is_some() => lines.chain([TALK]).collect(),
+            (Stage::Card, _) if f.folded => vec![SHOW],
+            (Stage::Card, _) if let Some(l) = f.on => {
+                let other = if f.g.is_wide(l) { NARROW } else { WIDEN };
+                vec![REWORD, other, KEEP]
             }
             // each line is a choice where it stands: picking it changes it
             (Stage::Card, _) => {
@@ -413,7 +481,7 @@ impl Tui {
                     Some(_) => CONNECT_FIRST,
                     None => AGREE,
                 };
-                CARD.map(label).into_iter().chain([agree, OVER]).collect()
+                lines.chain([agree, OVER]).collect()
             }
             // agreed, and nobody is at it: what went wrong was said above
             (Stage::Agreed, _) if self.bridge.at_sea() == 0 => vec![AGAIN],
@@ -429,7 +497,12 @@ impl Tui {
         match f.g.stage {
             _ if f.g.is_over() => None,
             _ if f.holds() => Some("Type a message"),
+            Stage::Asking if f.doubt.is_some() => Some("↑ ↓ to choose, or say it another way"),
             Stage::Asking => Some("↑ ↓ to choose, or type your own"),
+            Stage::Card if f.folded => Some("Enter shows the card again, or type a message"),
+            Stage::Card if f.on.is_some() || f.reworded.is_some() => {
+                Some("↑ ↓ to choose, or type a message")
+            }
             Stage::Card => Some("↑ a line to change it · ↓ to agree"),
             _ => None,
         }
@@ -457,9 +530,15 @@ impl Tui {
             self.hush();
             return true;
         }
+        let now = self.so_far();
         let pick = match (&mut self.opener, &mut self.first_goal) {
             (Some(o), _) => &mut o.pick,
-            (None, Some(f)) => &mut f.pick,
+            (None, Some(f)) => {
+                if !f.folded {
+                    f.read = now;
+                }
+                &mut f.pick
+            }
             (None, None) => return false,
         };
         let last = choices.len() - 1;
@@ -472,7 +551,8 @@ impl Tui {
         match (k.code, *pick) {
             (Down | Right, at) => *pick = Some(at.map_or(down, |i| (i + 1).min(last))),
             (Up | Left, at) => *pick = Some(at.map_or(up, |i| i.saturating_sub(1))),
-            (Enter, None) => self.notice = Some(("pick with ← → first".into(), false)),
+            (Enter, None) if choices == [SHOW] => self.choose_goal(SHOW),
+            (Enter, None) => self.notice = Some(("pick with ↑ ↓ first".into(), false)),
             (Enter, Some(i)) if self.opener.is_some() => self.choose_opener(choices[i.min(last)]),
             (Enter, Some(i)) => self.choose_goal(choices[i.min(last)]),
             _ => self.step_back(),
@@ -488,10 +568,17 @@ impl Tui {
         let Some(f) = &mut self.first_goal else {
             return;
         };
-        if let Some(words) = f.reworded.take() {
+        if let Some(words) = f.reworded.take().or_else(|| f.doubt.take()) {
             f.pick = None;
             self.console.line = Typed::new(words);
             return;
+        }
+        if let Some(line) = f.on.take() {
+            f.pick = CARD.iter().position(|l| *l == line);
+            return;
+        }
+        if f.folded {
+            return self.choose_goal(SHOW);
         }
         if !f.g.is_open() {
             return self.card_changed();
@@ -526,11 +613,53 @@ impl Tui {
         self.watch_first_goal();
     }
 
+    /// How much was said so far, beside the conversation and in it.
+    fn so_far(&self) -> (usize, i64) {
+        (self.console.asides.len(), self.snap.talk.last())
+    }
+
+    /// Opens the card again to see how much room it takes. Returns whether it was folded, for
+    /// [`Tui::fold_card`].
+    pub(crate) fn unfold_card(&mut self) -> bool {
+        let f = self.first_goal.as_mut();
+        f.is_some_and(|f| std::mem::take(&mut f.folded))
+    }
+
+    /// Folds the card when something was said since it was read and the two do not fit on the
+    /// screen together, so that neither hides the other. `true`: it is folded now.
+    pub(crate) fn fold_card(&mut self, was: bool, fits: bool) -> bool {
+        let now = self.so_far();
+        let Some(f) = self.first_goal.as_mut() else {
+            return false;
+        };
+        let busy = f.on.is_some() || f.reworded.is_some();
+        f.folded = f.g.stage == Stage::Card && !busy && !fits && now > f.read;
+        if was != f.folded {
+            f.pick = None;
+        }
+        f.folded
+    }
+
     fn choose_goal(&mut self, choice: &'static str) {
+        let now = self.so_far();
         let Some(f) = &mut self.first_goal else {
             return;
         };
         let event = match (choice, f.g.asking()) {
+            (SHOW, None) => {
+                (f.read, f.folded, f.pick) = (now, false, None);
+                self.chat.top = None;
+                return;
+            }
+            (ASKED, Some(q)) => {
+                let words = f.doubt.take().unwrap_or_default();
+                f.pick = None;
+                return self.ask_back(&words, q);
+            }
+            (MEANT, Some(question)) => Event::Answered {
+                question,
+                text: f.doubt.take(),
+            },
             (AGREE, _) => Event::Agreed { card: f.shown },
             (CONNECT_FIRST, _) => {
                 let card = f.shown;
@@ -544,6 +673,10 @@ impl Tui {
             (TALK, _) => {
                 let words = f.reworded.take().unwrap_or_default();
                 f.pick = None;
+                if self.blocked().is_none() {
+                    self.talk_of(&words);
+                    return;
+                }
                 self.aside(Speaker::You, words);
                 return self.hear(Ok(self.how_to_agree()));
             }
@@ -560,14 +693,31 @@ impl Tui {
                 question,
                 text: Some(text.into()),
             },
+            (KEEP, None) => return self.step_back(),
+            (choice @ (WIDEN | NARROW), None) => {
+                let Some(line) = f.on.take() else { return };
+                let everywhere = choice == WIDEN;
+                Event::Held { line, everywhere }
+            }
+            (REWORD, None) => {
+                let Some(line) = f.on.take() else { return };
+                f.pick = None;
+                return self.ask(Prompt::Change(line), None);
+            }
             (text, None) => {
-                let Some(line) = CARD.into_iter().find(|l| label(*l) == text) else {
+                let Some(line) = CARD.into_iter().find(|l| label(&f.g, *l) == text) else {
                     return;
                 };
-                let Some(words) = f.reworded.clone() else {
+                // what was typed goes into the box, to be trimmed to what the line shall say
+                if let Some(words) = f.reworded.take() {
+                    f.pick = None;
+                    return self.ask(Prompt::Change(line), Some(&words));
+                }
+                if f.g.answer_of(line).is_none() {
                     return self.ask(Prompt::Change(line), None);
-                };
-                Event::Edited { line, text: words }
+                }
+                (f.on, f.pick) = (Some(line), Some(0));
+                return;
             }
         };
         self.tell(event);
@@ -578,6 +728,17 @@ impl Tui {
         self.hear(reply);
         self.chat.top = None;
         self.refresh();
+    }
+
+    /// A question of the sovereign's own while Theseus waits for an answer to `q`.
+    fn ask_back(&mut self, words: &str, q: Line) {
+        if self.blocked().is_none() {
+            self.talk_of(words);
+            return;
+        }
+        self.aside(Speaker::You, words.to_owned());
+        self.hear(Ok(format!("{} You can also skip it.", reason(q))));
+        self.chat.top = None;
     }
 
     fn how_to_agree(&self) -> String {
@@ -610,7 +771,7 @@ impl Tui {
         if self.blocked().is_some() && says(CONNECT) {
             self.clear_box();
             self.connect_one();
-        } else if let Some(choice) = [SKIP, OVER]
+        } else if let Some(choice) = [SKIP, OVER, SHOW, WIDEN, NARROW, KEEP, REWORD, MEANT, ASKED]
             .into_iter()
             .find(|c| says(c) && choices.contains(c))
         {
@@ -621,7 +782,8 @@ impl Tui {
             let agree = |c: &&&str| [AGREE, CONNECT_FIRST].contains(*c);
             let how = match choices.iter().find(agree) {
                 Some(choice) => format!("Pick “{choice}”: words alone decide nothing"),
-                None if self.opener.is_none() => "Pick the line it is for with ↑ ↓".into(),
+                None if choices == [SHOW] => return self.names_a_choice(SHOW),
+                None if self.opener.is_none() => "Pick one of these with ↑ ↓".into(),
                 None => format!("Pick “{}”: words alone decide nothing", choices[0]),
             };
             self.notice = Some((how, false));
@@ -636,13 +798,14 @@ impl Tui {
         self.opener.is_none()
             && self
                 .first_goal_open()
-                .is_some_and(|f| f.g.stage == Stage::Asking)
+                .is_some_and(|f| f.g.stage == Stage::Asking && f.doubt.is_none())
     }
 
     /// The card shows again what it offers.
     pub(crate) fn card_changed(&mut self) {
         if let Some(f) = &mut self.first_goal {
             f.reworded = None;
+            f.on = None;
             f.pick = None;
         }
     }
@@ -662,10 +825,16 @@ impl Tui {
         if self.names_a_choice(text) {
             return true;
         }
+        // the sovereign typed on: what was asked back about was neither
+        let earlier = self.first_goal.as_mut().and_then(|f| f.doubt.take());
+        if let Some(earlier) = earlier {
+            self.aside(Speaker::You, earlier);
+        }
         let Some(f) = &mut self.first_goal else {
             return true;
         };
-        let asks = text.ends_with(['?', '？']);
+        let doubt = asks(text) == Asks::Maybe;
+        let asks = asks(text) == Asks::Yes;
         if asks && f.g.is_open() && self.blocked().is_none() {
             // Theseus answers it, and the question or the card stays open below
             if self.talk_of(text) {
@@ -677,6 +846,13 @@ impl Tui {
             return true;
         };
         let reply = match (f.g.stage, f.g.asking()) {
+            // it may be either: only a pick tells
+            (Stage::Asking, Some(_)) if doubt => {
+                (f.doubt, f.pick) = (Some(text.to_owned()), None);
+                self.clear_box();
+                self.chat.top = None;
+                return true;
+            }
             (Stage::Asking, Some(question)) if !asks => {
                 self.clear_box();
                 self.tell(Event::Answered {
@@ -695,7 +871,7 @@ impl Tui {
             (Stage::Card, _) => {
                 // the sovereign typed on: what came back before was talk
                 let earlier = f.reworded.replace(text.to_owned());
-                f.pick = None;
+                (f.pick, f.on, f.folded) = (None, None, false);
                 self.clear_box();
                 if let Some(earlier) = earlier {
                     self.aside(Speaker::You, earlier);
@@ -722,7 +898,7 @@ impl Tui {
 fn brightness(g: &Genesis) -> f64 {
     let settled = Line::QUESTIONS
         .iter()
-        .filter(|q| *g.answer(**q) != theseus_genesis::Answer::None)
+        .filter(|q| *g.answer(**q) != Answer::None)
         .count();
     0.7 * settled as f64 / Line::QUESTIONS.len() as f64
 }

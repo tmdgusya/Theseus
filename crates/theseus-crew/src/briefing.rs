@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use theseus_genesis::decided;
+use theseus_genesis::{decided, for_goal};
 use theseus_host::canon::{Bundle, Concept, Status, Way};
 use theseus_host::ledger::{Ledger, Task, Verdict};
 
@@ -30,6 +30,7 @@ pub fn briefing(ledger: &Ledger, task: &Task, world: Option<&Bundle>) -> Result<
         agreed(ledger, task)?,
         world.map(rules).unwrap_or_default(),
         world.map(project).unwrap_or_default(),
+        world.map(|w| goals(task, w)).unwrap_or_default(),
         thread(task, world),
         earlier(ledger, task)?,
         CLOSING.to_owned(),
@@ -112,6 +113,18 @@ fn project(world: &Bundle) -> String {
     }
     let lines = lines.iter().map(|l| cut(l, PROJECT_LINE));
     list("The person decided about the project:", lines)
+}
+
+/// What the person said that holds for the goals this work serves, and for no other work.
+fn goals(task: &Task, world: &Bundle) -> String {
+    let up = world.why(&task.serves);
+    let above = up.iter().flat_map(|w| w.hops.iter().map(|h| h.to.as_str()));
+    let lines = [task.serves.as_str()]
+        .into_iter()
+        .chain(above)
+        .flat_map(|id| for_goal(world, id))
+        .map(|l| cut(&l, PROJECT_LINE));
+    list("The person said about the goal this serves:", lines)
 }
 
 /// What the Task serves, up to the Vision.

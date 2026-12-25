@@ -287,3 +287,51 @@ fn a_briefing_has_one_order_and_a_limit() {
     let size = told.chars().count();
     assert!(size < theseus_host::MAX_BRIEF + 5_000, "{size}");
 }
+
+/// What was said about one goal reaches the crews that work for it, by whatever goal under it, and
+/// no other crew.
+#[test]
+fn what_holds_for_one_goal_is_told_to_no_other_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        let path = dir.path().join("world").join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "world.md",
+        "---\ntype: World\ntitle: cafe\nstatus: stable\ntheseus:\n  vision: She comes back\n---\n\nShe comes back\n",
+    );
+    let goal = |title: &str, up: &str, more: &str| {
+        format!(
+            "---\ntype: Goal\ntitle: {title}\nstatus: stable\ntheseus:\n  relations:\n    - {{rel: serves, to: {up}}}\n---\n\n{title}\n{more}"
+        )
+    };
+    let more = "\nWho it is for: a guest\n\nWhat to keep to: no \\*discount\\*\n";
+    write(
+        "goals/first-goal.md",
+        &goal("An apology", "../world.md", more),
+    );
+    write("goals/part.md", &goal("A draft", "first-goal.md", ""));
+    write("goals/notice.md", &goal("A notice", "../world.md", ""));
+    let l = Ledger::open(&dir.path().join("l.db")).unwrap();
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    let world = Bundle::load(dir.path().join("world")).unwrap();
+    let told = |serves: &str| {
+        let work = NewTask {
+            serves: serves.into(),
+            ..task(talk)
+        };
+        let id = l.create_task(&work).unwrap();
+        briefing(&l, &l.task(id).unwrap(), Some(&world)).unwrap()
+    };
+    let lines = "The person said about the goal this serves:\n- Who it is for: a guest\n- What to keep to: no *discount*\n";
+    for serves in ["goals/first-goal.md", "goals/part.md"] {
+        let told = told(serves);
+        assert!(told.contains(lines), "{told}");
+        assert!(told.contains("What it is for: She comes back"), "{told}");
+    }
+    let other = told("goals/notice.md");
+    assert!(!other.contains("discount"), "{other}");
+    assert!(other.contains("What it is for: She comes back"), "{other}");
+}

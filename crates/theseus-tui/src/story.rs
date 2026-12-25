@@ -227,17 +227,21 @@ fn first_goal(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     };
     if let Some((id, exec)) = picked(conn, task) {
         asked(conn, exec, out);
-        let goal = short(&g.goal, QUOTE);
+        let goal = short(&g.stated, QUOTE);
         out.push((
             THESEUS,
             format!("Theseus put it on a card: “{goal}” · /why offer/{id}"),
         ));
         out.push((YOU, "You picked it as your first goal".into()));
     }
+    if g.goal != g.stated {
+        let goal = short(&g.goal, QUOTE);
+        out.push((YOU, format!("You changed it to “{goal}”")));
+    }
     for l in CARD.into_iter().filter(|l| *l != Line::Goal) {
         out.push(match line(&g, l) {
-            Some(said) => (YOU, format!("{}: “{}”", label(l), short(said, QUOTE))),
-            None => (THESEUS, format!("{}: you left it open", label(l))),
+            Some(said) => (YOU, format!("{}: “{}”", label(&g, l), short(said, QUOTE))),
+            None => (THESEUS, format!("{}: you left it open", label(&g, l))),
         });
     }
     if let Some((_, at)) = &g.agreed {
@@ -597,20 +601,30 @@ mod tests {
         let store = Store::open(&db).unwrap();
         let goal = "A dry run".into();
         let offer = Some(offer.0);
-        store.append(&Event::Begun { goal, offer }).unwrap();
+        store
+            .append(&Event::Begun {
+                goal,
+                offer,
+                project: None,
+            })
+            .unwrap();
         for question in Line::QUESTIONS {
             let text = None;
             store.append(&Event::Answered { question, text }).unwrap();
         }
-        store.append(&Event::Agreed { card: 1 }).unwrap();
+        let text = "Run it dry, twice".into();
+        let line = Line::Goal;
+        store.append(&Event::Edited { line, text }).unwrap();
+        store.append(&Event::Agreed { card: 2 }).unwrap();
         store.append(&Event::Launched { task: task.0 }).unwrap();
         let story = told(&conn, &bundle, task);
         assert_eq!(
-            story[..3],
+            story[..4],
             [
                 "You said: “Do that”",
                 "Theseus put it on a card: “A dry run” · /why offer/1",
                 "You picked it as your first goal",
+                "You changed it to “Run it dry, twice”",
             ],
             "{story:?}"
         );
