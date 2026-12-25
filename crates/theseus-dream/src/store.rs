@@ -208,6 +208,13 @@ impl Store {
         Ok(Store { conn })
     }
 
+    /// The tables at `path` for a caller that only reads: nothing is created. `None` when there
+    /// are none.
+    pub fn open_read_only(path: &Path) -> Result<Option<Store>, DreamError> {
+        let conn = theseus_ledger::read_only_with(path, "dream_records")?;
+        Ok(conn.map(|conn| Store { conn }))
+    }
+
     pub fn off(&self) -> Result<bool, DreamError> {
         Ok(self
             .conn
