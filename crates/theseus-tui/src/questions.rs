@@ -13,11 +13,11 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params};
-use theseus_ledger::{PetitionId, TaskId};
+use theseus_ledger::{PetitionId, Ref, TaskId};
 
 use crate::Reply;
 use crate::app::{Choice, DeckKey, Prompt, Speaker, Tui, View};
-use crate::reader::{Petition, Snapshot, Task, collect, has_table, json};
+use crate::reader::{Cite, Petition, Snapshot, Task, collect, has_table, json};
 
 /// What the ledger knows about a petition beside its question and its answer.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -259,7 +259,7 @@ impl Tui {
     /// not asked about again.
     fn just_talk(&mut self, words: &str) {
         self.talked.extend(self.snap.open_petitions().map(|p| p.id));
-        let reply = self.converse(words);
+        let reply = self.converse(words, View::Chat);
         // refused, such as for want of a model: they go back where a refused line stays
         if reply.is_err() && !self.typing() {
             self.console.input = words.to_owned();
@@ -291,7 +291,7 @@ impl Tui {
                 self.talked.insert(p);
                 self.ask(Prompt::Discuss(p), None);
             }
-            Choice::Why(p) => self.deck_open = (self.deck_open != Some(p)).then_some(p),
+            Choice::Why(p) => self.read_why(Cite::Ref(Ref::Petition(p))),
             Choice::Send => {
                 if let Some(h) = self.held.take()
                     && !self.answer_with(h.petition, &h.words)
@@ -337,7 +337,6 @@ impl Tui {
             return false;
         }
         self.answered.push(p);
-        self.deck_open = None;
         self.refresh();
         let woke = self.snap.petition(p).map(|q| q.execution);
         if let Some(e) = woke

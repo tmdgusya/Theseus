@@ -15,20 +15,28 @@ use theseus_ledger::{ExecutionId, Ledger, Ref};
 
 use crate::OrDream;
 
-/// The lineage of `name@v{version}`, back to the waking executions.
+/// The lineage of `name@v{version}`, back to the waking executions. It only reads: a ledger that
+/// is not there stays that way.
 pub fn lineage(path: &Path, name: &str, version: u32) -> Result<String, DreamError> {
-    let store = theseus_improve::Store::open(path).or_dream()?;
+    let store = theseus_improve::Store::open_read_only(path)
+        .or_dream()?
+        .ok_or_else(|| {
+            DreamError::Call(format!(
+                "no plank {name}@v{version}: no improvement is on record here yet"
+            ))
+        })?;
     let l = theseus_improve::lineage(&store, name, version).or_dream()?;
     Thread::open(path)?.write(&l)
 }
 
 /// The lineage of every plank in `execution`'s plank set that an improvement wrote.
 pub fn planks(path: &Path, execution: ExecutionId) -> Result<String, DreamError> {
-    let store = theseus_improve::Store::open(path).or_dream()?;
-    let thread = Thread::open(path)?;
     let mut out = String::new();
-    for l in planks_of(&store, execution).or_dream()? {
-        out.push_str(&thread.write(&l)?);
+    if let Some(store) = theseus_improve::Store::open_read_only(path).or_dream()? {
+        let thread = Thread::open(path)?;
+        for l in planks_of(&store, execution).or_dream()? {
+            out.push_str(&thread.write(&l)?);
+        }
     }
     if out.is_empty() {
         out = format!("{execution} ran on no plank an improvement wrote.\n");
@@ -38,16 +46,21 @@ pub fn planks(path: &Path, execution: ExecutionId) -> Result<String, DreamError>
 
 struct Thread {
     ledger: Ledger,
-    fantasy: theseus_fantasy::Store,
+    /// `None`: nothing was ever rehearsed on this ledger.
+    fantasy: Option<theseus_fantasy::Store>,
     dreams: Vec<DreamRecord>,
 }
 
 impl Thread {
     fn open(path: &Path) -> Result<Thread, DreamError> {
         Ok(Thread {
-            ledger: Ledger::open(path)?,
-            fantasy: theseus_fantasy::Store::open(path).or_dream()?,
-            dreams: theseus_dream::Store::open(path)?.records()?,
+            ledger: Ledger::open_existing(path)?
+                .ok_or_else(|| DreamError::Call("there is no ledger yet".into()))?,
+            fantasy: theseus_fantasy::Store::open_read_only(path).or_dream()?,
+            dreams: match theseus_dream::Store::open_read_only(path)? {
+                Some(store) => store.records()?,
+                None => Vec::new(),
+            },
         })
     }
 
@@ -96,27 +109,35 @@ impl Thread {
             imp.practice.len()
         );
         for &e in &imp.practice {
-            let Some(ev) = self.fantasy.rehearsal(e).or_dream()? else {
+            let kept = self.fantasy.as_ref();
+            let Some(ev) = kept
+                .map(|f| f.rehearsal(e))
+                .transpose()
+                .or_dream()?
+                .flatten()
+            else {
                 let _ = writeln!(out, "     {:<9} no rehearsal on record", e.to_string());
                 continue;
             };
             let what = match ev.material() {
                 Material::Real(anchor) => format!("the real failure {anchor}"),
-                Material::Fantasy(id) => match self.fantasy.get(id).or_dream()? {
-                    Some(f) => {
-                        let fx = &f.birth.fixture_ref;
-                        format!(
-                            "fantasy {} ({}: {}#{} {}) anchored at {}",
-                            &id.as_str()[..12],
-                            f.birth.kind,
-                            fx["function"].as_str().unwrap_or("?"),
-                            fx["seq"],
-                            fx["fault"].as_str().unwrap_or("?"),
-                            f.birth.anchor
-                        )
+                Material::Fantasy(id) => {
+                    match kept.map(|f| f.get(id)).transpose().or_dream()?.flatten() {
+                        Some(f) => {
+                            let fx = &f.birth.fixture_ref;
+                            format!(
+                                "fantasy {} ({}: {}#{} {}) anchored at {}",
+                                &id.as_str()[..12],
+                                f.birth.kind,
+                                fx["function"].as_str().unwrap_or("?"),
+                                fx["seq"],
+                                fx["fault"].as_str().unwrap_or("?"),
+                                f.birth.anchor
+                            )
+                        }
+                        None => format!("fantasy {id}, not on record"),
                     }
-                    None => format!("fantasy {id}, not on record"),
-                },
+                }
             };
             let _ = writeln!(
                 out,

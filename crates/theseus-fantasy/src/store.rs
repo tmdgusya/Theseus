@@ -42,6 +42,13 @@ impl Store {
         Ok(store)
     }
 
+    /// The tables at `path` for a caller that only reads: nothing is created or migrated. `None`
+    /// when there are none.
+    pub fn open_read_only(path: &Path) -> Result<Option<Store>> {
+        let conn = theseus_ledger::read_only_with(path, "fantasies")?;
+        Ok(conn.map(|conn| Store { conn }))
+    }
+
     fn write(&self) -> Result<Transaction<'_>> {
         Ok(Transaction::new_unchecked(
             &self.conn,
