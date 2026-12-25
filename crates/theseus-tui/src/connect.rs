@@ -4,6 +4,7 @@
 //! same machine in the spec's world.
 
 use ratatui::crossterm::event::KeyCode;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::roster::{Hidden, Provider};
 
@@ -170,35 +171,68 @@ impl Typed {
 
     /// Types `text` at the cursor.
     pub fn insert(&mut self, text: &str) {
-        let at = self.text.char_indices().nth(self.cursor);
-        self.text
-            .insert_str(at.map_or(self.text.len(), |(i, _)| i), text);
+        self.text.insert_str(self.byte(self.cursor), text);
         self.cursor += text.chars().count();
+        self.settle();
     }
 
-    /// Does what an editing key does; `false` if `code` is not one.
+    /// Does what an editing key does; `false` if `code` is not one. What a person sees as one
+    /// character is one: an emoji of several parts, a letter with its accent.
     pub fn edit(&mut self, code: KeyCode) -> bool {
-        let length = self.text.chars().count();
-        let at = |text: &str, n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
         match code {
             KeyCode::Backspace if self.cursor > 0 => {
-                self.cursor -= 1;
-                self.text.remove(at(&self.text, self.cursor));
+                let to = self.before();
+                self.text
+                    .replace_range(self.byte(to)..self.byte(self.cursor), "");
+                self.cursor = to;
+                self.settle();
             }
-            KeyCode::Delete if self.cursor < length => {
-                self.text.remove(at(&self.text, self.cursor));
+            KeyCode::Delete if self.byte(self.cursor) < self.text.len() => {
+                self.text
+                    .replace_range(self.byte(self.cursor)..self.byte(self.behind()), "");
+                self.settle();
             }
-            KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Right => self.cursor = (self.cursor + 1).min(length),
+            KeyCode::Left => self.cursor = self.before(),
+            KeyCode::Right => self.cursor = self.behind(),
             KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = length,
-            KeyCode::Char(ch) => {
-                self.text.insert(at(&self.text, self.cursor), ch);
-                self.cursor += 1;
-            }
+            KeyCode::End => self.cursor = self.text.chars().count(),
+            KeyCode::Char(ch) => self.insert(ch.encode_utf8(&mut [0; 4])),
             _ => return false,
         }
         true
+    }
+
+    fn byte(&self, chars: usize) -> usize {
+        let at = self.text.char_indices().nth(chars);
+        at.map_or(self.text.len(), |(i, _)| i)
+    }
+
+    /// Where the characters a person sees end, in chars.
+    fn edges(&self) -> impl Iterator<Item = usize> {
+        self.text.graphemes(true).scan(0, |at, g| {
+            *at += g.chars().count();
+            Some(*at)
+        })
+    }
+
+    fn before(&self) -> usize {
+        let edges = self.edges().take_while(|e| *e < self.cursor);
+        edges.last().unwrap_or(0)
+    }
+
+    fn behind(&self) -> usize {
+        self.edges()
+            .find(|e| *e > self.cursor)
+            .unwrap_or(self.cursor)
+    }
+
+    /// What was typed or taken away may have made one character of its neighbours. The cursor goes
+    /// behind it.
+    fn settle(&mut self) {
+        if self.cursor > 0 {
+            let edge = self.edges().find(|e| *e >= self.cursor);
+            self.cursor = edge.unwrap_or(self.cursor);
+        }
     }
 }
 
@@ -222,6 +256,14 @@ impl Connect {
             pick: 0,
             note: None,
             jobs: 0,
+        }
+    }
+
+    /// Takes back what is typed on this screen.
+    pub fn clear(&mut self) {
+        if self.is_open() && !matches!(self.step, Step::Storing { .. }) {
+            self.typed = Typed::default();
+            self.pick = 0;
         }
     }
 
@@ -805,6 +847,36 @@ mod tests {
             from += 1;
         }
         Ok((worlds, steps))
+    }
+
+    #[test]
+    fn what_a_person_sees_as_one_character_is_one() {
+        // a family, a flag, an accent of its own, a heart that is an emoji
+        let whole = [
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            "\u{1f1f0}\u{1f1f7}",
+            "e\u{301}",
+            "\u{2764}\u{fe0f}",
+        ];
+        for one in whole {
+            let mut line = Typed::new(format!("a{one}b"));
+            line.edit(KeyCode::Left);
+            line.edit(KeyCode::Left);
+            assert_eq!(line.cursor, 1, "{one}");
+            line.edit(KeyCode::Right);
+            assert_eq!(line.cursor, 1 + one.chars().count(), "{one}");
+            line.edit(KeyCode::Backspace);
+            assert_eq!((line.text.as_str(), line.cursor), ("ab", 1), "{one}");
+            line.insert(one);
+            line.cursor = 1;
+            line.edit(KeyCode::Delete);
+            assert_eq!(line.text, "ab", "{one}");
+        }
+        // what comes together by typing before it is one as well
+        let mut line = Typed::new("\u{301}".into());
+        line.edit(KeyCode::Home);
+        line.edit(KeyCode::Char('e'));
+        assert_eq!(line.cursor, 2);
     }
 
     #[test]

@@ -26,8 +26,9 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use theseus_canon::Concept;
-use theseus_ledger::{EntryId, Origin, PetitionId, Ref, Status, TaskStatus};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use theseus_ledger::{EntryId, Origin, PetitionId, Ref, Status, TaskStatus, disguises};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
     self, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
@@ -116,6 +117,27 @@ fn width(s: &str) -> usize {
     UnicodeWidthStr::width(s)
 }
 
+/// Leaves out of a frame what a terminal would obey instead of show, wherever it came from: a
+/// title turned around would read as another one. Links are the TUI's own.
+fn undisguise(buf: &mut Buffer) {
+    for cell in &mut buf.content {
+        let symbol = cell.symbol();
+        if symbol.is_ascii() || !symbol.contains(disguises) {
+            continue;
+        }
+        let link = symbol.starts_with('\u{1b}');
+        let plain: String = symbol
+            .chars()
+            .filter_map(|c| match c {
+                '\u{2028}' | '\u{2029}' => Some(' '),
+                c if link && c.is_control() => Some(c),
+                c => (!disguises(c)).then_some(c),
+            })
+            .collect();
+        cell.set_symbol(if plain.is_empty() { " " } else { &plain });
+    }
+}
+
 /// `text` cut to `max` columns, with `…` when cut.
 fn fit(text: &str, max: usize) -> String {
     if width(text) <= max {
@@ -123,12 +145,12 @@ fn fit(text: &str, max: usize) -> String {
     }
     let mut out = String::new();
     let mut w = 0;
-    for ch in text.chars() {
-        let cw = ch.width().unwrap_or(0);
+    for ch in text.graphemes(true) {
+        let cw = width(ch);
         if w + cw + 1 > max {
             break;
         }
-        out.push(ch);
+        out.push_str(ch);
         w += cw;
     }
     out.push('…');
@@ -172,14 +194,14 @@ fn clip(spans: Vec<Span<'static>>, max: usize) -> Line<'static> {
 /// `line` with its tabs as spaces up to the next tab stop.
 fn untab(line: &str) -> String {
     let (mut out, mut w) = (String::with_capacity(line.len()), 0);
-    for ch in line.chars() {
-        if ch == '\t' {
+    for ch in line.graphemes(true) {
+        if ch == "\t" {
             let n = TAB - w % TAB;
             out.extend(std::iter::repeat_n(' ', n));
             w += n;
         } else {
-            out.push(ch);
-            w += ch.width().unwrap_or(0);
+            out.push_str(ch);
+            w += width(ch);
         }
     }
     out
@@ -200,14 +222,15 @@ fn wrap(text: &str, max: usize) -> Vec<String> {
                 line.clear();
                 w = 0;
             }
-            for ch in word.chars() {
-                let cw = ch.width().unwrap_or(0);
+            // what is one character to a person stays whole and is measured whole
+            for ch in word.graphemes(true) {
+                let cw = width(ch);
                 if w + cw > max {
                     lines.push(line.trim_end().to_owned());
                     line.clear();
                     w = 0;
                 }
-                line.push(ch);
+                line.push_str(ch);
                 w += cw;
             }
         }
@@ -427,7 +450,9 @@ impl Tui {
         let s = Sty::new(ink);
         let buf = f.buffer_mut();
         buf.set_style(area, s.base);
-        if area.height < 12 || area.width < 40 {
+        self.chat.hidden = false;
+        self.small = area.height < 12 || area.width < 40;
+        if self.small {
             buf.set_string(
                 area.x,
                 area.y,
@@ -484,6 +509,7 @@ impl Tui {
         };
         // last: what its keys do hangs on what was just laid out
         self.footer(buf, whole, s);
+        undisguise(buf);
         f.set_cursor_position(cursor);
     }
 
@@ -1486,7 +1512,7 @@ impl Tui {
     // ── Console and footer ──────────────────────────────────────────────────────
 
     /// The keys that do something right now, where the cursor is.
-    fn keys(&self) -> Vec<(String, String)> {
+    pub(crate) fn keys(&self) -> Vec<(String, String)> {
         if self.connect.is_open() {
             return self.models_keys();
         }
@@ -1494,8 +1520,10 @@ impl Tui {
             Prompt::Say => "clear",
             _ => "set aside",
         };
-        if !self.commands().is_empty() {
-            return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]);
+        match self.commands().len() {
+            0 => {}
+            1 => return pairs(&[("Enter", "run"), ("Esc", esc)]),
+            _ => return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]),
         }
         if self.typing() {
             return pairs(match self.console.prompt {
@@ -1545,12 +1573,15 @@ impl Tui {
             }
             View::Chat if !self.goal_choices().is_empty() => pairs(&[
                 ("←→", "choose"),
-                ("Enter", "pick"),
+                ("Enter", if self.chat.hidden { "show it" } else { "pick" }),
                 ("Esc", "back"),
                 ("/", "commands"),
             ]),
             View::Chat => {
                 let mut out = match self.chat.pick {
+                    Some(_) if self.chat.hidden => {
+                        pairs(&[("Enter", "show it"), ("Esc", "leave it")])
+                    }
                     Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => pairs(&[
                         ("←→", "choose"),
                         ("Enter", "answer · it is final"),
@@ -1564,6 +1595,9 @@ impl Tui {
                     None if self.blocked().is_some() => pairs(&[("Enter", self.connects())]),
                     None => pairs(&[("Enter", "send")]),
                 };
+                if self.choices().len() < 2 && self.chat.pick.is_some() {
+                    out.retain(|(key, _)| key != "←→");
+                }
                 // the most useful first: a narrow footer drops the last
                 if self.chat.pick.is_none() && !self.choices().is_empty() {
                     out.extend(pairs(&[("←→", "choose")]));

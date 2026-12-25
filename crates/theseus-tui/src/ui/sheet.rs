@@ -24,14 +24,14 @@ fn clean(line: &str) -> String {
 fn chop(text: &str, max: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut w = 0;
-    for ch in text.chars() {
-        let cw = ch.width().unwrap_or(0);
+    for ch in text.graphemes(true) {
+        let cw = width(ch);
         if w + cw > max {
             rows.push(String::new());
             w = 0;
         }
         if let Some(row) = rows.last_mut() {
-            row.push(ch);
+            row.push_str(ch);
         }
         w += cw;
     }
@@ -51,32 +51,31 @@ fn flow(
         max.saturating_sub(used).max(2)
     };
     let mut max = room(first);
-    let all: Vec<(char, Style)> = pieces
+    let all: Vec<(&str, Style)> = pieces
         .iter()
-        .flat_map(|(t, st)| t.chars().map(|c| (c, *st)))
+        .flat_map(|(t, st)| t.graphemes(true).map(|c| (c, *st)))
         .collect();
-    let columns = |c: char| c.width().unwrap_or(0);
     let mut rows = Vec::new();
-    let mut row: Vec<(char, Style)> = Vec::new();
+    let mut row: Vec<(&str, Style)> = Vec::new();
     let mut w = 0;
-    for word in all.split_inclusive(|(c, _)| matches!(c, ' ' | '\n')) {
-        let ink = word.iter().filter(|(c, _)| *c != ' ');
-        let ink: usize = ink.map(|(c, _)| columns(*c)).sum();
+    for word in all.split_inclusive(|(c, _)| matches!(*c, " " | "\n")) {
+        let ink = word.iter().filter(|(c, _)| *c != " ");
+        let ink: usize = ink.map(|(c, _)| width(c)).sum();
         if w > 0 && w + ink > max && ink <= max {
             rows.push(std::mem::take(&mut row));
             (w, max) = (0, room(rest));
         }
         for &(c, st) in word {
-            if c == ' ' && w >= max {
+            if c == " " && w >= max {
                 continue;
             }
-            if c == '\n' || w + columns(c) > max {
+            if c == "\n" || w + width(c) > max {
                 rows.push(std::mem::take(&mut row));
                 (w, max) = (0, room(rest));
             }
-            if c != '\n' {
+            if c != "\n" {
                 row.push((c, st));
-                w += columns(c);
+                w += width(c);
             }
         }
     }
@@ -84,12 +83,12 @@ fn flow(
     rows.into_iter()
         .enumerate()
         .map(|(i, mut row)| {
-            while row.last().is_some_and(|(c, _)| *c == ' ') {
+            while row.last().is_some_and(|(c, _)| *c == " ") {
                 row.pop();
             }
             let mut spans = if i == 0 { first } else { rest }.to_vec();
             for part in row.chunk_by(|a, b| a.1 == b.1) {
-                let text: String = part.iter().map(|(c, _)| c).collect();
+                let text: String = part.iter().map(|(c, _)| *c).collect();
                 spans.push(span(text, part[0].1));
             }
             spans.retain(|sp| !sp.content.is_empty());

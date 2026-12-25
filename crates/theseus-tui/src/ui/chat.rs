@@ -18,6 +18,7 @@ use super::md::{self, Link};
 use super::models::{MEND, unreadable};
 use super::*;
 use theseus_ledger::{Attachment, Brief, Mode, Part, TaskId, TaskStatus};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
@@ -71,29 +72,29 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
             rows.push(String::new());
             w = 0;
         }
-        for ch in word.chars() {
+        for ch in word.graphemes(true) {
             let cw = match ch {
-                '\n' => 0,
-                '\t' => (TAB - w % TAB).min(max.saturating_sub(w)).max(1),
-                _ => ch.width().unwrap_or(0),
+                "\n" => 0,
+                "\t" => (TAB - w % TAB).min(max.saturating_sub(w)).max(1),
+                _ => width(ch),
             };
-            if w + cw > max + usize::from(ch == ' ') {
+            if w + cw > max + usize::from(ch == " ") {
                 rows.push(String::new());
                 w = 0;
             }
             if i == cursor {
                 at = (rows.len() - 1, w);
             }
-            i += 1;
-            if ch == '\n' {
+            i += ch.chars().count();
+            if ch == "\n" {
                 rows.push(String::new());
                 w = 0;
                 continue;
             }
             if let Some(row) = rows.last_mut() {
                 match ch {
-                    '\t' => row.push_str(&" ".repeat(cw)),
-                    _ => row.push(ch),
+                    "\t" => row.push_str(&" ".repeat(cw)),
+                    _ => row.push_str(ch),
                 }
             }
             w += cw;
@@ -658,16 +659,18 @@ impl Tui {
             self.chat.top = Some(row);
         }
         let mut at = self.chat.top.unwrap_or(last).min(last);
+        let picked = rows.iter().position(|r| r.picked);
+        let below = |at: usize, row: usize| row + usize::from(at < last) >= at + height;
         if std::mem::take(&mut self.chat.reveal)
-            && let Some(picked) = rows.iter().position(|r| r.picked)
+            && let Some(picked) = picked
         {
             // the choice, with the row or two that say what it is about
-            let covered = usize::from(at < last);
-            if picked < at + 2 || picked + covered >= at + height {
+            if picked < at + 2 || below(at, picked) {
                 at = picked.saturating_sub(height / 2).min(last);
                 self.chat.top = (at < last).then_some(at);
             }
         }
+        self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row));
         self.chat.at = at;
         self.chat.rows = rows.len();
         self.chat.height = height;
@@ -1585,6 +1588,11 @@ mod tests {
         assert_eq!(typed("ab\n", 3, 20).1, (1, 0));
         // a tab goes to its stop, not a fixed way
         assert_eq!(typed("a\tb", 2, 20).1, (0, 4));
+        // an emoji of several parts takes the columns of one, and a row never ends inside it
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(typed(family, 5, 20).1, (0, 2));
+        let (rows, at) = typed(&family.repeat(3), 15, 5);
+        assert_eq!((rows, at), (vec![family.repeat(2), family.into()], (1, 2)));
         assert_eq!(wrap("a\tb\n\tc", 20), ["a   b", "    c"]);
     }
 

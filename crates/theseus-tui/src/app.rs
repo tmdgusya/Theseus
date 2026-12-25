@@ -14,7 +14,7 @@ use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
 use theseus_ledger::{
     EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId, TaskStatus,
-    Verdict,
+    Verdict, disguises,
 };
 
 use crate::acts::State;
@@ -277,6 +277,19 @@ pub(crate) enum Listed<'a> {
     Answer(&'a str, &'a str),
 }
 
+impl Listed<'_> {
+    /// What tells it from the other rows of its list.
+    pub(crate) fn name(&self) -> String {
+        match self {
+            Listed::Alias(a) => a.name.clone(),
+            Listed::Provider(p) => p.id.clone(),
+            Listed::Way(way) => format!("{way:?}"),
+            Listed::Model(m) => format!("{}/{}", m.provider, m.id),
+            Listed::Answer(answer, _) => (*answer).to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WorldKey {
     Group(String),
@@ -346,6 +359,8 @@ pub(crate) struct ChatScroll {
     /// The choice under the cursor, and whether the next frame must bring it into sight.
     pub pick: Option<Choice>,
     pub reveal: bool,
+    /// The last frame had no room for that choice: it was scrolled past, or lines came.
+    pub hidden: bool,
     /// The aside that the next frame shows from its beginning, when what follows it is longer
     /// than the screen.
     pub from: Option<usize>,
@@ -490,6 +505,8 @@ pub struct Tui {
     world_asked: (usize, u64, Option<SystemTime>),
     /// The models as the engine last said they stand; `None`: it has not said yet.
     pub(crate) roster: Option<Arc<Roster>>,
+    /// The window of the last frame had no room for the bridge.
+    pub(crate) small: bool,
     /// What a filter looks at in each of its models, made once: there are many.
     searched: Vec<String>,
     /// `/models`. While it is open the box and the keys are its own.
@@ -581,6 +598,7 @@ impl Tui {
             adrift: None,
             world_asked: Default::default(),
             roster: None,
+            small: false,
             searched: Vec::new(),
             connect: Connect::new(),
             unsent: false,
@@ -810,8 +828,12 @@ impl Tui {
     /// Hears how the models stand and what the background jobs of `/models` say.
     fn listen(&mut self) {
         if let Some(roster) = self.bridge.roster() {
+            // the list may have another order now: its cursor stays on what it was on
+            let on = self.listed().get(self.connect.pick).map(Listed::name);
             self.searched = roster.models.iter().map(Model::searched).collect();
             self.roster = Some(roster);
+            let to = self.listed().iter().position(|l| Some(l.name()) == on);
+            self.connect.pick = to.unwrap_or(self.connect.pick);
             self.provider_first();
             self.dirty = true;
         }
@@ -1042,6 +1064,8 @@ impl Tui {
                         false,
                     ));
                 }
+                // the box of `/models` is its own: the message behind it waits
+                KeyCode::Char('u') if self.connect.is_open() => self.connect.clear(),
                 KeyCode::Char('u') => self.clear_box(),
                 KeyCode::Char('v') if !self.connect.is_open() => {
                     self.paste_clipboard();
@@ -1056,6 +1080,11 @@ impl Tui {
             return true;
         }
         match k.code {
+            // it never does what could not be seen
+            KeyCode::Enter if self.small => {}
+            KeyCode::Enter if self.chat.hidden && !self.typing() && !self.connect.is_open() => {
+                self.chat.reveal = true;
+            }
             KeyCode::Enter
                 if k.modifiers
                     .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
@@ -1072,7 +1101,7 @@ impl Tui {
             KeyCode::Tab if !self.commands().is_empty() => self.complete(),
             KeyCode::Tab => self.turn(1),
             KeyCode::BackTab => self.next_mode(),
-            KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::ALT) && !disguises(ch) => {
                 self.insert(ch.encode_utf8(&mut [0; 4]));
                 if ch == ' ' {
                     self.name_picture();
@@ -1097,7 +1126,7 @@ impl Tui {
         self.dirty = true;
         self.opening = None;
         if self.connect.is_open() {
-            for ch in entry::one_line(text).chars() {
+            for ch in entry::one_line(&entry::pasted(text)).chars() {
                 self.drive(Did::Typed(KeyCode::Char(ch)));
             }
         } else if !self.paste_pictures(text) {
