@@ -109,7 +109,7 @@ impl Running {
         let mut cmd = command(dir, args);
         Running(
             cmd.stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap(),
         )
@@ -261,25 +261,26 @@ fn a_task_that_waits_for_an_answer_can_be_stopped() {
 fn killed_work_goes_on_and_stopped_work_does_not() {
     let code = "const { title } = await thread.task();
 await sh(`echo once >> ${title}.log`);
-await sleep(1500);
+while (!(await fs.list('*')).includes('go')) await sleep(50);
 await sh(`echo after >> ${title}.log`);";
     let dir = fixture(&[("crew", code.into())]);
     let d = dir.path();
     let text = |name: &str| std::fs::read_to_string(d.join(name)).unwrap_or_default();
     let mut kept = Running::new(d, &["run", "Kept"]);
     let mut stopped = Running::new(d, &["run", "Stopped"]);
-    // its place in the journal: the first command is over, and the sleep has begun
+    // its place in the journal: the first command is over, and it waits
     until("both did their first part", || {
         d.join("ledger.db").exists() && {
             let l = ledger(d);
             [1, 2].iter().all(|&id| {
                 l.journal(ExecutionId(id))
-                    .is_ok_and(|calls| calls.len() == 3)
+                    .is_ok_and(|calls| calls.len() >= 4)
             })
         }
     });
     kept.kill();
     stopped.kill();
+    write(d, "go", "");
 
     assert_eq!(text("Kept.log"), "once\n");
     let l = ledger(d);

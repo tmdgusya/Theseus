@@ -17,9 +17,12 @@ mod types;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+    params,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -98,8 +101,29 @@ pub fn content_hash(bytes: &[u8]) -> String {
 pub fn read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(PATIENCE)?;
     Ok(conn)
+}
+
+/// How long to wait for whoever else has the ledger file.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Turns the write-ahead log on, which a new ledger file does not have yet. Two processes that do
+/// so at once each hold what the other needs, so SQLite refuses one of them at once, whatever
+/// `busy_timeout` says. That one asks again.
+fn write_ahead(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            done => return Ok(done?),
+        }
+    }
 }
 
 fn version(conn: &Connection) -> Result<i64> {
@@ -157,14 +181,14 @@ pub struct Ledger {
 impl Ledger {
     pub fn open(path: &Path) -> Result<Ledger> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(PATIENCE)?;
         let found = version(&conn)?;
         if found > MIGRATIONS.len() as i64 {
             return Err(foreign(found));
         }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        write_ahead(&conn)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         let ledger = Ledger {
             conn,
             supposed: None,

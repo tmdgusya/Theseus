@@ -938,3 +938,21 @@ fn no_part_of_stopped_work_is_sent_out() {
     l.record_dispatch(&decide(other, DispatchDecision::Dispatched))
         .unwrap();
 }
+
+/// Two processes that start at the same moment in a new folder both create its ledger.
+#[test]
+fn a_new_ledger_can_be_opened_by_many_at_once() {
+    for _ in 0..40 {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.db");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    start.wait();
+                    Ledger::open(&db).unwrap();
+                });
+            }
+        });
+    }
+}
