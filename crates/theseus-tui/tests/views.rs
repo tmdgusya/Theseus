@@ -4850,10 +4850,9 @@ fn a_file_of_models_that_cannot_be_read_is_named_with_its_line() {
             *h.sent.roster.borrow_mut() = Some(roster());
             h.tui.refresh();
             let s = h.screen();
-            assert!(
-                !s.contains("can't read") && s.contains("deep"),
-                "{w}x{ht}:\n{s}"
-            );
+            // there is a choice again: whose model it shall be
+            let mended = !s.contains("can't read") && s.contains("Gone ");
+            assert!(mended, "{w}x{ht}:\n{s}");
         }
     }
 }
