@@ -72,23 +72,6 @@ pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Lin
     w.out
 }
 
-/// The chain of a petition for a card that already shows the question and its answer: without the
-/// petition's own lines, from where it was asked.
-pub fn asked(chain: Vec<Line>) -> Vec<Line> {
-    let mut own = false;
-    chain
-        .into_iter()
-        .filter(|l| {
-            match l.mark {
-                Mark::Head if l.depth == 0 => own = true,
-                Mark::Hop => own = false,
-                _ => {}
-            }
-            !own
-        })
-        .collect()
-}
-
 /// The Canon alone: the path from concept `id` up to the Vision, or where it breaks.
 pub fn concept(bundle: &Bundle, id: &str) -> Vec<Line> {
     let mut w = Why {

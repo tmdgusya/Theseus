@@ -377,5 +377,5 @@ fn first_origin(conn: &Connection, task: TaskId) -> Option<Origin> {
 
 /// `2026-12-25 11:02`, UTC like every time on the bridge.
 fn moment(at: &str) -> String {
-    at.get(..16).unwrap_or(at).replace('T', " ")
+    format!("{} UTC", at.get(..16).unwrap_or(at).replace('T', " "))
 }

@@ -24,7 +24,9 @@
 
 mod app;
 pub mod art;
+mod genesis;
 mod git;
+mod globe;
 mod model;
 mod reader;
 mod sheet;
@@ -41,6 +43,7 @@ use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
+use theseus_genesis::{Event as GenesisEvent, Genesis};
 use theseus_ledger::{EntryId, PetitionId, TaskId};
 
 pub use app::{Tui, View};
@@ -106,6 +109,20 @@ pub trait Bridge {
     fn news(&mut self) -> Vec<Reply> {
         Vec::new()
     }
+    /// Where the first goal stands (`spec/Genesis.tla`); `None` before one was stated. Asked at
+    /// every poll.
+    fn genesis(&mut self) -> Option<Genesis> {
+        None
+    }
+    /// Why nothing can start, when the branch checked out does not have the project's World.
+    /// Asked when the World's files change and none is there.
+    fn adrift(&mut self) -> Option<String> {
+        None
+    }
+    /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
+    fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
+        Err("this bridge takes no first goal".into())
+    }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.
     fn at_sea(&self) -> usize {
@@ -128,6 +145,8 @@ pub struct TuiOptions {
     /// steps (at most 10 frames a second). Off: still pictures, and arrivals keep a mark until
     /// seen.
     pub motion: bool,
+    /// The name of the project the ship was found in, for the opening screen.
+    pub project: Option<String>,
     /// Run the thread from the ship to the box when the TUI opens. Off: it is there at once.
     pub splash: bool,
     /// How often to look at the ledger and the Canon for changes.
@@ -148,6 +167,7 @@ impl TuiOptions {
             renderer: Renderer::default(),
             color: None,
             motion: true,
+            project: None,
             splash: true,
             poll: Duration::from_millis(500),
         }

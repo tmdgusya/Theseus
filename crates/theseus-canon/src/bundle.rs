@@ -199,6 +199,11 @@ impl Bundle {
         Ok(Self::build(root, files, markdown))
     }
 
+    /// The bundle of a World nobody has written yet: `root` need not exist.
+    pub fn empty(root: impl Into<PathBuf>) -> Self {
+        Self::build(root.into(), BTreeSet::new(), BTreeMap::new())
+    }
+
     /// Builds a bundle from file contents alone; `root` is only consulted for links that leave it.
     fn build(
         root: PathBuf,

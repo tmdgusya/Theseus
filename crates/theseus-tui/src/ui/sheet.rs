@@ -175,7 +175,7 @@ impl Tui {
                 let title = c.map_or(id.as_str(), why::title);
                 let head = vec![
                     Line::from(span(format!("History of {title}"), s.bold)),
-                    Line::from(span(id.to_string(), s.dim)),
+                    Line::from(span(format!("{id} · times in UTC"), s.dim)),
                 ];
                 (head, self.commit_rows(id, commits, *at, w, s))
             }

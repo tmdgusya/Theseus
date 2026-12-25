@@ -9,9 +9,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
+use theseus_genesis::{Event, Line};
 use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
 
 use crate::art::{ColorMode, Ink, Palette, Renderer};
+use crate::genesis::FirstGoal;
 use crate::git::Git;
 use crate::model::{self, Item, Node, WatchGroup, WorldRow};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
@@ -57,6 +59,8 @@ pub(crate) enum Prompt {
     Discuss(PetitionId),
     Answer(PetitionId),
     Correct(EntryId),
+    /// A new wording for a line of the first goal's card.
+    Change(Line),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,8 +240,6 @@ pub struct Tui {
     pub(crate) world: WorldSel,
     pub(crate) thread: Option<Node>,
     pub(crate) deck: Option<DeckKey>,
-    /// The petition whose why chain is unfolded on the Deck.
-    pub(crate) deck_open: Option<PetitionId>,
     /// Which of [`ANSWERS`] is under the cursor.
     pub(crate) answer: usize,
     /// Petitions answered from this Deck: they stay as receipts until the Deck is left.
@@ -245,11 +247,20 @@ pub struct Tui {
     /// What was typed for each prompt and set aside with Esc.
     pub(crate) drafts: BTreeMap<Prompt, String>,
     pub(crate) log: LogSel,
+    /// The first goal, once it was talked over while this TUI ran.
+    pub(crate) first_goal: Option<FirstGoal>,
+    /// The ledger was looked at once.
+    pub(crate) opened: bool,
+    /// The folder the ship was found in.
+    pub(crate) project: Option<String>,
+    /// Why nothing can start on this branch, and the World's files when that was asked.
+    pub(crate) adrift: Option<String>,
+    world_asked: (usize, u64, Option<SystemTime>),
 }
 
 impl Tui {
     pub fn new(opts: TuiOptions) -> io::Result<Tui> {
-        let bundle = Bundle::load(&opts.world).map_err(|e| {
+        let bundle = load(&opts.world).map_err(|e| {
             io::Error::new(
                 e.kind(),
                 format!("the World at {}: {e}", opts.world.display()),
@@ -296,11 +307,15 @@ impl Tui {
             world: WorldSel::default(),
             thread: None,
             deck: None,
-            deck_open: None,
             answer: 0,
             answered: Vec::new(),
             drafts: BTreeMap::new(),
             log: LogSel::default(),
+            first_goal: None,
+            opened: false,
+            project: opts.project,
+            adrift: None,
+            world_asked: Default::default(),
         };
         tui.refresh();
         Ok(tui)
@@ -334,7 +349,10 @@ impl Tui {
 
     /// The opening screen: nothing has been said yet.
     pub(crate) fn at_home(&self) -> bool {
-        self.view == View::Chat && self.console.asides.is_empty() && self.snap.talk.lines.is_empty()
+        self.view == View::Chat
+            && self.console.asides.is_empty()
+            && self.snap.talk.lines.is_empty()
+            && self.first_goal.is_none()
     }
 
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
@@ -385,6 +403,7 @@ impl Tui {
     pub fn animating(&self) -> bool {
         self.motion
             && (self.at_home()
+                || self.first_goal.as_ref().is_some_and(FirstGoal::moves)
                 || self
                     .cast_off
                     .is_some_and(|at| at.elapsed() < CAST_OFF + FRAME)
@@ -473,7 +492,7 @@ impl Tui {
         if print != self.world_print {
             self.world_print = print;
             self.dirty = true;
-            match Bundle::load(&self.world_root) {
+            match load(&self.world_root) {
                 Ok(b) => {
                     self.bundle = b;
                     self.world_error = None;
@@ -484,6 +503,13 @@ impl Tui {
         self.hear_git();
         if self.view == View::Log {
             self.git.look();
+        }
+        if !self.opened || self.world_asked != self.world_print {
+            self.world_asked = self.world_print;
+            self.adrift = match self.is_blank() {
+                true => self.bridge.adrift(),
+                false => None,
+            };
         }
         let health = self.reader.health.clone();
         if let Some(snap) = self.reader.poll()
@@ -498,6 +524,10 @@ impl Tui {
                 if snap.talk.id != self.snap.talk.id && self.snap.talk.id.is_some() {
                     // a new conversation: what was said beside the last one goes with it
                     self.console.asides.clear();
+                    self.first_goal = self.first_goal.take().filter(|f| !f.g.is_over());
+                    if let Some(f) = &mut self.first_goal {
+                        f.since = 0;
+                    }
                     self.chat = ChatScroll::default();
                 }
             }
@@ -512,6 +542,8 @@ impl Tui {
         if self.reader.health != health {
             self.dirty = true;
         }
+        self.watch_first_goal();
+        self.opened = true;
         for news in self.bridge.news() {
             if news.as_ref().is_ok_and(String::is_empty) {
                 continue;
@@ -701,6 +733,9 @@ impl Tui {
     }
 
     fn chat_key(&mut self, k: KeyEvent) {
+        if self.first_goal_key(k) {
+            return;
+        }
         if self.at_home() {
             let last = EXAMPLES.len() - 1;
             match k.code {
@@ -803,7 +838,7 @@ impl Tui {
     }
 
     /// Opens the box on `prompt`: with `prefill`, else with what was set aside for it.
-    fn ask(&mut self, prompt: Prompt, prefill: Option<&str>) {
+    pub(crate) fn ask(&mut self, prompt: Prompt, prefill: Option<&str>) {
         self.stash();
         let c = &mut self.console;
         c.prompt = prompt;
@@ -896,6 +931,9 @@ impl Tui {
             return;
         }
         let prompt = self.console.prompt;
+        if prompt == Prompt::Say && !text.starts_with('/') && self.first_goal_said(&text) {
+            return;
+        }
         let reply = match prompt {
             Prompt::Say => {
                 let home = self.at_home();
@@ -914,6 +952,10 @@ impl Tui {
             Prompt::Discuss(p) => self.bridge.discuss(p, &text),
             Prompt::Answer(p) => self.bridge.answer_petition(p, &text),
             Prompt::Correct(e) => self.bridge.request_correction(e, &text),
+            Prompt::Change(line) => self.bridge.first_goal(Event::Edited {
+                line,
+                text: text.clone(),
+            }),
         };
         let sent = reply.is_ok();
         let talk = matches!(prompt, Prompt::Say | Prompt::Discuss(_));
@@ -938,7 +980,6 @@ impl Tui {
         match prompt {
             Prompt::Answer(p) => {
                 self.answered.push(p);
-                self.deck_open = None;
                 let woke = self.snap.petitions.iter().find(|q| q.id == p);
                 if let Some(e) = woke.map(|q| q.execution)
                     && self.snap.execs.iter().any(|x| x.id == e)
@@ -954,6 +995,7 @@ impl Tui {
                     self.log.cite = 0;
                 }
             }
+            Prompt::Change(_) => self.card_changed(),
             Prompt::Discuss(_) => {
                 self.chat.top = None;
                 self.go(View::Chat);
@@ -962,7 +1004,7 @@ impl Tui {
         }
     }
 
-    fn hear(&mut self, reply: Reply) {
+    pub(crate) fn hear(&mut self, reply: Reply) {
         match reply {
             Ok(r) if r.is_empty() => {}
             Ok(r) => self.aside(Speaker::Theseus, r),
@@ -970,7 +1012,7 @@ impl Tui {
         }
     }
 
-    fn aside(&mut self, who: Speaker, text: String) {
+    pub(crate) fn aside(&mut self, who: Speaker, text: String) {
         let after = self.snap.talk.last();
         self.console.asides.push(Aside { after, who, text });
     }
@@ -1294,10 +1336,7 @@ impl Tui {
                     return self.ask(Prompt::Discuss(p), None);
                 }
                 let prefill = match ANSWERS[self.answer] {
-                    "why" => {
-                        self.deck_open = (self.deck_open != Some(p)).then_some(p);
-                        return;
-                    }
+                    "why" => return self.read_why(Cite::Ref(Ref::Petition(p))),
                     _ if kept => None,
                     "amend" => Some("amend: "),
                     word => Some(word),
@@ -1483,6 +1522,14 @@ pub(crate) fn world_key(r: &WorldRow) -> WorldKey {
 
 /// Count, total size and newest mtime of the World's visible files: enough to notice an edit
 /// without reading them.
+/// The World at `root`; an empty one while nobody has written it.
+fn load(root: &Path) -> io::Result<Bundle> {
+    match Bundle::load(root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Bundle::empty(root)),
+        loaded => loaded,
+    }
+}
+
 fn fingerprint(root: &Path) -> (usize, u64, Option<SystemTime>) {
     let mut acc = (0, 0, None);
     fn walk(dir: &Path, acc: &mut (usize, u64, Option<SystemTime>)) {

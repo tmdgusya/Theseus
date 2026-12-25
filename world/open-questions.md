@@ -12,7 +12,7 @@ generated: {by: "claude-code/opus-5.5", at: "2026-12-19T00:00:00Z"}
 | # | Question | Current leaning |
 |---|---|---|
 | ~~Q1~~ | ~~Implementation language and LLM backend~~ | **Resolved**: Rust + a provider-agnostic in-house harness → [Decision](decisions/2026-12-19-rust-provider-agnostic-harness.md) |
-| Q2 | **Is one World = one git repository?** Should it live in `world/` inside the user's project code repository, or in a separate repository? | Support both; default to `world/` inside the project repository |
+| ~~Q2~~ | ~~Is one World = one git repository?~~ | **Resolved**: one World per project folder, in `world/` inside its repository → [Decision](decisions/2026-12-25-world-per-project.md) (details in draft) |
 | Q3 | **When to add formal reasoning.** When should the OWL/SHACL projection be attached? | Leave it out at first. First check whether our own implementation of Kind constraint checks is enough |
 | Q4 | **Relations between Worlds.** Should Worlds be able to share or reference each other's concepts? (e.g. every project inherits a personal Philosophy World) | Interesting. A model where a World `extends` a parent Philosophy bundle |
 | Q5 | **Does Theseus's own Philosophy evolve?** Should the Theseus runtime read this `world/` bundle and take it as its own Charter? | Yes. The Charter is loaded from this bundle, not hard-coded |

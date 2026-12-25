@@ -225,6 +225,9 @@ impl Tui {
     /// chosen on `from`, or else in the World.
     fn open_concept(&mut self, read: bool, arg: &str, from: View) -> Reply {
         let verb = if read { "/read" } else { "/history" };
+        if self.is_blank() {
+            return Err("nothing is written here yet; say what you want first".into());
+        }
         self.refresh();
         let id = if arg.is_empty() {
             let chosen = match (&self.thread, &self.world.at) {

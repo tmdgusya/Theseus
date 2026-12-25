@@ -130,7 +130,8 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
             children.entry(parent).or_default().push((node, None));
         }
     }
-    let known: BTreeSet<TaskId> = snap.tasks.iter().map(|t| t.id).collect();
+    let known = snap.tasks.iter().map(|t| t.id);
+    let known: BTreeSet<TaskId> = known.filter(|t| !snap.talks.contains(t)).collect();
     for t in &snap.tasks {
         let (parent, via) = match t.parent.filter(|p| known.contains(p)) {
             Some(p) => (Node::Task(p), None),

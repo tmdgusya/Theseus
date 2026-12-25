@@ -5,6 +5,7 @@
 //! chosen but not under the cursor sits on the surface colour.
 
 mod chat;
+mod first_goal;
 mod markdown;
 mod sheet;
 
@@ -416,6 +417,7 @@ impl Tui {
             .concepts()
             .find(|c| c.is_type("World"))
             .and_then(|c| c.title.clone())
+            .or_else(|| self.project.clone())
             .unwrap_or_else(|| {
                 self.bundle
                     .root()
@@ -701,7 +703,9 @@ impl Tui {
             }
             out.push((Line::from(spans), self.world.rel == Some(i)));
         }
-        if !c.is_vision() {
+        // only a goal has to lead to the Vision; for anything else no way up is no alarm
+        let reaches = |w: theseus_canon::Why| w.end == theseus_canon::ThreadEnd::Vision;
+        if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
             out.push((Line::default(), false));
             out.push((Line::from(span("Thread", s.dim)), false));
             out.extend(plain(why_rows(&why::concept(&self.bundle, id), "  ", w, s)));
@@ -1194,17 +1198,7 @@ impl Tui {
             .map(|l| Line::from(span(l, s.dim))),
         );
         out.push(Line::default());
-        if self.deck_open != Some(id) {
-            out.push(Line::from(span("▸ why it was asked", s.dim)));
-            return out;
-        }
-        out.push(Line::from(span("▾ why it was asked", s.dim)));
-        let chain = why::chain(
-            self.reader.conn(),
-            &self.bundle,
-            &Cite::Ref(Ref::Petition(id)),
-        );
-        out.extend(why_rows(&why::asked(chain), "", w, s));
+        out.push(Line::from(span("why · how it came to this", s.dim)));
         out
     }
 
@@ -1467,6 +1461,10 @@ impl Tui {
                 Prompt::Say if self.console.input.starts_with('/') => {
                     &[("Enter", "run"), ("Esc", "clear")]
                 }
+                Prompt::Change(_) => &[("Enter", "put it on the card"), ("Esc", "set aside")],
+                Prompt::Say if self.awaits_agreement() => {
+                    &[("Enter", "send · it decides nothing"), ("Esc", "clear")]
+                }
                 Prompt::Say => &[("Enter", "send"), ("Esc", "clear")],
                 Prompt::Discuss(_) => &[("Enter", "send · it stays open"), ("Esc", "set aside")],
                 Prompt::Answer(_) => {
@@ -1484,6 +1482,9 @@ impl Tui {
         match self.view {
             View::Chat if self.at_home() => {
                 pairs(&[("Enter", "send"), ("↑↓", "examples"), ("/", "commands")])
+            }
+            View::Chat if !self.goal_choices().is_empty() => {
+                pairs(&[("↑↓", "choose"), ("Enter", "pick"), ("/", "commands")])
             }
             View::Chat => {
                 let mut out = match self.chat.pick {
@@ -1550,17 +1551,9 @@ impl Tui {
                     .filter(|k| keys.contains(k))
                     .or_else(|| keys.first().copied());
                 match sel {
-                    Some(DeckKey::Petition(p)) => {
-                        let enter = match ANSWERS[self.answer] {
-                            "why" if self.deck_open == Some(p) => "fold",
-                            word => word,
-                        };
-                        pairs(&[
-                            ("↑↓", "move"),
-                            ("←→", "answer"),
-                            ("Enter", enter),
-                            ("PgDn", "read why"),
-                        ])
+                    Some(DeckKey::Petition(_)) => {
+                        let enter = ANSWERS[self.answer];
+                        pairs(&[("↑↓", "move"), ("←→", "answer"), ("Enter", enter)])
                     }
                     Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move"), ("Enter", "read why")]),
                     None => Vec::new(),
