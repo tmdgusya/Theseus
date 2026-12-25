@@ -8,6 +8,8 @@ use std::thread;
 
 use theseus_canon::{Commit, Commits, ConceptId, Diff, Head, History};
 
+use crate::when;
+
 /// The most World changes the Log shows: the newest.
 const CHANGES: usize = 200;
 
@@ -23,8 +25,9 @@ impl Change {
     pub fn day(&self) -> &str {
         self.at.get(..10).unwrap_or(&self.at)
     }
-    pub fn time(&self) -> &str {
-        self.at.get(11..16).unwrap_or("??:??")
+    /// `HH:MM` on the operator's clock.
+    pub fn time(&self) -> String {
+        when::clock(&self.at)
     }
 }
 

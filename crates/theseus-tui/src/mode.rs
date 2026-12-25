@@ -5,7 +5,7 @@
 use ratatui::style::{Modifier, Style};
 use theseus_ledger::Mode;
 
-use crate::art::{ColorMode, Palette, Rgb};
+use crate::art::{ColorMode, Ink, Palette, Rgb};
 
 /// Teal, amber or blue, and magenta on `palette`'s surface; pilot is its ink.
 pub(crate) fn rgb(palette: Palette, mode: Mode) -> Rgb {
@@ -50,9 +50,14 @@ pub(crate) fn rgb(palette: Palette, mode: Mode) -> Rgb {
 
 /// The mode's name on the box.
 pub(crate) fn style(palette: Palette, colors: ColorMode, mode: Mode) -> Style {
+    let ink = Ink::new(palette, colors);
+    let name = match mode {
+        Mode::Pilot => ink.ink,
+        _ => colors.color(rgb(palette, mode)),
+    };
     Style::new()
-        .fg(colors.color(rgb(palette, mode)))
-        .bg(colors.color(palette.surface))
+        .fg(name)
+        .bg(ink.surface)
         .add_modifier(Modifier::BOLD)
 }
 
@@ -69,24 +74,7 @@ pub(crate) fn word(mode: Mode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::art::{PALETTES, distance, xterm_rgb, xterm256};
-
-    fn luminance(Rgb(r, g, b): Rgb) -> f64 {
-        let lin = |v: u8| {
-            let c = f64::from(v) / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
-    }
-
-    fn contrast(a: Rgb, b: Rgb) -> f64 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
+    use crate::art::{PALETTES, contrast, distance, seen};
 
     /// Every mode reads on the box (WCAG AA) and is told apart from the others and from the red
     /// thread, in every palette, in 24 bits and in 256 colours.
@@ -94,14 +82,12 @@ mod tests {
     fn every_mode_is_readable_and_its_own_in_every_palette() {
         for p in PALETTES {
             for mode in [ColorMode::TrueColor, ColorMode::Ansi256] {
-                let seen = |c: Rgb| match mode {
-                    ColorMode::TrueColor => c,
-                    ColorMode::Ansi256 => xterm_rgb(xterm256(c)),
-                };
-                let mut others = vec![("the thread", seen(p.thread))];
+                let ink = Ink::new(p, mode);
+                let mut others = vec![("the thread", seen(ink.thread).unwrap())];
                 for m in Mode::ALL {
-                    let c = seen(rgb(p, m));
-                    let read = contrast(c, seen(p.surface));
+                    let look = style(p, mode, m);
+                    let c = look.fg.and_then(seen).unwrap();
+                    let read = contrast(c, look.bg.and_then(seen).unwrap());
                     assert!(read >= 4.5, "{m} on {} {mode:?}: {read:.2}", p.name);
                     for (name, other) in &others {
                         let apart = distance(c, *other);

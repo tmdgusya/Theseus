@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Herald
-description: Reports to the sovereign. Summarizes what the ledger and the Canon show, citing records.
+description: Reports to you. Sums up what was done and what is known, and says where each point comes from.
 theseus:
   role:
     model: fast

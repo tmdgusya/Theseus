@@ -76,10 +76,10 @@ pub(super) fn standing(c: &Concept, w: usize, s: Sty) -> Vec<Line<'static>> {
     out
 }
 
-/// `2026-12-19 14:03`, UTC as every time on the bridge.
+/// `2026-12-19 14:03`, on the operator's clock.
 fn when(c: &Commit) -> String {
     let at = c.utc().unwrap_or_else(|| c.date.clone());
-    at.get(..16).unwrap_or(&at).replace('T', " ")
+    crate::when::moment(&at)
 }
 
 pub(super) fn abbrev(hash: &str) -> &str {
@@ -164,9 +164,14 @@ impl Tui {
 
     /// The page being read, over the whole view.
     pub(super) fn sheet_view(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let col = chat::column(area);
+        // over the box, whatever room the views have
+        let col = Rect {
+            y: area.y,
+            height: area.height,
+            ..chat::column(buf.area)
+        };
         let w = usize::from(col.width);
-        let mark = self.cursor(s);
+        let mark = self.at(s);
         let Some(sheet) = self.sheet() else { return };
         let (head, rows) = match &sheet.page {
             Page::Concept(id) => self.concept_page(id, w, s),
@@ -175,7 +180,7 @@ impl Tui {
                 let title = c.map_or(id.as_str(), why::title);
                 let head = vec![
                     Line::from(span(format!("History of {title}"), s.bold)),
-                    Line::from(span(format!("{id} · times in UTC"), s.dim)),
+                    Line::from(span(id.to_string(), s.dim)),
                 ];
                 (head, self.commit_rows(id, commits, *at, w, s))
             }
@@ -279,7 +284,7 @@ impl Tui {
             let more = rows.len() - from - shown;
             let more = Line::from(span(format!(" ↓ {more} more "), s.dim));
             let mw = more.width() as u16;
-            let x = area.x + area.width.saturating_sub(mw + 1);
+            let x = col.x + col.width.saturating_sub(mw);
             buf.set_line(x, area.y + area.height - 1, &more, mw);
         }
     }

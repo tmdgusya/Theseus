@@ -43,6 +43,7 @@ mod sheet;
 mod story;
 mod talk;
 mod ui;
+pub mod when;
 mod why;
 
 use std::io;

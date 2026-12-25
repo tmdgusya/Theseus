@@ -8,6 +8,7 @@ use theseus_ledger::{EntryId, TaskId};
 
 use crate::git::Change;
 use crate::reader::{Entry, Snapshot, Watch};
+use crate::when;
 
 // ── World: the Canon by type ────────────────────────────────────────────────────
 
@@ -146,7 +147,7 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
                 }
                 None => (
                     Node::Broken,
-                    Some(format!("{} (not in the Canon)", t.serves)),
+                    Some(format!("{} (not written down)", t.serves)),
                 ),
             },
         };
@@ -211,15 +212,7 @@ pub struct WatchGroup {
 impl WatchGroup {
     /// `Dec 19` for 2026-12-19.
     pub fn label(&self) -> String {
-        const MONTHS: [&str; 12] = [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ];
-        let month = self.day.get(5..7).and_then(|m| m.parse::<usize>().ok());
-        let day = self.day.get(8..10).and_then(|d| d.parse::<u32>().ok());
-        match (month.and_then(|m| MONTHS.get(m.wrapping_sub(1))), day) {
-            (Some(m), Some(d)) => format!("{m} {d}"),
-            _ => self.day.clone(),
-        }
+        when::label(&self.day)
     }
 }
 

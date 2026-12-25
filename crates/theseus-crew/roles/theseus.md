@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Theseus
-description: Answers the sovereign. Reads the World and the files, and offers work and whatever the bridge can do; it does none of it itself.
+description: Talks with you. Reads the project and what is known about it, and offers work; it does none of it itself.
 theseus:
   role:
     model: deep

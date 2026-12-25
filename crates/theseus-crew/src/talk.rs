@@ -126,6 +126,9 @@ fn canonical(world: &Path) -> Result<PathBuf, Failure> {
 }
 
 fn unanswered(why: Failure) -> Failure {
+    if why.0.starts_with("no model is connected") {
+        return why;
+    }
     Failure(format!("no model is connected. {why}"))
 }
 

@@ -10,6 +10,7 @@ use theseus_canon::{Bundle, ThreadEnd};
 use theseus_ledger::{ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answering, held, kept};
 
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
+use crate::when::moment;
 use crate::{talk, why};
 
 /// One thing that happened: the mark the conversation gives it, and the sentence.
@@ -444,9 +445,4 @@ fn first_origin(conn: &Connection, task: TaskId) -> Option<Origin> {
     let sql = "SELECT origin FROM runs WHERE task_id = ?1 ORDER BY id LIMIT 1";
     let origin: String = conn.query_row(sql, [task.0], |r| r.get(0)).ok()?;
     origin.parse().ok()
-}
-
-/// `2026-12-25 11:02`, UTC like every time on the bridge.
-fn moment(at: &str) -> String {
-    format!("{} UTC", at.get(..16).unwrap_or(at).replace('T', " "))
 }

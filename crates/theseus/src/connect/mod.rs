@@ -95,6 +95,8 @@ impl Trouble {
     pub fn on_the_bridge(&self) -> String {
         match self {
             Trouble::Catalog(_) => self.to_string(),
+            // `deep` and `fast` mean nothing to someone who has not seen /models
+            Trouble::Unset { .. } => "no model is connected yet; /models connects one".into(),
             _ => format!("{self}; /models connects one"),
         }
     }
@@ -487,7 +489,7 @@ mod tests {
         assert_eq!(unset.words(), "no model");
         assert_eq!(
             unset.on_the_bridge(),
-            "`deep` names no model yet; /models connects one"
+            "no model is connected yet; /models connects one"
         );
         let lack = |id: &str| {
             let catalog = c.catalog().unwrap();

@@ -32,7 +32,7 @@ use theseus_crew::{
 };
 use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store};
-use theseus_host::canon::Canon;
+use theseus_host::canon::{Canon, History};
 use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, ModeChangeId, OfferId, Origin, PetitionId, ProposalId, Ref,
     TaskId, answered_elsewhere,
@@ -360,7 +360,7 @@ impl Drop for Aboard {
 }
 
 fn text(e: impl std::fmt::Display) -> String {
-    e.to_string()
+    words::error(e)
 }
 
 impl Helm {
@@ -538,7 +538,12 @@ impl Helm {
     fn dream(&mut self, order: DreamOrder) -> Reply {
         match &self.keeper {
             Some((_, Keeping::Here(kept))) => {
-                let said = kept.handle.obey(order)?;
+                let said = kept.handle.obey(order).map_err(|why| match order {
+                    DreamOrder::Now if kept.handle.clock().vars.off => {
+                        format!("{why}; /dream on turns it on")
+                    }
+                    _ => why,
+                })?;
                 // `/dream now` is the sovereign stepping away: the next word brings them back.
                 if order == DreamOrder::Now {
                     self.presence.away = true;
@@ -562,12 +567,13 @@ impl Helm {
             .keeper
             .as_ref()
             .ok_or("nothing is known about dreaming from here")?;
-        let status = keep::status(ship)?;
-        let mut lines: Vec<&str> = status.lines().map(str::trim).collect();
+        let mut said = keep::told(ship)?;
         if let Keeping::Here(kept) = keeping {
-            lines.extend(kept.notes.iter().map(String::as_str));
+            for note in &kept.notes {
+                said.push_str(&format!("\nNote: {note}"));
+            }
         }
-        Ok(lines.join("\n"))
+        Ok(said)
     }
 
     /// How many threads are still at work. Quitting stops them where they stand, as a crash
@@ -781,9 +787,12 @@ impl Helm {
                 .map_err(text)?
                 .last()
                 .and_then(|e| e.at.get(..10))
-                .ok_or("the logbook is empty; nothing to seal")?
+                .ok_or("nothing is written down yet, so there is no day to close")?
                 .to_owned(),
         };
+        if History::new(&self.ctx.world).head().is_none() {
+            return Err("a closed day is kept in git, and this project is not in git yet; `git init` in its folder starts that".into());
+        }
         logbook::seal(&ledger, &self.ctx.world, &date).map_err(text)
     }
 }
@@ -1643,7 +1652,7 @@ mod tests {
             assert!(helm.news().iter().all(Result::is_ok));
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(helm.submit("/dream").unwrap().contains("theseus tui (pid"));
+        assert!(helm.submit("/dream").unwrap().starts_with("Dreaming is on"));
         assert_eq!(
             work(&helm.ctx.setup.db),
             [("Build a booking app".into(), TaskStatus::Done)]
@@ -2761,7 +2770,7 @@ mod tests {
             engine.run(id).unwrap();
         }
         let told = helm.submit("/reject proposal/3 we have no pears");
-        assert_eq!(told.unwrap(), "proposal/3 is rejected. Nothing changed");
+        assert_eq!(told.unwrap(), "The change is rejected. Nothing changed");
         assert!(!d.join("world/goals/pears.md").exists());
         let kept = l.proposal(ProposalId(3)).unwrap().decision.unwrap();
         assert_eq!(kept.reason.as_deref(), Some("we have no pears"));
@@ -2794,6 +2803,14 @@ mod tests {
         quiet(&helm);
 
         let day = ledger(d).logbook(None).unwrap()[0].at[..10].to_owned();
+        assert_eq!(
+            helm.submit("/approve proposal/9").unwrap_err(),
+            "there is no proposal/9; /proposals shows the changes that wait for you"
+        );
+        std::fs::rename(d.join(".git"), d.join("git")).unwrap();
+        let refused = helm.submit("/log seal").unwrap_err();
+        assert!(refused.contains("not in git yet"), "{refused}");
+        std::fs::rename(d.join("git"), d.join(".git")).unwrap();
         let sealed = helm.submit("/log seal").unwrap();
         assert!(sealed.starts_with("sealed 1 entries at "), "{sealed}");
         let page = std::fs::read_to_string(d.join(format!("world/logbook/{day}.md"))).unwrap();
@@ -2860,7 +2877,7 @@ mod tests {
         assert!(helm.news().is_empty());
         let status = helm.submit("/dream").unwrap();
         assert!(
-            status.contains("\nthe night rehearses nothing: no exam set"),
+            status.contains("\nNote: no change to my own program is tried: no exam set"),
             "{status}"
         );
 
@@ -2875,8 +2892,12 @@ mod tests {
                 .starts_with("Dreaming is off.")
         );
         let status = helm.submit("/dream").unwrap();
-        assert!(status.contains("keeper    theseus tui (pid"), "{status}");
-        assert!(status.contains("dreaming  off · awake"), "{status}");
+        assert!(status.starts_with("Dreaming is off."), "{status}");
+        for word in ["keeper", "pressure", "schedule", "waking executions"] {
+            assert!(!status.contains(word), "{word}: {status}");
+        }
+        let refused = helm.submit("/dream now").unwrap_err();
+        assert_eq!(refused, "dreaming is off; /dream on turns it on");
         assert!(
             helm.submit("/dream on")
                 .unwrap()
@@ -3157,27 +3178,14 @@ mod tests {
         write(&config(), "models.toml", &models);
         let mut bridge = Bridged::new(d, helm_at_home(d));
 
-        // The opening screen says so, and a message is refused with the same words and kept.
-        let why = "no model is connected. `deep` names no model yet; /models connects one";
-        let screen = bridge.until(&format!("✗ {why}"));
+        // The opening screen says what to do, and a message that needs a model leads there and
+        // is kept.
+        let screen = bridge.until("I need a model to think with. Press Enter to connect one.");
         assert!(screen.contains("What shall we work on?"), "{screen}");
-        assert!(
-            screen.contains("✗ deep no model · ✗ fast no model"),
-            "{screen}"
-        );
         bridge.say("How do I sort the notes?");
-        let screen = bridge.screen();
-        assert!(
-            screen.contains(
-                "✗  I cannot answer yet: no model is connected. `deep` names no model yet;"
-            ),
-            "{screen}"
-        );
-        assert!(screen.contains("› How do I sort the notes?"), "{screen}");
+        let screen = bridge.until("Which one gets a model?");
+        assert!(screen.contains("I kept your message"), "{screen}");
         assert_eq!(ledger(d).conversation().unwrap(), None);
-
-        bridge.say("/models");
-        bridge.until("Which one gets a model?");
         bridge.press(KeyCode::Enter);
         bridge.until("Whose model?");
         bridge.say("harb");
@@ -3189,7 +3197,10 @@ mod tests {
         bridge.press(KeyCode::Enter);
         bridge.until("Which model is `deep`?");
         bridge.press(KeyCode::Enter);
-        let screen = bridge.until("deep is harbor/mini; fast had none and is it too");
+
+        // The message goes out by itself, and its answer shows under it.
+        let screen = bridge.until("│  By date, I would say.");
+        assert!(screen.contains("●  How do I sort the notes?"), "{screen}");
         assert!(screen.contains("deep mini · fast mini"), "{screen}");
         let written = std::fs::read_to_string(config().join("models.toml")).unwrap();
         assert_eq!(
@@ -3197,11 +3208,6 @@ mod tests {
             format!("{models}\n[aliases]\ndeep = \"harbor/mini\"\nfast = \"harbor/mini\"\n")
         );
 
-        // The message is there again, goes out, and its answer shows under it.
-        assert!(screen.contains("› How do I sort the notes?"), "{screen}");
-        bridge.press(KeyCode::Enter);
-        let screen = bridge.until("│  By date, I would say.");
-        assert!(screen.contains("●  How do I sort the notes?"), "{screen}");
         bridge.say("Thanks");
         bridge.until("●  Thanks");
         let talk = ledger(d).conversation().unwrap().unwrap();
@@ -3341,8 +3347,8 @@ mod tests {
         write(&config(), "models.toml", &models);
         let mut bridge = Bridged::new(d, helm_at_home(d));
         // Nobody has written a World here: the screen says both what is missing and what can be done.
-        let screen = bridge.until("✗ no model is connected. `deep` names no model yet; /models");
-        assert!(screen.contains("Tell me your first goal."), "{screen}");
+        let screen = bridge.until("I need a model to think with. Press Enter to connect one.");
+        assert!(screen.contains("Or tell me your first goal"), "{screen}");
         bridge.say("Build a booking app");
         for question in ["Who will use it first?", "What gets better", "which wins"] {
             bridge.until(question);
@@ -3352,7 +3358,7 @@ mod tests {
         bridge.until("Looks right, start");
         bridge.press(KeyCode::Down);
         bridge.press(KeyCode::Enter);
-        let screen = bridge.until("✗  `deep` names no model yet; /models connects one");
+        let screen = bridge.until("✗  no model is connected yet; /models connects one");
         assert!(screen.contains("Looks right, start"), "{screen}");
         assert!(!d.join("world").exists(), "nothing was agreed to");
 

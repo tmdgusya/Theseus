@@ -218,8 +218,8 @@ enum Command {
         #[command(subcommand)]
         action: Option<LogAction>,
     },
-    /// The bridge: watch the World, the Deck and the logbook live; set goals, dispatch, answer
-    /// petitions and ask for corrections from the Console. It keeps the ship while it is open:
+    /// The bridge: talk with Theseus, and follow its goals, work, history and knowledge live; set
+    /// goals, dispatch, answer petitions and ask for corrections. It keeps the ship while it is open:
     /// Theseus sleeps and dreams when the sovereign steps away.
     Tui(TuiArgs),
     /// Keep the ship headless: dream when Theseus sleeps, apply what the night prepared once

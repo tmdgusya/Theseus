@@ -209,6 +209,13 @@ impl Shared {
                 .map(|e| e.0),
             ..Roster::default()
         };
+        roster.only = self.model.as_ref().map(|name| Alias {
+            name: String::new(),
+            model: Some(name.clone()),
+            trouble: (roster.blocked.as_ref())
+                .and_then(|_| connector.trouble(name))
+                .map(|trouble| trouble.words()),
+        });
         let catalog = connector.catalog().unwrap_or_default();
         let others = catalog.aliases().keys().map(String::as_str);
         let others = others.filter(|alias| !ALIASES.contains(alias));
