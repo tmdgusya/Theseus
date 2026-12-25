@@ -82,6 +82,7 @@ Caps for every project go in `~/.config/theseus/config.toml`. A project's own fi
 The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it".
 
 - **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands, which do the same.
+- **Set a goal by saying it.** "This week, let us get the tables right" sets one for the next days; a longer aim becomes a long-term goal. Say "that is done", "drop it" or "take it up again" later. New work serves the goals under way. Answering a card with "yes" lights its button, and `Enter` picks it.
 - **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
 - **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.
 - **Stop work** with "Stop it" under it, `/stop task/N` or `/stop all`. What it had done stays, and nothing takes it up again unless you start it again. `Esc` stops only the answer, and what you have read stays.

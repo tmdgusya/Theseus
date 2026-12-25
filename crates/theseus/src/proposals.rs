@@ -23,7 +23,7 @@ use theseus_host::ledger::{
     ALTERED, Base, Decider, Execution, Hold, Inscription, Ledger, Origin, Proposal, ProposalAuthor,
     ProposalId, Verdict, content_hash, held, read_older, revealed, waiting,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
+use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
 use theseus_tui::Reply;
 
 use crate::helm::OPERATOR;
@@ -32,8 +32,10 @@ use crate::{Shared, lock};
 
 /// [`Scribe::patience`] of a command that somebody waits for at a prompt.
 pub const PATIENCE: Duration = Duration::from_secs(3);
-/// How the script that proposes a goal begins.
-const GOAL: &str = "// The sovereign set this goal.";
+/// How every script that proposes the sovereign's own word about a goal begins.
+const GOAL: &str = "// The sovereign";
+/// Why a goal is proposed; what became of one that was set says so in [`because`].
+const SET: &str = "The sovereign set this goal.";
 /// Longest name of a goal's file, in characters.
 const NAME: usize = 48;
 
@@ -267,18 +269,40 @@ impl Scribe<'_> {
 
     // ── goals ───────────────────────────────────────────────────────────────────
 
-    /// `/goal`: the sovereign's words become a Goal that serves the Vision. They are the author,
-    /// so by Canon.tla `NoSelfApproval` it is the Captain who approves it.
+    /// `/goal`: the sovereign's words become a Goal that serves the Vision.
     pub fn goal(&self, words: &str) -> Reply {
+        let order = GoalOrder::parse(words)?;
+        self.own_word(SET, |bundle| goal(bundle, &order))
+    }
+
+    /// `/goal done`, `/goal drop` and `/goal reopen`: where a goal stands now (Goals.tla). The
+    /// page stays, and git keeps what it said before.
+    pub fn step(&self, id: &str, step: GoalStep) -> Reply {
+        self.own_word(because(step), |bundle| {
+            if let Some(why) = no_step(bundle, id, step) {
+                return Err(why);
+            }
+            let page = ConceptId::new(id).map_err(text)?;
+            let after = canon::goal_in_state(bundle, &page, step.state()).ok_or_else(|| {
+                format!("I cannot change the state in {id} by itself: its header is written in an unusual way")
+            })?;
+            Ok(json!({ "op": "update", "id": id, "text": after }))
+        })
+    }
+
+    /// A change in the sovereign's own name, proposed and carried out. They are the author, so by
+    /// Canon.tla `NoSelfApproval` it is the Captain who approves it.
+    fn own_word(&self, why: &str, change: impl FnOnce(&Bundle) -> Result<Value, String>) -> Reply {
         let mut engine = self.engine()?;
         let canon = engine
             .canon
             .clone()
             .ok_or_else(|| format!("there is no World at {}", self.world.display()))?;
-        let change = goal(canon.bundle(), words)?;
+        let change = change(canon.bundle())?;
         engine.author = ProposalAuthor::Human;
         let code = format!(
-            "{GOAL}\nreturn await canon.propose({change}, \"The sovereign set this goal.\");\n"
+            "// {why}\nreturn await canon.propose({change}, {});\n",
+            Value::from(why)
         );
         let id = match self.operate(&mut engine, "canon.propose", code)? {
             Value::String(id) => parse_id(&id)?,
@@ -388,7 +412,13 @@ impl Scribe<'_> {
         let but = but.unwrap_or_default();
         let reply = match end {
             End::Applied(commit) if own => Ok(format!(
-                "Your goal is set, and new work can serve it. It is in {}, commit {}{but}",
+                "{}. It is in {}, commit {}{but}",
+                match step_of(&p) {
+                    None => "Your goal is set, and new work can serve it",
+                    Some(GoalStep::Reach) => "The goal is reached",
+                    Some(GoalStep::Drop) => "The goal is dropped",
+                    Some(GoalStep::Reopen) => "The goal is under way again",
+                },
                 p.target,
                 short(&commit)
             )),
@@ -519,7 +549,15 @@ impl Scribe<'_> {
         let head = match (decision.verdict, p.author, again) {
             (_, _, true) => format!("Tried again: {what}"),
             (Verdict::Rejected, ..) => format!("The sovereign rejected {what}"),
-            (_, ProposalAuthor::Human, _) => format!("The sovereign set a goal: {{{id}.target}}"),
+            (_, ProposalAuthor::Human, _) => {
+                let did = match step_of(&p) {
+                    None => "set a goal",
+                    Some(GoalStep::Reach) => "said a goal is reached",
+                    Some(GoalStep::Drop) => "dropped a goal",
+                    Some(GoalStep::Reopen) => "took up a goal again",
+                };
+                format!("The sovereign {did}: {{{id}.target}}")
+            }
             _ => format!("The sovereign approved {what}"),
         };
         let tail = match (&p.inscription, &decision.reason) {
@@ -625,9 +663,44 @@ fn short(commit: &str) -> &str {
     commit.get(..10).unwrap_or(commit)
 }
 
-/// The creation of a Goal that says `words`: an epoch under way that serves the Vision.
-fn goal(bundle: &Bundle, words: &str) -> Result<Value, String> {
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+/// Why a step of a goal is proposed. [`step_of`] reads it back.
+fn because(step: GoalStep) -> &'static str {
+    match step {
+        GoalStep::Reach => "The sovereign said this goal is reached.",
+        GoalStep::Drop => "The sovereign dropped this goal.",
+        GoalStep::Reopen => "The sovereign took up this goal again.",
+    }
+}
+
+/// The step an own word of the sovereign's was; `None`: it set the goal.
+fn step_of(p: &Proposal) -> Option<GoalStep> {
+    GoalStep::ALL
+        .into_iter()
+        .find(|s| p.rationale == because(*s))
+}
+
+/// Why `step` makes no sense for the page `id`, in words for its card.
+pub fn no_step(bundle: &Bundle, id: &str, step: GoalStep) -> Option<String> {
+    let Some(goal) = bundle.read(id) else {
+        return Some(format!("there is no {id}"));
+    };
+    if !goal.is_type("Goal") || goal.is_vision() {
+        return Some(format!("{id} is not a goal"));
+    }
+    let state = goal.state.as_deref();
+    match step {
+        GoalStep::Reopen if !goal.is_over() => Some("it is under way already".into()),
+        GoalStep::Reach | GoalStep::Drop if state == Some("done") => {
+            Some("it is reached already".into())
+        }
+        GoalStep::Reach | GoalStep::Drop if goal.is_over() => Some("it is dropped already".into()),
+        _ => None,
+    }
+}
+
+/// The creation of the Goal `order` says: under way, and serving the Vision.
+fn goal(bundle: &Bundle, order: &GoalOrder) -> Result<Value, String> {
+    let words = &order.words;
     let vision = bundle
         .concepts()
         .find(|c| c.is_type("World"))
@@ -659,11 +732,20 @@ fn goal(bundle: &Bundle, words: &str) -> Result<Value, String> {
         .expect("some number is free");
     let id = ConceptId::new(&path).map_err(text)?;
     let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    let horizon = if order.soon { "voyage" } else { "epoch" };
+    let mut more = String::new();
+    if let Some(day) = &order.by {
+        let _ = writeln!(more, "  due: {day}");
+    }
+    let mut body = prose(words);
+    if let Some(when) = &order.done_when {
+        let _ = writeln!(more, "  measures:\n    - {}", Value::from(when.as_str()));
+        let _ = write!(body, "\n\nDone when: {}", prose(when));
+    }
     let page = format!(
-        "---\ntype: Goal\ntitle: {}\nstatus: draft\ngenerated: {{by: \"human:owner\", at: \"{at}\"}}\ntheseus:\n  horizon: epoch\n  state: active\n  relations:\n    - {{rel: serves, to: {}}}\n---\n\n{}\n",
+        "---\ntype: Goal\ntitle: {}\nstatus: draft\ngenerated: {{by: \"human:owner\", at: \"{at}\"}}\ntheseus:\n  horizon: {horizon}\n  state: active\n{more}  relations:\n    - {{rel: serves, to: {}}}\n---\n\n{body}\n",
         Value::from(words.as_str()),
         Value::from(vision.id.relative_from(&id)),
-        prose(&words)
     );
     Ok(json!({ "op": "create", "id": path, "text": page }))
 }

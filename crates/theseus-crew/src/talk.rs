@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use theseus_ai::AssistantMessage;
-use theseus_host::canon::{Change, diff_text};
+use theseus_host::canon::{Bundle, Canon, Change, Measure, Status, diff_text};
 use theseus_host::ledger::{
     self, ActOffer, Attachment, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId,
     Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus,
@@ -59,10 +59,16 @@ journaled. You may call only the host functions declared below.
   choose between, put up to four actions on one card. An action marked `opens at once` only shows \
   them something: use it when they ask to see something, and still answer in words.
 - Only a pick on a card decides; words never do. When they answer a card in words (\"yes\", \"do \
-  it\"), nothing has started: the card of the work you offered last is still just above their box, so \
-  say which button to pick. Offer other work that waits, put off or from an earlier talk, with \
+  it\"), nothing has started: the card you offered last is still just above their box, so \
+  say in one short sentence which button to pick. Offer other work that waits, put off or from an earlier talk, with \
   `{ do: \"start\" }`, and anything else again. When they want it changed, offer it anew as they \
   want it.
+- Work serves a goal. The notes list the goals under way: when one of them is what a Task is for, \
+  name it in `serves`. When they say what they aim for, offer `goal.soon` for the next days or \
+  weeks and `goal` for anything longer, in their own words; put a day or a way to tell that it is \
+  reached on it only if they gave one. One small piece of work is a Task, not a goal. When they say \
+  a goal is reached, or that they give it up, offer `goal.done` or `goal.drop`. To reword one, \
+  offer the new one and `goal.drop` for the old.
 - A crew's question (a petition) waits on a card in the talk, with its options. Only the sovereign \
   answers it, by a pick. When they talk one over with you, help them decide; you cannot decide it. \
   When their last message gives the answer in words of their own, offer `answer` with those words.
@@ -603,7 +609,12 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
 
 /// The user message of a reply: what became of offers since the message before, where the ship
 /// stands, and the sovereign's words. Built once, when the reply starts; the transcript keeps it.
-pub(crate) fn brief(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
+pub(crate) fn brief(
+    setup: &Setup,
+    ledger: &Ledger,
+    message: &Talk,
+    canon: Option<&Canon>,
+) -> Result<String, Failure> {
     let log = ledger.talk(message.conversation).map_err(fail)?;
     let earlier: Vec<&Talk> = log.iter().take_while(|e| e.id < message.id).collect();
     let since = earlier
@@ -650,6 +661,8 @@ pub(crate) fn brief(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<St
     if let Some(standing) = &setup.standing {
         now.extend(standing());
     }
+    let aims = canon.map_or_else(Vec::new, |c| aims(c.bundle()));
+    list(&mut out, "Goals under way", &aims, 12);
     list(&mut out, "The ship now", &now, 30);
     match message.about {
         Some(Ref::Petition(id)) => {
@@ -668,6 +681,37 @@ pub(crate) fn brief(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<St
     }
     out.push_str(message.text.as_deref().unwrap_or_default());
     Ok(out)
+}
+
+/// The goals that work can serve, those for the next days first.
+fn aims(bundle: &Bundle) -> Vec<String> {
+    let mut goals: Vec<_> = bundle
+        .concepts()
+        .filter(|c| c.is_type("Goal") && !c.is_vision() && !c.is_over())
+        .filter(|c| c.status != Some(Status::Deprecated))
+        .map(|c| (c.horizon.as_deref() != Some("voyage"), c))
+        .collect();
+    goals.sort_by_key(|(far, _)| *far);
+    goals
+        .into_iter()
+        .map(|(far, c)| {
+            let mut about = vec![
+                if far {
+                    "long-term"
+                } else {
+                    "for the next days"
+                }
+                .to_owned(),
+            ];
+            about.extend(c.due.as_ref().map(|d| format!("due {d}")));
+            about.extend(c.measures.iter().filter_map(|m| match m {
+                Measure::Text(when) => Some(format!("done when {}", short(when, 200))),
+                Measure::Gauge { .. } => None,
+            }));
+            let title = c.title.as_deref().unwrap_or("untitled");
+            format!("{} \"{}\": {}", c.id, short(title, 200), about.join(", "))
+        })
+        .collect()
 }
 
 /// That the answer to `message` never finished, and what the sovereign had read of it.
@@ -949,7 +993,7 @@ mod tests {
             cancel: Default::default(),
             fleet: Default::default(),
         };
-        let brief = brief(&setup, &ledger, &message(second)).unwrap();
+        let brief = brief(&setup, &ledger, &message(second), None).unwrap();
         let note = "your last answer did not finish: the sovereign stopped it, \
                     after they had read: \"Pears are sw\"";
         assert!(brief.contains(note), "{brief}");

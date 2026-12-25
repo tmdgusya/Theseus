@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use theseus_ledger::{ActOption, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
 use theseus_script::ScriptError;
 
+use crate::goal::GoalOrder;
 use crate::registry::Call;
 
 /// The one function that puts a card in the conversation. Only the role that talks with the
@@ -236,6 +237,86 @@ pub static WORDS: Wants = Wants {
     },
 };
 
+/// `{ goal, by?, doneWhen? }`, or the words alone, as a goal that is set `soon` or not.
+fn goal(v: &Value, soon: bool) -> Result<Arg, String> {
+    let part = |name: &str| match &v[name] {
+        Value::Null => Ok(None),
+        part => text(part)
+            .map(|s| Some(s.split_whitespace().collect::<Vec<_>>().join(" ")))
+            .map_err(|_| format!("`{name}` is a string")),
+    };
+    let order = match v {
+        Value::String(words) => GoalOrder {
+            words: words.split_whitespace().collect::<Vec<_>>().join(" "),
+            soon,
+            by: None,
+            done_when: None,
+        },
+        _ => GoalOrder {
+            words: part("goal")?.ok_or("needs { goal: string }")?,
+            soon,
+            by: part("by")?,
+            done_when: part("doneWhen")?,
+        },
+    };
+    let typed = order.to_string();
+    // the card says one thing and the command must do the same
+    if GoalOrder::parse(&typed)? != order {
+        return Err("say it without \" | \"".into());
+    }
+    Ok(Arg {
+        called: order.called(),
+        typed,
+    })
+}
+
+const GOAL: &str = "string | { goal: string; by?: string /* YYYY-MM-DD */; doneWhen?: string }";
+
+/// A goal in the sovereign's words, and what they said about when and how it is reached.
+pub static AIM: Wants = Wants {
+    ts: GOAL,
+    read: |_, v| goal(v, false),
+};
+
+/// The same, for the next days or weeks.
+pub static AIM_SOON: Wants = Wants {
+    ts: GOAL,
+    read: |_, v| goal(v, true),
+};
+
+fn set_goal(call: &Call<'_>, v: &Value, over: bool) -> Result<Arg, String> {
+    let s = text(v)?;
+    let held = call.canon.and_then(|c| c.bundle().read(s));
+    let c = held.ok_or_else(|| format!("{s} does not exist"))?;
+    if !c.is_type("Goal") || c.is_vision() {
+        return Err(format!("{s} is not a goal"));
+    }
+    if c.is_over() != over {
+        let how = if over {
+            "is under way"
+        } else {
+            "was reached or dropped already"
+        };
+        return Err(format!("{s} {how}"));
+    }
+    Ok(Arg {
+        typed: s.to_owned(),
+        called: format!("“{}”", c.title.as_deref().unwrap_or(s)),
+    })
+}
+
+/// A goal that is under way.
+pub static UNDER_WAY: Wants = Wants {
+    ts: "ConceptId",
+    read: |call, v| set_goal(call, v, false),
+};
+
+/// A goal that was reached or dropped.
+pub static OVER: Wants = Wants {
+    ts: "ConceptId",
+    read: |call, v| set_goal(call, v, true),
+};
+
 /// `petition/N` and an answer to it that the sovereign gave: their own words, never the model's.
 pub static ANSWER: Wants = Wants {
     ts: "string /* \"petition/N their words\" */",
@@ -297,11 +378,47 @@ pub const YOLO: &str = "I still ask when work has a question, and before changin
 pub static ACTIONS: &[Action] = &[
     Action {
         name: "goal",
-        wants: Some(&WORDS),
+        wants: Some(&AIM),
         line: "/goal {}",
         button: "Set the goal",
         says: "Make {} a goal of the project",
         note: "Work can serve it from then on. It is written into the project and saved.",
+        look: false,
+    },
+    Action {
+        name: "goal.soon",
+        wants: Some(&AIM_SOON),
+        line: "/goal {}",
+        button: "Set the goal",
+        says: "Make {} the goal for the next days",
+        note: "It is written into the project and saved. When crews are sent, work for it goes without asking you again, unless the mode is ask.",
+        look: false,
+    },
+    Action {
+        name: "goal.done",
+        wants: Some(&UNDER_WAY),
+        line: "/goal done {}",
+        button: "It is reached",
+        says: "Mark the goal {} as reached",
+        note: "Work under way goes on, and no new work is for it. It stays on record, and can be taken up again.",
+        look: false,
+    },
+    Action {
+        name: "goal.drop",
+        wants: Some(&UNDER_WAY),
+        line: "/goal drop {}",
+        button: "Drop it",
+        says: "Drop the goal {}",
+        note: "Work under way goes on, and no new work is for it. It stays on record, and can be taken up again.",
+        look: false,
+    },
+    Action {
+        name: "goal.reopen",
+        wants: Some(&OVER),
+        line: "/goal reopen {}",
+        button: "Take it up",
+        says: "Take up the goal {} again",
+        note: "Work can serve it again.",
         look: false,
     },
     Action {

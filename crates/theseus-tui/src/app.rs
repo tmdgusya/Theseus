@@ -182,7 +182,7 @@ pub(crate) enum Choice {
 
 impl Choice {
     /// The card it is on: the choices of one card stand together.
-    fn card(self) -> (u8, i64) {
+    pub(crate) fn card(self) -> (u8, i64) {
         match self {
             Choice::Start(t)
             | Choice::Later(t)
@@ -431,6 +431,8 @@ pub struct Tui {
     pub(crate) attached: Attachments,
     /// Questions that words other than their options are not asked about any more.
     pub(crate) talked: BTreeSet<PetitionId>,
+    /// The line of the talk whose card a "yes" lit.
+    pub(crate) nodded: Option<i64>,
     /// What was typed for each prompt and set aside with Esc.
     pub(crate) drafts: BTreeMap<Prompt, String>,
     pub(crate) log: LogSel,
@@ -526,6 +528,7 @@ impl Tui {
             held: None,
             attached: Attachments::default(),
             talked: BTreeSet::new(),
+            nodded: None,
             drafts: BTreeMap::new(),
             log: LogSel::default(),
             first_goal: None,
@@ -1633,7 +1636,7 @@ impl Tui {
             return;
         }
         let words = prompt == Prompt::Say && !command;
-        if words && !self.attached.mentioned(&text) && self.hold(&text) {
+        if words && !self.attached.mentioned(&text) && (self.nod(&text) || self.hold(&text)) {
             return;
         }
         let asides = self.console.asides.len();

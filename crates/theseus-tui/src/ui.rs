@@ -883,15 +883,18 @@ impl Tui {
                             _ if far => "◇ ",
                             _ => "○ ",
                         };
-                        let room = room.saturating_sub(width(lead));
+                        let over = c.and_then(why::over).map(|o| format!(" · {o}"));
+                        let tail = over.as_deref().map_or(0, width);
+                        let room = room.saturating_sub(width(lead) + tail);
                         spans.push(span(lead, s.dim));
                         spans.push(span(
                             fit(
                                 &c.map_or_else(|| id.clone(), |c| why::called(&self.bundle, c)),
                                 room,
                             ),
-                            s.bold,
+                            if over.is_some() { s.dim } else { s.bold },
                         ));
+                        spans.extend(over.map(|o| span(o, s.dim)));
                     }
                     Node::Task(id) => match self.snap.task(*id) {
                         Some(t) => {
@@ -949,7 +952,8 @@ impl Tui {
         let text = match &r.node {
             Node::Goal(id) => self.bundle.read(id).map_or(width(id), |c| {
                 let lead = if c.is_vision() { "Vision " } else { "" };
-                width(lead) + width(&why::called(&self.bundle, c))
+                let over = why::over(c).map_or(0, |o| 3 + width(o));
+                width(lead) + width(&why::called(&self.bundle, c)) + over
             }),
             Node::Task(id) => {
                 let title = (self.snap.task(*id)).map_or(0, |t| width(self.work_title(t)));
@@ -975,7 +979,10 @@ impl Tui {
         let mut out = vec![
             Line::from(span(why::called(&self.bundle, c), s.bold)),
             Line::from(span(
-                format!("{} · {}", why::kind(c), concept_status(c)),
+                match goal_stands(c) {
+                    Some(stands) => format!("{} · {stands}", why::kind(c)),
+                    None => format!("{} · {}", why::kind(c), concept_status(c)),
+                },
                 s.dim,
             )),
             Line::from(span(c.id.to_string(), s.dim)),
@@ -1867,6 +1874,18 @@ fn needs(n: usize) -> &'static str {
 }
 
 /// `stable`, `draft`, `deprecated`, or a dash when the concept says nothing.
+/// How far a goal reaches and where it stands: what matters about it more than whether its page
+/// was vouched for.
+fn goal_stands(c: &Concept) -> Option<String> {
+    let reach = match c.horizon.as_deref() {
+        _ if c.is_vision() || !c.is_type("Goal") => return None,
+        Some("voyage") => "for the next days · ",
+        Some("epoch") => "long-term · ",
+        _ => "",
+    };
+    Some(format!("{reach}{}", why::over(c).unwrap_or("under way")))
+}
+
 fn concept_status(c: &Concept) -> &'static str {
     match c.status {
         Some(theseus_canon::Status::Stable) => "stable",

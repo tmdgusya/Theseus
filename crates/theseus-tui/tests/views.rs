@@ -1793,7 +1793,12 @@ fn a_first_message_is_a_goal_only_once_it_is_picked() {
 fn a_word_after_the_first_goal_does_not_lose_it() {
     let mut h = blank(80, 24);
     h.say("예약 앱 만들기");
+    // a yes in any language decides nothing, and leaves the card and its words as they are
     h.say("네");
+    let s = h.screen();
+    assert!(s.contains("Pick “Yes, start with this”"), "{s}");
+    assert!(s.contains("●  예약 앱 만들기"), "{s}");
+    h.say("음");
     let s = h.screen();
     assert!(s.contains("before it: 예약 앱 만들기"), "{s}");
     h.press(KeyCode::Down);
@@ -3964,7 +3969,7 @@ fn a_card_waits_for_a_pick_and_shrinks_to_what_came_of_it() {
         s.contains(" Stop dreaming ") && s.contains(" Not now "),
         "{s}"
     );
-    // neither a stray Enter nor words do it
+    // neither a stray Enter nor words do it; a question waits too, so the yes is talk
     h.press(KeyCode::Enter);
     h.keys("yes, do it");
     h.press(KeyCode::Enter);
@@ -4043,6 +4048,47 @@ fn a_question_and_a_card_stand_together_and_an_answer_sent_from_a_card_shows_onc
     let s = h.screen();
     assert!(s.contains("◆  Answer it"), "{s}");
     assert!(!s.contains("●  go ahead"), "the card says it:\n{s}");
+}
+
+/// "좋아" under a card, then Enter: the pick is made with the key, and no words were sent.
+#[test]
+fn a_yes_lights_the_newest_card_and_enter_picks_it() {
+    for (yes, picks) in [
+        ("좋아", true),
+        ("ㅇㅇ", true),
+        ("좋아, 근데 기한은?", false),
+    ] {
+        // no question may wait: it could be what the yes is for
+        let mut h = opened(120, 50);
+        let talk = Talk::new(&h);
+        let open = h.fx.ids.open;
+        talk.l
+            .answer(open, "go ahead", &serde_json::json!("go ahead"))
+            .unwrap();
+        let run = talk.answer(talk.say("이번 주엔 표에 집중하자"), "목표로 삼을까요?");
+        let set = option(
+            "/goal Tables | soon",
+            "Set the goal",
+            "Make “Tables” the goal",
+        );
+        let card = talk.card(run, &[set]);
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+        h.tui.refresh();
+        h.screen();
+        h.keys(yes);
+        h.press(KeyCode::Enter);
+        if !picks {
+            assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Submit(yes.into())]);
+            continue;
+        }
+        assert!(
+            h.sent.sent.borrow().is_empty(),
+            "{yes} decided or said something"
+        );
+        h.press(KeyCode::Enter);
+        let sent = [Sent::Choose(card, Some(0))];
+        assert_eq!(h.sent.sent.borrow().as_slice(), sent, "{yes}");
+    }
 }
 
 #[test]

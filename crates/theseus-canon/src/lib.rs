@@ -17,7 +17,7 @@ mod thread;
 pub use bundle::{Bundle, Concept, Diagnostic, Edge, Relation, Status, Verification, Warning};
 pub use canon::{
     Approver, Author, Canon, Change, Checked, Error, Kept, LogDate, Pen, Proposal, ProposalId,
-    ProposalState, Verifier,
+    ProposalState, Verifier, goal_in_state,
 };
 pub use diff::{DiffLine, diff, diff_text};
 pub use history::{Commit, Commits, Diff, Head, History};

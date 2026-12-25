@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: a goal can be set for the next days, with a day and a sign that it is reached, and can be reached, dropped and taken up again, all by talking ([Conversation](architecture/conversation.md)). `spec/Goals.tla` is new. A typed "yes" under a card lights its button and still decides nothing (`ConversationActs.tla`, `Nod`).
+
 - Update: a ledger that is up to date opens without the write lock, so Theseus no longer fails to start with `database is locked` while another process waits for a busy disk. Whoever does wait in vain is told who has the ledger open. `spec/Opening.tla` passes TLC (35,919 states), 11 mutations detected ([Formal foundation](architecture/formal-foundation.md)).
 
 - Update: a Claude subscription can sign in. `theseus login anthropic` uses Claude Code's client, as pi does, and `--key` still stores an API key. The Decision [Theseus speaks to every chat model pi does](decisions/2026-12-25-every-model-pi-speaks-to.md) now says so.

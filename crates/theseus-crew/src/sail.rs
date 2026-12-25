@@ -208,6 +208,11 @@ pub(crate) fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(Strin
                     c.ty.as_deref().unwrap_or("concept without a type")
                 )));
             }
+            if c.is_over() {
+                return Err(Failure(format!(
+                    "--serves {id}: this goal was reached or dropped; `/goal reopen {id}` takes it up again"
+                )));
+            }
             id.clone()
         }
         // No Goal named: the Task serves the Vision itself, and says so in its briefing.
@@ -788,7 +793,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."
                 ));
             }
-            let brief = talk::brief(setup, &ledger, m)?;
+            let brief = talk::brief(setup, &ledger, m, canon.as_deref())?;
             (articles, before, brief, own, pictures)
         }
         None => {
