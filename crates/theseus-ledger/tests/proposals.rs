@@ -324,3 +324,41 @@ fn reading_makes_no_ledger() {
     assert!(Ledger::open_existing(&path).unwrap().is_none());
     assert!(!path.exists());
 }
+
+/// A change is told by the name its page had, also when it writes none.
+#[test]
+fn a_change_knows_what_its_page_was_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let page = |title: &str| format!("---\ntype: Goal\ntitle: {title}\n---\n");
+    let e = l
+        .create_execution(&NewExecution {
+            run_id: None,
+            code: "return 1".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "scout".into(),
+            model: None,
+        })
+        .unwrap();
+    let changes = [
+        json!({ "op": "update", "text": page("Sell it") }),
+        json!({ "op": "deprecate", "supersededBy": "world.md" }),
+    ];
+    for (seq, (change, base)) in changes.into_iter().zip(["Ship it", "Sell it"]).enumerate() {
+        l.record_proposal(&NewProposal {
+            execution: e,
+            seq: seq as Seq + 1,
+            target: "goals/x.md".into(),
+            change,
+            rationale: "r".into(),
+            sovereign: false,
+            author: ProposalAuthor::Crew,
+            base: Some(page(base)),
+        })
+        .unwrap();
+    }
+    let titles = theseus_ledger::titles(&raw(dir.path())).unwrap();
+    let titles: Vec<_> = titles.into_values().map(|(_, title)| title).collect();
+    assert_eq!(titles, [Some("Sell it".into()), Some("Sell it".into())]);
+}
