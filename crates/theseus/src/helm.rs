@@ -1090,7 +1090,7 @@ impl Bridge for Helm {
         );
         // the mode is kept aboard until there is a ledger, and looking needs none
         let ready = starts
-            || matches!(said, Said::Autonomy(_) | Said::Improve(None))
+            || matches!(said, Said::New | Said::Autonomy(_) | Said::Improve(None))
             || matches!(&said, Said::Crews(ask) if ask.only_reads());
         if !ready && !self.ctx.setup.db.exists() {
             return Err("nothing has been started here yet; tell me what you want done".into());
