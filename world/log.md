@@ -4,6 +4,8 @@
 
 - Update: the drawing thread of the bridge waits for nothing, and says all the same when the folder, the disk, the ledger's file or git gives way ([TUI](architecture/tui.md)). Work shows a goal's day and sign, and how a goal ended.
 
+- Update: a random walk presses keys on the bridge that nobody would think of, and checks after each what must always hold (`crates/theseus-tui/src/walk.rs`, [how to run it](../docs/development.md)). What it found is mended, each with its steps as a test. A key pressed before something new could be seen decides nothing about it.
+
 ## 2026-12-25
 
 - Update: a goal can be set for the next days, with a day and a sign that it is reached, and can be reached, dropped and taken up again, all by talking ([Conversation](architecture/conversation.md)). `spec/Goals.tla` is new. A typed "yes" under a card lights its button and still decides nothing (`ConversationActs.tla`, `Nod`).
