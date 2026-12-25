@@ -792,3 +792,113 @@ fn a_command_that_takes_too_long_is_killed_with_its_children() {
         assert!(gone.elapsed().as_secs() < 5, "a child outlived the timeout");
     }
 }
+
+/// `fs.list` in `root`: the paths under it, and what was printed beside them.
+fn listed(e: &mut Engine, root: &Path, glob: &str) -> (Vec<String>, String) {
+    let glob = json!(root.join(glob)).to_string();
+    let id = launch(e, &format!("return await fs.list({glob});"), Origin::Waking);
+    let RunOutcome::Done {
+        completion: Completion::Return(found),
+        console,
+    } = e.run(id).unwrap()
+    else {
+        panic!("{glob} was not listed")
+    };
+    let at = format!("{}/", root.display());
+    let found = found.as_array().unwrap().iter();
+    let found = found.map(|p| p.as_str().unwrap().strip_prefix(&at).unwrap().to_owned());
+    (found.collect(), console.join("\n").replace(&at, ""))
+}
+
+#[test]
+fn a_listing_leaves_out_what_is_not_the_projects_work_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("pears");
+    for (file, text) in [
+        (".git/HEAD", ""),
+        (".git/objects/aa", ""),
+        (".theseus/ledger.sqlite", ""),
+        (".theseus/.gitignore", "*"),
+        (".gitignore", "/build/\n*.log\n!keep.log\n"),
+        ("build/out/page.html", ""),
+        ("src/build/page.html", ""),
+        ("src/run.log", ""),
+        ("src/keep.log", ""),
+        ("src/.gitignore", "tmp\n"),
+        ("src/tmp/x", ""),
+        ("README.md", ""),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let e = &mut engine(dir.path());
+    let (found, told) = listed(e, &root, "**/*");
+    assert_eq!(
+        found,
+        [
+            ".gitignore",
+            "README.md",
+            "src",
+            "src/.gitignore",
+            "src/build",
+            "src/build/page.html",
+            "src/keep.log"
+        ]
+    );
+    assert!(
+        told.contains(" aside: .git, .theseus, build, src/run.log, src/tmp. "),
+        "{told}"
+    );
+    // only what the glob would have named
+    assert_eq!(
+        listed(e, &root, "*.md"),
+        (vec!["README.md".into()], "".into())
+    );
+    let (found, told) = listed(e, &root, "**/*.html");
+    assert_eq!(found, ["src/build/page.html"]);
+    assert!(told.contains(" aside: build. "), "{told}");
+    // asked for by path
+    for (glob, all) in [
+        (".git/*", &[".git/HEAD", ".git/objects"][..]),
+        (
+            ".theseus/**/*",
+            &[".theseus/.gitignore", ".theseus/ledger.sqlite"],
+        ),
+        ("build/**/*.html", &["build/out/page.html"]),
+        ("src/tmp/*", &["src/tmp/x"]),
+        ("src/run.log", &["src/run.log"]),
+        ("build", &["build"]),
+    ] {
+        assert_eq!(
+            listed(e, &root, glob),
+            (all.iter().map(|p| (*p).to_owned()).collect(), "".into())
+        );
+    }
+}
+
+/// Journal.tla: a rerun gives the script the same list, and tells the model the same.
+#[test]
+fn what_was_left_out_of_a_listing_is_told_again_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::write(root.join("a.md"), "").unwrap();
+    let mut e = engine(dir.path());
+    let glob = json!(root.join("*")).to_string();
+    let code = format!(
+        "const all = await fs.list({glob});\nconst ok = await petition.ask({{ question: 'Go on?' }});\nreturn all.includes({});",
+        json!(root.join("a.md"))
+    );
+    let id = launch(&e, &code, Origin::Waking);
+    let RunOutcome::Parked { petition, .. } = e.run(id).unwrap() else {
+        panic!("it asks first")
+    };
+    std::fs::remove_dir(root.join(".git")).unwrap();
+    e.answer(petition, "yes").unwrap();
+    let RunOutcome::Done { console, .. } = e.run(id).unwrap() else {
+        panic!("it goes on")
+    };
+    assert_eq!(console.len(), 1);
+    assert!(console[0].contains(".git"), "{console:?}");
+}

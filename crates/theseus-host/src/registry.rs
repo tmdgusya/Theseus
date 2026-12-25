@@ -1,6 +1,7 @@
 //! The host API as one table: name → grade → handler. The engine dispatches from it and the
 //! `.d.ts` the model sees is generated from it.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -10,7 +11,7 @@ use theseus_canon::Canon;
 use theseus_ledger::{Execution, Grade, Ledger, ProposalAuthor, Seq};
 use theseus_script::ScriptError;
 
-use crate::{bridge, effects};
+use crate::{bridge, effects, listing};
 
 /// What a handler may touch: the ledger, the Canon (when the engine reads a World), and which
 /// call it is.
@@ -26,6 +27,15 @@ pub struct Call<'a> {
     /// The folder relative paths are in, when it is not this process's own.
     pub dir: Option<&'a Path>,
     pub(crate) background: &'a effects::Background,
+    /// What the model is told beside the result.
+    pub(crate) note: Cell<Option<String>>,
+}
+
+impl Call<'_> {
+    /// Tells the model `note` with what the script prints. The script itself gets the result alone.
+    pub(crate) fn note(&self, note: String) {
+        self.note.set(Some(note));
+    }
 }
 
 pub type Handler = fn(&Call<'_>, &[Value]) -> Result<Value, ScriptError>;
@@ -149,7 +159,7 @@ pub static REGISTRY: &[HostFn] = &[
     HostFn {
         name: "fs.list",
         sig: Some("(glob: string): Promise<string[]>"),
-        kind: Kind::Effect(Fixed(Pure), effects::fs_list),
+        kind: Kind::Effect(Fixed(Pure), listing::fs_list),
     },
     HostFn {
         name: "fs.write",
