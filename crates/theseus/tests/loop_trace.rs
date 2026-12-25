@@ -554,6 +554,8 @@ fn in_process(s: InProcess) -> Trace {
     for entry in transcript {
         match entry {
             Entry::Message(m) => messages.push(serde_json::to_value(m).unwrap()),
+            // beside the end, and no part of the transcript (AgentLoop.tla `cut`)
+            Entry::Cut(_) => {}
             Entry::End(r) => {
                 end = serde_json::to_value(r).unwrap()["reason"]
                     .as_str()

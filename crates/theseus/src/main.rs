@@ -661,7 +661,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Crew { role } => {
             let crew = if cli.world.is_dir() {
                 let canon = Canon::open(&cli.world)?;
-                Crew::load(Some(canon.bundle()))?
+                Crew::load(Some(canon.bundle()))
             } else {
                 Crew::builtin()
             };

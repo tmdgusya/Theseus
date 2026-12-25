@@ -104,6 +104,9 @@ pub(crate) fn open_world(world: &Path) -> Result<Canon, Failure> {
     Canon::open(world).map_err(|e| Failure(format!("{}: {e}", world.display())))
 }
 
+/// The page a World states its Vision on, unless it says otherwise.
+const WORLD: &str = "world.md";
+
 /// The concept that holds the World's Vision.
 pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
     let bundle = canon.bundle();
@@ -112,6 +115,11 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
         .find(|c| c.is_type("World"))
         .or_else(|| bundle.concepts().find(|c| c.is_vision()))
         .map(|c| c.id.to_string())
+        // the page is there and cannot be read now: what serves it still does
+        .or_else(|| {
+            let broken = bundle.unreadable().any(|(id, _)| id.as_str() == WORLD);
+            broken.then(|| WORLD.to_owned())
+        })
         .ok_or_else(|| {
             Failure(format!(
                 "{} has no Vision; pass --serves <goal>",
@@ -124,33 +132,7 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
 /// model of the chain is wrong.
 pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId, Exit), Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let world = std::fs::canonicalize(world).map_err(|e| {
-        Failure(format!(
-            "{}: {e}; a Task must serve a Goal in a World",
-            world.display()
-        ))
-    })?;
-    let canon = open_world(&world)?;
-    let serves = match order.serves {
-        Some(id) => {
-            let c = canon.bundle().read(&id).ok_or_else(|| {
-                Failure(format!(
-                    "--serves {id}: not a concept in {}",
-                    world.display()
-                ))
-            })?;
-            if !servable(c) {
-                return Err(Failure(format!(
-                    "--serves {id}: a {} is not a Goal or the Vision; a Task serves a Goal",
-                    c.ty.as_deref().unwrap_or("concept without a type")
-                )));
-            }
-            id
-        }
-        // No Goal named: the Task serves the Vision itself, and says so in its briefing.
-        None => vision(&canon, &world)?,
-    };
-    let plan = plan(setup, &canon, world, &order.role, order.model.as_deref())?;
+    let (serves, plan) = chart(setup, world, &order)?;
     let _berth = setup.depart()?;
     let task = ledger
         .create_task_with(
@@ -170,6 +152,39 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
     let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok((task, exit))
+}
+
+/// What `order` serves, and the plan to work it. Fails when the Goal, the role or a model of the
+/// chain is wrong.
+pub(crate) fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(String, Plan), Failure> {
+    let world = std::fs::canonicalize(world).map_err(|e| {
+        Failure(format!(
+            "{}: {e}; a Task must serve a Goal in a World",
+            world.display()
+        ))
+    })?;
+    let canon = open_world(&world)?;
+    let serves = match &order.serves {
+        Some(id) => {
+            let c = canon.bundle().read(id).ok_or_else(|| {
+                Failure(format!(
+                    "--serves {id}: not a concept in {}",
+                    world.display()
+                ))
+            })?;
+            if !servable(c) {
+                return Err(Failure(format!(
+                    "--serves {id}: a {} is not a Goal or the Vision; a Task serves a Goal",
+                    c.ty.as_deref().unwrap_or("concept without a type")
+                )));
+            }
+            id.clone()
+        }
+        // No Goal named: the Task serves the Vision itself, and says so in its briefing.
+        None => vision(&canon, &world)?,
+    };
+    let plan = plan(setup, &canon, world, &order.role, order.model.as_deref())?;
+    Ok((serves, plan))
 }
 
 /// Sails a Task that is in the ledger and has never been worked, as [`start`] sails one it creates.
@@ -199,7 +214,7 @@ fn plan(
     role: &str,
     model: Option<&str>,
 ) -> Result<Plan, Failure> {
-    let crew = Crew::load(Some(canon.bundle()))?;
+    let crew = Crew::load(Some(canon.bundle()));
     let role = crew.role(role)?;
     let chain = match model {
         Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
@@ -394,7 +409,7 @@ pub(crate) fn attempt(
         .get(n)
         .ok_or_else(|| Failure(format!("{task}: the chain has no model #{}", n + 1)))?;
     let canon = open_world(Path::new(world))?;
-    let crew = Crew::load(Some(canon.bundle()))?;
+    let crew = Crew::load(Some(canon.bundle()));
     let role = crew.role(role)?;
     let resolved = resolve(spec, setup.catalog.as_deref(), 0).map_err(Failure)?;
     let new = NewRun {
@@ -593,7 +608,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         Some(world) => Some(Rc::new(open_world(Path::new(world))?)),
         None => None,
     };
-    let crew = Crew::load(canon.as_ref().map(|c| c.bundle()))?;
+    let crew = Crew::load(canon.as_ref().map(|c| c.bundle()));
     let role = crew.role(&run.role)?.clone();
     // Canned turns this run's own model already played; a retry's trunk was another model's.
     // A run that answers a message goes on from the conversation before it.
@@ -813,10 +828,18 @@ impl Meter for LedgerMeter {
     }
 }
 
+/// Where a run's end keeps the words of an answer that never finished ([`Entry::Cut`]).
+const SAID: &str = "said";
+
+/// What the model had said of an answer that never finished, in the `stop` it ended with.
+pub(crate) fn said_before_the_end(stop: &Value) -> Option<&str> {
+    stop[SAID].as_str().filter(|s| !s.is_empty())
+}
+
 /// A run's transcript, in the ledger's append-only `session_entries`.
-struct LedgerTranscript<'a> {
-    ledger: &'a Ledger,
-    run: RunId,
+pub(crate) struct LedgerTranscript<'a> {
+    pub ledger: &'a Ledger,
+    pub run: RunId,
 }
 
 impl Transcript for LedgerTranscript<'_> {
@@ -827,22 +850,38 @@ impl Transcript for LedgerTranscript<'_> {
             .session(self.run)
             .map_err(fail)?
             .into_iter()
-            .map(|e| match e.kind {
-                EntryKind::Message => serde_json::from_value(e.body).map(Entry::Message),
-                EntryKind::End => serde_json::from_value(e.body).map(Entry::End),
+            .flat_map(|e| match e.kind {
+                EntryKind::Message => vec![serde_json::from_value(e.body).map(Entry::Message)],
+                EntryKind::End => {
+                    let cut = said_before_the_end(&e.body).map(|s| Ok(Entry::Cut(s.to_owned())));
+                    let end = serde_json::from_value(e.body.clone()).map(Entry::End);
+                    cut.into_iter().chain([end]).collect()
+                }
             })
             .collect::<Result<_, _>>()
             .map_err(|e| Failure(format!("{}: unreadable transcript entry: {e}", self.run)))
     }
 
     fn append(&mut self, entries: &[Entry]) -> Result<(), Failure> {
-        let rows: Vec<(EntryKind, Value)> = entries
-            .iter()
-            .map(|e| match e {
+        let mut rows: Vec<(EntryKind, Value)> = Vec::with_capacity(entries.len());
+        let mut cut = None;
+        for e in entries {
+            rows.push(match e {
                 Entry::Message(m) => (EntryKind::Message, json!(m)),
-                Entry::End(r) => (EntryKind::End, json!(r)),
-            })
-            .collect();
+                // no entry of its own: it is part of how the run ended
+                Entry::Cut(said) => {
+                    cut = Some(said);
+                    continue;
+                }
+                Entry::End(r) => {
+                    let mut end = json!(r);
+                    if let Some(said) = cut.take() {
+                        end[SAID] = json!(said);
+                    }
+                    (EntryKind::End, end)
+                }
+            });
+        }
         self.ledger.append_session(self.run, &rows).map_err(fail)
     }
 }

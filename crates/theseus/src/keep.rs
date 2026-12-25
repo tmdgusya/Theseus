@@ -191,8 +191,12 @@ fn shipwright(ship: &Ship, crew: &Crew, notes: &mut Vec<String>) -> Result<Shipw
 pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<String>), String> {
     let config = dream_config(&ship.config)?;
     let canon = Canon::open(&ship.world).map_err(|e| format!("{}: {e}", ship.world.display()))?;
-    let crew = Crew::load(Some(canon.bundle())).map_err(|e| e.0)?;
-    let mut notes = Vec::new();
+    let crew = Crew::load(Some(canon.bundle()));
+    let mut notes: Vec<String> = crew
+        .problems()
+        .iter()
+        .map(|p| format!("left out: {p}"))
+        .collect();
     let mind = match &config.model {
         Some(spec) => {
             let base = ship.config.path.parent().unwrap_or(Path::new("."));

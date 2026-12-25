@@ -8,13 +8,14 @@
 //! replies before it, and its brief, which says what changed since then.
 
 use std::fs::{File, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use theseus_ai::Message;
 use theseus_host::ledger::{
-    EntryKind, Ledger, MessageId, Origin, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
-    TaskStatus,
+    CONVERSATION, EntryKind, Ledger, MessageId, Origin, RunId, RunStatus, Talk, TalkKind, Task,
+    TaskId, TaskStatus,
 };
 use theseus_loop::Exit;
 
@@ -22,13 +23,10 @@ use crate::dispatch::plan_for;
 use crate::model::canonical_spec;
 use crate::role::{Crew, VOICE};
 use crate::sail::{
-    Plan, attempt, attempts, links, open_world, report_of, retry_due, role_chain, sail_planned,
-    vision,
+    Order, Plan, attempt, attempts, chart, links, open_world, report_of, retry_due, role_chain,
+    said_before_the_end, sail_planned, vision,
 };
 use crate::{Failure, Setup, fail, settle};
-
-/// What a conversation's Task is called.
-const TITLE: &str = "Talk with the sovereign";
 
 /// Most of the conversation sent back to the model, in bytes of JSON.
 const HISTORY: usize = 240_000;
@@ -57,7 +55,9 @@ journaled. You may call only the host functions declared below.
 pub fn open(setup: &Setup, world: &Path) -> Result<TaskId, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let serves = vision(&open_world(world)?, world)?;
-    ledger.open_conversation(TITLE, &serves).map_err(fail)
+    ledger
+        .open_conversation(CONVERSATION, &serves)
+        .map_err(fail)
 }
 
 /// The conversation opened last, or a first one.
@@ -76,7 +76,7 @@ pub fn conversation(setup: &Setup, world: &Path) -> Result<TaskId, Failure> {
 fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failure> {
     let world = canonical(world)?;
     let canon = open_world(&world)?;
-    let crew = Crew::load(Some(canon.bundle()))?;
+    let crew = Crew::load(Some(canon.bundle()));
     let chain = match model {
         Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
         None => role_chain(crew.role(VOICE)?, &world)?,
@@ -150,6 +150,10 @@ impl Talker {
             .open(&path)
             .map_err(shown)?;
         file.lock().map_err(shown)?;
+        // which process it is, for whoever finds it locked
+        file.set_len(0)
+            .and_then(|()| write!(&file, "{}", std::process::id()))
+            .map_err(shown)?;
         Ok(Talker(file))
     }
 
@@ -196,7 +200,8 @@ impl Talker {
     }
 }
 
-/// What Theseus answered to `message` so far: the text of its turns.
+/// What Theseus answered to `message` so far: the text of its turns, and the words of one that
+/// was cut off.
 pub fn answer(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
     let Some(first) = message.reply else {
         return Ok(String::new());
@@ -210,12 +215,29 @@ pub fn answer(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
         })
         .filter(|t| !t.is_empty())
         .collect();
+    let run = ledger.run(last).map_err(fail)?;
+    if let Some(cut) = run.stop.as_ref().and_then(said_before_the_end) {
+        said.push(cut.to_owned());
+    }
     if said.is_empty()
-        && let Some((_, summary)) = report_of(&ledger.run(last).map_err(fail)?)
+        && let Some((_, summary)) = report_of(&run)
     {
         said.push(summary);
     }
     Ok(said.join("\n\n"))
+}
+
+// ── ordered work ────────────────────────────────────────────────────────────────
+
+/// The sovereign orders work outright (Conversation.tla `Order`): its Task is written into the
+/// conversation as started, and [`sail_offer`] then sends the crew. Nothing is written when the
+/// Goal, the role or a model is wrong.
+pub fn order(setup: &Setup, world: &Path, order: &Order) -> Result<TaskId, Failure> {
+    let (serves, plan) = chart(setup, world, order)?;
+    let conversation = conversation(setup, world)?;
+    Ledger::open(&setup.db)
+        .and_then(|l| l.order_task(conversation, &order.goal, &serves, &plan.role))
+        .map_err(fail)
 }
 
 // ── offers ──────────────────────────────────────────────────────────────────────
@@ -237,12 +259,7 @@ fn offer_plan(
             )));
         }
     }
-    let mut plan = plan_for(setup, &canonical(world)?, task)?;
-    if let Some(spec) = model {
-        plan.chain = vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?];
-        links(&plan.chain, setup.catalog.as_deref())?;
-    }
-    Ok(plan)
+    plan_for(setup, &canonical(world)?, task, model)
 }
 
 /// The sovereign starts an offered Task. It is recorded only when a crew can take it up;
@@ -388,10 +405,19 @@ pub(crate) fn brief(ledger: &Ledger, message: &Talk) -> Result<String, Failure> 
         .rposition(|e| e.kind == TalkKind::Said)
         .map_or(0, |i| i + 1);
     let mut news = Vec::new();
+    if let Some(before) = since.checked_sub(1).map(|i| earlier[i])
+        && let Some(cut) = cut_off(ledger, before)?
+    {
+        news.push(cut);
+    }
     for e in &earlier[since..] {
         let Some(offer) = e.offer else { continue };
         let task = ledger.task(offer).map_err(fail)?;
         news.push(match e.kind {
+            TalkKind::Started if task.created_by.is_none() => format!(
+                "the sovereign had a crew start {offer} \"{}\" without talking it through",
+                task.title
+            ),
             TalkKind::Started => format!("the sovereign started {offer} \"{}\"", task.title),
             TalkKind::NotYet => format!("the sovereign said not yet to {offer} \"{}\"", task.title),
             _ => outcome(ledger, &task, e.text.as_deref().unwrap_or("?"))?,
@@ -409,6 +435,28 @@ pub(crate) fn brief(ledger: &Ledger, message: &Talk) -> Result<String, Failure> 
     }
     out.push_str(message.text.as_deref().unwrap_or_default());
     Ok(out)
+}
+
+/// That the answer to `message` never finished, and what the sovereign had read of it.
+fn cut_off(ledger: &Ledger, message: &Talk) -> Result<Option<String>, Failure> {
+    let Some(first) = message.reply else {
+        return Ok(None);
+    };
+    let last = ledger.last_attempt(first).map_err(fail)?;
+    let Some(stop) = ledger.run(last).map_err(fail)?.stop else {
+        return Ok(None);
+    };
+    let why = match stop["reason"].as_str() {
+        Some("aborted") => "the sovereign stopped it",
+        Some("error") => "the provider failed",
+        _ => return Ok(None),
+    };
+    let read = said_before_the_end(&stop).map_or_else(String::new, |said| {
+        format!(", after they had read: \"{}\"", short(said, 2000))
+    });
+    Ok(Some(format!(
+        "your last answer did not finish: {why}{read}"
+    )))
 }
 
 fn list(out: &mut String, title: &str, lines: &[String], max: usize) {
@@ -507,7 +555,58 @@ pub(crate) fn played(ledger: &Ledger, talk: TaskId, model: &str) -> Result<usize
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    use theseus_host::ledger::{Attempt, NewRun, Origin, PlankSet};
+    use theseus_loop::{Entry, StopReason, Transcript};
+
     use super::*;
+    use crate::sail::LedgerTranscript;
+
+    #[test]
+    fn an_answer_cut_short_is_kept_and_never_replayed_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+        let talk = ledger.open_conversation(CONVERSATION, "world.md").unwrap();
+        let first = ledger.say(talk, "Tell me about pears", None).unwrap();
+        let run = NewRun {
+            task: talk,
+            origin: Origin::Waking,
+            role: VOICE.into(),
+            model: "deep".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        };
+        let run = ledger
+            .create_reply(first, &run, &Attempt::default())
+            .unwrap();
+        let mut kept = LedgerTranscript {
+            ledger: &ledger,
+            run,
+        };
+        let asked: Message =
+            serde_json::from_value(json!({ "role": "user", "content": [{ "type": "text", "text": "Tell me about pears" }] }))
+                .unwrap();
+        let entries = [
+            Entry::Message(asked),
+            Entry::Cut("Pears are sw".into()),
+            Entry::End(StopReason::Aborted),
+        ];
+        kept.append(&entries).unwrap();
+        assert_eq!(kept.load().unwrap(), entries);
+        assert_eq!(ledger.session(run).unwrap().len(), 2, "part of the end");
+        let message = |id| {
+            let all = ledger.talk(talk).unwrap();
+            all.into_iter().find(|m| m.id == id).unwrap()
+        };
+        assert_eq!(answer(&ledger, &message(first)).unwrap(), "Pears are sw");
+        assert_eq!(transcript(&ledger, run).unwrap().len(), 1);
+        // the next message says what became of it
+        let second = ledger.say(talk, "And plums?", None).unwrap();
+        let brief = brief(&ledger, &message(second)).unwrap();
+        let note = "your last answer did not finish: the sovereign stopped it, \
+                    after they had read: \"Pears are sw\"";
+        assert!(brief.contains(note), "{brief}");
+    }
 
     #[test]
     fn old_exchanges_are_dropped_several_at_a_time() {

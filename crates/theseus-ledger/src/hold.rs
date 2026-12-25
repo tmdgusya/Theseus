@@ -57,12 +57,14 @@ fn current(_: &File, _: &Path) -> bool {
     true
 }
 
+const HERE: &str = "this theseus";
+
 fn holder(file: &mut File) -> String {
     let mut said = String::new();
     let _ = file.read_to_string(&mut said);
     match said.trim() {
         "" => "another theseus".into(),
-        pid if pid == std::process::id().to_string() => "this theseus".into(),
+        pid if pid == std::process::id().to_string() => HERE.into(),
         pid => format!("another theseus (process {pid})"),
     }
 }
@@ -129,6 +131,11 @@ pub fn held(db: &Path, what: &impl Display) -> Option<String> {
 /// A process is answering the sovereign now (`theseus_crew::talk::Talker`).
 pub fn answering(db: &Path) -> bool {
     locked(&beside(db, ".talk")).is_some()
+}
+
+/// A process other than this one is answering the sovereign now.
+pub fn answered_elsewhere(db: &Path) -> bool {
+    locked(&beside(db, ".talk")).is_some_and(|who| who != HERE)
 }
 
 /// A process keeps the ship, and with it whatever is dreamt (`theseus tui`, `theseus watch`).

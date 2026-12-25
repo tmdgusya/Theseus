@@ -20,6 +20,7 @@ use theseus_loop::{Exit, StopReason};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::model::canonical_spec;
 use crate::role::{Crew, Rule};
 use crate::sail::{
     Link, Plan, end_execution, links, open_world, retry_due, role_chain, sail_aboard,
@@ -184,9 +185,24 @@ fn offered(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
 
 /// The plan the dispatcher would give `task`: the role it names or its title asks for, on the
 /// models that role may use.
-pub(crate) fn plan_for(setup: &Setup, world: &Path, task: &Task) -> Result<Plan, Failure> {
+/// `model`: on this one, whatever the role's own are.
+pub(crate) fn plan_for(
+    setup: &Setup,
+    world: &Path,
+    task: &Task,
+    model: Option<&str>,
+) -> Result<Plan, Failure> {
     let d = Dispatcher::open(setup, world, Autonomy::L1)?;
     let (role, _) = d.crew.assign(task);
+    if let Some(spec) = model {
+        let chain = vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?];
+        links(&chain, setup.catalog.as_deref())?;
+        return Ok(Plan {
+            role: d.crew.role(&role)?.name.clone(),
+            chain,
+            world: d.world.clone(),
+        });
+    }
     d.plan(task, &role).map(|(plan, _)| plan).map_err(Failure)
 }
 
@@ -285,7 +301,7 @@ impl<'a> Dispatcher<'a> {
         Ok(Dispatcher {
             setup,
             autonomy,
-            crew: Crew::load(Some(canon.bundle()))?,
+            crew: Crew::load(Some(canon.bundle())),
             canon,
             world: world.to_path_buf(),
             ledger: Ledger::open(&setup.db).map_err(fail)?,
@@ -521,7 +537,12 @@ impl<'a> Dispatcher<'a> {
     /// parent's last run.
     fn reviewed(&self, t: &Task) -> Result<Vec<(String, String)>, Failure> {
         let sources: Vec<TaskId> = if t.after.is_empty() {
-            t.parent.into_iter().collect()
+            // a conversation is no work to review
+            let talks = self.ledger.conversations().map_err(fail)?;
+            t.parent
+                .into_iter()
+                .filter(|p| !talks.contains(p))
+                .collect()
         } else {
             t.after.clone()
         };

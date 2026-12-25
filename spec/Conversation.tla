@@ -9,6 +9,9 @@
 (* decides nothing. This module specifies:                                 *)
 (*  - every message is settled once: answered, failed or stopped, in the   *)
 (*    order said, one reply at a time, across crashes                      *)
+(*  - the sovereign may also order work outright, without an offer: it is  *)
+(*    written into the conversation as started, and ends there like any    *)
+(*    other (Articles 2 and 5)                                             *)
 (*  - an offered Task sails only after the sovereign started it, once;     *)
 (*    "not yet" leaves the offer open (Charter Articles 1 and 6)           *)
 (*  - how started work ended comes back into the conversation, in the same *)
@@ -33,7 +36,8 @@ CONSTANTS MaxMessages,  \* messages the sovereign says
 VARIABLES log,       \* append-only: what was said and what became of offers
           reply,     \* reply[i], for a "said" entry i of the log
           offer,     \* offer[t]: "none" | "offered" | "started" | "sailing" | "ended"
-          from,      \* from[t]: the message whose reply offered t, 0 before
+          from,      \* from[t]: the entry t comes from, 0 before: the message whose reply
+                     \* offered it, or the sovereign's own order
           petition,  \* who answered an open petition: "nobody" until someone does
           talking,   \* volatile: a process drives the open reply
           aboard,    \* volatile: started Tasks a process sails
@@ -105,6 +109,15 @@ Start(t) ==
     /\ log' = Append(log, Entry("started", t))
     /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, crashes>>
 
+\* The sovereign orders work outright: the Task and the line that says they started it are one
+\* commit. The first goal's Task is ordered so when they agree to its card (Genesis.tla CreateTask)
+Order(t) ==
+    /\ offer[t] = "none"
+    /\ offer' = [offer EXCEPT ![t] = "started"]
+    /\ log' = Append(log, Entry("started", t))
+    /\ from' = [from EXCEPT ![t] = Len(log')]
+    /\ UNCHANGED <<reply, petition, talking, aboard, stopped, told, crashes>>
+
 \* The sovereign does not start it for now: that is written down, and the offer stays open
 NotYet(t) ==
     /\ offer[t] = "offered"
@@ -162,7 +175,7 @@ System ==
     \/ \E how \in Settled : ReplyEnd(how)
     \/ \E t \in Tasks : Sail(t) \/ End(t)
 
-Sovereign == Say \/ AnswerPetition \/ \E t \in Tasks : Start(t) \/ NotYet(t) \/ Stop(t)
+Sovereign == Say \/ AnswerPetition \/ \E t \in Tasks : Start(t) \/ Order(t) \/ NotYet(t) \/ Stop(t)
 
 Next == System \/ Sovereign \/ Crash \/ \E t \in Tasks : Propose(t)
 
@@ -192,9 +205,12 @@ OneReplyAtATime == Cardinality(Open) <= 1 /\ (talking => Open # {})
 AnsweredInOrder ==
     \A i, j \in Said(log) : (i < j /\ reply[j] # "none") => reply[i] \in Settled
 
-\* An offer comes from a reply to a message (Article 2: no orphan work)
+\* An offer comes from a reply to a message, and ordered work from the order itself, which is the
+\* line that started it (Article 2: no orphan work)
 OfferIsTraced ==
-    \A t \in Tasks : offer[t] # "none" => from[t] \in Said(log) /\ reply[from[t]] # "none"
+    \A t \in Tasks : offer[t] # "none" =>
+      \/ from[t] \in Said(log) /\ reply[from[t]] # "none"
+      \/ from[t] \in Of("started", t)
 
 \* No work the sovereign did not start, and none started twice
 NoWorkUnasked ==

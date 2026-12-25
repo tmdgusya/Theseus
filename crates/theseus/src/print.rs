@@ -161,7 +161,6 @@ pub fn waiting(ledger: &Ledger, task: TaskId, call: &ToolCallId) -> Option<Petit
     open.into_iter().find(|p| Some(p.execution) == execution)
 }
 
-/// The end of `theseus run` or of one run resumed: how the Task's last run ended.
 /// Theseus's answer to a message, and the Tasks it offered in it.
 pub fn reply(
     ledger: &Ledger,
@@ -176,7 +175,12 @@ pub fn reply(
         exit,
         Exit::Ended(StopReason::Stop | StopReason::Concluded { .. })
     ) {
-        out.push_str(&format!("✗ no answer: {}\n", ending(exit)));
+        let what = if out.is_empty() {
+            "no answer"
+        } else {
+            "not finished"
+        };
+        out.push_str(&format!("✗ {what}: {}\n", ending(exit)));
     }
     for task in ledger
         .offers(message.id)
@@ -190,6 +194,7 @@ pub fn reply(
     Ok(out)
 }
 
+/// The end of `theseus run` or of one run resumed: how the Task's last run ended.
 pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     let Some(run) = ledger.runs_of(task).ok().and_then(|mut r| r.pop()) else {
         return;
@@ -294,6 +299,9 @@ pub fn crew(crew: &Crew) -> String {
     for role in crew.roles() {
         role_block(&mut out, role);
         out.push('\n');
+    }
+    for problem in crew.problems() {
+        let _ = writeln!(out, "✗ left out: {problem}");
     }
     let _ = writeln!(
         out,

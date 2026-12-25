@@ -105,6 +105,7 @@ fn kinds(transcript: &[Entry]) -> Vec<&'static str> {
             Entry::Message(Message::User { .. }) => "user",
             Entry::Message(Message::Assistant(_)) => "assistant",
             Entry::Message(Message::ToolResult { .. }) => "result",
+            Entry::Cut(_) => "cut",
             Entry::End(_) => "end",
         })
         .collect()
@@ -370,12 +371,13 @@ async fn after_an_abort_no_call_starts_and_every_call_still_gets_a_result() {
     assert_eq!(kinds(&transcript).last(), Some(&"end"));
 }
 
-/// The provider sends the whole answer after the abort; the loop takes none of it.
+/// The provider sends the whole answer after the abort; the loop takes none of it, and keeps the
+/// words apart from what was answered.
 #[tokio::test(flavor = "current_thread")]
 async fn an_answer_that_streams_in_full_after_an_abort_is_not_taken() {
-    for turn in [
-        run_turn(&[("c1", json!({"code": "1"}))]),
-        MockTurn::new().text("done"),
+    for (turn, kept) in [
+        (run_turn(&[("c1", json!({"code": "1"}))]), None),
+        (MockTurn::new().text("done"), Some("done")),
     ] {
         let mock = MockApi::new([turn]);
         let mut agent = agent(&mock);
@@ -389,7 +391,15 @@ async fn an_answer_that_streams_in_full_after_an_abort_is_not_taken() {
         let mut fake = Fake::default();
         let out = agent.run(&mut transcript, &mut fake, "go").await.unwrap();
         assert_eq!(out.exit, Exit::Ended(StopReason::Aborted));
-        assert_eq!(kinds(&transcript), ["user", "end"]);
+        let cut = transcript.iter().find_map(|e| match e {
+            Entry::Cut(said) => Some(said.as_str()),
+            _ => None,
+        });
+        assert_eq!(cut, kept);
+        let mut left = kinds(&transcript);
+        left.retain(|k| *k != "cut");
+        assert_eq!(left, ["user", "end"]);
+        assert_eq!(transcript.last(), Some(&Entry::End(StopReason::Aborted)));
         assert!(fake.seen.is_empty());
     }
 }
@@ -442,7 +452,8 @@ async fn a_provider_error_ends_the_loop_and_the_failed_turn_is_not_recorded() {
             error: AiError::Provider { .. }
         })
     ));
-    assert_eq!(kinds(&transcript), ["user", "end"]);
+    assert_eq!(kinds(&transcript), ["user", "cut", "end"]);
+    assert_eq!(transcript[1], Entry::Cut("partial".into()));
 }
 
 #[tokio::test]

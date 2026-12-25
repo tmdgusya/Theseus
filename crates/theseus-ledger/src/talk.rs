@@ -9,6 +9,9 @@ use crate::{
     TalkKind, Task, TaskId, TaskStatus,
 };
 
+/// What a conversation's Task is called.
+pub const CONVERSATION: &str = "Talk with the sovereign";
+
 const COLUMNS: &str = "t.id, t.conversation, t.kind, t.text, t.about, t.offer, t.at,
     (SELECT run_id FROM replies WHERE message = t.id)";
 
@@ -193,6 +196,36 @@ impl Ledger {
             params![conversation, kind.as_str(), task.0],
         )?;
         let id = MessageId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// The sovereign orders work outright (Conversation.tla `Order`): a new Task of `conversation`,
+    /// written there as started in the commit that makes it, so its end is told there too.
+    pub fn order_task(
+        &self,
+        conversation: TaskId,
+        title: &str,
+        serves: &str,
+        role: &str,
+    ) -> Result<TaskId> {
+        let tx = self.write()?;
+        let task = NewTask {
+            title: title.to_owned(),
+            serves: serves.to_owned(),
+            status: TaskStatus::Proposed,
+            parent: Some(conversation),
+            created_by: None,
+        };
+        let orders = Orders {
+            role: Some(role.to_owned()),
+            after: Vec::new(),
+        };
+        let id = crate::insert_task(&tx, &task, &orders)?;
+        tx.execute(
+            "INSERT INTO talk (conversation, kind, offer) VALUES (?1, 'started', ?2)",
+            params![conversation.0, id.0],
+        )?;
         tx.commit()?;
         Ok(id)
     }

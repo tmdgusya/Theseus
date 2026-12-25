@@ -572,6 +572,17 @@ impl Canon {
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         let log_text = with_log_entry(current.markdown(log.as_str()), &today, &line);
         writes.push((log, log_text));
+        // what cannot be read cannot be put back either: it is never written over
+        let lost = |id: &ConceptId| {
+            current.contains_file(id.as_str()) && current.markdown(id.as_str()).is_none()
+        };
+        if let Some((id, _)) = writes.iter().find(|(id, _)| lost(id)) {
+            let why = current.unreadable().find(|(at, _)| *at == id);
+            return Err(Error::Invalid(vec![Diagnostic::BadFrontmatter {
+                id: id.clone(),
+                error: why.map_or("it cannot be read", |(_, e)| e).to_owned(),
+            }]));
+        }
         let mut written = Vec::new();
         let result = commit(&root, current, &writes, &mut written, message);
         if result.is_err() && !written.is_empty() {

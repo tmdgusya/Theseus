@@ -102,7 +102,7 @@ fn a_world_doc_overrides_what_it_sets_and_can_add_a_role() {
         ),
     ]);
     let builtin = Crew::builtin();
-    let crew = Crew::load(Some(&bundle)).unwrap();
+    let crew = Crew::load(Some(&bundle));
     let scout = crew.role("scout").unwrap();
     let before = builtin.role("scout").unwrap();
     assert_eq!(scout.chain(), ["mock:scout.json"]);
@@ -134,10 +134,14 @@ fn a_world_doc_overrides_what_it_sets_and_can_add_a_role() {
 }
 
 #[test]
-fn a_role_doc_that_is_wrong_is_refused_by_name() {
+fn a_role_doc_that_is_wrong_is_left_out_and_named() {
     let refused = |rel: &str, text: &str| {
         let (_dir, bundle) = world(&[(rel, text)]);
-        Crew::load(Some(&bundle)).unwrap_err().0
+        let crew = Crew::load(Some(&bundle));
+        // every role it had is as it was
+        assert!(crew.roles().eq(Crew::builtin().roles()));
+        assert_eq!(crew.problems().len(), 1);
+        crew.problems()[0].0.clone()
     };
     let e = refused(
         "crew/scout.md",
@@ -169,7 +173,7 @@ fn a_role_doc_that_is_wrong_is_refused_by_name() {
     assert!(e.contains("cannot be a crew role"), "{e}");
     // A doc of another type in crew/ is not a role.
     let (_dir, bundle) = world(&[("crew/notes.md", "---\ntype: Note\n---\n\nhi\n")]);
-    assert_eq!(Crew::load(Some(&bundle)).unwrap(), Crew::builtin());
+    assert_eq!(Crew::load(Some(&bundle)), Crew::builtin());
 }
 
 #[test]
@@ -219,7 +223,8 @@ fn a_conversation_is_never_granted_work() {
     for grant in ["all", "[fs.read, sh]"] {
         let doc = format!("---\ntype: Crew Role\ntheseus:\n  role:\n    grant: {grant}\n---\n");
         let (_dir, bundle) = world(&[("crew/theseus.md", &doc)]);
-        let e = Crew::load(Some(&bundle)).unwrap_err().0;
+        let crew = Crew::load(Some(&bundle));
+        let e = &crew.problems()[0].0;
         assert!(e.contains("a conversation does no work"), "{e}");
     }
 }
