@@ -229,7 +229,7 @@ pub struct Snapshot {
     pub proposals: Vec<Proposal>,
     /// The Tasks the sovereign stopped.
     pub stops: BTreeSet<TaskId>,
-    /// Work begun whose last run has not ended.
+    /// Work begun whose last run has not ended, and work sent out whose crew never began.
     pub open_runs: BTreeSet<TaskId>,
     /// Work whose own run has ended while Tasks it was split into have not.
     pub split: BTreeSet<TaskId>,
@@ -445,6 +445,13 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
              WHERE t.status = 'active' AND r.origin = 'waking'
                AND t.id NOT IN (SELECT task_id FROM conversations)";
         snap.open_runs = tasks(&format!("{last} AND r.status = 'running'"))?;
+        if has_table(&tx, "dispatches")? {
+            snap.open_runs.extend(tasks(
+                "SELECT t.id FROM tasks t WHERE t.status = 'active'
+                   AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = t.id)
+                   AND EXISTS (SELECT 1 FROM dispatches WHERE task_id = t.id AND decision = 'dispatched')",
+            )?);
+        }
         snap.split = tasks(&format!(
             "{last} AND r.status = 'ended' AND json_extract(r.stop, '$.reason') <> 'error'
                AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent = t.id

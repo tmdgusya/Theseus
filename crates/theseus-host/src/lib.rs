@@ -197,6 +197,8 @@ pub struct Engine {
     /// every call and during long ones: from then on no call starts.
     pub aborted: Aborted,
     subscribers: Vec<Subscriber>,
+    /// Ends with the engine, and so with the run it works for.
+    background: effects::Background,
 }
 
 pub type Aborted = Box<dyn Fn() -> bool>;
@@ -214,6 +216,7 @@ impl Engine {
             author: ProposalAuthor::Crew,
             aborted: Box::new(|| false),
             subscribers: Vec::new(),
+            background: effects::Background::default(),
         }
     }
 
@@ -295,6 +298,7 @@ impl Engine {
             aborted: self.aborted.as_ref(),
             dir,
             subscribers: &mut self.subscribers,
+            background: &self.background,
             execution,
             seq: 0,
             stop: None,
@@ -537,6 +541,7 @@ struct Pass<'e> {
     aborted: &'e dyn Fn() -> bool,
     dir: Option<PathBuf>,
     subscribers: &'e mut Vec<Subscriber>,
+    background: &'e effects::Background,
     execution: Execution,
     seq: Seq,
     stop: Option<Stop>,
@@ -804,6 +809,7 @@ impl Pass<'_> {
             author: self.author,
             aborted: self.aborted,
             dir: self.dir.as_deref(),
+            background: self.background,
         };
         let result = match handler(&call, args) {
             Ok(v) => CallResult::Ok(v),
