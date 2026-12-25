@@ -121,4 +121,26 @@ mod tests {
             assert!(l.conn.query_row("PRAGMA foreign_keys", [], on).unwrap());
         }
     }
+
+    /// What has something to write waits for whoever writes: a moment only where a screen has to
+    /// be drawn, and it says that the ledger is held. The wait is each thread's own.
+    #[test]
+    fn a_thread_with_a_screen_gives_up_soon_on_a_ledger_that_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.db");
+        let other = Connection::open(&path).unwrap();
+        other.pragma_update(None, "journal_mode", "WAL").unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (took, why) = std::thread::spawn(move || {
+            be_brief();
+            let from = std::time::Instant::now();
+            let why = Ledger::open(&path).err().and_then(|e| e.refusal());
+            (from.elapsed(), why)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(why, Some(Refusal::Held));
+        assert!(took < PATIENCE / 2, "{took:?}");
+        assert_eq!(patience(), PATIENCE);
+    }
 }
