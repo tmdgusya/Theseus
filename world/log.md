@@ -1,5 +1,9 @@
 # Log
 
+## 2026-12-25
+
+- Creation: the Decision [Theseus speaks to every chat model pi does](decisions/2026-12-25-every-model-pi-speaks-to.md) (draft, awaiting the owner). `spec/Connection.tla` passes TLC, 7 mutations detected. The [Harness Engine](architecture/harness-engine.md) now describes the imported catalog, the eleven Apis and the keyring.
+
 ## 2026-12-19
 
 - Update: the architecture pages now say what the build at commit `2d68708` does. Each of [overview](architecture/overview.md), [harness-engine](architecture/harness-engine.md), [knowledge-store](architecture/knowledge-store.md), [cultivation-loop](architecture/cultivation-loop.md), [crew-swarm](architecture/crew-swarm.md), [tui](architecture/tui.md), [logbook](architecture/logbook.md), [dreaming](architecture/dreaming.md), [fantasy-tasks](architecture/fantasy-tasks.md), [self-improvement](architecture/self-improvement.md) and [formal-foundation](architecture/formal-foundation.md) gained a "Status (build)" section that lists what is built, built differently, and not built. Two texts were corrected. In [Logbook §6](architecture/logbook.md), `c` appends a correction signed `operator` rather than sending a Petition. In the [formal foundation catalog](architecture/formal-foundation.md), `Dispatch.tla` is checked rather than planned, and `AgentLoop.tla` has a new state count. Design intent is unchanged.
