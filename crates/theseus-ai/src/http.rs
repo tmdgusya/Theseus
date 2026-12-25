@@ -251,6 +251,7 @@ async fn send(
                     _ = cancel.cancelled() => return Err(AiError::Aborted),
                     body = response.text() => body.unwrap_or_default(),
                 };
+                let body = redacted(body, &call.headers);
                 (status_error(status, &body, retry_after), retry_after)
             }
             Err(error) => (
@@ -273,6 +274,20 @@ async fn send(
         }
         attempt += 1;
     }
+}
+
+/// An error body without the credentials the request carried. Providers do echo them: OpenAI names
+/// the wrong key, and AWS spells out the string it expected to be signed, session token included.
+fn redacted(mut body: String, sent: &HeaderMap) -> String {
+    for value in sent.values().filter(|value| value.is_sensitive()) {
+        let text = value.to_str().unwrap_or_default();
+        let secret = text.strip_prefix("Bearer ").unwrap_or(text);
+        // Shorter than any real key: replacing it would only garble the message.
+        if secret.len() >= 8 {
+            body = body.replace(secret, "***");
+        }
+    }
+    body
 }
 
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -380,6 +395,24 @@ mod tests {
             events.extend(decoder.push(&wire[split..]));
             assert_eq!(events, expected, "split at {split}");
         }
+    }
+
+    #[test]
+    fn an_echoed_credential_is_cut_from_the_error() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("authorization", "Bearer sk-secret-1"),
+            ("x-token", "tok/en+2="),
+        ] {
+            let mut value = HeaderValue::from_static(value);
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+        assert_eq!(
+            redacted("sk-secret-1, tok/en+2=, text/event-stream".into(), &headers),
+            "***, ***, text/event-stream"
+        );
     }
 
     #[test]
