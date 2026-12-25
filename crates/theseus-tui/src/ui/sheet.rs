@@ -327,17 +327,21 @@ impl Tui {
             Page::History {
                 commits: Loaded::Ready(c),
                 ..
+            } if c.list.len() == 1 => pairs(&[("Enter", "what changed")]),
+            Page::History {
+                commits: Loaded::Ready(c),
+                ..
             } if !c.list.is_empty() => pairs(&[("↑↓", "choose"), ("Enter", "what changed")]),
             _ if longer => pairs(&[("↑↓ PgUp PgDn", "scroll")]),
             _ => Vec::new(),
         });
         if let Page::Concept { id, rel } = &sheet.page {
             if rel.is_some() {
-                return Some(pairs(&[
-                    ("Enter", "open"),
-                    ("←→", "choose"),
-                    ("Esc", "leave it"),
-                ]));
+                let mut out = pairs(&[("Enter", "open"), ("←→", "choose"), ("Esc", "leave it")]);
+                if self.relations(id).len() < 2 {
+                    out.remove(1);
+                }
+                return Some(out);
             }
             if !self.relations(id).is_empty() {
                 out.extend(pairs(&[("→", "what it goes with")]));

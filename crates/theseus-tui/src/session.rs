@@ -652,8 +652,11 @@ impl Tui {
                 }
                 _ => "do it",
             };
-            let keys = [("Enter", enter), ("←→", "choose"), ("Esc", "leave it")];
-            return keys.map(pair).into();
+            let mut keys = vec![("Enter", enter), ("←→", "choose"), ("Esc", "leave it")];
+            if self.work_choices(task).len() < 2 {
+                keys.remove(1);
+            }
+            return keys.into_iter().map(pair).collect();
         }
         let on = s.at.as_ref().and_then(|(place, n)| {
             let e = s.entries.iter().find(|e| e.place == *place)?;

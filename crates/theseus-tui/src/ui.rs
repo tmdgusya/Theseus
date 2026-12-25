@@ -1322,15 +1322,15 @@ impl Tui {
                 let rows = self.deck_rows();
                 let acts = match self.deck_at(&rows) {
                     Some(DeckKey::Proposal(p)) => return self.proposal_keys(p),
-                    Some(DeckKey::Petition(_)) => true,
-                    Some(DeckKey::Work(task)) => !self.work_acts(task).is_empty(),
-                    Some(_) => false,
+                    Some(DeckKey::Petition(p)) => self.deck_choices(p).len(),
+                    Some(DeckKey::Work(task)) => self.work_acts(task).len(),
+                    Some(_) => 0,
                     None => return Vec::new(),
                 };
                 let enter = match self.answer {
                     None => {
                         let mut out = pairs(&[("Enter", "open"), ("↑↓", "move")]);
-                        if acts {
+                        if acts > 0 {
                             out.extend(pairs(&[("←→", "choose")]));
                         }
                         return out;
@@ -1340,7 +1340,11 @@ impl Tui {
                     Some(Choice::Other(_) | Choice::Discuss(_)) => "write",
                     Some(_) => "do it",
                 };
-                pairs(&[("Enter", enter), ("←→", "choose"), ("Esc", "leave it")])
+                let mut out = pairs(&[("Enter", enter), ("←→", "choose"), ("Esc", "leave it")]);
+                if acts < 2 {
+                    out.remove(1);
+                }
+                out
             }
             View::Log => {
                 let watches = self.watches();
