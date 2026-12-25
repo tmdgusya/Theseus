@@ -723,9 +723,8 @@ impl Tui {
             self.cast_off = None;
         }
         let w = usize::from(col.width.saturating_sub(4));
-        // on the way of a jump the rows are those of the last frame
-        let kept = self.chat.kept.take().filter(|_| self.only_glides());
-        let (mut rows, open) = match kept {
+        // on the way of a jump the rows are those of the last frame, unless something is new
+        let (mut rows, open) = match self.chat.kept.take() {
             Some(rows) => (rows, Vec::new()),
             None => {
                 let mut rows = self.said(w, s);
