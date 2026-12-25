@@ -43,6 +43,7 @@ enum Sent {
     Review(ProposalId, String),
     TalkOver(ProposalId, String),
     About(TaskId, String),
+    AnswerLeft,
     Choose(OfferId, Option<usize>),
     Hush,
     SignIn(Job, String),
@@ -132,6 +133,10 @@ impl Bridge for Recorder {
             ("/dream now", "Dream now"),
             ("/dream off", "Stop dreaming"),
         ]
+    }
+    fn answer_left(&mut self) -> Reply {
+        self.push(Sent::AnswerLeft);
+        Ok(String::new())
     }
     fn discuss_work(&mut self, work: TaskId, text: &str) -> Reply {
         self.push(Sent::About(work, text.to_owned()));
@@ -374,18 +379,6 @@ impl Harness {
     }
 
     /// Writes a night-watch entry for the dream execution, as the engine would.
-    /// Goes down a list until the screen says `what`.
-    fn down_to(&mut self, what: &str) -> String {
-        for _ in 0..20 {
-            let s = self.screen();
-            if s.contains(what) {
-                return s;
-            }
-            self.press(KeyCode::Down);
-        }
-        panic!("no {what:?}:\n{}", self.screen());
-    }
-
     fn log(&self, seq: u32, text: &str) {
         let l = Ledger::open(&self.fx.ledger).unwrap();
         let d = self.fx.ids.dream;
@@ -6914,6 +6907,8 @@ fn a_word_to_the_crew_shows_how_far_it_came() {
     assert_eq!(s.matches("And add a drum").count(), 2, "{s}");
     assert!(s.contains("│  Theseus, to “And add a drum”"), "{s}");
     assert!(s.contains("waits for its answer"), "{s}");
+    h.tui.refresh();
+    assert_eq!(h.sent(), [Sent::AnswerLeft], "once, and nobody asks for it");
     let passed = talk.l.told(task).unwrap()[1].passed.unwrap();
     let run = talk.answer(passed, "I can offer that as new work.");
     talk.end(run, serde_json::json!({ "reason": "stop" }));

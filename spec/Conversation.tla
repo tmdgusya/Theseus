@@ -120,7 +120,7 @@ Init ==
     /\ startedAt = [t \in Tasks |-> 0]
 
 \* The sovereign says something, also while Theseus is still answering, also about a petition or
-\* a piece of work. That changes neither: the crew goes on with what was agreed
+\* a piece of work. That changes neither. What is said to a crew at work is in Words.tla
 Say ==
     /\ Cardinality(Said(log)) < MaxMessages
     /\ log' = Append(log, Entry("said", 0))

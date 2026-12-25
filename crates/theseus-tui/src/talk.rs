@@ -150,6 +150,18 @@ impl Conversation {
         }
     }
 
+    /// The newest message that was said to a crew first and that nobody answers yet.
+    pub fn left(&self) -> Option<i64> {
+        self.lines.iter().rev().find_map(|l| match &l.what {
+            What::Said {
+                passed: true,
+                reply: Reply::Waiting,
+                ..
+            } => Some(l.id),
+            _ => None,
+        })
+    }
+
     /// The newest message: its line, whether its answer is settled, and what was offered in it.
     pub fn newest(&self) -> Option<(i64, bool, &[Act])> {
         self.lines.iter().rev().find_map(|l| match &l.what {

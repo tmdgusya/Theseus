@@ -15,7 +15,8 @@
 (*  - the parts a crew splits its work into inherit the brief. What the    *)
 (*    crew adds for a part is told as the crew's (Articles 2 and 5)        *)
 (*  - what is said after the offer changes nothing about it: other terms   *)
-(*    are another offer                                                    *)
+(*    are another offer. What is said to the crew itself, while it works,  *)
+(*    is in Words.tla                                                      *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 

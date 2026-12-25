@@ -469,6 +469,8 @@ pub struct Tui {
     pub(crate) planners: BTreeMap<TaskId, bool>,
     /// The engine said something while another view was open.
     pub(crate) unread: bool,
+    /// The last message the bridge was asked to answer that a crew had left.
+    passed_on: i64,
     pub(crate) world: WorldSel,
     pub(crate) deck: Option<DeckKey>,
     /// The choice picked on the card under the Deck's cursor. `None`: nothing yet, as in the talk.
@@ -578,6 +580,7 @@ impl Tui {
             moot: BTreeMap::new(),
             planners: BTreeMap::new(),
             unread: false,
+            passed_on: 0,
             world: WorldSel::default(),
             deck: None,
             answer: None,
@@ -942,6 +945,11 @@ impl Tui {
             self.dirty = true;
             if let Some(line) = shows {
                 self.show(&line);
+            }
+            if let Some(left) = self.snap.talk.left().filter(|id| *id > self.passed_on) {
+                self.passed_on = left;
+                let reply = self.bridge.answer_left();
+                self.hear(reply);
             }
         }
         if weigh {

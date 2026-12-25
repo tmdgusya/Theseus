@@ -101,11 +101,11 @@ fn of_word(conn: &Connection, bundle: &Bundle, id: WordId) -> Option<Vec<Told>> 
     let task = reader::task(conn, told.word.task)?;
     let mut out = vec![(
         WORK,
-        format!("You had “{}” open", short(&task.title, QUOTE)),
+        format!("“{}” was under way", short(&task.title, QUOTE)),
     )];
     out.extend(said_to_it(conn, &told));
     let answer = theseus_ledger::answer_to(conn, id).unwrap_or_default();
-    if told.heard.first().is_some() {
+    if !told.heard.is_empty() {
         let steps = match answer.did.len() {
             0 => "It took no step after that".to_owned(),
             1 => "It took one more step after that".to_owned(),

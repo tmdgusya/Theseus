@@ -116,6 +116,18 @@ A crew does not hear the talk. It gets the title of its work and a brief: `threa
 
 Work ordered outright (`/task`, a first goal) and offers from before version 14 of the Ledger have no brief.
 
+## Said to a crew at work
+
+Whoever opens a piece of work and types into its box speaks to its crew ([`spec/Words.tla`](../../spec/Words.tla)).
+
+- **The box says who hears it.** "To the crew of “Write a tune” · it hears this after the step it is on", while a crew is or will be at it. Once it has ended or was stopped: "To Theseus, about “Write a tune”". A question goes to the crew as well: it knows why it did something, and it is told to answer first, in a sentence or two, and then to go on.
+- **A word is on record first, then heard.** The crew hears it between two steps, never in the middle of a command. Under the word stands how far it came: "sent", "heard at step 4", or "not heard: it had finished". `/why word/N` tells who said it to what, who heard it, and what that crew said and did next.
+- **It holds from then on**, like what was agreed: for every later run of that work, for its parts, and when the work is tried again. It goes before what was agreed earlier where the two differ.
+- **It comes too late only when there is no more step.** A crew cannot report while a word waits: it hears it first. When the work was stopped or broke off before the crew said anything to it, Theseus gets the word in the commit that ends the work, and answers without being asked again: with another try, which is told the word too, or with new work.
+- **It decides nothing.** It approves nothing, starts and stops nothing, and lets the crew do nothing it could not do before. While the crew waits for an answer, words that may be that answer come back first with "Send it" and "Just talking". What is just talk is heard once the question has its answer.
+- **It can be asked for.** Theseus puts `tell` on a card with the user's own words, whole sentences, looked up like [a quote](#what-was-agreed). `/tell task/N <words>` and `theseus tell task/N "<words>"` do the same. What was pasted is told to the crew as pasted: to be read, asking for nothing by itself.
+- A picture goes to Theseus, not to the crew. One word holds at most 6,000 characters, and all words to one piece of work 24,000; more is refused, never cut.
+
 ## Parts of started work
 
 A crew may split its work into parts. What was picked covers them only as far as the card said ([`spec/Parts.tla`](../../spec/Parts.tla)).
@@ -162,7 +174,7 @@ A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
 
 - The World's articles and the role's instructions, as for any crew.
 - The earlier messages and answers of this conversation. The newest 240,000 bytes are kept, not counting [pictures](#pictures); older ones stay in the Ledger.
-- With each message, a brief: what ended or was decided since the last one. With the newest message only, where the ship stands: which crews are at work, which work and which Petitions and changes to the World wait, how the ship is set, and the conversations before this one. Where it stood ten messages ago would only cost tokens and mislead.
+- With each message, a brief: what ended or was decided since the last one. With the newest message only, where the ship stands: which crews are at work, which work and which Petitions and changes to the World wait, how the ship is set, and the conversations before this one. What the user said to a crew at work stands with that work, and whether it was answered. Where it stood ten messages ago would only cost tokens and mislead.
 - What the bridge can do, generated from the table. `bridge.offer` answers with the words on the buttons, so an answer can name them.
 - The roles, each by what it may do, generated from what each may call.
 

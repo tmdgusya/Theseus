@@ -84,9 +84,11 @@ fn a_word_reaches_the_crew_at_work_and_theseus_once_there_is_none() {
 
     helm.discuss_work(TaskId(2), "And add a drum").unwrap();
     helm.submit("/stop task/2").unwrap();
+    let passed = || l.told(TaskId(2)).unwrap().pop().unwrap().passed;
+    until("Theseus has it", || passed().is_some());
+    helm.answer_left().unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
     let passed = loop {
-        helm.news();
         let word = l.told(TaskId(2)).unwrap().pop().unwrap();
         let said = l.talk(talk).unwrap();
         let reply = said.iter().find(|m| Some(m.id) == word.passed);

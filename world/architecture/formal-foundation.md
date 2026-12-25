@@ -20,11 +20,11 @@ This is how [Daedalus' Blueprint](../philosophy/daedalus-blueprint.md) is implem
 
 ## Status (build)
 
-As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the specs marked passed below and 4 `*Trace.tla` modules. `Conversation.tla`, `ConversationActs.tla`, `ConversationAnswers.tla`, `StandingOrder.tla`, `DispatchLevels.tla`, `Genesis.tla`, `Connection.tla` and `Connect.tla` made it 20 on 2026-12-25, `CanonCrash.tla`, `Pictures.tla` and `Briefing.tla` 23, and `Changes.tla`, `Parts.tla`, `DispatchParts.tla` and `GenesisTalk.tla` 27, and `OfferAnew.tla` 28. All 28 pass. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
+As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the specs marked passed below and 4 `*Trace.tla` modules. `Conversation.tla`, `ConversationActs.tla`, `ConversationAnswers.tla`, `StandingOrder.tla`, `DispatchLevels.tla`, `Genesis.tla`, `Connection.tla` and `Connect.tla` made it 20 on 2026-12-25, `CanonCrash.tla`, `Pictures.tla` and `Briefing.tla` 23, and `Changes.tla`, `Parts.tla`, `DispatchParts.tla` and `GenesisTalk.tla` 27, `OfferAnew.tla` 28, `CanonRules.tla` 29, and `Words.tla` and `WordsAnswered.tla` 31. All of them passed when they were last changed. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
 
 - Corrected in the catalog: `Dispatch.tla` was planned and is now built and checked, with 9 mutations caught (commit `69e39c5`). Its row now names Charter Articles 1 and 5, as the spec does, in place of Article 6. `AgentLoop.tla` gained `Conclude` and `SpendExhausted`, and `AgentLoop.cfg` now reaches 2,642 states. The extended-model count of 519,282 states predates both actions and was not measured again.
 - Trace validation is built differently from §3. There is no Ledger `events` table. Four scripts drive the real binary through test scenarios with a crash injected at every event, export each run as a trace, and have TLC replay it in a `*Trace.tla` module: `trace-check.sh` (Journal), `logbook-trace-check.sh`, `loop-trace-check.sh` and `dispatch-trace-check.sh`. Each keeps a list of known gaps that TLC must keep rejecting. A gap that starts to pass fails the check until its scenario moves to the passing list. The lists are empty now. The loop, logbook and dispatch checks found four real bugs, and all four are fixed.
-- `Connection.tla`, `Connect.tla`, `Conversation.tla`, `ConversationActs.tla`, `Briefing.tla`, `Parts.tla`, `Dreaming.tla`, `Fantasy.tla` and `SelfImprove.tla` are tied to code by model-based tests instead of trace checks.
+- `Connection.tla`, `Connect.tla`, `Conversation.tla`, `ConversationActs.tla`, `Briefing.tla`, `Words.tla`, `Parts.tla`, `Dreaming.tla`, `Fantasy.tla` and `SelfImprove.tla` are tied to code by model-based tests instead of trace checks.
 - CI runs `spec/check.sh` and all four trace checks on every push.
 - `Thread.tla`, `Petition.tla` and `Ledger.tla` are still planned. The Logician role exists, but no World has used it to attach `verified: process:tlc` yet.
 
@@ -34,7 +34,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 
 | Module | What it formalizes | Charter | Status |
 |---|---|---|---|
-| `AgentLoop.tla` | The `theseus-loop` loop (turns, result pairing, steering, abort, a script's report ending the loop, budget) | Articles 3·5·6 | ✅ TLC passed (2,642 states) |
+| `AgentLoop.tla` | The `theseus-loop` loop (turns, result pairing, steering, abort, a script's report ending the loop, budget) | Articles 3·5·6 | ✅ TLC passed (6,041 states) |
 | `Journal.tla` | Code mode durable execution: intent → effect → outcome, replay after a crash, park | Articles 1·3·4·5·6 | ✅ TLC passed (17,821 states, 4 mutations caught) |
 | `Logbook.tla` | Logbook: provenance citations, dream marking, no forged Captain signatures, corrections are appended, Captain decisions recorded | Articles 1·2·3·5 | ✅ TLC passed (1,612,416 states, 6 mutations caught) |
 | `Fantasy.tla` | Fantasy tasks and lineage: real anchors, a dream never becomes knowledge, a gate, or a motive, oracle discrimination, immutable lineage | Articles 2·4·8 | ✅ TLC passed (659,749 states, 8 mutations caught) |
@@ -49,6 +49,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 | `ConversationActs.tla` | [Conversation](conversation.md): what the bridge can do, offered on a card; it runs only after the sovereign picked it, once at most, whatever the settings | Articles 1·2·5·8 | ✅ TLC passed (53,060 states, 12 mutations caught) |
 | `Parts.tla`, `DispatchParts.tla` | [Parts of started work](conversation.md#parts-of-started-work): a pick starts the parts its card promised or named, and no others; once everything is stopped, nothing goes on until the user says so | Articles 1·2·5 | ✅ TLC passed (25,020 and 510,404 states, 8 and 18 mutations caught) |
 | `Briefing.tla` | [Conversation](conversation.md#what-was-agreed): the brief on a card reaches every run of the work, whole and in whose words | Articles 1·2·3·5 | ✅ TLC passed (1,243,312 states, 10 mutations caught) |
+| `Words.tla`, `WordsAnswered.tla` | [What is said to a crew at work](conversation.md#said-to-a-crew-at-work) is heard between two steps, once and in order, or goes to Theseus | Articles 1·3·5·6 | ✅ TLC passed (1,508,260 and 11,127 states, 15 mutations caught) |
 | `Connection.tla` | A request's credential: one stored sign-in shared by crews in several processes, rotation, crash, logout | Articles 1·6 | ✅ TLC passed (26,447 states, 7 mutations caught) |
 | `Connect.tla` | `/models` on the bridge: provider, key or sign-in, model; leaving ends a sign-in, late outcomes change nothing | Articles 1·5 | ✅ TLC passed (80,912 states, 13 mutations caught) |
 | `Petition.tla` | Pause and resume while awaiting approval, crash recovery, no lost responses | Article 1 | Planned |

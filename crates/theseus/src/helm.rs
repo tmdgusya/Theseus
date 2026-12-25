@@ -256,8 +256,6 @@ struct Context {
     refused: Arc<Mutex<BTreeMap<TaskId, String>>>,
     /// Work that goes on as soon as there is a seat for its crew.
     queued: Arc<Mutex<BTreeSet<TaskId>>>,
-    /// Work has ended since the last look, and may have left Theseus words that nobody answered.
-    settled: Arc<AtomicBool>,
 }
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
@@ -479,14 +477,6 @@ impl Helm {
     ) -> Helm {
         let connector = Arc::new(connector);
         setup.reach = Some(connector.reach(Trouble::on_the_bridge));
-        let settled = Arc::<AtomicBool>::default();
-        let (then, ended) = (setup.observer.clone(), settled.clone());
-        setup.observer = Arc::new(move |signal: Signal<'_>| {
-            if let Signal::Crew(CrewEvent::TaskSettled { .. }) = &signal {
-                ended.store(true, Ordering::SeqCst);
-            }
-            then(signal);
-        });
         let notice = orders.autonomy.notice().map(Ok);
         Helm {
             desk: Desk::new(
@@ -509,7 +499,6 @@ impl Helm {
                 held: Arc::default(),
                 refused: Arc::default(),
                 queued: Arc::default(),
-                settled,
             },
             keeper: None,
             presence: Presence {
@@ -791,18 +780,6 @@ impl Helm {
             about,
             ..WithPictures::default()
         })
-    }
-
-    /// Words.tla `Settle`: what somebody said to a crew that ended without an answer.
-    fn answer_left(&self) {
-        let waits = || {
-            let ledger = self.ctx.ledger().ok()?;
-            let talk = ledger.conversation().ok()??;
-            ledger.waiting_message(talk).ok()?
-        };
-        if waits().is_some_and(|m| m.word.is_some()) {
-            self.answer_waiting();
-        }
     }
 
     /// Answers every message that waits, on a thread of its own; one at a time.
@@ -1533,6 +1510,14 @@ impl Bridge for Helm {
         }
     }
 
+    fn answer_left(&mut self) -> Reply {
+        let model = self.ctx.orders.model.as_deref();
+        talk::ready(&self.ctx.setup, &self.ctx.world, model)
+            .map_err(|e| format!("I cannot answer yet: {e}"))?;
+        self.answer_waiting();
+        Ok(String::new())
+    }
+
     fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
         self.heard();
         let decided = self.ctx.scribe().answer(proposal, answer)?;
@@ -1577,9 +1562,6 @@ impl Bridge for Helm {
                 kept.handle.user_left();
                 self.presence.away = true;
             }
-        }
-        if self.ctx.settled.swap(false, Ordering::SeqCst) {
-            self.answer_left();
         }
         self.ctx.send_held();
         heard
