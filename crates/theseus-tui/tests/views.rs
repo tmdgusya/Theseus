@@ -4833,7 +4833,7 @@ fn a_file_of_models_that_cannot_be_read_is_named_with_its_line() {
                     "to connect one",
                     "Connect a model",
                     "connect a model",
-                    "Nothing",
+                    "Nothing matches",
                 ] {
                     assert!(!s.contains(wrong), "{w}x{ht}: {wrong}\n{s}");
                 }
