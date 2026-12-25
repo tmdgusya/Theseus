@@ -1,0 +1,8 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Let me ","thought":true}]},"index":0}],"modelVersion":"gemini-3-test","responseId":"resp_1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"think.","thought":true}]},"index":0}],"modelVersion":"gemini-3-test","responseId":"resp_1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"I'll compute it."}]},"index":0}],"modelVersion":"gemini-3-test","responseId":"resp_1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"fc_run_1","name":"run","args":{"code":"1 + 1"}},"thoughtSignature":"c2lnbmF0dXJlLW9mLXRoZS1jYWxs"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":12,"cachedContentTokenCount":4,"candidatesTokenCount":3,"thoughtsTokenCount":2,"totalTokenCount":17},"modelVersion":"gemini-3-test","responseId":"resp_1"}
+

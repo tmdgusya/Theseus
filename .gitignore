@@ -3,4 +3,6 @@
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.sqlite.keeper
+*.sqlite.talk
 spec/states/

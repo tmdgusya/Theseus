@@ -1,5 +1,6 @@
 mod budget;
 mod config;
+mod connect;
 mod helm;
 mod keep;
 mod logbook;
@@ -219,6 +220,8 @@ enum Command {
         #[command(subcommand)]
         action: DreamAction,
     },
+    #[command(flatten)]
+    Connect(connect::cli::Command),
 }
 
 #[derive(Subcommand)]
@@ -281,6 +284,16 @@ enum LogAction {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
+    // Connecting a model needs no ship, and lays none down.
+    if let Some(Command::Connect(command)) = cli.command {
+        return match connect::cli::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("theseus: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     cli.found = cli.world_arg.is_none() && cli.db_arg.is_none();
     let berth = ship::locate(cli.world_arg.take(), cli.db_arg.take())
         .and_then(|berth| cli.enter(berth.project.as_deref()).map(|()| berth));
@@ -354,7 +367,9 @@ impl Cli {
 fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<ExitCode>, String> {
     let nothing = format!("nothing has been started in {project} yet");
     match command {
-        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } => Ok(None),
+        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } | Command::Connect(_) => {
+            Ok(None)
+        }
         Command::Run { .. } | Command::Say { .. } | Command::Watch { .. } => {
             if theseus_genesis::Ship::is_blank(world) {
                 return Err(format!(
@@ -483,6 +498,7 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         planks,
         observer,
         harbor: None,
+        reach: None,
         cancel: CancellationToken::new(),
     }
 }
@@ -579,7 +595,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             output,
         } => {
             let show = output.show(false);
-            let setup = setup(&cli.db, models, observer(&sink, Show::Nothing));
+            let setup = connected(setup(&cli.db, models, observer(&sink, Show::Nothing)));
             let model = model.as_deref();
             talk::ready(&setup, &cli.world, model)?;
             let conversation = if new {
@@ -620,7 +636,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .map_err(|_| format!("not a Task: {task:?}"))?,
             );
             let show = output.show(false);
-            let setup = setup(&cli.db, models, observer(&sink, show));
+            let setup = connected(setup(&cli.db, models, observer(&sink, show)));
             talk::start_offer(&setup, &cli.world, id, model.as_deref())?;
             let exit =
                 runtime.block_on(talk::sail_offer(&setup, &cli.world, id, model.as_deref()))?;
@@ -859,7 +875,12 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::Connect(command) => {
+            connect::cli::run(command)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Tui(args) => {
+            let connector = connect::Connector::new(args.models.catalog.as_deref());
             let ship = ship(args.models.catalog.clone());
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             // Before there is a World there is nothing to keep; the bridge takes the keeper's
@@ -880,6 +901,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     max: args.max,
                     autonomy: args.autonomy,
                 },
+                connector,
             )
             .keep(ship, keeping)
             .take_up();
@@ -899,6 +921,16 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+/// `setup`, which records nothing for a model that cannot be called and names the command that
+/// connects it.
+fn connected(setup: Setup) -> Setup {
+    let connector = Arc::new(connect::Connector::new(setup.catalog.as_deref()));
+    Setup {
+        reach: Some(connector.reach(connect::Trouble::on_the_command_line)),
+        ..setup
     }
 }
 

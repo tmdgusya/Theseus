@@ -159,6 +159,7 @@ impl Assembler {
             BlockKind::Text => (
                 AssistantContent::Text {
                     text: String::new(),
+                    opaque: None,
                 },
                 StreamEvent::TextStart { index },
             ),
@@ -174,6 +175,7 @@ impl Assembler {
                     id: id.clone(),
                     name: name.clone(),
                     arguments: Value::Object(Default::default()),
+                    opaque: None,
                 }),
                 StreamEvent::ToolCallStart { index, id, name },
             ),
@@ -198,7 +200,7 @@ impl Assembler {
         };
         let index = open.index;
         let event = match &mut self.message.content[index] {
-            AssistantContent::Text { text } => {
+            AssistantContent::Text { text, .. } => {
                 text.push_str(delta);
                 StreamEvent::TextDelta {
                     index,
@@ -231,7 +233,7 @@ impl Assembler {
             return "";
         };
         match &self.message.content[open.index] {
-            AssistantContent::Text { text } | AssistantContent::Thinking { text, .. } => text,
+            AssistantContent::Text { text, .. } | AssistantContent::Thinking { text, .. } => text,
             AssistantContent::ToolCall(_) => "",
         }
     }
@@ -240,7 +242,26 @@ impl Assembler {
         let Some(open) = self.open.iter().find(|open| open.key == key) else {
             return;
         };
-        if let AssistantContent::Thinking { opaque, .. } = &mut self.message.content[open.index] {
+        match &mut self.message.content[open.index] {
+            AssistantContent::Text { opaque, .. }
+            | AssistantContent::Thinking { opaque, .. }
+            | AssistantContent::ToolCall(ToolCall { opaque, .. }) => *opaque = Some(value),
+        }
+    }
+
+    /// Sets the data of the latest thinking block, closed or not: some providers send what they
+    /// want back only after the text.
+    pub(crate) fn set_last_thinking_opaque(&mut self, value: Value) {
+        let last = self
+            .message
+            .content
+            .iter_mut()
+            .rev()
+            .find_map(|block| match block {
+                AssistantContent::Thinking { opaque, .. } => Some(opaque),
+                _ => None,
+            });
+        if let Some(opaque) = last {
             *opaque = Some(value);
         }
     }
@@ -253,7 +274,7 @@ impl Assembler {
             index, raw_args, ..
         } = self.open.remove(position);
         let event = match &mut self.message.content[index] {
-            AssistantContent::Text { text } => StreamEvent::TextEnd {
+            AssistantContent::Text { text, .. } => StreamEvent::TextEnd {
                 index,
                 text: text.clone(),
             },

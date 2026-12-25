@@ -1,0 +1,6 @@
+{"event": "messageStart", "data": {"role": "assistant", "p": "abcd"}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 0, "delta": {"text": "Hello"}}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 0, "delta": {"text": ", wörld"}}}
+{"event": "contentBlockStop", "data": {"contentBlockIndex": 0}}
+{"event": "messageStop", "data": {"stopReason": "end_turn"}}
+{"event": "metadata", "data": {"usage": {"inputTokens": 8, "outputTokens": 5, "totalTokens": 17, "cacheReadInputTokens": 4, "cacheWriteInputTokens": 2}, "metrics": {"latencyMs": 321}}}
