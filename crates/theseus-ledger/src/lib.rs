@@ -7,6 +7,7 @@
 mod acts;
 mod brief;
 mod changes;
+mod ground;
 mod hold;
 mod images;
 mod mode;
@@ -34,6 +35,7 @@ use sha2::{Digest, Sha256};
 
 pub use brief::{Agreed, Brief, Quoted, Spoken, agreed, is_own, pasted};
 pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_of};
+pub use ground::{Refusal, be_brief, patience, try_write};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
     Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, newly_sent_again,
@@ -81,7 +83,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Sqlite(e) => write!(f, "ledger: {e}"),
+            Error::Sqlite(e) => match self.refusal() {
+                Some(why) => write!(f, "ledger: {why}"),
+                None => write!(f, "ledger: {e}"),
+            },
             Error::Invalid(m) => write!(f, "ledger: {m}"),
         }
     }
@@ -116,18 +121,15 @@ pub fn content_hash(bytes: &[u8]) -> String {
 pub fn read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
-    conn.busy_timeout(PATIENCE)?;
+    conn.busy_timeout(patience())?;
     Ok(conn)
 }
-
-/// How long to wait for whoever else has the ledger file.
-const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Turns the write-ahead log on, which a new ledger file does not have yet. Two processes that do
 /// so at once each hold what the other needs, so SQLite refuses one of them at once, whatever
 /// `busy_timeout` says. That one asks again.
 fn write_ahead(conn: &Connection) -> Result<()> {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + patience();
     loop {
         match conn.pragma_update(None, "journal_mode", "WAL") {
             Err(e)
@@ -196,7 +198,7 @@ pub struct Ledger {
 impl Ledger {
     pub fn open(path: &Path) -> Result<Ledger> {
         let conn = Connection::open(path)?;
-        conn.busy_timeout(PATIENCE)?;
+        conn.busy_timeout(patience())?;
         let found = version(&conn)?;
         if found > MIGRATIONS.len() as i64 {
             return Err(foreign(found));
@@ -208,6 +210,10 @@ impl Ledger {
             conn,
             supposed: None,
         };
+        // the usual case, which has nothing to write and so waits for nobody
+        if found == MIGRATIONS.len() as i64 {
+            return Ok(ledger);
+        }
         // Under the write lock, so two processes opening one old ledger migrate it once.
         let tx = ledger.write()?;
         let found = version(&tx)?;

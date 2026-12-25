@@ -4,7 +4,7 @@
 //! time limit, so nothing waits for ever.
 
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -143,16 +143,48 @@ impl Said {
     }
 }
 
-fn failed(what: &str, said: &str) -> Error {
+pub(crate) fn failed(what: &str, said: &str) -> Error {
     let has = |words: &str| said.contains(words);
     let signing = has("failed to sign") || has("signing failed");
     if signing || (has("passphrase") && has("failed to write commit object")) {
         Error::Unsigned(short(said))
     } else if what == "commit" && has("/dev/tty") {
         Error::Terminal(short(said))
+    } else if let Some(lock) = lock_in(said) {
+        Error::Halted(format!(
+            "another git is at work in this project, or one was cut off and left {lock} behind. If no git is at work, delete that file"
+        ))
+    } else if has("not a git repository") {
+        Error::Halted("the git records of this project (its .git folder) are not there".into())
+    } else if has("No space left on device") {
+        Error::Git("has no room to write: the disk is full".into())
+    } else if has("Permission denied") || has("insufficient permission") || has("Read-only file") {
+        Error::Git(format!("may not write here: {}", short(said)))
     } else {
         Error::Git(format!("{what}: {}", short(said)))
     }
+}
+
+/// The lock file that keeps git from writing, as in `Unable to create '/a/.git/index.lock': File
+/// exists.`
+fn lock_in(said: &str) -> Option<&str> {
+    let (before, _) = said.split_once("': File exists")?;
+    let (_, path) = before.rsplit_once('\'')?;
+    path.ends_with(".lock").then_some(path)
+}
+
+/// Where the git that keeps `dir` has its records, by looking and not by asking git.
+pub fn git_dir(dir: &Path) -> Option<PathBuf> {
+    let from = dir.canonicalize().ok()?;
+    let found = from.ancestors().map(|d| d.join(".git"));
+    let git = { found }.find(|g| g.exists())?;
+    if git.is_dir() {
+        return Some(git);
+    }
+    // a worktree's `.git` is a file that says where
+    let to = std::fs::read_to_string(&git).ok()?;
+    let to = to.strip_prefix("gitdir:")?.trim().to_owned();
+    Some(git.parent()?.join(to))
 }
 
 /// The end of what git and its hooks said, on one line.
@@ -172,5 +204,51 @@ fn took(limit: Duration) -> String {
         s if s >= 120 => format!("{} minutes", s / 60),
         1 => "1 second".into(),
         s => format!("{s} seconds"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_stops_git_is_told_plainly() {
+        let lock = "fatal: Unable to create '/a b/.git/index.lock': File exists.\n\nAnother git process seems to be running";
+        let told = [
+            (
+                lock,
+                "left /a b/.git/index.lock behind. If no git is at work, delete that file",
+            ),
+            (
+                "fatal: not a git repository (or any of the parent directories): .git",
+                "are not there",
+            ),
+            (
+                "error: unable to write file x: No space left on device",
+                "the disk is full",
+            ),
+            (
+                "error: insufficient permission for adding an object to repository",
+                "git may not write here",
+            ),
+        ];
+        for (said, plain) in told {
+            let e = failed("add", said).to_string();
+            assert!(e.contains(plain) && !e.contains("fatal"), "{e}");
+        }
+        let other = failed("commit", "hook: tests fail").to_string();
+        assert_eq!(other, "git commit: hook: tests fail");
+    }
+
+    #[test]
+    fn the_records_of_git_are_found_from_below_and_through_a_worktrees_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let world = top.join("a/world");
+        std::fs::create_dir_all(&world).unwrap();
+        std::fs::create_dir(top.join(".git")).unwrap();
+        assert_eq!(git_dir(&world), Some(top.join(".git")));
+        std::fs::write(top.join("a/.git"), "gitdir: ../.git/worktrees/a\n").unwrap();
+        assert_eq!(git_dir(&world), Some(top.join("a/../.git/worktrees/a")));
     }
 }

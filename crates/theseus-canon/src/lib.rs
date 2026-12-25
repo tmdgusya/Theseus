@@ -21,6 +21,7 @@ pub use canon::{
     ProposalState, Verifier,
 };
 pub use diff::{DiffLine, diff, diff_text, tally};
+pub use git::git_dir;
 pub use history::{Commit, Commits, Diff, Head, History};
 pub use id::{ConceptId, InvalidId, Resolved};
 pub use measure::Measure;

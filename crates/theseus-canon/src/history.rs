@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, io, thread};
 
 use crate::canon::Error;
+use crate::git;
 use crate::id::ConceptId;
 
 /// How long one git command may take.
@@ -217,7 +218,10 @@ impl History {
         let status = child.wait()?;
         if whole && !status.success() {
             let what = args.first().unwrap_or(&"");
-            return Err(Error::Git(format!("{what}: {}", said.trim())));
+            return Err(match git::failed(what, &said) {
+                halted @ Error::Halted(_) => halted,
+                _ => Error::Git(format!("{what}: {}", said.trim())),
+            });
         }
         Ok((String::from_utf8_lossy(&out).into_owned(), whole))
     }
