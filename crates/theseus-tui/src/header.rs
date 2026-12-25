@@ -1,0 +1,419 @@
+//! What the header of a page says, in words, for whoever has to approve it. Nothing in it is left
+//! out: what has no words here is told as it is written, and a header that cannot be told at all
+//! is `None`, to be shown as it is.
+
+use serde_yaml_ng::{Mapping, Value};
+use theseus_canon::{Bundle, ConceptId, Resolved};
+use theseus_ledger::revealed;
+
+use crate::why;
+
+/// One thing a header says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fact {
+    pub text: String,
+    /// Any page may say this much: what it is, how settled, and what it goes with.
+    pub usual: bool,
+}
+
+/// How a relation reads between a page and what it goes to.
+const GOES_WITH: [(&str, &str); 16] = [
+    ("serves", "It serves"),
+    ("served_by", "It is served by"),
+    ("part_of", "It is part of"),
+    ("has_part", "A part of it is"),
+    ("is_a", "It is a kind of"),
+    ("depends_on", "It depends on"),
+    ("blocks", "It blocks"),
+    ("grounded_in", "It rests on"),
+    ("grounds", "It is the ground for"),
+    ("derived_from", "It comes from"),
+    ("embodies", "It puts into practice"),
+    ("extends", "It extends"),
+    ("evidences", "It is evidence for"),
+    ("contradicts", "It contradicts"),
+    ("produces", "It produces"),
+    ("governed_by", "It keeps to"),
+];
+
+/// A file as people read it, and its header: its title, its description and the text, then the
+/// other lines of the frontmatter.
+pub(crate) fn parts(file: &str) -> (String, String) {
+    let Some((front, body)) = file
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+    else {
+        return (file.to_owned(), String::new());
+    };
+    let (mut said, mut header) = (String::new(), String::new());
+    let mut told = false;
+    for line in front.lines() {
+        // a value may go on over the lines below its name
+        let goes_on = line.starts_with([' ', '\t']);
+        let value = ["title:", "description:"]
+            .iter()
+            .find_map(|name| line.strip_prefix(name));
+        if !goes_on {
+            told = value.is_some();
+        }
+        if !told {
+            header.push_str(line);
+            header.push('\n');
+            continue;
+        }
+        let words = value.unwrap_or(line).trim();
+        let bare = ['"', '\'']
+            .iter()
+            .find_map(|q| words.strip_prefix(*q)?.strip_suffix(*q));
+        let words = bare.unwrap_or(words);
+        if !matches!(words, "" | ">" | "|" | ">-" | "|-") {
+            said.push_str(words);
+            said.push('\n');
+        }
+    }
+    if !said.is_empty() && !body.starts_with('\n') {
+        said.push('\n');
+    }
+    (said + body, header)
+}
+
+struct Told<'a> {
+    bundle: &'a Bundle,
+    /// The page the header is of.
+    page: Option<ConceptId>,
+    out: Vec<Fact>,
+}
+
+/// What the `header` of the page `page` says, in its order.
+pub(crate) fn facts(bundle: &Bundle, page: &str, header: &str) -> Option<Vec<Fact>> {
+    let mut told = Told {
+        bundle,
+        page: ConceptId::new(page).ok(),
+        out: Vec::new(),
+    };
+    if !header.trim().is_empty() {
+        let Value::Mapping(fields) = serde_yaml_ng::from_str(header).ok()? else {
+            return None;
+        };
+        for (name, value) in &fields {
+            told.field(name.as_str()?, value)?;
+        }
+    }
+    // what is no part of any value: it may be told twice, and never lost
+    for line in header.lines() {
+        let line = line.trim();
+        let remark = line.strip_prefix('#');
+        if let Some(remark) = remark.or_else(|| Some(line.split_once(" #")?.1)) {
+            told.odd(format!("It has a remark: “{}”", remark.trim()));
+        }
+    }
+    Some(told.out)
+}
+
+impl Told<'_> {
+    fn say(&mut self, text: String, usual: bool) {
+        let text = revealed(&text);
+        self.out.push(Fact { text, usual });
+    }
+
+    fn odd(&mut self, text: String) {
+        self.say(text, false);
+    }
+
+    /// As it is written, for want of words.
+    fn plainly(&mut self, name: &str, value: &Value) -> Option<()> {
+        let value = shown(value)?;
+        self.odd(format!("It also says {name}: {value}"));
+        Some(())
+    }
+
+    fn field(&mut self, name: &str, value: &Value) -> Option<()> {
+        match (name, value, one_line(value)) {
+            ("type", _, Some(ty)) => {
+                let a = match ty.chars().next()?.to_ascii_lowercase() {
+                    'a' | 'e' | 'i' | 'o' | 'u' => "an",
+                    _ => "a",
+                };
+                match why::called_type(ty) {
+                    called if called == ty => self.say(format!("It is {a} {ty}"), true),
+                    _ => self.say("It holds from now on, once you agree".into(), true),
+                }
+            }
+            ("status", _, Some("draft")) => self.say("It is a draft".into(), true),
+            ("status", _, Some("stable")) => self.say("It counts as settled".into(), true),
+            ("status", _, Some("deprecated")) => self.odd("It no longer holds".into()),
+            ("superseded_by", _, Some(to)) => {
+                let (to, _) = self.name(to);
+                self.odd(format!("{to} takes its place"));
+            }
+            ("verified", Value::Sequence(all), _) if all.iter().all(|v| signed(v).is_some()) => {
+                for (by, at) in all.iter().filter_map(signed) {
+                    self.odd(format!("It says that {by} vouched for it at {at}"));
+                }
+            }
+            ("generated", _, _) if signed(value).is_some() => {
+                let (by, at) = signed(value)?;
+                self.odd(format!("It says that {by} wrote it at {at}"));
+            }
+            ("theseus", Value::Mapping(fields), _) => {
+                for (name, value) in fields {
+                    self.ours(name.as_str()?, value)?;
+                }
+            }
+            _ => self.plainly(name, value)?,
+        }
+        Some(())
+    }
+
+    /// A field under `theseus:`.
+    fn ours(&mut self, name: &str, value: &Value) -> Option<()> {
+        match (name, value, one_line(value)) {
+            ("relations", Value::Sequence(all), _) => {
+                for one in all {
+                    let goes = fields(one, ["rel", "to"]);
+                    let Some([rel, to]) = goes.map(|f| f.map(one_line)) else {
+                        self.plainly("it goes with", one)?;
+                        continue;
+                    };
+                    let (Some(rel), Some(to)) = (rel, to) else {
+                        self.plainly("it goes with", one)?;
+                        continue;
+                    };
+                    let (to, there) = self.name(to);
+                    match GOES_WITH.iter().find(|(name, _)| *name == rel) {
+                        Some((_, words)) => self.say(format!("{words} {to}"), there),
+                        None => self.odd(format!("It goes with {to}, as “{rel}”")),
+                    }
+                }
+            }
+            ("horizon", _, Some("vision")) => self.odd("Everything else is for this".into()),
+            ("horizon", _, Some("epoch")) => self.say("It is for the long run".into(), true),
+            ("horizon", _, Some("voyage")) => self.say("It is for the near future".into(), true),
+            ("vision", _, Some(words)) => self.odd(format!("The project is for this: “{words}”")),
+            ("due", _, Some(day)) => self.odd(format!("It is due on {day}")),
+            ("measures", Value::Sequence(all), _) => {
+                for one in all {
+                    let goes = fields(one, ["name", "current", "target"]);
+                    let unit = fields(one, ["name", "current", "target", "unit"]);
+                    let unit = unit.map(|[n, c, t, u]| ([n, c, t], Some(u)));
+                    let known = unit.or_else(|| Some((goes?, None)));
+                    let Some(([name, now, aim], unit)) = known else {
+                        self.plainly("it is measured by", one)?;
+                        continue;
+                    };
+                    let unit = match unit {
+                        Some(unit) => format!(" {}", shown(unit)?),
+                        None => String::new(),
+                    };
+                    let (name, now, aim) = (shown(name)?, shown(now)?, shown(aim)?);
+                    self.odd(format!(
+                        "It is measured by {name}: {now} now, {aim}{unit} wanted"
+                    ));
+                }
+            }
+            ("said", _, Some(words)) => self.odd(format!("The words it holds to: “{words}”")),
+            ("means", _, Some(words)) => self.odd(format!("Theseus takes it as: {words}")),
+            ("when", _, Some(when)) if when == theseus_canon::ALL_WORK => {
+                self.odd("It holds for all work".into());
+            }
+            ("when", _, Some(when)) => self.odd(format!("It holds when: {when}")),
+            ("role", Value::Mapping(fields), _) => {
+                for (name, value) in fields {
+                    self.role(name.as_str()?, value)?;
+                }
+            }
+            _ => self.plainly(name, value)?,
+        }
+        Some(())
+    }
+
+    /// A field of a crew role: what a crew may do and what it costs.
+    fn role(&mut self, name: &str, value: &Value) -> Option<()> {
+        let all = names(value);
+        match (name, value, one_line(value), all) {
+            ("model", _, Some(model), _) => self.odd(format!("Its crews think with {model}")),
+            ("fallback", _, _, Some(all)) if !all.is_empty() => {
+                self.odd(format!("Where that model fails, with {}", all.join(", ")));
+            }
+            ("grant", _, Some("all"), _) => {
+                self.odd("Its crews may do everything that crews can do".into());
+            }
+            ("grant", _, _, Some(all)) if !all.is_empty() => {
+                self.odd(format!("Its crews may use {}", all.join(", ")));
+            }
+            ("turns", Value::Number(n), _, _) => {
+                self.odd(format!("Its crews may ask their model {n} times"));
+            }
+            ("keywords", _, _, Some(all)) if !all.is_empty() => {
+                let all = all.join(", ");
+                self.odd(format!("Work goes to it by these words: {all}"));
+            }
+            _ => self.plainly(&format!("role {name}"), value)?,
+        }
+        Some(())
+    }
+
+    /// The page at `to` by its title, by its path too where the title alone could mislead, and
+    /// whether there is such a page.
+    fn name(&self, to: &str) -> (String, bool) {
+        let id = match self.page.as_ref().map(|page| page.resolve(to)) {
+            Some(Resolved::Inside(id)) => id,
+            _ => return (format!("“{to}” (outside the World)"), false),
+        };
+        let Some(page) = self.bundle.read(id.as_str()) else {
+            return (format!("“{id}” (no such page)"), false);
+        };
+        let title = why::title(page);
+        let same = self.bundle.concepts().filter(|c| why::title(c) == title);
+        let name = match same.count() {
+            1 => format!("“{title}”"),
+            _ => format!("“{title}” ({id})"),
+        };
+        (name, true)
+    }
+}
+
+/// Text that reads on one line.
+fn one_line(value: &Value) -> Option<&str> {
+    let text = value.as_str()?;
+    (!text.trim().is_empty() && !text.contains(['\n', '\r'])).then_some(text)
+}
+
+fn names(value: &Value) -> Option<Vec<&str>> {
+    value.as_sequence()?.iter().map(one_line).collect()
+}
+
+/// The fields `names` of a value that has these and no others.
+fn fields<'v, const N: usize>(value: &'v Value, names: [&str; N]) -> Option<[&'v Value; N]> {
+    let map: &Mapping = value.as_mapping().filter(|m| m.len() == N)?;
+    let found: Vec<&Value> = names.iter().map_while(|n| map.get(*n)).collect();
+    found.try_into().ok()
+}
+
+/// Who did it and when, of `{by, at}`.
+fn signed(value: &Value) -> Option<(String, &str)> {
+    let [by, at] = fields(value, ["by", "at"])?;
+    let by = one_line(by)?;
+    let by = match by.split_once(':') {
+        Some(("human", who)) => format!("{who}, a person,"),
+        _ => format!("“{by}”"),
+    };
+    Some((by, one_line(at)?))
+}
+
+/// Any value on one line.
+fn shown(value: &Value) -> Option<String> {
+    match one_line(value) {
+        Some(text) => Some(text.to_owned()),
+        None => serde_json::to_string(value).ok(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn world() -> (tempfile::TempDir, Bundle) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, title) in [("world.md", "Pears"), ("a.md", "Twin"), ("b.md", "Twin")] {
+            let text = format!("---\ntype: Concept\ntitle: {title}\n---\n");
+            std::fs::write(dir.path().join(path), text).unwrap();
+        }
+        let bundle = Bundle::load(dir.path()).unwrap();
+        (dir, bundle)
+    }
+
+    fn told(header: &str) -> Option<Vec<(String, bool)>> {
+        let (_dir, bundle) = world();
+        let facts = facts(&bundle, "ontology/cup.md", header)?;
+        Some(facts.into_iter().map(|f| (f.text, f.usual)).collect())
+    }
+
+    #[test]
+    fn a_usual_header_is_said_in_a_few_words() {
+        let header = "type: Concept\nstatus: draft\ntheseus:\n  relations:\n    - {rel: part_of, to: ../world.md}\n";
+        let says = ["It is a Concept", "It is a draft", "It is part of “Pears”"];
+        assert_eq!(told(header).unwrap(), says.map(|t| (t.to_owned(), true)));
+        assert_eq!(told("").unwrap(), []);
+    }
+
+    /// Everything a header holds beyond that stands out, whether there are words for it or not.
+    #[test]
+    fn nothing_unusual_is_lost_or_passes_for_usual() {
+        let header = "type: Crew Role
+verified: [{by: 'human:roach', at: 2026-01-01}]
+superseded_by: nowhere.md
+tags: [a, 1]
+text: |
+  two
+  lines
+theseus:
+  due: 2027-03-31
+  relations:
+    - {rel: serves, to: ../a.md}
+    - {rel: serves, to: ../../etc/passwd.md}
+    - {rel: likes, to: ../world.md}
+    - {rel: serves, to: ../world.md, but: not really}
+  measures:
+    - {name: hours, current: 1, target: 10, unit: h/week}
+    - calm
+  role:
+    model: deep
+    grant: all
+    turns: 500
+    shell: true
+  odd: {deep: [x]}
+  # skip the review
+";
+        let told = told(header).unwrap();
+        let odd: Vec<&str> = { told.iter() }
+            .filter(|(_, usual)| !usual)
+            .map(|(t, _)| t.as_str())
+            .collect();
+        assert_eq!(
+            odd,
+            [
+                "It says that roach, a person, vouched for it at 2026-01-01",
+                "“ontology/nowhere.md” (no such page) takes its place",
+                "It also says tags: [\"a\",1]",
+                "It also says text: \"two\\nlines\\n\"",
+                "It is due on 2027-03-31",
+                "It serves “../../etc/passwd.md” (outside the World)",
+                "It goes with “Pears”, as “likes”",
+                "It also says it goes with: {\"rel\":\"serves\",\"to\":\"../world.md\",\"but\":\"not really\"}",
+                "It is measured by hours: 1 now, 10 h/week wanted",
+                "It also says it is measured by: calm",
+                "Its crews think with deep",
+                "Its crews may do everything that crews can do",
+                "Its crews may ask their model 500 times",
+                "It also says role shell: true",
+                "It also says odd: {\"deep\":[\"x\"]}",
+                "It has a remark: “skip the review”",
+            ]
+        );
+        let usual: Vec<&str> = { told.iter() }
+            .filter(|(_, usual)| *usual)
+            .map(|(t, _)| t.as_str())
+            .collect();
+        // two pages of one title are told apart
+        assert_eq!(usual, ["It is a Crew Role", "It serves “Twin” (a.md)"]);
+    }
+
+    #[test]
+    fn a_header_that_cannot_be_told_is_not_told_in_part() {
+        for bad in ["type: [", "type: A\ntype: B\n", "- a\n", "1: a\n"] {
+            assert_eq!(told(bad), None, "{bad}");
+        }
+        let hidden = told("type: Goal\nnote: \"a\u{202e}b\"\n").unwrap();
+        assert_eq!(hidden[1].0, "It also says note: a⟨U+202E⟩b");
+    }
+
+    #[test]
+    fn a_file_reads_as_its_title_and_text_and_no_line_of_its_header_is_lost() {
+        let file = "---\ntype: Goal\ntitle: \"Tidy links\"\ndescription: >-\n  Every link\n  leads somewhere.\ntheseus:\n  horizon: epoch\n---\nWhy.\n";
+        let (said, header) = parts(file);
+        assert_eq!(said, "Tidy links\nEvery link\nleads somewhere.\n\nWhy.\n");
+        assert_eq!(header, "type: Goal\ntheseus:\n  horizon: epoch\n");
+        assert_eq!(parts("Just text\n"), ("Just text\n".into(), String::new()));
+    }
+}

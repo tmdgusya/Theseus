@@ -38,6 +38,7 @@ mod genesis;
 mod git;
 mod globe;
 mod ground;
+mod header;
 mod keys;
 mod mode;
 mod model;
