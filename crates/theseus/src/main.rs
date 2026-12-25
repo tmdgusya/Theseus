@@ -3,6 +3,7 @@ mod budget;
 mod config;
 mod connect;
 mod fonts;
+mod ground;
 mod helm;
 mod keep;
 mod literals;
@@ -458,7 +459,7 @@ impl Cli {
         self.project = project
             .file_name()
             .map(|n| n.to_string_lossy().into_owned());
-        let from = std::env::current_dir().map_err(|e| e.to_string())?;
+        let from = std::env::current_dir().map_err(ship::nowhere)?;
         if from == project {
             return Ok(());
         }
@@ -1057,6 +1058,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Tui(args) => {
+            // it draws the screen, and must not stand still
+            theseus_host::ledger::be_brief();
             let connector = connect::Connector::new(args.models.catalog.as_deref());
             let ship = ship(args.models.catalog.clone());
             let limits = budget::Limits::read(&config).map_err(config::mend)?;
@@ -1089,7 +1092,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             .keep(ship, keeping)
             .take_up();
             let aboard = helm.aboard();
-            let mut opts = TuiOptions::new(&cli.db, &cli.world, Box::new(helm));
+            let mut opts = TuiOptions::aside(&cli.db, &cli.world, Box::new(helm));
             opts.palette = args.palette.unwrap_or(opts.palette);
             opts.renderer = args.renderer.unwrap_or(opts.renderer);
             opts.project = cli.project;

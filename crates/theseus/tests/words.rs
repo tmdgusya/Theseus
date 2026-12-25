@@ -248,7 +248,7 @@ fn a_later_try_is_told_what_was_said_to_the_first() {
     ok(d, &["stop", "task/2"]);
     let l = ledger(d);
     assert!(told(&l).passed.is_some(), "Theseus has it");
-    let again = l.try_again(WORK).unwrap();
+    let again = l.try_again(WORK, false).unwrap();
     ok(d, &["resume"]);
     let run = l.runs_of(again).unwrap().pop();
     let run = run.map_or_else(

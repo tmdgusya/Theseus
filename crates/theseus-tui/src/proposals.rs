@@ -178,7 +178,10 @@ impl Tui {
     /// Sends the sovereign's decision.
     fn decide_change(&mut self, id: ProposalId, words: &str) {
         let stood = self.decision_of(id);
-        let reply = self.bridge.decide_proposal(id, words);
+        // what goes out now is no draft that comes back to the box
+        let reason = self.drafts.remove(&Prompt::Reject(id));
+        let words = words.to_owned();
+        let reply = self.has_engine(move |b| b.decide_proposal(id, &words));
         self.notice = match &reply {
             Ok(said) if said.is_empty() => None,
             Ok(said) => Some((said.clone(), false)),
@@ -190,8 +193,9 @@ impl Tui {
         // an approval may stand although the change did not reach the World
         let sent = ok || self.decision_of(id) != stood;
         if sent {
-            self.drafts.remove(&Prompt::Reject(id));
             self.decided(id);
+        } else if let Some(reason) = reason {
+            self.drafts.insert(Prompt::Reject(id), reason);
         }
     }
 
@@ -231,8 +235,9 @@ impl Tui {
     }
 
     /// Where `id` stands, to tell whether an answer the engine complained about changed that.
+    /// Asked of the ledger itself: what the screen shows may be a moment old.
     pub(crate) fn decision_of(&self, id: ProposalId) -> Option<(bool, Option<Inscription>)> {
-        let p = self.proposal(id)?;
+        let p = theseus_ledger::proposal(self.reader.conn()?, id).ok()??;
         let on_its_way = p.inscription.as_ref().map(|(i, _)| i.clone());
         Some((p.decision.is_some(), on_its_way))
     }

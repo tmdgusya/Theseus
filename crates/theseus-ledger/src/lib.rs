@@ -7,9 +7,11 @@
 mod acts;
 mod brief;
 mod changes;
+mod ground;
 mod hold;
 mod images;
 mod mode;
+mod opening;
 mod parts;
 mod proposals;
 mod rules;
@@ -21,27 +23,27 @@ mod types;
 mod verdict;
 mod words;
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
-    params,
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub use brief::{Agreed, Brief, Quoted, Spoken, agreed, is_own, pasted};
 pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_in, changes_of};
+pub use ground::{Refusal, be_brief, patience, try_write};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
     Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, newly_sent_again,
     picture_bytes, picture_sends, pictures_of, pictures_offered, pictures_shown, said_again,
 };
 pub use mode::Start;
-pub use parts::waiting_parts;
+pub use opening::{PATIENCE, Saw, Step, bring_up, bring_up_tables, connect};
+pub use parts::{picked_with, waiting_parts};
 pub use proposals::*;
 pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
 pub use talk::{CONVERSATION, newer_offer};
@@ -55,7 +57,7 @@ pub use words::{
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 24] = [
+const MIGRATIONS: [&str; 25] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -80,11 +82,15 @@ const MIGRATIONS: [&str; 24] = [
     include_str!("schema_v22.sql"),
     include_str!("schema_v23.sql"),
     include_str!("schema_v24.sql"),
+    include_str!("schema_v25.sql"),
 ];
 
 #[derive(Debug)]
 pub enum Error {
     Sqlite(rusqlite::Error),
+    /// Another process was writing for longer than [`PATIENCE`]; nothing was written here. Which
+    /// other process keeps the ship, when one does.
+    Busy(Option<String>),
     /// A row the caller named does not exist, or is in a state that forbids the operation.
     Invalid(String),
 }
@@ -92,7 +98,20 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Sqlite(e) => write!(f, "ledger: {e}"),
+            Error::Sqlite(e) => match self.refusal() {
+                Some(why) => write!(f, "ledger: {why}"),
+                None => write!(f, "ledger: {e}"),
+            },
+            Error::Busy(keeper) => {
+                write!(f, "ledger: another process is still writing it")?;
+                if let Some(keeper) = keeper {
+                    write!(f, " ({keeper} has it open)")?;
+                }
+                write!(
+                    f,
+                    ". The disk may be very busy. Nothing was changed; try again in a moment"
+                )
+            }
             Error::Invalid(m) => write!(f, "ledger: {m}"),
         }
     }
@@ -147,29 +166,8 @@ pub fn args_hash(args: &[Value]) -> String {
 pub fn read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
-    conn.busy_timeout(PATIENCE)?;
+    conn.busy_timeout(patience())?;
     Ok(conn)
-}
-
-/// How long to wait for whoever else has the ledger file.
-const PATIENCE: Duration = Duration::from_secs(10);
-
-/// Turns the write-ahead log on, which a new ledger file does not have yet. Two processes that do
-/// so at once each hold what the other needs, so SQLite refuses one of them at once, whatever
-/// `busy_timeout` says. That one asks again.
-fn write_ahead(conn: &Connection) -> Result<()> {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        match conn.pragma_update(None, "journal_mode", "WAL") {
-            Err(e)
-                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
-                    && Instant::now() < deadline =>
-            {
-                thread::sleep(Duration::from_millis(5));
-            }
-            done => return Ok(done?),
-        }
-    }
 }
 
 fn version(conn: &Connection) -> Result<i64> {
@@ -225,37 +223,41 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// Opens the ledger at `path`, new or not, and migrates it when it is an older one. One that
+    /// is up to date opens without the write lock, whatever other processes do meanwhile.
     pub fn open(path: &Path) -> Result<Ledger> {
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(PATIENCE)?;
-        let found = version(&conn)?;
-        if found > MIGRATIONS.len() as i64 {
-            return Err(foreign(found));
-        }
-        write_ahead(&conn)?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        // off until the migrations are through: one makes a table anew that others refer to
-        conn.pragma_update(None, "foreign_keys", false)?;
-        let ledger = Ledger {
-            conn,
-            supposed: None,
+        let ours = MIGRATIONS.len();
+        let conn = connect(path)?;
+        let look = |conn: &Connection| {
+            Ok(match version(conn)?.cmp(&(ours as i64)) {
+                Ordering::Less => Saw::Behind,
+                Ordering::Equal => Saw::Settled,
+                Ordering::Greater => Saw::Ahead,
+            })
         };
-        // Under the write lock, so two processes opening one old ledger migrate it once.
-        let tx = ledger.write()?;
-        let found = version(&tx)?;
-        let applied = usize::try_from(found)
-            .ok()
-            .filter(|&v| v <= MIGRATIONS.len())
-            .ok_or_else(|| foreign(found))?;
-        if applied < MIGRATIONS.len() {
+        // A newer ledger is left as it is, its journal mode too.
+        if look(&conn)? != Saw::Ahead {
+            opening::use_wal(&conn)?;
+        }
+        // A migration may make a table anew that others refer to, and SQLite takes the change of
+        // this setting only outside a transaction.
+        conn.pragma_update(None, "foreign_keys", false)?;
+        let saw = bring_up(&conn, look, |tx| {
+            let found = version(tx)?;
+            let applied = usize::try_from(found).map_err(|_| foreign(found))?;
             for sql in &MIGRATIONS[applied..] {
                 tx.execute_batch(sql)?;
             }
-            tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
+            Ok(tx.pragma_update(None, "user_version", ours as i64)?)
+        })?;
+        if saw == Saw::Ahead {
+            return Err(foreign(version(&conn)?));
         }
-        tx.commit()?;
-        ledger.conn.pragma_update(None, "foreign_keys", true)?;
-        Ok(ledger)
+        conn.pragma_update(None, "foreign_keys", true)?;
+        Ok(Ledger {
+            conn,
+            supposed: None,
+        })
     }
 
     /// The ledger at `path` for a caller that only reads: nothing is created or migrated. `None`
@@ -291,10 +293,12 @@ impl Ledger {
     /// ledger from several threads and processes; a deferred transaction that reads before it
     /// writes could fail to upgrade its lock, where this one waits its turn (`busy_timeout`).
     fn write(&self) -> Result<Transaction<'_>> {
-        Ok(Transaction::new_unchecked(
-            &self.conn,
-            TransactionBehavior::Immediate,
-        )?)
+        Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(|e| {
+            match opening::is_busy(&e) {
+                true => opening::busy(&self.conn),
+                false => e.into(),
+            }
+        })
     }
 
     // ── executions ──────────────────────────────────────────────────────────────
@@ -938,6 +942,21 @@ impl Ledger {
         ))?;
         let rows = stmt.query_map([task.0], |row| Ok(run_row(row)))?;
         rows.map(|r| r?).collect()
+    }
+
+    /// The last of [`Ledger::runs_of`], without reading those before it: a conversation has a run
+    /// for each answer.
+    pub fn last_run_of(&self, task: TaskId) -> Result<Option<Run>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLUMNS} FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1"
+                ),
+                [task.0],
+                |row| Ok(run_row(row)),
+            )
+            .optional()?
+            .transpose()
     }
 
     /// Runs whose transcript has not ended, oldest first.

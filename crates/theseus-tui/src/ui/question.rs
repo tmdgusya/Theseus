@@ -74,15 +74,25 @@ impl Tui {
     pub(super) fn answers_told(
         &self,
         out: &mut Vec<Said>,
-        answered: &[(i64, &reader::Petition)],
         from: i64,
         before: i64,
         w: usize,
         s: Sty,
     ) {
-        for (after, p) in answered {
-            let here = (from..before).contains(after) && !self.given.contains(&p.id);
-            let Some(answer) = p.answer.as_ref().filter(|_| here) else {
+        let answered = &self.snap.answered;
+        let begins = answered.partition_point(|(after, _)| *after < from);
+        for (_, p) in answered[begins..]
+            .iter()
+            .take_while(|(after, _)| *after < before)
+        {
+            let Some(p) = self
+                .snap
+                .petition(*p)
+                .filter(|p| !self.given.contains(&p.id))
+            else {
+                continue;
+            };
+            let Some(answer) = &p.answer else {
                 continue;
             };
             // a card that offered to send it says so itself

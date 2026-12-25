@@ -86,7 +86,7 @@ fn a_word_reaches_the_crew_at_work_and_theseus_once_there_is_none() {
     helm.submit("/stop task/2").unwrap();
     let passed = || l.told(TaskId(2)).unwrap().pop().unwrap().passed;
     until("Theseus has it", || passed().is_some());
-    helm.answer_left().unwrap();
+    helm.answer_left();
     let deadline = Instant::now() + Duration::from_secs(60);
     let passed = loop {
         let word = l.told(TaskId(2)).unwrap().pop().unwrap();

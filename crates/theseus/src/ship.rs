@@ -38,7 +38,7 @@ pub fn locate(world: Option<PathBuf>, db: Option<PathBuf>) -> Result<Berth, Stri
             db: db.unwrap_or_else(|| LEDGER.into()),
         });
     }
-    let cwd = std::env::current_dir().map_err(|e| format!("the working directory: {e}"))?;
+    let cwd = std::env::current_dir().map_err(nowhere)?;
     let user = var("HOME").and_then(|h| h.canonicalize().ok());
     if let Some((project, world)) = project(&cwd, user.as_deref()) {
         return Ok(Berth {
@@ -88,6 +88,16 @@ fn project(cwd: &Path, user: Option<&Path>) -> Option<(PathBuf, String)> {
         free.unwrap_or(WORLDS[1])
     });
     Some((top.to_path_buf(), name.to_owned()))
+}
+
+/// Why there is no telling where Theseus was started.
+pub fn nowhere(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            "the folder you are in is not there any more. Go to one that is, and start again".into()
+        }
+        _ => format!("the working directory: {e}"),
+    }
 }
 
 /// Why nothing can start in a project whose World is not in its folder now, when git has it

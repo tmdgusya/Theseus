@@ -5,12 +5,63 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 
+use crate::woke::{Woke, worker};
+
 /// Longest rest of a key: `[24~`.
 const REST: usize = 4;
+/// How long it takes at most until nobody listens any more.
+const STOPS: Duration = Duration::from_millis(100);
+
+/// The thread that reads keys. Without it the bridge cannot go on.
+pub(crate) const KEYS: &str = "keys";
+
+/// Reads keys on a thread of its own, so that each is known by when it was pressed, whatever the
+/// screen is busy with. Dropped, it leaves the keys that come after to whoever is next.
+pub(crate) struct Listener {
+    over: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Listener {
+    pub fn new(mut keys: Keys, told: Sender<Woke>) -> io::Result<Listener> {
+        let over = Arc::new(AtomicBool::new(false));
+        let (ends, to) = (over.clone(), told.clone());
+        let listen = move || {
+            while !ends.load(Ordering::Relaxed) {
+                let heard = match keys.next(STOPS) {
+                    Ok(None) => continue,
+                    Ok(Some(event)) => Woke::Event(event, Instant::now()),
+                    Err(e) => Woke::Deaf(e),
+                };
+                let deaf = matches!(heard, Woke::Deaf(_));
+                if to.send(heard).is_err() || deaf {
+                    return;
+                }
+            }
+        };
+        Ok(Listener {
+            over,
+            thread: Some(worker(KEYS, told, listen)?),
+        })
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
 
 pub(crate) struct Keys(VecDeque<Event>);
 

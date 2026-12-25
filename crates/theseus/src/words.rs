@@ -33,7 +33,7 @@ pub fn error(e: impl std::fmt::Display) -> String {
         }
         Some(id) if id.starts_with("picture/") => format!("there is no {id} here"),
         Some(id) if id.starts_with("task/") => format!("there is no {id}; Work shows them all"),
-        _ => said,
+        _ => said.replace("executor: ledger: ", "I cannot use my records: "),
     }
 }
 
@@ -177,20 +177,31 @@ mod tests {
     /// What never reaches a card or a notice, by its file and a piece of it.
     const ELSEWHERE: &[(&str, &str)] = &[
         // scripts the engine runs, and what they fail with
+        ("theseus/src/proposals.rs", "The sovereign set this goal."),
+        ("theseus/src/proposals.rs", "The sovereign said this goal "),
+        ("theseus/src/proposals.rs", "The sovereign dropped this "),
         (
             "theseus/src/proposals.rs",
-            "// The sovereign set this goal.",
+            "The sovereign took up this goal",
         ),
-        ("theseus/src/proposals.rs", "// The sovereign dropped this "),
         (
             "theseus/src/proposals.rs",
             "// The sovereign holds work to this from now on",
         ),
         ("theseus-tui/src/lib.rs", "// The sovereign set this goal."),
+        ("theseus-tui/src/lib.rs", "// The sovereign said this goal "),
         ("theseus-tui/src/lib.rs", "// The sovereign dropped this "),
         (
             "theseus-tui/src/lib.rs",
+            "// The sovereign took up this goal",
+        ),
+        (
+            "theseus-tui/src/lib.rs",
             "// The sovereign holds work to this from now on",
+        ),
+        (
+            "theseus-tui/src/lib.rs",
+            "// The page of a rule reads again as the sovereign",
         ),
         // the logbook's record, which the bridge tells in its own words (record.rs)
         ("theseus/src/proposals.rs", "The sovereign rejected {what}"),
@@ -198,14 +209,12 @@ mod tests {
         ("theseus/src/proposals.rs", " is in the World: commit "),
         ("theseus-tui/src/record.rs", "The sovereign approved "),
         ("theseus-tui/src/record.rs", "The sovereign rejected "),
-        ("theseus-tui/src/record.rs", "The sovereign set a goal: "),
+        ("theseus-tui/src/record.rs", "The sovereign {did}: "),
+        ("theseus-tui/src/record.rs", "The goal the sovereign "),
         (
             "theseus-tui/src/record.rs",
-            "The sovereign dropped a goal: ",
+            " reads again as the sovereign decided it",
         ),
-        ("theseus-tui/src/record.rs", "The goal the sovereign "),
-        // the page of a goal, as a file
-        ("theseus/src/proposals.rs", "---\\ntype: Goal"),
         // `theseus why proposal/N`, on the command line
         (
             "theseus/src/proposals.rs",
@@ -214,6 +223,7 @@ mod tests {
         ("theseus/src/proposals.rs", "the sovereign"),
         // what an error begins with, which is taken off
         ("theseus/src/words.rs", "ledger: no "),
+        ("theseus/src/words.rs", "executor: ledger: "),
     ];
 
     /// The first inner word of a sentence, or that it shows a commit's hash. Commands keep their
@@ -256,6 +266,11 @@ mod tests {
         }
         files.push(crates.join("theseus-genesis/src/place.rs"));
         files.retain(|f| f.exists() && !f.components().any(|c| c.as_os_str() == "tests"));
+        // the ship of the random walk is compiled for tests only
+        files.retain(|f| {
+            f.parent()
+                .is_none_or(|d| !d.ends_with("theseus-tui/src/walk"))
+        });
         // the why pages tell the record in its own words
         files.retain(|f| !f.ends_with("theseus-tui/src/why.rs"));
         files.retain(|f| !f.ends_with("theseus-tui/src/story.rs"));

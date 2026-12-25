@@ -54,7 +54,7 @@ The commands above use the World and the Ledger of the folder you are in; in thi
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-spec/check.sh                 # TLC on all 27 models
+spec/check.sh                 # TLC on all 32 models
 spec/trace-check.sh           # the real binary against Journal.tla
 spec/logbook-trace-check.sh   # the real binary against Logbook.tla
 spec/loop-trace-check.sh      # the real binary against AgentLoop.tla
@@ -67,8 +67,45 @@ The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or g
 
 - `spec/check.sh` model-checks 23 models of the protocols, and the 4 `*Trace.tla` modules with their sample traces.
 - The four trace checks run the real `theseus` binary through scenarios with a crash injected at every event, export what happened as traces, and have TLC replay each trace with the spec's own actions. Every check also keeps a list of known gaps that TLC must keep rejecting. All four lists are empty now. The logbook, loop and dispatch checks each found real bugs, and those bugs are fixed. See [`spec/README.md`](../spec/README.md) for what each one catches.
-- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 34,110 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 95,248 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
 - CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
+
+## How smooth the bridge is
+
+One thread of the bridge takes in what comes and draws, and waits for nothing else. Keys, the ledger, the engine and the writing of frames have a thread each (`crates/theseus-tui/src/`: `keys.rs`, `look.rs`, `engine.rs`, `screen.rs`), and all of them wake the loop in `lib.rs`. A key that needs the engine is waited for where it was pressed, while the screen goes on and later keys keep their order (`stage.rs`). A key counts for the screen it was pressed on (`aim.rs`).
+
+`examples/smooth.rs` measures it. It plays the real binary in a terminal of its own, on a project, a talk and a ledger made up for it, with a model that it serves itself:
+
+```bash
+cargo build --release
+cargo run --release -p theseus-tui --example smooth -- target/release/theseus                 # every situation
+cargo run --release -p theseus-tui --example smooth -- target/release/theseus talk-3000 crews-typing --size 240x70 --secs 5
+```
+
+For each situation it prints the time from a key to the frame that shows it, the whole turn of the drawing thread and what of it went into reading, laying out, comparing and writing, how far frames lie apart, their size, and the CPU used. Say the load with the numbers, and compare two binaries one right after the other. `--room <folder>` puts the ledger on a disk of your choice, and `--slow <bytes>` plays a terminal that takes only so many bytes a second.
+
+What to hold, in a release build at 120x40 with 3,000 messages: a whole turn 4 ms at most in 99 of 100, a key on screen within 8 ms, and nothing drawn at rest. The tests count work and not time, so that they hold on a busy computer: a frame of a long talk may be no more work than one of a short talk, and a look at the ledger may cost only so many steps of SQLite for each message (`table.rs`).
+
+`THESEUS_FRAMES=<file>` has any bridge write what each turn took; `meter.rs` says what the columns are.
+
+## The random walk over the TUI
+
+A test presses keys nobody would think of (`crates/theseus-tui/src/walk.rs`). It types, pastes and resizes while messages, crews, cards and other windows change what is on the ship. After every step it checks what must always hold, such as: no panic, no half of a wide character, the cursor behind its letter, no typed word lost, Enter only does what is marked on the screen, Esc leads out. Two walks run with the tests: one on a ship made up for it (`crates/theseus-tui/src/walk/ship.rs`), one with the real engine on mock models (`crates/theseus/src/helm/tests/walk.rs`).
+
+The same seed is the same walk. Run more of them, and longer ones, after a change of the TUI:
+
+```bash
+WALK_FROM=1000 WALK_SEEDS=500 WALK_STEPS=80 cargo test -p theseus-tui --lib whatever_happens -- --nocapture
+WALK_FROM=1000 WALK_SEEDS=100 cargo test -p theseus --bins whatever_happens -- --nocapture
+```
+
+A fault ends the run with its seed, the shortest list of steps that shows it, and the screen. To walk such a list again, put the steps in a file, one a line:
+
+```bash
+WALK_FROM=113 WALK_FILE=/tmp/steps cargo test -p theseus-tui --lib a_walk_that_was -- --ignored --nocapture
+```
+
+When you mend a fault, keep its steps as a test in `crates/theseus-tui/src/walk/found.rs`. When you add something that can be picked or typed, teach the walk about it: what it may do to the ship (`ship.rs`), and what must hold (`Walker::check`).
 
 ## Pictures
 

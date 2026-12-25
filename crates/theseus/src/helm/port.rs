@@ -54,6 +54,7 @@ impl Context {
 
     /// `task` could not `go`, and why: said, and kept for its card.
     pub(super) fn refuse(&self, task: TaskId, go: &str, why: impl std::fmt::Display) -> String {
+        let why = super::text(why);
         lock(&self.refused).insert(task, format!("it could not {go}: {why}"));
         format!("{} could not {go}: {why}", self.named(task))
     }

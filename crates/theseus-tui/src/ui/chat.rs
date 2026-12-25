@@ -18,11 +18,14 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 use super::md::{self, Link};
 use super::models::{MEND, unreadable};
 use super::*;
+use crate::ground::Trouble;
 use theseus_ledger::{Attachment, Brief, Mode, Part, TaskId, TaskStatus};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
 use crate::attach::{is_tag, spaced};
+use crate::connect::Typed;
 use crate::mode;
 use crate::pictures::Shown;
 use crate::sea::Standing;
@@ -74,29 +77,29 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
             rows.push(String::new());
             w = 0;
         }
-        for ch in word.chars() {
+        for ch in word.graphemes(true) {
             let cw = match ch {
-                '\n' => 0,
-                '\t' => (TAB - w % TAB).min(max.saturating_sub(w)).max(1),
-                _ => ch.width().unwrap_or(0),
+                "\n" => 0,
+                "\t" => (TAB - w % TAB).min(max.saturating_sub(w)).max(1),
+                _ => width(ch),
             };
-            if w + cw > max + usize::from(ch == ' ') {
+            if w + cw > max + usize::from(ch == " ") {
                 rows.push(String::new());
                 w = 0;
             }
             if i == cursor {
                 at = (rows.len() - 1, w);
             }
-            i += 1;
-            if ch == '\n' {
+            i += ch.chars().count();
+            if ch == "\n" {
                 rows.push(String::new());
                 w = 0;
                 continue;
             }
             if let Some(row) = rows.last_mut() {
                 match ch {
-                    '\t' => row.push_str(&" ".repeat(cw)),
-                    _ => row.push(ch),
+                    "\t" => row.push_str(&" ".repeat(cw)),
+                    _ => row.push_str(ch),
                 }
             }
             w += cw;
@@ -141,6 +144,8 @@ pub(crate) struct Said {
     line: Words,
     /// It holds the choice under the cursor.
     pub picked: bool,
+    /// For each choice of a row of them, a word and the room after it, whether it is that one.
+    apart: Vec<bool>,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
@@ -162,11 +167,47 @@ impl Said {
         Said::of(knot, Words::Line(line.into()))
     }
 
+    /// It is a row of choices that is wider than `w`.
+    fn breaks(&self, w: usize) -> bool {
+        match &self.line {
+            Words::Line(line) if self.apart.len() > 1 => line.width() > w + 2,
+            _ => false,
+        }
+    }
+
+    /// A row of choices on as many rows as it needs: one that cannot be seen cannot be picked.
+    fn broken(self, w: usize) -> Vec<Said> {
+        if !self.breaks(w) {
+            return vec![self];
+        }
+        let Words::Line(line) = self.line else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(Vec<Span<'static>>, bool)> = Vec::new();
+        for (pair, here) in line.spans.chunks(2).zip(self.apart) {
+            let wide = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+            match rows.last_mut() {
+                Some((row, picked)) if wide(row) + pair[0].width() <= w => {
+                    row.extend_from_slice(pair);
+                    *picked |= here;
+                }
+                _ => rows.push((pair.to_vec(), here)),
+            }
+        }
+        let row = |(spans, picked)| Said {
+            picked,
+            ..Said::new(self.knot.clone(), spans)
+        };
+        rows.into_iter().map(row).collect()
+    }
+
     fn of(knot: Span<'static>, line: Words) -> Said {
+        crate::table::looked_at();
         Said {
             knot,
             line,
             picked: false,
+            apart: Vec::new(),
             begins: false,
             picture: None,
         }
@@ -462,9 +503,14 @@ impl Tui {
         }
     }
 
+    /// What is in the box, or will be in a moment.
+    fn box_line(&self) -> &Typed {
+        self.ahead.as_ref().unwrap_or(&self.console.line)
+    }
+
     /// How many rows the box takes, its frame included.
     pub(super) fn box_height(&self, area: Rect) -> u16 {
-        let line = &self.console.line;
+        let line = self.box_line();
         box_rows(&line.text, line.cursor, area) + 2
     }
 
@@ -599,7 +645,29 @@ impl Tui {
             out.extend(lines(&unreadable(why), s.red));
             out.extend(lines(MEND, s.dim));
         }
+        if let Some(t) = &self.ground.now {
+            out.extend(lines(&format!("✗ {}.", t.what()), s.red));
+            out.extend(lines(t.safe(), s.base));
+            out.extend(lines(t.mend(), s.base));
+        }
         out
+    }
+
+    /// What has given way under the project, last in the talk while it is so.
+    fn ground_card(&self, out: &mut Vec<Said>, w: usize, s: Sty) {
+        if let Some(t) = &self.ground.now {
+            self.block(
+                out,
+                span("✗", s.red),
+                &format!("{}.", t.what()),
+                s.red,
+                w,
+                s,
+            );
+            self.block(out, span("│", s.dim), t.safe(), s.base, w, s);
+            self.block(out, span("│", s.dim), t.mend(), s.base, w, s);
+            out.push(bare(s));
+        }
     }
 
     /// The ship, dimmer than the box so that the box is what the eye lands on.
@@ -654,16 +722,26 @@ impl Tui {
         } else {
             self.cast_off = None;
         }
-        let mut rows = self.said(usize::from(col.width.saturating_sub(4)), s);
         let w = usize::from(col.width.saturating_sub(4));
-        // what was said last and the card under it, if there is room for both
-        let newest = rows.iter().rposition(|r| r.is_theirs()).unwrap_or(0);
-        let was = self.unfold_card();
-        let mut open = self.first_goal_rows(w, s);
-        let room = usize::from(top - body.y);
-        if self.fold_card(was, rows.len() - newest + open.len() <= room) {
-            open = self.first_goal_rows(w, s);
-        }
+        // on the way of a jump the rows are those of the last frame, unless something is new
+        let (mut rows, open) = match self.chat.kept.take() {
+            Some(rows) => (rows, Vec::new()),
+            None => {
+                let mut rows = self.said(w, s);
+                if rows.iter().any(|r| r.breaks(w)) {
+                    rows = rows.into_iter().flat_map(|r| r.broken(w)).collect();
+                }
+                // what was said last and the card under it, if there is room for both
+                let newest = rows.iter().rposition(|r| r.is_theirs()).unwrap_or(0);
+                let was = self.unfold_card();
+                let mut open = self.first_goal_rows(w, s);
+                let room = usize::from(top - body.y);
+                if self.fold_card(was, rows.len() - newest + open.len() <= room) {
+                    open = self.first_goal_rows(w, s);
+                }
+                (rows, open)
+            }
+        };
         let sky = if gone < 1.0 {
             0
         } else {
@@ -686,19 +764,26 @@ impl Tui {
             self.chat.top = Some(row);
         }
         let mut at = self.chat.top.unwrap_or(last).min(last);
+        let picked = rows.iter().position(|r| r.picked);
+        let below = |at: usize, row: usize| row + usize::from(at < last) >= at + height;
         if std::mem::take(&mut self.chat.reveal)
-            && let Some(picked) = rows.iter().position(|r| r.picked)
+            && let Some(picked) = picked
         {
             // the choice, with the row or two that say what it is about
-            let covered = usize::from(at < last);
-            if picked < at + 2 || picked + covered >= at + height {
+            if picked < at + 2 || below(at, picked) {
                 at = picked.saturating_sub(height / 2).min(last);
                 self.chat.top = (at < last).then_some(at);
             }
         }
+        let same = self.chat.rows == rows.len() && self.chat.height == height;
+        self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row));
         self.chat.at = at;
         self.chat.rows = rows.len();
         self.chat.height = height;
+        // a picture costs more to move than there is to see of it
+        let near = self.chat.seen.min(at)..(self.chat.seen.max(at) + height).min(rows.len());
+        let glides = self.motion && same && !rows[near].iter().any(|r| r.picture.is_some());
+        let seen = self.chat.glide(at, glides);
         let shown = rows.len().min(height);
         let first = top - shown as u16;
         if sky > 0 {
@@ -706,7 +791,7 @@ impl Tui {
                 buf.set_span(col.x, y, &span("│", s.dim), 1);
             }
         }
-        for (i, said) in rows.iter().skip(at).take(shown).enumerate() {
+        for (i, said) in rows.iter().skip(seen).take(shown).enumerate() {
             let y = first + i as u16;
             buf.set_string(col.x, y, " ".repeat(usize::from(col.width)), s.base);
             buf.set_span(col.x, y, &said.knot, 1);
@@ -726,7 +811,10 @@ impl Tui {
         let list = self.command_rows(usize::from(col.width)).len();
         let over = list.max(usize::from(at < last));
         let free = shown.saturating_sub(over);
-        self.draw_pictures(buf, &rows[at..at + free], (col.x + 3, first));
+        self.draw_pictures(buf, &rows[seen..seen + free], (col.x + 3, first));
+        // pictures are asked for in every frame, or let go
+        let plain = || rows.iter().all(|r| r.picture.is_none());
+        self.chat.kept = (self.chat.glides.is_some() && plain()).then_some(rows);
         if at < last {
             // it has a row of its own, so that no line is cut in half
             let (x, w) = (col.x + 1, usize::from(col.width) - 1);
@@ -832,7 +920,9 @@ impl Tui {
         let mut scene = Buffer::empty(sky);
         self.scene(&mut scene, sky, rows);
         let up = (f64::from(sky.height) * gone).round() as u16;
-        for y in (sky.y + up).max(body.y + up)..sky.y + sky.height {
+        // the window may be smaller by now than the one it began in
+        let low = (sky.y + sky.height).min(body.y + body.height + up);
+        for y in (sky.y + up).max(body.y + up)..low {
             for x in sky.x..sky.x + sky.width {
                 buf[(x, y - up)] = scene[(x, y)].clone();
             }
@@ -879,9 +969,6 @@ impl Tui {
         let mut from = self.snap.talk.lines.first().map_or(i64::MAX, |l| l.id);
         let newest = self.snap.talk.newest().map(|(id, ..)| id);
         let back = self.snap.talk.brought_back();
-        let answered: Vec<(i64, &reader::Petition)> = (self.snap.petitions.iter())
-            .filter_map(|p| Some((self.snap.asked.get(&p.id)?.after?, p)))
-            .collect();
         if self.is_blank() && self.project.is_some() && self.talks() {
             let kept = "I keep this talk on this computer, in the folder .theseus/, which git skips. \
                 Nothing else here changes until you agree to a goal.";
@@ -889,7 +976,7 @@ impl Tui {
             out.push(bare(s));
         }
         for line in &self.snap.talk.lines {
-            self.answers_told(&mut out, &answered, from, line.id, w, s);
+            self.answers_told(&mut out, from, line.id, w, s);
             from = line.id;
             aside(&mut out, line.id);
             match &line.what {
@@ -1070,6 +1157,9 @@ impl Tui {
                         out.push(bare(s));
                         super::session::changed_brief(&mut out, changed, w, s);
                     }
+                    if live.contains(&Choice::Again(*task)) && self.promises(*task) {
+                        self.block(&mut out, span("│", s.dim), PLANS, s.base, w, s);
+                    }
                     let again = if *stopped {
                         "Start it again"
                     } else {
@@ -1090,7 +1180,7 @@ impl Tui {
                 }
             }
         }
-        self.answers_told(&mut out, &answered, from, i64::MAX, w, s);
+        self.answers_told(&mut out, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
         if self.help_is_folded() {
             out.push(self.choice_row(&[(Choice::AllHelp, "Every command, view and key")], s));
@@ -1120,6 +1210,7 @@ impl Tui {
         }
         self.held_card(&mut out, w, s);
         self.unseen_card(&mut out, w, s);
+        self.ground_card(&mut out, w, s);
         self.wrapped.borrow_mut().sweep();
         out
     }
@@ -1143,9 +1234,6 @@ impl Tui {
         self.block(out, knot, &o.title, s.bold, w, s);
         let goal = self.called_at(&o.serves, o.told_at.as_deref());
         let mut about = format!("serves {goal}");
-        if let Some(role) = &o.role {
-            about.push_str(&format!(" · for the {role}"));
-        }
         if o.put_off {
             about.push_str(" · you said not yet");
         }
@@ -1162,7 +1250,9 @@ impl Tui {
         match o.status {
             TaskStatus::Proposed if o.follows.is_some() => {
                 let first = o.follows.as_deref().unwrap_or_default();
-                let line = format!("comes after “{first}”");
+                let after = self.after(o.task);
+                let after = after.unwrap_or_else(|| format!("after “{first}”"));
+                let line = format!("comes {after}");
                 out.push(Said::new(span("│", s.dim), span(fit(&line, w), s.dim)));
             }
             TaskStatus::Proposed => {
@@ -1253,12 +1343,22 @@ impl Tui {
             n => format!("“{}” was split up, and {n} parts wait for you", task.title),
         };
         self.block(out, span("◇", s.red), &head, s.bold, w, s);
-        let mut names = parts.iter().map(|part| {
+        let again = self.starts_again(parts);
+        let all = again.iter().chain(parts.iter().map(|p| &p.task));
+        let mut names = all.filter_map(|id| self.snap.task(*id)).map(|part| {
             let mut line = part.title.clone();
-            let goal = self.snap.task(part.task).map(|t| t.serves.as_str());
-            if let Some(goal) = goal.filter(|g| *g != task.serves) {
-                let goal = self.bundle.read(goal).map_or(goal, why::title);
+            if part.serves != task.serves {
+                let goal = self.bundle.read(&part.serves);
+                let goal = goal.map_or(part.serves.as_str(), why::title);
                 line.push_str(&format!(" · for another goal: {goal}"));
+            }
+            if let Some(how) = self.undone_how(part.id) {
+                line.push_str(&format!(" · {how}, starts again"));
+            } else if let Some(bar) = parts.iter().find(|p| p.task == part.id)
+                && let Some(bar) = bar.barred
+                && let (Some(bar), Some(how)) = (self.snap.task(bar), self.undone_how(bar))
+            {
+                line.push_str(&format!(" · after “{}”, which {how}", bar.title));
             }
             line
         });
@@ -1271,15 +1371,14 @@ impl Tui {
             let more = format!("• {}", more.join("; "));
             self.block(out, span("│", s.dim), &more, s.base, w, s);
         }
-        let start = match parts.len() {
-            1 => "Start this part".to_owned(),
-            n => format!("Start its {n} parts"),
-        };
-        let choices = [
-            (Choice::Parts(work), start.as_str()),
+        let start = self.start_parts_word(parts);
+        let mut choices = vec![
             (Choice::ShowParts(work), "Show its parts"),
             (Choice::Stop(work), "Stop it"),
         ];
+        if let Some(start) = &start {
+            choices.insert(0, (Choice::Parts(work), start.as_str()));
+        }
         out.push(self.choice_row(&choices, s));
         out.push(bare(s));
     }
@@ -1309,16 +1408,18 @@ impl Tui {
     /// The same, for whoever draws many: `live` is all that can be chosen now.
     fn choices_among(&self, live: &[Choice], choices: &[(Choice, &str)], s: Sty) -> Said {
         let mut spans = Vec::new();
-        let mut picked = false;
+        let mut apart = Vec::new();
         for (choice, word) in choices {
             if !live.contains(choice) {
                 if let Choice::Start(task) = choice {
                     spans.push(span(format!("/start {task} starts it"), s.dim));
+                    spans.push(span("  ", s.base));
+                    apart.push(false);
                 }
                 continue;
             }
             let here = self.chat.pick == Some(*choice);
-            picked |= here;
+            apart.push(here);
             let style = if here && !self.typing() {
                 s.sel
             } else {
@@ -1328,7 +1429,8 @@ impl Tui {
             spans.push(span("  ", s.base));
         }
         Said {
-            picked,
+            picked: apart.contains(&true),
+            apart,
             ..Said::new(span("│", s.dim), spans)
         }
     }
@@ -1407,6 +1509,10 @@ impl Tui {
             _ => frame,
         };
         let mut hint = match c.prompt {
+            Prompt::Say if self.keeps_nothing() => {
+                let why = self.ground.now.as_ref().map_or("", Trouble::brief);
+                format!("Nothing is kept now: {why}")
+            }
             Prompt::Say if self.at_home() => "Type here".to_owned(),
             Prompt::Say if self.first_goal_hint().is_some() => {
                 self.first_goal_hint().unwrap_or_default().to_owned()
@@ -1446,8 +1552,8 @@ impl Tui {
             frame,
             joined,
             lead: if act { s.red } else { s.base },
-            text: &c.line.text,
-            cursor: c.line.cursor,
+            text: &self.box_line().text,
+            cursor: self.box_line().cursor,
             hint: &hint,
             foot: self.standing(usize::from(area.width).saturating_sub(self.mode_width()), s),
         };
@@ -1515,9 +1621,14 @@ impl Tui {
         buf.set_string(area.x + 2, area.y + 1, "›", panel(field.lead));
         let room = w.saturating_sub(6).max(1);
         let (rows, (cy, cx)) = typed(field.text, field.cursor, room);
+        // words the engine is taking are on their way
+        let ink = match self.sending && self.ahead.is_none() {
+            true => dim,
+            false => base,
+        };
         for (i, row) in rows.iter().enumerate() {
             let (x, y) = (area.x + 4, area.y + 1 + i as u16);
-            buf.set_stringn(x, y, spaced(row), room, base);
+            buf.set_stringn(x, y, spaced(row), room, ink);
             for word in row.split(' ').filter(|w| is_tag(w)) {
                 let from = word.as_ptr() as usize - row.as_ptr() as usize;
                 let left = width(&row[..from]).min(room);
@@ -1638,6 +1749,11 @@ mod tests {
         assert_eq!(typed("ab\n", 3, 20).1, (1, 0));
         // a tab goes to its stop, not a fixed way
         assert_eq!(typed("a\tb", 2, 20).1, (0, 4));
+        // an emoji of several parts takes the columns of one, and a row never ends inside it
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert_eq!(typed(family, 5, 20).1, (0, 2));
+        let (rows, at) = typed(&family.repeat(3), 15, 5);
+        assert_eq!((rows, at), (vec![family.repeat(2), family.into()], (1, 2)));
         assert_eq!(wrap("a\tb\n\tc", 20), ["a   b", "    c"]);
     }
 

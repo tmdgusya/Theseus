@@ -286,10 +286,7 @@ impl Ledger {
         )?;
         let id = MessageId(tx.last_insert_rowid());
         if plans {
-            tx.execute(
-                "INSERT INTO part_picks (work, after_stop) SELECT ?1, id FROM last_all_stop",
-                [task.0],
-            )?;
+            promise(&tx, task)?;
         }
         tx.commit()?;
         Ok(id)
@@ -328,8 +325,9 @@ impl Ledger {
     /// The sovereign has the work of `task`, an offer that ended, tried again (Conversation.tla
     /// `Again`): a new Task of the same title, goal and role, started at once. What was agreed about
     /// the first holds for it too ([`crate::agreed`]). Refused for any
-    /// other Task, and for one that was tried again already.
-    pub fn try_again(&self, task: TaskId) -> Result<TaskId> {
+    /// other Task, and for one that was tried again already. `plans`: its card said that the new
+    /// try starts what it plans (Parts.tla `Again`).
+    pub fn try_again(&self, task: TaskId, plans: bool) -> Result<TaskId> {
         let old = self.task(task)?;
         let tx = self.write()?;
         let new = NewTask {
@@ -352,6 +350,9 @@ impl Ledger {
             "INSERT INTO talk (conversation, kind, offer) SELECT parent, 'started', id FROM tasks WHERE id = ?1",
             [id.0],
         )?;
+        if plans {
+            promise(&tx, id)?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -384,6 +385,13 @@ impl Ledger {
             .collect::<rusqlite::Result<_>>()?;
         Ok(ids)
     }
+}
+
+/// The card `work` was started from said that it starts what it plans.
+fn promise(tx: &Connection, work: TaskId) -> Result<()> {
+    let sql = "INSERT INTO part_picks (work, after_stop) SELECT ?1, id FROM last_all_stop";
+    tx.execute(sql, [work.0])?;
+    Ok(())
 }
 
 /// The offer that took the place of `task`, the last one when that was replaced too.

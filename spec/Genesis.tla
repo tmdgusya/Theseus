@@ -54,12 +54,13 @@ VARIABLES stage,    \* "none" | "asking" | "card" | "agreed" | "launched" | "yie
           tasks,    \* first Tasks created
           shown,    \* volatile: the version of the card on the sovereign's screen
           writer,   \* volatile: a process holds the pen (one at a time, by a file lock)
-          crashes, switches
+          crashes, switches,
+          hooked    \* git runs hooks or filters here that may change a page on its way (Canon.tla)
 
 canon == canons[branch]           \* what is on disk
-git   == <<branch, switches>>
+git   == <<branch, switches, hooked>>
 
-vars == <<stage, answers, wide, card, agreed, canons, branch, home, tasks, shown, writer, crashes, switches>>
+vars == <<stage, answers, wide, card, agreed, canons, branch, home, tasks, shown, writer, crashes, switches, hooked>>
 
 Blank == [by |-> "none", card |-> 0, vouched |-> FALSE]
 Hand  == [by |-> "hand", card |-> 0, vouched |-> FALSE]
@@ -88,6 +89,7 @@ Init ==
     /\ branch = 1 /\ switches = 0 /\ home = 0
     /\ tasks = 0
     /\ shown = 0 /\ writer = FALSE /\ crashes = 0
+    /\ hooked \in BOOLEAN
 
 \* The sovereign states a goal, in a project where no branch has a World yet
 Begin ==
@@ -163,14 +165,24 @@ Take ==
 
 \* Canon.tla: Propose by the Captain, Approve by the human who agreed, Inscribe and Verify by the
 \* same human, for every plank that is missing. One agreement is one commit: a crash before it
-\* leaves files that nobody committed, which the next writer puts back.
+\* leaves files that nobody committed, which the next writer puts back. Where a hook may change a
+\* page, the human's name does not go in with it: it waits for `Vouch`, when what git has is seen.
 Write ==
     /\ writer /\ ~Edited /\ tasks = 0
     /\ \E p \in Needed : canon[p].by = "none"
     /\ canons' = [canons EXCEPT ![branch] = [p \in Planks |->
           IF p \in Needed /\ canon[p].by = "none"
-            THEN [by |-> "genesis", card |-> card, vouched |-> Vouchable(p)]
+            THEN [by |-> "genesis", card |-> card, vouched |-> Vouchable(p) /\ ~hooked]
             ELSE canon[p]]]
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, tasks, shown, writer, crashes, home, git>>
+
+\* Canon.tla: Verify, a commit of its own for each plank, in their order
+Vouch ==
+    /\ writer /\ ~Edited /\ tasks = 0
+    /\ \A p \in Needed : canon[p].by = "genesis"
+    /\ \E p \in Needed :
+          /\ ~Settled(p) /\ \A q \in Needed : q < p => Settled(q)
+          /\ canons' = [canons EXCEPT ![branch][p].vouched = TRUE]
     /\ UNCHANGED <<stage, answers, wide, card, agreed, tasks, shown, writer, crashes, home, git>>
 
 \* The first Task, once the World stands
@@ -205,9 +217,9 @@ Crash ==
 Switch ==
     /\ switches < MaxSwitches
     /\ switches' = switches + 1 /\ branch' = 3 - branch
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, home, tasks, shown, writer, crashes>>
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, home, tasks, shown, writer, crashes, hooked>>
 
-Work == Take \/ Write \/ CreateTask \/ Launch \/ Yield
+Work == Take \/ Write \/ Vouch \/ CreateTask \/ Launch \/ Yield
 
 Next ==
     \/ Begin \/ StepBack \/ StartOver \/ Show \/ Agree \/ HandEdit \/ Crash \/ Switch \/ Work
@@ -229,7 +241,7 @@ TypeOK ==
     /\ canons \in [Branches -> [Planks ->
           [by : {"none", "genesis", "hand"}, card : 0..MaxCards, vouched : BOOLEAN]]]
     /\ branch \in Branches /\ switches \in 0..MaxSwitches /\ home \in {0} \cup Branches
-    /\ tasks \in Nat /\ writer \in BOOLEAN /\ crashes \in 0..MaxCrashes
+    /\ hooked \in BOOLEAN /\ tasks \in Nat /\ writer \in BOOLEAN /\ crashes \in 0..MaxCrashes
 
 \* Article 1: the World and the work wait for the sovereign
 NothingBeforeAgreement ==
@@ -253,11 +265,18 @@ OneGoalBindsNoOther ==
         /\ canons[b][World].vouched => wide[Why]
         /\ canons[b][Principle].by = "genesis" => wide[Rule]
 
-\* Article 6: there is no half of a World, on any branch, at any moment
+\* Article 6: there is no half of a World, on any branch, at any moment. Where a hook may change a
+\* page, only the human's name on it may be missing still
 WholeOrNothing ==
     \A b \in Branches : canons[b][World].by # "hand" =>
         \/ \A p \in Planks : canons[b][p].by = "none"
         \/ \A p \in Needed : SettledOn(b, p)
+        \/ hooked /\ \A p \in Needed : canons[b][p].by = "genesis"
+
+\* Article 5: a name goes in with a page only where nothing can change the page on the way
+NoNameUnseen ==
+    [][\A b \in Branches, p \in Planks :
+          hooked /\ canons[b][p].by = "none" => ~canons'[b][p].vouched]_vars
 
 AskedInOrder ==
     \A q, r \in Questions : (r < q /\ answers[q] # "none") => answers[r] # "none"

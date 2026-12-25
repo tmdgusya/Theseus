@@ -16,6 +16,7 @@ use theseus_tui::{Bridge, Reply};
 use super::crews::Ask;
 use super::writing::Writing;
 use super::{Context, Helm, Said, text};
+use crate::proposals::no_step;
 
 /// `Bridge::choose`. One that makes no sense any more is refused, and nothing is recorded.
 pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> Reply {
@@ -114,13 +115,29 @@ impl Context {
                 (!takes).then(|| "nobody works on it any more".into())
             }
             Said::Decide(task, true) => {
-                let status = self.ledger().ok()?.task(*task).ok()?.status;
-                match status {
-                    TaskStatus::Proposed => None,
+                let ledger = self.ledger().ok()?;
+                let task = ledger.task(*task).ok()?;
+                match task.status {
+                    TaskStatus::Proposed if self.is_part(task.id).ok()? => {
+                        self.parts_moot(&[task.id])
+                    }
+                    TaskStatus::Proposed => {
+                        let before = task.after.iter().filter_map(|t| ledger.task(*t).ok());
+                        let mut before = before.filter(|t| t.status != TaskStatus::Done);
+                        let first = before.next()?;
+                        Some(format!(
+                            "it comes after “{}”, which is not done",
+                            first.title
+                        ))
+                    }
                     TaskStatus::Active => Some("it has started already".into()),
                     TaskStatus::Replaced => Some("a newer card took its place".into()),
                     _ => Some("it is over already".into()),
                 }
+            }
+            Said::Step(step, id) => {
+                let world = Bundle::load(&self.world).ok()?;
+                no_step(&world, id, *step)
             }
             Said::Crews(ask) => self.crews_moot(ask),
             Said::Begin(_) => {

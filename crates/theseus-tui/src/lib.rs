@@ -25,19 +25,25 @@
 //! ```
 
 mod acts;
+mod aim;
 mod app;
 pub mod art;
 mod ask;
 mod attach;
 mod changed;
 mod connect;
+mod engine;
 mod entry;
 mod film;
 mod fonts;
 mod genesis;
 mod git;
 mod globe;
+mod ground;
+mod header;
 mod keys;
+mod look;
+mod meter;
 mod mode;
 mod model;
 mod opener;
@@ -49,35 +55,48 @@ mod reader;
 mod record;
 mod roster;
 mod rules;
+mod screen;
 mod sea;
 mod session;
 mod sheet;
+mod signals;
+mod stage;
 mod steps;
 mod story;
 mod svg;
 mod table;
 mod talk;
 mod ui;
+mod voice;
 mod waits;
+#[cfg(any(test, feature = "walk"))]
+pub mod walk;
 pub mod when;
 mod why;
+mod woke;
 mod worlds;
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
 };
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::{
-    BeginSynchronizedUpdate, EndSynchronizedUpdate, disable_raw_mode, enable_raw_mode,
-};
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use theseus_genesis::{Event as GenesisEvent, Genesis};
 use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, RulePick, Seen, TaskId};
+
+use engine::Engine;
+use keys::{Keys, Listener};
+use screen::{Pace, Place, Screen};
+use signals::Heeds;
+use stage::Stage;
+use woke::Woke;
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
@@ -85,6 +104,7 @@ pub use attach::{Eyes, WithPictures};
 pub use connect::{Heard, Job, Question};
 pub use entry::is_command;
 pub use fonts::Fonts;
+pub use ground::Trouble;
 pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 pub use svg::child as draw_svg;
 pub use ui::md::flat;
@@ -92,6 +112,9 @@ pub use ui::md::flat;
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
 pub type Reply = Result<String, String>;
+
+/// Wakes the bridge ([`Bridge::live`]).
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// An answer as it is being given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -105,12 +128,15 @@ pub struct Speaking {
 /// How the scripts begin that the engine runs for the role `operator` to write down what the
 /// sovereign decided: what became of a proposal, a goal, a correction. The log shows what they
 /// wrote, and Work leaves them out. Other scripts of that role were run by hand.
-pub const RECORDS: [&str; 6] = [
+pub const RECORDS: [&str; 9] = [
     "// What became of proposal/",
     "// The sovereign set this goal.",
+    "// The sovereign said this goal is reached.",
     "// The sovereign dropped this goal.",
+    "// The sovereign took up this goal again.",
     "// The sovereign holds work to this from now on",
     "// The sovereign dropped this rule.",
+    "// The page of a rule reads again as the sovereign decided it",
     "// The operator asked on the bridge to correct ",
 ];
 
@@ -142,8 +168,13 @@ pub trait Bridge {
     fn decide(&mut self, _offer: TaskId, _start: bool, _plans: bool) -> Reply {
         Err("nothing starts here".into())
     }
+    /// The sovereign has `work`, which ended, tried again. `plans`: the card they picked it on said
+    /// that this also starts what it plans (Parts.tla `Again`).
+    fn again(&mut self, _work: TaskId, _plans: bool) -> Reply {
+        Err("nothing starts here".into())
+    }
     /// The crew that `offer` is for plans work and does none itself, so its card may say that it
-    /// starts what it plans. Asked once for each offer.
+    /// starts what it plans. Asked once for each offer, and for work to be tried again.
     fn plans(&self, _offer: TaskId) -> bool {
         false
     }
@@ -160,6 +191,12 @@ pub trait Bridge {
     }
     /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
     fn speaking(&self) -> Option<Speaking> {
+        None
+    }
+    /// What can be asked at any moment, also while this engine is busy with something else.
+    /// `wake` is for the engine to call, from any thread, whenever [`Live::speaking`] says
+    /// something else. `None`: nothing, and then the screen waits for all that the engine does.
+    fn live(&mut self, _wake: Wake) -> Option<Arc<dyn Live>> {
         None
     }
     /// Stops the answer being given. `false`: there was none.
@@ -193,10 +230,8 @@ pub trait Bridge {
         Err("nothing can be talked over here".into())
     }
     /// A crew ended without a word about what the sovereign had said to it, so Theseus has the
-    /// message now and gives the answer. Called once for each.
-    fn answer_left(&mut self) -> Reply {
-        Ok(String::new())
-    }
+    /// message now and gives the answer. Called once for each. Why it cannot is news.
+    fn answer_left(&mut self) {}
     /// The sovereign says something to a piece of work: to its crew while one can hear it
     /// ([`theseus_ledger::takes_words`]), else to Theseus, who answers.
     fn discuss_work(&mut self, _work: TaskId, _text: &str) -> Reply {
@@ -256,6 +291,12 @@ pub trait Bridge {
     fn at_sea(&self) -> usize {
         0
     }
+    /// What has given way under the project since it was opened: its folder, its records, the disk,
+    /// git. Asked at every poll, so it only looks; `doubt`: something was refused, and it may be for
+    /// that. `None`: it stands. What waited for it goes on by itself then.
+    fn ground(&mut self, _doubt: bool) -> Option<Trouble> {
+        None
+    }
     /// What there is to say about fonts under the box of the opening screen. Asked at every poll,
     /// so it must not go looking. `None`: nothing, as when every character has one.
     fn fonts(&mut self) -> Option<Fonts> {
@@ -296,20 +337,29 @@ pub trait Bridge {
     }
 }
 
+/// The part of a [`Bridge`] that never waits: the screen asks it whenever it likes. Each is what the
+/// method of that name says there.
+pub trait Live: Send + Sync {
+    fn speaking(&self) -> Option<Speaking>;
+    fn hush(&self) -> bool;
+    fn mode(&self) -> Option<Mode>;
+    fn at_sea(&self) -> usize;
+}
+
 pub struct TuiOptions {
     /// The ledger file (SQLite). It may not exist yet; the TUI waits for it.
     pub ledger: PathBuf,
     /// The World: the Canon's root directory.
     pub world: PathBuf,
-    pub bridge: Box<dyn Bridge>,
+    bridge: Engine,
     pub palette: Palette,
     /// How the opening screen draws the scene.
     pub renderer: Renderer,
     /// `None`: truecolor when `COLORTERM` says so, 256 colours otherwise.
     pub color: Option<ColorMode>,
-    /// The opening scene moves, the oars row while a crew works, and arrivals settle in four
-    /// steps (at most 10 frames a second). Off: still pictures, and arrivals keep a mark until
-    /// seen.
+    /// The opening scene moves, the oars row while a crew works, arrivals settle in four steps,
+    /// and an answer flows in. Off: still pictures, arrivals keep a mark until seen, and an answer
+    /// is there as it comes.
     pub motion: bool,
     /// The name of the project the ship was found in, for the opening screen.
     pub project: Option<String>,
@@ -322,6 +372,19 @@ pub struct TuiOptions {
 }
 
 impl TuiOptions {
+    /// [`TuiOptions::new`] for an engine that [`run`] may put on a thread of its own ([`Bridge::live`]), so
+    /// that the screen goes on while it works.
+    pub fn aside(
+        ledger: impl Into<PathBuf>,
+        world: impl Into<PathBuf>,
+        bridge: Box<dyn Bridge + Send>,
+    ) -> TuiOptions {
+        TuiOptions {
+            bridge: Engine::Free(bridge),
+            ..TuiOptions::new(ledger, world, Box::new(engine::Gone))
+        }
+    }
+
     pub fn new(
         ledger: impl Into<PathBuf>,
         world: impl Into<PathBuf>,
@@ -330,7 +393,7 @@ impl TuiOptions {
         TuiOptions {
             ledger: ledger.into(),
             world: world.into(),
-            bridge,
+            bridge: Engine::Here(bridge),
             palette: Palette::default(),
             renderer: Renderer::default(),
             color: None,
@@ -347,19 +410,45 @@ impl TuiOptions {
 /// read or the terminal cannot be driven; a missing or unreadable ledger is shown, not fatal.
 pub fn run(opts: TuiOptions) -> io::Result<()> {
     let mut tui = Tui::new(opts)?;
-    let mut terminal = ratatui::try_init()?;
-    // a panic hands the terminal back, but one that a picture's thread keeps to itself ends nothing
+    if !io::stdout().is_terminal() {
+        return Err(io::Error::other(NO_TERMINAL));
+    }
+    ratatui::try_init().map_err(|e| io::Error::other(format!("{NO_TERMINAL} ({e})")))?;
+    // a panic hands the terminal back, but one that a thread keeps to itself ends nothing: the
+    // screen says what is missing
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if std::thread::current().name() != Some(pictures::THREAD) {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or_default();
+        if name != pictures::THREAD && !name.starts_with(woke::WORKER) {
             hook(info);
         }
     }));
+    let result = bridge(&mut tui);
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
+    ratatui::try_restore()?;
+    result
+}
+
+const NO_TERMINAL: &str = "the bridge needs a terminal to draw on, and there is none here; `theseus --help` lists what works without one";
+
+/// Runs `tui` on the terminal until it is quit. This thread takes what comes in and draws, and
+/// waits for nothing else: keys are read, frames written, the ledger looked at and the engine
+/// asked on others.
+fn bridge(tui: &mut Tui) -> io::Result<()> {
+    let (told, woke) = channel();
+    let place = Place::here();
+    let screen = Screen::new(io::stdout(), !place.tmux, told.clone())?;
+    let mut terminal = ratatui::Terminal::new(screen)?;
     // asked before any key is read: the terminal answers where keys come from
     let mut typed = Vec::new();
+    let mut answered = None;
     if let Some(mut asked) = ask::Asked::new() {
+        let since = Instant::now();
         // most answer at once; where none comes, there is something to look at meanwhile
-        if !asked.listen(Duration::from_millis(150)) {
+        if asked.listen(Duration::from_millis(150)) {
+            answered = Some(since.elapsed());
+        } else {
             tui.refresh_if_due();
             terminal.draw(|f| tui.render(f))?;
             asked.listen(Duration::from_secs(2));
@@ -371,40 +460,49 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
         }
     }
     execute!(io::stdout(), EnableBracketedPaste)?;
-    let mut keys = keys::Keys::after(&typed);
-    let result = (|| -> io::Result<()> {
-        loop {
-            tui.refresh_if_due();
-            if tui.needs_draw() {
-                // shown when it is whole: a frame of a picture is wiped before the next is drawn.
-                // Not in tmux, which would hold back all but the picture
-                let whole = tui.pictures.moving();
-                if whole {
-                    execute!(io::stdout(), BeginSynchronizedUpdate)?;
-                }
-                terminal.draw(|f| tui.render(f))?;
-                if whole {
-                    execute!(io::stdout(), EndSynchronizedUpdate)?;
-                }
+    let _keys = Listener::new(Keys::after(&typed), told.clone())?;
+    let _signals = Heeds::new(told.clone())?;
+    tui.go_aside(told)?;
+    tui.stage = Some(Box::new(Stage::new(
+        terminal,
+        woke,
+        Pace::new(place, answered),
+    )));
+    let result = turns(tui);
+    // the terminal has the last frame before anything else is written to it
+    tui.stage = None;
+    result
+}
+
+/// The loop: all that waits, in the order in which it came, and then one frame for it.
+fn turns(tui: &mut Tui) -> io::Result<()> {
+    // `Tui` has the stage whenever the engine may be asked, which waits on it
+    let lost = || io::Error::other("the terminal is lost");
+    loop {
+        let mut stage = tui.stage.take().ok_or_else(lost)?;
+        let rest = tui.wait();
+        stage.wait(tui, rest)?;
+        tui.stage = Some(stage);
+        while let Some(w) = tui.stage.as_mut().and_then(|s| s.first()) {
+            let keys = w.is_key();
+            if let Some(stage) = &mut tui.stage {
+                stage.soon |= !matches!(w, Woke::Engine);
             }
-            let Some(event) = keys.next(tui.wait())? else {
-                continue;
-            };
-            match event {
-                Event::Key(k) if k.kind != KeyEventKind::Release => {
-                    if !tui.key(k) {
-                        return Ok(());
-                    }
-                }
-                Event::Paste(text) => tui.paste(&text),
-                Event::Resize(..) => tui.touch(),
-                _ => {}
+            let goes_on = tui.take_in(w)?;
+            if let Some(stage) = &mut tui.stage {
+                stage.meter.lap_of(keys);
+            }
+            if !goes_on {
+                return Ok(());
             }
         }
-    })();
-    let _ = execute!(io::stdout(), DisableBracketedPaste);
-    ratatui::try_restore()?;
-    result
+        tui.refresh_if_due();
+        let mut stage = tui.stage.take().ok_or_else(lost)?;
+        stage.meter.lap_of(false);
+        stage.draw(tui)?;
+        stage.meter.end();
+        tui.stage = Some(stage);
+    }
 }
 
 /// Reads a line from the terminal without showing it. `None`: Ctrl-C, Ctrl-D or Esc.

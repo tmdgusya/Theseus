@@ -88,7 +88,10 @@ impl Desk {
         let looking = shared.clone();
         thread::spawn(move || {
             loop {
-                looking.publish();
+                // from a folder that is gone every model would look lost
+                if std::env::current_dir().is_ok() {
+                    looking.publish();
+                }
                 if closed.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout) {
                     return;
                 }

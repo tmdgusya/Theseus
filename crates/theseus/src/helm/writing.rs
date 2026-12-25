@@ -5,6 +5,7 @@
 use std::thread;
 use std::time::Duration;
 
+use theseus_host::GoalStep;
 use theseus_host::canon::History;
 use theseus_host::ledger::{Hold, OfferId, PickedPage};
 use theseus_tui::Reply;
@@ -19,8 +20,8 @@ pub(super) const WRITING: Duration = Duration::from_secs(660);
 /// Something that is not about a proposal.
 pub(super) enum Writing {
     Goal(String),
-    /// The goal of this page is dropped.
-    Drop(String),
+    /// A goal's page, and what was decided about it.
+    Step(String, GoalStep),
     /// The rule the sovereign picked on this card holds from now on.
     Keep(OfferId),
     /// What the sovereign picked about pages that say a rule they did not decide.
@@ -36,7 +37,7 @@ impl Writing {
     pub(super) fn of(said: &Said<'_>) -> Option<Writing> {
         match said {
             Said::SetGoal(words) => Some(Writing::Goal((*words).to_owned())),
-            Said::DropGoal(id) => Some(Writing::Drop((*id).to_owned())),
+            Said::Step(step, id) => Some(Writing::Step((*id).to_owned(), *step)),
             Said::Forget(id) => Some(Writing::Forget((*id).to_owned())),
             Said::Seal(date) => Some(Writing::Seal(date.map(str::to_owned))),
             _ => None,
@@ -81,7 +82,7 @@ impl Context {
         self.apart(move |ctx| {
             let came = match writing {
                 Writing::Goal(words) => ctx.scribe().goal(&words),
-                Writing::Drop(id) => ctx.scribe().drop_goal(&id),
+                Writing::Step(id, step) => ctx.scribe().step(&id, step),
                 Writing::Keep(offer) => ctx.scribe().keep(offer),
                 Writing::Forget(id) => ctx.scribe().forget(&id),
                 Writing::Pages(picked) => {

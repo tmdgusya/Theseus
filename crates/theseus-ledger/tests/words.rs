@@ -404,7 +404,7 @@ fn the_ledger_tells_a_crew_what_the_spec_says() {
                     let ended = s.state[t] == State::Ended && s.part[t].is_none();
                     match s.unused().filter(|_| ended && !s.tries.contains(&Some(t))) {
                         Some(u) => {
-                            ship.tasks.push(l.try_again(ship.tasks[t]).unwrap());
+                            ship.tasks.push(l.try_again(ship.tasks[t], false).unwrap());
                             s.tries[u] = Some(t);
                             s.state[u] = State::Started;
                         }

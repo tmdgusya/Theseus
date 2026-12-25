@@ -435,7 +435,8 @@ pub enum Found {
 pub trait World {
     fn find(&self, g: &Genesis, p: Plank) -> Result<Found>;
     /// Writes every plank that the card needs and that is not there, all of them or none, each
-    /// with the sovereign's verification where [`Plank::vouchable`] says so.
+    /// with the sovereign's verification where [`Plank::vouchable`] says so and nothing can change
+    /// the page on its way (Genesis.tla `hooked`).
     fn write(&mut self, g: &Genesis) -> Result<()>;
     fn vouch(&mut self, g: &Genesis, p: Plank) -> Result<()>;
     /// The first Task, if it is there already.
@@ -446,8 +447,8 @@ pub trait World {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Step {
     Write,
-    /// For a plank that an earlier version wrote, which vouched in a commit of its own, and did not
-    /// get to: [`Step::Write`] leaves none.
+    /// For a plank that [`Step::Write`] left without the verification, because something may change
+    /// a page on its way, or that an earlier version wrote.
     Vouch(Plank),
     CreateTask,
     Launch(i64),

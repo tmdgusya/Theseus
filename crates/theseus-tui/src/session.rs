@@ -453,6 +453,17 @@ fn turned(conn: &Connection, task: TaskId, run: i64) -> rusqlite::Result<String>
     })
 }
 
+/// What each piece of work is at now, and since when.
+pub(crate) fn doing(conn: &Connection, snap: &reader::Snapshot) -> BTreeMap<TaskId, (String, i64)> {
+    let runs = |e: &&reader::Exec| e.status == Status::Running;
+    (snap.execs.iter().filter(runs))
+        .filter_map(|e| {
+            let task = snap.exec_task.get(&e.id)?;
+            Some((*task, steps::read(conn, e.id).ok()?.now?))
+        })
+        .collect()
+}
+
 impl Tui {
     /// Opens `task` over the view, at its newest row.
     pub(crate) fn open_work(&mut self, id: TaskId) {
@@ -485,13 +496,6 @@ impl Tui {
         let Some(conn) = self.reader.conn() else {
             return;
         };
-        let runs = |e: &&reader::Exec| e.status == Status::Running;
-        self.doing = (self.snap.execs.iter().filter(runs))
-            .filter_map(|e| {
-                let task = self.snap.exec_task.get(&e.id)?;
-                Some((*task, steps::read(conn, e.id).ok()?.now?))
-            })
-            .collect();
         for session in self.sessions.values_mut() {
             if let Err(e) = session.update(conn) {
                 self.notice = Some((format!("it cannot be read: {e}"), true));
@@ -518,11 +522,9 @@ impl Tui {
                 }
             }
             TaskStatus::Active => {
-                if let Some(parts) = self.parts_to_start().get(&task) {
-                    let words = match parts.len() {
-                        1 => "Start this part".to_owned(),
-                        n => format!("Start its {n} parts"),
-                    };
+                if let Some(parts) = self.parts_to_start().get(&task)
+                    && let Some(words) = self.start_parts_word(parts)
+                {
                     put(Choice::Parts(task), &words);
                 }
                 // its parts are here already
@@ -563,6 +565,14 @@ impl Tui {
         put(Choice::WhyWork(task), "Why");
         // what Theseus offers in its answer about it
         let mut offered = self.offered_here(task);
+        // two buttons of one name in a row: that one is the answer to what Theseus asks
+        for (_, word) in &mut offered {
+            if out.iter().any(|(_, own)| own == word) {
+                let mut rest = word.chars();
+                let first = rest.next().map(|c| c.to_lowercase().to_string());
+                *word = format!("Yes, {}{}", first.unwrap_or_default(), rest.as_str());
+            }
+        }
         offered.append(&mut out);
         out = offered;
         // what it asks comes before everything else
@@ -685,8 +695,11 @@ impl Tui {
                 }
                 _ => "do it",
             };
-            let keys = [("Enter", enter), ("←→", "choose"), ("Esc", "leave it")];
-            return keys.map(pair).into();
+            let mut keys = vec![("Enter", enter), ("←→", "choose"), ("Esc", "leave it")];
+            if self.work_choices(task).len() < 2 {
+                keys.remove(1);
+            }
+            return keys.into_iter().map(pair).collect();
         }
         let on = s.at.as_ref().and_then(|(place, n)| {
             let e = s.entries.iter().find(|e| e.place == *place)?;
@@ -697,7 +710,14 @@ impl Tui {
             })
         });
         let mut out: Vec<_> = on.map(|word| pair(("Enter", word))).into_iter().collect();
-        out.extend([("Esc", "back"), ("←→", "choose"), ("↑↓", "read")].map(pair));
+        out.push(pair(("Esc", "back")));
+        if !self.work_choices(task).is_empty() {
+            out.push(pair(("←→", "choose")));
+        }
+        // there is more than fits, or something to go to
+        if s.rows > s.height || s.spots().len() > usize::from(s.at.is_some()) {
+            out.push(pair(("↑↓", "read")));
+        }
         out
     }
 
@@ -758,18 +778,18 @@ impl Tui {
             Choice::Start(task) | Choice::Later(task) => {
                 let start = matches!(choice, Choice::Start(_));
                 let plans = start && self.promises(task);
-                self.bridge.decide(task, start, plans)
+                self.has_engine(move |b| b.decide(task, start, plans))
             }
             Choice::Parts(task) => match self.start_parts(task) {
-                Some(line) => self.bridge.submit(&line),
+                Some(line) => self.submits(&line),
                 None => return,
             },
-            Choice::Do(card, n) => self.bridge.choose(card, Some(n)),
-            Choice::NotNow(card) => self.bridge.choose(card, None),
+            Choice::Do(card, n) => self.has_engine(move |b| b.choose(card, Some(n))),
+            Choice::NotNow(card) => self.has_engine(move |b| b.choose(card, None)),
             Choice::Look(_) => return self.pick(choice),
-            Choice::Stop(task) => self.bridge.submit(&format!("/stop {task}")),
-            Choice::Continue(task) => self.bridge.submit(&format!("/resume {task}")),
-            Choice::Again(task) => self.bridge.submit(&format!("/again {task}")),
+            Choice::Stop(task) => self.submits(&format!("/stop {task}")),
+            Choice::Continue(task) => self.submits(&format!("/resume {task}")),
+            Choice::Again(task) => self.again(task),
             _ => return self.choose_answer(choice),
         };
         self.notice = match reply {

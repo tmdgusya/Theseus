@@ -258,6 +258,8 @@ impl World for Ship {
                 continue;
             }
             let (id, text) = (p.id(g), page(g, p));
+            // their name goes in only with a page that nothing can change on the way
+            let safe = !canon.may_change(&id)?;
             // the starter page is replaced; a project has none
             let change = if starter && p == Plank::World {
                 Change::Update { id, text }
@@ -265,7 +267,7 @@ impl World for Ship {
                 Change::Create { id, text }
             };
             changes.push(change);
-            vouches.push(vouch(g, p));
+            vouches.push(vouch(g, p).filter(|_| safe));
         }
         let ids = canon.propose_all(changes, &why, Author::Captain)?;
         let picks: Vec<_> = ids.into_iter().zip(vouches).collect();

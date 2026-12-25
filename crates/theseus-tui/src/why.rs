@@ -10,8 +10,8 @@ use serde_json::Value;
 use theseus_canon::{ALL_WORK, Bundle, Concept, ThreadEnd};
 use theseus_genesis::UNDECIDED;
 use theseus_ledger::{
-    Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId, Seq,
-    Spend, SpendOf, Verdict,
+    Base, Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId,
+    Seq, Spend, SpendOf, Verdict, revealed,
 };
 
 use theseus_genesis::Rules;
@@ -114,6 +114,15 @@ pub fn called_type(ty: &str) -> &str {
     match ty {
         "Way" => "Always",
         other => other,
+    }
+}
+
+/// Where a goal stands, when it is not simply under way.
+pub(crate) fn over(c: &Concept) -> Option<&'static str> {
+    match c.state.as_deref() {
+        Some("done") if c.is_over() => Some("reached"),
+        Some(_) if c.is_over() => Some("dropped"),
+        _ => None,
     }
 }
 
@@ -321,6 +330,7 @@ impl Why<'_> {
         let head = format!("{} · {} {} · {stands}", p.id, p.op(), p.target);
         self.push(depth, Mark::Head, "", head);
         self.push(depth, Mark::Field, "because", p.rationale.clone());
+        self.header(p, depth);
         if let Some(d) = &p.decision {
             let by = match d.by {
                 Decider::Human => "you",
@@ -341,6 +351,30 @@ impl Why<'_> {
                 self.push(depth, Mark::Field, "stopped", why.clone());
             }
             _ => {}
+        }
+    }
+
+    /// The header of the page as the change writes it, word for word, and as it was if it differs:
+    /// where it is approved it is told in words.
+    fn header(&mut self, p: &Proposal, depth: u16) {
+        let Some(change) = crate::proposals::change(p) else {
+            return;
+        };
+        let base = match &p.base {
+            Base::Text(text) => text.as_str(),
+            Base::Absent | Base::Unknown => "",
+        };
+        let was = crate::header::parts(base).1;
+        let will = crate::header::parts(&change.after(base)).1;
+        let mut show = |label: &str, header: &str| {
+            for (n, line) in header.lines().enumerate() {
+                let label = if n == 0 { label } else { " " };
+                self.push(depth, Mark::Field, label, revealed(line));
+            }
+        };
+        show("header", &will);
+        if !was.is_empty() && was != will {
+            show("before", &was);
         }
     }
 
@@ -514,6 +548,9 @@ impl Why<'_> {
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
             self.origin(conn, t, depth);
+            if let Some(role) = talk::role(conn, t.id) {
+                self.push(depth, Mark::Field, "role", role);
+            }
             let held = theseus_ledger::held_to(conn, t.id).unwrap_or_default();
             if let Some(held) = held {
                 for rule in &held.rules {

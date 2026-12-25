@@ -80,6 +80,8 @@ pub struct HeldRule {
     pub text: String,
     pub at: String,
     pub page: Stands,
+    /// What the page says besides the rule ([`Concept::besides`]).
+    pub besides: String,
     /// The SHA-256 of the page as it is; empty when there is none.
     pub hash: String,
 }
@@ -99,6 +101,8 @@ impl HeldRule {
 pub struct Loose {
     pub id: ConceptId,
     pub way: Way,
+    /// What the page says besides the rule ([`Concept::besides`]).
+    pub besides: String,
     pub hash: String,
 }
 
@@ -138,6 +142,7 @@ impl Rules {
             (!here && !known(way)).then(|| Loose {
                 id: c.id.clone(),
                 way: way.clone(),
+                besides: c.besides(&[way]),
                 hash: content_hash(c.text().as_bytes()),
             })
         });
@@ -189,6 +194,10 @@ fn rule(path: &str, decision: &Decision, world: &Bundle) -> Option<HeldRule> {
     let text = decision.text.clone()?;
     let way = Concept::parse(&id, &text)?.way?;
     let now = world.read(path);
+    let besides = now.map_or_else(String::new, |c| {
+        let says = c.way.as_ref().into_iter();
+        c.besides(&says.chain([&way]).collect::<Vec<_>>())
+    });
     let page = match now {
         Some(c) if c.reads_as(&text) => Stands::AsDecided,
         Some(c) => Stands::Otherwise(c.claims().filter(|w| !same(w, &way)).cloned()),
@@ -208,5 +217,6 @@ fn rule(path: &str, decision: &Decision, world: &Bundle) -> Option<HeldRule> {
         at: decision.at.clone(),
         hash: bytes.map_or_else(String::new, |b| content_hash(&b)),
         page,
+        besides,
     })
 }

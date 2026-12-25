@@ -2,6 +2,9 @@
 //! Enter opens a row (`session.rs`). What Theseus runs for its own talk and its dreams is no work
 //! that somebody gave, and is not listed.
 
+use std::cmp::Ordering;
+
+use theseus_canon::Measure;
 use theseus_ledger::TaskId;
 
 use super::*;
@@ -34,6 +37,11 @@ impl Piece<'_> {
         let step = self.steps.first().map(|e| e.started_at.as_str());
         run.max(step).unwrap_or(self.made)
     }
+
+    /// Newest first; what began in the same moment keeps its order from draw to draw.
+    fn newest(a: &Self, b: &Self) -> Ordering {
+        (b.began(), b.key).cmp(&(a.began(), a.key))
+    }
 }
 
 /// A line of Work.
@@ -44,8 +52,8 @@ enum Entry<'a> {
     Other(bool),
     /// A piece of work, and how deep it stands under what it is a part of.
     Work(Piece<'a>, Shown, usize),
-    /// Parts that are not listed.
-    Parts(usize),
+    /// Parts that are not listed, and whether all of them wait to start.
+    Parts(usize, bool),
     /// There is more in History.
     Older,
 }
@@ -56,6 +64,18 @@ fn goal_key(id: &str) -> DeckKey {
     let mut h = DefaultHasher::new();
     id.hash(&mut h);
     DeckKey::Goal(h.finish())
+}
+
+/// The day a goal has, and the sign that it is reached: `by 2027-01-31 · done when the inbox is
+/// empty`.
+fn aim(c: &Concept) -> Option<String> {
+    let day = c.due.as_ref().map(|day| format!("by {day}"));
+    let signs = c.measures.iter().filter_map(|m| match m {
+        Measure::Text(when) => Some(format!("done when {when}")),
+        Measure::Gauge { .. } => None,
+    });
+    let aim: Vec<String> = day.into_iter().chain(signs).collect();
+    (!aim.is_empty()).then(|| md::flat(&aim.join(" · ")))
 }
 
 /// How a piece of work stands, what is listed first first.
@@ -125,7 +145,7 @@ impl Tui {
                 out[i].made = &t.created_at;
             }
         }
-        out.sort_by(|a, b| b.began().cmp(a.began()));
+        out.sort_by(Piece::newest);
         out
     }
 
@@ -213,7 +233,9 @@ impl Tui {
             if t.status == TaskStatus::Active
                 && let Some(parts) = parts.remove(&t.id)
             {
-                let parts = parts.into_iter().filter(|t| !ended(t));
+                // one that ended undone holds up what comes after it
+                let done = |t: &Task| t.status == TaskStatus::Done || snap.tried.contains(&t.id);
+                let parts = parts.into_iter().filter(|t| !done(t));
                 under.insert(p.key, parts.map(&mut piece).collect());
             }
             works.push((self.goal_above(&t.serves), p, shown));
@@ -238,7 +260,7 @@ impl Tui {
             other => other,
         };
         works.sort_by(|(_, a, x), (_, b, y)| {
-            (rank(x).cmp(&rank(y))).then_with(|| b.began().cmp(a.began()))
+            (rank(x).cmp(&rank(y))).then_with(|| Piece::newest(a, b))
         });
         older |= snap.runs.len() == reader::EXEC_LIMIT;
 
@@ -249,7 +271,11 @@ impl Tui {
                 goals.push(goal.clone());
             }
         }
-        goals.sort_by_key(Option::is_none);
+        // what is over stands below what is not, with the work that was done for it
+        goals.sort_by_key(|goal| {
+            let page = goal.as_deref().and_then(|g| self.bundle.read(g));
+            (goal.is_none(), page.is_some_and(Concept::is_over))
+        });
         let rest = self.bundle.concepts().filter(|c| c.is_type("Goal"));
         let mut rest: Vec<&Concept> = rest
             .filter(|c| !goals.iter().flatten().any(|g| g == c.id.as_str()))
@@ -269,12 +295,16 @@ impl Tui {
             for (_, p, shown) in own {
                 let mut parts = under.remove(&p.key).unwrap_or_default();
                 out.push(Entry::Work(p, shown, 0));
-                let more = parts.len().saturating_sub(PARTS);
-                parts.sort_by_key(|(_, shown)| rank(shown));
-                parts.truncate(PARTS);
+                parts.sort_by_key(|(_, shown)| match shown.stand {
+                    // before those that wait, as they wait for it
+                    Stand::Ended | Stand::Failed => Stand::Left,
+                    other => other,
+                });
+                let rest = parts.split_off(parts.len().min(PARTS));
+                let waits = rest.iter().all(|(_, shown)| shown.stand == Stand::Waits);
                 out.extend(parts.into_iter().map(|(p, shown)| Entry::Work(p, shown, 1)));
-                if more > 0 {
-                    out.push(Entry::Parts(more));
+                if !rest.is_empty() {
+                    out.push(Entry::Parts(rest.len(), waits));
                 }
             }
         }
@@ -433,11 +463,20 @@ impl Tui {
                         rows.push((Line::default(), false));
                     }
                     let here = sel == Some(goal_key(c.id.as_str()));
-                    let mut line = vec![span(format!(" {}", why::title(c)), s.bold)];
-                    if !busy {
-                        line.push(span(" · nothing was started for it yet", s.dim));
-                    }
+                    let over = why::over(c);
+                    let said = match over {
+                        Some(over) => format!(" · {over}"),
+                        None if busy => String::new(),
+                        None => " · nothing was started for it yet".into(),
+                    };
+                    let look = if over.is_some() { s.dim } else { s.bold };
+                    let title = fit(why::title(c), w.saturating_sub(1 + width(&said)).max(8));
+                    let line = vec![span(format!(" {title}"), look), span(said, s.dim)];
                     rows.push((clip(line, w), here));
+                    if let Some(aim) = aim(c).filter(|_| over.is_none()) {
+                        let aim = fit(&aim, w.saturating_sub(3));
+                        rows.push((Line::from(span(format!("   {aim}"), s.dim)), here));
+                    }
                     air = busy;
                 }
                 Entry::Other(alone) => {
@@ -448,8 +487,13 @@ impl Tui {
                         rows.push((Line::from(span(" Other work", s.bold)), false));
                     }
                 }
-                Entry::Parts(n) => {
-                    let parts = if n == 1 { "part waits" } else { "parts wait" };
+                Entry::Parts(n, waits) => {
+                    let parts = match (n, waits) {
+                        (1, true) => "part waits",
+                        (_, true) => "parts wait",
+                        (1, false) => "part",
+                        (_, false) => "parts",
+                    };
                     let line = span(format!("     {n} more {parts}"), s.dim);
                     rows.push((Line::from(line), false));
                 }
@@ -464,7 +508,14 @@ impl Tui {
                     if let DeckKey::Work(task) = p.key
                         && here
                     {
-                        let choices = self.deck_choice_rows(self.work_acts(task), w, s);
+                        let acts = self.work_acts(task);
+                        let again = acts.iter().any(|(c, _)| matches!(c, Choice::Again(_)));
+                        let mut choices = self.deck_choice_rows(acts, w, s);
+                        // read before it is picked
+                        if again && self.promises(task) {
+                            let line = fit(chat::PLANS, w.saturating_sub(5));
+                            choices.insert(0, Line::from(span(format!("     {line}"), s.dim)));
+                        }
                         below = choices.len();
                         rows.extend(choices.into_iter().map(|line| (line, false)));
                     }

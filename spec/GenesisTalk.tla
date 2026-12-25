@@ -80,7 +80,7 @@ CreateInTalk ==
 
 Else ==
     /\ \/ StepBack \/ Show \/ Agree \/ HandEdit \/ Crash \/ Switch \/ Take \/ Launch \/ Yield
-       \/ Write \/ (\E q \in Questions : Hold(q))
+       \/ Write \/ Vouch \/ (\E q \in Questions : Hold(q))
        \/ \E q \in Questions, how \in {"given", "skipped"} : Answer(q, how)
        \/ \E l \in Questions \cup {Goal} : Edit(l)
     /\ UNCHANGED talk
@@ -88,7 +88,7 @@ Else ==
 NextTalk == SayTalk \/ AnswerTalk \/ BeginByWords \/ BeginByPick \/ DropGoal \/ CreateInTalk \/ Else
 
 WorkTalk == \/ CreateInTalk
-            \/ (Take \/ Launch \/ Yield \/ Write) /\ UNCHANGED talk
+            \/ (Take \/ Launch \/ Yield \/ Write \/ Vouch) /\ UNCHANGED talk
 
 SpecTalk == InitTalk /\ [][NextTalk]_all /\ WF_all(WorkTalk) /\ WF_all(AnswerTalk)
 

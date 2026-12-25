@@ -109,7 +109,7 @@ impl Helm {
             Ask::Stop(task) => self.stop(task),
             Ask::StopAll => self.stop_all(),
             Ask::Resume(only) => self.resume(only),
-            Ask::Again(task) => self.again(task),
+            Ask::Again(task) => self.again(task, false),
             Ask::Budget => self.budget(),
             Ask::Day(cost) => budget::pick_day(&self.ctx.ledger()?, cost),
             Ask::Crew(role) => self.crew(role),
@@ -351,12 +351,16 @@ impl Helm {
         }
     }
 
-    fn again(&self, task: TaskId) -> Reply {
+    /// `plans`: the card said that the new try starts what it plans.
+    pub(super) fn again(&self, task: TaskId, plans: bool) -> Reply {
         let ctx = &self.ctx;
         let model = ctx.orders.model.as_deref();
-        let new = talk::try_again(&ctx.setup, &ctx.world, task, model).map_err(text)?;
+        let new = talk::try_again(&ctx.setup, &ctx.world, task, model, plans).map_err(text)?;
         self.ctx.go(Voyage::Offer(new));
-        Ok(String::new())
+        Ok(match plans {
+            true => String::new(),
+            false => ctx.parts_will_wait(new),
+        })
     }
 
     fn budget(&self) -> Reply {
@@ -382,8 +386,8 @@ impl Helm {
 
     /// Goes on with the work a process left in the middle that `mine` holds for, in every mode, and
     /// says which; what was stopped there is seen to its end and does not go on. Work that somebody
-    /// is at, here or in another window, stays with them.
-    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool) -> Result<(), String> {
+    /// is at, here or in another window, stays with them. `then`: when it was cut off.
+    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool, then: &str) -> Result<(), String> {
         let ctx = &self.ctx;
         block_on(theseus_crew::clear_up(&ctx.setup))?.map_err(text)?;
         let ledger = ctx.ledger()?;
@@ -403,7 +407,7 @@ impl Helm {
                 _ => ("were", "They go on from where they stopped."),
             };
             ctx.tell(Ok(format!(
-                "{} {was} cut off when Theseus last closed. {goes}",
+                "{} {was} cut off {then}. {goes}",
                 names(&ledger, &on)
             )));
         }
@@ -444,7 +448,7 @@ impl Helm {
             return;
         }
         let waits: Vec<TaskId> = lock(&self.ctx.refused).keys().copied().collect();
-        if let Err(e) = self.go_on(|task| waits.contains(&task)) {
+        if let Err(e) = self.go_on(|task| waits.contains(&task), "when Theseus last closed") {
             self.ctx.tell(Err(e));
         }
     }

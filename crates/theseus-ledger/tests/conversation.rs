@@ -361,7 +361,7 @@ impl Ship {
                 if self.tasks[u].is_some() {
                     return false;
                 }
-                self.tasks[u] = l.try_again(task).ok();
+                self.tasks[u] = l.try_again(task, false).ok();
                 self.tasks[u].is_some()
             }
             Op::StartByOrder(t, order) => self.tasks[t].is_some_and(|task| {

@@ -8,7 +8,7 @@ use crate::git::Change;
 use crate::reader::Ended;
 use crate::sheet::{Loaded, Page};
 use crate::story;
-use theseus_canon::{Commit, Commits, ConceptId, Measure};
+use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
 use theseus_ledger::TaskId;
 
 /// A piece of text with one look.
@@ -26,14 +26,14 @@ fn clean(line: &str) -> String {
 fn chop(text: &str, max: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut w = 0;
-    for ch in text.chars() {
-        let cw = ch.width().unwrap_or(0);
+    for ch in text.graphemes(true) {
+        let cw = width(ch);
         if w + cw > max {
             rows.push(String::new());
             w = 0;
         }
         if let Some(row) = rows.last_mut() {
-            row.push(ch);
+            row.push_str(ch);
         }
         w += cw;
     }
@@ -53,32 +53,31 @@ fn flow(
         max.saturating_sub(used).max(2)
     };
     let mut max = room(first);
-    let all: Vec<(char, Style)> = pieces
+    let all: Vec<(&str, Style)> = pieces
         .iter()
-        .flat_map(|(t, st)| t.chars().map(|c| (c, *st)))
+        .flat_map(|(t, st)| t.graphemes(true).map(|c| (c, *st)))
         .collect();
-    let columns = |c: char| c.width().unwrap_or(0);
     let mut rows = Vec::new();
-    let mut row: Vec<(char, Style)> = Vec::new();
+    let mut row: Vec<(&str, Style)> = Vec::new();
     let mut w = 0;
-    for word in all.split_inclusive(|(c, _)| matches!(c, ' ' | '\n')) {
-        let ink = word.iter().filter(|(c, _)| *c != ' ');
-        let ink: usize = ink.map(|(c, _)| columns(*c)).sum();
+    for word in all.split_inclusive(|(c, _)| matches!(*c, " " | "\n")) {
+        let ink = word.iter().filter(|(c, _)| *c != " ");
+        let ink: usize = ink.map(|(c, _)| width(c)).sum();
         if w > 0 && w + ink > max && ink <= max {
             rows.push(std::mem::take(&mut row));
             (w, max) = (0, room(rest));
         }
         for &(c, st) in word {
-            if c == ' ' && w >= max {
+            if c == " " && w >= max {
                 continue;
             }
-            if c == '\n' || w + columns(c) > max {
+            if c == "\n" || w + width(c) > max {
                 rows.push(std::mem::take(&mut row));
                 (w, max) = (0, room(rest));
             }
-            if c != '\n' {
+            if c != "\n" {
                 row.push((c, st));
-                w += columns(c);
+                w += width(c);
             }
         }
     }
@@ -86,12 +85,12 @@ fn flow(
     rows.into_iter()
         .enumerate()
         .map(|(i, mut row)| {
-            while row.last().is_some_and(|(c, _)| *c == ' ') {
+            while row.last().is_some_and(|(c, _)| *c == " ") {
                 row.pop();
             }
             let mut spans = if i == 0 { first } else { rest }.to_vec();
             for part in row.chunk_by(|a, b| a.1 == b.1) {
-                let text: String = part.iter().map(|(c, _)| c).collect();
+                let text: String = part.iter().map(|(c, _)| *c).collect();
                 spans.push(span(text, part[0].1));
             }
             spans.retain(|sp| !sp.content.is_empty());
@@ -210,6 +209,7 @@ fn told(c: &Commit) -> Option<String> {
             "verify" => "Confirmed",
             "withdraw" => "No longer confirmed:",
             "restore" => "Put back",
+            "keep" => "Kept as somebody wrote it:",
             _ => return None,
         };
         match (out.is_empty(), done == last) {
@@ -223,10 +223,37 @@ fn told(c: &Commit) -> Option<String> {
     Some(out)
 }
 
+/// The pages that `c` changed, by the names they have now, as many as fit into `room`.
+fn pages_of(c: &Commit, now: &Bundle, room: usize) -> String {
+    // the page and the index follow every change; what they follow says more
+    let kept = |p: &&String| !p.ends_with("log.md") && !p.ends_with("index.md");
+    let mut paths: Vec<&String> = c.paths.iter().filter(kept).collect();
+    if paths.is_empty() {
+        paths = c.paths.iter().collect();
+    }
+    let mut out = String::new();
+    for (i, path) in paths.iter().enumerate() {
+        let name = clean(now.read(path).map_or(path.as_str(), why::title));
+        let rest = paths.len() - i;
+        let next = match i {
+            0 => name,
+            _ => format!("{out}, {name}"),
+        };
+        let more = if rest > 1 { 10 } else { 0 };
+        if i > 0 && width(&next) + more > room {
+            out.push_str(&format!(" +{rest} more"));
+            break;
+        }
+        out = next;
+    }
+    fit(&out, room)
+}
+
 /// A change of the World as the Log shows it among the logbook's entries: set off by `±` and its
-/// name, and led to by its commit, which takes `cursor` as an entry's citation would.
+/// name, and whose it was, which takes `cursor` as an entry's citation would.
 pub(super) fn change_rows(
     change: &Change,
+    now: &Bundle,
     cursor: Option<Style>,
     w: usize,
     s: Sty,
@@ -245,37 +272,24 @@ pub(super) fn change_rows(
         }
     };
     let mut out = flow(&text, &lead, &[span(" ".repeat(8), s.base)], w);
-    // the page and the index follow every change; what they follow says more
-    let kept = |p: &&String| !p.ends_with("log.md") && !p.ends_with("index.md");
-    let mut names: Vec<&String> = c.paths.iter().filter(kept).collect();
-    if names.is_empty() {
-        names = c.paths.iter().collect();
-    }
-    let by = format!("  — {}", clean(&c.author));
-    let room = w.saturating_sub(8 + 10 + width(&by));
-    let mut files = String::new();
-    for (i, name) in names.iter().enumerate() {
-        let rest = names.len() - i;
-        let next = if i == 0 {
-            clean(name)
-        } else {
-            format!("{files}, {}", clean(name))
-        };
-        let more = if rest > 1 { 10 } else { 0 };
-        if i > 0 && width(&next) + more > room {
-            files.push_str(&format!(" +{rest} more"));
-            break;
+    let author = clean(&c.author);
+    let (files, by) = match told(c) {
+        // the pages are named already
+        Some(_) => (format!("by {author}"), String::new()),
+        None => {
+            let by = format!("  — {author}");
+            let room = w.saturating_sub(8 + width(&by));
+            (pages_of(c, now, room), by)
         }
-        files = next;
-    }
-    let mut hash = s.dim;
+    };
+    // the commit is named on the page this opens
+    let mut named = s.dim;
     if let Some(cursor) = cursor {
-        hash = hash.patch(cursor);
+        named = named.patch(cursor);
     }
     out.push(Line::from(vec![
         span(" ".repeat(8), s.base),
-        span(format!("[{}]", abbrev(&c.hash)), hash),
-        span(format!(" {}", fit(&files, room)), s.dim),
+        span(files, named),
         span(by, s.dim),
     ]));
     out
@@ -328,17 +342,21 @@ impl Tui {
             Page::History {
                 commits: Loaded::Ready(c),
                 ..
+            } if c.list.len() == 1 => pairs(&[("Enter", "what changed")]),
+            Page::History {
+                commits: Loaded::Ready(c),
+                ..
             } if !c.list.is_empty() => pairs(&[("↑↓", "choose"), ("Enter", "what changed")]),
             _ if longer => pairs(&[("↑↓ PgUp PgDn", "scroll")]),
             _ => Vec::new(),
         });
         if let Page::Concept { id, rel } = &sheet.page {
             if rel.is_some() {
-                return Some(pairs(&[
-                    ("Enter", "open"),
-                    ("←→", "choose"),
-                    ("Esc", "leave it"),
-                ]));
+                let mut out = pairs(&[("Enter", "open"), ("←→", "choose"), ("Esc", "leave it")]);
+                if self.relations(id).len() < 2 {
+                    out.remove(1);
+                }
+                return Some(out);
             }
             if !self.relations(id).is_empty() {
                 out.extend(pairs(&[("→", "what it goes with")]));
@@ -449,8 +467,7 @@ impl Tui {
                 let title = self.snap.task(*task).map_or("", |t| &t.title);
                 let mut head = flow(&[(clean(title), s.bold)], &[], &[], w);
                 head.truncate(3);
-                let line = format!("What it changed · {task}");
-                head.push(Line::from(span(line, s.dim)));
+                head.push(Line::from(span("What it changed", s.dim)));
                 (head, plain(changed_rows(seen, w, s)))
             }
             Page::Lineage { plank, text } => {
@@ -534,7 +551,7 @@ impl Tui {
         let about = format!(
             "{} · {} · {} · {}",
             why::kind(c),
-            concept_status(c),
+            goal_stands(c).unwrap_or_else(|| concept_status(c).into()),
             verified(c),
             c.id
         );
@@ -565,7 +582,7 @@ impl Tui {
         if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
             rows.push(Line::from(span("What it is for", s.dim)));
             rows.extend(why_rows(
-                &why::concept(&self.bundle, &self.kept.rules, id),
+                &why::concept(&self.bundle, &self.kept.weighed.rules, id),
                 "  ",
                 w,
                 s,

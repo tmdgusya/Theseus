@@ -33,6 +33,11 @@
 (* P's parts: with P itself, on a card that said that it starts what it    *)
 (* plans, or later, on a card that named them (Parts.tla). Such a pick     *)
 (* sends those parts and no others, and nobody asks about them again.      *)
+(* A part they pick may wait for one that ended undone: stopped, failed,   *)
+(* or held for another. Then that one is on the card with it, and the pick *)
+(* starts it again (`AgainWith`): a new Task takes its place, and whatever *)
+(* waited for the old one waits for the new. In this model it keeps its    *)
+(* number and `again` counts. Nothing about the Task that ended changes.   *)
 (*                                                                         *)
 (* Safety:                                                                 *)
 (*  - never more than Max crews at sea, nor more Tasks sent out than that  *)
@@ -50,6 +55,10 @@
 (*    covers only parts that serve what P serves, and none once the        *)
 (*    sovereign wants to be asked before any work starts (L0)              *)
 (*  - a Task is held only for a cause that cannot change (HeldForGood)     *)
+(*  - what they pick on a card can start: nothing it waits for has ended   *)
+(*    undone or is being stopped (PickedCanStart; Article 1)               *)
+(*  - only that pick starts work again, none that is done or under way     *)
+(*    (AgainByPick)                                                        *)
 (*  - a retry follows only a provider failure, within the chain, and       *)
 (*    nothing settles a Task while one is due (RetryOnlyOnError,           *)
 (*    AttemptsBounded, SailingIsActive)                                    *)
@@ -89,10 +98,13 @@ CONSTANTS P,          \* the parent Task, whose own run already reported done
           Cards,      \* whether a card may name children for the sovereign to start
           MaxCrashes, \* times the dispatcher process may die
           MaxStops,   \* Tasks the sovereign may stop
-          MaxHalts    \* times they may stop everything
+          MaxHalts,   \* times they may stop everything
+          MaxAgain    \* times a child may be started again
 
 \* The model's dependencies (a cfg file cannot write tuples): 3 waits for 2.
 MCDeps == {<<2, 3>>}
+\* The same for DispatchAgain: 2 and 3 wait for 1, 4 waits for 2.
+MCDepsAgain == {<<1, 2>>, <<1, 3>>, <<2, 4>>}
 
 Tasks == {P} \cup Children
 Finished == {"done", "failed", "blocked", "partial"}
@@ -116,13 +128,14 @@ VARIABLES status,    \* [Tasks -> "proposed" | "active" | Finished]
           plans,     \* the card P was started from said that it starts what it plans
           named,     \* children the sovereign started from a card that named them
           picked,    \* children sent under a pick, as the ledger holds it
+          again,     \* [Children -> how often it was started again]
           halts,     \* how often everything was stopped
           said       \* the children the sovereign spoke for since they last stopped everything, with
                      \* a word, a pick, an answer or a standing order (history)
 
 vars == <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level, under,
-          changes, word, order, heard, plans, named, picked, halts, said>>
-picks == <<plans, named>>
+          changes, word, order, heard, plans, named, again, picked, halts, said>>
+picks == <<plans, named, again>>
 words == <<word, order, heard, picks, picked, halts, said>>
 levels == <<level, under, changes, words>>
 
@@ -197,6 +210,7 @@ Init ==
     /\ heard = {}
     /\ plans \in Plans
     /\ named = {}
+    /\ again = [t \in Children |-> 0]
     /\ picked = {}
     /\ halts = 0
     /\ said = IF word THEN Children ELSE IF plans THEN SameGoal ELSE {}
@@ -220,15 +234,42 @@ Word ==
     /\ UNCHANGED <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level,
                    under, changes, order, heard, picks, picked, halts>>
 
+Undone(t) == status[t] \in Finished \ {"done"}
+
+\* Its crew is about to come back: whether it is done nobody knows yet.
+Stopping(t) == t \in stopped /\ status[t] \notin Finished
+
+\* What a pick of the children S starts again: whatever they wait for that ended undone, what those
+\* wait for, and the ones that were held because of any of them, which would stay held for a cause
+\* that is gone.
+RECURSIVE Grown(_)
+Grown(S) ==
+    LET more == {a \in Children \ S :
+                   /\ Undone(a)
+                   /\ \/ \E t \in S : a \in DepsOf(t)
+                      \/ decision[a] = "held" /\ DepsOf(a) \cap S # {} } IN
+    IF more = {} THEN S ELSE Grown(S \cup more)
+AgainWith(S) == Grown(S) \ S
+
 \* The sovereign starts the children a card names, with one pick. It shows those that nobody has
-\* decided and that no pick covers; one that came after it was drawn is not among them.
+\* decided and that no pick covers, with what has to start again before them; one that came after it
+\* was drawn is not among them. While something they wait for is being stopped it offers nothing.
 StartParts(S) ==
+    LET R == AgainWith(S) IN
     /\ Cards /\ P \notin stopped
     /\ S # {} /\ \A t \in S : decision[t] = "none" /\ ~Covered(t)
-    /\ named' = named \cup S
-    /\ said' = said \cup S
-    /\ UNCHANGED <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level,
-                   under, changes, word, order, heard, plans, picked, halts>>
+    /\ \A t \in S \cup R : \A a \in DepsOf(t) : ~Stopping(a)
+    /\ \A t \in R : again[t] < MaxAgain
+    /\ named' = named \cup S \cup R
+    /\ said' = said \cup S \cup R
+    /\ again' = [t \in Children |-> IF t \in R THEN again[t] + 1 ELSE again[t]]
+    /\ status' = [t \in Tasks |-> IF t \in R THEN "proposed" ELSE status[t]]
+    /\ decision' = [t \in Children |-> IF t \in R THEN "none" ELSE decision[t]]
+    /\ under' = [t \in Children |-> IF t \in R THEN "none" ELSE under[t]]
+    /\ runs' = [t \in Children |-> IF t \in R THEN 0 ELSE runs[t]]
+    /\ ended' = [t \in Children |-> IF t \in R THEN "none" ELSE ended[t]]
+    /\ asked' = asked \ R /\ picked' = picked \ R /\ heard' = heard \ R /\ stopped' = stopped \ R
+    /\ UNCHANGED <<sent, atSea, open, crashes, level, changes, word, order, plans, halts>>
 
 \* A child of a stopped parent is not sent, whatever it waits for: the sovereign's word stands.
 DeclinedWithParent(t) ==
@@ -315,7 +356,7 @@ StopAll ==
     /\ order' = FALSE /\ level' = IF order THEN "L1" ELSE level
     /\ plans' = FALSE /\ named' = {}
     /\ said' = {}
-    /\ UNCHANGED <<status, decision, asked, atSea, runs, open, ended, crashes, under, changes, picked>>
+    /\ UNCHANGED <<status, decision, asked, atSea, runs, open, ended, crashes, under, changes, again, picked>>
 
 \* A crew takes up the Task it was sent for; or, if there is a seat, a dispatched one with work left
 \* that a dead process was cut off from.
@@ -423,6 +464,7 @@ TypeOK ==
     /\ {word, order, plans} \subseteq BOOLEAN /\ (order => level = "L2")
     /\ {heard, named, picked, said} \subseteq SUBSET Children
     /\ halts \in 0..MaxHalts
+    /\ again \in [Children -> 0..MaxAgain]
     /\ runs \in [Children -> 0..Chain]
     /\ open \in [Children -> BOOLEAN]
     /\ ended \in [Children -> {"none", "error", "done", "failed", "stopped"}]
@@ -477,14 +519,17 @@ Invariants ==
     /\ AttemptsBounded /\ SailingIsActive /\ ParentHonest
     /\ StoppedBySovereign /\ StoppedHonest
 
+\* The same Task before and after a step, not the one that took its place.
+Same(t) == again'[t] = again[t]
+
 DecidedOnce ==
     [][\A t \in Children :
-        decision[t] \in {"dispatched", "held", "declined"} => decision'[t] = decision[t]]_vars
+        decision[t] \in {"dispatched", "held", "declined"} /\ Same(t) => decision'[t] = decision[t]]_vars
 
 \* A decision keeps the level it was made under, and only the sovereign's step changes the level.
 LevelStands ==
-    [][ /\ \A t \in Children : under[t] # "none" => under'[t] = under[t]
-        /\ \A t \in Children : under'[t] # under[t] => under'[t] = level
+    [][ /\ \A t \in Children : under[t] # "none" /\ Same(t) => under'[t] = under[t]
+        /\ \A t \in Children : under'[t] # under[t] /\ Same(t) => under'[t] = level
         /\ <<level', order'>> # <<level, order>> =>
              StopAll \/ \E v \in {"L0", "L1", "L2"}, o \in BOOLEAN : SetLevel(v, o) ]_vars
 
@@ -510,7 +555,23 @@ NothingUnsaid ==
 \* one that is not decided, of work that is not stopped. Only stopping everything takes that back.
 PicksStand ==
     [][ /\ halts' = halts => plans' = plans /\ named \subseteq named'
-        /\ \A t \in named' \ named : decision[t] = "none" /\ P \notin stopped ]_vars
+        /\ \A t \in named' \ named : decision'[t] = "none" /\ (Same(t) => decision[t] = "none")
+        /\ named' \ named # {} => P \notin stopped ]_vars
+
+\* Charter Article 1: what they pick can start. Nothing it waits for has ended undone, or is being
+\* stopped, so nobody answers them that it will not be done. What happens to it later is another
+\* matter.
+PickedCanStart ==
+    [][\A t \in Children : t \in named' \ named \/ ~Same(t) =>
+        \A a \in DepsOf(t) :
+            /\ status'[a] \in Finished => status'[a] = "done"
+            /\ a \in stopped' => status'[a] = "done" ]_vars
+
+\* Only a pick starts a child again, once, and none that is done or that may still be.
+AgainByPick ==
+    [][\A t \in Children : ~Same(t) =>
+        /\ again'[t] = again[t] + 1 /\ t \in named' /\ t \in said'
+        /\ status[t] \in Finished \ {"done"} /\ t \notin sent /\ ~open[t] ]_vars
 
 RetryOnlyOnError ==
     [][\A t \in Children : runs'[t] > runs[t] /\ runs[t] > 0 => ended[t] = "error"]_vars
@@ -518,13 +579,14 @@ RetryOnlyOnError ==
 \* A stop is final: the Task starts no attempt and gets no crew any more, not on the next model, not
 \* by a later dispatch, also after a crash.
 StoppedStaysAshore ==
-    [][ /\ stopped \subseteq stopped'
-        /\ \A t \in stopped \ {P} : runs'[t] = runs[t] /\ (t \in atSea' => t \in atSea) ]_vars
+    [][ /\ P \in stopped => P \in stopped'
+        /\ \A t \in stopped \ {P} : Same(t) =>
+             t \in stopped' /\ runs'[t] = runs[t] /\ (t \in atSea' => t \in atSea) ]_vars
 
 \* Nothing more is sent for a stopped parent.
 NoStartAfterStop ==
     [][\A t \in Children :
-        P \in stopped /\ decision'[t] = "dispatched" => decision[t] = "dispatched"]_vars
+        P \in stopped => Same(t) /\ (decision'[t] = "dispatched" => decision[t] = "dispatched")]_vars
 
 \* Stopping one Task leaves the others at sea: a crew comes back only when its own work is over or
 \* the process died.

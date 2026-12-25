@@ -32,11 +32,17 @@ pub const DROPS: &str = "Work under way still follows it.";
 /// That a pick writes to the repository, and where: some keep its history themselves.
 fn commits(call: &Call<'_>) -> Option<String> {
     let canon = call.canon?;
+    let root = canon.bundle().root();
+    let world = root.file_name()?.to_string_lossy();
+    if theseus_canon::own_repository(root) {
+        return Some(format!(
+            "Your pick is written to {world}/always/ and kept in git, so it can be undone."
+        ));
+    }
     let to = canon.branch().map_or_else(
         || "what you have checked out".to_owned(),
         |branch| format!("the branch you are on, {branch}"),
     );
-    let world = canon.bundle().root().file_name()?.to_string_lossy();
     Some(format!(
         "Your pick is written to {world}/always/ and committed to {to}."
     ))

@@ -98,7 +98,7 @@ impl Tui {
 
     /// Yes or no to what is offered, on the opening screen or on the card.
     pub(crate) fn pick_font(&mut self, yes: bool) {
-        match self.bridge.pick_fonts(yes) {
+        match self.has_engine(move |b| b.pick_fonts(yes)) {
             Ok(said) if said.is_empty() => {}
             Ok(said) => self.hear(Ok(said)),
             Err(why) => self.notice = Some((why, false)),

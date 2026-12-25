@@ -23,13 +23,13 @@ mod work;
 use std::collections::BTreeSet;
 
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use theseus_canon::Concept;
-use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus, disguises};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::{self, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View};
 use crate::art::{self, Ink};
@@ -100,8 +100,38 @@ fn span(text: impl Into<String>, style: Style) -> Span<'static> {
     Span::styled(text.into(), style)
 }
 
-fn width(s: &str) -> usize {
-    UnicodeWidthStr::width(s)
+/// How many columns `s` takes in the frame: letter by letter, as they are put there. Some take
+/// more that way than as a whole, and control characters are left out.
+pub(crate) fn width(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.bytes().filter(|b| !b.is_ascii_control()).count();
+    }
+    let one = |g: &str| match g.contains(char::is_control) {
+        true => 0,
+        false => usize::from(g.cell_width()),
+    };
+    s.graphemes(true).map(one).sum()
+}
+
+/// Leaves out of a frame what a terminal would obey instead of show, wherever it came from: a
+/// title turned around would read as another one. Links are the TUI's own.
+fn undisguise(buf: &mut Buffer) {
+    for cell in &mut buf.content {
+        let symbol = cell.symbol();
+        if symbol.is_ascii() || !symbol.contains(disguises) {
+            continue;
+        }
+        let link = symbol.starts_with('\u{1b}');
+        let plain: String = symbol
+            .chars()
+            .filter_map(|c| match c {
+                '\u{2028}' | '\u{2029}' => Some(' '),
+                c if link && c.is_control() => Some(c),
+                c => (!disguises(c)).then_some(c),
+            })
+            .collect();
+        cell.set_symbol(if plain.is_empty() { " " } else { &plain });
+    }
 }
 
 /// `text` cut to `max` columns, with `…` when cut.
@@ -111,12 +141,12 @@ fn fit(text: &str, max: usize) -> String {
     }
     let mut out = String::new();
     let mut w = 0;
-    for ch in text.chars() {
-        let cw = ch.width().unwrap_or(0);
+    for ch in text.graphemes(true) {
+        let cw = width(ch);
         if w + cw + 1 > max {
             break;
         }
-        out.push(ch);
+        out.push_str(ch);
         w += cw;
     }
     out.push('…');
@@ -160,14 +190,14 @@ fn clip(spans: Vec<Span<'static>>, max: usize) -> Line<'static> {
 /// `line` with its tabs as spaces up to the next tab stop.
 fn untab(line: &str) -> String {
     let (mut out, mut w) = (String::with_capacity(line.len()), 0);
-    for ch in line.chars() {
-        if ch == '\t' {
+    for ch in line.graphemes(true) {
+        if ch == "\t" {
             let n = TAB - w % TAB;
             out.extend(std::iter::repeat_n(' ', n));
             w += n;
         } else {
-            out.push(ch);
-            w += ch.width().unwrap_or(0);
+            out.push_str(ch);
+            w += width(ch);
         }
     }
     out
@@ -188,14 +218,15 @@ fn wrap(text: &str, max: usize) -> Vec<String> {
                 line.clear();
                 w = 0;
             }
-            for ch in word.chars() {
-                let cw = ch.width().unwrap_or(0);
+            // what is one character to a person stays whole and is measured whole
+            for ch in word.graphemes(true) {
+                let cw = width(ch);
                 if w + cw > max {
                     lines.push(line.trim_end().to_owned());
                     line.clear();
                     w = 0;
                 }
-                line.push(ch);
+                line.push_str(ch);
                 w += cw;
             }
         }
@@ -364,6 +395,10 @@ fn why_rows(lines: &[why::Line], lead: &str, max: usize, s: Sty) -> Vec<Line<'st
 
 impl Tui {
     pub fn render(&mut self, f: &mut Frame) {
+        // before the frame counts as drawn: what is new since the last one is in no row of it
+        if !self.only_glides() {
+            self.chat.kept = None;
+        }
         self.drawn();
         self.shown.borrow_mut().clear();
         let area = f.area();
@@ -371,7 +406,13 @@ impl Tui {
         let s = Sty::new(ink);
         let buf = f.buffer_mut();
         buf.set_style(area, s.base);
-        if area.height < 12 || area.width < 40 {
+        self.chat.hidden = false;
+        if self.chat.pick.is_some_and(|p| !self.choices().contains(&p)) {
+            // what it was on is not there to pick any more
+            self.chat.pick = None;
+        }
+        self.small = area.height < 12 || area.width < 40;
+        if self.small {
             buf.set_string(
                 area.x,
                 area.y,
@@ -433,6 +474,7 @@ impl Tui {
         };
         // last: what its keys do hangs on what was just laid out
         self.footer(buf, whole, s);
+        undisguise(buf);
         f.set_cursor_position(cursor);
     }
 
@@ -480,6 +522,10 @@ impl Tui {
     /// What is wrong with the records, if anything is.
     fn trouble(&self, s: Sty) -> Option<Line<'static>> {
         let mut out = Vec::new();
+        // the talk says it at length
+        if let Some(t) = self.ground.now.as_ref().filter(|_| self.view != View::Chat) {
+            out.push(span(format!("✗ {}   ", t.brief()), s.red));
+        }
         match &self.reader.health {
             Health::Ok => {}
             // nothing was started yet: the views say so themselves
@@ -566,14 +612,9 @@ impl Tui {
 
     /// The work in hand: the latest Task under way, what it is for, and how many more there are.
     fn in_hand(&self, s: Sty, max: usize) -> Option<Line<'static>> {
-        let mut active = self
-            .snap
-            .tasks
-            .iter()
-            .rev()
-            .filter(|t| t.status == TaskStatus::Active && !self.snap.talks.contains(&t.id));
-        let task = active.next()?;
-        let more = match active.count() {
+        let active = &self.snap.active;
+        let task = self.snap.task(*active.last()?)?;
+        let more = match active.len() - 1 {
             0 => String::new(),
             n => format!(" and {n} more"),
         };
@@ -595,12 +636,12 @@ impl Tui {
             View::Deck => (
                 "No work yet. What Theseus does for you will be listed here, and you can open it to see into it.",
                 "Tell Theseus what you want done, such as",
-                "Fix the failing tests",
+                "Sum up what is in this folder",
             ),
             View::Log | View::Chat => (
                 "Nothing happened yet. What Theseus does, and why, is written here.",
                 "Give it something to do, such as",
-                "Fix the failing tests",
+                "Sum up what is in this folder",
             ),
             View::World => (
                 "Nothing is written down about this project yet.",
@@ -608,7 +649,12 @@ impl Tui {
                 "Read this project and write down what matters",
             ),
         };
+        let hidden = { self.ground.now.as_ref() }.filter(|t| t.hides_the_past());
         let what = match &self.git.error {
+            _ if view == View::Log && hidden.is_some() => {
+                let why = hidden.map_or("", |t| t.brief());
+                format!("What happened cannot be read now: {why}.")
+            }
             Some(e) if view == View::Log => {
                 format!("What changed in the World cannot be read: {e}")
             }
@@ -827,23 +873,7 @@ impl Tui {
         if let Some(item) = sel {
             self.select_item(&watches[wi], item);
         }
-        // the days that can be in sight with the one the cursor is on
-        let (mut from, mut above) = (wi, Vec::new());
-        while from > 0 && above.len() < h {
-            from -= 1;
-            let mut day = self.day_rows(&watches, from, None, usize::from(area.width), s);
-            day.append(&mut above);
-            above = day;
-        }
-        let mut rows = above;
-        rows.extend(self.day_rows(&watches, wi, sel, usize::from(area.width), s));
-        let own = rows.len();
-        for to in wi + 1..watches.len() {
-            if rows.len() >= own + h {
-                break;
-            }
-            rows.extend(self.day_rows(&watches, to, None, usize::from(area.width), s));
-        }
+        let rows = self.rows_around(&watches, wi, sel, (usize::from(area.width), h), s);
         let here = |(_, e): &(Line, Option<Item>)| sel.is_some() && *e == sel;
         let first = rows.iter().position(here).unwrap_or(0);
         let last = rows.iter().rposition(here).unwrap_or(0);
@@ -856,6 +886,14 @@ impl Tui {
         // the heading of the first day is in sight with its first line
         if first <= h && last < h {
             top = 0;
+        }
+        self.log.over = (0, 0);
+        if last - first >= h && h > 0 {
+            // longer than the window: ↑ and ↓ go through it
+            let more = last + 1 - h - first;
+            self.log.scroll = self.log.scroll.min(more);
+            self.log.over = (self.log.scroll, more - self.log.scroll);
+            top = first + self.log.scroll;
         }
         let mark = self.at(s);
         for (k, row) in rows.iter().skip(top).take(h).enumerate() {
@@ -896,52 +934,105 @@ impl Tui {
         self.log.unseen = left;
     }
 
-    /// The rows of the day `wi` of `watches`, `sel` with its cursor.
+    /// The item `sel` of the day `wi`, with all that can be in sight before and after it on a
+    /// screen of `h` rows. What is further off is not laid out: a log only ever grows.
+    fn rows_around(
+        &self,
+        watches: &[model::WatchGroup],
+        wi: usize,
+        sel: Option<Item>,
+        (w, h): (usize, usize),
+        s: Sty,
+    ) -> Vec<(Line<'static>, Option<Item>)> {
+        let at = watches[wi].items.iter().position(|i| Some(*i) == sel);
+        let at = at.unwrap_or(0);
+        let (mut day, mut first) = (wi, at);
+        let (mut above, mut n) = (Vec::new(), 0);
+        while n <= h && (first > 0 || day > 0) {
+            if first == 0 {
+                day -= 1;
+                first = watches[day].items.len();
+            }
+            let from = first.saturating_sub(1);
+            let rows = self.day_rows(watches, day, from..first, None, w, s);
+            first = from;
+            n += rows.len();
+            above.push(rows);
+        }
+        let mut rows: Vec<_> = above.into_iter().rev().flatten().collect();
+        rows.extend(self.day_rows(watches, wi, at..at + 1, sel, w, s));
+        let own = rows.len();
+        let (mut day, mut next) = (wi, at + 1);
+        while rows.len() <= own + h {
+            if next >= watches[day].items.len() {
+                (day, next) = (day + 1, 0);
+                if day == watches.len() {
+                    break;
+                }
+            }
+            rows.extend(self.day_rows(watches, day, next..next + 1, None, w, s));
+            next += 1;
+        }
+        rows
+    }
+
+    /// The rows of some items of the day `wi` of `watches`, `sel` with its cursor. The heading
+    /// comes with the first of them.
     fn day_rows(
         &self,
         watches: &[model::WatchGroup],
         wi: usize,
+        items: std::ops::Range<usize>,
         sel: Option<Item>,
         w: usize,
         s: Sty,
     ) -> Vec<(Line<'static>, Option<Item>)> {
         let group = &watches[wi];
-        let fixes = model::corrections(&self.snap.log);
+        let fixes = &self.snap.fixes;
         let night = group.watch == Watch::Night;
         let (sym, name) = if night {
             ("☾", "night")
         } else {
             ("☀", "day")
         };
-        let mut title = format!(" · {sym} {name}");
-        if let Some(from) = when::begins(&group.day) {
-            title.push_str(&format!(" · UTC day, from {from}"));
-        }
+        let on = |item: Item| {
+            when::day(match item {
+                Item::Entry(i) => &self.snap.log[i].at,
+                Item::Change(k) => &self.git.changes[k].at,
+                Item::Ended(k) => &self.snap.ended[k].at,
+            })
+        };
+        // a watch keeps its UTC day; what is said is the date on the operator's clock
+        let first = (group.items.first()).map_or_else(|| group.day.clone(), |i| on(*i));
+        let above = wi.checked_sub(1).map(|i| &watches[i]);
         let last = wi + 1 == watches.len();
+        let goes_on = above.is_some_and(|a| {
+            a.watch == group.watch && a.items.last().is_some_and(|i| on(*i) == first)
+        });
+        let mut title = format!(" · {sym} {name}");
         if let Some(e) = &self.git.error {
             title.push_str(&format!(" · changes of the World cannot be read: {e}"));
         } else if last && wi == 0 && self.git.more {
             title.push_str(" · older changes of the World are not shown");
         }
         let title = vec![
-            span(format!(" {}", group.label()), s.bold),
+            span(format!(" {}", when::label(&first)), s.bold),
             span(title, s.dim),
         ];
         let mut rows: Vec<(Line<'static>, Option<Item>)> = Vec::new();
-        if wi > 0 {
-            rows.push((Line::default(), None));
+        if items.start == 0 && !goes_on {
+            if wi > 0 {
+                rows.push((Line::default(), None));
+            }
+            rows.push((clip(title, w), None));
         }
-        rows.push((clip(title, w), None));
         let cursor = self.cursor(s);
-        // a watch keeps its UTC day: where the operator's date is another, it is said
-        let mut date = group.day.clone();
-        for &item in &group.items {
+        let before = items.start.checked_sub(1).map(|i| on(group.items[i]));
+        let mut date = before.unwrap_or(first);
+        for &item in group.items.get(items).unwrap_or_default() {
+            crate::table::looked_at();
             let selected = sel == Some(item);
-            let on = when::day(match item {
-                Item::Entry(i) => &self.snap.log[i].at,
-                Item::Change(k) => &self.git.changes[k].at,
-                Item::Ended(k) => &self.snap.ended[k].at,
-            });
+            let on = on(item);
             if on != date {
                 rows.push((
                     Line::from(span(format!(" {}", when::label(&on)), s.dim)),
@@ -953,7 +1044,7 @@ impl Tui {
                 Item::Entry(i) => i,
                 Item::Change(k) => {
                     let at = selected.then_some(cursor);
-                    let change = sheet::change_rows(&self.git.changes[k], at, w, s);
+                    let change = sheet::change_rows(&self.git.changes[k], &self.bundle, at, w, s);
                     rows.extend(change.into_iter().map(|l| (l, Some(item))));
                     continue;
                 }
@@ -1056,17 +1147,25 @@ impl Tui {
             }
             // citations, then who signed it, beside them
             let mut cites = vec![bar.clone(), span("       ", s.base)];
+            let mut used = 8;
             for (k, c) in e.cites.iter().enumerate() {
                 let mut style = s.dim;
+                // what is told in plain words names its record behind why
+                let text = match plain {
+                    Some(_) => "[why]".to_owned(),
+                    None => format!("[{c}]"),
+                };
+                if used > 8 && used + width(&text) > w {
+                    let next = vec![bar.clone(), span("       ", s.base)];
+                    let full = std::mem::replace(&mut cites, next);
+                    rows.push((Line::from(full), Some(item)));
+                    used = 8;
+                }
+                used += width(&text) + 1;
                 if selected && k == self.log.cite.min(e.cites.len() - 1) {
                     style = style.patch(cursor);
                 }
-                // what is told in plain words names its record behind why
-                let c = match plain {
-                    Some(_) => "why".to_owned(),
-                    None => c.to_string(),
-                };
-                cites.push(span(format!("[{c}]"), style));
+                cites.push(span(text, style));
                 cites.push(span(" ", s.base));
             }
             let sig = match plain {
@@ -1074,7 +1173,6 @@ impl Tui {
                 Some(_) => "— Theseus".to_owned(),
                 None => signature(&e.signer),
             };
-            let used: usize = cites.iter().map(|sp| width(&sp.content)).sum();
             let sig_style = if captain { s.bold } else { s.dim };
             if used + width(&sig) < w {
                 cites.push(span(" ", s.base));
@@ -1098,7 +1196,7 @@ impl Tui {
     // ── Console and footer ──────────────────────────────────────────────────────
 
     /// The keys that do something right now, where the cursor is.
-    fn keys(&self) -> Vec<(String, String)> {
+    pub(crate) fn keys(&self) -> Vec<(String, String)> {
         if self.connect.is_open() {
             return self.models_keys();
         }
@@ -1106,8 +1204,10 @@ impl Tui {
             true => "clear",
             false => "set aside",
         };
-        if !self.commands().is_empty() {
-            return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]);
+        match self.commands().len() {
+            0 => {}
+            1 => return pairs(&[("Enter", "run"), ("Esc", esc)]),
+            _ => return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]),
         }
         if self.typing() {
             return pairs(match self.console.prompt {
@@ -1155,14 +1255,23 @@ impl Tui {
                 };
                 pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
             }
-            View::Chat if !self.goal_choices().is_empty() => pairs(&[
-                ("↑↓", "choose"),
-                ("Enter", "pick"),
-                ("Esc", "back"),
-                ("/", "commands"),
-            ]),
+            View::Chat if !self.goal_choices().is_empty() => {
+                let esc = match &self.opener {
+                    _ if self.speaking.is_some() => Some("stop"),
+                    Some(o) if o.offered => Some("leave it"),
+                    _ => self.can_step_back().then_some("back"),
+                };
+                let enter = if self.chat.hidden { "show it" } else { "pick" };
+                let mut out = pairs(&[("↑↓", "choose"), ("Enter", enter)]);
+                out.extend(esc.map(|does| pairs(&[("Esc", does)])).unwrap_or_default());
+                out.extend(pairs(&[("/", "commands")]));
+                out
+            }
             View::Chat => {
                 let mut out = match self.chat.pick {
+                    Some(_) if self.chat.hidden => {
+                        pairs(&[("Enter", "show it"), ("Esc", "leave it")])
+                    }
                     Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => pairs(&[
                         ("←→", "choose"),
                         ("Enter", "answer · it is final"),
@@ -1172,10 +1281,14 @@ impl Tui {
                         pairs(&[("←→", "choose"), ("Enter", "read it"), ("Esc", "leave it")])
                     }
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
+                    None if self.hushed => Vec::new(),
                     None if self.speaking.is_some() => pairs(&[("Esc", "stop")]),
                     None if self.blocked().is_some() => pairs(&[("Enter", self.connects())]),
                     None => pairs(&[("Enter", "send")]),
                 };
+                if self.choices().len() < 2 && self.chat.pick.is_some() {
+                    out.retain(|(key, _)| key != "←→");
+                }
                 // the most useful first: a narrow footer drops the last
                 if self.chat.pick.is_none() && !self.choices().is_empty() {
                     out.extend(pairs(&[("←→", "choose")]));
@@ -1201,23 +1314,25 @@ impl Tui {
                     Some(WorldRow::Group { open: true, .. }) => "fold",
                     Some(WorldRow::Group { .. }) => "unfold",
                     Some(_) => "open",
-                    None => return Vec::new(),
+                    None => return pairs(&[("Esc", "back")]),
                 };
-                pairs(&[("Enter", enter), ("↑↓", "move")])
+                let mut out = pairs(&[("Enter", enter), ("↑↓", "move")]);
+                out.truncate(rows.len());
+                out
             }
             View::Deck => {
                 let rows = self.deck_rows();
                 let acts = match self.deck_at(&rows) {
                     Some(DeckKey::Proposal(p)) => return self.proposal_keys(p),
-                    Some(DeckKey::Petition(_)) => true,
-                    Some(DeckKey::Work(task)) => !self.work_acts(task).is_empty(),
-                    Some(_) => false,
+                    Some(DeckKey::Petition(p)) => self.deck_choices(p).len(),
+                    Some(DeckKey::Work(task)) => self.work_acts(task).len(),
+                    Some(_) => 0,
                     None => return Vec::new(),
                 };
                 let enter = match self.answer {
                     None => {
                         let mut out = pairs(&[("Enter", "open"), ("↑↓", "move")]);
-                        if acts {
+                        if acts > 0 {
                             out.extend(pairs(&[("←→", "choose")]));
                         }
                         return out;
@@ -1227,7 +1342,11 @@ impl Tui {
                     Some(Choice::Other(_) | Choice::Discuss(_)) => "write",
                     Some(_) => "do it",
                 };
-                pairs(&[("Enter", enter), ("←→", "choose"), ("Esc", "leave it")])
+                let mut out = pairs(&[("Enter", enter), ("←→", "choose"), ("Esc", "leave it")]);
+                if acts < 2 {
+                    out.remove(1);
+                }
+                out
             }
             View::Log => {
                 let watches = self.watches();
@@ -1238,6 +1357,11 @@ impl Tui {
                     return Vec::new();
                 };
                 let mut out = pairs(&[("Enter", "open"), ("↑↓", "move")]);
+                if watches.iter().map(|g| g.items.len()).sum::<usize>() < 2
+                    && self.log.over == (0, 0)
+                {
+                    out.truncate(1);
+                }
                 if let Item::Entry(i) = item {
                     if self.snap.log[i].cites.len() > 1 {
                         out.extend(pairs(&[("←→", "which record")]));
@@ -1313,7 +1437,14 @@ impl Tui {
         let w = usize::from(chat::column(area).width);
         let text = self.notice.as_ref().map(|(text, _)| text);
         let mut lines = text.map_or_else(Vec::new, |t| wrap(t, w));
-        lines.truncate(3);
+        if lines.len() > 3 {
+            // what is left out is said to be
+            let rest = lines.split_off(3);
+            lines[2] = fit(&format!("{} {}", lines[2], rest[0]), w);
+            if !lines[2].ends_with('…') {
+                lines[2] = format!("{}…", fit(&lines[2], w.saturating_sub(1)));
+            }
+        }
         lines
     }
 }
@@ -1453,26 +1584,129 @@ fn needs(n: usize) -> &'static str {
 /// What a list says about a concept that is not settled.
 fn concept_word(c: &Concept) -> &'static str {
     match c.status {
+        _ if let Some(over) = why::over(c) => over,
         Some(theseus_canon::Status::Draft) => "draft",
         Some(theseus_canon::Status::Deprecated) => "no longer holds",
         _ => "",
     }
 }
 
-/// `stable`, `draft`, `deprecated`, or a dash when the concept says nothing.
+/// How far a goal reaches and where it stands: what matters about it more than whether its page
+/// was vouched for.
+fn goal_stands(c: &Concept) -> Option<String> {
+    let reach = match c.horizon.as_deref() {
+        _ if c.is_vision() || !c.is_type("Goal") => return None,
+        Some("voyage") => "for the next days · ",
+        Some("epoch") => "long-term · ",
+        _ => "",
+    };
+    Some(format!("{reach}{}", why::over(c).unwrap_or("under way")))
+}
+
+/// How settled a concept is, or how a goal ended, in a word.
 fn concept_status(c: &Concept) -> &'static str {
     match c.status {
-        Some(theseus_canon::Status::Stable) => "stable",
+        _ if let Some(over) = why::over(c) => over,
+        Some(theseus_canon::Status::Stable) => "settled",
         Some(theseus_canon::Status::Draft) => "draft",
-        Some(theseus_canon::Status::Deprecated) => "deprecated",
-        None => "—",
+        Some(theseus_canon::Status::Deprecated) => "no longer holds",
+        None => "not said whether it is settled",
     }
 }
 
 /// Who vouched for a concept last, and when.
 fn verified(c: &Concept) -> String {
     match c.verified.last() {
-        Some(v) => format!("verified {} {}", v.by, when::day(&v.at)),
-        None => "unverified".into(),
+        Some(v) => {
+            let by = v.by.strip_prefix("human:").unwrap_or(&v.by);
+            format!("confirmed by {by} on {}", when::label(&when::day(&v.at)))
+        }
+        None => "not confirmed by anybody yet".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    use theseus_ledger::Ledger;
+
+    use super::*;
+    use crate::table::{Quiet, looks};
+    use crate::{TuiOptions, model::Item};
+
+    /// History over a ledger of `n` entries, ten a day.
+    fn history(dir: &std::path::Path, n: usize) -> Tui {
+        let db = dir.join(format!("log-{n}.sqlite"));
+        drop(Ledger::open(&db).unwrap());
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let sql = format!(
+            "BEGIN;
+             INSERT INTO executions (id, code, code_hash, status, origin, plank_set, role)
+               VALUES (1, '1', 'h', 'done', 'waking', '{{}}', 'crew');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {n})
+             INSERT INTO logbook (id, at, watch, kind, text, cites, signer, dream, corrects,
+                                  execution_id, seq)
+               SELECT i, strftime('%Y-%m-%dT%H:%M:%fZ', '2026-01-01', '+' || (i * 144) || ' minutes'),
+                 'day', 'note', replace(printf('%.*c', 1 + i % 60, 'x'), 'x', 'pear ') || i,
+                 '[\"exec:1\"]', 'crew:shipwright', 0, iif(i % 7 = 0, i - 3, NULL), 1, i FROM n;
+             COMMIT;"
+        );
+        conn.execute_batch(&sql).unwrap();
+        let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
+        let mut opts = TuiOptions::new(&db, world, Box::new(Quiet));
+        opts.motion = false;
+        let mut tui = Tui::new(opts).unwrap();
+        tui.go(View::Log);
+        tui
+    }
+
+    #[test]
+    fn a_long_history_is_no_more_work_than_a_short_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = |n: usize| {
+            let mut tui = history(dir.path(), n);
+            let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            [KeyCode::End, KeyCode::Up, KeyCode::PageUp].map(|code| {
+                looks(|| {
+                    tui.key(KeyEvent::from(code));
+                    term.draw(|f| tui.render(f)).unwrap();
+                })
+            })
+        };
+        let (short, long) = (count(300), count(1500));
+        for (short, long) in short.into_iter().zip(long) {
+            assert!(short >= 5, "the entries are there: {short}");
+            assert!(long <= short + 10, "{short}, {long}");
+        }
+    }
+
+    #[test]
+    fn what_is_laid_out_around_the_cursor_is_a_piece_of_the_whole_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let tui = history(dir.path(), 60);
+        let (watches, s, h) = (tui.watches(), Sty::new(tui.ink()), 12);
+        let text = |rows: &[(Line, Option<Item>)]| -> Vec<String> {
+            rows.iter().map(|(l, _)| l.to_string()).collect()
+        };
+        assert!(watches.len() > 5);
+        for (day, group) in watches.iter().enumerate() {
+            for &item in &group.items {
+                let sel = Some(item);
+                let all = tui.rows_around(&watches, day, sel, (80, 10_000), s);
+                let some = tui.rows_around(&watches, day, sel, (80, h), s);
+                let at = |rows: &[(Line, Option<Item>)]| {
+                    let first = rows.iter().position(|(_, i)| *i == sel).unwrap();
+                    (first, rows.iter().rposition(|(_, i)| *i == sel).unwrap())
+                };
+                let ((first, last), (from, to)) = (at(&all), at(&some));
+                let cut = first - from;
+                assert_eq!(text(&some), text(&all)[cut..cut + some.len()]);
+                assert!(cut == 0 || from > h, "all before it that can be in sight");
+                let below = some.len() - 1 - to;
+                assert!(below > h || last + below + 1 == all.len(), "and after it");
+            }
+        }
     }
 }

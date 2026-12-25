@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use theseus_ai::AssistantMessage;
 use theseus_genesis::{Rules, Stands};
-use theseus_host::canon::{ALL_WORK, Bundle, Change, Way, diff, diff_text, tally};
+use theseus_host::canon::{ALL_WORK, Bundle, Change, Measure, Way, diff, diff_text, tally};
 use theseus_host::ledger::{
     self, ActOffer, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger, MessageId,
     ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
@@ -90,8 +90,8 @@ journaled. You may call only the host functions declared below.
   them something: use it when they ask to see something, and still answer in words.
 - Only a pick on a card decides; words never do. When they answer a card in words (\"yes\", \"do \
   it\"), nothing has started: the card of the work your last answer offered is still just above their \
-  box, so say which button to pick. Offer other work that waits, put off or from before that, with \
-  `{ do: \"start\" }`, and anything else again.
+  box, so say in one short sentence which button to pick. Offer other work that waits, put off or \
+  from before that, with `{ do: \"start\" }`, and anything else again.
 - When they want work changed that has not started, or add a condition to it, offer it anew as they \
   want it, with the whole brief, and name the offer it changes: `replaces: \"task/N\"`, or a list when \
   it takes the place of several. That closes the earlier card, so they cannot start the old one by \
@@ -102,6 +102,12 @@ journaled. You may call only the host functions declared below.
   answers them on the page of that work, where they can also type to it themselves. When what they \
   say changes most of the work, offer to stop it instead, and the work anew. What the notes say was \
   told to a crew it knows: do not offer it again.
+- Work serves a goal. The notes list the goals under way: when one of them is what a Task is for, \
+  name it in `serves`. When they say what they aim for, offer `goal.soon` for the next days or \
+  weeks and `goal` for anything longer, in their own words; put a day or a way to tell that it is \
+  reached on it only if they gave one. One small piece of work is a Task, not a goal. When they say \
+  a goal is reached, or that they give it up, offer `goal.done` or `goal.drop`. To reword one, \
+  offer the new one and `goal.drop` for the old.
 - A crew's question (a petition) waits on a card in the talk, with its options. Only the sovereign \
   answers it, by a pick. When they talk one over with you, help them decide; you cannot decide it. \
   When their last message gives the answer in words of their own, offer `answer` with those words, but not to a \
@@ -269,7 +275,7 @@ pub fn unfinished(ledger: &Ledger) -> Result<Vec<TaskId>, Failure> {
 /// The conversation's last run, when its reply is not settled: still running, or ended by a
 /// provider failure with a model left to try.
 fn open_reply(ledger: &Ledger, talk: TaskId) -> Result<Option<RunId>, Failure> {
-    let Some(last) = ledger.runs_of(talk).map_err(fail)?.pop() else {
+    let Some(last) = ledger.last_run_of(talk).map_err(fail)? else {
         return Ok(None);
     };
     let open = last.status == RunStatus::Running || retry_due(ledger, &last)?;
@@ -422,8 +428,12 @@ fn offer_plan(
     for &dep in &task.after {
         let d = ledger.task(dep).map_err(fail)?;
         if d.status != TaskStatus::Done {
+            let then = match finished(d.status) {
+                true => "; that has to be done first",
+                false => "",
+            };
             return Err(Failure(format!(
-                "{} waits for {dep} \"{}\", which is {}",
+                "{} waits for {dep} \"{}\", which is {}{then}",
                 task.id, d.title, d.status
             )));
         }
@@ -457,30 +467,27 @@ pub fn start_with_plans(
 }
 
 /// The sovereign starts, with one pick, the parts of started work that a card named (Parts.tla
-/// `StartParts`). It is recorded only when their roles have models that can be called; a
-/// dispatcher then sends the crews. Returns those that still waited.
+/// `StartParts`), and again what ended undone before them. It is recorded only when their roles
+/// have models that can be called; a dispatcher then sends the crews. Returns the Tasks that go.
 pub fn start_parts(setup: &Setup, world: &Path, parts: &[TaskId]) -> Result<Vec<TaskId>, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let waiting = ledger.waiting_parts().map_err(fail)?;
-    let mut named: Vec<_> = waiting.iter().filter(|p| parts.contains(&p.task)).collect();
+    let mut named = ledger.startable(parts).map_err(fail)?.map_err(Failure)?;
     named.sort_by_key(|p| p.work);
-    let Some(first) = named.first() else {
-        return Err(Failure("they have started already, or do not wait".into()));
-    };
+    let first = named.first().map_or(TaskId(0), |p| p.work);
     let world = canonical(world)?;
     let crew = Crew::load(Some(open_world(&world)?.bundle()));
-    for part in &named {
-        let task = ledger.task(part.task).map_err(fail)?;
+    for part in ledger::picked_with(&named) {
+        let task = ledger.task(part).map_err(fail)?;
         let (role, _) = crew.assign(&task);
         connected(setup, &world, &role, None)
             .map_err(|e| Failure(format!("“{}” cannot start: {e}", task.title)))?;
     }
-    if named.iter().any(|p| p.work != first.work) {
+    if named.iter().any(|p| p.work != first) {
         return Err(Failure(
             "they are parts of different work; start those of one at a time".into(),
         ));
     }
-    ledger.start_parts(first.work, parts).map_err(fail)
+    ledger.start_parts(first, parts).map_err(fail)
 }
 
 /// Whether the crew that `task`, an offer, is for only plans ([`Role::plans`]).
@@ -539,12 +546,14 @@ fn sailable(
 }
 
 /// The sovereign has offered work that ended tried again. Like [`start_offer`] it is recorded only
-/// when a crew can take it up; [`sail_offer`] then sends one for the Task returned.
+/// when a crew can take it up; [`sail_offer`] then sends one for the Task returned. `plans`: the
+/// card said that this also starts what it plans (Parts.tla `Again`).
 pub fn try_again(
     setup: &Setup,
     world: &Path,
     task: TaskId,
     model: Option<&str>,
+    plans: bool,
 ) -> Result<TaskId, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let old = ledger
@@ -572,7 +581,7 @@ pub fn try_again(
     }
     offer_plan(setup, &ledger, world, &old, model)?;
     ledger
-        .try_again(task)
+        .try_again(task, plans)
         .map_err(|e| Failure(format!("“{title}” cannot be tried again: {e}")))
 }
 
@@ -670,6 +679,8 @@ pub(crate) fn history(
 /// the second, after [`SINCE`].
 const NOW: &str = "The ship now";
 const SINCE: &str = "Since the last message";
+/// The most goals it lists.
+const AIMS: usize = 12;
 
 /// Takes that note out of an earlier message: it was true then, and the newest message says how
 /// things stand now. What came of the work since stays.
@@ -866,6 +877,7 @@ pub(crate) fn brief(
         Some(world) => rules(ledger, world)?,
         None => Vec::new(),
     };
+    now.extend(world.map(aims).unwrap_or_default());
     let most = 30 + now.len();
     match (world, place) {
         (None, Some(place)) => {
@@ -896,6 +908,45 @@ pub(crate) fn brief(
     }
     out.push_str(message.text.as_deref().unwrap_or_default());
     Ok(out)
+}
+
+/// The goals that work can serve, a line each, those for the next days first.
+fn aims(bundle: &Bundle) -> Vec<String> {
+    let mut goals: Vec<_> = bundle
+        .concepts()
+        .filter(|c| c.is_type("Goal") && !c.is_vision() && !c.is_over())
+        .map(|c| (c.horizon.as_deref() != Some("voyage"), c))
+        .collect();
+    goals.sort_by_key(|(far, _)| *far);
+    let more = goals.len().saturating_sub(AIMS);
+    let more = (more > 0).then(|| format!("and {more} more goals under way"));
+    goals
+        .into_iter()
+        .take(AIMS)
+        .map(|(far, c)| {
+            let mut about = vec![
+                if far {
+                    "long-term"
+                } else {
+                    "for the next days"
+                }
+                .to_owned(),
+            ];
+            about.extend(c.due.as_ref().map(|d| format!("due {d}")));
+            about.extend(c.measures.iter().filter_map(|m| match m {
+                Measure::Text(when) => Some(format!("done when {}", short(when, 200))),
+                Measure::Gauge { .. } => None,
+            }));
+            let title = c.title.as_deref().unwrap_or("untitled");
+            format!(
+                "goal under way, {} \"{}\": {}",
+                c.id,
+                short(title, 200),
+                about.join(", ")
+            )
+        })
+        .chain(more)
+        .collect()
 }
 
 /// That the answer to `message` never finished, and what the sovereign had read of it.
@@ -1128,11 +1179,8 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
     let work = |status| -> Result<Vec<Task>, Failure> {
         let mut tasks = Vec::new();
         for t in ledger.tasks(status).map_err(fail)? {
-            let dreams = ledger
-                .runs_of(t.id)
-                .map_err(fail)?
-                .last()
-                .is_some_and(|r| r.origin == Origin::Dream);
+            let last = ledger.last_run_of(t.id).map_err(fail)?;
+            let dreams = last.is_some_and(|r| r.origin == Origin::Dream);
             if !dreams && !ledger.is_conversation(t.id).map_err(fail)? {
                 tasks.push(t);
             }
@@ -1157,9 +1205,21 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         let part = parts.iter().find(|p| p.task == t.id);
         let mut after = Vec::new();
         for before in &t.after {
-            let before = ledger.task(*before).map_err(fail)?;
+            let id = *before;
+            let before = ledger.task(id).map_err(fail)?;
             if !finished(before.status) {
                 after.push(format!("\"{}\"", before.title));
+            } else if before.status != TaskStatus::Done {
+                let stopped = ledger.is_stopped(id).map_err(fail)?;
+                let how = match stopped {
+                    true => "was stopped".to_owned(),
+                    false => format!("ended {}", before.status),
+                };
+                let then = match part.is_some_and(|p| p.again.contains(&id)) {
+                    true => ", and starts again with it",
+                    false => "",
+                };
+                after.push(format!("\"{}\" (which {how}{then})", before.title));
             }
         }
         let after = match after.is_empty() {

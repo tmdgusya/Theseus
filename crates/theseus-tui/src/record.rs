@@ -119,11 +119,24 @@ fn change(id: ProposalId, text: &str, called: &dyn Fn(&str) -> Option<String>) -
         return Some(came(format!("The goal you {did}, {}", goal(rest)?)));
     }
     // one line for both, as it was written before
-    if let Some(rest) = text.strip_prefix("The sovereign set a goal: ") {
-        return Some(yours(format!("You set a goal: {}", goal(rest)?)));
+    for did in [
+        "set a goal",
+        "said a goal is reached",
+        "dropped a goal",
+        "took up a goal again",
+    ] {
+        if let Some(rest) = text.strip_prefix(&format!("The sovereign {did}: ")) {
+            return Some(yours(format!("You {did}: {}", goal(rest)?)));
+        }
     }
-    if let Some(rest) = text.strip_prefix("The sovereign dropped a goal: ") {
-        return Some(yours(format!("You dropped a goal: {}", goal(rest)?)));
+    if let Some(rest) = text.strip_prefix("The page ") {
+        let (page, _) = rest.split_once(&format!(
+            " reads again as the sovereign decided it in {id}, "
+        ))?;
+        return Some(yours(format!(
+            "You had the page of {} put back",
+            called(page)
+        )));
     }
     let of = |head: &str| text.strip_prefix(head)?.strip_prefix(&format!("{id}, "));
     if let Some(what) = of("The sovereign approved ") {
@@ -184,6 +197,14 @@ mod tests {
             (
                 "The sovereign dropped a goal: goals/a.md. It is in the World: commit 0123456789.",
                 "You dropped a goal: “Tidy up”. It is in the World.",
+            ),
+            (
+                "The sovereign said a goal is reached: goals/a.md is in the World: commit 0123456789.",
+                "You said a goal is reached: “Tidy up” is in the World.",
+            ),
+            (
+                "The page goals/a.md reads again as the sovereign decided it in proposal/1, by their pick on rule-pick/3.",
+                "You had the page of “Tidy up” put back",
             ),
         ];
         let came = [

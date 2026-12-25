@@ -36,6 +36,29 @@ fn says(helm: &mut Helm, words: &str) {
     quiet(helm);
 }
 
+/// Who never used git has no branch to be told of: Theseus made the repository, for the World.
+#[test]
+fn a_world_in_a_repository_of_its_own_says_that_a_pick_can_be_undone() {
+    let offer = offers("{ do: 'keep', said: 'always sort them by date', when: 'all work' }");
+    let dir = voiced(vec![offer]);
+    let d = dir.path();
+    let own = d.join("world");
+    git(&own, &["init", "--quiet", "--initial-branch=main"]);
+    git(&own, &["add", "."]);
+    git(&own, &["commit", "--quiet", "-m", "the World"]);
+    let mut helm = helm(d, None, Mode::Ask);
+    says(&mut helm, "always sort them by date");
+    let l = ledger(d);
+    let first = card(&l);
+    let note = &first.options[0].note;
+    let kept = "Your pick is written to world/always/ and kept in git, so it can be undone.";
+    assert!(note.ends_with(kept), "{note}");
+    helm.choose(first.id, Some(0)).unwrap();
+    quiet(&helm);
+    let came = came(&l).unwrap();
+    assert_eq!(came, "Kept. Work that starts from now on is held to it");
+}
+
 /// The rules that work is held to, whole.
 fn rules(d: &Path) -> Vec<(String, Way)> {
     let world = Bundle::load(d.join("world")).unwrap();
@@ -769,10 +792,269 @@ fn a_pick_about_a_page_survives_a_crash_and_is_for_that_page_alone() {
         .unwrap();
     assert_eq!(
         finish(),
-        [Ok(
-            "Kept, and committed to main. Work that starts from now on is held to it".to_owned()
-        )]
+        [Ok(format!(
+            "Kept, and committed to main. Work that starts from now on is held to it. What the page said before was not committed, so it {FIRST}"
+        ))]
     );
     assert_eq!(rules(d).len(), 1);
     assert!(finish().is_empty(), "once");
+}
+
+const RULE: &str = "always/rule-1.md";
+
+/// A bridge that keeps one rule, `never push`, picked on its card, and offers `then`.
+fn kept(then: Vec<[Value; 2]>) -> (tempfile::TempDir, Helm) {
+    let first = offers("{ do: 'keep', said: 'never push', when: 'all work' }");
+    let dir = voiced([vec![first], then].concat());
+    let mut h = helm(dir.path(), None, Mode::Pilot);
+    says(&mut h, "never push");
+    h.choose(card(&ledger(dir.path())).id, Some(0)).unwrap();
+    quiet(&h);
+    assert_eq!(rules(dir.path()).len(), 1);
+    (dir, h)
+}
+
+fn page(d: &Path, page: &str) -> String {
+    std::fs::read_to_string(d.join("world").join(page)).unwrap()
+}
+
+/// What git answers.
+fn asked(d: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(d)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// There is a commit that has `text` as the whole of `page`, alone, and says that nobody approved it.
+fn in_git(d: &Path, page: &str, text: &str) {
+    let at = format!("world/{page}");
+    let log = asked(d, &["log", "--format=%H", "--grep=^canon: keep", "--", &at]);
+    let kept = log
+        .lines()
+        .find(|c| asked(d, &["show", &format!("{c}:{at}")]) == text);
+    let kept = kept.unwrap_or_else(|| panic!("{page} as it was found is in no commit: {log}"));
+    let says = asked(d, &["show", "--name-only", "--format=%B", kept]);
+    assert!(says.contains("Nobody has approved it"), "{says}");
+    assert!(!says.contains("-by:"), "{says}");
+    assert!(says.trim_end().ends_with(&at), "that page alone: {says}");
+}
+
+const WHY: &str = "Because May's release went out by itself.\n\n- ask *me* first";
+const FIRST: &str = "went into git first, as it was";
+
+/// What the sovereign wrote on a page and did not commit is theirs: no pick about that page loses
+/// it. Under words they take it stays on the page, and all of it is in git before the page is
+/// written.
+#[test]
+fn what_nobody_committed_is_never_lost_to_a_pick() {
+    let next = offers(
+        "{ do: 'keep', said: 'never push on Fridays', when: 'all work', replaces: 'always/rule-1.md' }",
+    );
+    let (dir, mut h) = kept(vec![next]);
+    let d = dir.path();
+    let l = ledger(d);
+
+    // reasons under a rule whose words they changed as well
+    let ours = page(d, RULE);
+    let mine = format!("{}\n{WHY}\n", ours.replace("never push", "always ask"));
+    put(d, RULE, &mine);
+    let hold = |said: &str| {
+        RulePick::Hold(RuleWords {
+            said: said.into(),
+            means: None,
+            when: "all work".into(),
+        })
+    };
+    let settle = |h: &mut Helm, seen: Seen, pick: RulePick| {
+        h.settle_rules(&[(seen, pick)]).unwrap();
+        quiet(h);
+        let told: Vec<_> = h.news().into_iter().collect();
+        assert!(
+            told.iter()
+                .any(|t| t.as_ref().is_ok_and(|t| t.contains(FIRST))),
+            "{told:?}"
+        );
+        git(d, &["diff", "--exit-code", "HEAD", "--", "world"]);
+    };
+    settle(&mut h, seen_of(d, RULE), hold("always ask"));
+    in_git(d, RULE, &mine);
+    assert_eq!(rules(d)[0].1.said, "always ask");
+    let now = page(d, RULE);
+    assert!(now.ends_with(&format!("\n\n{WHY}\n")), "{now}");
+    assert!(!now.contains("never push"), "{now}");
+
+    // a page of their own
+    let own = format!("{}\n{WHY}\n", forged("Answer in Korean"));
+    put(d, "always/rule-9.md", &own);
+    let world = Bundle::load(d.join("world")).unwrap();
+    let loose = Rules::read(l.reading(), &world).unwrap().loose[0].seen();
+    settle(&mut h, loose, hold("Answer in Korean"));
+    in_git(d, "always/rule-9.md", &own);
+    assert!(page(d, "always/rule-9.md").ends_with(&format!("\n\n{WHY}\n")));
+
+    // theirs is put back: what stood there is in git
+    let over = page(d, RULE).replace("always ask", "ask nobody");
+    put(d, RULE, &over);
+    settle(&mut h, seen_of(d, RULE), RulePick::Restore);
+    in_git(d, RULE, &over);
+    assert!(page(d, RULE).contains("said: \"always ask\""));
+
+    // a new rule in its place: the reasons they approved stay, a note nobody showed is in git
+    let noted = format!("{}\nA note.\n", page(d, RULE));
+    put(d, RULE, &noted);
+    says(&mut h, "never push on Fridays");
+    h.choose(card(&l).id, Some(0)).unwrap();
+    quiet(&h);
+    assert!(came(&l).unwrap().contains(FIRST), "{:?}", came(&l));
+    in_git(d, RULE, &noted);
+    let now = page(d, RULE);
+    assert!(now.contains("said: \"never push on Fridays\""), "{now}");
+    assert!(now.ends_with(&format!("\n\n{WHY}\n")), "{now}");
+
+    // a note on a rule that goes: it stays under what the page said
+    let noted = format!("{now}\nAnother note.\n");
+    put(d, RULE, &noted);
+    h.submit(&format!("/forget {RULE}")).unwrap();
+    quiet(&h);
+    in_git(d, RULE, &noted);
+    let now = page(d, RULE);
+    assert!(
+        now.contains("status: deprecated") && now.ends_with("\nAnother note.\n"),
+        "{now}"
+    );
+    assert_eq!(rules(d).len(), 1);
+}
+
+/// The page of the rule on `page`, as a card shows it.
+fn seen_of(d: &Path, page: &str) -> Seen {
+    let world = Bundle::load(d.join("world")).unwrap();
+    let rules = Rules::read(ledger(d).reading(), &world).unwrap();
+    rules.get(page).unwrap().seen()
+}
+
+/// Text that is staged and that the file does not have any more would be nowhere: the pick says so
+/// and does nothing.
+#[test]
+fn a_pick_stops_at_text_that_is_only_staged() {
+    let (dir, h) = kept(vec![]);
+    let d = dir.path();
+    let ours = page(d, RULE);
+    put(d, RULE, &format!("{ours}\nStaged alone.\n"));
+    git(d, &["add", "world"]);
+    put(d, RULE, &ours);
+    let refused = h.ctx.scribe().forget(RULE).unwrap_err();
+    assert!(refused.contains("staged in git"), "{refused}");
+    let staged = asked(d, &["show", &format!(":world/{RULE}")]);
+    assert!(staged.ends_with("Staged alone.\n"));
+    assert_eq!(rules(d).len(), 1);
+}
+
+/// The card says what becomes of all that is on the page.
+#[test]
+fn the_card_shows_what_else_the_page_says_and_what_becomes_of_it() {
+    let (dir, h) = kept(vec![]);
+    let d = dir.path();
+    let ours = page(d, RULE);
+    let mine = format!(
+        "{}\nMay was enough.\n",
+        ours.replace("never push", "always ask")
+    );
+    put(d, RULE, &mine);
+    put(
+        d,
+        "always/rule-9.md",
+        &format!("{}\nMy reader is Korean.\n", forged("Answer in Korean")),
+    );
+    let mut b = Bridged::new(d, h);
+    b.term = Terminal::new(TestBackend::new(110, 60)).unwrap();
+    b.until("Somebody changed the page");
+    let screen = b.until("This project has a rule that you did not pick here");
+    for part in [
+        "Under it, the page also says:",
+        "My reader is Korean.",
+        "If you hold work to it, all of that stays on the page.",
+        "May was enough.",
+        "If you take the new words, that stays under them. If you put yours back, git keeps",
+    ] {
+        assert!(screen.contains(part), "{part}: {screen}");
+    }
+}
+
+/// A page put back at a pick is put back once: the same words on it another day are asked about
+/// again.
+#[test]
+fn a_page_is_put_back_once_for_one_pick() {
+    for gone in [false, true] {
+        let (dir, h) = kept(vec![]);
+        let d = dir.path();
+        let l = ledger(d);
+        let ours = page(d, RULE);
+        let change = || match gone {
+            true => std::fs::remove_file(d.join("world").join(RULE)).unwrap(),
+            false => put(d, RULE, &ours.replace("never push", "always push")),
+        };
+        let is_ours = || {
+            let now = std::fs::read_to_string(d.join("world").join(RULE));
+            now.is_ok_and(|now| now.contains("said: \"never push\""))
+        };
+        let lines = || {
+            let all = l.logbook(None).unwrap().into_iter();
+            let of = "reads again as the sovereign decided it in proposal/1, by their pick on rule-pick/";
+            all.filter(|e| e.text.contains(of)).count()
+        };
+        change();
+        l.pick_rules(&[(seen(d), RulePick::Restore)]).unwrap();
+        let told = h.ctx.scribe().finish();
+        assert!(
+            matches!(&told[..], [Ok(t)] if t.contains("reads as you decided it again")),
+            "{told:?}"
+        );
+        assert!(is_ours() && lines() == 1);
+        assert_eq!(h.ctx.scribe().finish(), []);
+        change();
+        assert_eq!(h.ctx.scribe().finish(), []);
+        assert!(!is_ours() && lines() == 1, "nobody asked for that now");
+    }
+}
+
+/// The crash came right after the page was put right. What follows from the pick still does: the
+/// logbook hears of it, and a rule that was to go is dropped.
+#[test]
+fn a_pick_goes_on_after_a_crash_that_left_its_page_put_right() {
+    for pick in [RulePick::Restore, RulePick::Drop] {
+        let (dir, h) = kept(vec![]);
+        let d = dir.path();
+        let l = ledger(d);
+        std::fs::remove_file(d.join("world").join(RULE)).unwrap();
+        commit_as_theseus(d);
+        l.pick_rules(&[(seen(d), pick.clone())]).unwrap();
+        let picked = l.rule_picks().unwrap().pop().unwrap();
+        let world = Bundle::load(d.join("world")).unwrap();
+        let rule = Rules::read(l.reading(), &world).unwrap().held.remove(0);
+        let mark = format!("{} {}", picked.id, picked.at);
+        let mut canon = theseus_host::canon::Canon::open(d.join("world")).unwrap();
+        canon
+            .put_right(&rule.id, &rule.text, &rule.at, "proposal/1", Some(&mark))
+            .unwrap();
+        let commits = || asked(d, &["rev-list", "--count", "HEAD"]);
+        let before = commits();
+        let told = h.ctx.scribe().finish();
+        if pick == RulePick::Restore {
+            assert_eq!((told, commits()), (vec![], before));
+            assert_eq!(rules(d).len(), 1);
+            let last = l.logbook(None).unwrap().pop().unwrap();
+            assert!(last.text.contains("reads again"), "{}", last.text);
+        } else {
+            assert!(
+                matches!(&told[..], [Ok(t)] if t.starts_with("Dropped")),
+                "{told:?}"
+            );
+            assert!(rules(d).is_empty());
+        }
+        assert_eq!(h.ctx.scribe().finish(), []);
+    }
 }

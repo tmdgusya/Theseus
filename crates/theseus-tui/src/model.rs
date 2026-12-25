@@ -8,7 +8,6 @@ use theseus_ledger::EntryId;
 
 use crate::git::Change;
 use crate::reader::{Ended, Entry, Watch};
-use crate::when;
 
 // ── World: the Canon by type ────────────────────────────────────────────────────
 
@@ -75,14 +74,15 @@ pub fn world_rows(bundle: &Bundle, closed: &BTreeSet<String>) -> Vec<WorldRow> {
 }
 
 /// Horizon order for siblings: epochs before voyages, then by path.
-pub(crate) fn goal_rank(c: &Concept) -> (u8, String) {
+/// Goals that are over come last.
+pub(crate) fn goal_rank(c: &Concept) -> (bool, u8, String) {
     let h = match c.horizon.as_deref() {
         _ if c.is_vision() => 0,
         Some("epoch") => 1,
         Some("voyage") => 2,
         _ => 3,
     };
-    (h, c.id.to_string())
+    (c.is_over(), h, c.id.to_string())
 }
 
 /// Whether what `serves` names is a World that nobody has written yet: the talk before a first goal
@@ -116,13 +116,6 @@ pub struct WatchGroup {
     /// The log's entries in the order written, and among them by time the World's changes and
     /// the work that ended.
     pub items: Vec<Item>,
-}
-
-impl WatchGroup {
-    /// `Dec 19` for 2026-12-19.
-    pub fn label(&self) -> String {
-        when::label(&self.day)
-    }
 }
 
 /// The watches in the order they began; a watch is a UTC day and day or night. An entry knows its
