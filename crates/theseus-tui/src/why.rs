@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use rusqlite::Connection;
 use serde_json::Value;
 use theseus_canon::{Bundle, Concept, ThreadEnd};
+use theseus_genesis::UNDECIDED;
 use theseus_ledger::{
     Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId, Seq,
     Spend, SpendOf, Verdict,
@@ -99,6 +100,22 @@ pub fn kind(c: &Concept) -> String {
 
 pub fn title(c: &Concept) -> &str {
     c.title.as_deref().unwrap_or(c.id.as_str())
+}
+
+/// What stands for a Vision that nobody has put into words yet.
+pub(crate) const OPEN: &str = "not decided yet";
+
+/// What `c` is called on a thread. The first goal lends its title to the World it began, so
+/// there the Vision goes by its words: the same sentence twice would say nothing.
+pub(crate) fn called(bundle: &Bundle, c: &Concept) -> String {
+    let lent = |g: &Concept| g.id != c.id && g.is_type("Goal") && g.title == c.title;
+    if !(c.is_vision() && c.title.is_some() && bundle.concepts().any(lent)) {
+        return title(c).to_owned();
+    }
+    match c.body().trim().lines().next() {
+        Some(words) if !words.is_empty() && !words.starts_with(UNDECIDED) => words.to_owned(),
+        _ => OPEN.into(),
+    }
 }
 
 struct Why<'a> {
@@ -524,7 +541,7 @@ impl Why<'_> {
                 depth,
                 mark,
                 "",
-                format!("{rel} {} {} · {}", kind(c), title(c), c.id),
+                format!("{rel} {} {} · {}", kind(c), called(bundle, c), c.id),
             );
         }
         match why.end {

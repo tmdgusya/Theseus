@@ -19,12 +19,17 @@
 (*    and the sovereign may switch at any moment. Genesis happens once,    *)
 (*    and the first Task starts on a branch where the World is whole.      *)
 (*                                                                         *)
+(* Until the agreement the sovereign may take back the last answer, or start *)
+(* over: then nothing is left of the goal but the record that it was        *)
+(* dropped. A version of the card is never used twice, so a screen that     *)
+(* still shows a card from before cannot agree to a later one.              *)
+(*                                                                         *)
 (* What is typed while the card is open is talk. It is not an event here:  *)
 (* no action below takes it, so it cannot decide anything.                 *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS MaxCards,   \* versions of the card: one, and one more per changed line
+CONSTANTS MaxCards,   \* versions of the card: one each time it is laid, and one per changed line
           MaxCrashes,
           MaxSwitches
 
@@ -37,7 +42,7 @@ Branches == 1..2
 
 VARIABLES stage,    \* "none" | "asking" | "card" | "agreed" | "launched" | "yielded"
           answers,  \* [Questions -> "none" | "given" | "skipped"]
-          card,     \* the version of the card, 0 before there is one
+          card,     \* the version of the card laid last, 0 before there was one
           agreed,   \* the version agreed to, 0 before
           canons,   \* [Branches -> [Planks -> [by, card, vouched]]]
           branch,   \* the branch checked out
@@ -82,15 +87,32 @@ Begin ==
     /\ stage' = "asking"
     /\ UNCHANGED <<answers, card, agreed, canons, tasks, shown, writer, crashes, home, git>>
 
+Last(q) == \A r \in Questions : r # q => answers[r] # "none"
+
 \* The question that is open gets an answer, or is skipped. After the last one comes the card.
 Answer(q, how) ==
-    /\ stage = "asking" /\ answers[q] = "none"
+    /\ stage = "asking" /\ answers[q] = "none" /\ (Last(q) => card < MaxCards)
     /\ \A r \in Questions : r < q => answers[r] # "none"
     /\ answers' = [answers EXCEPT ![q] = how]
-    /\ IF \A r \in Questions : r # q => answers[r] # "none"
-         THEN stage' = "card" /\ card' = 1
+    /\ IF Last(q)
+         THEN stage' = "card" /\ card' = card + 1
          ELSE UNCHANGED <<stage, card>>
     /\ UNCHANGED <<agreed, canons, tasks, shown, writer, crashes, home, git>>
+
+\* The sovereign takes back the answer they gave last: its question is open again
+StepBack ==
+    /\ stage \in {"asking", "card"}
+    /\ \E q \in Questions :
+          /\ answers[q] # "none" /\ \A r \in Questions : r > q => answers[r] = "none"
+          /\ answers' = [answers EXCEPT ![q] = "none"]
+    /\ stage' = "asking"
+    /\ UNCHANGED <<card, agreed, canons, tasks, shown, writer, crashes, home, git>>
+
+\* That was not the goal: the sovereign drops it, and may state another
+StartOver ==
+    /\ stage \in {"asking", "card"}
+    /\ stage' = "none" /\ answers' = [q \in Questions |-> "none"]
+    /\ UNCHANGED <<card, agreed, canons, tasks, shown, writer, crashes, home, git>>
 
 \* The card as it now stands reaches the screen
 Show ==
@@ -175,7 +197,7 @@ Work == \/ Take \/ CreateTask \/ Launch \/ Yield
         \/ \E p \in Planks : Write(p) \/ Vouch(p)
 
 Next ==
-    \/ Begin \/ Show \/ Agree \/ HandEdit \/ Crash \/ Switch \/ Work
+    \/ Begin \/ StepBack \/ StartOver \/ Show \/ Agree \/ HandEdit \/ Crash \/ Switch \/ Work
     \/ \E q \in Questions, how \in {"given", "skipped"} : Answer(q, how)
     \/ \E l \in Questions \cup {Goal} : Edit(l)
 
@@ -215,11 +237,16 @@ AskedInOrder ==
 
 OneFirstTask == tasks <= 1
 
+\* Before a goal is stated, or once it was dropped, nothing stands and nothing is decided
+NoGoalIsNothing ==
+    stage = "none" => /\ agreed = 0 /\ tasks = 0
+                      /\ \A q \in Questions : answers[q] = "none"
+
 LaunchedIsWhole ==
     stage = "launched" => tasks = 1 /\ \A p \in Needed \ {World} : SettledOn(home, p)
 
 Invariants == TypeOK /\ NothingBeforeAgreement /\ WrittenIsWhatWasAgreed
-              /\ SkippedIsNotSettled /\ AskedInOrder /\ OneFirstTask /\ LaunchedIsWhole
+              /\ SkippedIsNotSettled /\ AskedInOrder /\ OneFirstTask /\ NoGoalIsNothing /\ LaunchedIsWhole
 
 \* Article 1: the sovereign agrees only to what is on their screen
 AgreedWasShown == [][agreed' # agreed => shown = card]_vars
@@ -247,9 +274,14 @@ BegunWhereNoneIs ==
     [][(stage = "none" /\ stage' = "asking") =>
           (\A b \in Branches : canons[b][World].by = "none")]_vars
 
-\* No answer is lost
+\* No answer is lost: only the sovereign takes one back
 AnswersAreKept ==
-    [][\A q \in Questions : answers[q] # "none" => answers'[q] # "none"]_vars
+    [][(\E q \in Questions : answers[q] # "none" /\ answers'[q] = "none")
+          => StepBack \/ StartOver]_vars
+
+\* A version of the card is one text for good
+VersionIsOneCard ==
+    [][(stage' = "card" /\ <<stage, answers>>' # <<stage, answers>>) => card' > card]_vars
 
 \* An agreement is carried out, unless the sovereign's own hand came first
 AgreementIsCarriedOut == (stage = "agreed") ~> (stage \in {"launched", "yielded"})

@@ -21,6 +21,7 @@ use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
 use crate::genesis::FirstGoal;
 use crate::git::Git;
 use crate::model::{self, Item, Node, WatchGroup, WorldRow};
+use crate::opener::Opener;
 use crate::proposals::{Pick, ProposalSel};
 use crate::questions::Held;
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
@@ -399,6 +400,8 @@ pub struct Tui {
     pub(crate) log: LogSel,
     /// The first goal, once it was talked over while this TUI ran.
     pub(crate) first_goal: Option<FirstGoal>,
+    /// What was typed before there is a goal, until it is said whether it is one.
+    pub(crate) opener: Option<Opener>,
     /// The ledger was looked at once.
     pub(crate) opened: bool,
     /// The folder the ship was found in.
@@ -484,6 +487,7 @@ impl Tui {
             drafts: BTreeMap::new(),
             log: LogSel::default(),
             first_goal: None,
+            opener: None,
             opened: false,
             project: opts.project,
             adrift: None,
@@ -529,6 +533,7 @@ impl Tui {
             && self.console.asides.is_empty()
             && self.snap.talk.lines.is_empty()
             && self.first_goal.is_none()
+            && self.opener.is_none()
             && self.left_elsewhere().is_empty()
             && self.snap.needs_you() == 0
     }
@@ -1031,6 +1036,10 @@ impl Tui {
         if let Some(h) = &self.held {
             return Some(format!("“{}” is not sent yet", short(&h.words, 24)));
         }
+        let reworded = self.first_goal.as_ref().and_then(|f| f.reworded.as_ref());
+        if let Some(words) = self.opener.as_ref().map(|o| &o.words).or(reworded) {
+            return Some(format!("“{}” is not saved yet", short(words, 24)));
+        }
         let unsent = !self.console.line.text.trim().is_empty() || !self.drafts.is_empty();
         let unsent = unsent.then(|| "What you typed is not sent yet".to_owned());
         let stops = self.stopped_by_quitting();
@@ -1085,7 +1094,9 @@ impl Tui {
                 KeyCode::Enter => match self.example.take() {
                     Some(i) => {
                         self.insert(self.examples()[i]);
+                        self.example = Some(i);
                         self.submit();
+                        self.example = None;
                     }
                     None if self.blocked().is_some() => self.connect_one(),
                     None => self.notice = Some(("type a message first".into(), false)),
@@ -1451,7 +1462,8 @@ impl Tui {
             return;
         }
         let prompt = self.console.prompt;
-        if prompt == Prompt::Say && !command && self.first_goal_said(&text) {
+        let said = prompt == Prompt::Say && !command;
+        if said && (self.first_words(&text) || self.first_goal_said(&text)) {
             return;
         }
         let words = prompt == Prompt::Say && !command;
@@ -1499,7 +1511,8 @@ impl Tui {
                 self.cast_off = None;
                 self.connect_one();
                 self.unsent = true;
-                let kept = "I kept your message, and answer it once a model is connected";
+                let kept =
+                    "Your message waits until you quit, and goes out once a model is connected";
                 self.notice = Some((kept.into(), false));
             }
             return;
@@ -1581,6 +1594,9 @@ impl Tui {
     fn say(&mut self, line: &str, from: View) -> Reply {
         if line == "/stop" && self.speaking.is_some() {
             self.hush();
+            return Ok(String::new());
+        }
+        if line == "/new" && self.open_afresh() {
             return Ok(String::new());
         }
         if line == "/help" {
@@ -1840,7 +1856,7 @@ impl Tui {
     }
 
     /// Opens `/models` on what is in the box, which waits there.
-    fn connect_one(&mut self) {
+    pub(crate) fn connect_one(&mut self) {
         self.command = 0;
         self.unsent = false;
         self.go(View::Chat);
@@ -1908,6 +1924,9 @@ impl Tui {
             && self.blocked().is_none()
         {
             self.submit();
+        }
+        if !self.connect.is_open() {
+            self.connected(chosen);
         }
     }
 

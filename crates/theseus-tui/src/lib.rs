@@ -34,6 +34,7 @@ mod git;
 mod globe;
 mod mode;
 mod model;
+mod opener;
 mod proposals;
 mod questions;
 mod reader;

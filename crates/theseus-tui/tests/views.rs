@@ -74,7 +74,7 @@ impl Bridge for Recorder {
         if let Some(why) = self.refuses.borrow().clone() {
             return Err(why);
         }
-        if self.first.borrow().is_some() && !line.starts_with('/') {
+        if self.first.borrow().is_some() && !line.starts_with('/') && !line.ends_with('?') {
             return self.first_goal(Event::Begun { goal: line.into() });
         }
         Ok(format!("received: {line}"))
@@ -1620,6 +1620,12 @@ impl Harness {
         self.keys(line);
         self.press(KeyCode::Enter);
     }
+    /// Says a first goal, and that it is one.
+    fn goal(&mut self, line: &str) {
+        self.say(line);
+        self.press(KeyCode::Down);
+        self.press(KeyCode::Enter);
+    }
     fn first(&self) -> Genesis {
         Store::open(&self.fx.ledger)
             .unwrap()
@@ -1630,11 +1636,12 @@ impl Harness {
     /// The bridge's screen, with the first goal at its card.
     fn at_card(w: u16, h: u16) -> Harness {
         let mut x = blank(w, h);
-        x.say("Build a booking app");
+        x.goal("Build a booking app");
         x.say("small salons");
         x.press(KeyCode::Down);
         x.press(KeyCode::Enter);
-        x.press(KeyCode::Up); // the last choice: Skip
+        x.press(KeyCode::Up); // the last choice: Start over
+        x.press(KeyCode::Up); // Skip
         x.press(KeyCode::Enter);
         x
     }
@@ -1645,7 +1652,7 @@ fn a_first_goal_is_asked_about_and_laid_on_one_card() {
     let mut h = blank(110, 40);
     let s = h.screen();
     assert!(s.contains("Tell me your first goal"), "{s}");
-    h.say("Build a booking app");
+    h.goal("Build a booking app");
     let s = h.screen();
     assert!(
         s.contains("Who will use it first?") && s.contains("My team"),
@@ -1689,8 +1696,15 @@ fn talk_at_the_card_decides_nothing_and_only_the_card_on_screen_is_agreed_to() {
     h.screen();
     for line in ["yes", "ok start", "Looks right, start", "is this saved?"] {
         h.say(line);
-        assert_eq!(h.first().stage, Stage::Card, "{line}");
+        assert_eq!(
+            (h.first().stage, h.first().card),
+            (Stage::Card, 1),
+            "{line}"
+        );
     }
+    assert!(h.screen().contains("Which line shall say that?"));
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Enter); // None, just talking
     let s = h.screen();
     assert!(
         row_of(&s, "is this saved?") < row_of(&s, "This is what I understood"),
@@ -1726,6 +1740,220 @@ fn talk_at_the_card_decides_nothing_and_only_the_card_on_screen_is_agreed_to() {
     h.press(KeyCode::Enter);
     assert_eq!(h.first().agreed.unwrap().0, 3);
     assert!(h.screen().contains("Agreed. I hold the work to this"));
+}
+
+fn no_goal(h: &Harness) -> bool {
+    Store::open(&h.fx.ledger).unwrap().load().unwrap().is_none()
+}
+
+/// No list of words tells a greeting from a goal in every language: a pick does.
+#[test]
+fn a_first_message_is_a_goal_only_once_it_is_picked() {
+    for line in [
+        "hi",
+        "안녕하세요",
+        "도와줘",
+        "How do I use this program",
+        "Build a till",
+    ] {
+        let mut h = blank(80, 24);
+        h.say(line);
+        let s = h.screen();
+        assert!(s.contains("Is this your first goal?"), "{line}\n{s}");
+        assert!(no_goal(&h), "{line}");
+        h.press(KeyCode::Enter); // on nothing
+        assert!(no_goal(&h), "{line}");
+        h.press(KeyCode::Up);
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert!(s.contains("tell me one thing you want done"), "{s}");
+        assert!(no_goal(&h) && s.contains("Type your first goal"), "{s}");
+        // it did say what else there is, and /new clears the talk
+        h.say("/new");
+        assert!(h.screen().contains("I ask a few short questions"));
+    }
+    // a question is answered, and leaves the words that wait
+    let mut h = blank(80, 24);
+    h.say("예약 앱 만들기");
+    h.say("what are you?");
+    assert!(h.screen().contains("예약 앱 만들기"));
+    assert_eq!(h.sent(), [Sent::Submit("what are you?".into())]);
+}
+
+#[test]
+fn a_word_after_the_first_goal_does_not_lose_it() {
+    let mut h = blank(80, 24);
+    h.say("예약 앱 만들기");
+    h.say("네");
+    let s = h.screen();
+    assert!(s.contains("before it: 예약 앱 만들기"), "{s}");
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Right); // the arrows are one
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().goal, "예약 앱 만들기");
+    // Esc gives the words back, before anything is stated and after
+    let mut h = blank(80, 24);
+    h.say("Build a till");
+    h.ctrl('c');
+    assert!(h.screen().contains("is not saved yet"));
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("┃ › Build a till"));
+    // an example was picked already
+    let mut h = blank(80, 24);
+    for _ in 0..3 {
+        h.press(KeyCode::Down);
+    }
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().goal, "Build a booking app for salons");
+}
+
+#[test]
+fn the_first_goal_can_be_dropped_and_stepped_back_from_until_it_is_agreed_to() {
+    // at each question, and at the card
+    for answers in 0..4 {
+        for how in ["pick", "/new", "start over"] {
+            let mut h = blank(80, 24);
+            h.goal("Build a till");
+            for _ in 0..answers {
+                h.press(KeyCode::Down);
+                h.press(KeyCode::Enter);
+            }
+            assert!(h.screen().contains("Start over"));
+            if how == "pick" {
+                h.press(KeyCode::Up);
+                h.press(KeyCode::Enter);
+            } else {
+                h.say(how);
+                if how == "/new" && !no_goal(&h) {
+                    // the stand-in bridge has no /new of its own
+                    let store = Store::open(&h.fx.ledger).unwrap();
+                    store.append(&Event::StartedOver).unwrap();
+                    h.tui.refresh();
+                }
+            }
+            let s = h.screen();
+            assert!(no_goal(&h) && s.contains("nothing is saved"), "{how}\n{s}");
+            h.goal("Build a kiosk");
+            assert_eq!(h.first().asking(), Some(Line::Who));
+        }
+    }
+    let mut h = Harness::at_card(80, 24);
+    h.press(KeyCode::Esc);
+    assert_eq!(h.first().asking(), Some(Line::Rule));
+    assert!(
+        h.screen().contains("›  Skip"),
+        "what it was is under the cursor"
+    );
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert_eq!(h.first().asking(), Some(Line::Who));
+    assert!(s.contains("┃ › small salons"), "{s}");
+    h.press(KeyCode::Esc); // clears the box
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert!(no_goal(&h), "{s}");
+    assert!(
+        s.contains("Is this your first goal?") && s.contains("Build a booking app"),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_change_typed_on_the_card_shows_where_it_would_stand() {
+    let mut h = Harness::at_card(80, 24);
+    h.say("대형 미용실용으로 바꿔줘");
+    assert_eq!(h.first().card, 1);
+    for _ in 0..3 {
+        h.press(KeyCode::Down);
+    }
+    let s = h.screen();
+    assert!(
+        s.contains("Who it is for   대형 미용실용으로 바꿔줘"),
+        "{s}"
+    );
+    assert_eq!(h.first().who.text(), Some("small salons"));
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().who.text(), Some("대형 미용실용으로 바꿔줘"));
+    assert_eq!((h.first().stage, h.first().card), (Stage::Card, 2));
+    // Esc gives the words back, and changes nothing
+    h.say("faster");
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert!(
+        s.contains("┃ › faster") && s.contains("Looks right, start"),
+        "{s}"
+    );
+    assert_eq!(h.first().card, 2);
+}
+
+#[test]
+fn the_card_connects_a_model_and_the_agreement_goes_on_by_itself() {
+    let to_model = |h: &mut Harness| {
+        h.press(KeyCode::Enter); // connect a model and start
+        h.press(KeyCode::Enter); // deep
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Enter);
+    };
+    let mut h = Harness::at_card(80, 24);
+    *h.sent.roster.borrow_mut() = Some(roster());
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("connect a model and start"), "{s}");
+    // left without a model, nothing is agreed to
+    h.press(KeyCode::Down);
+    to_model(&mut h);
+    for _ in 0..4 {
+        h.press(KeyCode::Esc);
+        if h.screen().contains("This is what I understood") {
+            break;
+        }
+    }
+    assert_eq!(h.first().stage, Stage::Card);
+    // words lead there too, and agree to nothing
+    h.say("connect a model");
+    assert!(h.screen().contains("Which one gets a model?"));
+    h.press(KeyCode::Esc);
+    assert_eq!(h.first().stage, Stage::Card);
+    assert!(h.screen().contains("›  Looks right, connect a model"));
+    to_model(&mut h);
+    let mut ready = roster();
+    ready.blocked = None;
+    *h.sent.roster.borrow_mut() = Some(ready);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().agreed.unwrap().0, 1);
+}
+
+/// The globe has what the talk leaves over, comes to rest, and an arrow pressed before the
+/// question is the first one of it.
+#[test]
+fn the_globe_gives_way_to_the_talk_and_rests() {
+    let globe = |s: &str| s.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c));
+    let moving = |h: &Harness| {
+        let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
+        opts.motion = true;
+        Tui::new(opts).unwrap()
+    };
+    let small = Harness::at_card(80, 24);
+    let mut h = Harness::at_card(110, 60);
+    assert!(globe(&h.screen()));
+    h.tui = again(&small);
+    h.term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    assert!(!globe(&h.screen()));
+
+    let mut h = blank(110, 60);
+    h.tui = moving(&h);
+    h.tui.refresh();
+    h.goal("Build a till");
+    assert!(h.tui.animating());
+    assert!(!h.screen().contains("Who will use it first?"), "it gathers");
+    h.press(KeyCode::Down);
+    let s = h.screen();
+    assert!(s.contains("›  Just me"), "{s}");
+    std::thread::sleep(std::time::Duration::from_millis(5000));
+    h.tui.refresh();
+    h.screen();
+    assert!(!h.tui.animating(), "at rest");
 }
 
 #[test]
@@ -4069,7 +4297,7 @@ fn a_message_that_needs_a_model_is_sent_once_one_is_connected() {
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("Which one gets a model?"), "{s}");
-    assert!(s.contains("I kept your message"), "{s}");
+    assert!(s.contains("Your message waits until you quit"), "{s}");
     h.sent();
     // a model that does not help sends nothing
     connect(&mut h);

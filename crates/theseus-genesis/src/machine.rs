@@ -49,6 +49,8 @@ pub enum Stage {
     Launched,
     /// The sovereign wrote the World by hand, and theirs stands.
     Yielded,
+    /// The sovereign started over: there is no goal, and another may be stated.
+    Dropped,
 }
 
 /// What happened, as the store keeps it.
@@ -67,6 +69,10 @@ pub enum Event {
         line: Line,
         text: String,
     },
+    /// The answer given last was taken back: its question is open again.
+    SteppedBack,
+    /// That was not the goal: it is dropped, with all that was answered.
+    StartedOver,
     /// `card`: the version that was on the sovereign's screen.
     Agreed {
         card: u32,
@@ -86,6 +92,8 @@ pub enum Refusal {
     NotBegun,
     #[error("that needs a few words")]
     Empty,
+    #[error("there is no answer to take back")]
+    NothingBefore,
     #[error("that question is not open")]
     NotAsked,
     #[error("the card is not open")]
@@ -103,7 +111,8 @@ pub struct Genesis {
     pub who: Answer,
     pub why: Answer,
     pub rule: Answer,
-    /// The version of the card; 0 before there is one.
+    /// The version of the card laid last; 0 before there was one. None is used twice, so a screen
+    /// that shows an earlier card cannot agree to this one.
     pub card: u32,
     /// The version agreed to and when.
     pub agreed: Option<(u32, String)>,
@@ -154,6 +163,21 @@ impl Genesis {
             .flatten()
     }
 
+    /// The question whose answer can be taken back.
+    pub fn last_answered(&self) -> Option<Line> {
+        self.is_open()
+            .then(|| {
+                let mut asked = Line::QUESTIONS.into_iter().rev();
+                asked.find(|q| *self.answer(*q) != Answer::None)
+            })
+            .flatten()
+    }
+
+    /// Nothing is agreed on yet: a question or the card waits for the sovereign.
+    pub fn is_open(&self) -> bool {
+        matches!(self.stage, Stage::Asking | Stage::Card)
+    }
+
     pub fn is_over(&self) -> bool {
         matches!(self.stage, Stage::Launched | Stage::Yielded)
     }
@@ -165,7 +189,9 @@ impl Genesis {
         event: &Event,
         at: &str,
     ) -> std::result::Result<Genesis, Refusal> {
-        let Some(g) = before else {
+        // a dropped goal leaves only the number its card had
+        let last = before.map_or(0, |g| g.card);
+        let Some(g) = before.filter(|g| g.stage != Stage::Dropped) else {
             let Event::Begun { goal } = event else {
                 return Err(Refusal::NotBegun);
             };
@@ -175,7 +201,7 @@ impl Genesis {
                 who: Answer::None,
                 why: Answer::None,
                 rule: Answer::None,
-                card: 0,
+                card: last,
                 agreed: None,
                 task: None,
             });
@@ -194,8 +220,26 @@ impl Genesis {
                 g.set(*question, answer);
                 if g.asking().is_none() {
                     g.stage = Stage::Card;
-                    g.card = 1;
+                    g.card += 1;
                 }
+            }
+            Event::SteppedBack => {
+                let last = g.last_answered().ok_or(Refusal::NothingBefore)?;
+                g.set(last, Answer::None);
+                g.stage = Stage::Asking;
+            }
+            Event::StartedOver => {
+                if !g.is_open() {
+                    return Err(Refusal::OutOfPlace);
+                }
+                g = Genesis {
+                    stage: Stage::Dropped,
+                    goal: String::new(),
+                    who: Answer::None,
+                    why: Answer::None,
+                    rule: Answer::None,
+                    ..g
+                };
             }
             Event::Edited { line, text } => {
                 if g.stage != Stage::Card {
