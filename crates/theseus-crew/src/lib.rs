@@ -46,7 +46,7 @@ pub use dispatch::{DispatchOptions, Tally, dispatch};
 pub use fleet::Fleet;
 pub use model::{Resolved, canonical_spec, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
-pub use sail::{Order, left_at_sea, model_alias, rollup, sail, settle, start};
+pub use sail::{Order, begin, left_at_sea, model_alias, rollup, sail, settle, start};
 pub use stop::{Stopped, stop};
 pub use theseus_ai::CancellationToken;
 

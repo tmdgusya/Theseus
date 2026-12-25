@@ -565,7 +565,7 @@ impl Canon {
         let line = format!(
             "- {}: [{}]({}){}",
             entry.verb,
-            entry.title,
+            label(entry.title),
             entry.target.relative_from(&log),
             entry.note
         );
@@ -869,7 +869,7 @@ fn index_entry(bundle: &Bundle, target: &ConceptId, title: &str) -> Option<(Conc
             .map_or(lines.len(), |at| at + 2),
         _ => 0,
     };
-    let entry = format!("- [{name}]({name}) — {}", one_line(title));
+    let entry = format!("- [{name}]({name}) — {}", label(&one_line(title)));
     match (body..lines.len())
         .rev()
         .find(|&i| lines[i].starts_with("- "))
@@ -889,6 +889,11 @@ fn index_entry(bundle: &Bundle, target: &ConceptId, title: &str) -> Option<(Conc
         }
     }
     Some((index, lines.join("\n") + "\n"))
+}
+
+/// A title as the text of a link: a link inside it would be one of its own.
+fn label(title: &str) -> String {
+    title.replace("](", "]\\(")
 }
 
 fn one_line(text: &str) -> String {

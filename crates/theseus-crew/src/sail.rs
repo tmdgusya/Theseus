@@ -150,13 +150,7 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
         // No Goal named: the Task serves the Vision itself, and says so in its briefing.
         None => vision(&canon, &world)?,
     };
-    let crew = Crew::load(Some(canon.bundle()))?;
-    let role = crew.role(&order.role)?;
-    let chain = match &order.model {
-        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
-        None => role_chain(role, &world)?,
-    };
-    links(&chain, setup.catalog.as_deref())?;
+    let plan = plan(setup, &canon, world, &order.role, order.model.as_deref())?;
     let _berth = setup.depart()?;
     let task = ledger
         .create_task_with(
@@ -168,19 +162,55 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
                 created_by: None,
             },
             &Orders {
-                role: Some(role.name.clone()),
+                role: Some(plan.role.clone()),
                 after: Vec::new(),
             },
         )
         .map_err(fail)?;
-    let plan = Plan {
-        role: role.name.clone(),
-        chain,
-        world,
-    };
     let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok((task, exit))
+}
+
+/// Sails a Task that is in the ledger and has never been worked, as [`start`] sails one it creates.
+pub async fn begin(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    role: &str,
+    model: Option<&str>,
+) -> Result<Exit, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let world =
+        std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))?;
+    let canon = open_world(&world)?;
+    let plan = plan(setup, &canon, world, role, model)?;
+    let _berth = setup.depart()?;
+    let exit = sail_planned(setup, task, Some(&plan)).await?;
+    settle(setup, &ledger, task)?;
+    Ok(exit)
+}
+
+/// What a first attempt by `role` needs. Fails when the role or a model of its chain is wrong.
+fn plan(
+    setup: &Setup,
+    canon: &Canon,
+    world: PathBuf,
+    role: &str,
+    model: Option<&str>,
+) -> Result<Plan, Failure> {
+    let crew = Crew::load(Some(canon.bundle()))?;
+    let role = crew.role(role)?;
+    let chain = match model {
+        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
+        None => role_chain(role, &world)?,
+    };
+    links(&chain, setup.catalog.as_deref())?;
+    Ok(Plan {
+        role: role.name.clone(),
+        chain,
+        world,
+    })
 }
 
 /// Works `task` from where its ledger record stands: drives its open run, or retries its last run
