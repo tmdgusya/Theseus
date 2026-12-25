@@ -28,7 +28,7 @@ use crate::connect::Typed;
 
 /// Stands for a space inside a tag, so that a row of the box never breaks there and no two words
 /// of the sovereign's are taken for one.
-const JOIN: char = '\u{a0}';
+const JOIN: char = 0xa0 as char;
 /// Most characters of a file's name in its tag.
 const NAME: usize = 40;
 /// How long a clipboard tool may take.
@@ -184,7 +184,8 @@ fn dropped(text: &str) -> Option<Vec<PathBuf>> {
 /// The path of a picture that `word` of a sentence names, and where it ends. After it may stand
 /// what a sentence puts there: a comma, a closing quote, a Korean particle.
 fn named(word: &str) -> Option<(&str, PathBuf)> {
-    let word = word.trim_start_matches(['"', '\'', '`', '(', '<', '“', '‘']);
+    const OPENING: char = char::from_u32(0x2018).unwrap(); // the single quote of a sentence
+    let word = word.trim_start_matches(['"', '\'', '`', '(', '<', '“', OPENING]);
     let small = word.to_ascii_lowercase();
     let ends = |ending: &&str| {
         let at = small.find(*ending)? + ending.len();
@@ -271,9 +272,16 @@ fn clipboard() -> Option<Vec<u8>> {
     let mac = || {
         output("pngpaste", &["-"]).or_else(|| {
             // «data PNGf89504E47…»
-            let said = output("osascript", &["-e", "the clipboard as «class PNGf»"])?;
+            // guillemets, by number: they are for the tool, and nothing here draws them
+            let (open, close) = (0xab as char, 0xbb as char);
+            let ask = format!("the clipboard as {open}class PNGf{close}");
+            let said = output("osascript", &["-e", &ask])?;
             let said = String::from_utf8_lossy(&said);
-            let hex = said.split("PNGf").nth(1)?.trim_end().trim_end_matches('»');
+            let hex = said
+                .split("PNGf")
+                .nth(1)?
+                .trim_end()
+                .trim_end_matches(close);
             let pair = |i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
             (0..hex.len()).step_by(2).map(pair).collect()
         })
@@ -295,7 +303,8 @@ pub(crate) fn spaced(text: &str) -> String {
 
 /// Whether a word of the box, as [`spaced`] has not touched it, is a tag.
 pub(crate) fn is_tag(word: &str) -> bool {
-    word.starts_with("[Image\u{a0}")
+    word.strip_prefix("[Image")
+        .is_some_and(|rest| rest.starts_with(JOIN))
 }
 
 /// `text` without `tag`, and without the space it leaves behind.

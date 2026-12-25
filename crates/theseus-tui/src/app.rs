@@ -1793,6 +1793,7 @@ impl Tui {
         }
         out.push_str(
             "\nShift+Tab changes how much Theseus does without asking: ask, pilot, auto, yolo.\n\
+             To send a picture, drop its file here, paste it with Ctrl+V, or type its path.\n\
              Alt+Enter starts a new line. Ctrl+T changes the theme. Ctrl+C quits.",
         );
         out

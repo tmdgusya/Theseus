@@ -324,7 +324,15 @@ fn pictures_with(conn: &Connection, task: TaskId) -> Vec<String> {
         }
     }
     if !with.is_empty() {
-        out.insert(0, format!("with {}", with.join(" ")));
+        let tags = with.join(" ");
+        // which model its crew will have is not settled before it sails
+        out.insert(
+            0,
+            match last {
+                Some(_) => format!("with {tags}"),
+                None => format!("with {tags}, if its model takes pictures"),
+            },
+        );
     }
     out
 }
