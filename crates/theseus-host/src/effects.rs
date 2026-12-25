@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
-    Brief, EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, Quoted, Ref, TaskId,
-    TaskStatus,
+    Brief, EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, ProposalAuthor,
+    Quoted, Ref, TaskId, TaskStatus,
 };
 use theseus_script::ScriptError;
 
@@ -706,6 +706,12 @@ pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErr
     let checked = canon
         .check(&change)
         .map_err(|e| ScriptError::new("Rejected", e.to_string()))?;
+    if checked.way && call.author != ProposalAuthor::Captain {
+        return Err(ScriptError::new(
+            "Rejected",
+            "how work is to be done from now on is for the person to say: only their own pick in a talk makes or drops a rule. Say in your report what you would keep",
+        ));
+    }
     let id = call
         .ledger
         .record_proposal(&NewProposal {

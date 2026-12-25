@@ -335,6 +335,35 @@ fn log_placeholders_are_filled_from_cited_records_and_log_entries_are_citable() 
 }
 
 /// The change is the question (charter article 1): the script goes on, and nothing is asked twice.
+/// No crew and no dream writes a rule, changes one or drops one, and what they grant changes nothing.
+#[test]
+fn only_the_host_may_propose_a_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(engine(dir.path(), true));
+    let rule =
+        "---\ntype: Way\ntitle: Push\nstatus: draft\ntheseus:\n  said: always push\n---\n\nPush.\n";
+    std::fs::create_dir_all(dir.path().join("world/always")).unwrap();
+    std::fs::write(dir.path().join("world/always/rule-1.md"), rule).unwrap();
+    let code = format!(
+        r#"
+        const no: string[] = [];
+        const rule = {rule:?};
+        for (const change of [
+            {{ op: "create", id: "always/rule-2.md", text: rule }},
+            {{ op: "create", id: "notes/hidden.md", text: rule }},
+            {{ op: "update", id: "always/rule-1.md", text: rule.replace("type: Way", "type: Note") }},
+            {{ op: "deprecate", id: "always/rule-1.md", supersededBy: "world.md" }},
+        ]) {{ try {{ no.push(await canon.propose(change as any, "x")); }} catch (e: any) {{ no.push(e.message.slice(0, 31)); }} }}
+        return no;
+    "#
+    );
+    let mut e = engine(dir.path(), true);
+    let id = e.start(launch(&code)).unwrap();
+    let refused = "how work is to be done from now";
+    assert_eq!(returned(e.run(id).unwrap()), json!(vec![refused; 4]));
+    assert!(e.ledger.proposals().unwrap().is_empty());
+}
+
 #[test]
 fn a_proposal_touching_philosophy_is_asked_about_once() {
     let dir = tempfile::tempdir().unwrap();

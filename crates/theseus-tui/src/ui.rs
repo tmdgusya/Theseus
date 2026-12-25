@@ -701,7 +701,7 @@ impl Tui {
         }
         let titles = rows.iter().map(|r| match r {
             WorldRow::Concept { id } => self.bundle.read(id).map_or(id.as_str(), why::title),
-            WorldRow::Group { ty, .. } => ty,
+            WorldRow::Group { ty, .. } => why::called_type(ty),
         });
         let need = 4 + titles.map(width).max().unwrap_or(0);
         let lw = pane(need, 36.min(area.width * 2 / 5), area.width * 2 / 5);
@@ -721,7 +721,7 @@ impl Tui {
                 let line = match r {
                     WorldRow::Group { ty, count, open } => Line::from(vec![
                         span(if *open { "▾ " } else { "▸ " }, s.dim),
-                        span(fit(ty, w.saturating_sub(8)), s.bold),
+                        span(fit(why::called_type(ty), w.saturating_sub(8)), s.bold),
                         span(format!(" {count}"), s.dim),
                     ]),
                     WorldRow::Concept { id } => {
@@ -748,7 +748,10 @@ impl Tui {
             Some(WorldKey::Concept(id)) => self.concept_detail(buf, right, &id, s),
             Some(WorldKey::Group(ty)) => {
                 let mut out: Vec<Row> = vec![
-                    (Line::from(span(ty.clone(), s.bold)), false),
+                    (
+                        Line::from(span(why::called_type(&ty).to_owned(), s.bold)),
+                        false,
+                    ),
                     (Line::default(), false),
                 ];
                 for c in self

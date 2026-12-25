@@ -31,6 +31,11 @@
 (* claimed to be so, such as an Observation, their approval lets in and    *)
 (* does not verify.                                                        *)
 (*                                                                         *)
+(* Rules: how work is done from now on (a Way) is the sovereign's as the   *)
+(* Philosophy is, and they make one with a single pick. Theseus writes     *)
+(* down what they said, so nobody else can even propose one: no crew, no   *)
+(* dream, and no mode that works without asking (OnlyAPickMakesAWay).      *)
+(*                                                                         *)
 (* Here TLC checks three Proposals, by crew and Captain, each inscribed in *)
 (* one step (Steps = FALSE). CanonCrash.tla checks the steps and the       *)
 (* crashes between them, with two Proposals by any author, and the auditor *)
@@ -47,17 +52,19 @@ CONSTANTS Concepts,     \* concepts in the model
                         \* words (/goal), whose change the Captain approves: no author approves theirs
           Verifiers,    \* who approves and verifies: the auditor, the Captain, the sovereign
           Phil,         \* the Philosophy (identity layer) concepts among them
-          Wants,        \* the concepts that say what the sovereign wants, Phil among them
+          Ways,         \* the rules they keep for how work is done
+          Wants,        \* the concepts that say what the sovereign wants, both of these among them
           Steps,        \* whether inscribing takes the steps below, or is one
           MaxProposals, \* bound on exploration
           MaxCrashes    \* bound on exploration
 
-ASSUME Phil \subseteq Wants /\ Wants \subseteq Concepts
+ASSUME Phil \cup Ways \subseteq Wants /\ Wants \subseteq Concepts
 ASSUME Authors \subseteq {"crew", "captain", "human"}
 ASSUME Verifiers \subseteq {"auditor", "captain", "human"}
 ASSUME Steps \in BOOLEAN
 
 Actors    == Authors \cup Verifiers
+HumanOnly == Phil \cup Ways
 Ops       == {"create", "update", "deprecate"}
 PIds      == 1..MaxProposals
 
@@ -111,19 +118,20 @@ Init ==
 Propose(c, op, by) ==
     /\ nextP \in PIds
     /\ Valid(op, c)
+    /\ c \in Ways => by = "captain"
     /\ props' = [props EXCEPT ![nextP] =
                     [target |-> c, op |-> op, by |-> by,
                      state |-> "open", approver |-> "none", base |-> Text(c)]]
     /\ nextP' = nextP + 1
     /\ UNCHANGED <<canon, desk>>
 
-\* Approval, on the change as it reads: nothing asks the sovereign about it before. Philosophy only
-\* by a human; an author cannot approve their own proposal
+\* Approval, on the change as it reads: nothing asks the sovereign about it before. Philosophy and
+\* rules only by a human; an author cannot approve their own proposal
 Approve(p, actor) ==
     /\ props[p].state = "open"
     /\ actor # props[p].by
-    /\ IF props[p].target \in Phil THEN actor = "human"
-                                   ELSE actor \in {"captain", "human"}
+    /\ IF props[p].target \in HumanOnly THEN actor = "human"
+                                        ELSE actor \in {"captain", "human"}
     /\ props' = [props EXCEPT ![p].state = "approved", ![p].approver = actor]
     /\ UNCHANGED <<canon, desk, nextP>>
 
@@ -256,7 +264,7 @@ Verify(c, actor) ==
     /\ LET vs == verifiedBy[c] \cup {actor} IN
          /\ verifiedBy' = [verifiedBy EXCEPT ![c] = vs]
          /\ status' = [status EXCEPT ![c] =
-                IF (c \in Phil /\ "human" \in vs) \/ (c \notin Phil /\ vs # {})
+                IF (c \in HumanOnly /\ "human" \in vs) \/ (c \notin HumanOnly /\ vs # {})
                   THEN "stable" ELSE @]
     /\ UNCHANGED <<author, rev, reads, props, nextP, desk>>
 
@@ -298,11 +306,11 @@ StableIsIndependentlyVerified ==
 
 \* Article 1: if a Philosophy concept is stable, a human verified it
 SovereignPhilosophy ==
-    \A c \in Phil : status[c] = "stable" => "human" \in verifiedBy[c]
+    \A c \in HumanOnly : status[c] = "stable" => "human" \in verifiedBy[c]
 
 \* Article 1: only a human approves a Philosophy Proposal
 HumanApprovesPhilosophy ==
-    \A p \in PIds : (props[p].target \in Phil /\ props[p].state \in {"approved", "applied"})
+    \A p \in PIds : (props[p].target \in HumanOnly /\ props[p].state \in {"approved", "applied"})
                        => props[p].approver = "human"
 
 \* Article 1: what carries the sovereign's name is what they were shown when they approved it, made
@@ -313,6 +321,13 @@ VerifiedAsShown ==
         /\ status[c] = "stable" => \E p \in PIds :
                /\ reads[c] = p /\ props[p].target = c /\ props[p].state = "applied"
                /\ props[p].approver = "human" /\ props[p].by # "human"
+
+\* Article 1: a rule that work is held to is in the sovereign's words, as Theseus wrote them down and
+\* showed them, and came of their pick
+OnlyAPickMakesAWay ==
+    \A c \in Ways : status[c] = "stable" => \E p \in PIds :
+        /\ reads[c] = p /\ props[p].target = c
+        /\ props[p].by = "captain" /\ props[p].approver = "human"
 
 \* One pick is enough: when the Ledger says that it is done, nothing is left to ask about
 PickedOnce ==
@@ -337,6 +352,7 @@ ToldTruly == \A p \in PIds : told[p] # "none" => props[p].state = told[p]
 
 Invariants == TypeOK /\ StableIsIndependentlyVerified /\ SovereignPhilosophy
               /\ HumanApprovesPhilosophy /\ NoSelfApproval /\ VerifiedAsShown /\ PickedOnce
+              /\ OnlyAPickMakesAWay
               /\ InscribedOnce /\ TornFits /\ ToldTruly
 
 \* Article 3: no deletion

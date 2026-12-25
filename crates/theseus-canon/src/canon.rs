@@ -242,8 +242,11 @@ impl Drop for Pen {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
     pub title: String,
-    /// Charter article 1 applies: the target is, or would become, Philosophy or Vision.
+    /// Charter article 1 applies: the target is, or would become, Philosophy, Vision or a rule the
+    /// user keeps.
     pub sovereign: bool,
+    /// The target is, or would become, such a rule.
+    pub way: bool,
 }
 
 /// A calendar day, the name of a logbook page.
@@ -350,6 +353,7 @@ struct Candidate {
     text: String,
     title: String,
     sovereign: bool,
+    way: bool,
 }
 
 impl Canon {
@@ -382,6 +386,7 @@ impl Canon {
         Ok(Checked {
             title: candidate.title,
             sovereign: candidate.sovereign,
+            way: candidate.way,
         })
     }
 
@@ -937,6 +942,7 @@ fn check(bundle: &Bundle, change: &Change) -> Result<Candidate, Error> {
     Ok(Candidate {
         title: page.title.clone().unwrap_or_else(|| target.to_string()),
         sovereign: page.is_sovereign() || before.is_some_and(|c| c.is_sovereign()),
+        way: page.is_way() || before.is_some_and(|c| c.is_way()),
         text: page.text().to_owned(),
     })
 }

@@ -228,7 +228,8 @@ pub fn picture_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
 
 impl Ledger {
     /// [`Ledger::say`] with pictures, in one commit (Pictures.tla `Say`). `model`: the one the
-    /// sovereign picked for this message, in place of the role's.
+    /// sovereign picked for this message, in place of the role's. `pasted`: the pieces of `text`
+    /// that they pasted.
     pub fn say_with(
         &self,
         conversation: TaskId,
@@ -236,9 +237,16 @@ impl Ledger {
         about: Option<Ref>,
         pictures: &[NewAttachment],
         model: Option<&str>,
+        pasted: &[String],
     ) -> Result<MessageId> {
         let tx = self.write()?;
         let message = self.say(conversation, text, about)?;
+        for words in pasted.iter().filter(|w| !w.trim().is_empty()) {
+            tx.execute(
+                "INSERT INTO pasted (message, words) VALUES (?1, ?2)",
+                params![message.0, words],
+            )?;
+        }
         for p in pictures {
             let hash = content_hash(&p.bytes);
             tx.execute(

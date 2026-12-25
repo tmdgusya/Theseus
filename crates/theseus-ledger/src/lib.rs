@@ -10,6 +10,7 @@ mod hold;
 mod images;
 mod mode;
 mod proposals;
+mod rules;
 mod spend;
 mod stop;
 mod talk;
@@ -34,6 +35,7 @@ pub use images::{
 };
 pub use mode::Start;
 pub use proposals::*;
+pub use rules::{Held, Rule, held_to};
 pub use talk::CONVERSATION;
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
@@ -41,7 +43,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 15] = [
+const MIGRATIONS: [&str; 16] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -57,6 +59,7 @@ const MIGRATIONS: [&str; 15] = [
     include_str!("schema_v13.sql"),
     include_str!("schema_v14.sql"),
     include_str!("schema_v15.sql"),
+    include_str!("schema_v16.sql"),
 ];
 
 #[derive(Debug)]

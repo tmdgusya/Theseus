@@ -130,6 +130,13 @@ impl History {
         Ok(Diff { text, cut: !whole })
     }
 
+    /// The commit that is checked out; `None` when the World is in no repository, or in one without
+    /// a commit.
+    pub fn commit(&self) -> Option<String> {
+        let (id, _) = self.git(&["rev-parse", "--verify", "HEAD"], 128).ok()?;
+        Some(id.trim().to_owned()).filter(|id| !id.is_empty())
+    }
+
     fn log(&self, limit: usize, which: &[&str]) -> Result<Commits, Error> {
         let max = format!("--max-count={limit}");
         let mut args = vec![

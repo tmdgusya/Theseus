@@ -26,6 +26,7 @@ One user project = one World = one git repository (or a `world/` directory insid
 │   ├── principles/*.md   # type: Principle
 │   ├── charter.md        # type: Charter
 │   └── non-goals/*.md    # type: Non-Goal
+├── always/rule-N.md      # type: Way. How work is done from now on, in the user's words
 ├── ontology/             # knowledge layer: domain definitions
 │   ├── index.md
 │   ├── kinds/*.md        # type: Kind

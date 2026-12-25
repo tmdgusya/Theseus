@@ -26,7 +26,7 @@ use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{begins, clock, day, moment};
 use theseus_tui::{
     Alias, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
-    Speaking, Tui, TuiOptions, View,
+    Speaking, Tui, TuiOptions, View, WithPictures,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -81,6 +81,9 @@ impl Bridge for Recorder {
             return self.first_goal(Event::Begun { goal: line.into() });
         }
         Ok(format!("received: {line}"))
+    }
+    fn say_with(&mut self, said: WithPictures) -> Reply {
+        self.submit(&said.words)
     }
     fn refused(&self) -> BTreeMap<TaskId, String> {
         self.no_crew.borrow().clone()
@@ -2081,6 +2084,7 @@ fn option(line: &str, button: &str, says: &str) -> ActOption {
         says: says.into(),
         note: "What was learned stays.".into(),
         look: line.starts_with("/open"),
+        keeps: None,
     }
 }
 
@@ -2223,6 +2227,7 @@ fn models_open_at_once_when_they_are_asked_for() {
     h.tui.refresh();
     let look = ActOption {
         look: true,
+        keeps: None,
         ..option("/models", "Open it", "Connect a model")
     };
     talk.card(run, &[look]);

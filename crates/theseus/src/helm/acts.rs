@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use theseus_crew::Standing;
 use theseus_dream::{Order as DreamOrder, Store};
+use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
 use theseus_improve::Store as Improvements;
 use theseus_tui::{Bridge, Reply};
@@ -24,11 +25,9 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
         return Ok(String::new());
     };
     let card = ledger.act_offer(offer).map_err(text)?;
-    let line = &card
-        .options
-        .get(n)
-        .ok_or("that is not on the card any more")?
-        .line;
+    let picked = card.options.get(n);
+    let picked = picked.ok_or("that is not on the card any more")?;
+    let line = &picked.line;
     if let Some(why) = helm.moot(line) {
         return Err(why);
     }
@@ -36,7 +35,11 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
     let ready = helm.elsewhere().is_none()
         && !helm.is_blank()
         && helm.genesis().is_none_or(|g| g.is_over());
-    if let Some(writing) = Writing::of(&Said::parse(line)).filter(|_| ready) {
+    let writing = match picked.keeps {
+        Some(_) => Some(Writing::Keep(offer)),
+        None => Writing::of(&Said::parse(line)),
+    };
+    if let Some(writing) = writing.filter(|_| ready) {
         // Whoever looks at the card sees by this that it is under way.
         let hold = Hold::take(&helm.ctx.setup.db, &offer)
             .map_err(text)?
@@ -111,6 +114,11 @@ impl Context {
             Said::Answer(petition, _) => {
                 let asked = self.ledger().ok()?.petition(*petition).ok()?;
                 (asked.answer.is_some()).then(|| "it is answered already".into())
+            }
+            Said::Forget(id) => {
+                let world = Bundle::load(&self.world).ok()?;
+                let held = world.read(id).is_some_and(|c| c.in_force().is_some());
+                (!held).then(|| "it does not hold any more".into())
             }
             Said::Back(Some(talk)) => (self.ledger().ok()?.conversation().ok()? == Some(*talk))
                 .then(|| "you are in it now".into()),

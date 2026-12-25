@@ -282,6 +282,7 @@ type EntryId = number;
 type LogKind = \"position\" | \"event\" | \"decision\" | \"weather\" | \"note\";
 type ConceptId = string; // a path in the World, \"goals/voyage.md\"
 type TaskId = string; // \"task/3\"
+type RuleId = string; // a rule they keep, as the notes name it
 type ProposalId = string; // \"proposal/2\"
 interface Concept { id: ConceptId; type: string | null; title: string | null; description: string | null; status: string | null; horizon: string | null; relations: { rel: string; to: ConceptId }[]; body: string }
 interface Hit { id: ConceptId; type: string | null; title: string | null; description: string | null }

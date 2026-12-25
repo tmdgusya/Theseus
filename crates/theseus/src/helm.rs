@@ -74,6 +74,11 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/goal ", "Set a goal for the work to serve"),
     ("/goal drop ", "Drop a goal, such as goals/faster.md"),
+    ("/always ", "Say how work is to be done from now on"),
+    (
+        "/forget ",
+        "Stop holding work to that, such as always/rule-2.md",
+    ),
     (
         "/approve ",
         "Say yes to a change to the World, such as proposal/3",
@@ -251,6 +256,8 @@ enum Said<'a> {
     SetGoal(&'a str),
     /// `/goal drop goals/x.md`.
     DropGoal(&'a str),
+    /// `/forget always/rule-3.md`: a rule holds no more.
+    Forget(&'a str),
     /// `/approve proposal/N` and `/reject proposal/N why`: the verb, and the words after it.
     Review(ProposalId, &'a str, &'a str),
     /// `/start` and `/later` (`false`).
@@ -301,6 +308,18 @@ impl Said<'_> {
         }
         if let Some((proposal, verb, words)) = proposals::typed(command) {
             return Said::Review(proposal, verb, words);
+        }
+        // what is to hold from now on is said in the talk, and picked on the card that comes of it
+        if command
+            .strip_prefix("always ")
+            .is_some_and(|w| !w.trim().is_empty())
+        {
+            return Said::Words(command);
+        }
+        if let ["forget", id] = command.split_whitespace().collect::<Vec<_>>()[..]
+            && id.ends_with(".md")
+        {
+            return Said::Forget(id);
         }
         let words: Vec<_> = command.split_whitespace().collect();
         if let Some(ask) = crews::Ask::parse(&words) {
@@ -1163,6 +1182,7 @@ impl Bridge for Helm {
             }
             Said::SetGoal(words) => self.set_goal(words),
             Said::DropGoal(id) => Ok(self.ctx.write(Writing::Drop(id.to_owned()), None)),
+            Said::Forget(id) => Ok(self.ctx.write(Writing::Forget(id.to_owned()), None)),
             Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(Sender::Word))),
             Said::Seal(date) => {
                 let day = self.ctx.day(date.map(str::to_owned))?;
@@ -1245,10 +1265,26 @@ impl Bridge for Helm {
         Ok(String::new())
     }
 
-    fn say_with(&mut self, said: WithPictures) -> Reply {
+    fn say_with(&mut self, mut said: WithPictures) -> Reply {
+        // a pasted id does not make a command talk, and `/always` is said without its slash
+        if said.about.is_none() && said.pictures.is_empty() {
+            match Said::parse(&said.words) {
+                Said::Words(words) if words.len() < said.words.len() => {
+                    said.words = words.to_owned();
+                    for piece in &mut said.pasted {
+                        *piece = piece.trim_start_matches('/').to_owned();
+                    }
+                }
+                Said::Words(_) => {}
+                _ => return self.submit(&said.words),
+            }
+        }
         self.fonts_read(&said.words);
         self.heard();
         if self.is_blank() || self.genesis().is_some_and(|g| !g.is_over()) {
+            if said.pictures.is_empty() {
+                return self.words(&said.words);
+            }
             return Err(
                 "let us settle the first goal first; pictures can go with what you say after"
                     .into(),
@@ -1489,6 +1525,7 @@ mod tests {
     mod fonts;
     mod pictures;
     mod port;
+    mod rules;
 
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -2691,12 +2728,13 @@ mod tests {
     #[test]
     fn every_action_theseus_may_offer_is_a_command_the_bridge_takes() {
         for a in theseus_host::bridge::ACTIONS {
-            // what only shows something is the TUI's own to open
-            if !a.look {
+            // what only shows something is the TUI's own to open, and a rule is made by its card alone
+            if !a.look && a.name != "keep" {
                 let with = match a.name {
                     "answer" => "petition/4 yes",
                     "budget.day" => "2.00",
                     "goal.drop" => "goals/faster.md",
+                    "forget" => "always/rule-1.md",
                     _ => "task/4",
                 };
                 assert!(!a.line.starts_with("/approve") && !a.line.starts_with("/reject"));
@@ -2743,11 +2781,15 @@ mod tests {
             .map(|e| e.text)
             .collect();
         assert!(
-            told[0].starts_with("The sovereign set a goal: "),
+            told[0].starts_with(&format!(
+                "The goal the sovereign set, {id}, is in the World"
+            )),
             "{told:?}"
         );
         assert!(
-            told[1].starts_with("The sovereign dropped a goal: "),
+            told[1].starts_with(&format!(
+                "The goal the sovereign dropped, {id}, is in the World"
+            )),
             "{told:?}"
         );
         helm.submit(&format!("/goal drop {id}")).unwrap();
@@ -3096,10 +3138,14 @@ mod tests {
         helm.submit(&format!("/log seal {day}")).unwrap();
         assert!(news(&mut helm).is_err(), "sealed once");
 
-        // every command the TUI lists is one the bridge takes
+        // every command the TUI lists is one the bridge takes; `/always` is said in the talk
         for (command, _) in helm.commands() {
+            if *command == "/always " {
+                continue;
+            }
             let line = match command.strip_suffix(' ') {
                 Some("/answer") => "/answer petition/4 yes".to_owned(),
+                Some("/forget") => "/forget always/rule-4.md".to_owned(),
                 Some(wants) => format!("{wants} 4"),
                 None => (*command).to_owned(),
             };
