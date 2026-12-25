@@ -485,10 +485,10 @@ impl Tui {
                 }
             }
             TaskStatus::Active => {
-                if let Some(parts) = self.parts_to_start().get(&task) {
-                    if let Some(words) = self.start_parts_word(parts) {
-                        put(Choice::Parts(task), &words);
-                    }
+                if let Some(parts) = self.parts_to_start().get(&task)
+                    && let Some(words) = self.start_parts_word(parts)
+                {
+                    put(Choice::Parts(task), &words);
                 }
                 // its parts are here already
                 let acts = self.under_way(task).into_iter();

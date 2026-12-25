@@ -392,7 +392,7 @@ fn a_pick_starts_again_what_has_to_come_first() {
     assert!(tries(unpicked, failed), "what is done is not done again");
 }
 
-/// What a part waits for may be an offer: one that a newer card replaced, or that was tried again.
+/// What a part waits for may be an offer that was tried again.
 /// The part waits for the one that took its place, and is not offered while that is undone.
 #[test]
 fn a_part_after_an_offer_waits_for_what_took_its_place() {
