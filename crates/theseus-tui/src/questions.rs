@@ -263,7 +263,7 @@ impl Tui {
             words: words.to_owned(),
             meant,
         });
-        if self.console.prompt == Prompt::Say {
+        if self.console.prompt.is_open() {
             self.clear_box();
         } else {
             self.console.line = Typed::default();

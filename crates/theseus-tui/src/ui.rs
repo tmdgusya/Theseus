@@ -1102,9 +1102,9 @@ impl Tui {
         if self.connect.is_open() {
             return self.models_keys();
         }
-        let esc = match self.console.prompt {
-            Prompt::Say => "clear",
-            _ => "set aside",
+        let esc = match self.console.prompt.is_open() {
+            true => "clear",
+            false => "set aside",
         };
         if !self.commands().is_empty() {
             return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]);
@@ -1118,7 +1118,7 @@ impl Tui {
                 Prompt::Say if self.awaits_agreement() => {
                     &[("Enter", "send · it decides nothing"), ("Esc", "clear")]
                 }
-                Prompt::Say => &[
+                Prompt::Say | Prompt::About(_) => &[
                     ("Enter", "send"),
                     ("Alt+Enter", "new line"),
                     ("Esc", "clear"),

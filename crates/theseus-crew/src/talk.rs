@@ -861,6 +861,7 @@ pub(crate) fn brief(
         Some(Ref::Proposal(id)) => {
             out.push_str(&change_note(&ledger.proposal(id).map_err(fail)?));
         }
+        Some(Ref::Task(id)) => out.push_str(&work_note(setup, ledger, id)?),
         _ => {}
     }
     out.push_str(message.text.as_deref().unwrap_or_default());
@@ -887,6 +888,70 @@ fn cut_off(ledger: &Ledger, message: &Talk) -> Result<Option<String>, Failure> {
     Ok(Some(format!(
         "your last answer did not finish: {why}{read}"
     )))
+}
+
+/// The piece of work they are talking about: how it stands, what was agreed and what its crew said.
+fn work_note(setup: &Setup, ledger: &Ledger, id: TaskId) -> Result<String, Failure> {
+    const LAST: usize = 1200;
+    let task = ledger.task(id).map_err(fail)?;
+    let mut out = format!(
+        "[They have {id} \"{}\" open and talk about it. ",
+        task.title
+    );
+    let underway = task.status == TaskStatus::Active;
+    out.push_str(&match task.status {
+        TaskStatus::Active => {
+            let asks = ledger.open_petitions().map_err(fail)?;
+            let mut held = false;
+            for p in &asks {
+                if let Some(run) = ledger.run_of(p.execution).map_err(fail)? {
+                    held |= ledger.run(run).map_err(fail)?.task == id;
+                }
+            }
+            format!("It {}.", going(setup, ledger, id, held)?)
+        }
+        TaskStatus::Proposed => "It has not started.".to_owned(),
+        status => format!("{}.", outcome(ledger, &task, status.as_str())?),
+    });
+    let agreed = ledger.agreed(id).map_err(fail)?.brief;
+    for said in &agreed.said {
+        out.push_str(&format!("\nThey asked for: \"{}\"", said.words));
+    }
+    for added in &agreed.added {
+        out.push_str(&format!("\nAdded to it: \"{added}\""));
+    }
+    if underway && let Some(run) = ledger.runs_of(id).map_err(fail)?.pop() {
+        if let Some(said) = crate::sail::last_words(ledger, run.id) {
+            let said = short(&said, LAST);
+            out.push_str(&format!("\nWhat its crew said last: \"{said}\""));
+        }
+        let files = changed(ledger, id)?;
+        out.push_str(files.trim_start_matches(';'));
+    }
+    if underway {
+        out.push_str(
+            "\nIts crew hears nothing of this and goes on with what was agreed. When they want it \
+             otherwise, say so, and offer what brings it about: to stop it, and the work anew with \
+             what they want in its brief; or further work for when this has ended.",
+        );
+    }
+    out.push_str("]\n");
+    Ok(out)
+}
+
+/// How started work that has not ended goes. `asks`: a question of it is open.
+fn going(setup: &Setup, ledger: &Ledger, id: TaskId, asks: bool) -> Result<&'static str, Failure> {
+    Ok(if asks {
+        "waits for the sovereign's answer"
+    } else if ledger.is_stopped(id).map_err(fail)? {
+        "is being stopped, as the sovereign asked"
+    } else if ledger::held(&setup.db, &id).is_some() {
+        "is being worked on"
+    } else if (ledger.children(id).map_err(fail)?.iter()).any(|c| !finished(c.status)) {
+        "did its own work, and waits for its parts"
+    } else {
+        "has started, but nobody works on it now"
+    })
 }
 
 /// The proposed change they are talking over: where it stands, why, and what it does.
@@ -1033,17 +1098,7 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         out.push("no crew is at work".into());
     }
     for t in active {
-        let how = if held.contains(&t.id) {
-            "waits for the sovereign's answer"
-        } else if ledger.is_stopped(t.id).map_err(fail)? {
-            "is being stopped, as the sovereign asked"
-        } else if ledger::held(&setup.db, &t.id).is_some() {
-            "is being worked on"
-        } else if (ledger.children(t.id).map_err(fail)?.iter()).any(|c| !finished(c.status)) {
-            "did its own work, and waits for its parts"
-        } else {
-            "has started, but nobody works on it now"
-        };
+        let how = going(setup, ledger, t.id, held.contains(&t.id))?;
         out.push(format!("{} \"{}\" {how}", t.id, t.title));
     }
     let parts = ledger.waiting_parts().map_err(fail)?;

@@ -575,6 +575,20 @@ pub(crate) fn report_of(run: &Run) -> Option<(String, String)> {
     ))
 }
 
+/// The last thing the crew of `run` said.
+pub(crate) fn last_words(ledger: &Ledger, run: RunId) -> Option<String> {
+    let entries = ledger.session(run).ok()?;
+    let messages = entries
+        .into_iter()
+        .rev()
+        .filter(|e| e.kind == EntryKind::Message);
+    let mut texts = messages.filter_map(|e| match serde_json::from_value(e.body) {
+        Ok(theseus_ai::Message::Assistant(m)) => Some(m.text().trim().to_owned()),
+        _ => None,
+    });
+    texts.find(|t| !t.is_empty())
+}
+
 /// How a run ended that made no report, to follow "ended": what stopped it, or its last words.
 pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     let stop = run.stop.as_ref();
@@ -586,17 +600,7 @@ pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     if let Some(error) = error {
         return format!("without a report: {error}");
     }
-    let said = ledger.session(run.id).ok().and_then(|entries| {
-        let messages = entries
-            .into_iter()
-            .rev()
-            .filter(|e| e.kind == EntryKind::Message);
-        let mut texts = messages.filter_map(|e| match serde_json::from_value(e.body) {
-            Ok(theseus_ai::Message::Assistant(m)) => Some(m.text().trim().to_owned()),
-            _ => None,
-        });
-        texts.find(|t| !t.is_empty())
-    });
+    let said = last_words(ledger, run.id);
     match said {
         Some(said) => format!(
             "without a report. Its last words: “{}”",

@@ -83,11 +83,13 @@ Caps for every project go in `~/.config/theseus/config.toml`. A project's own fi
 
 ## The bridge
 
-The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it".
+The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it", unless you set it to yolo (below).
 
 - **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands you need most, and typing a letter finds the others; they do the same. `/help all` has every command, view and key.
 - **The card shows what the crew will be told**: your own words, quoted, and apart from them what Theseus adds. If a condition is missing, say so, and Theseus offers the work again; the earlier card closes, so only the newer one can start. Work you have not started is listed under Work, with its buttons. `/why task/N` shows them later.
 - **To have something hold from now on**, say it: "from now on, always commit when you are done". Theseus shows your sentence on a card, and work that starts after you pick "Always" is held to it. Say what should change to replace it, or that it should go to drop it. Your pick is one commit on the branch you are on, and the card says so; where a commit hook may change files, there are two. What holds is what you picked, whatever becomes of its page in `world/always/`: a rule that somebody else wrote there, such as in a project you cloned, holds nothing until you pick it, and Theseus asks you once about each. A line you paste or dictate counts as yours, and the card says that it was pasted; a longer text or one with line breaks, such as a log or a page, never does. Your sentences are pages in the World, under `always/`.
+- **`Tab` goes through Chat, Work, History and Knowledge** (`F1` to `F5` go to one). Each is a list: `Enter` opens a row and `Esc` goes back to it. Work has your goals with the work on each.
+- **See into work** by opening its row: what you asked for, what its crew says and does as it happens, its questions, and what came of it. Type there to talk about that work. Theseus answers; the crew goes on with what was agreed, so a change means stopping it and starting it anew, which Theseus offers.
 - **To drop a goal**, say so, or type `/goal drop <its page>`. Its page stays, and new work no longer serves it.
 - **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
 - **Large work is planned first.** Its card says "it plans the work, and starts what it plans". Parts that serve another goal wait on one card that names them, and so do all parts in ask mode: "Start its 3 parts" starts them with one choice. "Show its parts", or asking what they wait for, names every part with what it does or waits for, such as `after “Read the messages”` or `until a crew is free`.
@@ -120,7 +122,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 
 | Command | What it does |
 |---|---|
-| `theseus tui` | Opens the bridge, as a bare `theseus` on a terminal does: a conversation, its answers drawn as Markdown with the pictures of your project in them, with Goals, Work, History and Knowledge behind it (`Tab`, or `F1` to `F5`). See [The bridge](#the-bridge). |
+| `theseus tui` | Opens the bridge, as a bare `theseus` on a terminal does: a conversation, its answers drawn as Markdown with the pictures of your project in them, with Work, History and Knowledge behind it (`Tab`, or `F1` to `F5`). See [The bridge](#the-bridge). |
 | `theseus fonts` | Shows whether every character Theseus prints has a font here, and what to set in your terminal. `theseus fonts install` adds the missing ones; `set` brings Korean letters closer together and `undo` takes that back. |
 | `theseus say <message>` | One message of the same conversation from the command line, and its answer, also before there is a goal. `--new` begins a new conversation, `--model` picks the model. |
 | `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |

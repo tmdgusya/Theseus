@@ -50,7 +50,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 22] = [
+const MIGRATIONS: [&str; 23] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -73,6 +73,7 @@ const MIGRATIONS: [&str; 22] = [
     include_str!("schema_v20.sql"),
     include_str!("schema_v21.sql"),
     include_str!("schema_v22.sql"),
+    include_str!("schema_v23.sql"),
 ];
 
 #[derive(Debug)]
@@ -688,6 +689,8 @@ impl Ledger {
                 id.0,
                 0,
             ),
+            // not a record one cites
+            Ref::Task(_) => return Ok(None),
             // An entry carries its own dream mark, which already covers everything it cites.
             Ref::Log(id) => (
                 "SELECT CASE dream WHEN 1 THEN 'dream' ELSE 'waking' END FROM logbook
@@ -785,6 +788,7 @@ impl Ledger {
                     },
                 })
             }
+            Ref::Task(_) => return Ok(None),
             Ref::Log(id) => {
                 let e = self
                     .log_entry(id)?

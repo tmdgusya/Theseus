@@ -10,10 +10,23 @@ use super::chat::{Said, bare, lead_to};
 use super::question::rows_of;
 use super::work::stamp;
 use super::*;
+use crate::acts::State;
 use crate::changed::Brief;
 use crate::sea::Standing;
 use crate::session::{Entry, Place, Session, What};
 use crate::steps::{Detail, Step};
+use crate::talk::{self, Reply};
+
+/// The answer to a message is still to come, or being given.
+fn still_answers(said: &talk::What) -> bool {
+    matches!(
+        said,
+        talk::What::Said {
+            reply: Reply::Open(_) | Reply::Waiting,
+            ..
+        }
+    )
+}
 
 /// Most rows the title takes.
 const TITLE: usize = 2;
@@ -145,7 +158,11 @@ impl Tui {
         }
         for i in 0..session.entries.len() {
             // a picture may still be on its way
-            let moves = matches!(&session.entries[i].what, What::Words(t) if t.contains("!["));
+            let moves = match &session.entries[i].what {
+                What::Words(text) => text.contains("!["),
+                What::Asked(said) => still_answers(said),
+                _ => false,
+            };
             if session.entries[i].rows.is_none() || moves {
                 let mut rows = Vec::new();
                 let spots = self.entry_rows(&mut rows, session, &session.entries[i], w, s);
@@ -279,6 +296,11 @@ impl Tui {
                 out.push(bare(s));
                 self.written(out, thread(), text, s.base, w, s);
             }
+            What::Asked(said) => {
+                let crew =
+                    (self.snap.task(session.task)).is_some_and(|t| t.status == TaskStatus::Active);
+                self.asked_here(out, said, e.place.2, crew, w, s);
+            }
             What::Turned(text) => {
                 out.push(bare(s));
                 self.block(out, thread(), text, s.dim, w, s);
@@ -332,6 +354,113 @@ impl Tui {
                 out.push(Said::new(thread(), row));
             }
         }
+    }
+
+    /// What was said about the work, what Theseus answered and what it offers. The buttons stand at
+    /// the foot of the page. `crew`: somebody is at work who does not hear it.
+    fn asked_here(
+        &self,
+        out: &mut Vec<Said>,
+        said: &talk::What,
+        id: i64,
+        crew: bool,
+        w: usize,
+        s: Sty,
+    ) {
+        let talk::What::Said {
+            text,
+            reply,
+            offers,
+            acts,
+            ..
+        } = said
+        else {
+            return;
+        };
+        let thread = || span("│", s.dim);
+        out.push(bare(s));
+        let text = format!("You: {text}");
+        self.block(out, span("●", s.base), &text, s.bold, w, s);
+        if crew {
+            let note = "Theseus answers. The work goes on as it was agreed";
+            out.push(Said::new(thread(), span(fit(note, w), s.dim)));
+        }
+        let (told, now) = match reply {
+            Reply::Given {
+                text,
+                failed,
+                stopped,
+            } => {
+                let end = match failed {
+                    Some(why) => Some(format!("the answer broke off: {why}")),
+                    None => stopped.then(|| "you stopped the answer here".to_owned()),
+                };
+                (text.as_str(), end)
+            }
+            Reply::Open(_) | Reply::Waiting => {
+                let ended = match reply {
+                    Reply::Open(text) => text.as_str(),
+                    _ => "",
+                };
+                match self.speaking.as_ref().filter(|_| self.answers_now(id)) {
+                    Some(now) => {
+                        let heard = now.text.trim();
+                        let doing = match heard.is_empty() && ended.is_empty() {
+                            true => "thinking",
+                            false => "answering",
+                        };
+                        let line = format!("{} {doing}", self.oars());
+                        let longer = heard.len() >= ended.len();
+                        (if longer { heard } else { ended }, Some(line))
+                    }
+                    None => (ended, Some("waits for its answer".to_owned())),
+                }
+            }
+        };
+        if !told.is_empty() {
+            self.written(out, thread(), told, s.base, w, s);
+        }
+        if let Some(line) = now {
+            self.block(out, thread(), &line, s.dim, w, s);
+        }
+        for o in offers {
+            let how = match o.status {
+                TaskStatus::Proposed => "offered",
+                TaskStatus::Active => "you started it",
+                _ => "it has ended",
+            };
+            let line = format!("“{}” · {how}", o.title);
+            self.block(out, span("◇", s.dim), &line, s.base, w, s);
+        }
+        for a in acts {
+            let option = |o: &theseus_ledger::ActOption| o.says.clone();
+            let (which, how) = match &a.state {
+                State::Open => (None, String::new()),
+                State::Passed => (None, " · you were offered something else since".to_owned()),
+                State::Declined => (None, " · you said not now".to_owned()),
+                State::Chosen(n, came) => {
+                    let came = match came {
+                        Some(Ok(said)) if said.is_empty() => " · done".to_owned(),
+                        Some(Ok(said)) => format!(" · {said}"),
+                        Some(Err(why)) => format!(" · ✗ {why}"),
+                        None => " · you chose it".to_owned(),
+                    };
+                    (Some(*n), came)
+                }
+            };
+            let says: Vec<String> = match which.and_then(|n| a.options.get(n)) {
+                Some(o) => vec![option(o)],
+                None => a.options.iter().map(option).collect(),
+            };
+            let line = format!("{}{how}", says.join(" / "));
+            self.block(out, span("◇", s.dim), &line, s.base, w, s);
+        }
+    }
+
+    /// Whether the answer being given is the one to the message `id`.
+    fn answers_now(&self, id: i64) -> bool {
+        let next = self.snap.talk.lines.iter().find(|l| still_answers(&l.what));
+        next.is_some_and(|l| l.id == id)
     }
 
     /// A question that has its answer. One that waits stands at the end of the page.

@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: every view of the bridge is a list that opens ([TUI](architecture/tui.md#views)). Goals and Work are one view. Opened work reads like the talk, goes on live, and its box talks about that work.
+
 - Update: the card of the first goal says what each answer holds for, everything done here or this goal only, and the user can change it ([Genesis](architecture/cultivation-loop.md)). The project is called by its folder's name, and the first goal is a goal under it. One agreement is one commit, verified in it. `spec/Genesis.tla` and `spec/GenesisTalk.tla` pass TLC (34,110 and 174,106 states), 6 new mutations detected.
 
 - Update: `/stop all` means that nothing goes on until the user says so ([Crew Swarm](architecture/crew-swarm.md)): it reaches work that waits for an answer, and what was picked and had not started waits on its card again. And only what was picked goes on after a crash. The model had let both through, for it took any new process to be sent by the user's word. The Ledger now keeps what each dispatch was for, and `spec/Dispatch.tla` has `StopAll` and `NothingUnsaid`. `Dispatch.tla`, `DispatchLevels.tla`, `DispatchParts.tla` and `Parts.tla` pass TLC (662,379, 710,554, 510,404 and 25,020 states), 9 new mutations detected.
