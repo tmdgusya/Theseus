@@ -20,7 +20,7 @@ pub use canon::{
     Approver, Author, Canon, Change, Checked, Error, Kept, LogDate, Pen, Proposal, ProposalId,
     ProposalState, Verifier,
 };
-pub use diff::{DiffLine, diff, diff_text};
+pub use diff::{DiffLine, diff, diff_text, tally};
 pub use history::{Commit, Commits, Diff, Head, History};
 pub use id::{ConceptId, InvalidId, Resolved};
 pub use measure::Measure;

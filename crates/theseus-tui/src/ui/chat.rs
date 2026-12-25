@@ -1023,6 +1023,20 @@ impl Tui {
                         let line = "you stopped it; what it did until then stays";
                         out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                     }
+                    if let Some(changed) = self.changed.of(*task) {
+                        out.push(bare(s));
+                        for (name, note) in &changed.files {
+                            let room = w.saturating_sub(width(note) + 2);
+                            let name = fit(name, room.max(8));
+                            let spans = vec![span(name, s.base), span(format!("  {note}"), s.dim)];
+                            out.push(Said::new(span("│", s.dim), spans));
+                        }
+                        for text in &changed.more {
+                            for row in wrap(text, w) {
+                                out.push(Said::new(span("│", s.dim), span(row, s.dim)));
+                            }
+                        }
+                    }
                     let again = if *stopped {
                         "Start it again"
                     } else {
@@ -1031,6 +1045,7 @@ impl Tui {
                     let choices = [
                         (Choice::Again(*task), again),
                         (Choice::TalkOver(*task), "Talk it over"),
+                        (Choice::Changes(*task), "Show changes"),
                         (Choice::WhyWork(*task), "Why"),
                     ];
                     out.push(self.choices_among(&live, &choices, s));

@@ -11,11 +11,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
-    Brief, EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, ProposalAuthor,
-    Quoted, Ref, TaskId, TaskStatus,
+    Brief, EntryId, Ledger, NewChange, NewLogEntry, NewProposal, NewTask, Orders, Origin,
+    ProposalAuthor, Quoted, Ref, TaskId, TaskStatus,
 };
 use theseus_script::ScriptError;
 
+use crate::folder;
 use crate::quote;
 use crate::registry::Call;
 
@@ -50,12 +51,30 @@ fn at(call: &Call<'_>, path: &str) -> PathBuf {
     }
 }
 
-/// Write to a sibling temp file, then rename: a crash leaves the old file or the new one.
-fn write_atomically(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptError> {
+/// Puts `text` in the file. What it held and what comes are on record first (Changes.tla
+/// `ChangeRecord`); then a sibling temp file is written and renamed, so a crash leaves the old
+/// file or the new one.
+fn write_recorded(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptError> {
     let target = &at(call, path);
     let name = target
         .file_name()
         .ok_or_else(|| type_error(format!("{path} is not a file path")))?;
+    let meta = std::fs::metadata(target);
+    let size = meta.as_ref().map_or(0, |m| m.len());
+    // nothing is read of a pipe or a device, nor all of a file too big to be kept
+    let small = size <= folder::TEXT || size == text.len() as u64;
+    let was = (small && meta.as_ref().is_ok_and(|m| m.is_file())).then(|| std::fs::read(target));
+    let was = was.and_then(Result::ok);
+    let change = NewChange {
+        path: &folder::called(&home(call), Path::new(path)),
+        new: meta.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        was: was.as_deref(),
+        becomes: text,
+        left_out: folder::left_out(target, size, text),
+    };
+    call.ledger
+        .record_change(call.execution.id, call.seq, &change)
+        .map_err(ledger_error)?;
     let tmp = target.with_file_name(format!(
         ".{}.theseus-{}-{}.tmp",
         name.to_string_lossy(),
@@ -64,6 +83,12 @@ fn write_atomically(path: &str, text: &str, call: &Call<'_>) -> Result<(), Scrip
     ));
     std::fs::write(&tmp, text).map_err(|e| io_error(path, e))?;
     std::fs::rename(&tmp, target).map_err(|e| io_error(path, e))
+}
+
+/// The folder its work is in.
+fn home(call: &Call<'_>) -> PathBuf {
+    let here = || std::env::current_dir().unwrap_or_default();
+    call.dir.map_or_else(here, Path::to_path_buf)
 }
 
 pub fn fs_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
@@ -101,7 +126,7 @@ pub fn fs_list(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
 pub fn fs_write(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let path = str_arg(args, 0, "fs.write(path)")?;
     let text = str_arg(args, 1, "fs.write(_, text)")?;
-    write_atomically(path, text, call)?;
+    write_recorded(path, text, call)?;
     Ok(Value::Null)
 }
 
@@ -131,7 +156,7 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
             }
         }
     }
-    write_atomically(path, &text, call)?;
+    write_recorded(path, &text, call)?;
     Ok(Value::Null)
 }
 
@@ -265,6 +290,7 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let began = SystemTime::now();
     let mut child = command.spawn().map_err(|e| io_error("sh", e))?;
     #[cfg(unix)]
     let guard = match Guard::over(child.id()) {
@@ -309,6 +335,11 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         #[cfg(unix)]
         call.background.left.borrow_mut().extend(guard.dismiss());
     }
+    // nobody saw what it changed: the files that changed meanwhile are named (CommandBack)
+    let look = folder::look(call.ledger, &home(call), began);
+    call.ledger
+        .record_look(call.execution.id, call.seq, &look)
+        .map_err(ledger_error)?;
     let code = ended.and_then(|status| status.code());
     let (stdout, stderr) = (stdout.text(), stderr.text());
     if stopped {

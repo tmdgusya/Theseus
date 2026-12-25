@@ -4,7 +4,7 @@ Theseus's core protocols are **spec first** ([Daedalus' Blueprint](../world/phil
 A change lands here before it lands in code, and the implementation follows only after TLC passes.
 
 ```bash
-./spec/check.sh                 # model-check all 22 models (every .cfg). Exit 1 on failure
+./spec/check.sh                 # model-check all 24 models (every .cfg). Exit 1 on failure
 ./spec/trace-check.sh           # replay real runs of the binary against Journal.tla
 ./spec/logbook-trace-check.sh   # ... against Logbook.tla
 ./spec/loop-trace-check.sh      # ... against AgentLoop.tla
@@ -13,9 +13,9 @@ A change lands here before it lands in code, and the implementation follows only
 
 The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
 
-## The 22 models
+## The 24 models
 
-`spec/check.sh` checks one model per `.cfg` file. Eighteen are protocol specs; two of them, `StandingOrder` and `DispatchLevels`, check another one while the sovereign changes the autonomy mode, in a smaller world of their own. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-25.
+`spec/check.sh` checks one model per `.cfg` file. Twenty are protocol specs; two of them, `StandingOrder` and `DispatchLevels`, check another one while the sovereign changes the autonomy mode, in a smaller world of their own. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-25.
 
 | Module | What it formalizes | Key properties | States |
 |---|---|---|---|
@@ -34,6 +34,7 @@ The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get on
 | [ConversationAnswers.tla](ConversationAnswers.tla) | Extends `Conversation` with words typed while a question waits: they are held on a card, and only a pick answers; a yes or no that a program reads takes a picked verdict, never the words (Charter Articles 1, 5) | `AnsweredByAPick`, `WordsDecideNothing`, `WordsAreSettled`, `WordsAreNoVerdict`, `AnswerFinal`, and the invariants of `Conversation` | 15,587 |
 | [ConversationActs.tla](ConversationActs.tla) | Extends `Conversation` with what the bridge can do, offered on a card: it takes effect only after the sovereign chose it, whatever the settings, once at most, and only while it makes sense (Charter Articles 1, 2, 5, 8) | `NothingRunsUnasked`, `DecidedAndRunOnce`, `OutcomeIsTrue`, `ActIsTraced`, `OnlyLiveIsChosen`, `PicksAppendOnly`, `ChoiceComesBack` | 53,060 |
 | [Pictures.tla](Pictures.tla) | Pictures that go with a message: only what the user attached, as it was then, kept in the commit that says the message, sent only to a model that takes pictures, the same bytes on a retry, a fallback and after a crash, and said when a later answer goes without one (Charter Articles 1, 3, 5) | `OnlyWhatWasAttached`, `NeverDroppedSilently`, `CarriedByItsMessage`, `OnlyToSeeing`, `KeptBeforeSent`, `KeptForGood`, `AlwaysSettled` | 3,540 |
+| [Changes.tla](Changes.tla) | What work is said to have changed, in a folder that crews, their commands and the user share: a write is recorded before it is made, with what the file held; files that changed while a command ran are named without saying by whom; crashes, writes that run again (Charter Articles 4, 5) | `OnlyItsOwn`, `NothingIsLost`, `BeforeStoodThere`, `BeforeIsTheStart`, `UnseenIsNamed`, `LooksAnew`, `RecordStays` | 134,769 |
 | [Briefing.tla](Briefing.tla) | What was agreed about work reaches it: the brief on a card, the sovereign's words apart from what Theseus added, told unchanged to every run, after a crash, on another model, in a new try, and to the parts a crew splits off (Charter Articles 1, 2, 3, 5) | `AgreedIsTold`, `OnlyTheirWords`, `PlanIsTold`, `BriefIsFinal` | 1,243,312 |
 | [Canon.tla](Canon.tla) | Canon governance: Proposal, approval, Inscribe, verification, and the steps from a decision in the Ledger to a commit in git (Charter Articles 1, 3, 4, 5) | `SovereignPhilosophy`, `HumanApprovesPhilosophy`, `NoSelfApproval`, `StableIsIndependentlyVerified`, `NoDeletion`, `DeprecationIsFinal`, `OnlyInscribeWrites`, `NoLostUpdate`, `InscribedOnce`, `DecidedOnce`, `VerifiedAsShown`, `PickedOnce`, `OnlyAPickMakesAWay`, `EveryProposalResolved`, `EveryApprovalTold`, `EveryPickVouched` | 95,430 |
 | [CanonCrash.tla](CanonCrash.tla) | Canon with inscribing taken step by step, two crashes between a decision, its commit and the record of it, a rule the sovereign keeps, the sovereign as an author, and the auditor as a verifier | The Canon properties | 38,697 |

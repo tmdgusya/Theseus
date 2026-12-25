@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: a result names the files its work changed, and "Show changes" opens the lines ([Harness Engine](architecture/harness-engine.md#what-work-changed)). The Ledger keeps what a file held and what a call puts there before the call writes. What a command changed nobody sees, so the files that changed while it ran are named, and nobody is said to have done it. `spec/Changes.tla` passes TLC (134,769 states), 4 mutations detected.
+
 - Update: a change to the World is asked about once, and what the user says from now on holds is kept as a rule ([Conversation](architecture/conversation.md#what-holds-from-now-on)). One pick approves a change, and verifies it when it says what the user wants. A rule is their own sentence; every piece of work that starts later is told it. `spec/Canon.tla` and `spec/CanonCrash.tla` pass TLC (95,430 and 38,697 states), 15 mutations detected.
 
 - Update: Theseus answers before there is a World ([Conversation](architecture/conversation.md#before-there-is-a-world)): it reads and changes nothing, the talk is recorded from its first message, and a goal may come out of it by a pick. A folder that is only named `world/` is told from a damaged World by the Ledger and git ([decision](decisions/2026-12-25-world-per-project.md)), and a goal's pages never go among other files. `spec/GenesisTalk.tla` passes TLC (243,950 states), 9 mutations detected.
