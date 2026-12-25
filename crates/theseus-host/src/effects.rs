@@ -821,6 +821,17 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
         Ok(out)
     };
     let (quotes, added) = (list("said")?, list("added")?);
+    let too_long = |size: usize| {
+        type_error(format!(
+            "the brief is {size} characters long, and at most {MAX_BRIEF} fit: keep the conditions and leave the rest out. A quote brings the whole sentence or list it stands in; when that is too long, ask them to say it by itself"
+        ))
+    };
+    let size = |lines: &[String]| lines.iter().map(|l| l.chars().count()).sum::<usize>();
+    // before anything is looked up, however much a script sends
+    let given = size(&quotes) + size(&added);
+    if given > MAX_BRIEF {
+        return Err(too_long(given));
+    }
     let mut said: Vec<quote::Quote> = Vec::new();
     if !quotes.is_empty() {
         if !call.ledger.is_conversation(parent).map_err(ledger_error)? {
@@ -837,7 +848,7 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
                     "brief.said: the person did not say {words:?} in this talk.{near} Copy their words exactly, one piece each, or put it in brief.added as yours"
                 ))
             })?;
-            // One line for each sentence, whole: a part of it may say the opposite.
+            // One line for each sentence or list, whole: a part of it may say the opposite.
             let within = |a: &quote::Quote, b: &quote::Quote| {
                 a.message == b.message && b.at.0 <= a.at.0 && a.at.1 <= b.at.1
             };
@@ -855,12 +866,9 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
             message: q.message,
         })
         .collect();
-    let lines = said.iter().map(|q| &q.words).chain(&added);
-    let size: usize = lines.map(|l| l.chars().count()).sum();
-    if size > MAX_BRIEF {
-        return Err(type_error(format!(
-            "the brief is {size} characters long, and at most {MAX_BRIEF} fit: keep the conditions and leave the rest out. A quote brings the whole sentence it stands in; when that is too long, ask them to say it by itself"
-        )));
+    let all = said.iter().map(|q| q.words.chars().count()).sum::<usize>() + size(&added);
+    if all > MAX_BRIEF {
+        return Err(too_long(all));
     }
     Ok(Brief { said, added })
 }
