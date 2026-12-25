@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ratatui::crossterm::event::KeyCode;
 use serde_json::json;
 use tempfile::TempDir;
 use theseus_genesis::{Event, Genesis, STARTER, Store};
@@ -19,7 +20,7 @@ use theseus_ledger::{
     Verdict,
 };
 
-use super::{Call, Dice, Ship, Walker, seeds, steps, told};
+use super::{Call, Dice, Ship, Step, Walker, press, seeds, steps, told};
 use crate::app::Tui;
 use crate::art::{ColorMode, PALETTES, Renderer};
 use crate::{
@@ -132,6 +133,15 @@ impl Engine {
 fn talk(l: &Ledger) -> TaskId {
     let open = l.conversation().ok().flatten();
     open.unwrap_or_else(|| l.open_conversation("Talk", "world.md").expect("a new talk"))
+}
+
+/// Some texts are higher than a window. Which ones takes no dice, so a walk that was written down
+/// is still the same.
+fn some_long(text: String) -> String {
+    match text.len() % 4 {
+        0 => (0..40).map(|n| format!("{n} {text}\n")).collect(),
+        _ => text,
+    }
 }
 
 fn fail(e: impl std::fmt::Display) -> String {
@@ -643,7 +653,7 @@ impl Crew {
                         line: (*dice.pick(&lines[if look { 2..5 } else { 0..2 }])).into(),
                         button: dice.title(),
                         says: dice.title(),
-                        note: dice.text(),
+                        note: some_long(dice.text()),
                         look,
                         keeps: None,
                     })
@@ -1138,6 +1148,36 @@ fn whatever_happens_some_things_always_hold() {
     let length = number("WALK_STEPS", 40) as usize;
     let taken = seeds(from..from + many, length, &LINES, &boarded);
     println!("{taken} steps of {many} walks");
+}
+
+/// From card to card on small windows, and Enter on each: a walk at random seldom gets there. That
+/// the words were on the screen is checked with every step.
+#[test]
+fn cards_that_come_are_read_before_they_are_picked() {
+    let answers = |dice: &mut Dice| loop {
+        let roll = dice.roll();
+        if Dice::new(roll).below(24) <= 6 {
+            return Step::Ship(roll);
+        }
+    };
+    let from = number("WALK_FROM", 1);
+    for seed in from..from + number("WALK_SEEDS", 4) {
+        let dice = &mut Dice::new(seed);
+        let mut steps = Vec::new();
+        for _ in 0..12 {
+            let (w, h) = *dice.pick(&[(80, 24), (100, 12), (56, 14), (60, 19)]);
+            steps.extend([Step::Size(w, h), Step::Type("What next?".into())]);
+            steps.push(press(KeyCode::Enter));
+            steps.extend((0..4).map(|_| answers(dice)));
+            steps.extend((0..=dice.below(4)).map(|_| press(KeyCode::Right)));
+            steps.extend((0..dice.below(8)).map(|_| press(KeyCode::Enter)));
+            steps.push(press(KeyCode::Esc));
+        }
+        let make = || boarded(seed);
+        if let Err(found) = super::walk(&make, &steps) {
+            panic!("{}", told(seed, &steps, &found));
+        }
+    }
 }
 
 /// Walks the steps in the file `WALK_FILE` on the ship of `WALK_FROM`, and shows the last screen.

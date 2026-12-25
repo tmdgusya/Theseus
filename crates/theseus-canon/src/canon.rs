@@ -1004,7 +1004,10 @@ impl Canon {
     /// What git says about `id`, whatever the repository is set to leave unsaid.
     fn status(&self, id: &ConceptId, more: &[&str]) -> Result<String, Error> {
         let args = ["status", "--porcelain", "--untracked-files=all"];
-        git(self.root(), &[&args[..], more, &["--", id.as_str()]].concat())
+        git(
+            self.root(),
+            &[&args[..], more, &["--", id.as_str()]].concat(),
+        )
     }
 
     /// The file of `id` says what the last commit has. `git status` cannot be asked that: it says

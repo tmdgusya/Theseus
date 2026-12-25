@@ -7,6 +7,7 @@
 //! down to the few steps that matter ([`shortest`]).
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::str::FromStr;
@@ -15,7 +16,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::Position;
+use ratatui::layout::{Position, Rect};
+use ratatui::text::Line;
 use theseus_ledger::disguises;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -412,6 +414,8 @@ pub struct Walker<S> {
     last: Buffer,
     /// Every word the ship heard.
     heard: Vec<String>,
+    /// Every row that was ever on the screen, only its letters and digits.
+    seen: HashSet<String>,
 }
 
 /// What was there before a step.
@@ -427,6 +431,8 @@ struct Before {
     /// ↑ chooses in the first goal, so it brings nothing back.
     chooses: bool,
     cursors: Vec<(&'static str, String)>,
+    /// The rows of the card in the talk whose words Enter would take.
+    takes: Vec<String>,
 }
 
 /// The buffer as text, a line for each row.
@@ -468,6 +474,7 @@ impl<S: Ship> Walker<S> {
             term,
             last: Buffer::default(),
             heard: Vec::new(),
+            seen: HashSet::new(),
         }
     }
 
@@ -484,6 +491,7 @@ impl<S: Ship> Walker<S> {
             drawn = self.term.draw(|f| self.tui.render(f));
         }
         self.last = drawn.expect("a test terminal draws").buffer.clone();
+        self.seen.extend(shown(&self.last).lines().map(letters));
     }
 
     fn small(&self) -> bool {
@@ -562,6 +570,17 @@ impl<S: Ship> Walker<S> {
             means: matches!(tui.chat.pick, Some(Choice::Verdict(_, false))),
             chooses: !tui.goal_choices().is_empty(),
             cursors: self.cursors(),
+            takes: match tui.view {
+                View::Chat => {
+                    let on_screen = |line: &Line| {
+                        let mut row = Buffer::empty(Rect::new(0, 0, 400, 1));
+                        row.set_line(0, 0, line, 400);
+                        shown(&row)
+                    };
+                    tui.chat.taken.iter().map(on_screen).collect()
+                }
+                _ => Vec::new(),
+            },
         }
     }
 
@@ -638,6 +657,14 @@ impl<S: Ship> Walker<S> {
                 !marked.is_empty() && w.starts_with(&marked)
                     || w.is_empty() && !self.marks(&before.frame).is_empty()
             };
+            // nobody can mean words that never were on the screen
+            if let Some(new) = (before.takes.iter()).find(|row| !self.seen.contains(&letters(row)))
+            {
+                return fault(
+                    "decided on words that were not shown",
+                    format!("{what}: {new:?}"),
+                );
+            }
             if !words.iter().any(on_it) {
                 return fault(
                     "decided what was not marked",

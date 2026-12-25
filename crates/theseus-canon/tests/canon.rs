@@ -604,7 +604,10 @@ fn text_that_git_status_hides_is_kept_and_never_written_over() {
     for (rel, hides) in [
         (target, &["update-index", "--assume-unchanged", target][..]),
         (target, &["update-index", "--skip-worktree", target]),
-        ("goals/new.md", &["config", "status.showUntrackedFiles", "no"]),
+        (
+            "goals/new.md",
+            &["config", "status.showUntrackedFiles", "no"],
+        ),
     ] {
         for staged in [false, true] {
             let tmp = tempfile::tempdir().unwrap();

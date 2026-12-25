@@ -384,6 +384,7 @@ impl Tui {
     /// `words` wait on a card for the sovereign's pick.
     pub(crate) fn put_on_card(&mut self, petition: PetitionId, words: &str, meant: bool) {
         self.type_on();
+        self.chat.read.changes(Choice::Send.card());
         self.held = Some(Held {
             petition,
             words: words.to_owned(),
