@@ -1923,6 +1923,9 @@ fn the_card_connects_a_model_and_the_agreement_goes_on_by_itself() {
     assert!(h.screen().contains("Whose model shall I think with?"));
     h.press(KeyCode::Esc);
     assert_eq!(h.first().stage, Stage::Card);
+    // and what was picked before them is picked no more
+    assert!(!h.screen().contains("›  Looks right, connect a model"));
+    h.press(KeyCode::Down);
     assert!(h.screen().contains("›  Looks right, connect a model"));
     to_model(&mut h);
     let mut ready = roster();
@@ -2152,6 +2155,56 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     let s = h.screen();
     assert!(s.contains("░  Every open issue has a label · done"), "{s}");
     assert!(s.contains("│  12 labelled"), "{s}");
+}
+
+/// A pick is for the Enter that follows it. What was picked and then typed over is picked no
+/// more, wherever the words went: to Theseus, onto a card, to a command.
+#[test]
+fn after_a_message_is_sent_nothing_is_picked_and_a_stray_enter_starts_nothing() {
+    for (words, waits) in [
+        ("what does it touch?", true),
+        ("Lovely weather", false),
+        ("Lovely weather", true),
+        ("/dream", false),
+        ("/nonsense", false),
+    ] {
+        for from in [View::Chat, View::Log] {
+            let mut h = if waits { opened } else { at_ease }(120, 50);
+            let talk = Talk::new(&h);
+            let run = talk.answer(talk.say("What needs work?"), "The issues pile up.");
+            talk.offer(run, "c1", "Every open issue has a label");
+            talk.end(run, serde_json::json!({ "reason": "stop" }));
+            h.tui.refresh();
+            h.press(KeyCode::Right);
+            let s = h.screen();
+            assert!(s.contains("Enter do it"), "it is picked:\n{s}");
+            h.go(from);
+            h.keys(words);
+            h.press(KeyCode::Enter);
+            if h.screen().contains("Enter again runs") {
+                h.press(KeyCode::Enter);
+            }
+            h.go(View::Chat);
+            let s = h.screen();
+            assert!(!s.contains("Enter do it"), "{words:?} from {from:?}:\n{s}");
+            let before = h.sent.sent.borrow().clone();
+            h.press(KeyCode::Enter);
+            assert_eq!(*h.sent.sent.borrow(), before, "{words:?} from {from:?}");
+            assert!(!before.iter().any(|s| matches!(s, Sent::Decide(..))));
+        }
+    }
+}
+
+#[test]
+fn a_question_at_the_first_goals_card_leaves_nothing_picked_there_either() {
+    let mut h = Harness::at_card(120, 44);
+    h.press(KeyCode::Right);
+    h.keys("what is a principle?");
+    h.press(KeyCode::Enter);
+    let before = h.first().stage;
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().stage, before, "{}", h.screen());
+    assert!(h.screen().contains("pick with ← → first"), "{}", h.screen());
 }
 
 /// The mode is beside the box on every view, by name and in its own colour; Shift+Tab goes round
