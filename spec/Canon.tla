@@ -23,9 +23,10 @@
 (* files left without a commit (Mend), and finds a commit the Ledger has   *)
 (* not heard of by the mark it carries, so no change is inscribed twice.   *)
 (*                                                                         *)
-(* TLC checks three Proposals here, by crew and Captain, and no crash;      *)
-(* CanonCrash.tla checks two Proposals by any author, and two crashes. The *)
-(* properties are the same.                                                *)
+(* Here TLC checks three Proposals, by crew and Captain, each inscribed in *)
+(* one step (Steps = FALSE). CanonCrash.tla checks the steps and the       *)
+(* crashes between them, with two Proposals by any author, and the auditor *)
+(* as one more verifier. The properties are the same.                      *)
 (*                                                                         *)
 (* The code is stricter than Approve in one way: a Proposal recorded       *)
 (* before bases were kept cannot be approved unless it creates a file,     *)
@@ -36,13 +37,16 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS Concepts,     \* concepts in the model
           Authors,      \* who writes changes: crews, the Captain, and the sovereign in their own
                         \* words (/goal), whose change the Captain approves: no author approves theirs
+          Verifiers,    \* who approves and verifies: the auditor, the Captain, the sovereign
           Phil,         \* the Philosophy (identity layer) concepts among them
+          Steps,        \* whether inscribing takes the steps below, or is one
           MaxProposals, \* bound on exploration
           MaxCrashes    \* bound on exploration
 
 ASSUME Phil \subseteq Concepts /\ Authors \subseteq {"crew", "captain", "human"}
+ASSUME Verifiers \subseteq {"auditor", "captain", "human"}
+ASSUME Steps \in BOOLEAN
 
-Verifiers == {"auditor", "captain", "human"}
 Actors    == Authors \cup Verifiers
 Ops       == {"create", "update", "deprecate"}
 PIds      == 1..MaxProposals
@@ -134,13 +138,10 @@ Write(p) ==
     /\ torn' = p /\ git' = TRUE
     /\ UNCHANGED <<canon, props, nextP, pen, told, crashes>>
 
-\* Inscribe: the commit, the only step that writes to Canon. It needs no pen: a git started before
-\* a crash may still finish after it.
-Inscribe(p) ==
+\* What a commit does to the Canon and to its Proposal: the only thing that writes to Canon
+Commit(p) ==
     LET c == props[p].target
         op == props[p].op IN
-    /\ torn = p /\ git
-    /\ props[p].state = "approved"
     /\ status' = [status EXCEPT ![c] =
                      IF op = "deprecate" THEN "deprecated" ELSE "draft"]
     /\ author' = [author EXCEPT ![c] =
@@ -150,12 +151,25 @@ Inscribe(p) ==
                      IF op = "deprecate" THEN @ ELSE {}]
     /\ rev' = [rev EXCEPT ![c] = @ + 1]
     /\ props' = [props EXCEPT ![p] = Ended(p, "applied")]
+
+\* Inscribe: the commit. It needs no pen: a git started before a crash may still finish after it.
+Inscribe(p) ==
+    /\ torn = p /\ git
+    /\ props[p].state = "approved"
+    /\ Commit(p)
     /\ torn' = 0 /\ git' = FALSE
     /\ UNCHANGED <<nextP, pen, told, crashes>>
 
+\* TakePen, Write, Inscribe and Record as one, for a model without crashes
+InscribeAtOnce(p) ==
+    /\ props[p].state = "approved" /\ Fits(p)
+    /\ Commit(p)
+    /\ told' = [told EXCEPT ![p] = "applied"]
+    /\ UNCHANGED <<nextP, pen, torn, git, crashes>>
+
 \* Conflict: the recheck fails, and the Proposal ends there
 Refuse(p) ==
-    /\ pen = p /\ torn = 0
+    /\ (Steps => pen = p) /\ torn = 0
     /\ props[p].state = "approved" /\ ~Fits(p)
     /\ props' = [props EXCEPT ![p] = Ended(p, "rejected")]
     /\ told' = [told EXCEPT ![p] = "rejected"]
@@ -201,8 +215,10 @@ Verify(c, actor) ==
 
 Decide == \E p \in PIds : \/ \E a \in Verifiers : Approve(p, a)
                           \/ Reject(p)
-Apply  == Abandon \/ \E p \in PIds :
-              TakePen(p) \/ Write(p) \/ Inscribe(p) \/ Refuse(p) \/ Record(p)
+Apply  == IF Steps
+          THEN Abandon \/ \E p \in PIds :
+                   TakePen(p) \/ Write(p) \/ Inscribe(p) \/ Refuse(p) \/ Record(p)
+          ELSE \E p \in PIds : InscribeAtOnce(p) \/ Refuse(p)
 
 Done == /\ nextP = MaxProposals + 1
         /\ \A p \in PIds : props[p].state \in {"applied", "rejected"}
