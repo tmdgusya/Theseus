@@ -208,13 +208,17 @@ fn a_brief_quotes_only_what_the_sovereign_said_in_this_talk() {
     let talk = e.ledger.open_conversation("Talk", "world.md").unwrap();
     let said = e
         .ledger
-        .say(talk, "Use the  median, NOT the average!", None)
+        .say(
+            talk,
+            "Use the  median, NOT the average! Keep the kinds seperate.",
+            None,
+        )
         .unwrap();
     let first = run(&e, talk);
     let code = r#"
         const bad = async (brief: any) => { try { await thread.propose({ title: "x", brief }); return "ran"; } catch (e: any) { return e.message; } };
         const t = await thread.propose({ title: "Count again", brief: {
-          said: ["use the median", "Use the median,", "not the average"], added: [" Into\n report.md ", ""] } });
+          said: ["use the median", "Use the median,", "not the average", "keep the kinds separate"], added: [" Into\n report.md ", ""] } });
         return { t, elsewhere: await bad({ said: ["never push"] }), changed: await bad({ said: ["use the average"] }),
                  shape: await bad(["use the median"]), key: await bad({ says: [] }), long: await bad({ added: ["a".repeat(6001)] }) };
     "#;
@@ -225,6 +229,10 @@ fn a_brief_quotes_only_what_the_sovereign_said_in_this_talk() {
     for (key, says) in [
         ("elsewhere", "did not say \"never push\""),
         ("changed", "did not say \"use the average\""),
+        (
+            "changed",
+            "The nearest they said is \"Use the median, NOT the average!\"",
+        ),
         ("shape", "brief must be"),
         ("key", "brief must be"),
         ("long", "at most 6000 fit"),
@@ -239,7 +247,15 @@ fn a_brief_quotes_only_what_the_sovereign_said_in_this_talk() {
     );
     let agreed = e.ledger.agreed(task).unwrap();
     let words: Vec<_> = agreed.brief.said.iter().map(|q| q.words.as_str()).collect();
-    assert_eq!(words, ["Use the median,", "NOT the average!"]);
+    assert_eq!(
+        words,
+        [
+            "Use the median,",
+            "NOT the average!",
+            "Keep the kinds seperate."
+        ],
+        "as they typed it"
+    );
     assert!(agreed.brief.said.iter().all(|q| q.message == said));
     assert_eq!(agreed.brief.added, ["Into report.md"]);
 

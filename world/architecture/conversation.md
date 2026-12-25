@@ -91,7 +91,7 @@ An earlier conversation is never lost: `/back`, or asking for it, goes back to i
 
 A crew does not hear the talk. It gets the title of its work and a brief: `thread.propose({ title, brief: { said, added } })`.
 
-- **`said` is the user's own words.** The host looks each quote up in what the user said in this conversation. Spaces, case and punctuation aside it has to stand there, or the offer is refused. The Ledger keeps the words as they were typed, out to whole words, and the message they are from.
+- **`said` is the user's own words.** The host looks each quote up in what the user said in this conversation. It has to stand there, spaces, case and punctuation aside. A small slip of spelling in a longer word does not matter ("instead" for the "insted" they typed) when only one passage can be meant. What turns a sentence round never passes for a slip: a number, a "not", an opposite, a Korean ending. Otherwise the offer is refused, and the refusal gives the nearest sentence the user did say. The Ledger keeps the words as the user typed them, out to whole words, and the message they are from.
 - **`added` is what Theseus decided or promised.** The card shows the two apart, before Start.
 - **What the card shows is what the crew is told**, in every run: after a crash, on another model, and when the work is tried again. The lines are in `brief_lines`, append-only. Saying more changes no offer; Theseus offers the work again.
 - **Parts inherit it.** Work that a crew splits off has the brief of the whole. The crew may add to it, and that is told as the crew's. It quotes nobody, because it did not hear the talk.
