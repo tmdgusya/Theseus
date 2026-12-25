@@ -60,3 +60,24 @@ impl AiError {
         }
     }
 }
+
+/// What is wrong in `text`, and on which line, for a file a person wrote. The error's own display
+/// quotes the line, and some messages the value: either may hold a key.
+pub fn toml_flaw(text: &str, e: &toml::de::Error) -> String {
+    let mut why = e.message().replace('\n', ", ");
+    if let Some((from, to)) = why.find("string \"").zip(why.rfind("\", expected"))
+        && from < to
+    {
+        why.replace_range(from + "string".len()..=to, "");
+    }
+    match e.span() {
+        Some(at) => format!("line {}: {why}", line_at(text, at.start)),
+        None => why,
+    }
+}
+
+/// The line, from 1, that holds the byte at `at`.
+pub(crate) fn line_at(text: &str, at: usize) -> usize {
+    let before = &text.as_bytes()[..at.min(text.len())];
+    before.iter().filter(|b| **b == b'\n').count() + 1
+}

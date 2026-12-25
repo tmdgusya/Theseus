@@ -44,6 +44,7 @@ mod pictures;
 mod proposals;
 mod questions;
 mod reader;
+mod record;
 mod roster;
 mod sea;
 mod sheet;
@@ -96,9 +97,10 @@ pub struct Speaking {
 /// How the scripts begin that the engine runs for the role `operator` to write down what the
 /// sovereign decided: what became of a proposal, a goal, a correction. The log shows what they
 /// wrote, and Work leaves them out. Other scripts of that role were run by hand.
-pub const RECORDS: [&str; 3] = [
+pub const RECORDS: [&str; 4] = [
     "// What became of proposal/",
     "// The sovereign set this goal.",
+    "// The sovereign dropped this goal.",
     "// The operator asked on the bridge to correct ",
 ];
 

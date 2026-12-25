@@ -93,7 +93,7 @@ impl Decided {
 
 /// How an approved change fared.
 enum End {
-    Applied(String),
+    Applied,
     /// It no longer fits, for good.
     Refused(String),
     /// Not this time.
@@ -409,20 +409,17 @@ impl Scribe<'_> {
         let but = altered(&engine.ledger, &canon, id).map(|but| format!(". {but}"));
         let but = but.unwrap_or_default();
         let reply = match end {
-            End::Applied(commit) if own && p.op() == "deprecate" => Ok(format!(
-                "The goal is dropped, and new work no longer serves it. Its page stays: {}, commit {}{but}",
-                p.target,
-                short(&commit)
+            End::Applied if own && p.op() == "deprecate" => Ok(format!(
+                "The goal is dropped, and new work no longer serves it. Its page stays: {}{but}",
+                p.target
             )),
-            End::Applied(commit) if own => Ok(format!(
-                "Your goal is set, and new work can serve it. It is in {}, commit {}{but}",
-                p.target,
-                short(&commit)
+            End::Applied if own => Ok(format!(
+                "Your goal is set, and new work can serve it. It is in {}{but}",
+                p.target
             )),
-            End::Applied(commit) => Ok(format!(
-                "The change is approved, and {} is in the World: commit {}{but}",
-                p.target,
-                short(&commit)
+            End::Applied => Ok(format!(
+                "The change is approved, and {} is in the World{but}",
+                p.target
             )),
             End::Refused(why) => Err(format!(
                 "The change to {} was not applied: {why}. Nothing changed, and it is closed; ask for it again if you still want it",
@@ -443,7 +440,7 @@ impl Scribe<'_> {
         }
         let p = ledger.proposal(id).map_err(text)?;
         match &p.inscription {
-            Some((Inscription::Applied { commit }, _)) => return Ok(End::Applied(commit.clone())),
+            Some((Inscription::Applied { .. }, _)) => return Ok(End::Applied),
             Some((Inscription::Refused(why), _)) => return Ok(End::Refused(why.clone())),
             _ => {}
         }
@@ -455,7 +452,7 @@ impl Scribe<'_> {
             };
             ledger.record_inscription(id, &applied).map_err(text)?;
             self.emit("Record", id);
-            Ok(End::Applied(commit))
+            Ok(End::Applied)
         };
         match canon.inscribed(&decision.mark) {
             Ok(Some(commit)) => return record(commit),
@@ -547,12 +544,11 @@ impl Scribe<'_> {
             (_, _, true) => format!("Tried again: {what}"),
             (Verdict::Rejected, ..) => format!("The sovereign rejected {what}"),
             (_, ProposalAuthor::Human, _) => {
-                let did = if p.op() == "deprecate" {
-                    "dropped"
-                } else {
-                    "set"
+                let did = match p.op() {
+                    "deprecate" => "The sovereign dropped a goal: ",
+                    _ => "The sovereign set a goal: ",
                 };
-                format!("The sovereign {did} a goal: {{{id}.target}}")
+                format!("{did}{{{id}.target}}")
             }
             _ => format!("The sovereign approved {what}"),
         };
@@ -666,7 +662,7 @@ fn goal(bundle: &Bundle, words: &str) -> Result<Value, String> {
         .concepts()
         .find(|c| c.is_type("World"))
         .or_else(|| bundle.concepts().find(|c| c.is_vision()))
-        .ok_or("this World has no Vision yet for a goal to serve")?;
+        .ok_or("this project does not say yet what it is for, so a goal has nothing to serve")?;
     let mut name = String::new();
     for word in words
         .split(|c: char| !c.is_alphanumeric())

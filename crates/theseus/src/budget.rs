@@ -10,7 +10,7 @@ use theseus_host::ledger::{
     Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
 };
 
-use crate::config::Config;
+use crate::config::{Config, typed};
 
 /// What the configuration says about spending: the budgets and where they were read, and what
 /// dreams may use of them.
@@ -39,15 +39,14 @@ impl Limits {
 
 /// The `[budget]` table and where it was read. Without one nothing is capped.
 fn read(config: &Config) -> Result<(Budgets, String), String> {
-    let (table, source) = config.read("budget")?;
-    let budgets = match table.get("budget") {
-        Some(b) => b
-            .clone()
-            .try_into::<Budgets>()
-            .map_err(|e| format!("{source}: {e}"))?,
-        None => Budgets::default(),
-    };
-    Ok((budgets, source))
+    /// The configuration, as far as it is read here.
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(default)]
+        budget: Budgets,
+    }
+    let (file, source) = config.parse("budget", typed::<File>)?;
+    Ok((file.budget, source))
 }
 
 /// Where a limit comes from that the user picked on the bridge.
@@ -68,7 +67,7 @@ fn holding(ledger: &Ledger, budgets: Budgets, source: &str) -> Result<(Budgets, 
 
 /// Puts the budgets that hold in force. The ledger keeps every change and where it came from.
 pub fn apply(ledger: &Ledger, config: &Config) -> Result<(), String> {
-    let (budgets, source) = read(config)?;
+    let (budgets, source) = read(config).map_err(crate::config::mend)?;
     let (budgets, source) = holding(ledger, budgets, &source)?;
     ledger
         .set_budgets(&budgets, &source)

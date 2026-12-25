@@ -63,6 +63,8 @@ fast = "local/qwen3"
 
 A provider of yours that needs a key names its variable with `api_key_env`.
 
+If the file has a mistake, Theseus names the file, the line and what is wrong, on its opening screen and under `/models`. It goes on by itself once you mend the line, and never writes over a file it cannot read.
+
 ## Spending limits
 
 There is no limit until you set one. For a day's limit in dollars, say so ("at most 2 dollars a day") and pick it, or type `/budget day 2`; `/budget day none` takes it away. It holds until the file changes. To cap more than that, add a `[budget]` table to `.theseus/config.toml` (beside the Ledger, or pass `--config`). Each cap takes `tokens`, `cost` in USD, or both:
@@ -74,20 +76,20 @@ task = { cost = 5.0 }
 run = { tokens = 400000 }
 ```
 
-Caps for every project go in `~/.config/theseus/config.toml`. A project's own file overrides them key by key. The daily cap counts each project on its own.
+Caps for every project go in `~/.config/theseus/config.toml`. A project's own file overrides them key by key. The daily cap counts each project on its own. Theseus does not open with a mistake in one of these files: it names the file and the line, since going on would mean guessing what it may spend. The bridge shows today's spend above the talk once something is spent or a daily cap is set.
 
 ## The bridge
 
 The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it".
 
-- **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands, which do the same.
+- **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands you need most, and typing a letter finds the others; they do the same. `/help all` has every command, view and key.
 - **The card shows what the crew will be told**: your own words, quoted, and apart from them what Theseus adds. If a condition is missing, say so, and Theseus offers the work again. `/why task/N` shows them later.
 - **To drop a goal**, say so, or type `/goal drop <its page>`. Its page stays, and new work no longer serves it.
 - **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
 - **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.
 - **Stop work** with "Stop it" under it, `/stop task/N` or `/stop all`. What it had done stays, and nothing takes it up again unless you start it again. `Esc` stops only the answer, and what you have read stays.
 - **If Theseus closes while work is under way, that work waits.** It goes on by itself when you open Theseus there again, and a line says which. Work you stopped does not go on.
-- **Read more.** `/read <thing>` reads something Theseus knows, `/history <thing>` shows how it changed, and `/why` tells how work came to be. `/budget` shows today's spend and the limits, `/crew` who does the work.
+- **Read more.** `/read <thing>` reads something Theseus knows, `/history <thing>` shows how it changed, and "Why" under finished work, or `/why`, tells how it came to be. History says "You approved ..." where you decided something; the logbook itself keeps its own words, and `/why proposal/N` names the commit. `/budget` shows today's spend and the limits, `/crew` who does the work.
 - **To send a picture**, drop its file on the terminal, paste it with `Ctrl+V`, or type its path. Position, camera and other metadata are removed before it is sent. If the model takes no pictures, Theseus says so first and offers another connected model that does. A picture goes along with your next 3 messages too, and Theseus says when that begins and ends.
 - **Longer messages.** `Alt+Enter` starts a new line. Pasted text keeps its lines and is never sent by itself.
 - **A World file that cannot be read** is named at the top and left out; Theseus opens without it.
@@ -126,7 +128,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 | `theseus petitions` | Lists the Petitions waiting for you, with the answers each one offers. |
 | `theseus answer <petition> <text>` | Answers a Petition. The decision goes into the logbook, signed `captain`. |
 | `theseus proposals` | Lists the changes to the World that wait for you. |
-| `theseus approve <proposal>` | Writes the change into the World as one git commit. Run it again if it could not be written. |
+| `theseus approve <proposal>` | Writes the change into the World as one git commit, which `theseus why proposal/N` names. Run it again if it could not be written. |
 | `theseus reject <proposal> [reason]` | Turns the change down. Nothing in the World changes. |
 | `theseus resume` | Continues every run that has not ended, that you did not stop and that no other process is working on, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
 | `theseus exec <file>` | Runs a TypeScript file as one execution, outside any run. |

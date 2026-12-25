@@ -137,7 +137,8 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
         Some(p) if catalog.is_some() => return Err(format!("{}: no such catalog", p.display())),
         _ => String::new(),
     };
-    let catalog = Catalog::load(&user).map_err(|e| e.to_string())?;
+    let name = path.map_or_else(String::new, |p| p.display().to_string());
+    let catalog = Catalog::load_from(&name, &user).map_err(flaw)?;
     let model = catalog
         .resolve(spec)
         .map_err(|e| format!("{e}; {}", remedy(spec)))?;
@@ -147,6 +148,14 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
         model: model.clone(),
         turns_hash: None,
     })
+}
+
+/// What is wrong with a catalog, as its reader words it.
+pub fn flaw(e: AiError) -> String {
+    match e {
+        AiError::Config { message } => message,
+        e => e.to_string(),
+    }
 }
 
 /// What helps when no model goes by `name`, on the command line.
