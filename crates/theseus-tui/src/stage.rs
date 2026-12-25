@@ -15,6 +15,7 @@ use crate::connect::Typed;
 use crate::engine::ENGINE;
 use crate::look::LEDGER;
 use crate::meter::{self, Meter};
+use crate::pages::PAGES;
 use crate::screen::{Pace, SLOWEST, Screen, Sent};
 use crate::signals;
 use crate::woke::Woke;
@@ -179,7 +180,7 @@ impl Tui {
             Woke::Event(Event::Paste(text), _) => self.paste(&text),
             Woke::Event(Event::Resize(..), _) => self.touch(),
             Woke::Deaf(e) => return Err(e),
-            Woke::Died(name) if name != LEDGER && name != ENGINE => {
+            Woke::Died(name) if ![LEDGER, ENGINE, PAGES].contains(&name) => {
                 return Err(io::Error::other(format!(
                     "the part of the bridge that is for the {name} broke; open Theseus again"
                 )));
@@ -272,7 +273,11 @@ mod tests {
     use ratatui::crossterm::event::KeyEvent;
     use ratatui::layout::Rect;
     use ratatui::{TerminalOptions, Viewport};
-    use theseus_ledger::{EntryId, Ledger, Mode, PetitionId};
+    use rusqlite::Connection;
+    use theseus_ledger::{
+        EntryId, Ledger, Mode, NewExecution, NewRun, NewTask, Origin, PetitionId, PlankSet, RunId,
+        TaskId, TaskStatus,
+    };
 
     use super::*;
     use crate::ground::Trouble;
@@ -458,6 +463,119 @@ mod tests {
         assert!(waited.is_none());
         assert!(!engine.frames.lock().unwrap().is_empty(), "it drew then");
         assert!(tui.dirty);
+    }
+
+    /// Work with `steps` steps, in the ledger of `dir`, and its run.
+    fn work(dir: &Path, steps: usize) -> (TaskId, RunId) {
+        let l = Ledger::open(&dir.join("ledger.sqlite")).unwrap();
+        let task = NewTask {
+            title: "Tidy the export".into(),
+            serves: "goals/hygiene.md".into(),
+            status: TaskStatus::Active,
+            parent: None,
+            created_by: None,
+        };
+        let task = l.create_task(&task).unwrap();
+        let run = NewRun {
+            task,
+            origin: Origin::Waking,
+            role: "shipwright".into(),
+            model: "deep".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        };
+        let run = l.create_run(&run).unwrap();
+        (0..steps).for_each(|n| self::steps(dir, run, n));
+        (task, run)
+    }
+
+    /// The crew of `run` begins its `n`th step.
+    fn steps(dir: &Path, run: RunId, n: usize) {
+        let l = Ledger::open(&dir.join("ledger.sqlite")).unwrap();
+        let script = NewExecution {
+            run_id: None,
+            code: "tidy".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "shipwright".into(),
+            model: None,
+        };
+        l.create_call_execution(run, &format!("c{n}"), &script)
+            .unwrap();
+    }
+
+    /// Takes in what the threads say until `done`.
+    fn hears(tui: &mut Tui, done: impl Fn(&Tui) -> bool) {
+        let until = Instant::now() + LONG * 25;
+        while !done(tui) {
+            let news = tui.meanwhile(Some(until), |w| !w.is_key());
+            tui.hear_of(news.expect("it comes in time"));
+        }
+    }
+
+    #[test]
+    fn the_screen_goes_on_while_a_page_is_read_and_the_next_keys_are_for_that_page() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, told) = staged(dir.path(), &engine);
+        let (task, _) = work(dir.path(), 3);
+        tui.refresh();
+        engine.frames.lock().unwrap().clear();
+        // whoever reads pages is at another one, until what was typed is on screen
+        let frames = engine.frames.clone();
+        let busy = move |_: Option<&Connection>| {
+            let since = Instant::now();
+            while !frames.lock().unwrap().contains('~') && since.elapsed() < LONG * 25 {
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        tui.read_aside(busy, |_, ()| {});
+        types(&told, "~\n");
+        tui.open_work(task);
+        assert!(engine.frames.lock().unwrap().contains('~'));
+        assert_eq!(tui.work_open(), Some(task));
+        let next = || tui.stage.as_mut().unwrap().first();
+        let keys = std::iter::from_fn(next).filter(Woke::is_key).count();
+        assert_eq!(keys, 2, "they wait for the page");
+    }
+
+    #[test]
+    fn an_open_page_reads_on_and_back_beside_the_rest() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let (task, run) = work(dir.path(), 300);
+        tui.refresh();
+        tui.open_work(task);
+        let entries = move |tui: &Tui| tui.sessions[&task].entries.len() - 1;
+        let had = entries(&tui);
+        assert!(had < 300, "the newest first: {had}");
+        steps(dir.path(), run, 300);
+        hears(&mut tui, |tui| entries(tui) == had + 1);
+        let up = KeyEvent::from(KeyCode::Home);
+        while entries(&tui) < 301 {
+            let had = entries(&tui);
+            assert!(tui.session_key(task, up));
+            hears(&mut tui, |tui| entries(tui) > had);
+        }
+        let places = tui.sessions[&task].entries.iter().map(|e| &e.place);
+        assert!(places.is_sorted_by(|a, b| a < b), "in order, and each once");
+    }
+
+    #[test]
+    fn a_page_opens_after_the_thread_that_reads_them_broke() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let (task, run) = work(dir.path(), 3);
+        tui.refresh();
+        tui.open_work(task);
+        let read: Option<()> = tui.read_now(|_| panic!("as it was told to"));
+        assert!(read.is_none());
+        hears(&mut tui, |tui| tui.pages.is_none());
+        steps(dir.path(), run, 3);
+        hears(&mut tui, |tui| tui.sessions[&task].entries.len() == 5);
+        tui.sheet_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(tui.work_open(), None);
+        tui.open_work(task);
+        assert_eq!(tui.work_open(), Some(task));
     }
 
     #[test]

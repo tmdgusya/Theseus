@@ -33,6 +33,7 @@ use crate::ground::Ground;
 use crate::look::{Aside as LooksAside, Eyes, LEDGER, Look as Seen, Print, fingerprint, load};
 use crate::model::{self, Item, WatchGroup, WorldRow};
 use crate::opener::Opener;
+use crate::pages::{PAGES, Pages};
 use crate::pictures::{Look, Pictures};
 use crate::proposals::{Pick, ProposalSel};
 use crate::questions::Held;
@@ -544,6 +545,8 @@ pub struct Tui {
     pub(crate) sheets: Sheets,
     /// The pieces of work among the open pages.
     pub(crate) sessions: BTreeMap<TaskId, Session>,
+    /// Who reads what they show; `None`: this thread.
+    pub(crate) pages: Option<Pages>,
     /// What each piece of work is at now, and since when.
     pub(crate) doing: BTreeMap<TaskId, (String, i64)>,
 
@@ -683,6 +686,7 @@ impl Tui {
             git: Git::new(opts.world.clone()),
             sheets: Sheets::default(),
             sessions: BTreeMap::new(),
+            pages: None,
             doing: BTreeMap::new(),
             world_root: opts.world,
             bundle,
@@ -1018,6 +1022,7 @@ impl Tui {
             world,
             self.reader.path(),
         );
+        self.pages = Some(Pages::new(self.reader.path(), told.clone())?);
         self.looks = Looks::Aside(LooksAside::new(eyes, told)?);
         Ok(())
     }
@@ -1225,7 +1230,14 @@ impl Tui {
                 self.bridge.hears(*round);
                 self.outside(Tui::hear_engine);
             }
+            Woke::Page(read) => self.outside(read),
             Woke::Died(LEDGER) => self.blind(),
+            Woke::Died(PAGES) => {
+                // from now on they are read here, which is slower and no worse
+                self.pages = None;
+                self.sessions.values_mut().for_each(Session::forget);
+                self.read_on();
+            }
             Woke::Died(ENGINE) => {
                 self.bridge.broke();
                 self.hear(Err(BROKE.into()));

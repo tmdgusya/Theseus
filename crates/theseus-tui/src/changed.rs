@@ -338,10 +338,13 @@ impl Tui {
     }
 
     /// The page of what `task` changed. `None`: nothing is on record.
-    pub(crate) fn changes_page(&self, task: TaskId) -> Result<Option<Page>, String> {
-        let conn = self.reader.conn().ok_or("nothing is on record yet")?;
-        let changes = changes_of(conn, task).map_err(|e| e.to_string())?;
-        let seen = page(&changes, folder(conn, task).as_ref());
+    pub(crate) fn changes_page(&mut self, task: TaskId) -> Result<Option<Page>, String> {
+        let seen = self.read_now(move |conn| {
+            let conn = conn.ok_or("nothing is on record yet")?;
+            let changes = changes_of(conn, task).map_err(|e| e.to_string())?;
+            Ok::<_, String>(page(&changes, folder(conn, task).as_ref()))
+        });
+        let seen = seen.ok_or("it could not be read")??;
         let empty = seen.files.is_empty() && seen.unseen.is_empty();
         Ok((!empty).then_some(Page::Changes { task, seen }))
     }

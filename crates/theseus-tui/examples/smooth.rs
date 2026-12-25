@@ -230,7 +230,8 @@ struct Crews {
 }
 
 impl Crews {
-    fn begin(db: &Path, n: usize) -> Result<Vec<Crew>> {
+    /// `n` of them, each of which has taken `steps` steps already.
+    fn begin(db: &Path, n: usize, steps: usize) -> Result<Vec<Crew>> {
         let l = Ledger::open(db)?;
         (0..n)
             .map(|n| {
@@ -243,7 +244,15 @@ impl Crews {
                 })?;
                 let hold =
                     Hold::take(db, &task)?.map_err(|who| format!("{task} is held by {who}"))?;
-                Ok((task, l.create_run(&run(task, "shipwright"))?, hold))
+                let run = l.create_run(&run(task, "shipwright"))?;
+                for k in 0..steps {
+                    let e =
+                        l.create_call_execution(run, &format!("s{k}"), &execution("shipwright"))?;
+                    call(&l, e, 1, "sh")?;
+                    entry(&l, e, 2, k)?;
+                    l.finish(e, Status::Done, &json!({"completion": {"return": k}}))?;
+                }
+                Ok((task, run, hold))
             })
             .collect()
     }
@@ -426,6 +435,8 @@ struct Play {
     messages: usize,
     executions: usize,
     crews: usize,
+    /// How many steps each crew has taken before.
+    steps: usize,
     pictures: bool,
     act: fn(&mut Stage, Duration) -> Result<()>,
 }
@@ -541,7 +552,7 @@ impl Stage {
         }
         let held = match play.crews {
             0 => Vec::new(),
-            n => Crews::begin(&db, n)?,
+            n => Crews::begin(&db, n, play.steps)?,
         };
 
         let pty = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
@@ -696,6 +707,20 @@ fn views(s: &mut Stage, most: Duration) -> Result<()> {
     )
 }
 
+/// Opens the page of a crew at work, reads in it, and goes back, again and again.
+fn reading(s: &mut Stage, most: Duration) -> Result<()> {
+    s.hold(&["\x1bOR", DOWN], 12, Duration::from_millis(160))?;
+    let until = Instant::now() + most;
+    while Instant::now() < until {
+        s.press("\r")?;
+        thread::sleep(Duration::from_millis(400));
+        s.hold(&[PAGE_UP], 25, Duration::from_millis(1000))?;
+        s.press("\x1b")?;
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 fn resizing(s: &mut Stage, most: Duration) -> Result<()> {
     let (w, h) = s.size;
     let until = Instant::now() + most;
@@ -758,6 +783,7 @@ fn plays() -> Vec<(&'static str, Play)> {
         messages,
         executions,
         crews,
+        steps: 0,
         pictures: false,
         act,
     };
@@ -780,6 +806,13 @@ fn plays() -> Vec<(&'static str, Play)> {
         ("streaming-long", play(300, 400, 0, long_answer)),
         ("asking", play(300, 400, 0, asking)),
         ("asking-crews", play(3000, 8000, 4, asking)),
+        (
+            "work",
+            Play {
+                steps: 500,
+                ..play(300, 8000, 4, reading)
+            },
+        ),
         ("resizing", play(3000, 400, 0, resizing)),
         (
             "pictures",

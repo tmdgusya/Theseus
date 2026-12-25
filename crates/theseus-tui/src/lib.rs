@@ -47,6 +47,7 @@ mod meter;
 mod mode;
 mod model;
 mod opener;
+mod pages;
 mod parts;
 mod pictures;
 mod proposals;
