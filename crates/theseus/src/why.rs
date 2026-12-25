@@ -410,6 +410,17 @@ impl Why<'_> {
                 ),
             );
         }
+        if let Some(at) = self.ledger.stopped(task.id).map_err(err)? {
+            self.field(depth, "stopped", format!("by the sovereign · {at}"));
+        }
+        if let Some(of) = self.ledger.tries(task.id).map_err(err)? {
+            let t = self.ledger.task(of).map_err(err)?;
+            let text = format!(
+                "{of} {:?} · {} · once more, at your word",
+                t.title, t.status
+            );
+            self.field(depth, "tries", text);
+        }
         let children = self.ledger.children(task.id).map_err(err)?;
         if !children.is_empty() {
             let mut lines = Vec::new();

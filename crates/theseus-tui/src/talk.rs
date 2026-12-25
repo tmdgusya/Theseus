@@ -193,6 +193,21 @@ fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
     let title = conn.query_row("SELECT title FROM tasks WHERE id = ?1", [task], |r| {
         r.get(0)
     })?;
+    Ok(What::Ended {
+        task: TaskId(task),
+        title,
+        status,
+        stopped,
+        again,
+        report: match stopped {
+            true => None,
+            false => report(conn, task)?,
+        },
+    })
+}
+
+/// What the crew that worked on `task` last said about it, or why it stopped without a word.
+pub(crate) fn report(conn: &Connection, task: i64) -> rusqlite::Result<Option<String>> {
     let stop: Option<Option<String>> = conn
         .query_row(
             "SELECT stop FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
@@ -201,19 +216,12 @@ fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
         )
         .optional()?;
     let stop = json(0, stop.flatten())?;
-    Ok(What::Ended {
-        task: TaskId(task),
-        title,
-        status,
-        stopped,
-        again,
-        report: stop.filter(|_| !stopped).and_then(|s| {
-            s.pointer("/value/report/summary")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .or_else(|| failure(&s))
-        }),
-    })
+    Ok(stop.and_then(|s| {
+        s.pointer("/value/report/summary")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| failure(&s))
+    }))
 }
 
 /// The runs of a reply: the first, and its retries down the model chain.

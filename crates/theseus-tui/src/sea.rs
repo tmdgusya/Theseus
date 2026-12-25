@@ -10,6 +10,7 @@ use theseus_ledger::{ExecutionId, Origin, Status, TaskId, TaskStatus, answering,
 
 use crate::app::{Choice, Tui};
 use crate::reader::{Exec, Snapshot};
+use crate::story;
 use crate::talk::What;
 
 /// Work changes hands between a click and the crew that takes it up: only what nobody has for
@@ -145,10 +146,9 @@ impl Tui {
     /// `e` ended because the sovereign stopped its work: no failure to act on.
     pub(crate) fn was_stopped(&self, e: &Exec) -> bool {
         let task = self.snap.exec_task.get(&e.id);
-        let aborted = || Some(e.outcome.as_ref()?.pointer("/error/name")? == "Aborted");
         e.status == Status::Failed
             && task.is_some_and(|t| self.snap.stops.contains(t))
-            && aborted() == Some(true)
+            && story::aborted(e)
     }
 
     /// Where `task`, which is under way as far as the ledger knows, stands.
