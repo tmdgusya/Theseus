@@ -5304,8 +5304,7 @@ fn a_key_never_shows_in_debug_output() {
 /// choice that could not be kept, and goes on by itself once it is mended.
 #[test]
 fn a_file_of_models_that_cannot_be_read_is_named_with_its_line() {
-    let why =
-        "/home/me/.config/theseus/models.toml, line 9: invalid type: sequence, expected a string";
+    let why = "/home/me/.config/theseus/models.toml, line 9, column 8: `deep` takes text in quotes";
     for blocked in [Some(NO_MODEL.to_owned()), None] {
         for (w, ht) in [(40, 14), (80, 24), (200, 60)] {
             let broken = Roster {
@@ -5351,6 +5350,66 @@ fn a_file_of_models_that_cannot_be_read_is_named_with_its_line() {
             assert!(mended, "{w}x{ht}:\n{s}");
         }
     }
+}
+
+/// What waited while the file could not be read goes on by itself once it is mended.
+#[test]
+fn a_message_that_waited_for_a_mended_file_is_sent() {
+    let mut ready = roster();
+    ready.blocked = None;
+    ready.aliases[0].model = Some("gone/g".into());
+    let broken = Roster {
+        aliases: roster().aliases,
+        blocked: Some("models.toml, line 9".into()),
+        unread: Some("models.toml, line 9: `deep` takes text in quotes".into()),
+        ..Roster::default()
+    };
+    let waiting = |broken: &Roster| {
+        let mut h = knows(80, 24, broken.clone());
+        *h.sent.refuses.borrow_mut() = Some("it cannot be read".into());
+        h.keys("Sort the notes");
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert!(s.contains("goes out once the file is mended"), "{s}");
+        *h.sent.refuses.borrow_mut() = None;
+        h.sent();
+        h
+    };
+    let becomes = |h: &mut Harness, roster: &Roster| {
+        *h.sent.roster.borrow_mut() = Some(roster.clone());
+        h.tui.refresh();
+    };
+    let sends = |h: &Harness| h.sent() == [Sent::Submit("Sort the notes".into())];
+
+    let mut h = waiting(&broken);
+    becomes(&mut h, &ready);
+    assert!(sends(&h), "{}", h.screen());
+    assert!(
+        !h.screen().contains("Which one gets a model"),
+        "{}",
+        h.screen()
+    );
+    // left before that, it stays in the box
+    let mut h = waiting(&broken);
+    h.press(KeyCode::Esc);
+    becomes(&mut h, &ready);
+    assert!(h.sent().is_empty());
+    assert!(h.screen().contains("› Sort the notes"), "{}", h.screen());
+    // mended, and no model in it: it waits for one to be chosen
+    let mut h = waiting(&broken);
+    becomes(&mut h, &roster());
+    assert!(h.sent().is_empty());
+    assert!(h.screen().contains("Whose model shall I think with?"));
+    h.press(KeyCode::Down); // the first provider is gone
+    h.press(KeyCode::Enter);
+    *h.sent.roster.borrow_mut() = Some(ready.clone());
+    h.press(KeyCode::Enter);
+    let sent = h.sent();
+    assert_eq!(
+        sent.last(),
+        Some(&Sent::Submit("Sort the notes".into())),
+        "{sent:?}"
+    );
 }
 
 #[test]

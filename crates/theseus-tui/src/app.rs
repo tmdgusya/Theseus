@@ -496,6 +496,8 @@ pub struct Tui {
     pub(crate) connect: Connect,
     /// `/models` opened because no model could take what is in the box: it is sent once one can.
     unsent: bool,
+    /// The file of models could not be read, and now it can.
+    mended: bool,
     pub(crate) pictures: Pictures,
 }
 
@@ -584,6 +586,7 @@ impl Tui {
             searched: Vec::new(),
             connect: Connect::new(),
             unsent: false,
+            mended: false,
             pictures,
         };
         tui.refresh();
@@ -811,6 +814,7 @@ impl Tui {
     fn listen(&mut self) {
         if let Some(roster) = self.bridge.roster() {
             self.searched = roster.models.iter().map(Model::searched).collect();
+            self.mended |= self.unread().is_some() && roster.unread.is_none();
             self.roster = Some(roster);
             self.provider_first();
             self.dirty = true;
@@ -819,6 +823,28 @@ impl Tui {
             self.drive(Did::Heard(job, heard));
             self.dirty = true;
         }
+    }
+
+    /// The file of models can be read again: what waited for that goes on, a message or an
+    /// agreement. Where no model can be called yet, `/models` stays open and it waits for that.
+    fn go_on_mended(&mut self) {
+        if !std::mem::take(&mut self.mended) || self.blocked().is_some() {
+            return;
+        }
+        let agreeing = self
+            .first_goal
+            .as_ref()
+            .is_some_and(|f| f.agreeing.is_some());
+        // `/models` lay open to say what was wrong; a step further on it is being used
+        if !(self.unsent || agreeing) || self.connect.step != Step::Aliases {
+            return;
+        }
+        self.drive(Did::Cancel);
+        self.notice = None;
+        if std::mem::take(&mut self.unsent) {
+            self.submit();
+        }
+        self.connected(true);
     }
 
     /// Takes what git's threads have read.
@@ -914,6 +940,7 @@ impl Tui {
             self.dirty = true;
         }
         self.listen();
+        self.go_on_mended();
         self.hear_fonts();
         if self.motion {
             let before = self.fresh.len();
@@ -1787,7 +1814,9 @@ impl Tui {
                 self.connect_one();
                 self.unsent = true;
                 let kept = match self.unread() {
-                    Some(_) => "Your message waits in the box until you quit",
+                    Some(_) => {
+                        "Your message waits until you quit, and goes out once the file is mended"
+                    }
                     None => {
                         "Your message waits until you quit, and goes out once a model is connected"
                     }
