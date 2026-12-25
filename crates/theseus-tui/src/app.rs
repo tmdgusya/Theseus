@@ -2103,7 +2103,7 @@ impl Tui {
     /// Clears the box, until the next key with a way back.
     fn wipe(&mut self) {
         // where ↑ chooses, it does only that: Enter would send what came back
-        let chooses = !self.goal_choices().is_empty();
+        let chooses = self.view == View::Chat && !self.goal_choices().is_empty();
         let wiped = std::mem::take(&mut self.console.line).text;
         self.command = 0;
         if !wiped.trim().is_empty() {

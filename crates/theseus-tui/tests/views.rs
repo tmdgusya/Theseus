@@ -2057,6 +2057,96 @@ fn an_answer_sent_before_the_question_shows_waits_under_it() {
     assert_eq!(h.first().asking(), Some(Line::Who));
 }
 
+/// The first goal lives in Chat. A line about it that was typed on another view did its work
+/// there unseen: the view stayed as it was, and its box spoke of choices it did not have.
+#[test]
+fn what_is_typed_on_another_view_goes_to_the_first_goal_in_chat() {
+    let away = |h: &mut Harness, view: View, hint: &str| {
+        h.go(view);
+        let s = h.screen();
+        assert!(s.contains(hint) && !s.contains("to choose"), "{s}");
+    };
+    let waits = "A question waits for you in Chat";
+    for view in [View::Deck, View::Log, View::World] {
+        for mut h in [blank(80, 24), unconnected(80, 24)] {
+            away(&mut h, view, "Type your first goal");
+            h.say("Build a till");
+            let s = h.screen();
+            assert!(s.contains("Is this your first goal?"), "{s}");
+        }
+        // typed on, from there again
+        let mut h = blank(80, 24);
+        h.say("Build a till");
+        away(&mut h, view, waits);
+        h.say("for a small shop");
+        let s = h.screen();
+        assert!(s.contains("Start with “for a small shop”"), "{s}");
+        away(&mut h, view, "Type a message");
+
+        // an answer waits under its question, which was not on screen
+        let mut h = blank(80, 24);
+        h.goal("Build a till");
+        away(&mut h, view, waits);
+        h.say("my regulars");
+        let s = h.screen();
+        assert!(s.contains("Who is it for?"), "{s}");
+        assert!(s.contains("Enter picks “It is my answer”"), "{s}");
+        assert_eq!(h.first().asking(), Some(Line::Who));
+        // and what came before it is not lost when another follows from there
+        h.go(view);
+        h.say("the neighbours");
+        assert!(h.screen().contains("●  my regulars"));
+        h.glance();
+        h.press(KeyCode::Enter);
+        assert_eq!(h.first().who.text(), Some("the neighbours"));
+        // a choice by its name is no answer
+        h.go(view);
+        h.say("skip");
+        assert!(h.screen().contains("What must it keep to"));
+        assert_eq!(h.first().asking(), Some(Line::Rule));
+        // and a question back is a question
+        h.go(view);
+        h.say("why do you ask?");
+        assert!(h.screen().contains("What must it keep to"));
+        assert_eq!(h.sent().last(), Some(&Sent::Talk("why do you ask?".into())));
+
+        // words about the card
+        let mut h = Harness::at_card(80, 40);
+        away(&mut h, view, "What I understood waits for you in Chat");
+        h.say("Only for the shop");
+        let s = h.screen();
+        assert!(
+            s.contains("Only for the shop") && s.contains("None, just talking"),
+            "{s}"
+        );
+    }
+}
+
+/// A question that comes while another view is open is marked on the tab of Chat.
+#[test]
+fn a_question_that_comes_on_another_view_is_marked_on_chat() {
+    let mut h = blank(80, 24);
+    h.goal("Build a till");
+    h.go(View::Deck);
+    assert!(!h.screen().contains("Chat •"));
+    // answered on another screen, and the next one waits here
+    let store = Store::open(&h.fx.ledger).unwrap();
+    let answer = Event::Answered {
+        question: Line::Who,
+        text: Some("me".into()),
+    };
+    store.append(&answer).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Chat •"), "{s}");
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(
+        !s.contains("Chat •") && s.contains("What gets better"),
+        "{s}"
+    );
+}
+
 /// Nothing that was typed on the way to a goal is lost.
 #[test]
 fn what_was_said_before_the_goal_stays() {
@@ -7521,5 +7611,22 @@ fn work_says_what_a_goal_aims_for_and_how_it_ended() {
         h.press(KeyCode::Enter);
         let s = h.screen();
         assert!(s.contains("for the next days · under way"), "{s}");
+        // Knowledge says the same of a page that nobody vouched for
+        for page in ["a-pears.md", "b-plums.md"] {
+            let page = h.fx.world.join("goals").join(page);
+            let text = std::fs::read_to_string(&page).unwrap();
+            std::fs::write(&page, text.replace("status: stable", "status: draft")).unwrap();
+        }
+        h.tui.refresh();
+        h.go(View::World);
+        let mut told = String::new();
+        for _ in 0..40 {
+            told.push_str(&h.screen());
+            h.press(KeyCode::Down);
+        }
+        for (title, word) in [("Pears are sold", "reached"), ("Plums are sold", "dropped")] {
+            let row = told.lines().find(|l| l.contains(title)).unwrap_or_default();
+            assert!(row.contains(word) && !row.contains("draft"), "{row}");
+        }
     }
 }
