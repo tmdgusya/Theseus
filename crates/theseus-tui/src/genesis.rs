@@ -9,7 +9,7 @@ use theseus_genesis::{
     Answer, Asks, Event, Genesis, Line, STARTER, Ship, Stage, asks, place, planks,
 };
 
-use crate::app::{CAST_OFF, Prompt, Speaker, Tui};
+use crate::app::{CAST_OFF, Prompt, Speaker, Tui, View};
 use crate::connect::Typed;
 use crate::opener::Opener;
 use crate::questions::agrees;
@@ -425,7 +425,9 @@ impl Tui {
         })
     }
 
+    /// Something of the first goal changed in the conversation, whose tab says so from elsewhere.
     fn dirty(&mut self) {
+        self.unread |= self.view != View::Chat;
         self.touch();
     }
 
@@ -496,6 +498,9 @@ impl Tui {
     }
 
     pub(crate) fn first_goal_hint(&self) -> Option<&'static str> {
+        if self.view != View::Chat {
+            return self.first_goal_elsewhere();
+        }
         if let Some(o) = &self.opener {
             return Some(match o.offered {
                 true => "Type a message, or ↑ ↓ to choose",
@@ -513,6 +518,24 @@ impl Tui {
                 Some("↑ ↓ to choose, or type a message")
             }
             Stage::Card => Some("↑ a line to change it · ↓ to agree"),
+            _ => None,
+        }
+    }
+
+    /// What the box says on another view, where nothing of the first goal is there to choose.
+    fn first_goal_elsewhere(&self) -> Option<&'static str> {
+        if let Some(o) = &self.opener {
+            return Some(match o.offered {
+                true => "Type a message",
+                false => "A question waits for you in Chat",
+            });
+        }
+        let f = self.first_goal.as_ref()?;
+        match f.g.stage {
+            _ if f.g.is_over() => None,
+            _ if f.holds() => Some("Type a message"),
+            Stage::Asking => Some("A question waits for you in Chat"),
+            Stage::Card => Some("What I understood waits for you in Chat"),
             _ => None,
         }
     }
@@ -831,10 +854,14 @@ impl Tui {
         let Some(f) = self.first_goal.as_ref().filter(|f| !f.g.is_over()) else {
             return false;
         };
-        if f.holds() {
+        let held = f.holds();
+        // what it asks is in the conversation, and so is what comes of the line
+        let elsewhere = self.view != View::Chat;
+        self.go(View::Chat);
+        if held {
             // sent before the question was on screen, which comes now
             self.release();
-            if asks(text) != Asks::Yes && self.answers_early(text) {
+            if asks(text) != Asks::Yes && self.answers_unseen(text) {
                 return true;
             }
         }
@@ -845,6 +872,9 @@ impl Tui {
         let earlier = self.first_goal.as_mut().and_then(|f| f.doubt.take());
         if let Some(earlier) = earlier {
             self.aside(Speaker::You, earlier);
+        }
+        if elsewhere && asks(text) != Asks::Yes && self.answers_unseen(text) {
+            return true;
         }
         let Some(f) = &mut self.first_goal else {
             return true;
@@ -904,9 +934,10 @@ impl Tui {
         true
     }
 
-    /// `text` was sent before the question it may answer could be read. It waits under the
-    /// question, lit, for one more Enter. `false`: no question is open.
-    fn answers_early(&mut self, text: &str) -> bool {
+    /// `text` was sent while the question it may answer was not on screen: too early, or from
+    /// another view. It waits under the question, lit, for one more Enter. `false`: no question
+    /// is open.
+    fn answers_unseen(&mut self, text: &str) -> bool {
         let Some(f) = &mut self.first_goal else {
             return false;
         };
@@ -918,7 +949,7 @@ impl Tui {
         self.clear_box();
         self.chat.top = None;
         self.notice = Some((
-            format!("The question came after your words · Enter picks “{MEANT}”"),
+            format!("Your words wait under the question · Enter picks “{MEANT}”"),
             false,
         ));
         true

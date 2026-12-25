@@ -1582,6 +1582,7 @@ fn needs(n: usize) -> &'static str {
 /// What a list says about a concept that is not settled.
 fn concept_word(c: &Concept) -> &'static str {
     match c.status {
+        _ if let Some(over) = why::over(c) => over,
         Some(theseus_canon::Status::Draft) => "draft",
         Some(theseus_canon::Status::Deprecated) => "no longer holds",
         _ => "",
@@ -1600,9 +1601,10 @@ fn goal_stands(c: &Concept) -> Option<String> {
     Some(format!("{reach}{}", why::over(c).unwrap_or("under way")))
 }
 
-/// `stable`, `draft`, `deprecated`, or a dash when the concept says nothing.
+/// `stable`, `draft`, `deprecated`, how a goal ended, or a dash when the concept says nothing.
 fn concept_status(c: &Concept) -> &'static str {
     match c.status {
+        _ if let Some(over) = why::over(c) => over,
         Some(theseus_canon::Status::Stable) => "stable",
         Some(theseus_canon::Status::Draft) => "draft",
         Some(theseus_canon::Status::Deprecated) => "deprecated",

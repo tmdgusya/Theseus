@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use theseus_genesis::{Asks, asks};
 
-use crate::app::{Speaker, Tui};
+use crate::app::{Speaker, Tui, View};
 use crate::attach::WithPictures;
 use crate::connect::Typed;
 use crate::genesis::{CONNECT, plain};
@@ -62,6 +62,10 @@ impl Tui {
         if self.first_goal.is_some() || !self.is_blank() || picked || offered {
             return false;
         }
+        if self.opener.is_some() {
+            // the question is there, and so is what comes of the line
+            self.go(View::Chat);
+        }
         let mentioned = self.attached.mentioned(text);
         if self.opener.is_some() && !mentioned && !asks && self.names_a_choice(text) {
             return true;
@@ -84,6 +88,7 @@ impl Tui {
         if self.at_home() && self.motion {
             self.cast_off = Some(Instant::now());
         }
+        self.go(View::Chat);
         self.opener = Some(Opener {
             before: before.filter(|b| plain(b) != plain(text)),
             ..Opener::new(text.to_owned())
