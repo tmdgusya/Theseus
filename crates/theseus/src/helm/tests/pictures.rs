@@ -5,6 +5,16 @@ use theseus_host::ledger::{Attachment, MessageId, said_again};
 
 use super::*;
 
+/// Waits until the provider got `n` requests: what a run is given is on record before it asks.
+fn asked(b: &mut Bridged, hits: &Mutex<Vec<String>>, n: usize) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while lock(hits).len() < n {
+        assert!(Instant::now() < deadline, "{}", b.screen());
+        b.screen();
+    }
+    lock(hits)[n - 1].clone()
+}
+
 /// One pixel, `shade` its color.
 fn gif(shade: u8) -> Vec<u8> {
     let mut out = b"GIF89a\x01\0\x01\0\x80\0\0".to_vec();
@@ -112,11 +122,7 @@ fn a_dropped_picture_is_seen_before_it_goes_and_goes_as_it_was() {
 
     // the next message shows it again
     b.say("And now?");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while lock(&hits).len() < 2 && Instant::now() < deadline {
-        b.screen();
-    }
-    assert!(lock(&hits)[1].contains(PNG));
+    assert!(asked(&mut b, &hits, 2).contains(PNG));
 }
 
 #[test]
@@ -140,10 +146,7 @@ fn the_path_of_a_picture_in_a_sentence_is_not_sent_unseen() {
 
     // a file that only is called one is a word, and a command takes no picture
     b.say(&format!("Read {}", d.join("notes.png").display()));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while lock(&hits).len() < 2 && Instant::now() < deadline {
-        b.screen();
-    }
+    asked(&mut b, &hits, 2);
     assert_eq!(attached(d, 2), []);
     "/task look at "
         .chars()
@@ -191,7 +194,7 @@ fn a_model_that_takes_no_pictures_is_said_before_anything_is_sent() {
     b.say("Thanks. And then?");
     let screen = b.until("not shown again");
     assert!(screen.contains("Mole takes no pictures"), "{screen}");
-    let hit = lock(&hits)[1].clone();
+    let hit = asked(&mut b, &hits, 2);
     assert!(
         hit.starts_with("POST /blind/") && !hit.contains(PNG),
         "{hit}"
