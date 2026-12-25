@@ -953,6 +953,56 @@ fn a_dispatch_cut_short_is_finished_by_the_next_one() {
     assert_eq!(task_titled(&l, "Make three parts").status, TaskStatus::Done);
 }
 
+/// The dispatcher dies as its first crew sets out. Only what a crew could take at once had been
+/// decided, and `theseus resume` begins that one: its record says dispatched, and it has no run.
+#[test]
+fn a_task_decided_when_the_process_died_is_begun_by_resume() {
+    let dir = fixture(&[
+        ("navigator", role_doc("navigator.json", &[], "")),
+        ("shipwright", role_doc("shipwright.json", &[], "")),
+    ]);
+    let d = dir.path();
+    mock(
+        d,
+        "navigator.json",
+        None,
+        json!([turn(
+            "for (const p of ['A', 'B', 'C']) await thread.propose({ title: `Part ${p}`, role: 'shipwright' });\n\
+             report({ status: 'done', summary: 'three parts' });"
+        )]),
+    );
+    mock(d, "shipwright.json", None, json!([report("done", "made")]));
+    ok(
+        d,
+        &[
+            "run",
+            "Make three parts",
+            "--role",
+            "navigator",
+            "--serves",
+            "goals/voyage.md",
+        ],
+    );
+    let out = crashing(d, &["dispatch", "--max", "1"], Some("CrewStart:1"));
+    assert!(!out.status.success(), "the crash fired");
+    let l = ledger(d);
+    let part = |p: &str| task_titled(&l, &format!("Part {p}"));
+    assert_eq!(part("A").status, TaskStatus::Active);
+    assert!(l.runs_of(part("A").id).unwrap().is_empty());
+    for p in ["B", "C"] {
+        assert_eq!(part(p).status, TaskStatus::Proposed, "Part {p}");
+        assert_eq!(l.dispatches(part(p).id).unwrap(), [], "Part {p}");
+    }
+
+    ok(d, &["resume"]);
+    assert_eq!(part("A").status, TaskStatus::Done);
+    assert_eq!(l.dispatches(part("A").id).unwrap().len(), 1);
+    assert_eq!(report_status(&only_run(&l, part("A").id)), "done");
+    assert_eq!(part("B").status, TaskStatus::Proposed);
+    ok(d, &["dispatch", "--max", "1"]);
+    assert_eq!(task_titled(&l, "Make three parts").status, TaskStatus::Done);
+}
+
 /// Only roles that plan or build may ask the sovereign; any other role that touches
 /// a sovereign matter is parked by policy, and the sovereign decides all the same.
 #[test]

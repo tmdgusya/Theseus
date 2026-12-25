@@ -36,6 +36,11 @@ impl Left {
             }
             // what is dreamt is its keeper's to end
             let dreamt = script.origin == Origin::Dream && kept(db);
+            // the crew that goes on with the Task its dispatcher sent out runs that one to its end
+            let gate = ledger.dispatch_by_gate(id).map_err(e)?;
+            if gate.is_some_and(|d| tasks.iter().any(|(t, _)| *t == d.task)) {
+                continue;
+            }
             if ledger.run_of(id).map_err(e)?.is_none() && !dreamt && held(db, &id).is_none() {
                 scripts.push(id);
             }

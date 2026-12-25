@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use theseus_crew::{Crew, talk};
+use theseus_crew::{Crew, NoSeat, talk};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{ExecutionId, Hold, Ledger, Mode, TaskId, TaskStatus, held};
 use theseus_tui::Reply;
@@ -237,9 +237,10 @@ impl Helm {
         Ok(said.join(" "))
     }
 
-    /// Sends `jobs` out, at most as many at once as a dispatch may.
+    /// Sends `jobs` out, at most as many at once as a dispatch may, until everything is stopped.
     fn send(&self, jobs: Vec<Voyage>) {
-        let crews = jobs.len().min(self.ctx.orders.max.max(1));
+        let crews = jobs.len().min(self.ctx.seats());
+        let halts = self.ctx.setup.fleet.halts();
         let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
         for _ in 0..crews {
             let (ctx, queue) = (self.ctx.clone(), queue.clone());
@@ -251,7 +252,29 @@ impl Helm {
                     let Some(voyage) = next else {
                         return ctx.yolo(true);
                     };
+                    let fleet = &ctx.setup.fleet;
+                    let mut seat = None;
+                    if let Voyage::Offer(task) | Voyage::Sail(task) = &voyage {
+                        let found = loop {
+                            match fleet.seat(*task, ctx.seats()) {
+                                Err(NoSeat::Full) => {}
+                                found => break found.ok(),
+                            }
+                            if let Err(e) = block_on(fleet.free(ctx.seats())) {
+                                return ctx.tell(Err(e));
+                            }
+                        };
+                        if found.is_none() {
+                            // somebody else here has gone on with it meanwhile
+                            continue;
+                        }
+                        seat = found;
+                    }
+                    if fleet.halts() != halts {
+                        return;
+                    }
                     ctx.tell(voyage.sail(&ctx));
+                    drop(seat);
                 }
             });
         }

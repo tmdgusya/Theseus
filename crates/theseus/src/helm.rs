@@ -19,7 +19,7 @@ mod yolo;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ use serde_json::Value;
 use theseus_ai::StreamEvent;
 use theseus_crew::talk::{self, Talker};
 use theseus_crew::{
-    CancellationToken, Crew, CrewEvent, DispatchOptions, Observer, Order, Setup, Signal,
+    CancellationToken, Crew, CrewEvent, DispatchOptions, Observer, Order, Seat, Setup, Signal,
 };
 use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store};
@@ -205,6 +205,8 @@ struct Context {
     voice: Arc<Mutex<Voice>>,
     flight: Arc<Mutex<Flight>>,
     aboard: Arc<AtomicUsize>,
+    /// Yolo has offers to start as soon as a crew is back.
+    offers_wait: Arc<AtomicBool>,
 }
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
@@ -326,10 +328,21 @@ enum Voyage {
     Sail(TaskId),
     /// An execution outside any run whose petition was answered, run again over its journal.
     Rerun(ExecutionId),
-    /// `theseus dispatch`. Under the standing order named, if the sovereign did not ask for it.
-    Dispatch(Option<ModeChangeId>),
+    /// `theseus dispatch`.
+    Dispatch(Sender),
     /// The agreement on the first goal: the World written, its first Task created and sailed.
     FirstGoal,
+}
+
+/// Who sends the dispatcher out. The last of these outweighs the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Sender {
+    /// Yolo, by itself: nothing that was cut off goes on, and nothing starts once it is left.
+    Order(ModeChangeId),
+    /// The sovereign answered what one Task waited for. What else was cut off stays so.
+    Answer,
+    /// The sovereign, with `/dispatch`.
+    Word,
 }
 
 /// The dispatcher of this process. One at a time: it owns the Tasks it dispatched, and two
@@ -338,9 +351,8 @@ enum Voyage {
 enum Flight {
     Ashore,
     Out,
-    /// Out, and asked for again meanwhile: it goes again as soon as its crews are back, under
-    /// that standing order unless the sovereign asked.
-    Again(Option<ModeChangeId>),
+    /// Out, and asked for again meanwhile: it goes again as soon as its crews are back.
+    Again(Sender),
 }
 
 /// One thread at work, counted while it lives.
@@ -390,6 +402,7 @@ impl Helm {
                 voice: Arc::default(),
                 flight: Arc::new(Mutex::new(Flight::Ashore)),
                 aboard: Arc::default(),
+                offers_wait: Arc::default(),
             },
             keeper: None,
             presence: Presence {
@@ -580,17 +593,22 @@ impl Helm {
 impl Context {
     /// Sends a voyage out on a thread of its own; says what went.
     fn go(&self, voyage: Voyage) -> String {
+        self.go_in(voyage, None)
+    }
+
+    /// [`Context::go`] for a voyage that has a seat, given up when it is over.
+    fn go_in(&self, voyage: Voyage, seat: Option<Seat>) -> String {
         let said = match &voyage {
             Voyage::Offer(_) | Voyage::Sail(_) | Voyage::Rerun(_) | Voyage::FirstGoal => {
                 String::new()
             }
-            Voyage::Dispatch(order) => {
+            Voyage::Dispatch(sender) => {
                 let mut flight = lock(&self.flight);
                 if *flight != Flight::Ashore {
-                    // the sovereign's word outweighs a standing order
-                    if *flight != Flight::Again(None) {
-                        *flight = Flight::Again(*order);
-                    }
+                    *flight = Flight::Again(match *flight {
+                        Flight::Again(asked) => asked.max(*sender),
+                        _ => *sender,
+                    });
                     return "Crews are out already. I look again when they are back.".into();
                 }
                 *flight = Flight::Out;
@@ -605,18 +623,19 @@ impl Context {
         let aboard = Aboard::new(&self.aboard);
         thread::spawn(move || {
             let _aboard = aboard;
-            let Voyage::Dispatch(mut order) = voyage else {
+            let Voyage::Dispatch(mut sender) = voyage else {
                 ctx.tell(voyage.sail(&ctx));
+                drop(seat);
                 return ctx.yolo(true);
             };
             loop {
-                ctx.tell(Voyage::Dispatch(order).sail(&ctx));
+                ctx.tell(Voyage::Dispatch(sender).sail(&ctx));
                 let mut flight = lock(&flight);
                 let Flight::Again(next) = *flight else {
                     *flight = Flight::Ashore;
                     break;
                 };
-                order = next;
+                sender = next;
                 *flight = Flight::Out;
             }
             // an offer may have waited for a Task that is done now
@@ -1003,16 +1022,30 @@ impl Voyage {
                 }
             }
             Voyage::FirstGoal => ctx.first_goal(),
-            Voyage::Dispatch(standing) => {
+            Voyage::Dispatch(sender) => {
                 let mode = ctx.orders.autonomy.clone();
                 let options = DispatchOptions {
                     max: ctx.orders.max,
                     autonomy: Arc::new(move || mode.level()),
-                    standing,
+                    standing: match sender {
+                        Sender::Order(order) => Some(order),
+                        _ => None,
+                    },
                     world: ctx.world.clone(),
                 };
-                let tally =
-                    block_on(theseus_crew::dispatch(&ctx.setup, &options))?.map_err(text)?;
+                let tally = match sender {
+                    Sender::Word => block_on(theseus_crew::dispatch(&ctx.setup, &options)),
+                    _ => block_on(theseus_crew::dispatch_ours(&ctx.setup, &options)),
+                }?
+                .map_err(text)?;
+                let idle = tally.decided.is_empty()
+                    && tally.sailed.is_empty()
+                    && tally.ashore.is_empty()
+                    && tally.failures.is_empty();
+                // nobody asked, so there is nothing to say
+                if idle && matches!(sender, Sender::Order(_)) {
+                    return Ok(String::new());
+                }
                 words::dispatched(&ctx.ledger()?, &tally)
             }
         }
@@ -1040,13 +1073,13 @@ fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
         let task = ledger.run(run).map_err(text)?.task;
         let dispatched = !ledger.dispatches(task).map_err(text)?.is_empty();
         return Ok(if dispatched {
-            Voyage::Dispatch(None)
+            Voyage::Dispatch(Sender::Answer)
         } else {
             Voyage::Sail(task)
         });
     }
     if ledger.dispatch_by_gate(asked).map_err(text)?.is_some() {
-        return Ok(Voyage::Dispatch(None));
+        return Ok(Voyage::Dispatch(Sender::Answer));
     }
     Ok(Voyage::Rerun(asked))
 }
@@ -1085,7 +1118,7 @@ impl Bridge for Helm {
             Said::Goal(goal) => self.task(goal),
             Said::Review(proposal, verb, words) => self.ctx.scribe().decide(proposal, verb, words),
             Said::SetGoal(words) => self.set_goal(words),
-            Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(None))),
+            Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(Sender::Word))),
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
             Said::Dream(None) => self.dream_status(),
@@ -1217,6 +1250,9 @@ impl Bridge for Helm {
             (None, Some(run)) => Some(engine.ledger.run(run).map_err(text)?.task),
             (None, None) => None,
         };
+        if let Some(task) = work {
+            self.ctx.setup.fleet.claim(task);
+        }
         let work = work.map(|task| words::named(&engine.ledger, task));
         drop(engine);
         // what the dispatcher sent out goes on once the crews at sea are back
