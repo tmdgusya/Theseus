@@ -78,6 +78,10 @@ fn refusal(ledger: &Ledger, t: &Task) -> Result<Option<String>, Failure> {
             "“{}” has not started, so there is nothing to stop",
             t.title
         )),
+        TaskStatus::Replaced => Some(format!(
+            "“{}” never started: a newer card took its place",
+            t.title
+        )),
         TaskStatus::Active => None,
         _ if already => Some(format!("“{}” is stopped already", t.title)),
         ended => Some(format!("“{}” has ended already: {ended}", t.title)),

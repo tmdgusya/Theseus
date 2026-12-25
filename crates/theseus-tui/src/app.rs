@@ -1609,6 +1609,11 @@ impl Tui {
             }
             _ => return self.choose_answer(choice),
         };
+        self.decide(task, start);
+    }
+
+    /// Starts offered work, or says not yet.
+    fn decide(&mut self, task: TaskId, start: bool) {
         let plans = start && self.promises(task);
         let reply = self.bridge.decide(task, start, plans);
         self.hear(reply);

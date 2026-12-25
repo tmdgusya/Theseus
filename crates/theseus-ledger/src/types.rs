@@ -92,9 +92,11 @@ string_enum!(Status {
 });
 
 // A Task's state. `proposed`: registered by a script, not yet taken up. `active`: a run serves it.
+// `replaced`: offered, and a newer offer took its place before it was started; it never is.
 // The rest mirror the report that ended the run serving it.
 string_enum!(TaskStatus {
     Proposed = "proposed",
+    Replaced = "replaced",
     Active = "active",
     Done = "done",
     Partial = "partial",
@@ -356,6 +358,9 @@ pub struct Orders {
     pub after: Vec<TaskId>,
     /// What was agreed about it. A quote is refused if it is not from the talk that offers the work.
     pub brief: Brief,
+    /// Open offers whose place it takes. One of the same talk with the same title gives way to it
+    /// without being named.
+    pub replaces: Vec<TaskId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

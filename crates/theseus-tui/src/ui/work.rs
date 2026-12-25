@@ -119,6 +119,12 @@ impl Tui {
                 out[i].made = &t.created_at;
             }
         }
+        for o in &self.snap.offered {
+            if let Some(t) = self.snap.task(o.task) {
+                let i = piece(&mut out, DeckKey::Work(o.task));
+                out[i].made = &t.created_at;
+            }
+        }
         out.sort_by(|a, b| b.began().cmp(a.began()));
         out
     }
@@ -175,7 +181,11 @@ impl Tui {
         let ended = |t: &Task| !matches!(t.status, TaskStatus::Active | TaskStatus::Proposed);
         let mut parts: HashMap<TaskId, Vec<&Task>> = HashMap::new();
         let (mut open, mut past): (Vec<&Task>, Vec<&Task>) = (Vec::new(), Vec::new());
-        for t in snap.tasks.iter().filter(|t| !snap.talks.contains(&t.id)) {
+        let shown = |t: &&Task| {
+            // whoever looks for work finds the offer that took the place of the older one
+            t.status != TaskStatus::Replaced && !snap.talks.contains(&t.id)
+        };
+        for t in snap.tasks.iter().filter(shown) {
             match t.parent.filter(|work| !snap.talks.contains(work)) {
                 Some(work) => parts.entry(work).or_default().push(t),
                 None if ended(t) => past.push(t),
@@ -328,9 +338,10 @@ impl Tui {
                 },
             },
             TaskStatus::Proposed => Shown {
-                why: self.part_waits(id),
+                why: self.held_up(id),
                 ..shown(Stand::Waits, "▒", "not started")
             },
+            TaskStatus::Replaced => shown(Stand::Ended, "░", "replaced"),
             TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(id) => {
                 shown(Stand::Ended, "░", "stopped")
             }
@@ -347,11 +358,15 @@ impl Tui {
         }
     }
 
-    /// What a part that has not started waits for; an offer has its choices.
-    fn part_waits(&self, task: TaskId) -> Option<String> {
+    /// What a part that has not started waits for. An offer has its choices: of it, what it comes
+    /// after, or what starting it starts too, which has to be read before it is picked.
+    fn held_up(&self, task: TaskId) -> Option<String> {
         let parent = self.snap.task(task)?.parent?;
-        let part = !self.snap.talks.contains(&parent);
-        part.then(|| self.waits_for(task)).flatten()
+        if !self.snap.talks.contains(&parent) {
+            return self.waits_for(task);
+        }
+        let plans = || self.promises(task).then(|| chat::PLANS.to_owned());
+        self.after(task).or_else(plans)
     }
 
     fn step_stand(&self, e: &Exec) -> Shown {

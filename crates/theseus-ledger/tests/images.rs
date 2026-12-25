@@ -269,7 +269,7 @@ fn a_long_paste_is_not_quoted_as_said_and_a_line_is() {
         )
         .unwrap();
         let said = l.spoken(talk).unwrap().pop().unwrap();
-        assert_eq!((said.text.trim(), said.pasted), ("", vec![]), "{page}");
+        assert_eq!((said.text.trim(), said.pasted), ("[…]", vec![]), "{page}");
     }
     for sql in ["UPDATE pasted SET words = 'x'", "DELETE FROM pasted"] {
         assert!(raw(dir.path()).execute(sql, []).is_err());

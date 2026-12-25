@@ -91,7 +91,7 @@ impl Tui {
 
     /// Asks the bridge once which of the open offers are for a crew that only plans.
     pub(crate) fn find_planners(&mut self) {
-        let offers = self.snap.talk.open_offers().map(|o| o.task);
+        let offers = self.snap.offered.iter().map(|o| o.task);
         let new: Vec<TaskId> = offers.filter(|t| !self.planners.contains_key(t)).collect();
         for task in new {
             self.planners.insert(task, self.bridge.plans(task));

@@ -57,9 +57,18 @@ fn agreed(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
         Some(gate) => ledger.verdicts_with_words(gate).map_err(fail)?,
         None => Vec::new(),
     };
+    // one message often asks for several things, and each crew hears the whole of it
+    let part = match agreed.brief.said.is_empty() {
+        true => String::new(),
+        false => format!(
+            "Your part of that: \"{}\". Leave anything else they asked for to others. How they want it done holds for you too.\n",
+            task.title
+        ),
+    };
     let approved = verdicts.into_iter().filter(|v| v.1 == Verdict::Approved);
     Ok([
         list("The person said, in these words:", said),
+        part,
         list("Theseus added, on the card they saw:", agreed.brief.added),
         list("The crew that planned this part added:", agreed.planned),
         list(

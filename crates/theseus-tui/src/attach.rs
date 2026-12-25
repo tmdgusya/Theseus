@@ -407,12 +407,17 @@ impl Attachments {
 }
 
 /// What of `piece` stands in `words` as it was pasted: all of it, or else its lines, or else the
-/// sentences of a line.
+/// sentences of a line. A single word of it counts only as a line of its own: anywhere else they may
+/// well have typed it.
 fn left_of<'p>(piece: &'p str, words: &str) -> Vec<&'p str> {
-    let stands = |s: &str| s.contains(char::is_alphanumeric) && words.contains(s);
-    if stands(piece) {
+    let has_words = |s: &str| s.contains(char::is_alphanumeric);
+    if has_words(piece) && words.contains(piece) {
         return vec![piece];
     }
+    let stands = |s: &str| {
+        let several = s.split_whitespace().nth(1).is_some();
+        has_words(s) && (several && words.contains(s) || words.lines().any(|l| l.trim() == s))
+    };
     let mut left = Vec::new();
     for line in piece.lines().map(str::trim) {
         match stands(line) {
