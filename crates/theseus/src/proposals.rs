@@ -23,7 +23,6 @@ use theseus_host::canon::{
     self, Approver, Author, Bundle, Canon, Change, ConceptId, Error as CanonError, Kept,
     ProposalState, Verifier, Vouch, Way,
 };
-use theseus_host::keep::room;
 use theseus_host::ledger::{
     ALTERED, Base, CAPTAIN, Decider, Execution, Hold, Inscription, KeptRule, Ledger, OfferId,
     Origin, PickedPage, Proposal, ProposalAuthor, ProposalId, RulePick, RuleWords, Seen, Verdict,
@@ -1215,8 +1214,7 @@ fn written(
     way: &Way,
     besides: &str,
 ) -> Result<Value, String> {
-    let others = rules.held.iter().filter(|h| h.id != *id);
-    room(&others.map(|h| &h.way).collect::<Vec<_>>(), way)?;
+    rules.room(id, way).map_err(text)?;
     let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let mut page = way.page(id, purpose(bundle)?, &at);
     if !besides.is_empty() {

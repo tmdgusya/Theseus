@@ -20,7 +20,7 @@ mod ship;
 mod store;
 
 pub use asks::{Asks, asks};
-pub use decided::{Decisions, HeldRule, Loose, Rules, Stands};
+pub use decided::{Decisions, Full, HeldRule, Loose, Rules, Stands, room};
 pub use machine::{
     Answer, Event, Found, Genesis, Line, Plank, Refusal, Stage, Step, World, next, planks,
 };

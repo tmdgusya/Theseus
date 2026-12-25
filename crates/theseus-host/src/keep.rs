@@ -4,17 +4,13 @@
 
 use serde_json::Value;
 use theseus_canon::{ALL_WORK, Way};
-use theseus_genesis::{HeldRule, Rules};
+use theseus_genesis::{HeldRule, Rules, room};
 use theseus_ledger::{KeptRule, Talk, TalkKind, TaskId, is_own};
 
 use crate::bridge::Arg;
 use crate::quote;
 use crate::registry::Call;
 
-/// Most rules in force at a time: every crew reads all of them before each piece of work.
-pub const RULES: usize = 12;
-/// What they may take up together, in characters.
-pub const ALL_RULES: usize = 3_000;
 /// Longest sentence kept as a rule, and longest text Theseus adds to one, in characters.
 const SENTENCE: usize = 500;
 const MEANS: usize = 300;
@@ -93,12 +89,13 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
     };
     let others = rules.held.iter();
     let others = others.filter(|h| replaces.is_none_or(|r| r.id != h.id));
-    let others: Vec<_> = others.map(|h| &h.way).collect();
     let same = |w: &Way| (&w.said, &w.means, &w.when) == (&way.said, &way.means, &way.when);
     if let Some(h) = rules.held.iter().find(|h| same(&h.way)) {
         return Err(format!("they keep this rule already: {}", h.id));
     }
-    room(&others, &way)?;
+    room(others.map(|h| &h.way), &way).map_err(|full| {
+        format!("{full} Ask them which rule to drop, or which one this takes the place of")
+    })?;
     let mut note = Vec::new();
     note.extend(quote.pasted.map(|p| match p == way.said {
         true => "You pasted this.".to_owned(),
@@ -161,19 +158,6 @@ fn held<'r>(rules: &'r Rules, id: &str) -> Result<&'r HeldRule, String> {
         };
         format!("{id:?} is no rule they keep; {now}")
     })
-}
-
-/// Whether `way` fits beside `others`.
-pub fn room(others: &[&Way], way: &Way) -> Result<(), String> {
-    let size = |w: &Way| w.line().chars().count() + w.when.chars().count();
-    let all = others.iter().map(|w| size(w)).sum::<usize>() + size(way);
-    if others.len() < RULES && all <= ALL_RULES {
-        return Ok(());
-    }
-    Err(format!(
-        "they keep {} rules, and every crew reads all of them first: no more fit. Ask them which one to drop, or which one this takes the place of",
-        others.len()
-    ))
 }
 
 /// The conversation this call answers in. A crew and a dream answer in none.

@@ -2,7 +2,7 @@
 //! held to what they picked, by the ledger (Canon.tla `HeldTo`); nothing here changes that before
 //! they pick.
 
-use theseus_genesis::{HeldRule, Loose, Rules, Stands};
+use theseus_genesis::{Full, HeldRule, Loose, Rules, Stands};
 use theseus_ledger::{ProposalId, RulePick, RuleWords, Seen, content_hash};
 
 use crate::app::{Choice, Tui};
@@ -88,8 +88,9 @@ pub(crate) enum OnPage {
     Leave,
 }
 
-/// The buttons of the card about one rule whose page was changed.
-pub(crate) fn choices_of(rule: &HeldRule) -> Vec<(Choice, &'static str)> {
+/// The buttons of the card about one rule whose page was changed. `fits`: there is room for the
+/// words the page has now.
+pub(crate) fn choices_of(rule: &HeldRule, fits: bool) -> Vec<(Choice, &'static str)> {
     let picks: &[(OnPage, &str)] = match &rule.page {
         Stands::Otherwise(Some(_)) => &[
             (OnPage::Restore, "Put mine back"),
@@ -104,17 +105,25 @@ pub(crate) fn choices_of(rule: &HeldRule) -> Vec<(Choice, &'static str)> {
     };
     let shown = Shown::rule(rule);
     (picks.iter())
+        .filter(|(pick, _)| fits || *pick != OnPage::Hold)
         .map(|(pick, word)| (Choice::Rule(shown, *pick), *word))
         .collect()
 }
 
 /// The one that changes nothing stands first: the arrows go there, and somebody else wrote these.
-pub(crate) fn choices_about(loose: &[Loose]) -> [(Choice, &'static str); 2] {
+/// `fit`: how many of them there is room for.
+pub(crate) fn choices_about(loose: &[Loose], fit: usize) -> Vec<(Choice, &'static str)> {
     let shown = Shown::loose(loose);
-    [
-        (Choice::Rule(shown, OnPage::Leave), "Leave it out"),
-        (Choice::Rule(shown, OnPage::Hold), "Hold work to it"),
-    ]
+    let hold = match fit {
+        0 => None,
+        n if n < loose.len() => Some("Hold work to what fits"),
+        _ => Some("Hold work to it"),
+    };
+    let hold = hold.map(|word| (Choice::Rule(shown, OnPage::Hold), word));
+    [(Choice::Rule(shown, OnPage::Leave), "Leave it out")]
+        .into_iter()
+        .chain(hold)
+        .collect()
 }
 
 impl Tui {
@@ -144,11 +153,26 @@ impl Tui {
     pub(crate) fn rule_choices(&self) -> Vec<Choice> {
         let mut out = Vec::new();
         if !self.kept.loose.is_empty() {
-            out.extend(choices_about(&self.kept.loose).map(|(c, _)| c));
+            let fit = self.room_for_loose().iter().filter(|r| r.is_ok()).count();
+            out.extend(choices_about(&self.kept.loose, fit));
         }
-        let rules = self.kept.otherwise.iter();
-        out.extend(rules.flat_map(choices_of).map(|(c, _)| c));
-        out
+        for rule in &self.kept.otherwise {
+            out.extend(choices_of(rule, self.room_for(rule).is_ok()));
+        }
+        out.into_iter().map(|(c, _)| c).collect()
+    }
+
+    /// Whether each rule nobody picked here can be kept, if all that can are.
+    pub(crate) fn room_for_loose(&self) -> Vec<Result<(), Full>> {
+        self.kept.weighed.rules.room_for(&self.kept.loose)
+    }
+
+    /// Whether the words that the page of `rule` has now can be kept in its place.
+    pub(crate) fn room_for(&self, rule: &HeldRule) -> Result<(), Full> {
+        match &rule.page {
+            Stands::Otherwise(Some(way)) => self.kept.weighed.rules.room(&rule.id, way),
+            _ => Ok(()),
+        }
     }
 
     /// The pages that the card of `of` is about now.
@@ -181,8 +205,11 @@ impl Tui {
             _ => RulePick::Leave,
         };
         let picks: Vec<(Seen, RulePick)> = match shown.of {
+            // one there is no room for is not held, and is asked about again
             None => (self.kept.loose.iter())
-                .map(|l| (l.seen(), word(Some(&l.way))))
+                .zip(self.room_for_loose())
+                .filter(|(_, room)| pick != OnPage::Hold || room.is_ok())
+                .map(|(l, _)| (l.seen(), word(Some(&l.way))))
                 .collect(),
             Some(id) => (self.kept.otherwise.iter())
                 .filter(|h| h.decided == id)
@@ -367,6 +394,9 @@ mod tests {
         (0..n).map(|i| format!("{of}{i:05}")).collect()
     }
 
+    /// So many rules there is room for.
+    const FIT: usize = 12;
+
     /// Whatever the page says and however little fits: no pick goes out before all the words it
     /// takes were on the screen, and the buttons stand right under them.
     #[test]
@@ -379,7 +409,7 @@ mod tests {
             many(2300, "note").join(" "),
             "x".repeat(20_000),
         ];
-        let rules = [many(1, "rule"), many(12, "rule"), many(600, "rule")];
+        let rules = [many(1, "rule"), many(12, "rule"), many(240, "rule")];
         let sizes = [(100, 24), (80, 24), (100, 30), (41, 13)];
         let all = (besides.iter()).flat_map(|b| rules.iter().map(move |r| (b, r)));
         // the longest of both only by themselves
@@ -402,14 +432,14 @@ mod tests {
                     .iter_mut()
                     .for_each(|h| h.besides.clone_from(besides));
                 if several {
-                    let rules = rule.iter().take(60);
+                    let rules = rule.iter().take(FIT);
                     now.loose = rules.flat_map(|r| weighed(r, false).loose).collect();
                 }
                 now.loose
                     .iter_mut()
                     .for_each(|l| l.besides.clone_from(besides));
                 let takes: Vec<&String> = match several {
-                    true => rule.iter().take(60).collect(),
+                    true => rule.iter().take(FIT).collect(),
                     false => rule.iter().collect(),
                 };
                 tui.weigh_rules(Some(now));
@@ -454,6 +484,86 @@ mod tests {
                 assert_eq!(picks.0.borrow().len(), tui.kept.weighed.loose.len().max(1));
             }
         }
+    }
+
+    /// What there is no room for is told right above the buttons, and no button promises it.
+    #[test]
+    fn a_rule_there_is_no_room_for_says_so_before_it_can_be_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.sqlite");
+        let l = Ledger::open(&db).unwrap();
+        let talk = l.open_conversation("Talk", "world.md").unwrap();
+        l.say(talk, "Hello", None).unwrap();
+        let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
+        let picks = Picks::default();
+        let mut opts = TuiOptions::new(&db, world, Box::new(picks.clone()));
+        (opts.motion, opts.splash) = (false, false);
+        let mut tui = Tui::new(opts).unwrap();
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let mut show = |tui: &mut Tui| {
+            term.draw(|f| tui.render(f)).unwrap();
+            let screen = term.backend().to_string().replace(['"', '│'], "");
+            screen.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let held = |said: &str| HeldRule {
+            page: Stands::AsDecided,
+            way: way(said),
+            ..weighed(said, true).otherwise.remove(0)
+        };
+        let has = |tui: &Tui, what| {
+            let is = |c: &Choice| matches!(c, Choice::Rule(_, p) if *p == what);
+            tui.rule_choices().iter().any(is)
+        };
+        let long = many(600, "rule").join(" ");
+
+        // the page of a rule they keep, and a page nobody picked here
+        for kept in [true, false] {
+            tui.weigh_rules(Some(weighed(&long, kept)));
+            let now = show(&mut tui);
+            let (told, buttons) = now
+                .split_once("too long to keep")
+                .unwrap_or_else(|| panic!("{now}"));
+            assert!(told.contains("rule00599"), "under its words: {now}");
+            assert!(buttons.contains("Said in fewer words"), "{now}");
+            assert!(!now.contains("Take the new words") && !now.contains("Hold work to it"));
+            assert!(!has(&tui, OnPage::Hold));
+            assert!(has(&tui, OnPage::Leave) && has(&tui, OnPage::Restore) == kept);
+        }
+
+        // two of which one fits beside what they keep: that one can be held, and no other is sent
+        let mut two = weighed("ask first", false);
+        two.loose
+            .insert(0, weighed(&long[..1500], false).loose.remove(0));
+        two.rules.held.push(held(&"k".repeat(2000)));
+        tui.weigh_rules(Some(two.clone()));
+        let now = show(&mut tui);
+        assert!(
+            now.contains("does not fit beside the one you keep"),
+            "{now}"
+        );
+        assert!(now.contains("Hold work to what fits"), "{now}");
+        let hold = |c: &Choice| matches!(c, Choice::Rule(_, OnPage::Hold));
+        tui.chat.pick = tui.rule_choices().into_iter().find(hold);
+        for _ in 0..20 {
+            show(&mut tui);
+            tui.key(KeyEvent::from(KeyCode::Enter));
+        }
+        let sent: Vec<_> = picks.0.borrow().clone();
+        let [(_, RulePick::Hold(words))] = &sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(words.said, "ask first");
+        // the other is asked about still
+        tui.weigh_rules(None);
+        assert_eq!(tui.kept.loose, two.loose[..1]);
+        assert!(show(&mut tui).contains("does not fit"));
+
+        // a rule in the place of another takes its room
+        let mut other = weighed(&"n".repeat(2000), true);
+        other.rules.held = other.otherwise.clone();
+        other.rules.held[0].way = way(&"k".repeat(2000));
+        tui.weigh_rules(Some(other));
+        assert!(has(&tui, OnPage::Hold));
     }
 
     /// A card that fits comes whole, a higher one from where it was not read; and words that come

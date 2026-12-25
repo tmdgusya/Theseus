@@ -50,10 +50,10 @@ fn besides(page: &ConceptId, says: &str, w: usize) -> Vec<String> {
 }
 
 /// What becomes of all that the page says now.
-fn rest(rule: &HeldRule) -> Option<String> {
+fn rest(rule: &HeldRule, fits: bool) -> Option<String> {
     let kept = "git keeps the page as it is now";
     match &rule.page {
-        Stands::Otherwise(Some(_)) if rule.besides.is_empty() => {
+        Stands::Otherwise(Some(_)) if rule.besides.is_empty() || !fits => {
             Some(format!("If you put yours back, {kept}."))
         }
         Stands::Otherwise(Some(_)) => Some(format!(
@@ -89,7 +89,9 @@ impl Tui {
             for l in loose {
                 known.extend(besides(&l.id, &l.besides, w));
             }
-            if !known.is_empty() {
+            let room = self.room_for_loose();
+            let fit = room.iter().filter(|r| r.is_ok()).count();
+            if !known.is_empty() && fit > 0 {
                 known.push("If you hold work to it, all of that stays on the page.".into());
             }
             known.push(
@@ -97,12 +99,12 @@ impl Tui {
                     .into(),
             );
             known.push(self.commits());
-            known.extend(
-                loose
-                    .iter()
-                    .map(|l| format!("• {} ({})", says(&l.way), l.id)),
-            );
-            let choices = choices_about(loose).map(|(c, word)| (c, word.to_owned()));
+            for (l, room) in loose.iter().zip(room) {
+                known.push(format!("• {} ({})", says(&l.way), l.id));
+                known.extend(room.err().map(|full| full.to_string()));
+            }
+            let choices = choices_about(loose, fit).into_iter();
+            let choices: Vec<_> = choices.map(|(c, word)| (c, word.to_owned())).collect();
             self.card(out, span("⚑", s.red), &head, &known, &choices, w, s);
             out.push(bare(s));
         }
@@ -142,7 +144,8 @@ impl Tui {
             _ => "Somebody changed the page of a rule you keep",
         };
         let mut known = besides(&rule.id, &rule.besides, w);
-        known.extend(rest(rule));
+        let room = self.room_for(rule);
+        known.extend(rest(rule, room.is_ok()));
         known.push("Work is still held to what you picked.".into());
         known.push(self.commits());
         // the words of both stand last, right above the picks between them
@@ -152,7 +155,8 @@ impl Tui {
             Stands::Otherwise(None) => Some(format!("What it says now is in {}", rule.id)),
             _ => None,
         });
-        let choices = choices_of(rule);
+        let choices = choices_of(rule, room.is_ok());
+        known.extend(room.err().map(|full| full.to_string()));
         let choices: Vec<_> = (choices.into_iter())
             .map(|(c, word)| (c, word.to_owned()))
             .collect();
