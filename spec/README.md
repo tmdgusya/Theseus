@@ -4,7 +4,7 @@ Theseus's core protocols are **spec first** ([Daedalus' Blueprint](../world/phil
 A change lands here before it lands in code, and the implementation follows only after TLC passes.
 
 ```bash
-./spec/check.sh                 # model-check all 13 models (every .cfg). Exit 1 on failure
+./spec/check.sh                 # model-check all 14 models (every .cfg). Exit 1 on failure
 ./spec/trace-check.sh           # replay real runs of the binary against Journal.tla
 ./spec/logbook-trace-check.sh   # ... against Logbook.tla
 ./spec/loop-trace-check.sh      # ... against AgentLoop.tla
@@ -13,9 +13,9 @@ A change lands here before it lands in code, and the implementation follows only
 
 The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
 
-## The 13 models
+## The 14 models
 
-`spec/check.sh` checks one model per `.cfg` file. Nine are protocol specs. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-25.
+`spec/check.sh` checks one model per `.cfg` file. Ten are protocol specs. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-25.
 
 | Module | What it formalizes | Key properties | States |
 |---|---|---|---|
