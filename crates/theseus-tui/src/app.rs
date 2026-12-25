@@ -25,6 +25,7 @@ use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
 use crate::fonts::FontLine;
 use crate::genesis::FirstGoal;
 use crate::git::Git;
+use crate::ground::{Ground, Trouble};
 use crate::model::{self, Item, WatchGroup, WorldRow};
 use crate::opener::Opener;
 use crate::pictures::{Look, Pictures};
@@ -512,6 +513,7 @@ pub struct Tui {
     unsent: bool,
     /// The file of models could not be read, and now it can.
     mended: bool,
+    pub(crate) ground: Ground,
     pub(crate) pictures: Pictures,
 }
 
@@ -602,6 +604,7 @@ impl Tui {
             connect: Connect::new(),
             unsent: false,
             mended: false,
+            ground: Ground::default(),
             pictures,
         };
         tui.refresh();
@@ -875,8 +878,11 @@ impl Tui {
     /// Looks at the ledger and the Canon now.
     pub fn refresh(&mut self) {
         self.last_poll = Some(Instant::now());
+        self.feel_ground();
+        // a World that is away is not an empty one
+        let away = self.ground.now.as_ref().is_some_and(Trouble::is_away);
         let print = fingerprint(&self.world_root);
-        let mut weigh = print != self.world_print;
+        let mut weigh = !away && print != self.world_print;
         if weigh {
             self.world_print = print;
             self.dirty = true;
@@ -964,6 +970,7 @@ impl Tui {
         }
         self.listen();
         self.go_on_mended();
+        self.go_on_grounded();
         self.hear_fonts();
         if self.motion {
             let before = self.fresh.len();
@@ -1833,11 +1840,13 @@ impl Tui {
             return;
         }
         let prompt = self.console.prompt;
-        let said = prompt == Prompt::Say && !command;
-        if said && (self.first_words(&text) || self.first_goal_said(&text)) {
+        let words = prompt == Prompt::Say && !command;
+        if words && self.waits_for_ground() {
             return;
         }
-        let words = prompt == Prompt::Say && !command;
+        if words && (self.first_words(&text) || self.first_goal_said(&text)) {
+            return;
+        }
         if words && !self.attached.mentioned(&text) && self.hold(&text) {
             return;
         }
@@ -1876,6 +1885,14 @@ impl Tui {
         self.hear(reply);
         self.console.refused = (!sent).then(|| self.console.line.text.clone());
         if !sent {
+            self.feel_ground();
+            if words && self.waits_for_ground() {
+                // it is sent again then, and said once
+                self.console.asides.truncate(asides);
+                self.chat.from = None;
+                self.cast_off = None;
+                return;
+            }
             if words && self.blocked().is_some() {
                 // it is sent again then, and said once
                 self.console.asides.truncate(asides);
@@ -1978,7 +1995,10 @@ impl Tui {
         match reply {
             Ok(r) if r.is_empty() => {}
             Ok(r) => self.aside(Speaker::Theseus, r),
-            Err(e) => self.aside(Speaker::Refused, e),
+            Err(e) => {
+                self.ground.doubt = true;
+                self.aside(Speaker::Refused, e);
+            }
         }
     }
 
@@ -2327,6 +2347,10 @@ impl Tui {
 
     /// Why Theseus cannot answer now, as far as the engine has said.
     pub(crate) fn blocked(&self) -> Option<&str> {
+        // the World names the models, and is away or cannot be written: that is said, not this
+        if self.keeps_nothing() {
+            return None;
+        }
         self.roster.as_ref()?.blocked.as_deref()
     }
 

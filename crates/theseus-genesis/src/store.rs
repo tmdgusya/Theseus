@@ -21,7 +21,7 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.busy_timeout(theseus_ledger::patience())?;
         conn.execute_batch(SCHEMA)?;
         Ok(Store { conn })
     }

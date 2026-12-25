@@ -4269,8 +4269,7 @@ fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
     for has in [
         "goals/epoch-maintenance.md",
         "A goal needs a day it is due",
-        "proposal/1 · proposed by scout",
-        "for Triage issues",
+        "The crew at work on “Triage issues” proposed this",
         "What changes +41 -1",
         "- Halve the human time it takes to look after the repo.",
         "+ Halve it by spring.",
@@ -4296,6 +4295,78 @@ fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
     assert!(sent.is_empty(), "a stray Enter decides nothing: {sent:?}");
     h.press(KeyCode::End);
     assert!(words(&h.screen()).contains("+ - step 39"));
+}
+
+/// Whoever only has to say yes or no reads words, and sees all that would be written; ids and the
+/// header as it is written are behind Why.
+#[test]
+fn a_change_is_told_in_words_and_its_header_too() {
+    let mut h = opened(120, 60);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    l.answer(h.fx.ids.open, "approve", &serde_json::json!("approve"))
+        .unwrap();
+    let cup = "---\ntype: Concept\ntitle: Cup\nstatus: draft\nverified: [{by: 'human:roach', at: 2026-01-01}]\ntheseus:\n  relations:\n    - {rel: part_of, to: ../world.md}\n  sudo: true\n---\n\nHer teacup.\n";
+    let goal = std::fs::read_to_string(h.fx.world.join("goals/epoch-maintenance.md")).unwrap();
+    let settled = goal.replace("theseus:\n", "theseus:\n  due: 2027-03-31\n");
+    assert_ne!(settled, goal);
+    let changes = [
+        ("ontology/cup.md", "create", cup, None),
+        (
+            "goals/epoch-maintenance.md",
+            "update",
+            &*settled,
+            Some(goal.clone()),
+        ),
+    ];
+    for (seq, (target, op, text, base)) in changes.into_iter().enumerate() {
+        l.record_proposal(&NewProposal {
+            execution: h.fx.ids.fix,
+            seq: 20 + seq as u32,
+            target: target.into(),
+            change: serde_json::json!({ "op": op, "id": target, "text": text }),
+            rationale: "Other cards say it too".into(),
+            sovereign: false,
+            author: ProposalAuthor::Crew,
+            base,
+        })
+        .unwrap();
+    }
+    h.tui.refresh();
+    h.keys("/proposals");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let page = words(&s);
+    for has in [
+        "The crew at work on “Triage issues” proposed this",
+        "About the page It is a Concept. It is a draft. It is part of “",
+        "+ It says that roach, a person, vouched for it at 2026-01-01",
+        "+ It also says sudo: true",
+    ] {
+        assert!(page.contains(has), "{has}:\n{s}");
+    }
+    for code in ["proposal/", "task/", "type:", "theseus:", "rel:"] {
+        assert!(!page.contains(code), "{code}:\n{s}");
+    }
+    for _ in 0..2 {
+        h.press(KeyCode::Enter);
+    }
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let why = words(&s);
+    for has in ["Why · proposal/1", "header type: Concept", "sudo: true"] {
+        assert!(why.contains(has), "{has}:\n{s}");
+    }
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let page = words(&s);
+    assert!(page.contains("What changes +1 -0"), "{s}");
+    assert!(
+        page.contains("About the page + It is due on 2027-03-31"),
+        "{s}"
+    );
 }
 
 /// The sovereign picks "Approve", and that is the decision. Nothing is filled in to be sent again.
@@ -4465,16 +4536,23 @@ fn the_change_that_was_talked_over_is_the_one_on_the_card() {
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(words(&s).contains("proposal/2"), "{s}");
+    assert!(words(&s).contains("Change “Theseus” world.md"), "{s}");
     assert!(s.contains("↑↓ read") || !s.contains("PgDn"), "{s}");
     h.press(KeyCode::Down);
     let s = h.screen();
-    assert!(words(&s).contains("proposal/2"), "it is read on: {s}");
+    assert!(
+        s.contains("The project stands on this") && !s.contains("Change “Theseus”"),
+        "it is read on: {s}"
+    );
     // back among the cards ↓ and ↑ go from one to the next again
     h.press(KeyCode::Esc);
     h.press(KeyCode::Up);
     h.press(KeyCode::Enter);
-    assert!(words(&h.screen()).contains("proposal/1"));
+    let s = h.screen();
+    assert!(
+        s.contains("Change “Halve") && s.contains("What changes"),
+        "{s}"
+    );
 
     let run = talk.answer(talk.say("And now?"), "Two wait.");
     talk.end(run, serde_json::json!({ "reason": "stop" }));
@@ -6367,8 +6445,9 @@ fn an_answer_given_in_another_window_says_so_and_offers_no_stop() {
     let s = h.screen();
     assert!(s.contains(elsewhere) && !s.contains("not finished"), "{s}");
     assert!(!s.contains("Esc stop"), "{s}");
-    // that window died
-    drop(lock);
+    // that window died. Unlocked and not only closed: a process that another test starts just now
+    // has the file open too, until it becomes the program it is for
+    lock.unlock().unwrap();
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("not finished") && !s.contains(elsewhere), "{s}");

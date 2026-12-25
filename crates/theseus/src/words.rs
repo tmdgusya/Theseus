@@ -33,7 +33,7 @@ pub fn error(e: impl std::fmt::Display) -> String {
         }
         Some(id) if id.starts_with("picture/") => format!("there is no {id} here"),
         Some(id) if id.starts_with("task/") => format!("there is no {id}; Work shows them all"),
-        _ => said,
+        _ => said.replace("executor: ledger: ", "I cannot use my records: "),
     }
 }
 
@@ -214,6 +214,7 @@ mod tests {
         ("theseus/src/proposals.rs", "the sovereign"),
         // what an error begins with, which is taken off
         ("theseus/src/words.rs", "ledger: no "),
+        ("theseus/src/words.rs", "executor: ledger: "),
     ];
 
     /// The first inner word of a sentence, or that it shows a commit's hash. Commands keep their

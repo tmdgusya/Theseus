@@ -352,7 +352,21 @@ pub struct Reader {
     /// The `data_version` and the UTC day of the last snapshot: a new day is news, since
     /// today's spend starts over.
     seen: Option<(i64, String)>,
+    /// Which file is open: another one may come to lie at the path.
+    file: Option<(u64, u64)>,
     pub health: Health,
+}
+
+/// The file at `path`, whatever it is called; `None`: there is none.
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = path.metadata().ok()?;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    path.exists().then_some((0, 0))
 }
 
 impl Reader {
@@ -366,6 +380,7 @@ impl Reader {
             path: path.to_path_buf(),
             conn: None,
             seen: None,
+            file: None,
             health: Health::Missing,
         }
     }
@@ -389,6 +404,12 @@ impl Reader {
     }
 
     fn try_poll(&mut self) -> rusqlite::Result<Option<Snapshot>> {
+        // while there is none, what was read last stays on the screen
+        let there = identity(&self.path);
+        if there.is_some() && there != self.file {
+            self.conn = None;
+            self.file = there;
+        }
         if self.conn.is_none() {
             if !self.path.exists() {
                 return Err(rusqlite::Error::InvalidPath(self.path.clone()));

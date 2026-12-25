@@ -86,7 +86,7 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.busy_timeout(theseus_ledger::patience())?;
         let store = Store {
             path: path.to_path_buf(),
             ledger,

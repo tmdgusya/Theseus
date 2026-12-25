@@ -18,6 +18,7 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 use super::md::{self, Link};
 use super::models::{MEND, unreadable};
 use super::*;
+use crate::ground::Trouble;
 use theseus_ledger::{Attachment, Brief, Mode, Part, TaskId, TaskStatus};
 
 use super::question::rows_of;
@@ -599,7 +600,29 @@ impl Tui {
             out.extend(lines(&unreadable(why), s.red));
             out.extend(lines(MEND, s.dim));
         }
+        if let Some(t) = &self.ground.now {
+            out.extend(lines(&format!("✗ {}.", t.what()), s.red));
+            out.extend(lines(t.safe(), s.base));
+            out.extend(lines(t.mend(), s.base));
+        }
         out
+    }
+
+    /// What has given way under the project, last in the talk while it is so.
+    fn ground_card(&self, out: &mut Vec<Said>, w: usize, s: Sty) {
+        if let Some(t) = &self.ground.now {
+            self.block(
+                out,
+                span("✗", s.red),
+                &format!("{}.", t.what()),
+                s.red,
+                w,
+                s,
+            );
+            self.block(out, span("│", s.dim), t.safe(), s.base, w, s);
+            self.block(out, span("│", s.dim), t.mend(), s.base, w, s);
+            out.push(bare(s));
+        }
     }
 
     /// The ship, dimmer than the box so that the box is what the eye lands on.
@@ -1113,6 +1136,7 @@ impl Tui {
         }
         self.held_card(&mut out, w, s);
         self.unseen_card(&mut out, w, s);
+        self.ground_card(&mut out, w, s);
         self.wrapped.borrow_mut().sweep();
         out
     }
@@ -1399,6 +1423,10 @@ impl Tui {
             _ => frame,
         };
         let mut hint = match c.prompt {
+            Prompt::Say if self.keeps_nothing() => {
+                let why = self.ground.now.as_ref().map_or("", Trouble::brief);
+                format!("Nothing is kept now: {why}")
+            }
             Prompt::Say if self.at_home() => "Type here".to_owned(),
             Prompt::Say if self.first_goal_hint().is_some() => {
                 self.first_goal_hint().unwrap_or_default().to_owned()

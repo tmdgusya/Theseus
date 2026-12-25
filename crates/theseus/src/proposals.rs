@@ -112,6 +112,17 @@ enum End {
     Refused(String),
     /// Not this time.
     Failed(String),
+    /// Not while git's records are locked or gone.
+    Halted(String),
+}
+
+impl From<theseus_host::canon::Error> for End {
+    fn from(e: theseus_host::canon::Error) -> End {
+        match e {
+            theseus_host::canon::Error::Halted(why) => End::Halted(why),
+            e => End::Failed(e.to_string()),
+        }
+    }
 }
 
 /// Why an inscription stopped: the Canon's word, or the ledger's.
@@ -676,7 +687,7 @@ impl Scribe<'_> {
         };
         let p = engine.ledger.proposal(id).map_err(text)?;
         // another process may have ended it while this one waited for the pen
-        if let End::Failed(why) = &end
+        if let End::Failed(why) | End::Halted(why) = &end
             && p.unfinished()
             && !matches!(&p.inscription, Some((Inscription::Failed(last), _)) if last == why)
         {
@@ -715,6 +726,10 @@ impl Scribe<'_> {
             )),
             End::Refused(why) => Err(format!(
                 "The change to {} was not applied: {why}. Nothing changed, and it is closed; ask for it again if you still want it",
+                p.target
+            )),
+            End::Halted(why) => Err(format!(
+                "The change to {} is approved, but it is not in the World yet: {why}. It goes in as soon as that is mended",
                 p.target
             )),
             End::Failed(why) => Err(format!(
@@ -772,7 +787,7 @@ impl Scribe<'_> {
         match canon.inscribed(&decision.mark) {
             Ok(Some(commit)) => return record(canon, commit),
             Ok(None) => {}
-            Err(e) => return Ok(End::Failed(e.to_string())),
+            Err(e) => return Ok(e.into()),
         }
         let kept = canon.restore(Kept {
             change: change(&p)?,
@@ -818,7 +833,7 @@ impl Scribe<'_> {
             .proposal(kept)
             .is_some_and(|p| matches!(p.state, ProposalState::Rejected(_)));
         if !refused {
-            return Ok(End::Failed(why));
+            return Ok(stopped.into());
         }
         let refusal = Inscription::Refused(why.clone());
         ledger.record_inscription(id, &refusal).map_err(text)?;

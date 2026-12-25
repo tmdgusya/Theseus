@@ -203,7 +203,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Store, DreamError> {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.busy_timeout(theseus_ledger::patience())?;
         conn.execute_batch(&format!("BEGIN IMMEDIATE;{SCHEMA}COMMIT;"))?;
         Ok(Store { conn })
     }

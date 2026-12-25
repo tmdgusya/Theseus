@@ -332,10 +332,13 @@ pub enum Error {
     Invalid(Vec<Diagnostic>),
     #[error("not a YYYY-MM-DD date: {0:?}")]
     BadDate(String),
-    #[error(transparent)]
+    #[error("{}", plainly(.0))]
     Io(#[from] io::Error),
     #[error("git {0}")]
     Git(String),
+    /// Git's records are locked or gone: once that is mended, the same goes through.
+    #[error("{0}")]
+    Halted(String),
     #[error(
         "git {0} took longer than {1}, so it was stopped. A commit hook may be slow, or waiting for something"
     )]
@@ -348,6 +351,17 @@ pub enum Error {
         "a commit hook wanted the terminal, to ask something or to write there, and it has none here (git said: {0})"
     )]
     Terminal(String),
+}
+
+/// An error of the file system by what it means to whoever reads it.
+fn plainly(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "the disk is full".into(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            "the World's folder is read-only".into()
+        }
+        _ => e.to_string(),
+    }
 }
 
 fn list(diagnostics: &[Diagnostic]) -> String {
