@@ -44,8 +44,8 @@ pub const AEGEAN: Palette = Palette {
     raised: Rgb(0x26, 0x2d, 0x3d),
     thread: Rgb(0xe8, 0x35, 0x2f),
     ink: Rgb(0xee, 0xf1, 0xf6),
-    dim: Rgb(0x87, 0x8a, 0x8f),
-    indexed: [232, 233, 236, 196, 255, 245],
+    dim: Rgb(0x8d, 0x94, 0xa2),
+    indexed: [232, 233, 236, 196, 255, 103],
 };
 pub const LABYRINTH: Palette = Palette {
     name: "labyrinth",
@@ -61,11 +61,11 @@ pub const MINOTAUR: Palette = Palette {
     name: "minotaur",
     bg: Rgb(0x0e, 0x04, 0x05),
     surface: Rgb(0x1f, 0x0b, 0x0d),
-    raised: Rgb(0x4a, 0x1a, 0x20),
+    raised: Rgb(0x44, 0x24, 0x29),
     thread: Rgb(0xff, 0x2d, 0x3f),
     ink: Rgb(0xfb, 0xe9, 0xe3),
     dim: Rgb(0x93, 0x84, 0x81),
-    indexed: [232, 233, 52, 197, 255, 138],
+    indexed: [232, 233, 236, 197, 255, 138],
 };
 /// The light palette, for light terminals.
 pub const ARIADNE: Palette = Palette {
@@ -726,9 +726,9 @@ mod tests {
                         .into_iter()
                         .zip(shown(*b, mode))
                         .map(|(x, y)| distance(x, y))
-                        .fold(0.0, f64::max);
+                        .sum::<f64>();
                     let (a, b) = (a.name, b.name);
-                    assert!(far >= 0.08, "{a} and {b} {mode:?}: {far:.3}");
+                    assert!(far >= 0.12, "{a} and {b} {mode:?}: {far:.3}");
                 }
             }
         }
