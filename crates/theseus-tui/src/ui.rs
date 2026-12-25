@@ -36,6 +36,7 @@ use crate::art::{self, Ink};
 use crate::entry::TAB;
 use crate::model::{self, Item, Node, ThreadRow, WorldRow};
 use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
+use crate::record;
 use crate::when;
 use crate::why::{self, Mark};
 
@@ -925,7 +926,7 @@ impl Tui {
                 Line::from(span("Not under any goal", s.red)),
                 Line::default(),
                 Line::from(span(
-                    "Nothing says what the work and goals below are for: no goal above them leads to the Vision.",
+                    "Nothing says what the work and goals below are for.",
                     s.base,
                 )),
                 Line::from(span("Pick one to see where its thread stops.", s.dim)),
@@ -1294,6 +1295,7 @@ impl Tui {
             };
             let e = &self.snap.log[i];
             let captain = e.signer == Signer::Captain;
+            let plain = record::plainly(e, &self.snap);
             let gutter = if captain {
                 span("▌", s.bold)
             } else {
@@ -1337,7 +1339,11 @@ impl Tui {
             let lead_w: usize = lead.iter().map(|sp| width(&sp.content)).sum();
             let room = w.saturating_sub(8);
             // spaces that are not Markdown's keep the room of what leads the first row
-            let text = format!("{}{}", "\u{a0}".repeat(lead_w), e.text);
+            let text = format!(
+                "{}{}",
+                "\u{a0}".repeat(lead_w),
+                plain.as_ref().map_or(&e.text, |p| &p.text)
+            );
             let mut text_lines = md::lines(&text, text_style, room, s);
             // the forward link to the correction goes on the last line, or on a line of its own
             let link = struck.map(|by| {
@@ -1396,7 +1402,11 @@ impl Tui {
                 cites.push(span(text, style));
                 cites.push(span(" ", s.base));
             }
-            let sig = signature(&e.signer);
+            let sig = match plain {
+                Some(p) if p.yours => "— you".to_owned(),
+                Some(_) => "— Theseus".to_owned(),
+                None => signature(&e.signer),
+            };
             let used: usize = cites.iter().map(|sp| width(&sp.content)).sum();
             let sig_style = if captain { s.bold } else { s.dim };
             if used + width(&sig) < w {
@@ -1528,7 +1538,7 @@ impl Tui {
             }
             View::Chat if self.at_home() => {
                 let enter = match self.blocked() {
-                    Some(_) if self.example.is_none() => "connect a model",
+                    Some(_) if self.example.is_none() => self.connects(),
                     _ => "send",
                 };
                 pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
@@ -1546,9 +1556,12 @@ impl Tui {
                         ("Enter", "answer · it is final"),
                         ("Esc", "leave it"),
                     ]),
+                    Some(Choice::WhyWork(_) | Choice::WhyCard(_) | Choice::AllHelp) => {
+                        pairs(&[("←→", "choose"), ("Enter", "read it"), ("Esc", "leave it")])
+                    }
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
                     None if self.speaking.is_some() => pairs(&[("Esc", "stop")]),
-                    None if self.blocked().is_some() => pairs(&[("Enter", "connect a model")]),
+                    None if self.blocked().is_some() => pairs(&[("Enter", self.connects())]),
                     None => pairs(&[("Enter", "send")]),
                 };
                 // the most useful first: a narrow footer drops the last
@@ -1759,8 +1772,8 @@ struct Gauge {
 
 /// Today's spend. Against a daily cap, a bar of eighth blocks on a dim `·` track, the dreams'
 /// part dim after the waking ink, then `820k / 1M (82%)` right-aligned in a slot fixed by the
-/// cap, so the bar never moves, then the dreams' part; red only once the cap is reached. With no cap, the numbers and
-/// the words `no daily cap`, and no bar.
+/// cap, so the bar never moves, then the dreams' part; red only once the cap is reached. With no
+/// cap, the numbers and the words `no daily cap`, and no bar; and nothing while there is neither.
 fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
     let (spent, dream) = (&today.spent, &today.dream);
     let label = span("today  ", s.dim);
@@ -1789,6 +1802,9 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
         .flatten()
         .max_by(|a, b| (a.used / a.limit).total_cmp(&(b.used / b.limit)))
     else {
+        if spent.requests == 0 && dream.requests == 0 {
+            return Line::default();
+        }
         let mut spans = vec![label];
         if spent.requests == 0 {
             spans.push(span("nothing spent", s.dim));

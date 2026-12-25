@@ -152,10 +152,7 @@ fn an_approval_is_a_commit_with_its_author_and_approver() {
     assert!(why.contains("proposed by exec/1#1"), "{why}");
 
     let said = ok(d, &["approve", "proposal/1"]);
-    assert!(
-        said.contains("notes/pears.md is in the World: commit"),
-        "{said}"
-    );
+    assert!(said.contains("notes/pears.md is in the World"), "{said}");
     let message = git(d, &["log", "-1", "--format=%B"]);
     assert!(
         message.contains("Proposed-by: crew\nApproved-by: human\nInscription: "),

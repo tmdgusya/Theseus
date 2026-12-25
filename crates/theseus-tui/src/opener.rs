@@ -67,7 +67,8 @@ impl Tui {
         let mut out = vec![YES];
         out.extend(o.before.is_some().then_some(EARLIER));
         out.push(TALK);
-        out.extend(self.blocked().is_some().then_some(CONNECT));
+        let connects = self.blocked().is_some() && self.unread().is_none();
+        out.extend(connects.then_some(CONNECT));
         out
     }
 

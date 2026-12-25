@@ -262,7 +262,10 @@ impl Shared {
                 .and_then(|_| connector.trouble(name))
                 .map(|trouble| trouble.words()),
         });
-        let catalog = connector.catalog().unwrap_or_default();
+        let catalog = connector.catalog().unwrap_or_else(|why| {
+            roster.unread = Some(why);
+            Arc::default()
+        });
         let others = catalog.aliases().keys().map(String::as_str);
         let others = others.filter(|alias| !ALIASES.contains(alias));
         for name in ALIASES.into_iter().chain(others) {

@@ -130,10 +130,7 @@ impl Tui {
                 for row in rows {
                     out.push(Said::new(span("│", s.dim), span(row, style)));
                 }
-                let why = format!(" · /why {}", a.id);
-                if let Some(last) = out.last_mut() {
-                    last.append(span(why, s.dim), w);
-                }
+                out.push(self.choice_row(&[(Choice::WhyCard(a.id), "Why")], s));
             }
         }
     }

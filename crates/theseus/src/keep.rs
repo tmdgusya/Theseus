@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 use chrono::{Local, Utc};
 use theseus_crew::{Crew, Harbor, canonical_spec, model_alias, resolve};
 use theseus_dream::spec::Mode;
-use theseus_dream::{Allowance, DreamConfig, DreamKeeper, KeeperHandle, Mind, Order, Stepped};
+use theseus_dream::{
+    Allowance, DreamConfig, DreamError, DreamKeeper, KeeperHandle, Mind, Order, Stepped,
+};
 use theseus_fantasy::Practice;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{Ledger, PlankSet, kept};
@@ -114,8 +116,13 @@ pub fn take(db: &Path, by: &str) -> Result<Result<Helm, String>, String> {
 
 /// The `[dreaming]` table of the configuration; defaults where the file or a key is missing.
 pub fn dream_config(config: &Config) -> Result<DreamConfig, String> {
-    let (table, source) = config.read("dreaming")?;
-    DreamConfig::from_toml(&table.to_string()).map_err(|e| format!("{source}: {e}"))
+    let read = |text: &str| {
+        DreamConfig::from_toml(text).map_err(|e| match e {
+            DreamError::Config(why) => why,
+            e => e.to_string(),
+        })
+    };
+    Ok(config.parse("dreaming", read)?.0)
 }
 
 /// A model, ready for the dream. A mock is named by the provider it stands in for, so two

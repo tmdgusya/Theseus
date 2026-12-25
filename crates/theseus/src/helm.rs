@@ -2291,7 +2291,7 @@ mod tests {
         assert!(!d.join("world/notes/pears.md").exists());
         helm.decide_proposal(ProposalId(1), "approve").unwrap();
         let said = news(&mut helm).unwrap();
-        assert!(said.contains("commit"), "{said}");
+        assert!(said.ends_with("is in the World"), "{said}");
         assert!(d.join("world/notes/pears.md").exists());
 
         // a goal is set by the pick on its card, and not before, in yolo too
@@ -2978,7 +2978,7 @@ mod tests {
         helm.submit("/goal Never lose a note: <again>").unwrap();
         let said = news(&mut helm).unwrap();
         assert!(
-            said.contains("It is in goals/never-lose-a-note-again.md, commit "),
+            said.contains("It is in goals/never-lose-a-note-again.md"),
             "{said}"
         );
         let page = std::fs::read_to_string(d.join("world/goals/never-lose-a-note-again.md"));
@@ -3048,10 +3048,7 @@ mod tests {
         assert!(l.proposal(ProposalId(4)).unwrap().decision.is_none());
         helm.decide_proposal(ProposalId(4), "approve").unwrap();
         let told = news(&mut helm).unwrap();
-        assert!(
-            told.contains("goals/plums.md is in the World: commit"),
-            "{told}"
-        );
+        assert!(told.contains("goals/plums.md is in the World"), "{told}");
         assert!(d.join("world/goals/plums.md").exists());
     }
 

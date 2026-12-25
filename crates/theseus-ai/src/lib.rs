@@ -49,7 +49,7 @@ mod types;
 pub use api::{Api, Client, Options};
 pub use auth::{Access, Auth, Credential, Keyring, Question, Secret, SignInEvent, Standing};
 pub use catalog::{Catalog, Provider};
-pub use error::AiError;
+pub use error::{AiError, toml_flaw};
 pub use event::{EventStream, StreamEvent};
 pub use mock::{MockApi, MockEnd, MockTurn};
 pub use model::{Compat, Endpoint, Modality, Model, SessionFormat, ThinkingFormat, ThinkingLevel};

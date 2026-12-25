@@ -9,9 +9,10 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 use serde_json::Value;
+use toml::de::{DeTable, DeValue};
 
 use crate::auth::{Auth, Secret};
-use crate::error::AiError;
+use crate::error::{AiError, line_at, toml_flaw};
 use crate::model::{Compat, Endpoint, Modality, Model, ThinkingLevel};
 use crate::types::{ApiId, Pricing, ProviderId};
 
@@ -36,9 +37,22 @@ impl Catalog {
     /// The bundled providers and models under the user's `models.toml`, which overrides them key
     /// by key.
     pub fn load(user: &str) -> Result<Self, AiError> {
+        Self::load_from("models.toml", user)
+    }
+
+    /// The same, with the user's file by its `name` in what is said of a mistake in it.
+    pub fn load_from(name: &str, user: &str) -> Result<Self, AiError> {
         let mut merged = BUNDLED.clone();
-        merge(&mut merged, layer(user, "models.toml")?);
-        Self::build(merged)
+        merge(&mut merged, layer(user, name)?);
+        // Alone, for the line of what has no place in a catalog.
+        toml::from_str::<CatalogFile>(user).map_err(|e| wrong(name, user, &e))?;
+        Self::parse(merged)?.build().map_err(|flaw| {
+            let place = match line_of(user, &flaw.at) {
+                Some(line) => format!("{name}, line {line}"),
+                None => name.to_owned(),
+            };
+            AiError::config(format!("{place}: {}", flaw.why))
+        })
     }
 
     /// A catalog of these TOML layers alone; later ones override earlier ones key by key.
@@ -47,13 +61,12 @@ impl Catalog {
         for (i, text) in layers.iter().enumerate() {
             merge(&mut merged, layer(text, &format!("catalog layer {i}"))?);
         }
-        Self::build(merged)
+        let built = Self::parse(merged)?.build();
+        built.map_err(|flaw| AiError::config(flaw.why))
     }
 
-    fn build(merged: Value) -> Result<Self, AiError> {
-        serde_json::from_value::<CatalogFile>(merged)
-            .map_err(|e| AiError::config(format!("catalog: {e}")))?
-            .build()
+    fn parse(merged: Value) -> Result<CatalogFile, AiError> {
+        serde_json::from_value(merged).map_err(|e| AiError::config(format!("catalog: {e}")))
     }
 
     /// Looks up an alias, or a `provider/model-id` name.
@@ -87,13 +100,46 @@ static BUNDLED: LazyLock<Value> = LazyLock::new(|| {
 });
 
 fn layer(text: &str, name: &str) -> Result<Value, AiError> {
-    toml::from_str(text).map_err(|e: toml::de::Error| {
-        // The error's own text quotes the line, and that line may hold a key.
-        let line = e
-            .span()
-            .map_or(1, |at| text[..at.start].matches('\n').count() + 1);
-        AiError::config(format!("{name}, line {line}: {}", e.message()))
-    })
+    toml::from_str(text).map_err(|e| wrong(name, text, &e))
+}
+
+fn wrong(name: &str, text: &str, e: &toml::de::Error) -> AiError {
+    AiError::config(format!("{name}, {}", toml_flaw(text, e)))
+}
+
+/// The line of `text` that sets the key at `path`, or as much of the path as it sets.
+fn line_of(text: &str, path: &[String]) -> Option<usize> {
+    let root = DeTable::parse(text).ok()?;
+    let mut table = root.get_ref();
+    let mut line = None;
+    for name in path {
+        let Some((key, value)) = table.iter().find(|(key, _)| key.get_ref() == name.as_str())
+        else {
+            break;
+        };
+        line = Some(line_at(text, key.span().start));
+        match value.get_ref() {
+            DeValue::Table(inner) => table = inner,
+            _ => break,
+        }
+    }
+    line
+}
+
+/// What makes a catalog of well-formed parts unusable.
+struct Flaw {
+    /// The keys down to it.
+    at: Vec<String>,
+    why: String,
+}
+
+impl Flaw {
+    fn new(at: &[&str], why: String) -> Flaw {
+        Flaw {
+            at: at.iter().map(|key| (*key).to_owned()).collect(),
+            why,
+        }
+    }
 }
 
 fn merge(base: &mut Value, overlay: Value) {
@@ -158,8 +204,10 @@ struct ModelFile {
     base_url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
-    context_window: u32,
-    max_output: u32,
+    /// Needed, but a layer that changes a model of another leaves it out.
+    context_window: Option<u32>,
+    /// The same.
+    max_output: Option<u32>,
     input: Option<Vec<Modality>>,
     #[serde(default)]
     thinking: Vec<ThinkingLevel>,
@@ -172,17 +220,18 @@ struct ModelFile {
 }
 
 impl CatalogFile {
-    fn build(self) -> Result<Catalog, AiError> {
+    fn build(self) -> Result<Catalog, Flaw> {
         let mut models = BTreeMap::new();
         let mut providers = BTreeMap::new();
         for (provider_name, provider) in self.providers {
+            let here = ["providers", &provider_name];
             let base_url = provider.base_url.ok_or_else(|| {
-                AiError::config(format!("provider `{provider_name}` has no base_url"))
+                let why = format!("provider `{provider_name}` has no base_url");
+                Flaw::new(&here, why)
             })?;
             if provider.api_key.is_some() && provider.api_key_env.is_some() {
-                return Err(AiError::config(format!(
-                    "provider `{provider_name}` sets both api_key and api_key_env"
-                )));
+                let why = format!("provider `{provider_name}` sets both api_key and api_key_env");
+                return Err(Flaw::new(&here, why));
             }
             let names = match provider.api_key_env {
                 Some(name) => vec![name],
@@ -213,11 +262,15 @@ impl CatalogFile {
                 },
             );
             for (model_id, model) in provider.models {
-                let api = model.api.or_else(|| provider.api.clone()).ok_or_else(|| {
-                    AiError::config(format!(
-                        "model `{provider_name}/{model_id}` has no api and its provider sets none"
-                    ))
-                })?;
+                let lacks = |what: &str| {
+                    let why = format!("model `{provider_name}/{model_id}` has no {what}");
+                    Flaw::new(&["providers", &provider_name, "models", &model_id], why)
+                };
+                let api = (model.api.or_else(|| provider.api.clone()))
+                    .ok_or_else(|| lacks("api and its provider sets none"))?;
+                let context_window =
+                    (model.context_window).ok_or_else(|| lacks("context_window"))?;
+                let max_output = model.max_output.ok_or_else(|| lacks("max_output"))?;
                 let mut endpoint = endpoint.clone();
                 endpoint.headers.extend(model.headers);
                 if let Some(base_url) = model.base_url {
@@ -231,8 +284,8 @@ impl CatalogFile {
                     input: model.input.unwrap_or_else(|| vec![Modality::Text]),
                     thinking: model.thinking,
                     thinking_words: model.thinking_words,
-                    context_window: model.context_window,
-                    max_output: model.max_output,
+                    context_window,
+                    max_output,
                     pricing: model.pricing,
                     compat: model.compat,
                     id: model_id.clone(),
@@ -242,9 +295,8 @@ impl CatalogFile {
         }
         for (alias, target) in &self.aliases {
             if !models.contains_key(target) {
-                return Err(AiError::config(format!(
-                    "alias `{alias}` points to unknown model `{target}`"
-                )));
+                let why = format!("alias `{alias}` points to unknown model `{target}`");
+                return Err(Flaw::new(&["aliases", alias], why));
             }
         }
         Ok(Catalog {
@@ -368,6 +420,47 @@ mod tests {
         let said = error.to_string();
         assert!(said.contains("models.toml, line 2"), "{said}");
         assert!(!said.contains("sk-very"), "{said}");
+    }
+
+    /// Whatever is wrong in the user's file, the message leads there.
+    #[test]
+    fn a_mistake_in_the_users_file_names_the_file_and_the_line() {
+        // changes a bundled model, which is no mistake
+        let good = "[providers.anthropic.models.\"claude-opus-5-5\"]\nmax_output = 5\n";
+        let model =
+            "[providers.x]\nbase_url = \"http://x\"\napi = \"mock\"\n[providers.x.models.m]\n";
+        let cases = [
+            ("[aliases]\ndeep = [\"fake/voice\"]", 4, "expected a string"),
+            (
+                "[aliases]\nfast = \"nope/none\"",
+                4,
+                "unknown model `nope/none`",
+            ),
+            ("[providers.x]\nname = \"X\"", 3, "no base_url"),
+            (
+                "[providers.x]\napi_kye = \"k\"",
+                4,
+                "unknown field `api_kye`",
+            ),
+            (
+                "[providers.x]\nheaders = \"Bearer sk-very\"",
+                4,
+                "string, expected a map",
+            ),
+            (&format!("{model}max_output = 1"), 6, "no context_window"),
+            (
+                &format!("{model}context_window = \"big\""),
+                7,
+                "expected u32",
+            ),
+        ];
+        for (bad, line, why) in cases {
+            let error = Catalog::load_from("/home/me/models.toml", &format!("{good}{bad}"));
+            let said = error.unwrap_err().to_string();
+            let place = format!("/home/me/models.toml, line {line}: ");
+            assert!(said.contains(&place) && said.contains(why), "{bad}\n{said}");
+            assert!(!said.contains("sk-very"), "{said}");
+        }
     }
 
     #[test]
