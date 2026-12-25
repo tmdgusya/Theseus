@@ -12,7 +12,7 @@ use theseus_ai::{AiError, CancellationToken, Message};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     Attempt, EntryKind, ExecutionId, Grade, Ledger, MessageId, NewRun, NewSpend, NewTask, Orders,
-    Origin, PlankSet, Run, RunId, RunStatus, Spender, Status, Task, TaskId, TaskStatus, Tokens,
+    Origin, PlankSet, Run, RunId, RunStatus, Spender, Status, TaskId, TaskStatus, Tokens,
 };
 use theseus_host::{
     Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
@@ -24,6 +24,7 @@ use theseus_loop::{
 };
 use theseus_night::Rigging;
 
+use crate::briefing::briefing;
 use crate::dispatch::{closed_voyage, dispatched_plan};
 use crate::fleet::Aboard;
 use crate::model::{Resolved, canonical_spec, resolve};
@@ -238,7 +239,7 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
             },
             &Orders {
                 role: Some(plan.role.clone()),
-                after: Vec::new(),
+                ..Orders::default()
             },
         )
         .map_err(fail)?;
@@ -566,63 +567,6 @@ pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     }
 }
 
-/// The first user message: the Task, its thread, its parent, and what the Tasks it waited for
-/// reported.
-fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<String, Failure> {
-    let mut out = format!("Your Task is {} \"{}\".\n", task.id, task.title);
-    match canon {
-        Some(canon) => {
-            let bundle = canon.bundle();
-            let title = bundle
-                .read(&task.serves)
-                .and_then(|c| c.title.clone())
-                .unwrap_or_default();
-            out.push_str(&format!("It serves {} \"{title}\".\n", task.serves));
-            if let Some(why) = bundle.why(&task.serves) {
-                out.push_str(&format!("The thread to the Vision: {why}\n"));
-            }
-        }
-        None => out.push_str(&format!(
-            "It serves {} (the World is not loaded).\n",
-            task.serves
-        )),
-    }
-    if let Some(parent) = task.parent {
-        let p = ledger.task(parent).map_err(fail)?;
-        out.push_str(&format!("It is part of {parent} \"{}\".\n", p.title));
-    }
-    if let Some(of) = ledger.tries(task.id).map_err(fail)? {
-        let last = ledger.runs_of(of).map_err(fail)?.pop();
-        out.push_str(&match last.as_ref().and_then(report_of) {
-            Some((status, summary)) => {
-                format!("It tries again what {of} reported {status}: {summary:?}\n")
-            }
-            None => {
-                let ended = last.map_or_else(|| "without a run".into(), |r| unreported(ledger, &r));
-                format!("It tries again {of}, which ended {ended}\n")
-            }
-        });
-    }
-    for &dep in &task.after {
-        let d = ledger.task(dep).map_err(fail)?;
-        let last = ledger.runs_of(dep).map_err(fail)?.pop();
-        match last.as_ref().and_then(report_of) {
-            Some((status, summary)) => out.push_str(&format!(
-                "It follows {dep} \"{}\", which reported {status}: {summary:?}\n",
-                d.title
-            )),
-            None => out.push_str(&format!(
-                "It follows {dep} \"{}\", which is {}.\n",
-                d.title, d.status
-            )),
-        }
-    }
-    out.push_str(
-        "Read more with thread.task() and canon.*, do the work with run, and end with report.",
-    );
-    Ok(out)
-}
-
 /// Refuses a `thread.propose` that asks for a role the crew does not have, before it is
 /// recorded; everything else is `then`'s to decide.
 struct CrewPolicy {
@@ -793,7 +737,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         }
         None => {
             let along = pictures::taken_along(&ledger, task.id, &resolved.reference)?;
-            let mut briefing = briefing(&ledger, &task, canon.as_deref())?;
+            let mut briefing = briefing(&ledger, &task, canon.as_deref().map(Canon::bundle))?;
             if !along.is_empty() {
                 briefing.insert_str(0, WITH_PICTURES);
             }

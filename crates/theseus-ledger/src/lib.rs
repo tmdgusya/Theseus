@@ -5,6 +5,7 @@
 //! as triggers.
 
 mod acts;
+mod brief;
 mod hold;
 mod images;
 mod mode;
@@ -14,6 +15,7 @@ mod stop;
 mod talk;
 mod text;
 mod types;
+mod verdict;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,7 @@ use rusqlite::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use brief::{Agreed, Brief, Quoted, Spoken, agreed};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
     Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, newly_sent_again,
@@ -37,10 +40,11 @@ pub use proposals::*;
 pub use talk::CONVERSATION;
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
+pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 14] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -54,6 +58,7 @@ const MIGRATIONS: [&str; 13] = [
     include_str!("schema_v11.sql"),
     include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
+    include_str!("schema_v14.sql"),
 ];
 
 #[derive(Debug)]
@@ -428,17 +433,13 @@ impl Ledger {
 
     /// The sovereign answers. In one transaction: the answer is recorded; if the petition is a
     /// `park` call's, the call's journal entry completes with `result`; the execution becomes
-    /// resumable.
+    /// resumable. A yes or no that a program reads takes only a verdict ([`Verdict::said`]).
     pub fn answer(&self, petition: PetitionId, answer: &str, result: &Value) -> Result<Petition> {
         let conn_tx = self.write()?;
         let p = petition_by_id(&conn_tx, petition)?;
         if p.answer.is_some() {
             return Err(Error::Invalid(format!("{petition} is already answered")));
         }
-        conn_tx.execute(
-            "UPDATE petitions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
-            params![petition.0, answer],
-        )?;
         let parked_call = conn_tx
             .query_row(
                 "SELECT grade FROM journal WHERE execution_id = ?1 AND seq = ?2 AND state = 'intent'",
@@ -446,6 +447,22 @@ impl Ledger {
                 |r| r.get::<_, String>(0),
             )
             .optional()?;
+        // a policy asks about a call that is not in the journal yet, and reads a verdict, also
+        // where the petition is from before it offered any
+        let judges = p.asks_verdict() || (p.options.is_empty() && parked_call.is_none());
+        let answer = &match (judges, Verdict::said(answer)) {
+            (true, Some((verdict, words))) => verdict.with(words),
+            (true, None) => {
+                return Err(Error::Invalid(format!(
+                    "{petition} takes a yes or a no: answer `approve` or `reject`. Words may follow a colon, as in `reject: not this week`"
+                )));
+            }
+            (false, _) => answer.to_owned(),
+        };
+        conn_tx.execute(
+            "UPDATE petitions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+            params![petition.0, answer],
+        )?;
         if parked_call.as_deref() == Some(Grade::Park.as_str()) {
             complete(&conn_tx, p.execution, p.seq, result)?;
         }
@@ -487,6 +504,27 @@ impl Ledger {
         )?;
         let rows = stmt.query_map([], petition_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The verdicts given during `id` that came with words, oldest first.
+    pub fn verdicts_with_words(
+        &self,
+        id: ExecutionId,
+    ) -> Result<Vec<(PetitionId, Verdict, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
+             WHERE execution_id = ?1 AND answer IS NOT NULL ORDER BY id",
+        )?;
+        let all = stmt.query_map([id.0], petition_row)?;
+        let all = all.collect::<rusqlite::Result<Vec<_>>>()?;
+        let given = all
+            .into_iter()
+            .filter(Petition::asks_verdict)
+            .filter_map(|p| {
+                let (verdict, words) = Verdict::said(p.answer.as_deref()?)?;
+                Some((p.id, verdict, words?.to_owned()))
+            });
+        Ok(given.collect())
     }
 
     pub fn petition(&self, id: PetitionId) -> Result<Petition> {
@@ -1040,6 +1078,7 @@ fn insert_task(tx: &Connection, t: &NewTask, orders: &Orders) -> Result<TaskId> 
             params![id.0, after.0],
         )?;
     }
+    brief::write_brief(tx, id, &orders.brief)?;
     Ok(id)
 }
 

@@ -629,6 +629,7 @@ fn a_task_keeps_its_orders_and_waits_only_for_older_tasks() {
             &Orders {
                 role: Some("auditor".into()),
                 after: vec![first],
+                ..Orders::default()
             },
         )
         .unwrap();
@@ -653,6 +654,7 @@ fn a_task_keeps_its_orders_and_waits_only_for_older_tasks() {
         &Orders {
             role: None,
             after: vec![TaskId(99)],
+            ..Orders::default()
         },
     );
     assert!(

@@ -575,6 +575,14 @@ fn a_hull_change_in_sovereign_mode_becomes_a_petition_and_lands_only_when_approv
     assert!(yard.store.current("hull").unwrap().is_none());
     assert_eq!(yard.advance(id).unwrap(), Advance::Asked(petition));
 
+    // Words are no verdict in any language: they neither land it nor turn it down.
+    for unclear in ["네 좋아요", "yes", "looks good, approve"] {
+        let mut engine = Engine::new(Ledger::open(&w.db).unwrap());
+        assert!(engine.answer(petition, unclear).is_err(), "{unclear}");
+    }
+    assert_eq!(yard.advance(id).unwrap(), Advance::Asked(petition));
+    assert_eq!(repo.head().unwrap(), base);
+
     // The sovereign approves: it lands on the line, never touching the checkout.
     answer(&w, petition, "approve");
     assert_eq!(

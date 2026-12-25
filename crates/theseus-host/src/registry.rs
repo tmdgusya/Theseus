@@ -132,7 +132,7 @@ pub static REGISTRY: &[HostFn] = &[
     HostFn {
         name: "thread.propose",
         sig: Some(
-            "(task: { title: string; serves?: ConceptId; role?: string; after?: TaskId[] }): Promise<TaskId>",
+            "(task: { title: string; brief: Brief; serves?: ConceptId; role?: string; after?: TaskId[] }): Promise<TaskId>",
         ),
         kind: Kind::Effect(Fixed(Safe), effects::thread_propose),
     },
@@ -288,8 +288,10 @@ interface Hit { id: ConceptId; type: string | null; title: string | null; descri
 interface Edge { from: ConceptId; rel: string; to: ConceptId }
 // Ariadne's thread from a concept up to the Vision. `end` says honestly where it stops.
 interface ThreadPath { start: ConceptId; hops: { rel: string; to: ConceptId; type: string | null; title: string | null }[]; end: \"vision\" | \"unreached\" | \"no_vision\"; reachesVision: boolean }
-// `role`: the crew role the Task asked for. `after`: the Tasks it waits for.
-interface Task { id: TaskId; title: string; serves: ConceptId; status: string; parent: TaskId | null; role: string | null; after: TaskId[]; run: string; why: ThreadPath | null }
+// `role`: the crew role the Task asked for. `after`: the Tasks it waits for. `brief`: what was agreed about it; `planned`: what the crew added that split it off.
+interface Task { id: TaskId; title: string; brief: { said: string[]; added: string[]; planned: string[] }; serves: ConceptId; status: string; parent: TaskId | null; role: string | null; after: TaskId[]; run: string; why: ThreadPath | null }
+// What a Task is offered with: all that its crew hears besides the title. `said`: copied word for word from the person's messages in this talk, one condition each. `added`: what you add. A part of your own Task has the brief of the whole already: give it only `added`.
+interface Brief { said?: string[]; added?: string[] }
 // A proposal; nothing is written to the Canon until it is inscribed. Philosophy and Vision changes wait for the sovereign.
 type Change = { op: \"create\" | \"update\"; id: ConceptId; text: string } | { op: \"deprecate\"; id: ConceptId; supersededBy: ConceptId };
 interface Edit { old: string; new: string }

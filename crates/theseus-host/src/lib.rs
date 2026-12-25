@@ -8,6 +8,7 @@
 pub mod bridge;
 mod effects;
 mod policy;
+pub mod quote;
 mod registry;
 
 use std::path::PathBuf;
@@ -18,12 +19,12 @@ use serde_json::Value;
 use theseus_canon::Canon;
 use theseus_ledger::{
     CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
-    PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, content_hash,
+    PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, VERDICTS, Verdict, content_hash,
 };
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
 
-pub use effects::{servable, thread_path};
-pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, VERDICTS, Yolo};
+pub use effects::{MAX_BRIEF, servable, thread_path};
+pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, Yolo};
 pub use registry::{Grant, declarations, host_api_hash, host_functions};
 pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
@@ -307,7 +308,7 @@ impl Engine {
             seq: 0,
             stop: None,
         };
-        let run = run_ts(
+        let mut run = run_ts(
             self.runtime.as_ref(),
             &code,
             &bindings,
@@ -315,6 +316,14 @@ impl Engine {
             &self.limits,
         );
         let (stop, seq) = (pass.stop.take(), pass.seq);
+        let along = self.ledger.verdicts_with_words(id)?;
+        let along = along.into_iter().map(|(petition, verdict, words)| {
+            format!(
+                "The sovereign answered {petition} with {}, and said: {words}",
+                verdict.word()
+            )
+        });
+        run.console.splice(0..0, along);
         let finished = match stop {
             Some(Stop::Broken(e)) => return Err(e),
             Some(Stop::Parked { petition, question }) => {
@@ -416,7 +425,12 @@ impl Engine {
 
     /// The sovereign answers a petition; its execution becomes resumable.
     pub fn answer(&mut self, petition: PetitionId, text: &str) -> theseus_ledger::Result<()> {
-        let result = CallResult::Ok(Value::String(text.to_owned()));
+        // a script reads a verdict as the one word; the words that came with it are on its console
+        let said = match Verdict::said(text) {
+            Some((verdict, _)) if self.ledger.petition(petition)?.asks_verdict() => verdict.word(),
+            _ => text,
+        };
+        let result = CallResult::Ok(Value::String(said.to_owned()));
         let p = self.ledger.answer(petition, text, &result.to_value())?;
         emit(
             &mut self.subscribers,
