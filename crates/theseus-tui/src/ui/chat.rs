@@ -87,15 +87,15 @@ pub(super) struct Field<'a> {
 }
 
 /// One row of the conversation: what hangs on the thread, and what was said.
-struct Said {
-    knot: Span<'static>,
-    line: Line<'static>,
+pub(super) struct Said {
+    pub knot: Span<'static>,
+    pub line: Line<'static>,
     /// It holds the choice under the cursor.
     picked: bool,
 }
 
 impl Said {
-    fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
+    pub fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
         Said {
             knot,
             line: line.into(),
@@ -210,10 +210,11 @@ impl Tui {
     /// What Theseus says first: what a message does, or what must happen before one can be
     /// answered, and what waits for the sovereign.
     fn greeting(&self, w: usize, s: Sty) -> Vec<Line<'static>> {
-        let mut out = vec![Line::from(span(
-            "I'm Theseus. What shall we work on?",
-            s.bold,
-        ))];
+        let hello = match &self.project {
+            Some(name) => format!("I'm Theseus. What shall we work on in {name}?"),
+            None => "I'm Theseus. What shall we work on?".to_owned(),
+        };
+        let mut out = vec![Line::from(span(hello, s.bold))];
         if let Some(why) = self.blocked() {
             let why = wrap(&format!("✗ {why}"), w);
             out.extend(why.into_iter().take(3).map(|l| Line::from(span(l, s.red))));
@@ -224,6 +225,14 @@ impl Tui {
                 span(format!("⚑ {open} {}", needs(open)), s.red),
                 span(" · F4 opens the Deck, where you answer", s.dim),
             ]));
+        } else if let Some(why) = &self.adrift {
+            out.push(Line::from(span(fit(why, w), s.red)));
+        } else if self.is_blank() {
+            // the questions need no model, only the start does
+            out.push(Line::from(span(
+                "Tell me your first goal. I ask a few short questions, then start.",
+                s.dim,
+            )));
         }
         if out.len() == 1 {
             out.push(Line::from(span(
@@ -286,7 +295,19 @@ impl Tui {
         } else {
             self.cast_off = None;
         }
-        let rows = self.said(usize::from(col.width.saturating_sub(4)), s);
+        let mut rows = self.said(usize::from(col.width.saturating_sub(4)), s);
+        let open = self.first_goal_rows(usize::from(col.width.saturating_sub(4)), s);
+        let sky = if gone < 1.0 {
+            0
+        } else {
+            self.globe(buf, body, open.len(), s)
+        };
+        rows.extend(open);
+        let body = Rect {
+            y: body.y + sky,
+            height: body.height - sky,
+            ..body
+        };
         let height = usize::from(top - body.y);
         let last = rows.len().saturating_sub(height);
         let mut at = self.chat.top.unwrap_or(last).min(last);
@@ -304,6 +325,11 @@ impl Tui {
         self.chat.height = height;
         let shown = rows.len().min(height);
         let first = top - shown as u16;
+        if sky > 0 {
+            for y in body.y..first {
+                buf.set_span(col.x, y, &span("│", s.dim), 1);
+            }
+        }
         for (i, said) in rows.iter().skip(at).take(shown).enumerate() {
             let y = first + i as u16;
             buf.set_string(col.x, y, " ".repeat(usize::from(col.width)), s.base);
@@ -363,10 +389,19 @@ impl Tui {
     /// on a bare stretch of thread, which joins it to the box.
     fn said(&self, w: usize, s: Sty) -> Vec<Said> {
         let mut out = Vec::new();
+        let mut goal = self.first_goal.as_ref().map(|f| (f.since, f.after));
         let asides = &self.console.asides;
         let mut told = 0;
         let mut aside = |out: &mut Vec<Said>, before: i64| {
-            while let Some(a) = asides.get(told).filter(|a| a.after < before) {
+            loop {
+                // the first goal, where it was talked over
+                if goal.is_some_and(|(since, after)| since == told && after < before) {
+                    goal = None;
+                    out.extend(self.first_goal_told(w, s));
+                }
+                let Some(a) = asides.get(told).filter(|a| a.after < before) else {
+                    break;
+                };
                 let (knot, style) = match a.who {
                     Speaker::You => (span("●", s.base), s.bold),
                     Speaker::Theseus => (span("│", s.dim), s.base),
@@ -566,6 +601,7 @@ impl Tui {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
             Prompt::Discuss(p) => (format!(" Talk {p} over "), s.bold),
             Prompt::Answer(p) => (format!(" ⚑ Your answer to {p} "), s.red),
+            Prompt::Change(line) => (format!(" {} ", crate::genesis::label(line)), s.bold),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log
@@ -577,12 +613,16 @@ impl Tui {
         };
         let mut hint = match c.prompt {
             Prompt::Say if self.at_home() => "Type here".to_owned(),
+            Prompt::Say if self.first_goal_hint().is_some() => {
+                self.first_goal_hint().unwrap_or_default().to_owned()
+            }
             Prompt::Say if self.blocked().is_some() => {
                 "No model can answer yet · /models connects one".to_owned()
             }
             Prompt::Say => "Type a message, or / for commands".to_owned(),
             Prompt::Discuss(_) => "Ask about it, or say what you think".to_owned(),
             Prompt::Answer(_) => "Type your answer".to_owned(),
+            Prompt::Change(_) => "Type the new wording".to_owned(),
             Prompt::Correct(_) => "What should it say?".to_owned(),
         };
         let aside = self.drafts.keys().filter(|p| **p != Prompt::Say).count();

@@ -40,7 +40,7 @@ use theseus_loop::{Exit, LoopEvent};
 pub use dispatch::{DispatchOptions, Tally, dispatch};
 pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
-pub use sail::{Order, can_start, model_alias, rollup, sail, settle, start};
+pub use sail::{Order, begin, can_start, connected, model_alias, rollup, sail, settle, start};
 pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

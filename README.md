@@ -12,7 +12,14 @@ git clone https://github.com/tmdgusya/Theseus && cd Theseus
 theseus               # opens the bridge (the TUI)
 ```
 
-Run anywhere, `theseus` uses `world/` in the current directory if there is one. Otherwise it uses your own ship in `~/.local/share/theseus` (or `$THESEUS_HOME`), and lays down a starter World there on first run. Edit its vision in `world/world.md`. Until a model is connected, the opening screen says so: type `/models` there, or see [Connect a model](#connect-a-model).
+Run `theseus` in a project folder, or any folder inside it, and say what you want done. Theseus asks three short questions and starts. Each project has its own World:
+
+- Opening a project writes nothing. Your first goal creates `.theseus/`, which git ignores. Once you agree to what Theseus understood, the World is committed to the branch you are on, in `world/`, or in `theseus-world/` if the project already uses that name for something else.
+- The World follows the branch. On a branch without it, Theseus tells you which branch has it.
+- Outside git, `world/` becomes a small git repository of its own.
+- In your home directory itself, Theseus uses a personal World in `~/.local/share/theseus` (or `$THESEUS_HOME`).
+
+Until a model is connected, the opening screen says so. You can state and shape a goal without one, but no work starts: type `/models` there, or see [Connect a model](#connect-a-model).
 
 ## Build and run
 
@@ -36,7 +43,7 @@ theseus why exec/1    # the execution, its journal, its spend, its Task and the 
 theseus budget        # today's spend by origin, role and model
 ```
 
-By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in the current directory. From the repository root, the World is Theseus's own design bundle. Change them with `--world` and `--db`.
+By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in the project: the nearest folder with a World, from the current one up to the top of its git repository. From the repository root, the World is Theseus's own design bundle. Change them with `--world` and `--db`.
 
 ### Connect a model
 
@@ -82,6 +89,8 @@ task = { cost = 5.0 }
 run = { tokens = 400000 }
 ```
 
+Caps for every project go in `~/.config/theseus/config.toml`. A project's own file overrides them key by key. The daily cap counts each project on its own.
+
 ## Commands
 
 Every command takes `--world`, `--db`, `--config` and `--events <file>` (every event as a JSON line). Run `theseus <command> --help` for the rest.
@@ -119,6 +128,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 - `theseus-crew`: roles as Markdown data with least-privilege grants, crew runs that fall back across models, and the swarm dispatcher (`spec/Dispatch.tla`).
 - `theseus-tui`: the ratatui bridge and the black-sail art (braille, block, ASCII and silhouette renderers, five palettes).
 - `theseus-dream`: the sleep scheduler (`spec/Dreaming.tla` transcribed), the dream phases Replay, Abstract and Anticipate, and the morning report.
+- `theseus-genesis`: how a World begins: the first goal, three questions, one card, and the World written once the user agrees (`spec/Genesis.tla`).
 - `theseus-fantasy`: practice tasks made by faulting one host result of a real execution, admitted only when their oracle discriminates (`spec/Fantasy.tla`).
 - `theseus-improve`: self-improvement as an event-sourced store with gates (canary, exam, tests, TLC, auditor), apply, watch, rollback and lineage (`spec/SelfImprove.tla`). It is keel.
 - `theseus-night`: one night. It joins dream, fantasy and improve: Rehearse proposes and gates candidates, and Apply lands them once nobody sails.
@@ -129,7 +139,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-spec/check.sh                 # TLC on all 15 models
+spec/check.sh                 # TLC on all 16 models
 spec/trace-check.sh           # the real binary against Journal.tla
 spec/logbook-trace-check.sh   # the real binary against Logbook.tla
 spec/loop-trace-check.sh      # the real binary against AgentLoop.tla
@@ -140,9 +150,9 @@ scripts/import-pi-catalog.py --check  # the bundled models are what pi's release
 
 The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
 
-- `spec/check.sh` model-checks the 10 protocol specs and the 4 `*Trace.tla` modules with their sample traces. All 14 passed on 2026-12-25.
+- `spec/check.sh` model-checks the 12 protocol specs and the 4 `*Trace.tla` modules with their sample traces. All 16 passed on 2026-12-25.
 - The four trace checks run the real `theseus` binary through scenarios with a crash injected at every event, export what happened as traces, and have TLC replay each trace with the spec's own actions. Every check also keeps a list of known gaps that TLC must keep rejecting. All four lists are empty now. The logbook, loop and dispatch checks each found real bugs, and those bugs are fixed. See [`spec/README.md`](spec/README.md) for what each one catches.
-- Model-based tests tie the night specs and the two connection specs to the code. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,078 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 40,808 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,078 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
 - CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
 
 ## Not built yet
@@ -150,12 +160,12 @@ The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or g
 The design in [`world/`](world/index.md) is larger than the build. These parts are designed but not built:
 
 - **Keypress presence.** The dream keeper learns you are aboard from console actions (a goal, an answer, a correction) and that you left after five idle minutes, not from every keypress. Crews started by `theseus run`/`theseus dispatch`, or from a second TUI while another process keeps the ship, are not gated by the keeper.
-- **The cultivation loop.** There is no Captain state machine (the planned `theseus-captain` crate) and no Genesis conversation. Sense, Orient, Chart, Review and Inscribe do not run on their own. Dispatch runs when you call `theseus dispatch` or `/dispatch`.
-- **Inscribe.** Crews record Proposals with `canon.propose`, but no command or Console action approves or inscribes them. The only command that writes to the Canon is `theseus log seal`.
+- **The cultivation loop.** There is no Captain state machine (the planned `theseus-captain` crate), and Genesis asks three fixed questions instead of the full conversation in the design. Sense, Orient, Chart, Review and Inscribe do not run on their own. Dispatch runs when you call `theseus dispatch` or `/dispatch`.
+- **Inscribe.** Crews record Proposals with `canon.propose`, but no command or Console action approves or inscribes them. Only `theseus log seal` and the agreement on a first goal write to the Canon.
 - **The Index.** There is no derived SQLite index (graph tables, full-text search, embeddings) and no `theseus reindex`.
 - **Host API.** `web.*`, `canon.history`, `model.ask` for crews, and `procedures.*` are not bound. The `guarded` policy exists in `theseus-host`, but no option selects it.
 - **Run modes.** There is no `theseus rpc`. `--print` and `--json` are options of `run`, `dispatch` and `resume`.
-- **TUI commands.** `/genesis`, `/goal`, `/history`, `/autonomy`, `/reindex` and `/improve` are not built (`/dream now|off|on` is), and the TUI has no Proposal review.
+- **TUI commands.** `/goal`, `/history`, `/autonomy`, `/reindex` and `/improve` are not built (`/dream now|off|on` is), and the TUI has no Proposal review.
 - **Hull mode.** Nothing sets the self-improvement hull mode yet (`/improve hull auto` or `self_improve.hull`).
 
 Each design page in `world/architecture/` has a "Status (build)" section that lists what differs from the build.

@@ -30,6 +30,7 @@ use theseus_improve::{ExamSet, Repo, ScriptExaminee, Shipyard, Store};
 use theseus_night::{Auditor, RoleAuditor, Shipwright, install};
 use theseus_tui::Reply;
 
+use crate::config::Config;
 use crate::{BINARY, lock, logbook};
 
 /// The repository line hull changes land on.
@@ -44,7 +45,7 @@ pub struct Ship {
     pub db: PathBuf,
     pub world: PathBuf,
     /// The configuration whose `[dreaming]` table is read.
-    pub config: PathBuf,
+    pub config: Config,
     pub catalog: Option<PathBuf>,
 }
 
@@ -98,12 +99,9 @@ pub fn take(db: &Path, by: &str) -> Result<Result<Helm, String>, String> {
 }
 
 /// The `[dreaming]` table of the configuration; defaults where the file or a key is missing.
-pub fn dream_config(path: &Path) -> Result<DreamConfig, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => DreamConfig::from_toml(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DreamConfig::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+pub fn dream_config(config: &Config) -> Result<DreamConfig, String> {
+    let (table, source) = config.read("dreaming")?;
+    DreamConfig::from_toml(&table.to_string()).map_err(|e| format!("{source}: {e}"))
 }
 
 /// A model, ready for the dream. A mock is named by the provider it stands in for, so two
@@ -200,7 +198,7 @@ pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<String>), String> {
     let mut notes = Vec::new();
     let mind = match &config.model {
         Some(spec) => {
-            let base = ship.config.parent().unwrap_or(Path::new("."));
+            let base = ship.config.path.parent().unwrap_or(Path::new("."));
             canonical_spec(spec, base)
                 .and_then(|spec| mind(&spec, ship.catalog.as_deref()))
                 .map_err(|e| notes.push(format!("dreaming.model {spec}: {e}")))

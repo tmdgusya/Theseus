@@ -22,7 +22,8 @@ use crate::dispatch::plan_for;
 use crate::model::canonical_spec;
 use crate::role::{Crew, VOICE};
 use crate::sail::{
-    Plan, attempt, open_world, report_of, retry_due, role_chain, sail_planned, usable, vision,
+    Plan, attempt, connected, open_world, report_of, retry_due, role_chain, sail_planned, usable,
+    vision,
 };
 use crate::{Failure, Setup, fail, settle};
 
@@ -88,7 +89,7 @@ fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failur
         .cloned()
         .collect();
     if can.is_empty() {
-        usable(setup, &chain).map_err(|e| Failure(format!("no model is connected. {e}")))?;
+        usable(setup, &chain).map_err(unanswered)?;
     }
     Ok(Plan {
         role: VOICE.into(),
@@ -101,8 +102,16 @@ fn canonical(world: &Path) -> Result<PathBuf, Failure> {
     std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))
 }
 
-/// Whether Theseus can answer now; `Err` says what is missing.
+fn unanswered(why: Failure) -> Failure {
+    Failure(format!("no model is connected. {why}"))
+}
+
+/// Whether Theseus can answer now; `Err` says what is missing. Where there is no World yet, that
+/// is only a model.
 pub fn ready(setup: &Setup, world: &Path, model: Option<&str>) -> Result<(), Failure> {
+    if !world.exists() {
+        return connected(setup, world, VOICE, model).map_err(unanswered);
+    }
     plan(setup, world, model).map(|_| ())
 }
 

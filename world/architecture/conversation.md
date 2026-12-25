@@ -40,7 +40,7 @@ The user talks with Theseus in plain words. Theseus answers, looks things up, an
 
 `/task <goal>` on the bridge still sets a goal without talking first.
 
-One model of the role must be callable: in the catalog, and its provider with a credential. One that is not connected is left out of the chain. With none left, a message, an offer's start and `/task` are refused with the reason, nothing is recorded, and the words stay in the box. The bridge names `/models`, `theseus say` and `theseus start` name `theseus login`.
+One model of the role must be callable: in the catalog, and its provider with a credential. One that is not connected is left out of the chain. With none left, a message, an offer's start and `/task` are refused with the reason, nothing is recorded, and the words stay in the box. The questions of a first goal need no model, so there only the agreement, which sends a crew, is refused. The bridge names `/models`, `theseus say` and `theseus start` name `theseus login`.
 
 Every answer sends the conversation so far again, so all answers go to the provider under one name, the conversation's Task. That is what its prompt cache is found by. Other runs go by their own name.
 

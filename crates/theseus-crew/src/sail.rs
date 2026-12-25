@@ -114,6 +114,28 @@ pub(crate) fn usable(setup: &Setup, chain: &[String]) -> Result<Vec<String>, Fai
     }
 }
 
+/// Whether `role` has a model that can be called now, also before there is a World to change what
+/// the role asks for. Canned turns always can: a file that does not fit shows when they are played.
+pub fn connected(
+    setup: &Setup,
+    world: &Path,
+    role: &str,
+    model: Option<&str>,
+) -> Result<(), Failure> {
+    let chain = match model {
+        Some(spec) => vec![spec.to_owned()],
+        None => {
+            let canon = world.exists().then(|| open_world(world)).transpose()?;
+            let crew = Crew::load(canon.as_ref().map(|c| c.bundle()))?;
+            crew.role(role)?.chain()
+        }
+    };
+    if chain.iter().any(|spec| spec.starts_with("mock:")) {
+        return Ok(());
+    }
+    usable(setup, &chain).map(|_| ())
+}
+
 /// A role's chain, its mock files read relative to the World that defines the role.
 pub(crate) fn role_chain(role: &Role, world: &Path) -> Result<Vec<String>, Failure> {
     role.chain()
@@ -173,17 +195,7 @@ fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(String, Plan), F
         // No Goal named: the Task serves the Vision itself, and says so in its briefing.
         None => vision(&canon, &world)?,
     };
-    let crew = Crew::load(Some(canon.bundle()))?;
-    let role = crew.role(&order.role)?;
-    let chain = match &order.model {
-        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
-        None => role_chain(role, &world)?,
-    };
-    let plan = Plan {
-        role: role.name.clone(),
-        chain: usable(setup, &chain)?,
-        world,
-    };
+    let plan = plan(setup, &canon, world, &order.role, order.model.as_deref())?;
     Ok((serves, plan))
 }
 
@@ -215,6 +227,47 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
     let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok((task, exit))
+}
+
+/// Sails a Task that is in the ledger and has never been worked, as [`start`] sails one it creates.
+pub async fn begin(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    role: &str,
+    model: Option<&str>,
+) -> Result<Exit, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let world =
+        std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))?;
+    let canon = open_world(&world)?;
+    let plan = plan(setup, &canon, world, role, model)?;
+    let _berth = setup.depart()?;
+    let exit = sail_planned(setup, task, Some(&plan)).await?;
+    settle(setup, &ledger, task)?;
+    Ok(exit)
+}
+
+/// What a first attempt by `role` needs. Fails when the role or a model of its chain is wrong, or
+/// none of them can be called.
+fn plan(
+    setup: &Setup,
+    canon: &Canon,
+    world: PathBuf,
+    role: &str,
+    model: Option<&str>,
+) -> Result<Plan, Failure> {
+    let crew = Crew::load(Some(canon.bundle()))?;
+    let role = crew.role(role)?;
+    let chain = match model {
+        Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
+        None => role_chain(role, &world)?,
+    };
+    Ok(Plan {
+        role: role.name.clone(),
+        chain: usable(setup, &chain)?,
+        world,
+    })
 }
 
 /// Works `task` from where its ledger record stands: drives its open run, or retries its last run

@@ -3,37 +3,25 @@
 //! against it; `why` and a run's end print what a run spent and which budget stopped it.
 
 use std::fmt::Write as _;
-use std::io::ErrorKind;
-use std::path::Path;
 
-use serde::Deserialize;
 use serde_json::Value;
 use theseus_dream::{Allowance, DreamConfig};
 use theseus_host::ledger::{
     Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
 };
 
-/// The configuration as far as budgets go. Its other tables (`[dreaming]`) are other readers'.
-#[derive(Deserialize)]
-struct Config {
-    budget: Option<Budgets>,
-}
+use crate::config::Config;
 
-/// Puts the budgets of the configuration at `path` in force. Without the file, or without a
-/// `[budget]` table in it, nothing is capped. The ledger keeps every change and where it came from.
-pub fn apply(ledger: &Ledger, path: &Path) -> Result<(), String> {
-    let shown = path.display();
-    let (budgets, source) = match std::fs::read_to_string(path) {
-        Ok(text) => match toml::from_str::<Config>(&text).map_err(|e| format!("{shown}: {e}"))? {
-            Config {
-                budget: Some(budgets),
-            } => (budgets, shown.to_string()),
-            Config { budget: None } => (Budgets::default(), format!("{shown} has no [budget]")),
-        },
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            (Budgets::default(), format!("{shown} does not exist"))
-        }
-        Err(e) => return Err(format!("{shown}: {e}")),
+/// Puts the budgets of the configuration in force. Without a `[budget]` table nothing is capped.
+/// The ledger keeps every change and where it came from.
+pub fn apply(ledger: &Ledger, config: &Config) -> Result<(), String> {
+    let (table, source) = config.read("budget")?;
+    let budgets = match table.get("budget") {
+        Some(b) => b
+            .clone()
+            .try_into::<Budgets>()
+            .map_err(|e| format!("{source}: {e}"))?,
+        None => Budgets::default(),
     };
     ledger
         .set_budgets(&budgets, &source)

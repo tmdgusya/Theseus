@@ -14,6 +14,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
+use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
 use theseus_ledger::{
     Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution, NewLogEntry,
     NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
@@ -47,6 +48,8 @@ struct Recorder {
     news: Rc<RefCell<Vec<Reply>>>,
     at_sea: Rc<Cell<usize>>,
     ledger: Rc<RefCell<Option<PathBuf>>>,
+    /// When set, a plain line begins a first goal, kept in this ledger.
+    first: Rc<RefCell<Option<PathBuf>>>,
     speaking: Rc<RefCell<Option<Speaking>>>,
     /// The models as they stand, until the TUI has taken them.
     roster: Rc<RefCell<Option<Roster>>>,
@@ -60,6 +63,9 @@ impl Bridge for Recorder {
         self.sent.borrow_mut().push(Sent::Submit(line.to_owned()));
         if let Some(why) = self.refuses.borrow().clone() {
             return Err(why);
+        }
+        if self.first.borrow().is_some() && !line.starts_with('/') {
+            return self.first_goal(Event::Begun { goal: line.into() });
         }
         Ok(format!("received: {line}"))
     }
@@ -108,6 +114,16 @@ impl Bridge for Recorder {
     }
     fn at_sea(&self) -> usize {
         self.at_sea.get()
+    }
+    fn genesis(&mut self) -> Option<Genesis> {
+        let path = self.first.borrow().clone()?;
+        Store::open(&path).unwrap().load().unwrap()
+    }
+    fn first_goal(&mut self, event: Event) -> Reply {
+        let path = self.first.borrow().clone().ok_or("no first goal here")?;
+        let store = Store::open(&path).unwrap();
+        store.append(&event).map_err(|e| e.to_string())?;
+        Ok(String::new())
     }
     fn roster(&mut self) -> Option<Arc<Roster>> {
         self.roster.borrow_mut().take().map(Arc::new)
@@ -1229,6 +1245,162 @@ fn a_run_stopped_by_its_budget_says_which_and_what_it_spent() {
     assert_ne!(buf[cell_of(&buf, "51.2k / 50k")].fg, RED, "one red line");
 }
 
+/// The TUI as a first run finds it: a World nobody has written yet and an empty ledger, with a
+/// bridge that keeps the first goal.
+fn blank(w: u16, h: u16) -> Harness {
+    let mut x = opened(w, h);
+    x.fx.world = x._dir.path().join("blank");
+    x.fx.ledger = x._dir.path().join("blank.sqlite");
+    std::fs::create_dir(&x.fx.world).unwrap();
+    std::fs::write(x.fx.world.join("world.md"), STARTER).unwrap();
+    Ledger::open(&x.fx.ledger).unwrap();
+    *x.sent.first.borrow_mut() = Some(x.fx.ledger.clone());
+    x.tui = again(&x);
+    x
+}
+
+/// Another TUI on the same ship.
+fn again(x: &Harness) -> Tui {
+    let mut opts = TuiOptions::new(&x.fx.ledger, &x.fx.world, Box::new(x.sent.clone()));
+    opts.motion = false;
+    opts.color = Some(ColorMode::TrueColor);
+    Tui::new(opts).unwrap()
+}
+
+impl Harness {
+    fn say(&mut self, line: &str) {
+        self.keys(line);
+        self.press(KeyCode::Enter);
+    }
+    fn first(&self) -> Genesis {
+        Store::open(&self.fx.ledger)
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap()
+    }
+    /// The bridge's screen, with the first goal at its card.
+    fn at_card(w: u16, h: u16) -> Harness {
+        let mut x = blank(w, h);
+        x.say("Build a booking app");
+        x.say("small salons");
+        x.press(KeyCode::Down);
+        x.press(KeyCode::Enter);
+        x.press(KeyCode::Up); // the last choice: Skip
+        x.press(KeyCode::Enter);
+        x
+    }
+}
+
+#[test]
+fn a_first_goal_is_asked_about_and_laid_on_one_card() {
+    let mut h = blank(110, 40);
+    let s = h.screen();
+    assert!(s.contains("Tell me your first goal"), "{s}");
+    h.say("Build a booking app");
+    let s = h.screen();
+    assert!(
+        s.contains("Who will use it first?") && s.contains("My team"),
+        "{s}"
+    );
+    assert_eq!(s.matches("Build a booking app").count(), 1, "{s}");
+    assert!(
+        s.chars()
+            .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+            .count()
+            > 200,
+        "{s}"
+    );
+    // a question back is talk, and the question stays open under it
+    h.say("why?");
+    let s = h.screen();
+    assert!(
+        row_of(&s, "good enough") < row_of(&s, "Who will use it first?"),
+        "{s}"
+    );
+    assert_eq!(h.first().who, theseus_genesis::Answer::None);
+    // Enter with nothing picked decides nothing
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().asking(), Some(Line::Who));
+
+    let mut h = Harness::at_card(110, 40);
+    let s = h.screen();
+    assert!(
+        s.contains("This is what I understood") && s.contains("Looks right, start"),
+        "{s}"
+    );
+    assert!(s.contains("What wins       not decided yet"), "{s}");
+    for word in ["Genesis", "Voyage", "Vision", "Principle"] {
+        assert!(!s.contains(word), "{word} on screen:\n{s}");
+    }
+}
+
+#[test]
+fn talk_at_the_card_decides_nothing_and_only_the_card_on_screen_is_agreed_to() {
+    let mut h = Harness::at_card(110, 40);
+    h.screen();
+    for line in ["yes", "ok start", "Looks right, start", "is this saved?"] {
+        h.say(line);
+        assert_eq!(h.first().stage, Stage::Card, "{line}");
+    }
+    let s = h.screen();
+    assert!(
+        row_of(&s, "is this saved?") < row_of(&s, "This is what I understood"),
+        "{s}"
+    );
+    // a line is changed on the card, and the card asks again
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("Type the new wording"));
+    h.say("Quick to use, always");
+    let s = h.screen();
+    assert!(s.contains("What wins       Quick to use, always"), "{s}");
+    assert_eq!(h.first().stage, Stage::Card);
+    // another screen changes it while this one shows the version before
+    let store = Store::open(&h.fx.ledger).unwrap();
+    let elsewhere = Event::Edited {
+        line: Line::Goal,
+        text: "Build a till".into(),
+    };
+    store.append(&elsewhere).unwrap();
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert_eq!(h.first().stage, Stage::Card, "{s}");
+    assert!(
+        s.contains("the card changed since you saw it") && s.contains("Build a till"),
+        "{s}"
+    );
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().agreed.unwrap().0, 3);
+    assert!(h.screen().contains("Agreed. I hold the work to this"));
+}
+
+#[test]
+fn a_first_goal_fits_small_terminals_and_goes_on_after_a_restart() {
+    for (w, hh) in [(80, 24), (60, 20), (40, 14), (200, 60)] {
+        let mut h = Harness::at_card(w, hh);
+        let s = h.screen();
+        assert!(
+            s.contains("Looks right, start") && s.contains("Change it…"),
+            "{w}x{hh}\n{s}"
+        );
+    }
+    let h = Harness::at_card(110, 40);
+    let mut tui = again(&h);
+    let mut term = Terminal::new(TestBackend::new(110, 40)).unwrap();
+    term.draw(|f| tui.render(f)).unwrap();
+    let s = text(term.backend().buffer());
+    assert!(
+        s.contains("small salons") && s.contains("Looks right, start"),
+        "{s}"
+    );
+}
+
 // ── the conversation ────────────────────────────────────────────────────────────
 
 /// A conversation written through the ledger's own API, as the engine writes it.
@@ -1986,4 +2158,25 @@ fn control_keys_work_as_ever_while_models_is_open() {
     assert!(s.contains("Ctrl+C again to quit"), "{s}");
     assert!(s.contains("Which one gets a model?"), "{s}");
     assert!(!h.ctrl('c'));
+}
+
+#[test]
+fn models_opens_over_a_first_goal_and_gives_it_back() {
+    let mut h = Harness::at_card(110, 40);
+    *h.sent.roster.borrow_mut() = Some(roster());
+    h.tui.refresh();
+    h.sent();
+    let before = h.screen();
+    assert!(before.contains("This is what I understood"), "{before}");
+    h.keys("/models");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Which one gets a model?"), "{s}");
+    assert!(!s.contains("This is what I understood"), "{s}");
+    // its keys are its own: nothing is picked on the card behind it
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Esc);
+    assert_eq!(h.screen(), before);
+    assert!(h.sent().is_empty());
+    assert_eq!(h.first().stage, Stage::Card);
 }
