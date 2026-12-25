@@ -16,6 +16,7 @@
 mod crews;
 mod fonts;
 mod improve;
+mod pictures;
 mod port;
 mod writing;
 mod yolo;
@@ -44,7 +45,9 @@ use theseus_host::ledger::{
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, VERDICTS};
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
-use theseus_tui::{Bridge, Heard, Hidden, Job, Reply, Roster, Speaking, is_command};
+use theseus_tui::{
+    Bridge, Eyes, Heard, Hidden, Job, Reply, Roster, Speaking, WithPictures, is_command,
+};
 
 use crate::budget::Limits;
 use crate::connect::desk::Desk;
@@ -198,6 +201,7 @@ pub struct Helm {
     limits: Result<Limits, String>,
     /// `/models`: how they stand, signing in, storing keys.
     desk: Desk,
+    connector: Arc<Connector>,
     /// Whether the terminal has fonts for what the bridge shows. `None`: nobody asked.
     fonts: Option<fonts::Fonts>,
 }
@@ -406,11 +410,12 @@ impl Helm {
         let notice = orders.autonomy.notice().map(Ok);
         Helm {
             desk: Desk::new(
-                connector,
+                connector.clone(),
                 setup.clone(),
                 world.to_path_buf(),
                 orders.model.clone(),
             ),
+            connector,
             ctx: Context {
                 setup,
                 world: world.to_path_buf(),
@@ -673,20 +678,12 @@ impl Context {
 }
 
 impl Helm {
-    /// Records what the sovereign said and sees that it is answered. Nothing is recorded when no
-    /// model could answer it.
     fn say(&self, words: &str, about: Option<Ref>) -> Reply {
-        let (setup, world) = (&self.ctx.setup, &self.ctx.world);
-        talk::ready(setup, world, self.ctx.orders.model.as_deref())
-            .map_err(|e| format!("I cannot answer yet: {e}"))?;
-        self.moor()?;
-        let conversation = talk::conversation(setup, world).map_err(text)?;
-        self.ctx
-            .ledger()?
-            .say(conversation, words, about)
-            .map_err(text)?;
-        self.answer_waiting();
-        Ok(String::new())
+        self.say_with(WithPictures {
+            words: words.to_owned(),
+            about,
+            ..WithPictures::default()
+        })
     }
 
     /// Answers every message that waits, on a thread of its own; one at a time.
@@ -1239,6 +1236,24 @@ impl Bridge for Helm {
         Ok(String::new())
     }
 
+    fn say_with(&mut self, said: WithPictures) -> Reply {
+        self.heard();
+        if self.is_blank() || self.genesis().is_some_and(|g| !g.is_over()) {
+            return Err(
+                "let us settle the first goal first; pictures can go with what you say after"
+                    .into(),
+            );
+        }
+        if let Some(why) = self.elsewhere() {
+            return Err(why);
+        }
+        Helm::say_with(self, said)
+    }
+
+    fn eyes(&self) -> Option<Eyes> {
+        self.who_sees()
+    }
+
     fn discuss(&mut self, petition: PetitionId, words: &str) -> Reply {
         self.heard();
         self.say(words, Some(Ref::Petition(petition)))
@@ -1283,6 +1298,10 @@ impl Bridge for Helm {
     }
 
     fn trace(&mut self, target: &str) -> Option<Reply> {
+        if let Some(id) = crate::pictures::target(target) {
+            let ledger = self.ctx.ledger();
+            return Some(ledger.and_then(|l| crate::pictures::why(&l, id).map_err(text)));
+        }
         let (plank, version) = crate::plank_target(target)?;
         Some(theseus_night::lineage(&self.ctx.setup.db, plank, version).map_err(text))
     }
@@ -1439,6 +1458,7 @@ impl Bridge for Helm {
 mod tests {
     mod crews;
     mod fonts;
+    mod pictures;
     mod port;
 
     use std::process::Command;

@@ -3332,6 +3332,7 @@ dependencies = [
  "theseus-canon",
  "theseus-genesis",
  "theseus-ledger",
+ "theseus-pictures",
  "unicode-width",
 ]
 

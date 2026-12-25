@@ -6,6 +6,7 @@ mod fonts;
 mod helm;
 mod keep;
 mod logbook;
+mod pictures;
 mod print;
 mod proposals;
 mod reading;
@@ -513,6 +514,7 @@ impl Sink {
         if let (Some(run), Value::Object(fields)) = (run, &mut value) {
             fields.insert("run".into(), json!(run.to_string()));
         }
+        theseus_crew::without_bytes(&mut value);
         let line = format!("{value}\n");
         if let Some(file) = &mut self.file {
             file.write_all(line.as_bytes()).expect("write event log");

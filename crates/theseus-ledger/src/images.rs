@@ -152,6 +152,44 @@ fn sends(conn: &Connection, by: &str, id: i64) -> Result<Vec<ImageSend>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// What `run` left out that no earlier run of its Task had left out before, and why: what is news
+/// to the sovereign.
+pub fn newly_left_out(conn: &Connection, run: RunId) -> Result<Vec<(Attachment, String)>> {
+    let mut out = Vec::new();
+    for send in pictures_shown(conn, run)? {
+        let Some(why) = send.left_out else { continue };
+        let known: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM image_sends s JOIN runs r ON r.id = s.run_id
+               WHERE s.attachment = ?1 AND s.left_out IS NOT NULL AND s.run_id < ?2
+                 AND r.task_id = (SELECT task_id FROM runs WHERE id = ?2))",
+            params![send.attachment.0, run.0],
+            |r| r.get(0),
+        )?;
+        if !known {
+            let of = read(conn, "a.id = ?1", [send.attachment.0])?;
+            out.extend(of.into_iter().map(|a| (a, why.clone())));
+        }
+    }
+    Ok(out)
+}
+
+/// The pictures of an earlier message, to say again with a new one.
+pub fn said_again(conn: &Connection, message: MessageId) -> Result<Vec<NewAttachment>> {
+    let again = |a: Attachment| {
+        Ok(NewAttachment {
+            bytes: picture_bytes(conn, &a.image)?,
+            number: a.number,
+            name: a.name,
+            media_type: a.media_type,
+            width: a.width,
+            height: a.height,
+            path: a.path,
+            original: a.original,
+        })
+    };
+    pictures_of(conn, message)?.into_iter().map(again).collect()
+}
+
 /// The bytes with this hash, checked against it: what is sent again is what was sent.
 pub fn picture_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
     let sql = "SELECT bytes FROM images WHERE hash = ?1";
@@ -230,23 +268,6 @@ impl Ledger {
     /// [`pictures_offered`].
     pub fn pictures_offered(&self, task: TaskId) -> Result<Vec<Attachment>> {
         pictures_offered(&self.conn, task)
-    }
-
-    /// The pictures of an earlier message, to say again with a new one.
-    pub fn said_again(&self, message: MessageId) -> Result<Vec<NewAttachment>> {
-        let again = |a: Attachment| {
-            Ok(NewAttachment {
-                bytes: self.image(&a.image)?,
-                number: a.number,
-                name: a.name,
-                media_type: a.media_type,
-                width: a.width,
-                height: a.height,
-                path: a.path,
-                original: a.original,
-            })
-        };
-        self.attachments(message)?.into_iter().map(again).collect()
     }
 
     /// The model the sovereign picked for `message` alone.

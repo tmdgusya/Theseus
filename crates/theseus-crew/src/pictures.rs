@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use theseus_ai::Message;
-use theseus_host::ledger::{Attachment, AttachmentId, Ledger, RunId, TaskId};
+use theseus_host::ledger::{Attachment, AttachmentId, Ledger, RunId, TaskId, content_hash};
 use theseus_pictures::{BYTES_PER_REQUEST, PER_REQUEST};
 
 use crate::{Failure, fail};
@@ -88,6 +88,22 @@ impl<'a> Sight<'a> {
         Ok(json!({
             "type": "image", "mime_type": block["mime_type"], "data": STANDARD.encode(bytes),
         }))
+    }
+}
+
+/// An event for people and logs: a message in it names its pictures by their hash, without the
+/// bytes.
+pub fn without_bytes(event: &mut Value) {
+    let content = event.pointer_mut("/message/content");
+    for block in content.and_then(Value::as_array_mut).into_iter().flatten() {
+        if block["type"] != "image" {
+            continue;
+        }
+        let bytes = block["data"].as_str().and_then(|d| STANDARD.decode(d).ok());
+        if let (Some(bytes), Some(block)) = (bytes, block.as_object_mut()) {
+            block.remove("data");
+            block.insert("sha256".into(), content_hash(&bytes).into());
+        }
     }
 }
 

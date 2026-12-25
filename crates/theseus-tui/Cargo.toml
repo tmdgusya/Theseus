@@ -16,6 +16,7 @@ theseus-canon = { path = "../theseus-canon" }
 theseus-genesis = { path = "../theseus-genesis" }
 theseus-ai = { path = "../theseus-ai" }
 theseus-ledger = { path = "../theseus-ledger" }
+theseus-pictures = { path = "../theseus-pictures" }
 
 [dev-dependencies]
 tempfile = "3"

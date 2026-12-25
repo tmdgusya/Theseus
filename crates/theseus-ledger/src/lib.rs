@@ -26,8 +26,8 @@ use sha2::{Digest, Sha256};
 
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
-    Attachment, ImageSend, NewAttachment, Original, image_tag, picture_bytes, picture_sends,
-    pictures_of, pictures_offered, pictures_shown,
+    Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, picture_bytes,
+    picture_sends, pictures_of, pictures_offered, pictures_shown, said_again,
 };
 pub use mode::Start;
 pub use proposals::*;

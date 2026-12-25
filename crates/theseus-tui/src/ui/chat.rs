@@ -11,6 +11,7 @@ use theseus_ledger::{Mode, TaskId, TaskStatus};
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
+use crate::attach::{is_tag, spaced};
 use crate::mode;
 use crate::sea::Standing;
 use crate::talk::{Offer, Reply, What};
@@ -563,6 +564,7 @@ impl Tui {
                     reply,
                     offers,
                     acts,
+                    left_out,
                     ..
                 } => {
                     self.block(&mut out, span("●", s.base), text, s.bold, w, s);
@@ -573,6 +575,9 @@ impl Tui {
                         };
                         let text = format!("about the {what}: {words}");
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
+                    }
+                    for line in left_out {
+                        self.block(&mut out, span("│", s.dim), line, s.dim, w, s);
                     }
                     out.push(bare(s));
                     match reply {
@@ -758,6 +763,7 @@ impl Tui {
             self.question(&mut out, p, w, s);
         }
         self.held_card(&mut out, w, s);
+        self.unseen_card(&mut out, w, s);
         self.wrapped.borrow_mut().sweep();
         out
     }
@@ -786,6 +792,9 @@ impl Tui {
             about.push_str(" · started by yolo");
         }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
+        for line in &o.pictures {
+            self.block(out, span("│", s.dim), line, s.dim, w, s);
+        }
         match o.status {
             TaskStatus::Proposed if o.follows.is_some() => {
                 let first = o.follows.as_deref().unwrap_or_default();
@@ -1061,7 +1070,14 @@ impl Tui {
         let room = w.saturating_sub(6).max(1);
         let (rows, (cy, cx)) = typed(field.text, field.cursor, room);
         for (i, row) in rows.iter().enumerate() {
-            buf.set_stringn(area.x + 4, area.y + 1 + i as u16, row, room, base);
+            let (x, y) = (area.x + 4, area.y + 1 + i as u16);
+            buf.set_stringn(x, y, spaced(row), room, base);
+            for word in row.split(' ').filter(|w| is_tag(w)) {
+                let from = word.as_ptr() as usize - row.as_ptr() as usize;
+                let left = width(&row[..from]).min(room);
+                let x = x + left as u16;
+                buf.set_stringn(x, y, spaced(word), room - left, panel(s.bold));
+            }
         }
         if field.text.is_empty() {
             // one column in, so that the cursor does not sit on the first letter

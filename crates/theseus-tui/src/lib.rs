@@ -27,6 +27,7 @@
 mod acts;
 mod app;
 pub mod art;
+mod attach;
 mod connect;
 mod entry;
 mod fonts;
@@ -65,6 +66,7 @@ use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
+pub use attach::{Eyes, WithPictures};
 pub use connect::{Heard, Job, Question};
 pub use entry::is_command;
 pub use fonts::Fonts;
@@ -100,6 +102,16 @@ pub trait Bridge {
     /// A message, or a slash command the TUI does not answer itself (`/models` is one it does). A
     /// message the engine took shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
+    /// A message with pictures, or one for a model picked for it alone. Like any message, it shows
+    /// in the conversation through the ledger.
+    fn say_with(&mut self, _said: WithPictures) -> Reply {
+        Err("no picture can be sent here".into())
+    }
+    /// Which model would answer now, and whether it takes pictures. `None`: nothing would, or
+    /// nobody knows.
+    fn eyes(&self) -> Option<Eyes> {
+        None
+    }
     /// The sovereign talks an open petition over. It is a message like any other: the petition
     /// stays open.
     fn discuss(&mut self, _petition: PetitionId, _text: &str) -> Reply {

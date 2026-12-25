@@ -88,7 +88,7 @@ fn a_message_and_its_pictures_are_one_commit_and_the_bytes_are_kept_once() {
     assert_eq!(count(dir.path(), "images"), 1);
 
     // said again, it is the same picture
-    let again = l.said_again(first).unwrap();
+    let again = said_again(&raw(dir.path()), first).unwrap();
     assert_eq!(again, two);
     let second = l.say_with(talk, "again", None, &again, None).unwrap();
     assert_eq!(l.attachments(second).unwrap()[0].image, kept[0].image);
@@ -181,7 +181,12 @@ fn every_run_says_what_it_showed_and_what_it_left_out() {
         .collect();
     assert_eq!(sends, [(first, false), (retry, false), (later, true)]);
     assert_eq!(l.image_sends(later).unwrap().len(), 1);
-    let changed = raw(dir.path()).execute("UPDATE image_sends SET left_out = NULL", []);
+    let conn = raw(dir.path());
+    assert_eq!(newly_left_out(&conn, retry).unwrap(), []);
+    let news = newly_left_out(&conn, later).unwrap();
+    assert_eq!(news[0].0.id, a);
+    assert_eq!(news[0].1, "blind sees no pictures");
+    let changed = conn.execute("UPDATE image_sends SET left_out = NULL", []);
     assert!(changed.is_err());
 }
 
