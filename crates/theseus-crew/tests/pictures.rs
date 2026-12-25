@@ -179,7 +179,7 @@ impl Ship {
     fn say(&self, words: &str, pictures: &[NewAttachment], model: Option<&str>) -> MessageId {
         let talk = talk::conversation(&self.setup, &self.world()).unwrap();
         self.ledger()
-            .say_with(talk, words, None, pictures, model)
+            .say_with(talk, words, None, pictures, model, &[])
             .unwrap()
     }
 

@@ -82,6 +82,7 @@ The conversation is read from the Ledger, so it is there again when the bridge i
 - Work that was cut off when Theseus was closed goes on when it is opened again, and a line says which. Closing with work under way says so first. A card has Continue only when its work could not go on, with the reason.
 - A Petition that waits is a card too: pick one of its own answers, write another, or talk it over, which leaves it open. A picked answer is final; one you write is shown once more before it is sent.
 - A change to the World that waits is a card as well: the one the newest message is about, else the first. "Read it" opens it in Work.
+- What the user wants to hold from now on goes on a card of its own, with their whole sentence, `I take it as: …` when Theseus adds words, and the button `Always`. Knowledge lists these under `Always` ([Conversation](conversation.md#what-holds-from-now-on)).
 - Everything here can also be asked for in plain words: Theseus offers it on a card, and only a pick does it. What only shows something opens by itself, and `Esc` goes back.
 
 ### How much Theseus does by itself
@@ -132,7 +133,7 @@ Theseus and its crew write Markdown, and the bridge draws it. What the user type
 ## Interaction
 
 - **Petition** (⚑): a request from Theseus for the user's decision, answered in the talk or in Work: `←→` picks and `Enter` decides, and the same presses pick the same answer in both. In Work, `Enter` with nothing picked shows why it was asked. Everywhere in the TUI a Petition waiting on the user reads "needs you".
-- **Proposal review**: a change that waits is read in Work: its title and text first, line by line, then its header. While it is read, `↑↓` scrolls it. Approve takes one pick. A rejection, with a reason or without, is shown once more before it is sent, because it is final. Theseus can open a change but never decides one, in any mode. The approval is recorded in the Ledger and as `Approved-by: human` in the commit; it does not verify the concept, which [`Canon.tla`](../../spec/Canon.tla) does not allow.
+- **Proposal review**: a change that waits is read in Work: its title and text first, line by line, then its header. While it is read, `↑↓` scrolls it. Approve takes one pick. A rejection, with a reason or without, is shown once more before it is sent, because it is final. Theseus can open a change but never decides one, in any mode. The approval is recorded in the Ledger and as `Approved-by: human` in the commit. If the change says what the user wants (Philosophy, the Vision, a Goal, a rule), the same pick verifies it, as long as the page reads as they were shown ([`Canon.tla`](../../spec/Canon.tla)).
 - **Slash commands**: the list is under [Status](#status-build). `/reindex` is planned.
 - The user may edit the Canon directly in an editor. Theseus detects the change in the Sense step and takes it in.
 

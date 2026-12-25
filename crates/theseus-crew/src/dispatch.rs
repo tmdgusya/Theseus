@@ -15,7 +15,7 @@ use theseus_host::ledger::{
     Autonomy, Dispatch, DispatchDecision, ExecutionId, Hold, Ledger, ModeChangeId, NewDispatch,
     Origin, PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus, VERDICTS, Verdict, held,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, Yolo};
+use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_loop::Exit;
 use tokio::task::JoinSet;
 
@@ -881,10 +881,6 @@ impl<'a> Dispatcher<'a> {
         let mut engine = Engine::new(Ledger::open(&self.setup.db).map_err(fail)?);
         engine.grant = Grant::only(["petition.ask", "canon.propose"]);
         engine.canon = Some(self.canon.clone());
-        engine.policy = Box::new(Sovereign {
-            canon: self.canon.clone(),
-            then: Box::new(Yolo),
-        });
         engine.planks = self.setup.planks.clone();
         engine.planks.0.insert("role".into(), "dispatcher".into());
         engine

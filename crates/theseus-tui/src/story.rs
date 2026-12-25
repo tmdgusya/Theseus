@@ -563,6 +563,7 @@ mod tests {
             says: String::new(),
             look: false,
             note: String::new(),
+            keeps: None,
         };
         let offer = l.offer_acts(exec, 1, &[option]).unwrap();
         let conn = Connection::open(&db).unwrap();

@@ -89,13 +89,14 @@ impl Bridge for Recorder {
     }
     /// As the engine does it where there is no World yet: talk is kept, whatever stands open.
     fn say_with(&mut self, said: WithPictures) -> Reply {
+        let Some(path) = self.first.borrow().clone() else {
+            return self.submit(&said.words);
+        };
         self.push(Sent::Talk(said.words.clone()));
-        if let Some(path) = self.first.borrow().as_ref() {
-            let l = Ledger::open(path).map_err(|e| e.to_string())?;
-            let talk = l.conversation().unwrap();
-            let talk = talk.unwrap_or_else(|| l.open_conversation("Talk", "world.md").unwrap());
-            l.say(talk, &said.words, None).map_err(|e| e.to_string())?;
-        }
+        let l = Ledger::open(&path).map_err(|e| e.to_string())?;
+        let talk = l.conversation().unwrap();
+        let talk = talk.unwrap_or_else(|| l.open_conversation("Talk", "world.md").unwrap());
+        l.say(talk, &said.words, None).map_err(|e| e.to_string())?;
         Ok(String::new())
     }
     fn refused(&self) -> BTreeMap<TaskId, String> {
@@ -2184,6 +2185,7 @@ fn option(line: &str, button: &str, says: &str) -> ActOption {
         says: says.into(),
         note: "What was learned stays.".into(),
         look: line.starts_with("/open"),
+        keeps: None,
     }
 }
 
@@ -2326,6 +2328,7 @@ fn models_open_at_once_when_they_are_asked_for() {
     h.tui.refresh();
     let look = ActOption {
         look: true,
+        keeps: None,
         ..option("/models", "Open it", "Connect a model")
     };
     talk.card(run, &[look]);

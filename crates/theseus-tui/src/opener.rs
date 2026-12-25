@@ -124,6 +124,7 @@ impl Tui {
     pub(crate) fn talk_of(&mut self, words: &str) -> bool {
         let reply = self.bridge.say_with(WithPictures {
             words: words.to_owned(),
+            pasted: self.pasted_in(words),
             ..WithPictures::default()
         });
         let sent = reply.is_ok();

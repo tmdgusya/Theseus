@@ -451,7 +451,7 @@ impl<'c> Cx<'c> {
         };
         if checked.sovereign {
             return Ok(Proposed::Refused(format!(
-                "{} is Philosophy or the Vision; only the sovereign changes it (charter article 1)",
+                "{} says what the project is for or how its work is done; only the sovereign changes it (charter article 1)",
                 change.target()
             )));
         }

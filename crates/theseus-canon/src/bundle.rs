@@ -7,6 +7,7 @@ use serde_yaml_ng::Value;
 
 use crate::id::{ConceptId, Resolved};
 use crate::measure::{self, Measure};
+use crate::way::{ALL_WORK, Way};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +49,8 @@ pub struct Concept {
     pub due: Option<String>,
     /// `theseus.measures` on a Goal.
     pub measures: Vec<Measure>,
+    /// The rule a `Way` holds; whether it is in force is [`Concept::in_force`].
+    pub way: Option<Way>,
     text: String,
     body_start: usize,
 }
@@ -73,10 +76,23 @@ impl Concept {
             || (self.is_type("Goal") && self.horizon.as_deref() == Some("vision"))
     }
 
-    /// Charter article 1: the identity layer and the Vision change only with a human's approval.
+    /// Charter article 1: the identity layer, the Vision and the rules the user keeps change only
+    /// with a human's approval (Canon.tla `HumanOnly`).
     pub fn is_sovereign(&self) -> bool {
         const IDENTITY: [&str; 5] = ["Principle", "Charter", "Non-Goal", "Philosophy", "World"];
-        self.is_vision() || IDENTITY.iter().any(|ty| self.is_type(ty))
+        self.is_vision() || self.is_way() || IDENTITY.iter().any(|ty| self.is_type(ty))
+    }
+
+    /// A rule for how work is done, which only the user's own pick makes.
+    pub fn is_way(&self) -> bool {
+        self.is_type("Way")
+    }
+
+    /// It says what the sovereign wants, and is true because they want it (Canon.tla `Wants`): their
+    /// approval verifies it. Everything else claims that something is so, which wanting cannot make
+    /// true.
+    pub fn is_wanted(&self) -> bool {
+        self.is_sovereign() || self.is_type("Goal")
     }
 }
 
@@ -98,6 +114,10 @@ pub enum Diagnostic {
         id: ConceptId,
         target: String,
     },
+    /// A `Way` without the words that are the rule.
+    WordlessWay {
+        id: ConceptId,
+    },
 }
 
 impl fmt::Display for Diagnostic {
@@ -108,6 +128,7 @@ impl fmt::Display for Diagnostic {
             Self::DanglingRelation { id, rel, to } => {
                 write!(f, "{id}: {rel} -> {to} does not exist")
             }
+            Self::WordlessWay { id } => write!(f, "{id}: a Way needs `theseus.said`"),
             Self::BrokenLink { id, target } => write!(f, "{id}: link {target} does not resolve"),
         }
     }
@@ -345,6 +366,9 @@ impl Bundle {
             if c.ty.is_none() && !c.id.is_reserved() {
                 out.push(Diagnostic::MissingType { id: c.id.clone() });
             }
+            if c.is_way() && c.way.is_none() {
+                out.push(Diagnostic::WordlessWay { id: c.id.clone() });
+            }
         }
         for edge in &self.edges {
             if !self.files.contains(&edge.to) {
@@ -527,6 +551,14 @@ struct TheseusKeys {
     due: Value,
     #[serde(default)]
     measures: Value,
+    #[serde(default)]
+    said: Value,
+    #[serde(default)]
+    means: Value,
+    #[serde(default)]
+    when: Value,
+    #[serde(default)]
+    said_in: Value,
 }
 
 #[derive(Deserialize)]
@@ -585,6 +617,14 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         .superseded_by
         .as_deref()
         .and_then(|to| target("superseded_by", to));
+    let keys = &front.theseus;
+    let way = measure::text(&keys.said).filter(|_| front.ty.as_deref() == Some("Way"));
+    let way = way.map(|said| Way {
+        said,
+        means: measure::text(&keys.means),
+        when: measure::text(&keys.when).unwrap_or_else(|| ALL_WORK.to_owned()),
+        said_in: measure::text(&keys.said_in),
+    });
     Parsed::Concept(Box::new(Concept {
         id: id.clone(),
         ty: front.ty,
@@ -598,6 +638,7 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         vision: measure::text(&front.theseus.vision),
         due: measure::text(&front.theseus.due),
         measures: measure::measures(&front.theseus.measures),
+        way,
         text,
         body_start,
     }))

@@ -102,6 +102,37 @@ fn philosophy_needs_the_sovereign_and_nobody_approves_their_own() {
     approve(own, Decider::Captain).unwrap();
 }
 
+/// Logbook.tla `CaptainLogged`: a decision is in the logbook with its row, signed by the captain. The
+/// signature covers what the sovereign decided and nothing else.
+#[test]
+fn the_sovereigns_decision_is_signed_and_nothing_else_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let crews = propose(&l, 1, "update", ProposalAuthor::Crew, false);
+    let own = propose(&l, 2, "create", ProposalAuthor::Human, false);
+    let open = propose(&l, 3, "update", ProposalAuthor::Crew, false);
+    l.decide_proposal(crews, Verdict::Rejected, Decider::Human, Some("too long"))
+        .unwrap();
+    l.decide_proposal(own, Verdict::Approved, Decider::Captain, None)
+        .unwrap();
+    let book = l.logbook(None).unwrap();
+    assert_eq!(book.len(), 1, "{book:?}");
+    assert_eq!((book[0].signer.as_str(), book[0].dream), (CAPTAIN, false));
+    assert_eq!(book[0].cites, [Ref::Proposal(crews)]);
+    assert!(book[0].text.ends_with("rejected: too long"), "{book:?}");
+    let forge = |cites: String| {
+        raw(dir.path()).execute(
+            "INSERT INTO logbook (watch, kind, text, cites, signer, dream)
+             VALUES ('day', 'decision', 'x', ?1, 'captain', 0)",
+            [format!("[\"{cites}\"]")],
+        )
+    };
+    for not_theirs in [own.to_string(), open.to_string(), "exec/1".into()] {
+        assert!(forge(not_theirs.clone()).is_err(), "{not_theirs}");
+    }
+    forge(crews.to_string()).unwrap();
+}
+
 /// The query and [`Proposal::waits`] agree on every place a proposal can stand.
 #[test]
 fn what_waits_for_the_sovereign_is_what_the_query_finds() {

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use theseus_crew::Failure;
 use theseus_host::bridge::OFFER;
-use theseus_host::canon::{Canon, ThreadEnd};
+use theseus_host::canon::{ALL_WORK, Canon, ThreadEnd};
 use theseus_host::ledger::{
     ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task, held,
 };
@@ -506,6 +506,18 @@ impl Why<'_> {
                 t.title, t.status
             );
             self.field(depth, "tries", text);
+        }
+        if let Some(held) = self.ledger.held_to(task.id).map_err(err)? {
+            if let Some(commit) = held.commit {
+                self.field(
+                    depth,
+                    "world",
+                    format!("as of commit {}", commit.get(..10).unwrap_or(&commit)),
+                );
+            }
+            for rule in held.rules {
+                self.field(depth, "held to", rule.reason(ALL_WORK));
+            }
         }
         let children = self.ledger.children(task.id).map_err(err)?;
         if !children.is_empty() {

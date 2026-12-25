@@ -36,7 +36,7 @@ const NAME: usize = 40;
 const PATIENCE: Duration = Duration::from_millis(1500);
 const ENDINGS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"];
 
-/// A message as the sovereign sends it, with its pictures.
+/// A message as the sovereign sends it, with its pictures and with what of it they pasted.
 #[derive(Debug, Clone, Default)]
 pub struct WithPictures {
     /// With the tag of each picture in them.
@@ -45,6 +45,8 @@ pub struct WithPictures {
     pub pictures: Vec<NewAttachment>,
     /// The one model picked for this message, of [`Eyes::others`].
     pub model: Option<String>,
+    /// The pieces of `words` that were pasted, not typed: they count as read, not said.
+    pub pasted: Vec<String>,
 }
 
 /// Whether the model that would answer now takes pictures.
@@ -703,7 +705,8 @@ impl Tui {
             words = words.replacen(&a.tag, &p.tag(), 1).replace(&a.tag, "");
             pictures.push(p);
         }
-        if pictures.is_empty() {
+        let pasted = self.pasted_in(&words);
+        if pictures.is_empty() && pasted.is_empty() {
             return match about {
                 Some(Ref::Petition(p)) => self.bridge.discuss(p, &words),
                 Some(Ref::Proposal(p)) => self.bridge.discuss_proposal(p, &words),
@@ -716,6 +719,7 @@ impl Tui {
             about,
             pictures,
             model,
+            pasted,
         });
         if reply.is_ok() {
             self.attached.declined.clear();
@@ -723,7 +727,29 @@ impl Tui {
         reply
     }
 
-    /// Forgets the pictures no words mention any more.
+    /// What of `words` was pasted into the box: the pieces as they were pasted, or, of one that was
+    /// changed since, the lines that still read so.
+    pub(crate) fn pasted_in(&self, words: &str) -> Vec<String> {
+        let stands = |piece: &str| !piece.is_empty() && words.contains(piece);
+        let mut found: Vec<String> = Vec::new();
+        for piece in self.pasted.iter().map(|p| p.trim()) {
+            match stands(piece) {
+                true => found.push(piece.to_owned()),
+                false => found.extend(
+                    piece
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| stands(l))
+                        .map(str::to_owned),
+                ),
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    /// Forgets the pictures no words mention any more, and what was pasted into none.
     pub(crate) fn drop_pictures(&mut self) {
         let mut texts: Vec<&str> = self.drafts.values().map(String::as_str).collect();
         texts.push(&self.console.line.text);
@@ -732,6 +758,15 @@ impl Tui {
         self.attached
             .all
             .retain(|a| texts.iter().any(|t| t.contains(&a.tag)));
+        texts.extend(self.held.as_ref().map(|h| &*h.words));
+        if let Some(o) = &self.opener {
+            texts.push(&o.words);
+            texts.extend(o.before.as_deref());
+        }
+        self.pasted.retain(|p| {
+            let mut lines = p.lines().map(str::trim).filter(|l| !l.is_empty());
+            lines.any(|l| texts.iter().any(|t| t.contains(l)))
+        });
     }
 
     /// Hears of pictures made ready, and sends the message that waited for them.
