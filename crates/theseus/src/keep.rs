@@ -159,7 +159,7 @@ fn shipwright(ship: &Ship, crew: &Crew, notes: &mut Vec<String>) -> Result<Shipw
     let root = repository(&ship.world)?;
     let dir = root.join("keel/exam");
     if !dir.exists() {
-        return Err(format!("there is no exam set in {} yet", dir.display()));
+        return Err(format!("no exam set in {} yet", dir.display()));
     }
     let exam = ExamSet::load(&dir)
         .map_err(|e| format!("no exam set to gate improvements at {}: {e}", dir.display()))?;
