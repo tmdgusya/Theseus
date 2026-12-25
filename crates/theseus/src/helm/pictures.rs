@@ -98,6 +98,7 @@ impl Helm {
                 said.about,
                 &said.pictures,
                 said.model.as_deref(),
+                &said.pasted,
             )
             .map_err(text)?;
         self.answer_waiting();

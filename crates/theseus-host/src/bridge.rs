@@ -12,11 +12,12 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use theseus_ledger::{ActOption, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
+use theseus_ledger::{ActOption, KeptRule, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
 use theseus_script::ScriptError;
 
 use theseus_canon::Status;
 
+use crate::keep;
 use crate::registry::Call;
 
 /// The one function that puts a card in the conversation. Only the role that talks with the
@@ -29,15 +30,21 @@ const OPTIONS: usize = 4;
 const TEXT: usize = 300;
 
 /// An argument as it goes in the command, and as people call it.
-struct Arg {
-    typed: String,
-    called: String,
+#[derive(Default)]
+pub(crate) struct Arg {
+    pub typed: String,
+    pub called: String,
+    /// What to know before choosing, in place of the action's own note.
+    pub note: Option<String>,
+    pub keeps: Option<KeptRule>,
 }
 
 /// What an action needs to be told in `with`.
 pub struct Wants {
-    /// Its TypeScript type.
+    /// Its TypeScript type; for one that takes `fields`, all of them.
     ts: &'static str,
+    /// It takes fields of its own beside `do`, and no `with`.
+    fields: bool,
     /// Reads it, and refuses what does not exist or cannot be chosen now.
     read: fn(&Call<'_>, &Value) -> Result<Arg, String>,
 }
@@ -77,12 +84,14 @@ fn named(t: &Task) -> Arg {
     Arg {
         typed: t.id.to_string(),
         called: format!("“{}”", t.title),
+        ..Arg::default()
     }
 }
 
 /// Work that has started. Whether it can still be stopped is weighed when the card is shown.
 pub static WORK: Wants = Wants {
     ts: "TaskId",
+    fields: false,
     read: |call, v| {
         let t = task(call, v)?;
         if call.ledger.is_conversation(t.id).unwrap_or(false) {
@@ -98,6 +107,7 @@ pub static WORK: Wants = Wants {
 /// Work offered in a conversation that ended undone and was not tried again.
 pub static UNDONE: Wants = Wants {
     ts: "TaskId",
+    fields: false,
     read: |call, v| {
         let t = task(call, v)?;
         let e = |e: theseus_ledger::Error| e.to_string();
@@ -120,6 +130,7 @@ pub static UNDONE: Wants = Wants {
 /// Work offered in a conversation and not started: put off, or offered in an earlier one.
 pub static OFFERED: Wants = Wants {
     ts: "TaskId",
+    fields: false,
     read: |call, v| {
         let t = task(call, v)?;
         let open = |t: &Task| t.status == TaskStatus::Proposed;
@@ -160,6 +171,7 @@ pub static OFFERED: Wants = Wants {
 /// Another conversation than this one.
 pub static TALK: Wants = Wants {
     ts: "TaskId",
+    fields: false,
     read: |call, v| {
         let t = task(call, v)?;
         let earlier = call
@@ -183,6 +195,7 @@ pub static TALK: Wants = Wants {
         Ok(Arg {
             typed: t.id.to_string(),
             called: format!("“{called}”"),
+            ..Arg::default()
         })
     },
 };
@@ -190,6 +203,7 @@ pub static TALK: Wants = Wants {
 /// Anything that has a reason behind it: a record, a Task, or something the World holds.
 pub static RECORD: Wants = Wants {
     ts: "Ref | TaskId | ConceptId",
+    fields: false,
     read: |call, v| {
         let s = text(v)?;
         if s.starts_with("task/") {
@@ -205,6 +219,7 @@ pub static RECORD: Wants = Wants {
         Ok(Arg {
             typed: s.to_owned(),
             called: s.to_owned(),
+            ..Arg::default()
         })
     },
 };
@@ -212,6 +227,7 @@ pub static RECORD: Wants = Wants {
 /// Something the World holds, by its ConceptId.
 pub static CONCEPT: Wants = Wants {
     ts: "ConceptId",
+    fields: false,
     read: |call, v| {
         let s = text(v)?;
         let held = call.canon.and_then(|c| c.bundle().read(s));
@@ -219,6 +235,7 @@ pub static CONCEPT: Wants = Wants {
         Ok(Arg {
             typed: s.to_owned(),
             called: format!("“{}”", concept.title.as_deref().unwrap_or(s)),
+            ..Arg::default()
         })
     },
 };
@@ -226,6 +243,7 @@ pub static CONCEPT: Wants = Wants {
 /// A goal that is not dropped yet.
 pub static GOAL: Wants = Wants {
     ts: "ConceptId",
+    fields: false,
     read: |call, v| {
         let goal = (CONCEPT.read)(call, v)?;
         let c = call.canon.and_then(|c| c.bundle().read(&goal.typed));
@@ -249,11 +267,13 @@ pub fn dollars(text: &str) -> Result<f64, String> {
 /// What a day may cost.
 pub static DOLLARS: Wants = Wants {
     ts: "number /* US dollars */",
+    fields: false,
     read: |_, v| {
         let n = dollars(&v.as_str().map_or_else(|| v.to_string(), str::to_owned))?;
         Ok(Arg {
             typed: format!("{n:.2}"),
             called: format!("${n:.2}"),
+            ..Arg::default()
         })
     },
 };
@@ -261,6 +281,7 @@ pub static DOLLARS: Wants = Wants {
 /// Words of the sovereign's, on one line.
 pub static WORDS: Wants = Wants {
     ts: "string",
+    fields: false,
     read: |_, v| {
         let text = text(v)?.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() || text.chars().count() > TEXT {
@@ -269,6 +290,7 @@ pub static WORDS: Wants = Wants {
         Ok(Arg {
             called: format!("“{text}”"),
             typed: text,
+            ..Arg::default()
         })
     },
 };
@@ -276,6 +298,7 @@ pub static WORDS: Wants = Wants {
 /// `petition/N` and an answer to it that the sovereign gave: their own words, never the model's.
 pub static ANSWER: Wants = Wants {
     ts: "string /* \"petition/N their words\" */",
+    fields: false,
     read: |call, v| {
         let line = text(v)?.split_whitespace().collect::<Vec<_>>().join(" ");
         let (id, answer) = line
@@ -306,6 +329,7 @@ pub static ANSWER: Wants = Wants {
         Ok(Arg {
             called: format!("“{answer}” to “{}”", p.question),
             typed: line,
+            ..Arg::default()
         })
     },
 };
@@ -313,6 +337,7 @@ pub static ANSWER: Wants = Wants {
 /// A change to the World that waits for the sovereign.
 pub static PROPOSAL: Wants = Wants {
     ts: "string /* \"proposal/N\" */",
+    fields: false,
     read: |call, v| {
         let s = text(v)?;
         let n = s.strip_prefix("proposal/").and_then(|n| n.parse().ok());
@@ -326,6 +351,7 @@ pub static PROPOSAL: Wants = Wants {
         Ok(Arg {
             typed: id.to_string(),
             called: format!("“{}”", title.or(p.title()).unwrap_or(&p.target)),
+            ..Arg::default()
         })
     },
 };
@@ -333,6 +359,20 @@ pub static PROPOSAL: Wants = Wants {
 /// What yolo leaves to the sovereign, and the way out: on its card, and again once it is picked.
 pub const YOLO: &str = "I still ask when work has a question, and before changing what the project \
     knows or is for, my core rules, or a spending limit. To leave: Shift+Tab, or /autonomy pilot.";
+
+/// A rule for how work is done, in words of theirs that the host looks up ([`keep`]).
+pub static RULE: Wants = Wants {
+    ts: "said: string; when: \"all work\" | string; means?: string; replaces?: RuleId",
+    fields: true,
+    read: keep::keep,
+};
+
+/// A rule they keep.
+pub static KEPT: Wants = Wants {
+    ts: "RuleId",
+    fields: false,
+    read: keep::rule,
+};
 
 // There is no entry for `/approve` or `/reject`: a change to the World is decided where it can be
 // read, so Theseus opens it and leaves the rest to the sovereign.
@@ -353,6 +393,24 @@ pub static ACTIONS: &[Action] = &[
         button: "Drop the goal",
         says: "Drop the goal {}",
         note: "New work no longer serves it. Work under way goes on, and what was done stays.",
+        look: false,
+    },
+    Action {
+        name: "keep",
+        wants: Some(&RULE),
+        line: "/always {}",
+        button: "Always",
+        says: "Always, {}",
+        note: keep::NOTE,
+        look: false,
+    },
+    Action {
+        name: "forget",
+        wants: Some(&KEPT),
+        line: "/forget {}",
+        button: "Drop it",
+        says: "No longer hold work to {}",
+        note: "Work under way still follows it.",
         look: false,
     },
     Action {
@@ -737,8 +795,11 @@ impl Action {
             line: fill(self.line, |a| &a.typed),
             button: self.button.to_owned(),
             says: fill(self.says, |a| &a.called),
-            note: self.note.to_owned(),
+            note: with
+                .and_then(|a| a.note.clone())
+                .unwrap_or_else(|| self.note.to_owned()),
             look: self.look,
+            keeps: with.and_then(|a| a.keeps.clone()),
         }
     }
 }
@@ -755,6 +816,12 @@ fn read(call: &Call<'_>, asked: &Value) -> Result<ActOption, String> {
         )
     })?;
     let with = match (&asked["with"], action.wants) {
+        (Value::Null, Some(wants)) if wants.fields => {
+            Some((wants.read)(call, asked).map_err(|e| format!("{name}: {e}"))?)
+        }
+        (_, Some(wants)) if wants.fields => {
+            return Err(format!("{name} takes no `with`, but {{ {} }}", wants.ts));
+        }
         (Value::Null, None) => None,
         (_, None) => return Err(format!("{name} takes no `with`")),
         (Value::Null, Some(wants)) => {
@@ -790,6 +857,9 @@ pub(crate) fn offer(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErro
         options.push(option);
     }
     let look = options.iter().any(|o| o.look);
+    if options.len() > 1 && options.iter().any(|o| o.keeps.is_some()) {
+        return Err(bad("a rule goes on a card of its own".into()));
+    }
     if look && options.len() > 1 {
         return Err(bad(
             "what only opens something goes on its own, in a call of its own".into(),
@@ -816,9 +886,10 @@ pub(crate) fn declarations() -> String {
         "// What the bridge can do for the sovereign, on a card they choose from.\ntype Action =\n",
     );
     for (i, a) in ACTIONS.iter().enumerate() {
-        let with = a
-            .wants
-            .map_or_else(String::new, |w| format!("; with: {}", w.ts));
+        let with = a.wants.map_or_else(String::new, |w| match w.fields {
+            true => format!("; {}", w.ts),
+            false => format!("; with: {}", w.ts),
+        });
         let end = if i + 1 == ACTIONS.len() { ";" } else { "" };
         let look = if a.look { "opens at once: " } else { "" };
         let _ = writeln!(

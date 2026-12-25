@@ -32,7 +32,7 @@ As of commit `2d68708` (2026-12-19), `theseus-ai`, `theseus-loop`, `theseus-scri
 - §0 and §4.5 Budget: budgets are not a `Deny` policy on every host call. The loop checks the meter between turns and ends the run with a budget stop (§2.7). Scripts read `budget.remaining()`.
 - §3.4 Session tree: each run's session is one linear chain, because a trigger refuses an entry whose parent is not the run's last entry. A retry on the next model is a new run of the same Task.
 - §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task` and `propose`; `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
-- §4.5 Policies: `Yolo` is the default and `Sovereign` parks a `canon.propose` that touches the Philosophy or the Vision. `Guarded` exists, but no option or setting selects it.
+- §4.5 Policies: `Yolo` is the default. `Guarded` exists, but no option or setting selects it.
 - §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator, the Shipwright and the generic `crew` role have `petition.ask`. It takes `{ question, options? }`, with two to six short options the user can pick from.
 - §6 Run modes: there is no `theseus rpc`. `--print` and `--json` are options of `run`, `dispatch` and `resume`. A bare `theseus` on a terminal opens the TUI in the same process as the engine.
 
@@ -55,7 +55,7 @@ The Charter's Articles show up as the shape of the host API.
 
 | Article | host API rule |
 |---|---|
-| Article 1 Sovereignty | Changes that touch the Philosophy or the Vision go only through `petition.ask`. This call **parks** the execution, and when the user's answer enters the journal, it resumes through replay |
+| Article 1 Sovereignty | What only the user can decide goes through `petition.ask`. This call **parks** the execution, and when the user's answer enters the journal, it resumes through replay. A change to the World is asked about by `canon.propose` alone: the script goes on, and the user picks once, with the change in front of them |
 | Article 2 the Thread | There are no orphan executions. An Execution is never created without a Task. Subtasks are registered with `thread.propose` and launched by the Navigator |
 | Article 3 plank | There is no Canon write API. There is only `canon.propose` |
 | Article 4 provenance | Every host call is recorded in the journal (who, which call number in which script, what). A Proposal carries its execution and seq as provenance |
@@ -399,8 +399,7 @@ pub trait Policy: Send + Sync {
 
 | Policy | Behavior |
 |---|---|
-| Sovereignty (Article 1) | A `canon.propose` that touches the Philosophy or the Vision becomes `Park(Petition)` |
-| YOLO (Article 6, default) | Every other call is `Allow`. Nothing is asked |
+| YOLO (Article 6, default) | Every call is `Allow`. Nothing is asked. `canon.propose` changes nothing, so it needs no policy: the Proposal itself waits for the user (Article 1) |
 | guarded (Article 6, optional) | Only the `once` grade becomes `Park(Petition)` |
 | Budget (Article 6) | `Deny` when no budget remains. The script gets an error, and the model ends with `report({status: "partial"})` |
 

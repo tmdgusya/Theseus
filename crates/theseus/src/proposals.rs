@@ -5,9 +5,12 @@
 //! commit them, then record the commit. Whoever takes the pen after a crash puts back files that
 //! never got their commit, and finds a commit the ledger has not heard of by the mark it carries.
 //!
-//! What was decided goes into the logbook as a line of the [`OPERATOR`], citing the proposal. The
-//! Captain's own lines cite answered petitions and nothing else (Logbook.tla
-//! `CaptainNotForged`, and the trigger that keeps it), so this is not one.
+//! The sovereign's pick is the only thing asked of them about a change. If the change says what they
+//! want, it also verifies the page, with a second commit before the proposal ends in the ledger, so
+//! a crash between the two is taken up like any other (`Vouch`).
+//!
+//! The ledger writes the decision into the logbook with the captain's signature. What became of an
+//! approved change is a line of the [`OPERATOR`], citing the proposal.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -17,11 +20,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use theseus_host::canon::{
     self, Approver, Author, Bundle, Canon, Change, ConceptId, Error as CanonError, Kept,
-    ProposalState,
+    ProposalState, Verifier, Way,
 };
+use theseus_host::keep::room;
 use theseus_host::ledger::{
-    ALTERED, Base, Decider, Execution, Hold, Inscription, Ledger, Origin, Proposal, ProposalAuthor,
-    ProposalId, Verdict, content_hash, held, read_older, revealed, waiting,
+    ALTERED, Base, CAPTAIN, Decider, Execution, Hold, Inscription, KeptRule, Ledger, OfferId,
+    Origin, Proposal, ProposalAuthor, ProposalId, Verdict, content_hash, held, read_older,
+    revealed, waiting,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_tui::Reply;
@@ -32,10 +37,16 @@ use crate::{Shared, lock};
 
 /// [`Scribe::patience`] of a command that somebody waits for at a prompt.
 pub const PATIENCE: Duration = Duration::from_secs(3);
+/// The name the sovereign verifies under, as in [`theseus_genesis`].
+const OWNER: &str = "owner";
 /// How the script that proposes a goal begins.
 const GOAL: &str = "// The sovereign set this goal.";
 /// And the one that drops it.
 const DROPPED: &str = "// The sovereign dropped this goal.";
+/// How the script begins that proposes a rule the sovereign picked; the card follows.
+const PICKED: &str = "// The sovereign holds work to this from now on, by their pick on ";
+/// How the one begins that drops a rule.
+const FORGOTTEN: &str = "// The sovereign dropped this rule.";
 /// Longest name of a goal's file, in characters.
 const NAME: usize = 48;
 
@@ -206,18 +217,12 @@ impl Scribe<'_> {
     }
 
     /// Carries out what was decided: an approved change is written into the World, and the logbook
-    /// is told. This takes as long as the hooks of the World's git do.
+    /// is told how that went. This takes as long as the hooks of the World's git do.
     pub fn end(&self, decided: Decided) -> Reply {
-        let mut engine = self.engine()?;
-        let id = decided.id;
         if decided.verdict == Verdict::Approved {
-            return self.carry_out(&mut engine, id);
+            return self.carry_out(&mut self.engine()?, decided.id);
         }
-        // for the logbook line alone; without a git repository there is no pen to take
-        let canon = Canon::open(self.world).ok();
-        let _pen = canon.and_then(|c| c.pen(self.patience).ok());
-        let told = self.tell(&mut engine, id);
-        said(Ok(decided.stands()), told)
+        Ok(decided.stands())
     }
 
     /// Takes up what an earlier process left between a decision and its end. Says how each went.
@@ -231,7 +236,7 @@ impl Scribe<'_> {
             };
             let mut left = Vec::new();
             for p in ledger.proposals().map_err(text)? {
-                let own = p.author == ProposalAuthor::Human && p.decision.is_none();
+                let own = p.decision.is_none() && self.is_ordered(&ledger, &p)?;
                 if own || p.unfinished() || self.untold(&ledger, &p)? {
                     left.push(p.id);
                 }
@@ -252,6 +257,16 @@ impl Scribe<'_> {
             .collect()
     }
 
+    /// The sovereign has already said that `p`, which nobody decided yet, is to be: they set a goal,
+    /// or picked a rule.
+    fn is_ordered(&self, ledger: &Ledger, p: &Proposal) -> Result<bool, String> {
+        Ok(match p.author {
+            ProposalAuthor::Human => true,
+            ProposalAuthor::Captain => is_picked(&ledger.execution(p.execution).map_err(text)?),
+            ProposalAuthor::Crew => false,
+        })
+    }
+
     fn finish_one(&self, engine: &mut Engine, id: ProposalId) -> Result<Option<String>, String> {
         // somebody is at it now, and it is theirs to end
         if held(self.db, &id).is_some() {
@@ -260,11 +275,23 @@ impl Scribe<'_> {
         let _hold = self.hold(id)?;
         let p = engine.ledger.proposal(id).map_err(text)?;
         if p.decision.is_none() {
-            self.captain_approves(&engine.ledger, id)?;
+            match p.author {
+                ProposalAuthor::Human => self.captain_approves(&engine.ledger, id)?,
+                _ => self.approve_picked(&engine.ledger, id)?,
+            }
         } else if !p.unfinished() {
             return self.tell(engine, id).map(|()| None);
         }
-        self.carry_out(engine, id).map(Some)
+        let came = self.carry_out(engine, id);
+        // the card it was picked on says how it went, though the process that heard the pick is gone
+        let e = engine.ledger.execution(p.execution).map_err(text)?;
+        if let Some(offer) = picked_on(&e) {
+            let card = engine.ledger.act_offer(offer).map_err(text)?;
+            if card.choice.is_some_and(|c| c.came.is_none()) {
+                engine.ledger.act_came(offer, &came).map_err(text)?;
+            }
+        }
+        came.map(Some)
     }
 
     // ── goals ───────────────────────────────────────────────────────────────────
@@ -290,39 +317,96 @@ impl Scribe<'_> {
         })
     }
 
-    /// A change to the goals in the sovereign's own name. `opening`: how its script begins, and
-    /// why it is made.
+    // ── rules ───────────────────────────────────────────────────────────────────
+
+    /// The sovereign picked the rule on the card `offer`: its page is written by the host, from what
+    /// the card showed, and their pick approves and verifies it. Nothing but that pick, which is on
+    /// record before this is called, makes a rule.
+    pub fn keep(&self, offer: OfferId) -> Reply {
+        let engine = self.engine()?;
+        let card = engine.ledger.act_offer(offer).map_err(text)?;
+        let rule = card.chosen().and_then(|o| o.keeps.as_ref());
+        let rule = rule.ok_or_else(|| format!("no rule was picked on {offer}"))?;
+        self.pick(engine, &format!("{PICKED}{offer}."), |bundle| {
+            kept(bundle, rule)
+        })
+    }
+
+    /// The sovereign drops a rule, on a card or with `/forget`. Its page stays.
+    pub fn forget(&self, id: &str) -> Reply {
+        self.pick(self.engine()?, FORGOTTEN, |bundle| {
+            let held = bundle.read(id).filter(|c| c.in_force().is_some());
+            held.ok_or_else(|| format!("{id} does not hold any more"))?;
+            let up = purpose(bundle)?;
+            Ok(json!({ "op": "deprecate", "id": id, "supersededBy": up.as_str() }))
+        })
+    }
+
+    /// A change to the rules that the sovereign picked. Theseus is its author, so their pick is an
+    /// approval of somebody else's page and may verify it.
+    fn pick(
+        &self,
+        engine: Engine,
+        opening: &str,
+        change: impl FnOnce(&Bundle) -> Result<Value, String>,
+    ) -> Reply {
+        self.settle(engine, ProposalAuthor::Captain, opening, change)
+    }
+
+    /// A change to the goals in the sovereign's own name.
     fn own(&self, opening: &str, change: impl FnOnce(&Bundle) -> Result<Value, String>) -> Reply {
-        let mut engine = self.engine()?;
+        self.settle(self.engine()?, ProposalAuthor::Human, opening, change)
+    }
+
+    /// Proposes `change` as `author`, approves it and carries it out, all at the sovereign's one
+    /// act. `opening`: how its script begins, and why it is made.
+    fn settle(
+        &self,
+        mut engine: Engine,
+        author: ProposalAuthor,
+        opening: &str,
+        change: impl FnOnce(&Bundle) -> Result<Value, String>,
+    ) -> Reply {
         let canon = engine
             .canon
             .clone()
             .ok_or_else(|| format!("there is no World at {}", self.world.display()))?;
         let change = change(canon.bundle())?;
         let because = Value::from(opening.trim_start_matches("// "));
-        engine.author = ProposalAuthor::Human;
+        engine.author = author;
         let code = format!("{opening}\nreturn await canon.propose({change}, {because});\n");
         let id = match self.operate(&mut engine, "canon.propose", code)? {
             Value::String(id) => parse_id(&id)?,
             other => return Err(format!("canon.propose returned {other}, not a proposal")),
         };
         let _hold = self.hold(id)?;
-        self.captain_approves(&engine.ledger, id)?;
+        match author {
+            ProposalAuthor::Human => self.captain_approves(&engine.ledger, id)?,
+            _ => self.approve_picked(&engine.ledger, id)?,
+        }
         self.carry_out(&mut engine, id)
     }
 
-    /// Goals a crash cut off before they were proposed go on, still in the sovereign's name. One
-    /// that a living process works on is left to it.
+    fn approve_picked(&self, ledger: &Ledger, id: ProposalId) -> Result<(), String> {
+        self.approve_as(Decider::Human, ledger, id)
+    }
+
+    /// Goals and rules a crash cut off before they were proposed go on, still at the sovereign's
+    /// word. One that a living process works on is left to it.
     fn finish_goals(&self) -> Result<(), String> {
         let Some(ledger) = Ledger::open_existing(self.db).map_err(text)? else {
             return Ok(());
         };
         for id in ledger.resumable().map_err(text)? {
-            if !is_goal(&ledger.execution(id).map_err(text)?) || held(self.db, &id).is_some() {
+            let e = ledger.execution(id).map_err(text)?;
+            if !is_own(&e) || held(self.db, &id).is_some() {
                 continue;
             }
             let mut engine = self.engine()?;
-            engine.author = ProposalAuthor::Human;
+            engine.author = match is_picked(&e) {
+                true => ProposalAuthor::Captain,
+                false => ProposalAuthor::Human,
+            };
             engine.grant = Grant::only(["canon.propose"]);
             let _hold = Hold::execution(self.db, id).map_err(text)?;
             engine.run(id).map_err(text)?;
@@ -370,7 +454,11 @@ impl Scribe<'_> {
     }
 
     fn captain_approves(&self, ledger: &Ledger, id: ProposalId) -> Result<(), String> {
-        let decided = ledger.decide_proposal(id, Verdict::Approved, Decider::Captain, None);
+        self.approve_as(Decider::Captain, ledger, id)
+    }
+
+    fn approve_as(&self, by: Decider, ledger: &Ledger, id: ProposalId) -> Result<(), String> {
+        let decided = ledger.decide_proposal(id, Verdict::Approved, by, None);
         if let Err(e) = decided {
             // someone else may just have taken it up; then it only has to be carried out
             let p = ledger.proposal(id).map_err(text)?;
@@ -408,7 +496,18 @@ impl Scribe<'_> {
         let own = p.author == ProposalAuthor::Human;
         let but = altered(&engine.ledger, &canon, id).map(|but| format!(". {but}"));
         let but = but.unwrap_or_default();
+        let way = canon.bundle().read(&p.target).filter(|c| c.is_way());
         let reply = match end {
+            End::Applied if way.is_some() => Ok(match way.and_then(|c| c.in_force()) {
+                Some(_) => "Kept. Work that starts from now on is held to it".to_owned(),
+                None if p.op() == "deprecate" => {
+                    "Dropped. Work under way still follows it".to_owned()
+                }
+                None => format!(
+                    "It is written down in {}, but it does not hold{but}",
+                    p.target
+                ),
+            }),
             End::Applied if own && p.op() == "deprecate" => Ok(format!(
                 "The goal is dropped, and new work no longer serves it. Its page stays: {}{but}",
                 p.target
@@ -445,8 +544,31 @@ impl Scribe<'_> {
             _ => {}
         }
         let decision = p.decision.as_ref().ok_or("it is not decided")?;
-        let record = |commit: String| {
+        let begin = |files: &[(ConceptId, String)]| {
+            let files = files
+                .iter()
+                .map(|(file, text)| (file.to_string(), content_hash(text.as_bytes())))
+                .collect();
+            ledger
+                .record_inscription(id, &Inscription::Begun(files))
+                .map_err(|e| Stop::Ledger(e.to_string()))
+        };
+        // the change is in git: what else is due on it, then the record
+        let record = |canon: &mut Canon, commit: String| {
             self.emit("Inscribe", id);
+            match self.vouch(canon, &p, |files| {
+                begin(files)?;
+                self.emit("WriteVouch", id);
+                Ok(())
+            }) {
+                Ok(()) => {}
+                Err(Stop::Ledger(e)) => return Err(e),
+                Err(Stop::Canon(e)) => {
+                    return Ok(End::Failed(format!(
+                        "it is written there as a draft, and could not be marked as decided by you: {e}"
+                    )));
+                }
+            }
             let applied = Inscription::Applied {
                 commit: commit.clone(),
             };
@@ -455,7 +577,7 @@ impl Scribe<'_> {
             Ok(End::Applied)
         };
         match canon.inscribed(&decision.mark) {
-            Ok(Some(commit)) => return record(commit),
+            Ok(Some(commit)) => return record(canon, commit),
             Ok(None) => {}
             Err(e) => return Ok(End::Failed(e.to_string())),
         }
@@ -484,24 +606,18 @@ impl Scribe<'_> {
             for (file, _) in files {
                 tree.require_clean(file)?;
             }
-            let files = files
-                .iter()
-                .map(|(file, text)| (file.to_string(), content_hash(text.as_bytes())))
-                .collect();
-            ledger
-                .record_inscription(id, &Inscription::Begun(files))
-                .map_err(|e| Stop::Ledger(e.to_string()))?;
+            begin(files)?;
             self.emit("Write", id);
             Ok(())
         });
         let stopped = match written {
-            Ok(commit) => return record(commit),
+            Ok(commit) => return record(canon, commit),
             Err(Stop::Ledger(e)) => return Err(e),
             Err(Stop::Canon(e)) => e,
         };
         // a git that outlived a crash may have finished the commit just now
         if let Ok(Some(commit)) = canon.inscribed(&decision.mark) {
-            return record(commit);
+            return record(canon, commit);
         }
         let why = stopped.to_string();
         let refused = canon
@@ -516,6 +632,29 @@ impl Scribe<'_> {
         Ok(End::Refused(why))
     }
 
+    /// The sovereign approved `p` as it was shown to them; if it says what they want, that verifies
+    /// it too.
+    fn vouch(
+        &self,
+        canon: &mut Canon,
+        p: &Proposal,
+        begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), Stop>,
+    ) -> Result<(), Stop> {
+        let theirs = p.decision.as_ref().is_some_and(|d| d.by == Decider::Human);
+        let change = change(p).map_err(Stop::Ledger)?;
+        if !theirs || matches!(change, Change::Deprecate { .. }) {
+            return Ok(());
+        }
+        let owner = Verifier::Human(OWNER.into());
+        if canon
+            .vouch(change.target(), owner, &change.after(""), begin)?
+            .is_some()
+        {
+            self.emit("Vouch", p.id);
+        }
+        Ok(())
+    }
+
     // ── logbook ─────────────────────────────────────────────────────────────────
 
     /// The logbook has not heard where `p` stands.
@@ -523,7 +662,11 @@ impl Scribe<'_> {
         let Some(at) = p.settled_at() else {
             return Ok(false);
         };
-        let told = ledger.told_of(p.id, OPERATOR).map_err(text)?;
+        let mut told = ledger.told_of(p.id, OPERATOR).map_err(text)?;
+        if told.is_none() && !p.approved() {
+            // a rejection is all there is to tell, and the captain's own line has it
+            told = ledger.told_of(p.id, CAPTAIN).map_err(text)?;
+        }
         Ok(told.is_none_or(|told| told.as_str() < at))
     }
 
@@ -538,19 +681,18 @@ impl Scribe<'_> {
         else {
             return Ok(());
         };
-        let again = engine.ledger.told_of(id, OPERATOR).map_err(text)?.is_some();
         let what = format!("{id}, to {} {{{id}.target}}", p.op());
-        let head = match (decision.verdict, p.author, again) {
-            (_, _, true) => format!("Tried again: {what}"),
-            (Verdict::Rejected, ..) => format!("The sovereign rejected {what}"),
-            (_, ProposalAuthor::Human, _) => {
+        let head = match (decision.verdict, p.author) {
+            // from before the ledger wrote the captain's line itself
+            (Verdict::Rejected, _) => format!("The sovereign rejected {what}"),
+            (_, ProposalAuthor::Human) => {
                 let did = match p.op() {
-                    "deprecate" => "The sovereign dropped a goal: ",
-                    _ => "The sovereign set a goal: ",
+                    "deprecate" => "dropped",
+                    _ => "set",
                 };
-                format!("{did}{{{id}.target}}")
+                format!("The goal the sovereign {did}, {{{id}.target}},")
             }
-            _ => format!("The sovereign approved {what}"),
+            _ => format!("{what},"),
         };
         let tail = match (&p.inscription, &decision.reason) {
             (Some((Inscription::Applied { commit }, _)), _) => {
@@ -559,13 +701,13 @@ impl Scribe<'_> {
                 // braces would be read as a place to fill in
                 let but = but.map(|b| format!(" {}.", b.replace(['{', '}'], "?")));
                 let but = but.unwrap_or_default();
-                format!(". It is in the World: commit {}.{but}", short(commit))
+                format!(" is in the World: commit {}.{but}", short(commit))
             }
             (Some((Inscription::Refused(_), _)), _) => {
-                format!(". It was not applied: {{{id}.error}}.")
+                format!(" was not applied: {{{id}.error}}.")
             }
             (Some((Inscription::Failed(_), _)), _) => {
-                format!(". It is not in the World yet: {{{id}.error}}.")
+                format!(" is not in the World yet: {{{id}.error}}.")
             }
             (_, Some(_)) => format!(": {{{id}.reason}}"),
             _ => ".".into(),
@@ -590,10 +732,22 @@ fn said(reply: Reply, told: Result<(), String>) -> Reply {
     }
 }
 
-/// Whether `e` is a goal the sovereign set. Its script carries their words, so nobody but
+/// Whether `e` is a goal the sovereign set, or a rule they picked. Its script carries their words, so nobody but
 /// [`Scribe::finish`] takes it up.
-pub fn is_goal(e: &Execution) -> bool {
-    e.role == OPERATOR && [GOAL, DROPPED].iter().any(|by| e.code.starts_with(by))
+pub fn is_own(e: &Execution) -> bool {
+    let goal = [GOAL, DROPPED].iter().any(|by| e.code.starts_with(by));
+    e.role == OPERATOR && goal || is_picked(e)
+}
+
+/// Whether `e` writes a rule that the sovereign picked, or drops one.
+fn is_picked(e: &Execution) -> bool {
+    e.role == OPERATOR && [PICKED, FORGOTTEN].iter().any(|by| e.code.starts_with(by))
+}
+
+/// The card whose pick `e` carries out.
+fn picked_on(e: &Execution) -> Option<OfferId> {
+    let rest = e.code.strip_prefix(PICKED)?.strip_prefix("offer/")?;
+    rest.split_once('.')?.0.parse().ok().map(OfferId)
 }
 
 /// Puts back every file a crash left written without its commit: one that reads exactly as an
@@ -655,14 +809,48 @@ fn short(commit: &str) -> &str {
     commit.get(..10).unwrap_or(commit)
 }
 
+/// The page that says what the project is for.
+fn purpose(bundle: &Bundle) -> Result<&ConceptId, String> {
+    let world = bundle.concepts().find(|c| c.is_type("World"));
+    let top = world.or_else(|| bundle.concepts().find(|c| c.is_vision()));
+    let top = top.ok_or(
+        "this project does not say yet what it is for, so there is nothing for this to serve",
+    )?;
+    Ok(&top.id)
+}
+
+/// The change that writes `rule` down: a page of its own, or a new text on the page of the one it
+/// takes the place of.
+fn kept(bundle: &Bundle, rule: &KeptRule) -> Result<Value, String> {
+    let way = Way {
+        said: rule.said.clone(),
+        means: rule.means.clone(),
+        when: rule.when.clone(),
+        said_in: Some(rule.said_in.to_string()),
+    };
+    let mut others = bundle.ways();
+    let (op, id) = match &rule.replaces {
+        Some((id, read)) => {
+            let id = ConceptId::new(id).map_err(text)?;
+            let same = |c: &&canon::Concept| c.in_force().is_some() && c.text() == read;
+            if bundle.read(id.as_str()).filter(same).is_none() {
+                return Err("the rule it was to take the place of has changed since. Tell me again what is to hold".into());
+            }
+            others.retain(|(c, _)| c.id != id);
+            ("update", id)
+        }
+        None => ("create", bundle.next_way()),
+    };
+    room(&others, &way)?;
+    let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let page = way.page(&id, purpose(bundle)?, &at);
+    Ok(json!({ "op": op, "id": id.as_str(), "text": page }))
+}
+
 /// The creation of a Goal that says `words`: an epoch under way that serves the Vision.
 fn goal(bundle: &Bundle, words: &str) -> Result<Value, String> {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    let vision = bundle
-        .concepts()
-        .find(|c| c.is_type("World"))
-        .or_else(|| bundle.concepts().find(|c| c.is_vision()))
-        .ok_or("this project does not say yet what it is for, so a goal has nothing to serve")?;
+    let serves = purpose(bundle)?;
     let mut name = String::new();
     for word in words
         .split(|c: char| !c.is_alphanumeric())
@@ -692,22 +880,10 @@ fn goal(bundle: &Bundle, words: &str) -> Result<Value, String> {
     let page = format!(
         "---\ntype: Goal\ntitle: {}\nstatus: draft\ngenerated: {{by: \"human:owner\", at: \"{at}\"}}\ntheseus:\n  horizon: epoch\n  state: active\n  relations:\n    - {{rel: serves, to: {}}}\n---\n\n{}\n",
         Value::from(words.as_str()),
-        Value::from(vision.id.relative_from(&id)),
-        prose(&words)
+        Value::from(serves.relative_from(&id)),
+        canon::prose(&words)
     );
     Ok(json!({ "op": "create", "id": path, "text": page }))
-}
-
-/// Words as Markdown that reads as those words: what they say is never a link or a heading.
-fn prose(words: &str) -> String {
-    let mut out = String::new();
-    for c in words.chars() {
-        if "\\`*_[]()<>#|~&".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// `proposal/3 · update goals/x.md · waits for you`.
@@ -728,7 +904,7 @@ pub fn headline(p: &Proposal) -> String {
 pub fn facts(p: &Proposal) -> Vec<(&'static str, String)> {
     let mut out = vec![("because", p.rationale.clone())];
     if p.sovereign {
-        let whose = "Philosophy or the Vision: only the sovereign approves it (charter article 1)";
+        let whose = "what the project is for, or how its work is done: only the sovereign approves it (charter article 1)";
         out.push(("touches", whose.into()));
     }
     if let Some(d) = &p.decision {

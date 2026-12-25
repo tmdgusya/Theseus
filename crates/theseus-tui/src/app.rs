@@ -465,6 +465,8 @@ pub struct Tui {
     pub(crate) held: Option<Held>,
     /// The pictures whose tags are in the box.
     pub(crate) attached: Attachments,
+    /// What was pasted into the box, piece by piece.
+    pub(crate) pasted: Vec<String>,
     /// Questions that words other than their options are not asked about any more.
     pub(crate) talked: BTreeSet<PetitionId>,
     /// What was typed for each prompt and set aside with Esc.
@@ -562,6 +564,7 @@ impl Tui {
             given: BTreeSet::new(),
             held: None,
             attached: Attachments::default(),
+            pasted: Vec::new(),
             talked: BTreeSet::new(),
             drafts: BTreeMap::new(),
             log: LogSel::default(),
@@ -1090,7 +1093,9 @@ impl Tui {
                 self.drive(Did::Typed(KeyCode::Char(ch)));
             }
         } else if !self.paste_pictures(text) {
-            self.insert(&entry::pasted(text));
+            let text = entry::pasted(text);
+            self.insert(&text);
+            self.pasted.push(text);
         }
     }
 

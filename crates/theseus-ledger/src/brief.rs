@@ -2,6 +2,7 @@
 //! words, and what was added to it. It is written down with the Task and never changes.
 
 use rusqlite::{Connection, params};
+use serde_json::Value;
 
 use crate::proposals::has_table;
 use crate::{Ledger, MessageId, Result, TaskId};
@@ -30,7 +31,8 @@ pub struct Agreed {
     pub planned: Vec<String>,
 }
 
-/// A message of the sovereign that a brief may quote.
+/// What the sovereign typed in a message. What they pasted into it counts as read, not said, and
+/// is left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spoken {
     pub message: MessageId,
@@ -91,13 +93,26 @@ pub fn agreed(conn: &Connection, task: TaskId) -> Result<Agreed> {
     Ok(out)
 }
 
+/// Every string in `value`, a line each.
+fn strings(value: &Value, out: &mut String) {
+    match value {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        Value::Array(all) => all.iter().for_each(|v| strings(v, out)),
+        Value::Object(all) => all.values().for_each(|v| strings(v, out)),
+        _ => {}
+    }
+}
+
 impl Ledger {
     /// [`agreed`].
     pub fn agreed(&self, task: TaskId) -> Result<Agreed> {
         agreed(&self.conn, task)
     }
 
-    /// What the sovereign said in `conversation`, oldest first.
+    /// What the sovereign said in `conversation`, oldest first. It may be quoted as their words.
     pub fn spoken(&self, conversation: TaskId) -> Result<Vec<Spoken>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, text FROM talk WHERE conversation = ?1 AND kind = 'said' ORDER BY id",
@@ -108,6 +123,44 @@ impl Ledger {
                 text: r.get(1)?,
             })
         })?;
+        let mut spoken: Vec<Spoken> = rows.collect::<rusqlite::Result<_>>()?;
+        for m in &mut spoken {
+            for words in self.pasted(m.message)? {
+                // what stood around it is not one sentence without it
+                m.text = m.text.replace(&words, "\n");
+            }
+        }
+        Ok(spoken)
+    }
+
+    /// The texts that the answers of `conversation` read from files and from the World, newest first,
+    /// each with the call that read it.
+    pub fn read_in(&self, conversation: TaskId) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT j.fn, j.result FROM journal j
+             JOIN run_calls c ON c.execution_id = j.execution_id
+             JOIN runs r ON r.id = c.run_id
+             WHERE r.task_id = ?1 AND j.fn IN ('fs.read', 'canon.read', 'canon.search')
+               AND j.state = 'done' ORDER BY j.execution_id DESC, j.seq DESC",
+        )?;
+        let rows = stmt.query_map([conversation.0], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut read = Vec::new();
+        for row in rows {
+            let (by, result) = row?;
+            let mut text = String::new();
+            strings(&serde_json::from_str(&result)?, &mut text);
+            read.push((by, text));
+        }
+        Ok(read)
+    }
+
+    /// What of `message` was pasted into it, the longest piece first.
+    pub fn pasted(&self, message: MessageId) -> Result<Vec<String>> {
+        let sql = "SELECT words FROM pasted WHERE message = ?1 ORDER BY length(words) DESC, id";
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([message.0], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }

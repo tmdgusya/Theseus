@@ -13,6 +13,7 @@ mod history;
 mod id;
 mod measure;
 mod thread;
+mod way;
 
 pub use bundle::{Bundle, Concept, Diagnostic, Edge, Relation, Status, Verification, Warning};
 pub use canon::{
@@ -24,3 +25,4 @@ pub use history::{Commit, Commits, Diff, Head, History};
 pub use id::{ConceptId, InvalidId, Resolved};
 pub use measure::Measure;
 pub use thread::{Hop, ThreadEnd, Why};
+pub use way::{ALL_WORK, Way, prose};

@@ -1,10 +1,5 @@
-use std::rc::Rc;
-
 use serde_json::Value;
-use theseus_canon::Canon;
 use theseus_ledger::{Execution, Grade, Seq, Verdict};
-
-use crate::effects::parse_change;
 
 /// A host call as the policy sees it, before anything is journaled.
 pub struct HostCall<'a> {
@@ -51,12 +46,14 @@ pub trait Policy {
     fn before_effect(&self, call: &HostCall<'_>, grade: Grade, ctx: &RunCtx<'_>) -> Decision;
 }
 
-/// The default (charter article 6): never ask.
+/// The default (charter article 6): never ask. A change to the World needs no question of its own
+/// here: `canon.propose` changes nothing, and what it proposes waits for the sovereign (charter
+/// article 1). A no to a question that an earlier Theseus asked about a call still stands.
 pub struct Yolo;
 
 impl Policy for Yolo {
-    fn before_effect(&self, _: &HostCall<'_>, _: Grade, _: &RunCtx<'_>) -> Decision {
-        Decision::Allow
+    fn before_effect(&self, _: &HostCall<'_>, _: Grade, ctx: &RunCtx<'_>) -> Decision {
+        ctx.answer.map_or(Decision::Allow, judged)
     }
 }
 
@@ -75,36 +72,6 @@ impl Policy for Guarded {
             },
             (Grade::Once, Some(answer)) => judged(answer),
             _ => Decision::Allow,
-        }
-    }
-}
-
-/// Charter article 1: a `canon.propose` that touches Philosophy or the Vision waits for the
-/// sovereign, and goes through only if the answer is `approve`. Every other call is `then`'s.
-pub struct Sovereign {
-    pub canon: Rc<Canon>,
-    pub then: Box<dyn Policy>,
-}
-
-impl Policy for Sovereign {
-    fn before_effect(&self, call: &HostCall<'_>, grade: Grade, ctx: &RunCtx<'_>) -> Decision {
-        let sovereign = (call.name == "canon.propose")
-            .then(|| parse_change(call.args.first()).ok())
-            .flatten()
-            .and_then(|change| Some((self.canon.check(&change).ok()?, change)))
-            .filter(|(checked, _)| checked.sovereign);
-        let Some((_, change)) = sovereign else {
-            return self.then.before_effect(call, grade, ctx);
-        };
-        match ctx.answer {
-            None => Decision::Park {
-                question: format!(
-                    "A crew asks to put forward a change to {}, which says what this project is for or what it holds to. Its reason: {}",
-                    change.target(),
-                    call.args.get(1).and_then(Value::as_str).unwrap_or("(none)")
-                ),
-            },
-            Some(answer) => judged(answer),
         }
     }
 }

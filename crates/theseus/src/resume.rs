@@ -5,7 +5,7 @@
 use theseus_crew::{Setup, interrupted, talk};
 use theseus_host::ledger::{ExecutionId, Ledger, Origin, TaskId, held, kept};
 
-use crate::proposals::is_goal;
+use crate::proposals::is_own;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Left {
@@ -35,7 +35,7 @@ impl Left {
         }
         for id in ledger.resumable().map_err(e)? {
             let script = ledger.execution(id).map_err(e)?;
-            if is_goal(&script) {
+            if is_own(&script) {
                 continue;
             }
             // what is dreamt is its keeper's to end

@@ -67,8 +67,8 @@ fn change(id: ProposalId, text: &str) -> Option<Plain> {
             rest.replacen(", ", " ", 1)
         )));
     }
-    if let Some(rest) = text.strip_prefix("The goal the sovereign set, ") {
-        return Some(came(format!("The goal you set, {rest}")));
+    if let Some(rest) = text.strip_prefix("The goal the sovereign ") {
+        return Some(came(format!("The goal you {rest}")));
     }
     // one line for both, as it was written before
     if let Some(goal) = text.strip_prefix("The sovereign set a goal: ") {
@@ -139,6 +139,10 @@ mod tests {
             (
                 "The goal the sovereign set, goals/a.md, is in the World: commit 0123456789.",
                 "The goal you set, goals/a.md, is in the World.",
+            ),
+            (
+                "The goal the sovereign dropped, goals/a.md, is in the World: commit 0123456789.",
+                "The goal you dropped, goals/a.md, is in the World.",
             ),
         ];
         for (cases, by) in [(&yours[..], true), (&came[..], false)] {

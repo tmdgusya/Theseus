@@ -10,7 +10,7 @@
 use std::fmt::Write as _;
 
 use theseus_genesis::decided;
-use theseus_host::canon::{Bundle, Concept, Status};
+use theseus_host::canon::{Bundle, Concept, Status, Way};
 use theseus_host::ledger::{Ledger, Task, Verdict};
 
 use crate::sail::{report_of, unreported};
@@ -28,6 +28,7 @@ pub fn briefing(ledger: &Ledger, task: &Task, world: Option<&Bundle>) -> Result<
     let parts = [
         work(task),
         agreed(ledger, task)?,
+        world.map(rules).unwrap_or_default(),
         world.map(project).unwrap_or_default(),
         thread(task, world),
         earlier(ledger, task)?,
@@ -66,6 +67,29 @@ fn agreed(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
         ),
     ]
     .concat())
+}
+
+/// The rules the person keeps, whole, the one picked last first. Whether one with a condition holds
+/// for this work is for its crew to see.
+fn rules(world: &Bundle) -> String {
+    let ways = world.ways();
+    let (all, some): (Vec<&Way>, Vec<&Way>) =
+        ways.iter().map(|(_, w)| *w).partition(|w| w.for_all_work());
+    let all = list(
+        "The person holds all work to:",
+        all.iter().map(|w| w.line()),
+    );
+    let some = some
+        .iter()
+        .map(|w| format!("when {}: {}", w.when, w.line()));
+    let some = list("And to these, where the work is of that kind:", some);
+    let order = match ways.is_empty() {
+        true => "",
+        false => {
+            "What the person said for this work goes before a rule, and a newer rule, which stands higher, before an older one.\n"
+        }
+    };
+    [&all, &some, order].concat()
 }
 
 /// What the person decided about the project. What nobody has decided yet is left out.

@@ -9,14 +9,15 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use theseus_ai::{AiError, CancellationToken, Message};
-use theseus_host::canon::Canon;
+use theseus_host::canon::{Bundle, Canon, Concept, History, Way};
 use theseus_host::ledger::{
-    Attempt, EntryKind, ExecutionId, Grade, Ledger, MessageId, NewRun, NewSpend, NewTask, Orders,
-    Origin, PlankSet, Run, RunId, RunStatus, Spender, Status, TaskId, TaskStatus, Tokens,
+    Attempt, EntryKind, ExecutionId, Grade, Held, Ledger, MessageId, NewRun, NewSpend, NewTask,
+    Orders, Origin, PlankSet, Rule, Run, RunId, RunStatus, Spender, Status, TaskId, TaskStatus,
+    Tokens,
 };
 use theseus_host::{
-    Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
-    elsewhere, host_api_hash, servable,
+    Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Yolo, elsewhere,
+    host_api_hash, servable,
 };
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, Meter, MeterError, RunCall,
@@ -571,6 +572,20 @@ pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     }
 }
 
+/// The rules in force in `world`, and where it stands.
+fn held_to(world: &Bundle) -> Held {
+    let rule = |(page, way): (&Concept, &Way)| Rule {
+        id: page.id.to_string(),
+        line: way.line(),
+        when: way.when.clone(),
+        said_in: way.said_in.clone(),
+    };
+    Held {
+        commit: History::new(world.root()).commit(),
+        rules: world.ways().into_iter().map(rule).collect(),
+    }
+}
+
 /// Refuses a `thread.propose` that asks for a role the crew does not have, before it is
 /// recorded; everything else is `then`'s to decide.
 struct CrewPolicy {
@@ -689,23 +704,14 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     engine.planks = planks(setup, &role, &resolved, &rig);
     let cancel = setup.cancel.clone();
     engine.stopped = Box::new(move || cancel.is_cancelled());
-    let then: Box<dyn Policy> = match &canon {
-        Some(canon) => {
-            engine.canon = Some(canon.clone());
-            Box::new(Sovereign {
-                canon: canon.clone(),
-                then: Box::new(Yolo),
-            })
-        }
-        None => Box::new(Yolo),
-    };
+    engine.canon.clone_from(&canon);
     engine.policy = Box::new(CrewPolicy {
         roles: crew
             .names()
             .filter(|n| *n != VOICE)
             .map(str::to_owned)
             .collect(),
-        then,
+        then: Box::new(Yolo),
     });
     let observer = setup.observer.clone();
     engine.subscribe(move |event| {
@@ -722,6 +728,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             rig.prelude
         ));
     }
+    let begun = !ledger.session(run_id).map_err(fail)?.is_empty();
     let sees = resolved.model.accepts_images();
     let (articles, before, prompt, own, mut pictures) = match &message {
         Some(m) => {
@@ -736,12 +743,16 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."
                 ));
             }
-            let brief = talk::brief(setup, &ledger, m)?;
+            let brief = talk::brief(setup, &ledger, m, canon.as_deref().map(Canon::bundle))?;
             (articles, before, brief, own, pictures)
         }
         None => {
             let along = pictures::taken_along(&ledger, task.id, &resolved.reference)?;
-            let mut briefing = briefing(&ledger, &task, canon.as_deref().map(Canon::bundle))?;
+            let world = canon.as_deref().map(Canon::bundle);
+            let mut briefing = briefing(&ledger, &task, world)?;
+            if !begun && let Some(world) = world {
+                ledger.hold_to(run_id, &held_to(world)).map_err(fail)?;
+            }
             if !along.is_empty() {
                 briefing.insert_str(0, WITH_PICTURES);
             }
@@ -787,7 +798,6 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         role: run.role.clone(),
         model: run.model.clone(),
     };
-    let begun = !ledger.session(run_id).map_err(fail)?.is_empty();
     let mut transcript = LedgerTranscript {
         ledger: &ledger,
         run: run_id,
