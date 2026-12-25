@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
-use theseus_ledger::{EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, TaskId};
+use theseus_ledger::{
+    EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId,
+};
 
 use crate::acts::State;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
@@ -32,26 +34,56 @@ use crate::{Bridge, Reply, Speaking, TuiOptions, entry, is_command, why};
 pub enum View {
     /// The conversation: where the TUI opens.
     Chat,
+    /// The Canon by type: Knowledge on screen.
     World,
+    /// The goals and the work that serves each: Goals on screen.
     Thread,
+    /// What needs the user, and the executions: Work on screen.
     Deck,
-    /// The Log (logbook) view.
+    /// The logbook: History on screen.
     Log,
 }
 
-pub(crate) const VIEWS: [(View, &str); 5] = [
-    (View::Chat, "Chat"),
-    (View::World, "World"),
-    (View::Thread, "Thread"),
-    (View::Deck, "Deck"),
-    (View::Log, "Log"),
+/// The views in the order of their tabs, and of F1 to F5.
+pub(crate) const VIEWS: [View; 5] = [View::Chat, View::Thread, View::Deck, View::Log, View::World];
+
+impl View {
+    /// What the screen calls it. Nothing else names a view in words the user reads.
+    pub const fn name(self) -> &'static str {
+        match self {
+            View::Chat => "Chat",
+            View::Thread => "Goals",
+            View::Deck => "Work",
+            View::Log => "History",
+            View::World => "Knowledge",
+        }
+    }
+
+    /// The key that opens it.
+    pub const fn key(self) -> &'static str {
+        match self {
+            View::Chat => "F1",
+            View::Thread => "F2",
+            View::Deck => "F3",
+            View::Log => "F4",
+            View::World => "F5",
+        }
+    }
+}
+
+/// What a first message can be, offered on the opening screen. Short enough for 40 columns.
+const EXAMPLES: [&str; 3] = [
+    "Tell me what needs work here",
+    "What is this project for?",
+    "What can you do?",
 ];
 
-/// What a first message can be, offered on the opening screen.
-pub(crate) const EXAMPLES: [&str; 3] = [
+/// The same where nothing was ever agreed on: the first message that is not a question becomes
+/// the first goal.
+const FIRST_EXAMPLES: [&str; 3] = [
     "What can you do?",
-    "Read this project and tell me what needs work",
-    "Explain what this project is for, in plain words",
+    "Make this easier to use",
+    "Build a booking app for salons",
 ];
 
 /// The command that connects a model.
@@ -192,10 +224,17 @@ pub(crate) struct WorldSel {
     pub back: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DeckKey {
     Petition(PetitionId),
     Proposal(ProposalId),
+    /// A piece of work, with every run and step of it.
+    Work(TaskId),
+    /// What Theseus ran to answer in the conversation.
+    Talk,
+    /// What ran while it dreamt.
+    Dreams,
+    /// A script that belongs to no work.
     Exec(ExecutionId),
 }
 
@@ -205,6 +244,7 @@ pub(crate) enum DeckKey {
 pub(crate) enum Fresh {
     Entry(EntryId),
     Exec(ExecutionId),
+    Run(RunId),
     Petition(PetitionId),
     Proposal(ProposalId),
 }
@@ -294,7 +334,7 @@ pub struct Tui {
     /// Ctrl+C was pressed with something to lose; a second one quits.
     quitting: bool,
     /// → was pressed on running work on the Deck; Enter now stops it, any other key does not.
-    pub(crate) armed: Option<ExecutionId>,
+    pub(crate) armed: Option<DeckKey>,
     /// The answer being given was told to stop.
     pub(crate) hushed: bool,
     /// Who works, as last seen.
@@ -372,6 +412,8 @@ pub struct Tui {
     searched: Vec<String>,
     /// `/models`. While it is open the box and the keys are its own.
     pub(crate) connect: Connect,
+    /// `/models` opened because no model could take what is in the box: it is sent once one can.
+    unsent: bool,
 }
 
 impl Tui {
@@ -449,6 +491,7 @@ impl Tui {
             roster: None,
             searched: Vec::new(),
             connect: Connect::new(),
+            unsent: false,
         };
         tui.refresh();
         Ok(tui)
@@ -490,6 +533,15 @@ impl Tui {
             && self.snap.needs_you() == 0
     }
 
+    /// What a first message can be.
+    pub(crate) fn examples(&self) -> [&'static str; 3] {
+        if self.is_blank() {
+            FIRST_EXAMPLES
+        } else {
+            EXAMPLES
+        }
+    }
+
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
     /// not, letters still go to it, and the other keys move the view.
     pub(crate) fn typing(&self) -> bool {
@@ -513,7 +565,9 @@ impl Tui {
     }
 
     fn all_commands(&self) -> Vec<(&'static str, &'static str)> {
+        // help comes first: on a small screen the list is longer than what shows
         let mut all = vec![
+            ("/help", "Say what you can do here"),
             ("/why ", "Show the reason behind something, such as exec/4"),
             MODELS_COMMAND,
         ];
@@ -524,7 +578,6 @@ impl Tui {
             "Look at the changes to the World that wait for you",
         ));
         all.push(("/open ", "Open goals, work, history or knowledge"));
-        all.push(("/help", "Say what you can do here"));
         all
     }
 
@@ -537,7 +590,7 @@ impl Tui {
     }
 
     pub(crate) fn rowing(&self) -> bool {
-        self.snap.execs.iter().any(|e| self.live(e))
+        self.working() > 0 || self.can_stop(DeckKey::Talk)
     }
 
     /// Something moves on screen: the opening scene, the ship sailing off, the oars while the
@@ -778,6 +831,11 @@ impl Tui {
                 fresh.push(Fresh::Exec(e.id));
             }
         }
+        for r in &snap.runs {
+            if old.runs.iter().find(|o| o.id == r.id).map(|o| &o.ended_at) != Some(&r.ended_at) {
+                fresh.push(Fresh::Run(r.id));
+            }
+        }
         for p in snap.open_petitions().filter(|p| !asked.contains(&p.id)) {
             fresh.push(Fresh::Petition(p.id));
         }
@@ -857,7 +915,7 @@ impl Tui {
             }
             KeyCode::F(n @ 1..=5) => {
                 self.drive(Did::Cancel);
-                self.go(VIEWS[usize::from(n - 1)].0);
+                self.go(VIEWS[usize::from(n - 1)]);
             }
             _ if self.connect.is_open() => self.connect_key(k),
             KeyCode::Tab if !self.commands().is_empty() => self.complete(),
@@ -868,8 +926,8 @@ impl Tui {
             }
             KeyCode::Char(_) => {}
             KeyCode::Enter if armed.is_some() && self.view == View::Deck && !self.typing() => {
-                if let Some(id) = armed.filter(|id| self.deck == Some(DeckKey::Exec(*id))) {
-                    self.stop_exec(id);
+                if let Some(row) = armed.filter(|row| self.deck == Some(*row)) {
+                    self.stop_row(row);
                 }
             }
             _ if self.typing() => self.box_key(k),
@@ -925,8 +983,8 @@ impl Tui {
     }
 
     fn turn(&mut self, by: usize) {
-        let at = VIEWS.iter().position(|(v, _)| *v == self.view).unwrap_or(0);
-        self.go(VIEWS[(at + by) % VIEWS.len()].0);
+        let at = VIEWS.iter().position(|v| *v == self.view).unwrap_or(0);
+        self.go(VIEWS[(at + by) % VIEWS.len()]);
     }
 
     /// Shift+Tab: the next autonomy mode, and on the footer what it means.
@@ -988,14 +1046,8 @@ impl Tui {
             0 => return None,
             n => n.saturating_sub(answering),
         };
-        let mut works: Vec<&str> = self
-            .snap
-            .execs
-            .iter()
-            .filter(|e| self.live(e))
-            .filter_map(|e| self.snap.exec_task.get(&e.id))
-            .filter(|t| self.snap.talk.id != Some(**t))
-            .filter_map(|t| self.snap.task(*t))
+        let mut works: Vec<&str> = (self.at_work())
+            .filter_map(|t| self.snap.task(t))
             .map(|t| t.title.as_str())
             .collect();
         works.dedup();
@@ -1025,16 +1077,17 @@ impl Tui {
             return;
         }
         if self.at_home() {
-            let last = EXAMPLES.len() - 1;
+            let last = self.examples().len() - 1;
             match k.code {
                 KeyCode::Down => self.example = Some(self.example.map_or(0, |i| (i + 1).min(last))),
                 KeyCode::Up => self.example = self.example.and_then(|i| i.checked_sub(1)),
                 KeyCode::Esc => self.example = None,
                 KeyCode::Enter => match self.example.take() {
                     Some(i) => {
-                        self.insert(EXAMPLES[i]);
+                        self.insert(self.examples()[i]);
                         self.submit();
                     }
+                    None if self.blocked().is_some() => self.connect_one(),
                     None => self.notice = Some(("type a message first".into(), false)),
                 },
                 _ => {}
@@ -1082,6 +1135,7 @@ impl Tui {
             KeyCode::PageDown => Some(c.at + page),
             KeyCode::Home => Some(0),
             KeyCode::End | KeyCode::Esc => None,
+            KeyCode::Enter if self.blocked().is_some() => return self.connect_one(),
             KeyCode::Enter => {
                 let how = if choices.is_empty() {
                     "type a message first"
@@ -1404,6 +1458,7 @@ impl Tui {
         if words && self.hold(&text) {
             return;
         }
+        let asides = self.console.asides.len();
         let reply = match prompt {
             Prompt::Say => self.speak(&text, command),
             // a command is one also in the box a question is talked over in
@@ -1437,6 +1492,16 @@ impl Tui {
         self.hear(reply);
         self.console.refused = (!sent).then(|| self.console.line.text.clone());
         if !sent {
+            if words && self.blocked().is_some() {
+                // it is sent again then, and said once
+                self.console.asides.truncate(asides);
+                self.chat.from = None;
+                self.cast_off = None;
+                self.connect_one();
+                self.unsent = true;
+                let kept = "I kept your message, and answer it once a model is connected";
+                self.notice = Some((kept.into(), false));
+            }
             return;
         }
         self.drafts.remove(&prompt);
@@ -1561,7 +1626,9 @@ impl Tui {
         let mut rows: Vec<(&str, &str, Vec<&str>)> = Vec::new();
         for (name, what) in self.all_commands() {
             match (rows.last_mut(), name.split_once(' ')) {
-                (Some((last, _, more)), Some((first, rest))) if *last == first => more.push(rest),
+                (Some((last, _, more)), Some((first, rest))) if *last == first => {
+                    more.extend(Some(rest).filter(|r| !r.is_empty()));
+                }
                 _ => rows.push((name, what, Vec::new())),
             }
         }
@@ -1572,13 +1639,20 @@ impl Tui {
             }
             out.push('\n');
         }
+        out.push_str("\nViews (Tab, or F1 to F5)\n");
+        for (view, what) in [
+            (View::Thread, "the goals, and the work that serves each"),
+            (View::Deck, "what needs you, and what the crews are doing"),
+            (View::Log, "what happened, and why"),
+            (
+                View::World,
+                "what Theseus knows and believes about the project",
+            ),
+        ] {
+            out.push_str(&format!("{:<11} {what}\n", view.name()));
+        }
         out.push_str(
-            "\nViews (Tab, or F1 to F5)\n\
-             World       what Theseus knows and believes about the project\n\
-             Thread      the goals, and the work that serves each\n\
-             Deck        what needs you, and what the crews are doing\n\
-             Log         what happened, and why\n\n\
-             Shift+Tab changes how much Theseus does without asking: ask, pilot, auto, yolo.\n\
+            "\nShift+Tab changes how much Theseus does without asking: ask, pilot, auto, yolo.\n\
              Alt+Enter starts a new line. Ctrl+T changes the theme. Ctrl+C quits.",
         );
         out
@@ -1608,17 +1682,17 @@ impl Tui {
         let cite = Cite::parse(target);
         match cite {
             Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => {
-                if !self.snap.execs.iter().any(|e| e.id == id) {
-                    return Err(format!("{id} is not on the Deck"));
-                }
+                let Some(e) = self.snap.execs.iter().find(|e| e.id == id) else {
+                    return Err(format!("there is no {id}, or it is too old to show"));
+                };
+                self.deck = Some(self.row_of(e));
                 self.view = View::Deck;
-                self.deck = Some(DeckKey::Exec(id));
                 self.read_why(cite);
             }
             Cite::Ref(Ref::Petition(id)) => {
                 let p = self.snap.petitions.iter().find(|p| p.id == id);
                 let Some(p) = p else {
-                    return Err(format!("{id} is not in the ledger"));
+                    return Err(format!("there is no {id}"));
                 };
                 if p.answer.is_none() {
                     self.view = View::Deck;
@@ -1637,7 +1711,7 @@ impl Tui {
             Cite::Ref(Ref::Proposal(id)) => self.why_proposal(id)?,
             Cite::Ref(Ref::Log(id)) => {
                 if !self.snap.log.iter().any(|e| e.id == id) {
-                    return Err(format!("{id} is not in the logbook"));
+                    return Err(format!("{id} is not in History"));
                 }
                 self.show_entry(id, 0);
             }
@@ -1658,7 +1732,7 @@ impl Tui {
 
     fn show_task(&mut self, id: TaskId) -> Result<(), String> {
         if self.snap.task(id).is_none() {
-            return Err(format!("{id} is not in the ledger"));
+            return Err(format!("there is no {id}"));
         }
         self.view = View::Thread;
         self.thread = Some(Node::Task(id));
@@ -1761,10 +1835,26 @@ impl Tui {
             return false;
         };
         self.console.line = Typed::new(message);
+        self.connect_one();
+        true
+    }
+
+    /// Opens `/models` on what is in the box, which waits there.
+    fn connect_one(&mut self) {
         self.command = 0;
+        self.unsent = false;
         self.go(View::Chat);
         self.drive(Did::Open);
-        true
+    }
+
+    /// Whether Theseus cannot answer because no model was ever chosen: nothing is broken then,
+    /// and one is to be connected first.
+    pub(crate) fn no_model(&self) -> bool {
+        self.blocked().is_some()
+            && self
+                .roster
+                .as_ref()
+                .is_some_and(|r| r.only.is_none() && r.aliases.iter().all(|a| a.model.is_none()))
     }
 
     /// Why Theseus cannot answer now, as far as the engine has said.
@@ -1808,9 +1898,17 @@ impl Tui {
             KeyCode::Char(_) if k.modifiers.contains(KeyModifiers::ALT) => return,
             code => Did::Typed(code),
         };
+        let chosen = matches!(event, Did::ModelChosen(_));
         self.drive(event);
         // What the engine did at once shows now rather than at the next poll.
         self.listen();
+        if !self.connect.is_open()
+            && std::mem::take(&mut self.unsent)
+            && chosen
+            && self.blocked().is_none()
+        {
+            self.submit();
+        }
     }
 
     // ── World ───────────────────────────────────────────────────────────────────
@@ -1973,7 +2071,7 @@ impl Tui {
         let petitions = self.snap.open_petitions().map(|p| DeckKey::Petition(p.id));
         petitions
             .chain(self.snap.proposals.iter().map(|p| DeckKey::Proposal(p.id)))
-            .chain(self.snap.execs.iter().map(|e| DeckKey::Exec(e.id)))
+            .chain(self.pieces().iter().map(|p| p.key))
             .collect()
     }
 
@@ -1995,12 +2093,9 @@ impl Tui {
         }
         let choices = match rows[i] {
             DeckKey::Petition(p) => self.deck_choices(p),
-            DeckKey::Proposal(_) | DeckKey::Exec(_) => Vec::new(),
+            _ => Vec::new(),
         };
         match (k.code, rows[i]) {
-            (KeyCode::PageDown | KeyCode::Enter, DeckKey::Exec(e)) => {
-                self.read_why(Cite::Ref(Ref::Exec(e)));
-            }
             (KeyCode::PageDown, DeckKey::Petition(p)) => {
                 self.read_why(Cite::Ref(Ref::Petition(p)));
             }
@@ -2016,7 +2111,12 @@ impl Tui {
                     self.choose_answer(*choice);
                 }
             }
-            (KeyCode::Right, DeckKey::Exec(id)) => self.arm(id),
+            (KeyCode::PageDown | KeyCode::Enter, row) => {
+                if let Some(cite) = self.cite_of(row) {
+                    self.read_why(cite);
+                }
+            }
+            (KeyCode::Right, row) => self.arm(row),
             _ => {}
         }
     }

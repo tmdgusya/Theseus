@@ -15,6 +15,7 @@ use theseus_ledger::{
 
 use crate::acts;
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
+use crate::when::{clock, moment};
 use crate::{story, talk};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +62,7 @@ pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Lin
             0,
             Mark::Broken,
             "",
-            format!("{cite} — the ledger cannot be read"),
+            format!("{cite} — the records cannot be read"),
         ),
         Some(conn) => {
             for (glyph, text) in story::story(conn, bundle, cite) {
@@ -88,17 +89,10 @@ pub fn concept(bundle: &Bundle, id: &str) -> Vec<Line> {
     w.out
 }
 
-/// What a concept is on the thread: Vision, Epoch, Voyage, or its OKF type.
+/// What a concept is on the thread: Vision, Goal, or its OKF type.
 pub fn kind(c: &Concept) -> String {
     if c.is_vision() {
         return "Vision".into();
-    }
-    if c.is_type("Goal")
-        && let Some(h) = &c.horizon
-    {
-        let mut s = h.clone();
-        s[..1].make_ascii_uppercase();
-        return s;
     }
     c.ty.clone().unwrap_or_else(|| "concept".into())
 }
@@ -134,14 +128,14 @@ impl Why<'_> {
                     depth,
                     Mark::Broken,
                     "",
-                    format!("{id} — not in this ledger"),
+                    format!("{id} — not on record here"),
                 ),
             },
             Cite::Other(s) => self.push(
                 depth,
                 Mark::Broken,
                 "",
-                format!("{s} — not a record this ledger keeps"),
+                format!("{s} — not a record kept here"),
             ),
         }
     }
@@ -156,7 +150,7 @@ impl Why<'_> {
                         depth,
                         Mark::Broken,
                         "",
-                        format!("{id} — not in this ledger"),
+                        format!("{id} — not on record here"),
                     );
                 };
                 let state = match &p.answered_at {
@@ -183,7 +177,7 @@ impl Why<'_> {
                         depth,
                         Mark::Broken,
                         "",
-                        format!("{id} — not in this ledger"),
+                        format!("{id} — not on record here"),
                     );
                 };
                 self.proposal(&p, depth);
@@ -204,7 +198,7 @@ impl Why<'_> {
                         depth,
                         Mark::Broken,
                         "",
-                        format!("{id} — not in this ledger"),
+                        format!("{id} — not on record here"),
                     );
                 };
                 let watch = if e.watch == Watch::Night {
@@ -213,7 +207,7 @@ impl Why<'_> {
                     "day watch"
                 };
                 let signer = match &e.signer {
-                    Signer::Captain => "Captain".to_owned(),
+                    Signer::Captain => "Theseus".to_owned(),
                     Signer::Crew(s) => s.clone(),
                 };
                 let dream = if e.dream { " · ☾" } else { "" };
@@ -255,7 +249,7 @@ impl Why<'_> {
         if let Some(d) = &p.decision {
             let by = match d.by {
                 Decider::Human => "you",
-                Decider::Captain => "the Captain",
+                Decider::Captain => "Theseus",
             };
             let why = d
                 .reason
@@ -282,7 +276,7 @@ impl Why<'_> {
                 depth,
                 Mark::Broken,
                 "",
-                format!("{id} — not in this ledger"),
+                format!("{id} — not on record here"),
             );
         };
         if let Some(seq) = seq {
@@ -305,7 +299,7 @@ impl Why<'_> {
                 None => {
                     let held = match reader::petition_at(conn, id, seq) {
                         Some(p) if p.answer.is_none() => "held until you answer; it has not run",
-                        Some(_) => "answered; it runs when the execution resumes",
+                        Some(_) => "answered; it runs when the step goes on",
                         None => "not in the journal yet",
                     };
                     self.push(depth, Mark::Head, "", format!("{id}#{seq} · {held}"));
@@ -470,11 +464,16 @@ impl Why<'_> {
             } else {
                 "you"
             };
-            let text = format!("talk/{} · {} · by {by}", d.message, d.at);
+            let text = format!("talk/{} · {} · by {by}", d.message, moment(&d.at));
             self.push(depth, Mark::Field, label, text);
         }
         if let Some(at) = story::stopped(conn, t.id) {
-            self.push(depth, Mark::Field, "stopped", format!("{at} · by you"));
+            self.push(
+                depth,
+                Mark::Field,
+                "stopped",
+                format!("{} · by you", moment(&at)),
+            );
         }
         if let Some(of) = story::tries(conn, t.id) {
             self.push(depth, Mark::Field, "tries", format!("{of} again"));
@@ -541,7 +540,7 @@ impl Why<'_> {
                     Mark::Broken,
                     "",
                     format!(
-                        "the thread breaks: above {} it never reaches the Vision (this World's Vision: {})",
+                        "the thread breaks: nothing above {} leads to the Vision ({})",
                         why.top(),
                         visions.join(", ")
                     ),
@@ -552,10 +551,7 @@ impl Why<'_> {
                     depth,
                     Mark::Broken,
                     "",
-                    format!(
-                        "this World has no Vision: the thread stops at {}",
-                        why.top()
-                    ),
+                    format!("there is no Vision yet: the thread stops at {}", why.top()),
                 );
             }
         }
@@ -565,11 +561,6 @@ impl Why<'_> {
 fn same_dir(path: &str, bundle: &Bundle) -> bool {
     let canon = |p: &std::path::Path| std::fs::canonicalize(p).ok();
     canon(std::path::Path::new(path)).is_some_and(|a| Some(a) == canon(bundle.root()))
-}
-
-/// `HH:MM` of an ISO timestamp, or the text as is.
-pub fn clock(at: &str) -> &str {
-    at.get(11..16).unwrap_or(at)
 }
 
 /// Why a run stopped for budget, and whether a spend budget ran out (rather than its turns);

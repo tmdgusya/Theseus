@@ -4,7 +4,7 @@ Theseus's core protocols are **spec first** ([Daedalus' Blueprint](../world/phil
 A change lands here before it lands in code, and the implementation follows only after TLC passes.
 
 ```bash
-./spec/check.sh                 # model-check all 20 models (every .cfg). Exit 1 on failure
+./spec/check.sh                 # model-check all 21 models (every .cfg). Exit 1 on failure
 ./spec/trace-check.sh           # replay real runs of the binary against Journal.tla
 ./spec/logbook-trace-check.sh   # ... against Logbook.tla
 ./spec/loop-trace-check.sh      # ... against AgentLoop.tla
