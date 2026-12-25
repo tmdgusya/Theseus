@@ -406,6 +406,7 @@ mod tests {
                 ..Context::default()
             },
             options,
+            false,
             &mut warnings,
         );
         (body, warnings)
@@ -484,7 +485,13 @@ mod tests {
             ],
             ..Context::default()
         };
-        let sent = request_body(&model, &context, &Options::default(), &mut Vec::new());
+        let sent = request_body(
+            &model,
+            &context,
+            &Options::default(),
+            false,
+            &mut Vec::new(),
+        );
         assert_eq!(
             sent["messages"].as_array().unwrap()[2..],
             [
