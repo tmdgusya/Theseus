@@ -170,7 +170,8 @@ fn conversation(call: &Call<'_>) -> Result<TaskId, String> {
 /// Where they said `words` themselves.
 fn heard(call: &Call<'_>, talk: TaskId, words: &str) -> Result<quote::Quote, String> {
     let e = |e: theseus_ledger::Error| e.to_string();
-    if let Some(q) = quote::find(&call.ledger.spoken(talk).map_err(e)?, words) {
+    let spoken = call.ledger.spoken(talk).map_err(e)?;
+    if let Some(q) = quote::find(&spoken, words) {
         return Ok(q);
     }
     let whole = |m: Talk| m.text.filter(|_| m.kind == TalkKind::Said);
@@ -182,9 +183,13 @@ fn heard(call: &Call<'_>, talk: TaskId, words: &str) -> Result<quote::Quote, Str
         .filter_map(whole);
     Err(match messages.any(|text| quote::stands_in(&text, words)) {
         true => "they pasted these words, so they count as read, not said. Ask them to say in words of their own that it is to hold, and quote those; what was pasted can go in `means`".into(),
-        false => format!(
-            "they did not say {words:?} in this talk. Copy their words exactly; what you add goes in `means`"
-        ),
+        false => {
+            let near = quote::nearest(&spoken, words);
+            let near = near.map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
+            format!(
+                "they did not say {words:?} in this talk.{near} Copy their words exactly; what you add goes in `means`"
+            )
+        }
     })
 }
 
