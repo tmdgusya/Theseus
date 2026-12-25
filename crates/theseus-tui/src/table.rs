@@ -194,6 +194,38 @@ mod tests {
     }
 
     #[test]
+    fn on_the_way_of_a_jump_the_talk_is_not_laid_out_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
+        let opts = TuiOptions::new(talk(dir.path(), 100), world, Box::new(Quiet));
+        let mut tui = Tui::new(opts).unwrap();
+        let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut frame = |tui: &mut Tui| {
+            looks(|| {
+                term.draw(|f| tui.render(f)).unwrap();
+            })
+        };
+        let whole = frame(&mut tui);
+        tui.key(KeyEvent::from(KeyCode::PageUp));
+        let first = frame(&mut tui);
+        let next = frame(&mut tui);
+        assert!(tui.chat.glides.is_some(), "it is still on its way");
+        assert!(
+            first > whole / 2 && next < whole / 10,
+            "{whole}, {first}, {next}"
+        );
+        let words = |tui: &mut Tui| {
+            let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            term.draw(|f| tui.render(f)).unwrap();
+            term.backend().to_string()
+        };
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let there = words(&mut tui);
+        tui.touch();
+        assert_eq!(there, words(&mut tui), "and it ends as if it had been");
+    }
+
+    #[test]
     fn a_look_at_the_ledger_costs_little_for_each_message_and_each_run_it_holds() {
         let dir = tempfile::tempdir().unwrap();
         let steps = |n: usize| {

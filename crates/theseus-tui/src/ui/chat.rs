@@ -134,7 +134,7 @@ pub(super) struct Field<'a> {
 }
 
 /// One row of the conversation: what hangs on the thread, and what was said.
-pub(super) struct Said {
+pub(crate) struct Said {
     pub knot: Span<'static>,
     line: Words,
     /// It holds the choice under the cursor.
@@ -641,8 +641,13 @@ impl Tui {
         } else {
             self.cast_off = None;
         }
-        let mut rows = self.said(usize::from(col.width.saturating_sub(4)), s);
-        let open = self.first_goal_rows(usize::from(col.width.saturating_sub(4)), s);
+        let w = usize::from(col.width.saturating_sub(4));
+        // on the way of a jump the rows are those of the last frame
+        let kept = self.chat.kept.take().filter(|_| self.only_glides());
+        let (mut rows, open) = match kept {
+            Some(rows) => (rows, Vec::new()),
+            None => (self.said(w, s), self.first_goal_rows(w, s)),
+        };
         let sky = if gone < 1.0 {
             0
         } else {
@@ -711,6 +716,9 @@ impl Tui {
         let over = list.max(usize::from(at < last));
         let free = shown.saturating_sub(over);
         self.draw_pictures(buf, &rows[seen..seen + free], (col.x + 3, first));
+        // pictures are asked for in every frame, or let go
+        let plain = || rows.iter().all(|r| r.picture.is_none());
+        self.chat.kept = (self.chat.glides.is_some() && plain()).then_some(rows);
         if at < last {
             // it has a row of its own, so that no line is cut in half
             let (x, w) = (col.x + 1, usize::from(col.width) - 1);

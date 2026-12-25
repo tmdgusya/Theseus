@@ -360,6 +360,8 @@ pub(crate) struct ChatScroll {
     /// between two rows when.
     pub seen: usize,
     pub glides: Option<(f64, Instant)>,
+    /// All rows of the last frame, while it glides ([`Tui::only_glides`]).
+    pub kept: Option<Vec<crate::ui::chat::Said>>,
     /// The choice under the cursor, and whether the next frame must bring it into sight.
     pub pick: Option<Choice>,
     pub reveal: bool,
@@ -833,6 +835,18 @@ impl Tui {
             || self.voice.flows(shown)
     }
 
+    /// The talk is on the way of a jump, and nothing else on screen is another than it was in the
+    /// last frame.
+    pub(crate) fn only_glides(&self) -> bool {
+        let shown = self.speaking.as_ref().map_or(0, |s| s.text.len());
+        self.chat.glides.is_some()
+            && !self.dirty
+            && self.steps() == self.drawn_steps
+            && !self.voice.flows(shown)
+            && self.first_goal.is_none()
+            && self.cast_off.is_none()
+    }
+
     /// What of the screen the clock moves in steps: the oars, the marks of what came, and the
     /// minutes that work under way has taken.
     fn steps(&self) -> (u128, u128, i64) {
@@ -1113,6 +1127,7 @@ impl Tui {
                 Err(e) => self.world_error = Some(e),
             }
         }
+        self.git.stands(seen.head);
         self.others = seen.elsewhere;
         self.locks = seen.sea;
         let health = self.reader.health.clone();

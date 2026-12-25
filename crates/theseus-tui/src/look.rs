@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use theseus_canon::Bundle;
+use theseus_canon::{Bundle, Head, History};
 
 use crate::app::Fresh;
 use crate::changed::Changed;
@@ -36,6 +36,8 @@ pub(crate) struct Look {
     /// The ledger, when it changed, and what is new in it.
     pub ledger: Option<Read>,
     pub sea: Sea,
+    /// Where the World's repository stands. `None`: it is in none.
+    pub head: Option<Head>,
     /// Another process is answering the sovereign.
     pub elsewhere: bool,
     /// The last question it answers ([`Aside::ask`]).
@@ -51,6 +53,7 @@ pub(crate) struct Read {
 /// Looks, and remembers what it saw.
 pub(crate) struct Eyes {
     world: PathBuf,
+    history: History,
     print: Print,
     reader: Reader,
     snap: Arc<Snapshot>,
@@ -62,6 +65,7 @@ impl Eyes {
     pub fn new(world: &Path, print: Print, ledger: &Path) -> Eyes {
         Eyes {
             world: world.to_owned(),
+            history: History::new(world.to_owned()),
             print,
             reader: Reader::new(ledger),
             snap: Arc::default(),
@@ -82,6 +86,7 @@ impl Eyes {
             health: self.reader.health.clone(),
             ledger,
             sea: Sea::look(path, &self.snap),
+            head: self.history.head(),
             elsewhere: self.reader.answered_elsewhere(),
             answers: 0,
         }
@@ -132,14 +137,15 @@ impl Aside {
 
 fn watch(mut eyes: Eyes, asked: &Receiver<u64>, told: &Sender<Woke>) {
     // what was seen last, to say only what is new
-    let mut last: Option<(Health, Sea, bool)> = None;
+    let mut last: Option<(Health, Sea, Option<Head>, bool)> = None;
     let mut round = Instant::now();
     let mut answers = 0;
     loop {
         let from = Instant::now();
         let mut look = eyes.look();
         look.answers = answers;
-        let now = (look.health.clone(), look.sea.clone(), look.elsewhere);
+        let (health, sea, head) = (look.health.clone(), look.sea.clone(), look.head.clone());
+        let now = (health, sea, head, look.elsewhere);
         let news = look.world.is_some() || look.ledger.is_some() || last.as_ref() != Some(&now);
         if (news || answers > 0) && told.send(Woke::Look(Box::new(look))).is_err() {
             return;

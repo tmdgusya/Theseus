@@ -388,13 +388,15 @@ impl Reader {
 
     /// Takes over what another reader of the same ledger found.
     pub fn as_found(&mut self, health: Health) {
-        self.health = match self.open() {
-            _ if health != Health::Ok => {
+        self.health = match health {
+            Health::Ok => match self.open() {
+                Ok(()) => health,
+                Err(e) => Health::Error(e.to_string()),
+            },
+            _ => {
                 self.conn = None;
                 health
             }
-            Ok(()) => health,
-            Err(e) => Health::Error(e.to_string()),
         };
     }
 

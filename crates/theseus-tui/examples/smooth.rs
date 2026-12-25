@@ -434,6 +434,20 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where the binary tells of its turns: not on the disk of `room`, where a write may wait and hold
+/// up what it tells of.
+fn frames(room: &Path) -> PathBuf {
+    let memory = Path::new("/dev/shm");
+    let at = match memory.is_dir() {
+        true => memory.to_owned(),
+        false => env::temp_dir(),
+    };
+    at.join(format!(
+        "{}.frames",
+        room.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
 impl Stage {
     fn open(o: &Options, name: &str, play: &Play, port: u16) -> Result<(Stage, Vec<Crew>)> {
         let room = o
@@ -510,7 +524,7 @@ impl Stage {
             .env("XDG_DATA_HOME", room.join("data"))
             .env("XDG_CONFIG_HOME", room.join("config"))
             .env("THESEUS_HOME", room.join("ship"))
-            .env("THESEUS_FRAMES", room.join("frames"))
+            .env("THESEUS_FRAMES", frames(&room))
             .env("DEMO_KEY", "none")
             .env("LANG", "C.UTF-8")
             .env("TERM", "xterm-256color")
@@ -740,8 +754,13 @@ fn spread(mut all: Vec<u64>) -> String {
 
 fn play(o: &Options, name: &str, play: &Play, port: u16) -> Result<()> {
     let (mut s, held) = Stage::open(o, name, play, port)?;
+    // on a busy disk it takes a while to open
+    let opens = Instant::now();
+    while s.bytes.load(Relaxed) < 2000 && opens.elapsed() < Duration::from_secs(30) {
+        thread::sleep(Duration::from_millis(20));
+    }
     let crews = Crews::work(&s.db, held);
-    thread::sleep(Duration::from_millis(2500));
+    thread::sleep(Duration::from_millis(2000));
     let (from, cpu, bytes, begun) = (now(), s.cpu()?, s.bytes.load(Relaxed), Instant::now());
     let done = (play.act)(&mut s, o.secs);
     thread::sleep(Duration::from_millis(300));
@@ -758,7 +777,8 @@ fn play(o: &Options, name: &str, play: &Play, port: u16) -> Result<()> {
     let _ = s.child.wait();
     done?;
 
-    let told = fs::read_to_string(s.room.join("frames"))?;
+    let told = fs::read_to_string(frames(&s.room))?;
+    fs::remove_file(frames(&s.room))?;
     let mut lines = told.lines();
     let names: Vec<&str> = lines.next().unwrap_or_default().split(' ').collect();
     let turns: Vec<Vec<u64>> = lines

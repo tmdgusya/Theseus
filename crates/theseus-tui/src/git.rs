@@ -48,7 +48,9 @@ pub(crate) struct Git {
     rx: Receiver<Heard>,
     /// Threads at work.
     out: usize,
-    /// Where HEAD stood when the changes were last read, or are being read from.
+    /// Where HEAD stands, as it was last seen, and where it stood when the changes were last
+    /// read, or are being read from.
+    now: Option<Head>,
     head: Option<Head>,
     reading: bool,
     /// World changes, oldest first.
@@ -67,6 +69,7 @@ impl Git {
             tx,
             rx,
             out: 0,
+            now: None,
             head: None,
             reading: false,
             changes: Vec::new(),
@@ -77,7 +80,7 @@ impl Git {
 
     /// The World is in a git repository.
     pub fn kept(&self) -> bool {
-        self.history.head().is_some()
+        self.now.is_some()
     }
 
     /// A thread is still reading.
@@ -90,17 +93,18 @@ impl Git {
         self.reading && self.changes.is_empty()
     }
 
+    /// Somebody saw where HEAD stands ([`History::head`]).
+    pub fn stands(&mut self, head: Option<Head>) {
+        self.now = head;
+    }
+
     /// Reads the World's changes again if HEAD has moved. One reading at a time: what moves
     /// meanwhile is seen at the next look.
     pub fn look(&mut self) {
-        if self.reading {
+        if self.reading || self.now == self.head {
             return;
         }
-        let head = self.history.head();
-        if head == self.head {
-            return;
-        }
-        self.head = head;
+        self.head.clone_from(&self.now);
         if self.head.is_none() {
             // the repository is gone, and its changes with it
             self.changes.clear();
