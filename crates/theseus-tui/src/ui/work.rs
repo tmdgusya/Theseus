@@ -16,13 +16,15 @@ pub(crate) struct Piece<'a> {
     pub key: DeckKey,
     runs: Vec<&'a Try>,
     steps: Vec<&'a Exec>,
+    /// When it was written down; for one nothing ran for yet.
+    made: &'a str,
 }
 
 impl Piece<'_> {
     fn began(&self) -> &str {
         let run = self.runs.first().map(|r| r.started_at.as_str());
         let step = self.steps.first().map(|e| e.started_at.as_str());
-        run.max(step).unwrap_or_default()
+        run.max(step).unwrap_or(self.made)
     }
 
     fn role(&self) -> &str {
@@ -81,7 +83,13 @@ impl Tui {
         let mut piece = |out: &mut Vec<Piece<'_>>, key: DeckKey| {
             *at.entry(key).or_insert_with(|| {
                 let (runs, steps) = (Vec::new(), Vec::new());
-                out.push(Piece { key, runs, steps });
+                let made = "";
+                out.push(Piece {
+                    key,
+                    runs,
+                    steps,
+                    made,
+                });
                 out.len() - 1
             })
         };
@@ -92,8 +100,18 @@ impl Tui {
             }
         }
         for e in &self.snap.execs {
-            let i = piece(&mut out, self.row_of(e));
-            out[i].steps.push(e);
+            if !self.snap.records.contains(&e.id) {
+                let i = piece(&mut out, self.row_of(e));
+                out[i].steps.push(e);
+            }
+        }
+        // started or about to be, and nothing ran for it yet
+        for t in &self.snap.tasks {
+            let started = self.snap.unbegun.contains(&t.id) || self.waits(t.id);
+            if started && !self.snap.talks.contains(&t.id) {
+                let i = piece(&mut out, DeckKey::Work(t.id));
+                out[i].made = &t.created_at;
+            }
         }
         out.sort_by(|a, b| b.began().cmp(a.began()));
         out
@@ -144,6 +162,9 @@ impl Tui {
             word,
             why: None,
         };
+        if self.waits(id) {
+            return shown(Stand::Waits, "▒", "waits for the dream");
+        }
         let why = || {
             let run = p.runs.first().and_then(|r| r.said.clone());
             run.or_else(|| p.steps.first().and_then(|e| e.cause()))
@@ -155,7 +176,11 @@ impl Tui {
                 Standing::Works => shown(Stand::Works, "█", "working"),
                 Standing::Parts => shown(Stand::Waits, "▒", "waits for its parts"),
                 Standing::Starting => shown(Stand::Waits, "▒", "setting out"),
-                Standing::Left => shown(Stand::Left, "▒", "cut off"),
+                Standing::Waits => shown(Stand::Waits, "▒", "waits for the dream"),
+                Standing::Left => Shown {
+                    why: Some(self.why_left(id)),
+                    ..shown(Stand::Left, "▒", "cut off")
+                },
             },
             TaskStatus::Proposed => shown(Stand::Waits, "▒", "not started"),
             TaskStatus::Blocked if self.snap.stops.contains(&id) => {

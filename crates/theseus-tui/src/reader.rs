@@ -14,6 +14,7 @@ use theseus_ledger::{
     Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
 };
 
+use crate::RECORDS;
 use crate::questions::{self, Asked};
 use crate::talk::{self, Conversation};
 use crate::when;
@@ -162,6 +163,7 @@ pub struct Task {
     pub serves: String,
     pub status: TaskStatus,
     pub parent: Option<TaskId>,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -210,6 +212,11 @@ pub struct Try {
 pub struct Snapshot {
     /// Newest first, at most [`EXEC_LIMIT`].
     pub execs: Vec<Exec>,
+    /// Those by which the bridge wrote down a decision of the sovereign: the log shows what they
+    /// wrote, and they are no work.
+    pub records: BTreeSet<ExecutionId>,
+    /// Work that was started and that no crew has taken up yet.
+    pub unbegun: BTreeSet<TaskId>,
     /// Every petition, oldest first.
     pub petitions: Vec<Petition>,
     /// What else is known about each: its options, the work it is about.
@@ -379,10 +386,20 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         )?,
         ..Snapshot::default()
     };
+    for begins in RECORDS {
+        let ids = collect(
+            &tx,
+            "SELECT id FROM executions WHERE role = 'operator' AND status = 'done'
+               AND substr(code, 1, length(?1)) = ?1",
+            [begins],
+            |r| r.get(0).map(ExecutionId),
+        )?;
+        snap.records.extend(ids);
+    }
     if has_table(&tx, "tasks")? {
         let tasks = collect(
             &tx,
-            "SELECT id, title, serves, status, parent FROM tasks ORDER BY id",
+            "SELECT id, title, serves, status, parent, created_at FROM tasks ORDER BY id",
             [],
             task_row,
         )?;
@@ -428,7 +445,10 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
                     started_at: r.get(3)?,
                     started: r.get(4)?,
                     ended_at: r.get(5)?,
-                    said: json(6, r.get(6)?)?.as_ref().and_then(talk::told),
+                    said: match json(6, r.get(6)?)? {
+                        Some(stop) => talk::told(&tx, r.get(0)?, &stop)?,
+                        None => None,
+                    },
                 })
             },
         )?;
@@ -457,6 +477,12 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
                AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent = t.id
                            AND c.status IN ('proposed', 'active'))"
         ))?;
+    }
+    if has_table(&tx, "runs")? {
+        snap.unbegun = tasks(
+            "SELECT id FROM tasks WHERE status = 'active'
+               AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id)",
+        )?;
     }
     if has_table(&tx, "stops")? {
         snap.stops = tasks("SELECT task_id FROM stops")?;
@@ -613,6 +639,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         serves: r.get(2)?,
         status: parse(3, &r.get::<_, String>(3)?)?,
         parent: r.get::<_, Option<i64>>(4)?.map(TaskId),
+        created_at: r.get(5)?,
     })
 }
 
@@ -809,7 +836,7 @@ pub fn task(conn: &Connection, id: TaskId) -> Option<Task> {
         return None;
     }
     conn.query_row(
-        "SELECT id, title, serves, status, parent FROM tasks WHERE id = ?1",
+        "SELECT id, title, serves, status, parent, created_at FROM tasks WHERE id = ?1",
         [id.0],
         task_row,
     )

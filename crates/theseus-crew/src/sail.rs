@@ -237,7 +237,9 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
             },
         )
         .map_err(fail)?;
-    let exit = sail_planned(setup, task, Some(&plan)).await?;
+    let aboard = setup.fleet.board(&setup.db, task, &setup.cancel)?;
+    let exit = sail_aboard(setup, &aboard, Some(&plan)).await?;
+    drop(aboard);
     settle(setup, &ledger, task)?;
     Ok((task, exit))
 }
@@ -255,7 +257,6 @@ pub async fn begin(
         std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))?;
     let canon = open_world(&world)?;
     let plan = plan(setup, &canon, world, role, model)?;
-    let _berth = setup.depart()?;
     let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok(exit)
@@ -290,7 +291,6 @@ fn plan(
 /// begins its first. A Task the sovereign stopped is not worked on: all that happens is that a run
 /// left open is ended as aborted.
 pub async fn sail(setup: &Setup, task: TaskId) -> Result<Exit, Failure> {
-    let _berth = setup.depart()?;
     let first = dispatched_plan(setup, task)?;
     sail_planned(setup, task, first.as_ref()).await
 }
@@ -301,6 +301,8 @@ pub(crate) async fn sail_planned(
     first: Option<&Plan>,
 ) -> Result<Exit, Failure> {
     let aboard = setup.fleet.board(&setup.db, task, &setup.cancel)?;
+    // Boarded first, so that work which waits in port can be stopped, and is nobody else's.
+    let _berth = setup.berth(&aboard).await?;
     sail_aboard(setup, &aboard, first).await
 }
 
@@ -544,6 +546,37 @@ pub(crate) fn report_of(run: &Run) -> Option<(String, String)> {
     ))
 }
 
+/// How a run ended that made no report, to follow "ended": what stopped it, or its last words.
+pub fn unreported(ledger: &Ledger, run: &Run) -> String {
+    let stop = run.stop.as_ref();
+    let error = stop.filter(|s| s["reason"] == "error").map(|s| {
+        let e = &s["error"];
+        serde_json::from_value::<theseus_ai::AiError>(e.clone())
+            .map_or_else(|_| e.to_string(), |e| e.to_string())
+    });
+    if let Some(error) = error {
+        return format!("without a report: {error}");
+    }
+    let said = ledger.session(run.id).ok().and_then(|entries| {
+        let messages = entries
+            .into_iter()
+            .rev()
+            .filter(|e| e.kind == EntryKind::Message);
+        let mut texts = messages.filter_map(|e| match serde_json::from_value(e.body) {
+            Ok(theseus_ai::Message::Assistant(m)) => Some(m.text().trim().to_owned()),
+            _ => None,
+        });
+        texts.find(|t| !t.is_empty())
+    });
+    match said {
+        Some(said) => format!(
+            "without a report. Its last words: “{}”",
+            talk::short(&said, 600)
+        ),
+        None => "without a report".into(),
+    }
+}
+
 /// The first user message: the Task, its thread, its parent, and what the Tasks it waited for
 /// reported.
 fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<String, Failure> {
@@ -575,7 +608,10 @@ fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<Strin
             Some((status, summary)) => {
                 format!("It tries again what {of} reported {status}: {summary:?}\n")
             }
-            None => format!("It tries again {of}, which ended without a report.\n"),
+            None => {
+                let ended = last.map_or_else(|| "without a run".into(), |r| unreported(ledger, &r));
+                format!("It tries again {of}, which ended {ended}\n")
+            }
         });
     }
     for &dep in &task.after {

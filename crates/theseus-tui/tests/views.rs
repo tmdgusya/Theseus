@@ -3,6 +3,7 @@
 mod common;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use theseus_ledger::{
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{begins, clock, day, moment};
 use theseus_tui::{
-    Alias, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
+    Alias, Ashore, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
     Speaking, Tui, TuiOptions, View,
 };
 use unicode_width::UnicodeWidthStr;
@@ -66,6 +67,7 @@ struct Recorder {
     heard: Rc<RefCell<Vec<(Job, Heard)>>>,
     /// Why every message is refused.
     refuses: Rc<RefCell<Option<String>>>,
+    ashore: Rc<RefCell<BTreeMap<TaskId, Ashore>>>,
 }
 
 impl Bridge for Recorder {
@@ -78,6 +80,9 @@ impl Bridge for Recorder {
             return self.first_goal(Event::Begun { goal: line.into() });
         }
         Ok(format!("received: {line}"))
+    }
+    fn ashore(&self) -> BTreeMap<TaskId, Ashore> {
+        self.ashore.borrow().clone()
     }
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         self.sent
@@ -2101,6 +2106,100 @@ fn work_cut_off_when_the_bridge_closed_waits_for_continue() {
     h.go(View::Deck);
     let s = h.screen();
     assert!(s.contains("cut off") && !s.contains("1 working"), "{s}");
+}
+
+#[test]
+fn picked_work_that_waits_for_a_dream_says_so_and_can_be_taken_back() {
+    let mut h = at_ease(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("What needs work?"), "The notes.");
+    let task = talk.offer(run, "c1", "Sort the notes");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    // yolo will start it: it is an offer still
+    h.sent.ashore.borrow_mut().insert(task, Ashore::Dream);
+    h.tui.refresh();
+    let s = h.screen();
+    let waits = "starts after I look back over the finished work";
+    assert!(s.contains(waits) && s.contains("Start it"), "{s}");
+
+    talk.l.decide_offer(task, true).unwrap();
+    // its crew is chosen, and has nothing to do yet
+    let hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains(waits) && !s.contains("working"), "{s}");
+    assert!(!s.contains("Theseus closed"), "{s}");
+    h.go(View::Deck);
+    let s = h.screen();
+    assert!(s.contains("Sort the notes · waits for the dream"), "{s}");
+    h.go(View::Chat);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit(format!("/stop {task}"))]);
+
+    // it could not start: the card says why, and nothing about closing
+    drop(hold);
+    let refused = Ashore::Refused("it could not start: no model answers".into());
+    h.sent.ashore.borrow_mut().insert(task, refused);
+    h.tui.refresh();
+    std::thread::sleep(Duration::from_millis(1100));
+    h.tui.refresh();
+    let s = h.screen();
+    let why = "nothing runs now: it could not start: no model answers";
+    assert!(s.contains(why) && s.contains("Continue"), "{s}");
+    h.sent.ashore.borrow_mut().clear();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("nobody works on it now"), "{s}");
+    assert!(!s.contains("Theseus closed"), "{s}");
+}
+
+#[test]
+fn work_that_ended_without_a_report_says_so_with_its_last_words() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, crew) = under_way(&h);
+    talk.turn(crew, "I am lost.");
+    talk.end(crew, serde_json::json!({ "reason": "stop" }));
+    talk.l.set_task_status(task, TaskStatus::Failed).unwrap();
+    h.tui.refresh();
+    let how = "it ended without a report. Its last words: “I am lost.”";
+    let s = h.screen();
+    assert!(
+        s.contains("✗  Sort the notes · failed") && s.contains(how),
+        "{s}"
+    );
+    h.keys(&format!("/why {task}"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains(&format!("The work failed: {how}")), "{s}");
+}
+
+#[test]
+fn what_the_bridge_writes_down_for_you_is_no_work() {
+    let mut h = at_ease(120, 50);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    let done = serde_json::json!({ "outcome": "done", "completion": { "return": 1 } });
+    let run = |code: &str| {
+        let by_hand = NewExecution {
+            code: code.into(),
+            role: "operator".into(),
+            ..script()
+        };
+        let id = l.create_execution(&by_hand).unwrap();
+        l.finish(id, theseus_ledger::Status::Done, &done).unwrap();
+    };
+    let rows = |h: &mut Harness| {
+        h.tui.refresh();
+        h.screen().matches("Outside any work").count()
+    };
+    h.go(View::Deck);
+    let before = rows(&mut h);
+    run("// What became of proposal/3.\nreturn await log.write({});\n");
+    assert_eq!(rows(&mut h), before);
+    // a script run by hand is shown
+    run("return 1;\n");
+    assert!(rows(&mut h) > before);
 }
 
 #[test]

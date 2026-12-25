@@ -8,7 +8,8 @@
 //!   what the phase cost, `1 ≤ cost ≤ Cap - spent`. With `elapsed = 1` and `cost = 1` the actions
 //!   are the spec's, which the model test checks state for state against TLC.
 //! - **Extensions** the spec leaves out: `Experience` (waking work that finished outside a crew
-//!   voyage, the sovereign's own runs) and `/dream off` (`Off`, `On`, variable `off`). None of them
+//!   voyage, the sovereign's own runs) and `/dream off` (`Off`, `On`, variable `off`, which also
+//!   opens the port: `Shut`). None of them
 //!   weakens an invariant; the model test drives them too.
 //!
 //! `arrivals` and `MaxArrivals` only bound model checking and live in the model test.
@@ -115,6 +116,10 @@ pub struct Vars {
     pub staged: bool,
     /// Flips on every plank replacement (the spec's 0/1).
     pub plank: bool,
+    /// Work the user picked waits in port for the dream to end.
+    pub waits: bool,
+    /// Somebody keeps the dreams; `false` once the keeper has failed.
+    pub kept: bool,
     /// Extension: `/dream off`. Theseus does not fall asleep, a dream in progress goes straight
     /// to its report, and a Crew no longer waits on pressure to start.
     pub off: bool,
@@ -125,6 +130,11 @@ pub enum Action {
     UserArrive,
     UserLeave,
     CrewStart,
+    /// The user picked work that has to wait for a dream, and lends it the helm.
+    Pick,
+    /// Nothing they picked waits any more.
+    TakeBack,
+    KeeperFails,
     CrewEnd,
     /// `Tick`, `elapsed` times.
     Tick {
@@ -156,6 +166,9 @@ impl Action {
             Action::UserArrive => "UserArrive",
             Action::UserLeave => "UserLeave",
             Action::CrewStart => "CrewStart",
+            Action::Pick => "Pick",
+            Action::TakeBack => "TakeBack",
+            Action::KeeperFails => "KeeperFails",
             Action::CrewEnd => "CrewEnd",
             Action::Tick { .. } => "Tick",
             Action::Alarm => "Alarm",
@@ -190,6 +203,8 @@ impl Vars {
             spent: 0,
             staged: false,
             plank: false,
+            waits: false,
+            kept: true,
             off: false,
         }
     }
@@ -199,10 +214,16 @@ impl Vars {
         self.user || self.crew
     }
 
+    /// `Shut`: enough experience holds crews in port, as long as somebody can digest it.
+    pub fn shut(&self, k: &Constants) -> bool {
+        self.pressure == k.pressure && self.kept && !self.off
+    }
+
     /// `CanSleep`: nobody is sailing, the gap has passed, and either the time has come or it is
     /// idle enough with enough piled up.
     pub fn can_sleep(&self, k: &Constants) -> bool {
-        self.mode == Mode::Awake
+        self.kept
+            && self.mode == Mode::Awake
             && !self.sailing()
             && self.since == k.gap
             && !self.staged
@@ -216,7 +237,7 @@ impl Vars {
         let mut n = self.clone();
         match a {
             Action::UserArrive => {
-                if self.user {
+                if self.user || self.waits {
                     return None;
                 }
                 n.user = true;
@@ -230,12 +251,34 @@ impl Vars {
                 n.user = false;
             }
             Action::CrewStart => {
-                if self.crew || !(self.pressure < k.pressure || self.off) {
+                if self.crew || self.shut(k) {
                     return None;
                 }
                 n.crew = true;
                 n.idle = 0;
                 n.mode = Mode::Awake;
+                n.waits = false;
+            }
+            Action::Pick => {
+                if self.crew || !self.shut(k) || self.waits {
+                    return None;
+                }
+                n.waits = true;
+                n.user = false;
+                n.alarm = true;
+                n.since = k.gap;
+            }
+            Action::TakeBack => {
+                if !self.waits {
+                    return None;
+                }
+                n.waits = false;
+            }
+            Action::KeeperFails => {
+                if !self.kept {
+                    return None;
+                }
+                n.kept = false;
             }
             Action::CrewEnd => {
                 if !self.crew {
@@ -270,7 +313,7 @@ impl Vars {
             }
             Action::DreamStep { cost } => {
                 let phase = self.phase?;
-                if self.mode != Mode::Dreaming || phase == Phase::Report {
+                if !self.kept || self.mode != Mode::Dreaming || phase == Phase::Report {
                     return None;
                 }
                 if self.spent < k.cap && !self.off {
@@ -284,7 +327,7 @@ impl Vars {
                 }
             }
             Action::Wake => {
-                if self.mode != Mode::Dreaming || self.phase != Some(Phase::Report) {
+                if !self.kept || self.mode != Mode::Dreaming || self.phase != Some(Phase::Report) {
                     return None;
                 }
                 n.mode = Mode::Awake;
@@ -297,7 +340,7 @@ impl Vars {
                 n.staged = true;
             }
             Action::Apply => {
-                if !(self.staged && self.mode == Mode::Awake && !self.sailing()) {
+                if !(self.kept && self.staged && self.mode == Mode::Awake && !self.sailing()) {
                     return None;
                 }
                 n.staged = false;
@@ -334,6 +377,24 @@ pub fn type_ok(v: &Vars, k: &Constants) -> bool {
 /// `SailingMeansAwake`: if anyone is sailing, Theseus is awake.
 pub fn sailing_means_awake(v: &Vars) -> bool {
     !v.sailing() || v.mode == Mode::Awake
+}
+
+/// `WaitingCallsTheDream`: while picked work waits, the dream it waits for has the helm and is due.
+/// With `/dream off`, or no keeper, it waits for no dream.
+pub fn waiting_calls_the_dream(v: &Vars, k: &Constants) -> bool {
+    !v.waits || (!v.user && v.alarm) || v.pressure < k.pressure
+}
+
+/// `SleepsFirst`, on one step: no crew sails past a sleep that is due.
+pub fn sleeps_first(before: &Vars, after: &Vars, k: &Constants) -> bool {
+    before.crew || !after.crew || !before.shut(k)
+}
+
+/// `CalledDreamRunsOn`, on one step: what the user says does not call off the dream their work
+/// waits for. `/dream off` does.
+pub fn called_dream_runs_on(before: &Vars, after: &Vars) -> bool {
+    let woke = before.mode == Mode::Dreaming && after.mode == Mode::Awake;
+    !(woke && before.waits && before.kept && !before.off) || before.phase == Some(Phase::Report)
 }
 
 /// `DreamWithinBudget`: one sleep never exceeds its budget.

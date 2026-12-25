@@ -15,8 +15,10 @@
 
 mod crews;
 mod improve;
+mod port;
 mod yolo;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -40,7 +42,7 @@ use theseus_host::ledger::{
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, VERDICTS};
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
-use theseus_tui::{Bridge, Heard, Hidden, Job, Reply, Roster, Speaking, is_command};
+use theseus_tui::{Ashore, Bridge, Heard, Hidden, Job, Reply, Roster, Speaking, is_command};
 
 use crate::budget::Limits;
 use crate::connect::desk::Desk;
@@ -207,6 +209,10 @@ struct Context {
     aboard: Arc<AtomicUsize>,
     /// Yolo has offers to start as soon as a crew is back.
     offers_wait: Arc<AtomicBool>,
+    /// Yolo waits for a dream to be over.
+    yolo_waits: Arc<AtomicBool>,
+    /// Why work that was started has no crew, by what its last voyage said.
+    refused: Arc<Mutex<BTreeMap<TaskId, String>>>,
 }
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
@@ -403,6 +409,8 @@ impl Helm {
                 flight: Arc::new(Mutex::new(Flight::Ashore)),
                 aboard: Arc::default(),
                 offers_wait: Arc::default(),
+                yolo_waits: Arc::default(),
+                refused: Arc::default(),
             },
             keeper: None,
             presence: Presence {
@@ -538,12 +546,12 @@ impl Helm {
     /// The sovereign said something on the bridge: they are at the helm.
     fn heard(&mut self) {
         self.presence.last = Instant::now();
-        if let Some((_, Keeping::Here(kept))) = &self.keeper
-            && self.presence.away
-        {
+        // Refused while work they started waits for a dream: it would call the dream off
+        // (Dreaming.tla `UserArrive`).
+        if let Some((_, Keeping::Here(kept))) = &self.keeper {
             kept.handle.user_arrived();
-            self.presence.away = false;
         }
+        self.presence.away = false;
     }
 
     /// `/dream now|off|on`: the keeper here obeys at once; one elsewhere is sent the order,
@@ -822,7 +830,7 @@ impl Keeping {
         Ok(match keep::take(&ship.db, "tui")? {
             Ok(helm) => {
                 let kept = keep::start(ship, helm)?;
-                setup.harbor = Some(Arc::new(keep::Port::new(kept.handle.clone())));
+                setup.harbor = Some(Arc::new(keep::Port::patient(kept.handle.clone())));
                 Keeping::Here(kept)
             }
             Err(holder) => Keeping::Elsewhere(holder),
@@ -999,19 +1007,22 @@ fn block_on<F: Future>(f: F) -> Result<F::Output, String> {
 impl Voyage {
     /// Works the voyage to its end; says how it ended.
     fn sail(self, ctx: &Context) -> Reply {
+        if let Voyage::Offer(task) | Voyage::Sail(task) = &self {
+            lock(&ctx.refused).remove(task);
+        }
         match self {
             Voyage::Offer(task) => {
                 let model = ctx.orders.model.as_deref();
                 let exit = block_on(talk::sail_offer(&ctx.setup, &ctx.world, task, model))?
-                    .map_err(|e| format!("{} could not start: {e}", ctx.named(task)))?;
+                    .map_err(|e| ctx.refuse(task, "start", e))?;
                 offered(&ctx.ledger()?, task, &exit)
             }
             Voyage::Sail(task) => {
                 let exit = block_on(theseus_crew::sail(&ctx.setup, task))?
-                    .map_err(|e| format!("{} could not go on: {e}", ctx.named(task)))?;
+                    .map_err(|e| ctx.refuse(task, "go on", e))?;
                 let ledger = ctx.ledger()?;
                 theseus_crew::settle(&ctx.setup, &ledger, task)
-                    .map_err(|e| format!("{} could not go on: {e}", ctx.named(task)))?;
+                    .map_err(|e| ctx.refuse(task, "go on", e))?;
                 offered(&ledger, task, &exit)
             }
             Voyage::Rerun(id) => {
@@ -1042,20 +1053,7 @@ impl Voyage {
                     },
                     world: ctx.world.clone(),
                 };
-                let tally = match sender {
-                    Sender::Word => block_on(theseus_crew::dispatch(&ctx.setup, &options)),
-                    _ => block_on(theseus_crew::dispatch_ours(&ctx.setup, &options)),
-                }?
-                .map_err(text)?;
-                let idle = tally.decided.is_empty()
-                    && tally.sailed.is_empty()
-                    && tally.ashore.is_empty()
-                    && tally.failures.is_empty();
-                // nobody asked, so there is nothing to say
-                if idle && matches!(sender, Sender::Order(_)) {
-                    return Ok(String::new());
-                }
-                words::dispatched(&ctx.ledger()?, &tally)
+                ctx.dispatch(sender, &options)
             }
         }
     }
@@ -1271,6 +1269,7 @@ impl Bridge for Helm {
             Some(work) if gate.is_some() && answer != VERDICTS[0] => {
                 format!("{work} does not start.")
             }
+            Some(work) if self.ctx.shut() => format!("{work} goes on {}.", port::AFTER),
             Some(work) if busy => format!("{work} goes on when the crews that are out are back."),
             Some(work) if gate.is_some() => format!("{work} starts now."),
             Some(work) => format!("{work} goes on."),
@@ -1315,6 +1314,7 @@ impl Bridge for Helm {
                 self.presence.away = true;
             }
         }
+        self.helm_back();
         heard
     }
 
@@ -1325,9 +1325,25 @@ impl Bridge for Helm {
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
         self.heard();
         let orders = &self.ctx.orders;
-        let said = orders.autonomy.set(&self.ctx.setup.db, mode, how)?;
+        let mut said = orders.autonomy.set(&self.ctx.setup.db, mode, how)?;
+        if mode != Mode::Yolo {
+            said.push_str(&self.call_back()?);
+        }
         self.ctx.yolo_begins();
         Ok(said)
+    }
+
+    fn ashore(&self) -> BTreeMap<TaskId, Ashore> {
+        self.ctx.ashore()
+    }
+
+    fn dreaming(&self) -> Option<bool> {
+        match &self.keeper {
+            Some((_, Keeping::Here(kept))) => {
+                Some(kept.handle.clock().vars.mode == theseus_dream::spec::Mode::Dreaming)
+            }
+            _ => None,
+        }
     }
 
     fn at_sea(&self) -> usize {
@@ -1377,8 +1393,8 @@ impl Bridge for Helm {
 #[cfg(test)]
 mod tests {
     mod crews;
+    mod port;
 
-    use std::collections::BTreeMap;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -1564,6 +1580,17 @@ mod tests {
 
     fn ledger(dir: &Path) -> Ledger {
         Ledger::open(&dir.join("ledger.db")).unwrap()
+    }
+
+    /// The views know by their beginning the scripts that wrote down what was decided.
+    fn all_are_records(l: &Ledger) {
+        let all = (1..).map_while(|n| l.execution(ExecutionId(n)).ok());
+        let own: Vec<_> = all.filter(|e| e.role == OPERATOR).collect();
+        assert!(!own.is_empty());
+        for e in own {
+            let known = theseus_tui::RECORDS.iter().any(|r| e.code.starts_with(r));
+            assert!(known, "{}", e.code);
+        }
     }
 
     #[test]
@@ -2716,6 +2743,7 @@ mod tests {
             (c.signer.as_str(), c.corrects),
             (OPERATOR, Some(EntryId(2)))
         );
+        all_are_records(&l);
 
         let refused = helm.request_correction(EntryId(99), "nothing").unwrap_err();
         assert!(refused.contains("log/99"), "{refused}");
@@ -2804,12 +2832,16 @@ mod tests {
             engine.run(id).unwrap();
         }
         let told = helm.submit("/reject proposal/3 we have no pears");
-        assert_eq!(told.unwrap(), "The change is rejected. Nothing changed");
+        assert_eq!(
+            told.unwrap(),
+            "The change to goals/pears.md is rejected. Nothing changed"
+        );
         assert!(!d.join("world/goals/pears.md").exists());
         let kept = l.proposal(ProposalId(3)).unwrap().decision.unwrap();
         assert_eq!(kept.reason.as_deref(), Some("we have no pears"));
         let twice = helm.submit("/approve proposal/3").unwrap_err();
         assert_eq!(twice, "proposal/3 is already rejected");
+        all_are_records(&l);
 
         let but = helm.decide_proposal(ProposalId(4), "approve but shorter");
         assert!(but.unwrap_err().contains("reject it and say why"));

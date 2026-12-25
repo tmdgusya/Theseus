@@ -687,7 +687,7 @@ impl Tui {
         for t in self.left_elsewhere() {
             if let Some(task) = self.snap.task(t) {
                 block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
-                self.left(&mut out, t, s);
+                self.left(&mut out, t, w, s);
                 out.push(bare(s));
             }
         }
@@ -733,6 +733,9 @@ impl Tui {
                 if !o.put_off {
                     choices.push((Choice::Later(o.task), "Not yet"));
                 }
+                if self.waits(o.task) {
+                    out.push(Said::new(span("│", s.dim), span(AFTER_DREAM, s.base)));
+                }
                 out.push(self.choice_row(&choices, s));
             }
             TaskStatus::Active => {
@@ -768,7 +771,15 @@ impl Tui {
                         self.parts(o.task)
                     }
                     Standing::Starting => "setting out".to_owned(),
-                    Standing::Left => return self.left(out, o.task, s),
+                    Standing::Waits => {
+                        out.push(Said::new(span("│", s.dim), span(AFTER_DREAM, s.base)));
+                        let line = "/dream off starts it now, and I stop looking back";
+                        out.push(Said::new(span("│", s.dim), span(line, s.dim)));
+                        let hold = [(Choice::Stop(o.task), "Do not start it")];
+                        out.push(self.choice_row(&hold, s));
+                        return;
+                    }
+                    Standing::Left => return self.left(out, o.task, w, s),
                 };
                 out.push(Said::new(span("│", s.dim), span(line, s.dim)));
             }
@@ -792,10 +803,9 @@ impl Tui {
         }
     }
 
-    /// Work that was cut off: nothing runs, and what to do about it.
-    fn left(&self, out: &mut Vec<Said>, task: TaskId, s: Sty) {
-        let line = "stopped when Theseus closed; nothing runs now";
-        out.push(Said::new(span("│", s.dim), span(line, s.base)));
+    /// Work nobody is on: why, and what to do about it.
+    fn left(&self, out: &mut Vec<Said>, task: TaskId, w: usize, s: Sty) {
+        block(out, span("│", s.dim), &self.why_left(task), s.base, w, s);
         out.push(self.choice_row(&[(Choice::Continue(task), "Continue")], s));
     }
 

@@ -146,7 +146,8 @@ impl Scribe<'_> {
 
     pub fn reject(&self, id: ProposalId, reason: Option<&str>) -> Reply {
         let mut engine = self.engine()?;
-        if let Some(d) = engine.ledger.proposal(id).map_err(text)?.decision {
+        let p = engine.ledger.proposal(id).map_err(text)?;
+        if let Some(d) = p.decision {
             return Err(format!("{id} is already {}", d.verdict));
         }
         engine
@@ -158,7 +159,8 @@ impl Scribe<'_> {
         let canon = Canon::open(self.world).ok();
         let _pen = canon.and_then(|c| c.pen(PATIENCE).ok());
         let told = self.tell(&mut engine, id);
-        said(Ok("The change is rejected. Nothing changed".into()), told)
+        let done = format!("The change to {} is rejected. Nothing changed", p.target);
+        said(Ok(done), told)
     }
 
     /// Takes up what an earlier process left between a decision and its end. Says how each went.
@@ -333,10 +335,12 @@ impl Scribe<'_> {
                 short(&commit)
             )),
             End::Refused(why) => Err(format!(
-                "The change was not applied: {why}. Nothing changed, and it is closed; ask for it again if you still want it"
+                "The change to {} was not applied: {why}. Nothing changed, and it is closed; ask for it again if you still want it",
+                p.target
             )),
             End::Failed(why) => Err(format!(
-                "The change is approved, but it is not in the World yet: {why}. It still waits for you, to try again"
+                "The change to {} is approved, but it is not in the World yet: {why}. It still waits for you, to try again",
+                p.target
             )),
         };
         said(reply, told)

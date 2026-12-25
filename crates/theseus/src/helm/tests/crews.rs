@@ -20,7 +20,7 @@ fn long(d: &Path) -> String {
     )
 }
 
-fn until(what: &str, ready: impl Fn() -> bool) {
+pub(super) fn until(what: &str, ready: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !ready() {
         assert!(Instant::now() < deadline, "not in 60s: {what}");
@@ -34,7 +34,7 @@ fn gone(pid: &Path) -> bool {
     state.map_or(true, |s| s.contains(") Z"))
 }
 
-fn status(d: &Path, task: i64) -> TaskStatus {
+pub(super) fn status(d: &Path, task: i64) -> TaskStatus {
     ledger(d).task(TaskId(task)).unwrap().status
 }
 

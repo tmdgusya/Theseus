@@ -46,6 +46,7 @@ mod ui;
 pub mod when;
 mod why;
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,6 +77,24 @@ pub struct Speaking {
     pub text: String,
     /// It is running a script to look something up.
     pub looking: bool,
+}
+
+/// How the scripts begin that the engine runs for the role `operator` to write down what the
+/// sovereign decided: what became of a proposal, a goal, a correction. The log shows what they
+/// wrote, and Work leaves them out. Other scripts of that role were run by hand.
+pub const RECORDS: [&str; 3] = [
+    "// What became of proposal/",
+    "// The sovereign set this goal.",
+    "// The operator asked on the bridge to correct ",
+];
+
+/// Why nobody is on work that was started, or that yolo will start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ashore {
+    /// It starts by itself once Theseus has looked back over the finished work.
+    Dream,
+    /// It could not start or go on, and this is why.
+    Refused(String),
 }
 
 /// The actions the TUI triggers. The TUI never writes the ledger or the Canon itself.
@@ -173,6 +192,15 @@ pub trait Bridge {
     /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
     fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
         Err("this bridge takes no first goal".into())
+    }
+    /// Work this engine knows nobody is on, and why. Asked at every poll.
+    fn ashore(&self) -> BTreeMap<TaskId, Ashore> {
+        BTreeMap::new()
+    }
+    /// Whether Theseus dreams right now: a dream that gave way looks the same in the ledger.
+    /// `None`: this engine does not know.
+    fn dreaming(&self) -> Option<bool> {
+        None
     }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.

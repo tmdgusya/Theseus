@@ -60,7 +60,14 @@ pub fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
                 None => format!("{work} {how}."),
             }
         }
-        Exit::Ended(StopReason::Stop) => format!("{work} ended without a report."),
+        Exit::Ended(StopReason::Stop) => {
+            let last = ledger.runs_of(task).ok().and_then(|mut runs| runs.pop());
+            let how = last.map_or_else(
+                || "without a report".into(),
+                |run| theseus_crew::unreported(ledger, &run),
+            );
+            format!("{work} ended {how}")
+        }
         Exit::Ended(StopReason::Budget { turns, spend }) => format!(
             "{work} stopped: {}",
             budget::stopped(u64::from(*turns), spend.as_ref())

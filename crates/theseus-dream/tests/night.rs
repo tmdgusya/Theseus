@@ -730,6 +730,92 @@ async fn dreams_spend_from_the_ledger_within_their_share_of_the_day_and_stop_whe
     );
 }
 
+/// A Rehearse step during which the user says something.
+struct Words(KeeperHandle);
+
+impl Step for Words {
+    fn phase(&self) -> Phase {
+        Phase::Rehearse
+    }
+
+    fn role(&self) -> &str {
+        "shipwright"
+    }
+
+    fn run<'a>(&'a self, cx: &'a mut theseus_dream::Cx<'_>) -> StepFuture<'a> {
+        Box::pin(async move {
+            self.0.user_arrived();
+            assert!(!cx.preempted(), "the dream is the one their work waits for");
+            Ok(StepEnd::Done(theseus_dream::Done {
+                summary: json!({ "line": "Rehearse: nothing." }),
+                cut: Vec::new(),
+            }))
+        })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_dream_that_picked_work_waits_for_runs_to_its_end_and_opens_the_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world(dir.path());
+    let path = dir.path().join("ledger.db");
+    seed(&Ledger::open(&path).unwrap());
+    let config = DreamConfig {
+        executions: 1,
+        ..config(2_000_000)
+    };
+    let keeper = DreamKeeper::open(&path, &world, config, Utc::now()).unwrap();
+    let handle = keeper.handle();
+    let mut keeper = keeper.with_step(Box::new(Words(handle.clone()))).unwrap();
+    assert!(handle.shut() && handle.crew_start().is_err());
+
+    handle.pick("task/7");
+    handle.pick("task/8");
+    woke(keeper.step(Utc::now()).await.unwrap());
+    assert!(!handle.shut());
+    assert!(!handle.helm_back(), "the work has not left yet");
+    // An answer is being given, which no crew stands for: what it was built with stays.
+    let talks = handle.talks();
+    keeper.step(Utc::now()).await.unwrap();
+    assert!(handle.clock().vars.staged);
+    drop(talks);
+    keeper.step(Utc::now()).await.unwrap();
+    assert!(!handle.clock().vars.staged);
+    handle.crew_start().unwrap();
+    assert!(handle.helm_back() && !handle.helm_back(), "said once");
+
+    // One order, on record with whom it was for; no keeper takes it again.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let order: (String, String, bool) = conn
+        .query_row(
+            "SELECT kind, by, taken_at IS NOT NULL FROM dream_orders",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(order, ("now".into(), "task/7".into(), true));
+    assert!(keeper.store().orders().unwrap().is_empty());
+}
+
+#[test]
+fn nobody_waits_for_a_keeper_that_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world(dir.path());
+    let path = dir.path().join("ledger.db");
+    seed(&Ledger::open(&path).unwrap());
+    let config = DreamConfig {
+        executions: 1,
+        ..config(2_000_000)
+    };
+    let keeper = DreamKeeper::open(&path, &world, config, Utc::now()).unwrap();
+    let handle = keeper.handle();
+    handle.pick("task/7");
+    assert!(handle.crew_start().is_err());
+    drop(keeper);
+    assert!(!handle.shut());
+    handle.crew_start().unwrap();
+}
+
 /// A Rehearse step that lets the user aboard the first time it runs.
 struct Intruder {
     handle: KeeperHandle,

@@ -25,7 +25,7 @@ use crate::model::canonical_spec;
 use crate::role::{Crew, VOICE};
 use crate::sail::{
     Order, Plan, attempt, attempts, chart, connected, open_world, report_of, retry_due, role_chain,
-    said_before_the_end, sail_planned, usable, vision,
+    said_before_the_end, sail_planned, unreported, usable, vision,
 };
 use crate::{Failure, Setup, fail, settle};
 
@@ -223,7 +223,9 @@ impl Talker {
         };
         // The sovereign is here, so Theseus is awake; a keeper that wants to sleep before more
         // crews sail holds back work, not an answer.
-        let _berth = setup.depart().ok();
+        let berth = setup.depart();
+        let harbor = setup.harbor.as_ref().filter(|_| berth.is_err());
+        let _talks = harbor.and_then(|h| h.talks());
         // The lock on answering is this process's already; `/stop all` is about work, not talk.
         let exit = attempts(setup, talk, None).await?;
         let message = ledger
@@ -402,7 +404,6 @@ pub async fn sail_offer(
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let t = ledger.task(task).map_err(fail)?;
     let plan = offer_plan(setup, &ledger, world, &t, model)?;
-    let _berth = setup.depart()?;
     let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok(exit)
@@ -464,7 +465,7 @@ fn window(sizes: &[usize], limit: usize) -> usize {
 }
 
 /// A text cut to `max` characters, saying that it was.
-fn short(text: &str, max: usize) -> String {
+pub(crate) fn short(text: &str, max: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= max {
         return text;
@@ -483,10 +484,11 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
             task.id, task.title
         ));
     }
-    let said = report.map_or_else(
-        || "without a report".to_owned(),
-        |(_, summary)| format!("reported: {}", short(&summary, 600)),
-    );
+    let said = match (report, &last) {
+        (Some((_, summary)), _) => format!("reported: {}", short(&summary, 600)),
+        (None, Some(run)) => unreported(ledger, run),
+        (None, None) => "without a report".to_owned(),
+    };
     Ok(format!(
         "{} \"{}\" ended {status}, {said}",
         task.id, task.title

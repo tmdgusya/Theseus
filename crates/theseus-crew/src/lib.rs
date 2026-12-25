@@ -34,6 +34,7 @@ pub mod talk;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use theseus_host::Event;
@@ -48,6 +49,7 @@ pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
 pub use sail::{
     Order, begin, can_start, connected, left_at_sea, model_alias, rollup, sail, settle, start,
+    unreported,
 };
 pub use stop::{Stopped, stop};
 pub use theseus_ai::CancellationToken;
@@ -94,6 +96,50 @@ pub trait Harbor: Send + Sync {
     fn returned(&self);
     /// Every Task of this Voyage is finished (`dreaming.md` §2: enough experience on its own).
     fn voyage_closed(&self, voyage: &str);
+    /// It would keep a crew in port now.
+    fn shut(&self) -> bool {
+        false
+    }
+    /// Work the sovereign started does not go back because the harbor is shut: it waits in the
+    /// [`Place`] it is given here, and the harbor sees that it opens. `None`: nothing waits in
+    /// this harbor, and a refusal stands.
+    fn queue(&self, _work: &[TaskId]) -> Option<Place> {
+        None
+    }
+    /// The Tasks that wait in this harbor for it to open.
+    fn waiting(&self) -> Vec<TaskId> {
+        Vec::new()
+    }
+    /// An answer is given in the conversation although no crew may leave. Nothing it was built
+    /// with is replaced before the [`Place`] is given up.
+    fn talks(&self) -> Option<Place> {
+        None
+    }
+}
+
+/// A place in the queue of a [`Harbor`], given up when dropped.
+pub type Place = Box<dyn Send>;
+
+/// How often waiting work looks whether the harbor is open.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// Waits with `work` until the harbor of `setup` lets crews out. `false`: `still` said that it is
+/// not wanted any more, or nothing can wait there.
+pub async fn port_opens(setup: &Setup, work: &[TaskId], still: impl Fn() -> bool) -> bool {
+    let Some(harbor) = &setup.harbor else {
+        return true;
+    };
+    let mut place = None;
+    while harbor.shut() {
+        if place.is_none() {
+            place = harbor.queue(work);
+        }
+        if place.is_none() || !still() {
+            return false;
+        }
+        tokio::time::sleep(LOOK).await;
+    }
+    true
 }
 
 /// A crew at sea: its harbor hears when it is back, however the sailing ends.
@@ -161,6 +207,21 @@ impl Setup {
             harbor.depart().map_err(Failure)?;
         }
         Ok(Berth(self.harbor.clone()))
+    }
+
+    /// [`Setup::depart`] for work that must not be sent back: it waits until the harbor opens or
+    /// `aboard` is stopped, and then goes where a stopped crew goes.
+    pub(crate) async fn berth(&self, aboard: &fleet::Aboard) -> Result<Berth, Failure> {
+        loop {
+            let why = match self.depart() {
+                Ok(berth) => return Ok(berth),
+                Err(why) => why,
+            };
+            let still = || !aboard.cancel.is_cancelled();
+            if !port_opens(self, &[aboard.task], still).await {
+                return if still() { Err(why) } else { Ok(Berth(None)) };
+            }
+        }
     }
 }
 

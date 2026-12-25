@@ -8,7 +8,7 @@ use theseus_ledger::{
 };
 
 use crate::acts::{self, Act, State};
-use crate::reader::{collect, has_table, json, parse};
+use crate::reader::{collect, has_table, json, parse, short};
 
 /// Lines of the log shown: the newest. Older ones stay in the ledger.
 const LINES: usize = 200;
@@ -311,25 +311,69 @@ fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
     })
 }
 
-/// What the crew that worked on `task` last said about it, or why it stopped without a word.
+/// What the crew that worked on `task` last said about it, or how it ended without saying it.
 pub(crate) fn report(conn: &Connection, task: i64) -> rusqlite::Result<Option<String>> {
-    let stop: Option<Option<String>> = conn
+    let last: Option<(i64, Option<String>)> = conn
         .query_row(
-            "SELECT stop FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
+            "SELECT id, stop FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
             [task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((run, stop)) = last else {
+        return Ok(None);
+    };
+    match json(0, stop)? {
+        Some(stop) => told(conn, run, &stop),
+        None => Ok(None),
+    }
+}
+
+/// What `run` said when it ended, what ended it, or its last words when it just stopped.
+pub(crate) fn told(conn: &Connection, run: i64, stop: &Value) -> rusqlite::Result<Option<String>> {
+    if let Some(report) = stop.pointer("/value/report") {
+        let summary = report["summary"].as_str().unwrap_or_default().trim();
+        return Ok(match summary {
+            "" if report["status"] == "done" => None,
+            "" => Some("it gave no reason".to_owned()),
+            said => Some(said.to_owned()),
+        });
+    }
+    if stop["reason"] != "stop" {
+        return Ok(failure(stop));
+    }
+    let said = collect(
+        conn,
+        "SELECT body FROM session_entries WHERE run_id = ?1 AND kind = 'message' ORDER BY id DESC",
+        [run],
+        |r| Ok(assistant_text(&json(0, r.get(0)?)?.unwrap_or_default())),
+    )?;
+    if let Some(last) = said.iter().find(|t| !t.is_empty()) {
+        let last = short(last, LAST_WORDS);
+        return Ok(Some(format!(
+            "it ended without a report. Its last words: “{last}”"
+        )));
+    }
+    let outcome: Option<Option<String>> = conn
+        .query_row(
+            "SELECT e.outcome FROM run_calls c JOIN executions e ON e.id = c.execution_id
+             WHERE c.run_id = ?1 ORDER BY e.id DESC LIMIT 1",
+            [run],
             |r| r.get(0),
         )
         .optional()?;
-    Ok(json(0, stop.flatten())?.as_ref().and_then(told))
+    let error = json(0, outcome.flatten())?.and_then(|o| {
+        let said = o.pointer("/error/message")?.as_str()?;
+        Some(short(said, LAST_WORDS))
+    });
+    Ok(Some(match error {
+        Some(error) => format!("it ended without a report. Its last step failed: {error}"),
+        None => "it ended without a report, and without a word".to_owned(),
+    }))
 }
 
-/// What a run said when it ended, or what ended it.
-pub(crate) fn told(stop: &Value) -> Option<String> {
-    stop.pointer("/value/report/summary")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| failure(stop))
-}
+/// How much of the last words of work that made no report is shown, in characters.
+const LAST_WORDS: usize = 600;
 
 /// The runs of a reply: the first, and its retries down the model chain.
 const RUNS: &str = "WITH RECURSIVE line(id) AS (

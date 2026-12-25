@@ -67,6 +67,9 @@ impl Context {
     }
 
     fn act_under(&self, order: ModeChangeId, crews: bool) -> Result<(), String> {
+        if self.shut() {
+            return self.yolo_after_the_dream(order);
+        }
         let ledger = self.ledger()?;
         for task in ledger.covered_offers(order).map_err(text)? {
             let seat = match self.setup.fleet.seat(task, self.seats()) {
