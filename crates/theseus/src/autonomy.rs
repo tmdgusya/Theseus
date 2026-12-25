@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 use theseus_host::ledger::{Autonomy, Ledger, Mode, ModeChangeId, NewModeChange, TaskId};
 
-use crate::config::{Config, typed};
+use crate::config::{Config, MODES, typed};
 use crate::lock;
 
 /// The mode of this session, shared by everything on the bridge that decides by it.
@@ -247,7 +247,7 @@ impl TryFrom<String> for Named {
     type Error = String;
 
     fn try_from(name: String) -> Result<Named, String> {
-        let mode = Mode::named(&name).map_err(|e| format!("autonomy: {e}"))?;
+        let mode = Mode::named(&name).map_err(|_| MODES.to_owned())?;
         Ok(Named(mode))
     }
 }
@@ -337,7 +337,7 @@ mod tests {
         wants(&user, "wild");
         let refused = open(None).err().unwrap();
         assert!(
-            refused.contains("\"wild\" is not one of ask, pilot, auto, yolo")
+            refused.contains("`autonomy` takes ask, pilot, auto or yolo")
                 && refused.contains("home/config.toml"),
             "{refused}"
         );

@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
+
 /// Every way a request can fail. Callers branch on the variant, never on the message.
 ///
 /// Messages never contain credentials: request headers are not echoed anywhere.
@@ -61,23 +64,117 @@ impl AiError {
     }
 }
 
-/// What is wrong in `text`, and on which line, for a file a person wrote. The error's own display
-/// quotes the line, and some messages the value: either may hold a key.
-pub fn toml_flaw(text: &str, e: &toml::de::Error) -> String {
-    let mut why = e.message().replace('\n', ", ");
-    if let Some((from, to)) = why.find("string \"").zip(why.rfind("\", expected"))
-        && from < to
-    {
-        why.replace_range(from + "string".len()..=to, "");
-    }
-    match e.span() {
-        Some(at) => format!("line {}: {why}", line_at(text, at.start)),
+/// What is wrong in `text`, a settings file a person wrote, and where. Any part of it may be a key
+/// that landed in the wrong place, so nothing of the file is quoted, and neither is the parser's
+/// message, which may quote it. Said is only what is known beforehand: the place, a name out of
+/// `known` (the settings of the file, the words they take, and what its own checks say), and what
+/// belongs there.
+pub fn toml_flaw(text: &str, e: &toml::de::Error, known: &[&str]) -> String {
+    let at = e.span().map(|span| span.start);
+    let why = match DeTable::parse(text) {
+        Err(_) => not_toml(e.message()).to_owned(),
+        Ok(root) => {
+            let field = at.and_then(|at| field_at(root.get_ref(), at));
+            let field = field.and_then(|name| known.iter().find(|k| **k == name));
+            misfit(e.message(), field.copied(), known)
+        }
+    };
+    match at {
+        Some(at) => format!("{}: {why}", place(text, at)),
         None => why,
     }
 }
 
-/// The line, from 1, that holds the byte at `at`.
-pub(crate) fn line_at(text: &str, at: usize) -> usize {
-    let before = &text.as_bytes()[..at.min(text.len())];
-    before.iter().filter(|b| **b == b'\n').count() + 1
+/// What the parser says of a file that is not TOML, where it is one of its fixed sentences.
+fn not_toml(message: &str) -> &'static str {
+    const SAID: &[(&str, &str)] = &[
+        ("unclosed table", "a `[` has no `]`"),
+        ("unclosed array table", "a `[[` has no `]]`"),
+        ("unclosed array", "a list has no `]` at its end"),
+        ("unclosed inline table", "a `{` has no `}`"),
+        ("duplicate key", "this name is set twice"),
+        (
+            "string values must be quoted",
+            "text needs quotes around it",
+        ),
+        ("missing value", "there is no value here"),
+        ("missing value for key", "there is no value here"),
+        ("key with no value", "there is no `=` here"),
+        ("missing comma between array elements", "a comma is missing"),
+        (
+            "missing comma between key-value pairs",
+            "a comma is missing",
+        ),
+        ("extra comma in inline table", "there is a comma too many"),
+        (
+            "invalid basic string",
+            "the quotes around this text do not close",
+        ),
+        (
+            "invalid literal string",
+            "the quotes around this text do not close",
+        ),
+    ];
+    let head = message.split(", expected ").next().unwrap_or(message);
+    let said = SAID.iter().find(|(m, _)| *m == head);
+    said.map_or("this is not TOML", |(_, plain)| plain)
+}
+
+/// What does not belong where it stands, `field` if its name is known.
+fn misfit(message: &str, field: Option<&str>, known: &[&str]) -> String {
+    let this = field.map_or_else(|| "this".to_owned(), |f| format!("`{f}`"));
+    if known.contains(&message) {
+        return format!("{this} {message}");
+    }
+    // what is expected comes last, after whatever the file has there
+    let expected = message.rsplit_once(", expected ").map(|(_, last)| last);
+    let names = expected.and_then(|list| {
+        let quoted: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
+        let ours = !quoted.is_empty() && quoted.iter().all(|name| known.contains(name));
+        ours.then(|| quoted.join(", "))
+    });
+    if message.starts_with("unknown field ") {
+        return match names {
+            Some(names) => format!("there is no such setting here; there are {names}"),
+            None => "there is no such setting here".into(),
+        };
+    }
+    let takes = match expected {
+        _ if message.starts_with("unknown variant ") => names,
+        Some("a string") => Some("text in quotes".into()),
+        Some("a boolean") => Some("true or false".into()),
+        Some("a sequence") => Some("a list in `[ ]`".into()),
+        Some("a map") => Some("a table of names and values".into()),
+        Some("u8" | "u16" | "u32" | "u64" | "usize") => Some("a whole number from 0 up".into()),
+        Some("f32" | "f64") => Some("a number".into()),
+        Some(one) if one.starts_with("struct ") => Some("a table of names and values".into()),
+        _ => None,
+    };
+    match takes {
+        Some(takes) => format!("{this} takes {takes}"),
+        None => format!("the value of {this} does not fit"),
+    }
+}
+
+/// The name set at `at`: that of the innermost pair whose name or value is there.
+fn field_at<'a>(table: &'a DeTable<'_>, at: usize) -> Option<&'a str> {
+    fn within<'a>(value: &'a Spanned<DeValue<'_>>, at: usize) -> Option<&'a str> {
+        match value.get_ref() {
+            DeValue::Table(table) => field_at(table, at),
+            DeValue::Array(list) => list.iter().find_map(|value| within(value, at)),
+            _ => None,
+        }
+    }
+    table.iter().find_map(|(key, value)| {
+        let here = key.span().contains(&at) || value.span().contains(&at);
+        within(value, at).or_else(|| here.then_some(key.get_ref().as_ref()))
+    })
+}
+
+/// `line 2, column 8`: where the byte at `at` stands, from 1.
+pub(crate) fn place(text: &str, at: usize) -> String {
+    let before = text.get(..at).unwrap_or(text);
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    format!("line {line}, column {column}")
 }
