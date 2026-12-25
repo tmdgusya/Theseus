@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 use serde::Deserialize;
+use serde_yaml_ng::Value;
 
 use crate::id::{ConceptId, Resolved};
+use crate::measure::{self, Measure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +42,10 @@ pub struct Concept {
     pub superseded_by: Option<ConceptId>,
     /// `theseus.horizon` on a Goal: `vision | epoch | voyage`.
     pub horizon: Option<String>,
+    /// `theseus.due` on a Goal, as written: a date.
+    pub due: Option<String>,
+    /// `theseus.measures` on a Goal.
+    pub measures: Vec<Measure>,
     text: String,
     body_start: usize,
 }
@@ -472,6 +478,11 @@ struct TheseusKeys {
     #[serde(default)]
     relations: Vec<RawRelation>,
     horizon: Option<String>,
+    // whatever is written in these two, the concept stays readable
+    #[serde(default)]
+    due: Value,
+    #[serde(default)]
+    measures: Value,
 }
 
 #[derive(Deserialize)]
@@ -540,6 +551,8 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         relations,
         superseded_by,
         horizon: front.theseus.horizon,
+        due: measure::text(&front.theseus.due),
+        measures: measure::measures(&front.theseus.measures),
         text,
         body_start,
     }))
