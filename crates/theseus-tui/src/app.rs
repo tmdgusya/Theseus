@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
 use theseus_ledger::{
-    EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId, TaskStatus,
+    EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId,
 };
 
 use crate::acts::State;
@@ -27,7 +27,7 @@ use crate::proposals::{Pick, ProposalSel};
 use crate::questions::Held;
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
 use crate::roster::{Alias, Filter, Model, Provider, Roster};
-use crate::sea::{Sea, Standing};
+use crate::sea::Sea;
 use crate::sheet::{self, Sheets};
 use crate::talk::{Offer, What};
 use crate::{Bridge, Reply, Speaking, TuiOptions, entry, is_command, why};
@@ -141,8 +141,6 @@ pub(crate) enum Choice {
     Later(TaskId),
     /// Go on with work that was cut off.
     Continue(TaskId),
-    /// Take back work that waits to start.
-    Stop(TaskId),
     /// Have work that ended undone tried again.
     Again(TaskId),
     /// Say something about work that ended undone.
@@ -180,7 +178,6 @@ impl Choice {
             Choice::Start(t)
             | Choice::Later(t)
             | Choice::Continue(t)
-            | Choice::Stop(t)
             | Choice::Again(t)
             | Choice::TalkOver(t) => (0, t.0),
             Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) => (1, o.0),
@@ -1288,8 +1285,6 @@ impl Tui {
                     start(&mut out, o);
                 } else if self.is_left(o) {
                     out.push(Choice::Continue(o.task));
-                } else if o.status == TaskStatus::Active && self.stands(o.task) == Standing::Waits {
-                    out.push(Choice::Stop(o.task));
                 }
             }
             for a in acts.iter().filter(|a| a.state == State::Open) {
@@ -1375,7 +1370,6 @@ impl Tui {
         self.chat.top = None;
         let (task, start) = match choice {
             Choice::Continue(t) => return self.order(&format!("/resume {t}")),
-            Choice::Stop(t) => return self.order(&format!("/stop {t}")),
             Choice::Again(t) => return self.order(&format!("/again {t}")),
             Choice::TalkOver(t) => {
                 if let Some(t) = self.snap.task(t) {

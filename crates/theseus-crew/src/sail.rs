@@ -237,9 +237,7 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
             },
         )
         .map_err(fail)?;
-    let aboard = setup.fleet.board(&setup.db, task, &setup.cancel)?;
-    let exit = sail_aboard(setup, &aboard, Some(&plan)).await?;
-    drop(aboard);
+    let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok((task, exit))
 }
@@ -257,6 +255,7 @@ pub async fn begin(
         std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))?;
     let canon = open_world(&world)?;
     let plan = plan(setup, &canon, world, role, model)?;
+    let _berth = setup.depart()?;
     let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok(exit)
@@ -291,6 +290,7 @@ fn plan(
 /// begins its first. A Task the sovereign stopped is not worked on: all that happens is that a run
 /// left open is ended as aborted.
 pub async fn sail(setup: &Setup, task: TaskId) -> Result<Exit, Failure> {
+    let _berth = setup.depart()?;
     let first = dispatched_plan(setup, task)?;
     sail_planned(setup, task, first.as_ref()).await
 }
@@ -301,8 +301,6 @@ pub(crate) async fn sail_planned(
     first: Option<&Plan>,
 ) -> Result<Exit, Failure> {
     let aboard = setup.fleet.board(&setup.db, task, &setup.cancel)?;
-    // Boarded first, so that work which waits in port can be stopped, and is nobody else's.
-    let _berth = setup.berth(&aboard).await?;
     sail_aboard(setup, &aboard, first).await
 }
 

@@ -84,8 +84,6 @@ impl Sty {
 
 /// Fewer rows than this, and the header leaves out today's spend.
 const TALL: u16 = 20;
-/// Work that starts by itself when a dream is over.
-const AFTER_DREAM: &str = "starts after I look back over the finished work";
 /// Widest the views get: past it the two panes lie too far apart to read as one.
 const STAGE: u16 = 148;
 

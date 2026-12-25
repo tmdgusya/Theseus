@@ -11,7 +11,6 @@
 //! model of another provider than the candidate's author. What is missing, the keeper goes
 //! without, and says so.
 
-use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -21,12 +20,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Utc};
-use theseus_crew::{Crew, Harbor, Place, canonical_spec, model_alias, resolve};
+use theseus_crew::{Crew, Harbor, canonical_spec, model_alias, resolve};
 use theseus_dream::spec::Mode;
 use theseus_dream::{Allowance, DreamConfig, DreamKeeper, KeeperHandle, Mind, Order, Stepped};
 use theseus_fantasy::Practice;
 use theseus_host::canon::Canon;
-use theseus_host::ledger::{Ledger, PlankSet, TaskId, kept};
+use theseus_host::ledger::{Ledger, PlankSet, kept};
 use theseus_improve::{ExamSet, Repo, ScriptExaminee, Shipyard, Store};
 use theseus_night::{Auditor, RoleAuditor, Shipwright, install};
 use theseus_tui::Reply;
@@ -291,7 +290,7 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
                 Stepped::Awake => {}
             }));
             if let Err(e) = ran {
-                tell(Err(format!("I cannot look back over finished work any more until you open me again: {e}. Work starts without it.")));
+                tell(Err(format!("I cannot look back over finished work any more until you open me again: {e}")));
             }
         })
         .map_err(|e| e.to_string())?;
@@ -341,58 +340,18 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
 }
 
 /// The keeper's side of the harbor: the first crew out asks Dreaming.tla's `CrewStart`, which
-/// is refused while enough experience waits for a sleep; the last one back is its `CrewEnd`.
-///
-/// On the bridge, work the sovereign started waits in port instead of going back: it calls the
-/// dream it waits for (`Pick`), and sails when that is over. Where nobody is at the helm
-/// (`theseus watch`) a refusal stands, and the next round sails what is left.
+/// is refused while enough experience waits for a sleep and nobody is aboard; the last one back is
+/// its `CrewEnd`.
 pub struct Port {
     handle: KeeperHandle,
     at_sea: Mutex<usize>,
-    /// `None`: nothing waits here.
-    queue: Option<Queue>,
 }
-
-/// What waits in port, by its place.
-type Queue = Arc<Mutex<BTreeMap<u64, Vec<TaskId>>>>;
 
 impl Port {
     pub fn new(handle: KeeperHandle) -> Port {
         Port {
             handle,
             at_sea: Mutex::new(0),
-            queue: None,
-        }
-    }
-
-    /// The port of a bridge, where work waits.
-    pub fn patient(handle: KeeperHandle) -> Port {
-        Port {
-            queue: Some(Queue::default()),
-            ..Port::new(handle)
-        }
-    }
-
-    /// Calls the dream that waiting work waits for, unless it was called already.
-    fn call(&self, work: &[TaskId]) {
-        let work: Vec<String> = work.iter().map(TaskId::to_string).collect();
-        self.handle.pick(&work.join(", "));
-    }
-}
-
-/// See [`Harbor::queue`].
-struct Waiting {
-    queue: Queue,
-    place: u64,
-    handle: KeeperHandle,
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        let mut queue = lock(&self.queue);
-        queue.remove(&self.place);
-        if queue.is_empty() {
-            self.handle.take_back();
         }
     }
 }
@@ -427,38 +386,7 @@ impl Harbor for Port {
 
     fn shut(&self) -> bool {
         let at_sea = lock(&self.at_sea);
-        if *at_sea > 0 || !self.handle.shut() {
-            return false;
-        }
-        // Another crew may have sailed and filled the measure again before all that waited went.
-        if let Some(queue) = &self.queue
-            && let Some(first) = lock(queue).values().next()
-        {
-            self.call(first);
-        }
-        true
-    }
-
-    fn queue(&self, work: &[TaskId]) -> Option<Place> {
-        let queue = self.queue.as_ref()?;
-        let mut waiting = lock(queue);
-        let place = waiting.keys().next_back().map_or(0, |last| last + 1);
-        waiting.insert(place, work.to_vec());
-        self.call(work);
-        Some(Box::new(Waiting {
-            queue: queue.clone(),
-            place,
-            handle: self.handle.clone(),
-        }))
-    }
-
-    fn waiting(&self) -> Vec<TaskId> {
-        let queue = self.queue.as_ref().map(|q| lock(q));
-        queue.map_or_else(Vec::new, |q| q.values().flatten().copied().collect())
-    }
-
-    fn talks(&self) -> Option<Place> {
-        Some(Box::new(self.handle.talks()))
+        *at_sea == 0 && !self.handle.crew_may_start()
     }
 }
 
@@ -731,6 +659,12 @@ mod tests {
         let handle = keeper.handle();
         let port = Port::new(handle.clone());
 
+        // The user is aboard: what they start sails, however much waits to be digested.
+        port.depart().unwrap();
+        assert!(handle.clock().vars.crew);
+        port.returned();
+
+        handle.user_left();
         let refused = port.depart().unwrap_err();
         assert!(
             refused
