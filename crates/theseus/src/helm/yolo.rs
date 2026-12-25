@@ -13,7 +13,7 @@ use std::time::Duration;
 use theseus_crew::{NoSeat, Sender, talk};
 use theseus_host::ledger::ModeChangeId;
 
-use super::{Context, Flight, Voyage, block_on, text};
+use super::{Aboard, Context, Flight, Voyage, block_on, text};
 use crate::lock;
 
 /// How long yolo stands before it acts on what was already there. Shift+Tab goes through yolo on
@@ -74,6 +74,8 @@ impl Context {
         }
         let ledger = self.ledger()?;
         for task in ledger.covered_offers(order).map_err(text)? {
+            // counted before it starts: this may be a thread that nothing else counts
+            let _aboard = Aboard::new(&self.aboard);
             let seat = match self.setup.fleet.seat(task, self.seats()) {
                 Ok(seat) => seat,
                 Err(NoSeat::Taken) => continue,

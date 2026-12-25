@@ -951,3 +951,38 @@ fn yolo_starts_only_what_this_bridges_own_answers_offered() {
     quiet(&yolo);
     assert_eq!(status(d, 2), TaskStatus::Done);
 }
+
+/// Yolo also looks for offers on threads that nobody waits for. Work it starts there counts as
+/// under way from the moment that it has started, so nobody closes Theseus unwarned.
+#[test]
+fn work_that_yolo_starts_is_under_way_as_soon_as_it_has_started() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = "await thread.propose({ title: 'Sort the notes', role: 'crew' });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offer] }, { "text": "Here." }]),
+    );
+    turns(d, "crew.json", json!([{ "run": [until_go(d)] }]));
+    let mut helm = helm_as(
+        d,
+        None,
+        Standing::new(Mode::Yolo, Some("--autonomy".into())),
+    );
+    // the answer itself finds no seat, and leaves the offer to a later look
+    let seats = [TaskId(90), TaskId(91)].map(|t| helm.ctx.setup.fleet.seat(t, 2).unwrap());
+    helm.submit("Sort my notes").unwrap();
+    until("it is offered and the answer is over", || {
+        ledger(d).task(TaskId(2)).is_ok() && helm.at_sea() == 0
+    });
+    drop(seats);
+    until("it has started", || status(d, 2) == TaskStatus::Active);
+    assert!(helm.at_sea() > 0);
+    std::fs::write(d.join("go"), "").unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 2), TaskStatus::Done);
+}
