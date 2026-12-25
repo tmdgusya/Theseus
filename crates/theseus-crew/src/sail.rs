@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
-use theseus_ai::CancellationToken;
+use theseus_ai::{AiError, CancellationToken, Message};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     Attempt, EntryKind, ExecutionId, Grade, Ledger, MessageId, NewRun, NewSpend, NewTask, Orders,
@@ -20,16 +20,17 @@ use theseus_host::{
     elsewhere, host_api_hash, servable,
 };
 use theseus_loop::{
-    Agent, Config, Entry, Executed, Executor, Exit, Meter, MeterError, RunCall, RunOutput, Spent,
-    StopReason, ToolError, Transcript,
+    Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, Meter, MeterError, RunCall,
+    RunOutput, Spent, StopReason, ToolError, Transcript,
 };
 use theseus_night::Rigging;
 
 use crate::dispatch::{closed_voyage, dispatched_plan, not_begun};
 use crate::fleet::Aboard;
 use crate::model::{Resolved, canonical_spec, resolve};
+use crate::pictures::Sight;
 use crate::role::{Crew, Role, VOICE};
-use crate::{CrewEvent, Failure, Setup, Signal, Unreachable, fail, talk};
+use crate::{CrewEvent, Failure, Setup, Signal, Unreachable, fail, pictures, talk};
 
 /// How a question is answered by stopping the work that asked it.
 const STOPPED: &str = "stopped";
@@ -50,6 +51,10 @@ would be content to see replayed.
   `{ref.field}` placeholders; the engine fills them from the cited record.
 - Finish by calling `report({ status, summary })` with `done`, `partial`, `blocked` or `failed`. \
   Report what happened, not what you hoped.";
+
+/// Before the briefing of a crew that was given pictures.
+const WITH_PICTURES: &str =
+    "The sovereign sent the pictures above with the message that led to this Task.\n";
 
 /// `theseus run`: a new Task, worked by a crew run of `role`.
 pub struct Order {
@@ -770,23 +775,44 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             rig.prelude
         ));
     }
-    let (articles, history, prompt) = match &message {
+    let sees = resolved.model.accepts_images();
+    let (articles, before, prompt, own, mut pictures) = match &message {
         Some(m) => {
-            let (history, cut) = talk::history(&ledger, m)?;
+            let own = ledger.attachments(m.id).map_err(fail)?;
+            if !own.is_empty() && !sees {
+                return blind(setup, &ledger, run_id, &resolved.model.name);
+            }
+            let (before, cut, pictures) = talk::history(&ledger, m, &own)?;
             let mut articles = talk::ARTICLES.to_owned();
             if cut > 0 {
                 articles.push_str(&format!(
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."
                 ));
             }
-            (articles, history, talk::brief(setup, &ledger, m)?)
+            let brief = talk::brief(setup, &ledger, m)?;
+            (articles, before, brief, own, pictures)
         }
-        None => (
-            ARTICLES.to_owned(),
-            Vec::new(),
-            briefing(&ledger, &task, canon.as_deref())?,
-        ),
+        None => {
+            let along = pictures::taken_along(&ledger, task.id, &resolved.reference)?;
+            let mut briefing = briefing(&ledger, &task, canon.as_deref())?;
+            if !along.is_empty() {
+                briefing.insert_str(0, WITH_PICTURES);
+            }
+            let own = along.iter().map(|(p, _)| p.clone()).collect();
+            (ARTICLES.to_owned(), Vec::new(), briefing, own, along)
+        }
     };
+    if message.is_some() {
+        pictures.extend(own.iter().map(|p| (p.clone(), None)));
+    }
+    let name = resolved.model.name.clone();
+    let sight = Sight::of(&ledger, run_id, pictures, (!sees).then_some(&*name))?;
+    let history = before
+        .into_iter()
+        .map(|m| sight.message(m))
+        .collect::<Result<_, _>>()?;
+    let opening = pictures::message(&own, &prompt);
+    let prompt = sight.message(opening.clone())?;
     let mut config = Config {
         max_turns: setup.max_turns.unwrap_or(role.turns),
         history,
@@ -814,12 +840,15 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         role: run.role.clone(),
         model: run.model.clone(),
     };
+    let begun = !ledger.session(run_id).map_err(fail)?.is_empty();
     let mut transcript = LedgerTranscript {
         ledger: &ledger,
         run: run_id,
+        sight,
+        opening: (!begun).then_some(opening),
     };
     let outcome = agent
-        .run(&mut transcript, &mut executor, &prompt)
+        .run(&mut transcript, &mut executor, prompt)
         .await
         .map_err(fail)?;
     if outcome.exit == Exit::Ended(StopReason::Aborted)
@@ -828,6 +857,23 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         end_calls(&mut executor.engine, run_id)?;
     }
     Ok(outcome.exit)
+}
+
+/// Ends `run`, whose model turned out to take no pictures although the message it answers has some:
+/// nothing was asked of it, and the next model of the chain is tried.
+fn blind(setup: &Setup, ledger: &Ledger, run: RunId, name: &str) -> Result<Exit, Failure> {
+    let stop = StopReason::Error {
+        error: AiError::Config {
+            message: format!("{}, and this message has one", pictures::blind_words(name)),
+        },
+    };
+    ledger
+        .append_session(run, &[(EntryKind::End, json!(stop))])
+        .map_err(fail)?;
+    let exit = Exit::Ended(stop);
+    let event = LoopEvent::AgentEnd { exit: exit.clone() };
+    (setup.observer)(Signal::Loop { run, event: &event });
+    Ok(exit)
 }
 
 /// The status a Task's own work earned: its last run's report, or `failed` for a run that ended
@@ -951,6 +997,9 @@ pub(crate) fn said_before_the_end(stop: &Value) -> Option<&str> {
 pub(crate) struct LedgerTranscript<'a> {
     pub ledger: &'a Ledger,
     pub run: RunId,
+    pub sight: Sight<'a>,
+    /// The first message of an empty transcript, its pictures by their hash.
+    pub opening: Option<Value>,
 }
 
 impl Transcript for LedgerTranscript<'_> {
@@ -962,10 +1011,12 @@ impl Transcript for LedgerTranscript<'_> {
             .map_err(fail)?
             .into_iter()
             .flat_map(|e| match e.kind {
-                EntryKind::Message => vec![serde_json::from_value(e.body).map(Entry::Message)],
+                EntryKind::Message => vec![self.sight.message(e.body).map(Entry::Message)],
                 EntryKind::End => {
                     let cut = said_before_the_end(&e.body).map(|s| Ok(Entry::Cut(s.to_owned())));
-                    let end = serde_json::from_value(e.body.clone()).map(Entry::End);
+                    let end = serde_json::from_value(e.body.clone())
+                        .map(Entry::End)
+                        .map_err(fail);
                     cut.into_iter().chain([end]).collect()
                 }
             })
@@ -978,6 +1029,10 @@ impl Transcript for LedgerTranscript<'_> {
         let mut cut = None;
         for e in entries {
             rows.push(match e {
+                Entry::Message(m @ Message::User { .. }) => {
+                    let body = self.opening.take().unwrap_or_else(|| json!(m));
+                    (EntryKind::Message, body)
+                }
                 Entry::Message(m) => (EntryKind::Message, json!(m)),
                 // no entry of its own: it is part of how the run ended
                 Entry::Cut(said) => {

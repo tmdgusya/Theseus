@@ -26,6 +26,7 @@
 mod dispatch;
 mod fleet;
 mod model;
+mod pictures;
 mod role;
 mod sail;
 mod stop;

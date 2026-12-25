@@ -25,7 +25,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
-pub use images::{Attachment, ImageSend, NewAttachment, Original, image_tag};
+pub use images::{
+    Attachment, ImageSend, NewAttachment, Original, image_tag, picture_bytes, picture_sends,
+    pictures_of, pictures_offered, pictures_shown,
+};
 pub use mode::Start;
 pub use proposals::*;
 pub use talk::CONVERSATION;

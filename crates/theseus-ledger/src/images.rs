@@ -1,12 +1,11 @@
 //! Pictures that go with a message (`spec/Pictures.tla`): the bytes, kept once by their hash, the
 //! message each went with, and which run sent it where.
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    AttachmentId, Error, Ledger, MessageId, Ref, Result, RunId, TaskId, content_hash,
-};
+use crate::proposals::has_table;
+use crate::{AttachmentId, Error, Ledger, MessageId, Ref, Result, RunId, TaskId, content_hash};
 
 /// What a picture was made from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +83,90 @@ const COLUMNS: &str = "a.id, a.message, a.number, a.name, a.image, i.media_type,
     length(i.bytes), a.path, a.original";
 const FROM: &str = "attachments a JOIN images i ON i.hash = a.image";
 
+/// The pictures that `wanted`, a condition on `a`, holds for; none on a ledger older than pictures.
+fn read(conn: &Connection, wanted: &str, params: impl Params) -> Result<Vec<Attachment>> {
+    if !has_table(conn, "attachments")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM {FROM} WHERE {wanted} ORDER BY a.message, a.number"
+    ))?;
+    let rows = stmt.query_map(params, |r| Ok(attachment_row(r)))?;
+    rows.map(|r| r?).collect()
+}
+
+/// The pictures that went with `message`, in the order of their numbers.
+pub fn pictures_of(conn: &Connection, message: MessageId) -> Result<Vec<Attachment>> {
+    read(conn, "a.message = ?1", [message.0])
+}
+
+/// The pictures that go along to the crew of `task`: those of the latest message with any that the
+/// answer which offered it was shown. Work a crew hands on has none.
+pub fn pictures_offered(conn: &Connection, task: TaskId) -> Result<Vec<Attachment>> {
+    let shown = "SELECT s.attachment FROM line l
+           JOIN tasks t ON t.id = l.id
+           JOIN run_calls c ON c.execution_id = t.created_by_execution
+           JOIN runs r ON r.id = c.run_id
+           JOIN conversations v ON v.task_id = r.task_id
+           JOIN image_sends s ON s.run_id = r.id AND s.left_out IS NULL";
+    read(
+        conn,
+        &format!(
+            "a.id IN (
+               WITH RECURSIVE line (id) AS (
+                 SELECT ?1 UNION SELECT y.of FROM tries y JOIN line ON y.task_id = line.id),
+               shown (id) AS ({shown})
+               SELECT p.id FROM attachments p JOIN shown USING (id)
+               WHERE p.message = (SELECT max(q.message) FROM attachments q JOIN shown USING (id)))"
+        ),
+        [task.0],
+    )
+}
+
+/// The runs that showed a picture to their model or left it out, oldest first.
+pub fn picture_sends(conn: &Connection, attachment: AttachmentId) -> Result<Vec<ImageSend>> {
+    sends(conn, "attachment", attachment.0)
+}
+
+/// The pictures `run` showed its model, and those it left out.
+pub fn pictures_shown(conn: &Connection, run: RunId) -> Result<Vec<ImageSend>> {
+    sends(conn, "run_id", run.0)
+}
+
+fn sends(conn: &Connection, by: &str, id: i64) -> Result<Vec<ImageSend>> {
+    if !has_table(conn, "image_sends")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT run_id, attachment, left_out, at FROM image_sends WHERE {by} = ?1
+         ORDER BY run_id, attachment"
+    ))?;
+    let rows = stmt.query_map([id], |r| {
+        Ok(ImageSend {
+            run: RunId(r.get(0)?),
+            attachment: AttachmentId(r.get(1)?),
+            left_out: r.get(2)?,
+            at: r.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The bytes with this hash, checked against it: what is sent again is what was sent.
+pub fn picture_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
+    let sql = "SELECT bytes FROM images WHERE hash = ?1";
+    let bytes: Vec<u8> = conn
+        .query_row(sql, [hash], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| Error::Invalid(format!("no picture {hash}")))?;
+    if content_hash(&bytes) != hash {
+        return Err(Error::Invalid(format!(
+            "the picture {hash} is not what it was; it is not sent"
+        )));
+    }
+    Ok(bytes)
+}
+
 impl Ledger {
     /// [`Ledger::say`] with pictures, in one commit (Pictures.tla `Say`). `model`: the one the
     /// sovereign picked for this message, in place of the role's.
@@ -128,41 +211,25 @@ impl Ledger {
         Ok(message)
     }
 
-    /// The pictures that went with `message`, in the order of their numbers.
+    /// [`pictures_of`].
     pub fn attachments(&self, message: MessageId) -> Result<Vec<Attachment>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM {FROM} WHERE a.message = ?1 ORDER BY a.number"
-        ))?;
-        let rows = stmt.query_map([message.0], |r| Ok(attachment_row(r)))?;
-        rows.map(|r| r?).collect()
+        pictures_of(&self.conn, message)
     }
 
     pub fn attachment(&self, id: AttachmentId) -> Result<Attachment> {
-        self.conn
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM {FROM} WHERE a.id = ?1"),
-                [id.0],
-                |r| Ok(attachment_row(r)),
-            )
-            .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+        read(&self.conn, "a.id = ?1", [id.0])?
+            .pop()
+            .ok_or_else(|| Error::Invalid(format!("no {id}")))
     }
 
-    /// The bytes with this hash, checked against it: what is sent again is what was sent.
+    /// [`picture_bytes`].
     pub fn image(&self, hash: &str) -> Result<Vec<u8>> {
-        let bytes: Vec<u8> = self
-            .conn
-            .query_row("SELECT bytes FROM images WHERE hash = ?1", [hash], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no picture {hash}")))?;
-        if content_hash(&bytes) != hash {
-            return Err(Error::Invalid(format!(
-                "the picture {hash} is not what it was; it is not sent"
-            )));
-        }
-        Ok(bytes)
+        picture_bytes(&self.conn, hash)
+    }
+
+    /// [`pictures_offered`].
+    pub fn pictures_offered(&self, task: TaskId) -> Result<Vec<Attachment>> {
+        pictures_offered(&self.conn, task)
     }
 
     /// The pictures of an earlier message, to say again with a new one.
@@ -210,30 +277,14 @@ impl Ledger {
         Ok(())
     }
 
-    /// What `run` showed its model, and what it left out.
+    /// [`pictures_shown`].
     pub fn image_sends(&self, run: RunId) -> Result<Vec<ImageSend>> {
-        self.sends("run_id", run.0)
+        pictures_shown(&self.conn, run)
     }
 
-    /// The runs that carried a picture or left it out, oldest first.
+    /// [`picture_sends`].
     pub fn sends_of(&self, attachment: AttachmentId) -> Result<Vec<ImageSend>> {
-        self.sends("attachment", attachment.0)
-    }
-
-    fn sends(&self, by: &str, id: i64) -> Result<Vec<ImageSend>> {
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT run_id, attachment, left_out, at FROM image_sends WHERE {by} = ?1
-             ORDER BY run_id, attachment"
-        ))?;
-        let rows = stmt.query_map([id], |r| {
-            Ok(ImageSend {
-                run: RunId(r.get(0)?),
-                attachment: AttachmentId(r.get(1)?),
-                left_out: r.get(2)?,
-                at: r.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        picture_sends(&self.conn, attachment)
     }
 }
 

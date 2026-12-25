@@ -3176,6 +3176,7 @@ dependencies = [
 name = "theseus-crew"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -3185,6 +3186,7 @@ dependencies = [
  "theseus-improve",
  "theseus-loop",
  "theseus-night",
+ "theseus-pictures",
  "tokio",
 ]
 
