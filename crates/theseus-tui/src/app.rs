@@ -1203,9 +1203,9 @@ impl Tui {
                     acts,
                     ..
                 } => {
-                    cards.push(Choice::Resend);
                     cards.extend(acts.iter().rev().map(|a| Choice::NotNow(a.id)));
                     cards.extend(offers.iter().rev().map(|o| Choice::Start(o.task)));
+                    cards.push(Choice::Resend);
                     cards.extend(about.as_ref().and_then(|(of, _)| match of {
                         Ref::Petition(p) => Some(Choice::Other(*p)),
                         Ref::Proposal(p) => Some(Choice::Change(*p, Pick::Open)),

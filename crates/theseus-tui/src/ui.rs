@@ -1522,7 +1522,11 @@ impl Tui {
                     out.extend(pairs(&[("/", "commands")]));
                 }
                 if self.chat.rows > self.chat.height {
-                    out.extend(pairs(&[("↑↓", "scroll")]));
+                    let keys = match self.chat.pick {
+                        Some(_) => "PgUp PgDn",
+                        None => "↑↓",
+                    };
+                    out.extend(pairs(&[(keys, "scroll")]));
                 }
                 out
             }

@@ -289,9 +289,8 @@ pub static PROPOSAL: Wants = Wants {
 };
 
 /// What yolo leaves to the sovereign, and the way out: on its card, and again once it is picked.
-pub const YOLO: &str = "I still ask when work has a question for you, and before anything changes \
-    what the project knows or is for, my own core rules, or a spending limit. To leave: Shift+Tab, \
-    or /autonomy pilot.";
+pub const YOLO: &str = "I still ask when work has a question, and before changing what the project \
+    knows or is for, my core rules, or a spending limit. To leave: Shift+Tab, or /autonomy pilot.";
 
 // There is no entry for `/approve` or `/reject`: a change to the World is decided where it can be
 // read, so Theseus opens it and leaves the rest to the sovereign.

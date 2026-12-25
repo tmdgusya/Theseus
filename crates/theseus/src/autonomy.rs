@@ -256,7 +256,7 @@ fn ignored(config: &Config, asked: Mode, level: Mode) -> String {
 /// way out. A card shows four lines of it.
 pub fn yolo_begins() -> String {
     format!(
-        "yolo · I now start what I offer you here, and all work that is ready, without asking. {}",
+        "yolo · I now start what I offer you here, and all ready work, without asking. {}",
         theseus_host::bridge::YOLO
     )
 }

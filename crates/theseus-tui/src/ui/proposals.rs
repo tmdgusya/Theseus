@@ -357,8 +357,15 @@ impl Tui {
                 out.push(Line::from(span("Its header", s.bold)));
                 if base.is_empty() {
                     // all of it is new: on as few rows as it takes
-                    let all = now.1.lines().map(str::trim).collect::<Vec<_>>();
-                    let rows = wrap(&all.join(" · "), w).into_iter();
+                    let mut all = String::new();
+                    for line in now.1.lines().map(str::trim) {
+                        // what stands under a name goes on right behind it
+                        if !all.is_empty() {
+                            all.push_str(if all.ends_with(':') { " " } else { " · " });
+                        }
+                        all.push_str(line);
+                    }
+                    let rows = wrap(&all, w).into_iter();
                     out.extend(rows.map(|l| Line::from(span(l, s.dim))));
                     break;
                 }
