@@ -38,6 +38,7 @@ enum Who {
 enum Offer {
     None,
     Offered,
+    Replaced,
     Started,
     Sailing,
     Ended,
@@ -51,6 +52,9 @@ struct Spec {
     offer: [Offer; TASKS],
     stopped: [bool; TASKS],
     again: [Option<usize>; TASKS],
+    newer: [Option<usize>; TASKS],
+    /// The spec's `SameTitle`, here for every title by itself.
+    title: [usize; TASKS],
     /// The mode in force, and the order it is.
     mode: Mode,
     order: usize,
@@ -80,6 +84,10 @@ impl Spec {
         let open = |r: &Reply| matches!(r, Reply::Open | Reply::Between | Reply::Last);
         self.reply.iter().position(open)
     }
+    fn twins(&self, t: usize, title: usize) -> impl Iterator<Item = usize> + '_ {
+        let there = move |u: &usize| *u != t && self.offer[*u] != Offer::None;
+        (0..TASKS).filter(move |u| there(u) && self.title[*u] == title)
+    }
     /// `Answering`, and somebody at it.
     fn answering(&self) -> Option<usize> {
         self.talking?;
@@ -94,7 +102,8 @@ enum Op {
     ReplyResume(Who),
     AttemptFails,
     Retry,
-    Propose(usize),
+    /// The Task, the offers it names, a bit for each, and its title.
+    Propose(usize, usize, usize),
     ReplyEnd,
     /// `ReplyEnd("stopped")`.
     ReplyStop,
@@ -282,7 +291,7 @@ impl Ship {
                 *self.replies.last_mut().unwrap() = next.unwrap();
                 true
             }
-            Op::Propose(t) => {
+            Op::Propose(t, named, title) => {
                 let at = self.reply_at(&[Reply::Open, Reply::Last]);
                 let Some(r) = &at.filter(|_| self.talking.is_some()) else {
                     return false;
@@ -301,15 +310,23 @@ impl Ship {
                 let call = l
                     .create_call_execution(*r, &format!("call {t}"), &script)
                     .unwrap();
+                let replaces = (0..TASKS).filter(|u| named & (1 << u) != 0);
+                let orders = Orders {
+                    replaces: replaces
+                        .map(|u| self.tasks[u].unwrap_or(TaskId(99_999)))
+                        .collect(),
+                    ..Orders::default()
+                };
                 let new = NewTask {
-                    title: format!("offer {t}"),
+                    // as a model may write it the second time
+                    title: [format!("Offer {title}"), format!("  offer  {title}.")][t % 2].clone(),
                     serves: "world.md".into(),
                     status: TaskStatus::Proposed,
                     parent: Some(self.talk),
                     created_by: Some((call, 1)),
                 };
-                self.tasks[t] = Some(l.create_task(&new).unwrap());
-                true
+                self.tasks[t] = l.create_task_with(&new, &orders).ok();
+                self.tasks[t].is_some()
             }
             Op::ReplyEnd | Op::ReplyStop => {
                 let at = self.reply_at(&[Reply::Open, Reply::Last]);
@@ -436,6 +453,16 @@ impl Ship {
                 };
                 self.tasks[t].and_then(|_| self.tasks.iter().position(of))
             }),
+            newer: std::array::from_fn(|t| {
+                let by = self.tasks[t].map(|task| {
+                    let by = |u: &Option<TaskId>| {
+                        u.is_some_and(|u| self.l.replaced_by(u).unwrap().contains(&task))
+                    };
+                    self.tasks.iter().position(by)
+                });
+                by.flatten()
+            }),
+            title: spec.title,
             reply: log
                 .iter()
                 .filter(|e| e.kind == TalkKind::Said)
@@ -453,6 +480,7 @@ impl Ship {
                 None => Offer::None,
                 Some(task) => match self.l.task(task).unwrap().status {
                     TaskStatus::Proposed => Offer::Offered,
+                    TaskStatus::Replaced => Offer::Replaced,
                     TaskStatus::Active if self.runs[t].is_none() => {
                         assert!(self.l.started_idle().unwrap().contains(&task));
                         Offer::Started
@@ -506,10 +534,28 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
             let i = s.open().filter(|i| s.reply[*i] == Reply::Between)?;
             n.reply[i] = Reply::Last;
         }
-        Op::Propose(t) => {
+        Op::Propose(t, named, title) => {
             if s.answering().is_none() || s.offer[t] != Offer::None {
                 return None;
             }
+            for u in (0..TASKS).filter(|u| named & (1 << u) != 0) {
+                if s.offer[u] != Offer::Offered {
+                    return None;
+                }
+                n.offer[u] = Offer::Replaced;
+                n.newer[u] = Some(t);
+            }
+            for u in s.twins(t, title) {
+                match s.offer[u] {
+                    Offer::Started | Offer::Sailing => return None,
+                    Offer::Offered => {
+                        n.offer[u] = Offer::Replaced;
+                        n.newer[u] = Some(t);
+                    }
+                    _ => {}
+                }
+            }
+            n.title[t] = title;
             n.offer[t] = Offer::Offered;
             n.from[t] = s.answering();
             n.giver[t] = s.talking;
@@ -554,6 +600,7 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
                 return None;
             }
             n.offer[t] = Offer::Started;
+            n.title[t] = TASKS + t;
             n.log.push((TalkKind::Started, t + 1));
         }
         Op::Stop(t) => {
@@ -567,6 +614,7 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
                 return None;
             }
             n.again[t] = Some(u);
+            n.title[u] = s.title[t];
             n.offer[u] = Offer::Started;
             n.log.push((TalkKind::Started, u + 1));
         }
@@ -607,7 +655,7 @@ fn env(name: &str, default: u64) -> u64 {
 fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
     let mut rng = Rng(env("MODEL_SEED", 0x7e5e_0d1a_1035).max(1));
     let steps = env("MODEL_STEPS", 1500) as usize;
-    let (mut taken, mut refused, mut by_order) = (0, 0, 0);
+    let (mut taken, mut refused, mut by_order, mut anew) = (0, 0, 0, 0);
     for episode in 0..steps.div_ceil(STEPS_PER_EPISODE) {
         let dir = tempfile::tempdir().unwrap();
         let mut ship = Ship::new(&dir.path().join("ledger.db"));
@@ -617,6 +665,8 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
             offer: [Offer::None; TASKS],
             stopped: [false; TASKS],
             again: [None; TASKS],
+            newer: [None; TASKS],
+            title: [0; TASKS],
             mode: Mode::Pilot,
             order: 1,
             since: [0; TASKS],
@@ -630,14 +680,18 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
             let mut draw = || {
                 let t = rng.below(TASKS);
                 let i = rng.below(spec.reply.len() + 1);
+                // mostly other work; else one or two offers changed, one named and one by its title
+                let named = [0, 0, 0, 1 << rng.below(TASKS), rng.below(1 << TASKS)][rng.below(5)];
+                let title = if rng.below(3) == 0 { 0 } else { t };
+                let propose = Op::Propose(t, named, title);
                 // mostly this bridge answers, or little would be covered
                 let who = [Who::Bridge, Who::Bridge, Who::Bridge, Who::Other][rng.below(4)];
-                let op = match rng.below(30) {
+                let op = match rng.below(33) {
                     0 => Op::Say,
                     // half the time the one the spec takes, or replies would hardly ever start
                     1 => Op::ReplyStart(i, who),
                     2 => Op::ReplyStart(spec.waiting().unwrap_or(i), who),
-                    3 => Op::Propose(t),
+                    3 => propose,
                     4 => Op::ReplyEnd,
                     5 if rng.below(2) == 0 => Op::Start(t),
                     5 => Op::ReplyEnd,
@@ -672,7 +726,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                             None if spec.talking.is_none() => Op::ReplyResume(who),
                             None if spec.answering().is_none() => Op::Retry,
                             None if spec.offer.contains(&Offer::Offered) => Op::ReplyEnd,
-                            None => Op::Propose(t),
+                            None => propose,
                         }
                     }
                     // An order over or not, of this session: only the process that recorded an order
@@ -684,13 +738,27 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                     }
                     // seldom, or few Tasks would be left to offer
                     18 if rng.below(6) == 0 => Op::Order(t),
-                    18 => Op::Propose(t),
+                    18 => propose,
                     19 if rng.below(3) == 0 => Op::ReplyStop,
-                    19 => Op::Propose(t),
+                    19 => propose,
                     20 | 21 => Op::ReplyResume(who),
                     22 => Op::AttemptFails,
                     23 => Op::Retry,
                     24 => Op::OtherDies,
+                    // an offer changed, or the next thing that has to come before one can be
+                    30.. => {
+                        let at = |o| spec.offer.iter().position(|x| *x == o);
+                        match (at(Offer::Offered), at(Offer::None), spec.answering()) {
+                            (Some(old), Some(t), Some(_)) if title == 0 => {
+                                Op::Propose(t, 0, spec.title[old])
+                            }
+                            (Some(old), Some(t), Some(_)) => Op::Propose(t, 1 << old, t),
+                            (None, Some(t), Some(_)) => Op::Propose(t, 0, t),
+                            (.., None) if spec.open().is_some() => Op::ReplyResume(who),
+                            (.., None) if spec.waiting().is_none() => Op::Say,
+                            _ => Op::ReplyStart(spec.waiting().unwrap_or(i), who),
+                        }
+                    }
                     _ => Op::Crash,
                 };
                 (t, op)
@@ -713,6 +781,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                 "episode {episode} step {n}: {op:?} at {spec:?}"
             );
             if let Some(next) = next {
+                anew += usize::from(next.newer != spec.newer);
                 spec = next;
                 taken += 1;
                 by_order += usize::from(matches!(op, Op::StartByOrder(..)));
@@ -731,6 +800,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
         "{taken} {refused}"
     );
     assert!(by_order > steps / 500, "{by_order}");
+    assert!(anew > steps / 100, "{anew}");
 }
 
 #[test]
@@ -831,7 +901,7 @@ fn offered(ship: &mut Ship, who: Who) -> TaskId {
     ship.order(None, Mode::Yolo);
     assert!(ship.perform(Op::Say));
     assert!(ship.perform(Op::ReplyStart(0, who)));
-    assert!(ship.perform(Op::Propose(0)));
+    assert!(ship.perform(Op::Propose(0, 0, 0)));
     ship.tasks[0].unwrap()
 }
 
@@ -881,7 +951,7 @@ fn a_standing_order_covers_only_what_its_own_bridge_offered() {
     let yolo = ship.orders[0];
     // whoever it was dies, and the bridge gives the rest of that answer
     assert!(ship.perform(Op::OtherDies) && ship.perform(Op::ReplyResume(Who::Bridge)));
-    assert!(ship.perform(Op::Propose(1)) && ship.perform(Op::ReplyEnd));
+    assert!(ship.perform(Op::Propose(1, 0, 1)) && ship.perform(Op::ReplyEnd));
     let ours = ship.tasks[1].unwrap();
     assert_eq!(ship.l.covered_offers(yolo).unwrap(), [ours]);
     let refused = ship.l.start_by_order(theirs, yolo).unwrap_err().to_string();
@@ -923,4 +993,94 @@ fn a_retry_answers_the_message_its_first_run_took_up() {
     assert_eq!(l.message_of(second).unwrap().unwrap().id, said);
     assert_eq!(l.last_attempt(first).unwrap(), second);
     assert_eq!(l.waiting_message(ship.talk).unwrap(), None);
+}
+
+/// What waited for an offer waits for the one that took its place, nothing comes to wait for itself,
+/// and nobody gets around it.
+#[test]
+fn an_offer_made_anew_keeps_its_place_in_the_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let mut ship = Ship::new(&path);
+    ship.order(None, Mode::Pilot);
+    assert!(ship.perform(Op::Say) && ship.perform(Op::ReplyStart(0, Who::Bridge)));
+    let l = &ship.l;
+    let mut n = 0;
+    let mut offer = |title: &str, after: &[TaskId], replaces: &[TaskId]| {
+        n += 1;
+        let script = NewExecution {
+            run_id: None,
+            code: String::new(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "theseus".into(),
+            model: None,
+        };
+        let run = ship.replies[0];
+        let call = l.create_call_execution(run, &format!("call {n}"), &script);
+        let new = NewTask {
+            title: title.into(),
+            serves: "world.md".into(),
+            status: TaskStatus::Proposed,
+            parent: Some(ship.talk),
+            created_by: Some((call.unwrap(), 1)),
+        };
+        let orders = Orders {
+            after: after.to_vec(),
+            replaces: replaces.to_vec(),
+            ..Orders::default()
+        };
+        let made = l.create_task_with(&new, &orders);
+        // the same call again, after a crash, makes nothing new
+        if let Ok(id) = made {
+            assert_eq!(l.create_task_with(&new, &orders).unwrap(), id);
+        }
+        made.map_err(|e| e.to_string())
+    };
+    let first = offer("Write the letter", &[], &[]).unwrap();
+    let send = offer("Send the letter", &[first], &[]).unwrap();
+    let other = offer("Write the letter to C++", &[], &[]).unwrap();
+    // after itself in the line, so it is other work, whatever its title
+    let proof = offer("Write the letter", &[send], &[]).unwrap();
+    assert_eq!(l.task(first).unwrap().status, TaskStatus::Proposed);
+
+    let why = offer("Write it shorter", &[send], &[first]).unwrap_err();
+    assert!(why.contains("offer that work anew too"), "{why}");
+    assert_eq!(l.task(first).unwrap().status, TaskStatus::Proposed);
+
+    let shorter = offer("Write it shorter", &[], &[first, proof]).unwrap();
+    assert_eq!(l.replaced_by(shorter).unwrap(), [first, proof]);
+    assert_eq!(l.task(send).unwrap().after, [shorter]);
+    assert_eq!(l.task(other).unwrap().status, TaskStatus::Proposed);
+    let last = offer("write it shorter.", &[], &[]).unwrap();
+    assert_eq!(l.newer_offer(first).unwrap(), Some(last));
+    assert_eq!(l.task(send).unwrap().after, [last]);
+    let waiting: Vec<TaskId> = (l.tasks(TaskStatus::Proposed).unwrap().iter())
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(waiting, [send, other, last]);
+    assert_eq!(l.tasks(TaskStatus::Replaced).unwrap().len(), 3);
+
+    let why = l.decide_offer(first, true).unwrap_err().to_string();
+    assert!(why.contains("took the place of"), "{why}");
+    let why = offer("Write it longer", &[], &[first]).unwrap_err();
+    assert!(why.contains(&format!("{last} took its place")), "{why}");
+    l.decide_offer(last, true).unwrap();
+    let why = offer("Write it longer", &[], &[last]).unwrap_err();
+    assert!(why.contains("they have started it"), "{why}");
+    let why = offer("Write it shorter", &[], &[]).unwrap_err();
+    assert!(why.contains("under way already"), "{why}");
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        "DELETE FROM replaced_offers",
+        "UPDATE replaced_offers SET by = 99",
+        "UPDATE tasks SET status = 'active' WHERE id = 2",
+        "INSERT INTO talk (conversation, kind, offer) VALUES (1, 'started', 2)",
+        "INSERT INTO talk (conversation, kind, offer) VALUES (1, 'not_yet', 2)",
+        // no newer offer is being made
+        "INSERT INTO replaced_offers (task_id, by) VALUES (4, 7)",
+    ] {
+        assert!(conn.execute_batch(sql).is_err(), "{sql}");
+    }
 }

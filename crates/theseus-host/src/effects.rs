@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
     Brief, EntryId, Ledger, NewChange, NewLogEntry, NewProposal, NewTask, Orders, Origin,
-    ProposalAuthor, Quoted, Ref, TaskId, TaskStatus,
+    ProposalAuthor, Quoted, Ref, Task, TaskId, TaskStatus,
 };
 use theseus_script::ScriptError;
 
@@ -873,6 +873,50 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
     Ok(Brief { said, added })
 }
 
+/// What the model is told of the other cards, once `new` is offered in the conversation `talk`: those
+/// it replaced, and those of earlier answers that are still open. A person who had work changed
+/// starts the wrong one, or both, if the model forgets that the first is there.
+fn other_offers(
+    call: &Call<'_>,
+    talk: TaskId,
+    new: TaskId,
+) -> Result<Option<String>, theseus_ledger::Error> {
+    if !call.ledger.is_conversation(talk)? {
+        return Ok(None);
+    }
+    let run = call.ledger.run_of(call.execution.id)?;
+    let message = run
+        .map(|r| call.ledger.message_of(r))
+        .transpose()?
+        .flatten();
+    let here: Vec<TaskId> = match message {
+        Some(m) => call.ledger.offers(m.id)?.iter().map(|t| t.id).collect(),
+        None => Vec::new(),
+    };
+    let named = |t: &Task| format!("{} “{}”", t.id, t.title);
+    let mut note = Vec::new();
+    for old in call.ledger.replaced_by(new)? {
+        let old = named(&call.ledger.task(old)?);
+        note.push(format!(
+            "{new} took the place of {old}, whose card is closed."
+        ));
+    }
+    let open: Vec<String> = call
+        .ledger
+        .children(talk)?
+        .iter()
+        .filter(|t| t.status == TaskStatus::Proposed && !here.contains(&t.id))
+        .map(named)
+        .collect();
+    if !open.is_empty() {
+        note.push(format!(
+            "Still open on earlier cards: {}. If {new} is one of these changed, offer it once more with `replaces: [that one, \"{new}\"]`, or they may start both.",
+            open.join(", ")
+        ));
+    }
+    Ok((!note.is_empty()).then(|| note.join(" ")))
+}
+
 pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let new = args.first().cloned().unwrap_or(Value::Null);
     let title = new
@@ -881,7 +925,7 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| {
             type_error(
-                "thread.propose needs { title: string, brief: { said?: string[], added?: string[] }, serves?: ConceptId, role?: string, after?: TaskId[] }",
+                "thread.propose needs { title: string, brief: { said?: string[], added?: string[] }, serves?: ConceptId, role?: string, after?: TaskId[], replaces?: TaskId | TaskId[] }",
             )
         })?;
     let role = match new.get("role") {
@@ -893,21 +937,25 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
                 .to_owned(),
         ),
     };
-    let after = match new.get("after") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(ids)) => ids
-            .iter()
+    let tasks = |field: &str| -> Result<Vec<TaskId>, ScriptError> {
+        let ids = match new.get(field) {
+            None | Some(Value::Null) => return Ok(Vec::new()),
+            Some(Value::Array(ids)) => ids.iter().collect(),
+            Some(one) if field == "replaces" => vec![one],
+            Some(_) => return Err(type_error(format!("{field} must be an array of TaskIds"))),
+        };
+        ids.into_iter()
             .map(|v| {
                 let id = task_ref(v).ok_or_else(|| {
-                    type_error(format!("after: {v} is not a TaskId (\"task/N\")"))
+                    type_error(format!("{field}: {v} is not a TaskId (\"task/N\")"))
                 })?;
                 call.ledger.task(id).map(|_| id).map_err(|_| {
-                    ScriptError::new("NotFound", format!("after: {id} does not exist"))
+                    ScriptError::new("NotFound", format!("{field}: {id} does not exist"))
                 })
             })
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(type_error("after must be an array of TaskIds")),
+            .collect()
     };
+    let (after, replaces) = (tasks("after")?, tasks("replaces")?);
     let (_, parent) = current_task(call)?;
     let serves = match new.get("serves") {
         None | Some(Value::Null) => parent.serves.clone(),
@@ -936,8 +984,16 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
                 parent: Some(parent.id),
                 created_by: Some((call.execution.id, call.seq)),
             },
-            &Orders { role, after, brief },
+            &Orders {
+                role,
+                after,
+                brief,
+                replaces,
+            },
         )
         .map_err(ledger_error)?;
+    if let Some(note) = other_offers(call, parent.id, id).map_err(ledger_error)? {
+        call.note(note);
+    }
     Ok(json!(id.to_string()))
 }

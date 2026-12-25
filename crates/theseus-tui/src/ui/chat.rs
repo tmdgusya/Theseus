@@ -309,6 +309,18 @@ fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
     }
 }
 
+/// What starting the work of a crew that only plans starts too (Parts.tla `Says`).
+pub(super) const PLANS: &str = "it plans the work, and starts what it plans";
+
+/// A brief, a line each: the sovereign's words, and apart from them what Theseus added.
+pub(super) fn agreed_lines(brief: &Brief) -> impl Iterator<Item = String> + '_ {
+    let said = brief.said.iter().map(|q| match q.pasted {
+        true => format!("you said (pasted): “{}”", q.words),
+        false => format!("you said: “{}”", q.words),
+    });
+    said.chain(brief.added.iter().map(|line| format!("I add: {line}")))
+}
+
 /// A bare stretch of thread.
 pub(super) fn bare(s: Sty) -> Said {
     Said::new(span("│", s.dim), Line::default())
@@ -1092,6 +1104,14 @@ impl Tui {
 
     /// A Task Theseus offered: what it is, what it serves, and where it stands.
     fn offer(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
+        if o.status == TaskStatus::Replaced {
+            self.block(out, span("◇", s.dim), &o.title, s.dim, w, s);
+            let line = match &o.replaced {
+                Some((_, true)) | None => "replaced by the card below".to_owned(),
+                Some((title, false)) => format!("replaced by “{title}”, in a later talk"),
+            };
+            return self.block(out, span("│", s.dim), &line, s.dim, w, s);
+        }
         let knot = match o.status {
             TaskStatus::Proposed if o.follows.is_none() => span("◇", s.red),
             TaskStatus::Proposed => span("◇", s.dim),
@@ -1128,8 +1148,7 @@ impl Tui {
             }
             TaskStatus::Proposed => {
                 if self.promises(o.task) {
-                    let line = "it plans the work, and starts what it plans";
-                    self.block(out, span("│", s.dim), line, s.base, w, s);
+                    self.block(out, span("│", s.dim), PLANS, s.base, w, s);
                 }
                 let mut choices = vec![(Choice::Start(o.task), "Start it")];
                 if !o.put_off {
@@ -1198,13 +1217,7 @@ impl Tui {
     /// What its crew is told besides the title: the sovereign's words, and apart from them what
     /// Theseus added (Briefing.tla `AgreedIsTold`).
     fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
-        let said = brief.said.iter();
-        let said = said.map(|q| match q.pasted {
-            true => format!("you said (pasted): “{}”", q.words),
-            false => format!("you said: “{}”", q.words),
-        });
-        let added = brief.added.iter().map(|line| format!("I add: {line}"));
-        for line in said.chain(added) {
+        for line in agreed_lines(brief) {
             self.block(out, span("│", s.dim), &line, s.base, w, s);
         }
     }

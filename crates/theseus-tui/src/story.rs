@@ -8,7 +8,9 @@ use std::path::Path;
 use theseus_canon::{Bundle, ThreadEnd};
 use theseus_genesis::Line;
 
-use theseus_ledger::{ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answering, held, kept};
+use theseus_ledger::{
+    ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answering, held, kept, newer_offer,
+};
 
 use crate::genesis::{CARD, label, line};
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
@@ -415,6 +417,15 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
     let tail = report.map_or_else(String::new, |r| format!(": {r}"));
     Some(match task.status {
         TaskStatus::Proposed => return None,
+        TaskStatus::Replaced => {
+            let newer = newer_offer(conn, task.id).ok().flatten();
+            let newer = newer.and_then(|n| reader::task(conn, n));
+            let newer = newer.map_or_else(
+                || "a newer offer".to_owned(),
+                |t| format!("the newer offer “{}”", t.title),
+            );
+            (ENDED, format!("It never started: {newer} took its place"))
+        }
         TaskStatus::Active => (GOING, format!("{UNFINISHED}{tail}")),
         TaskStatus::Done => (ENDED, format!("The work is done{tail}")),
         TaskStatus::Partial => (ENDED, format!("The work is done in part{tail}")),

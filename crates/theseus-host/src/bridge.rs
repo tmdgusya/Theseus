@@ -90,6 +90,13 @@ fn named(t: &Task) -> Arg {
     }
 }
 
+/// Why nothing is done with an offer whose place a newer one took.
+fn replaced(call: &Call<'_>, t: &Task) -> String {
+    let newer = call.ledger.newer_offer(t.id).ok().flatten();
+    let newer = newer.map_or_else(|| "a newer offer".to_owned(), |n| n.to_string());
+    format!("{newer} took the place of {}, which never starts", t.id)
+}
+
 /// Work that has started. Whether it can still be stopped is weighed when the card is shown.
 pub static WORK: Wants = Wants {
     ts: "TaskId",
@@ -101,6 +108,9 @@ pub static WORK: Wants = Wants {
         }
         if t.status == TaskStatus::Proposed {
             return Err(format!("{} has not started", t.id));
+        }
+        if t.status == TaskStatus::Replaced {
+            return Err(replaced(call, &t));
         }
         Ok(named(&t))
     },
@@ -120,6 +130,7 @@ pub static UNDONE: Wants = Wants {
         let why = match t.status {
             _ if !offered => "was not offered in a conversation; offer the work anew instead",
             TaskStatus::Proposed => "has not started",
+            TaskStatus::Replaced => return Err(replaced(call, &t)),
             TaskStatus::Active => "is under way",
             TaskStatus::Done => "is done; offer new work instead",
             _ if call.ledger.tried(t.id).map_err(e)? => "was tried again already",
@@ -129,42 +140,60 @@ pub static UNDONE: Wants = Wants {
     },
 };
 
+/// The work whose card is brought to the box, unless this answer puts something else there: the
+/// newest that the answer before offered, while it can start (`Conversation::brought_back` in the
+/// terminal). A card from before that stays where it is in the talk.
+fn in_front(call: &Call<'_>, talk: TaskId) -> Result<Option<TaskId>, theseus_ledger::Error> {
+    let run = call.ledger.run_of(call.execution.id)?;
+    let message = run
+        .map(|r| call.ledger.message_of(r))
+        .transpose()?
+        .flatten();
+    let Some(message) = message.filter(|m| m.conversation == talk) else {
+        return Ok(None);
+    };
+    let log = call.ledger.talk(talk)?;
+    let said = log.iter().filter(|l| l.kind == TalkKind::Said);
+    let Some(before) = said.take_while(|l| l.id < message.id).last() else {
+        return Ok(None);
+    };
+    let put_off = |t: &Task| {
+        let mut said = log.iter();
+        said.any(|l| l.kind == TalkKind::NotYet && l.offer == Some(t.id))
+    };
+    let done = |id: &TaskId| {
+        let task = call.ledger.task(*id);
+        task.is_ok_and(|t| t.status == TaskStatus::Done)
+    };
+    let mut offers = call.ledger.offers(before.id)?.into_iter().rev();
+    Ok(offers
+        .find(|t| t.status == TaskStatus::Proposed && !put_off(t) && t.after.iter().all(done))
+        .map(|t| t.id))
+}
+
 /// Work offered in a conversation and not started: put off, or offered in an earlier one.
 pub static OFFERED: Wants = Wants {
     ts: "TaskId",
     fields: false,
     read: |call, v| {
         let t = task(call, v)?;
-        let open = |t: &Task| t.status == TaskStatus::Proposed;
+        if t.status == TaskStatus::Replaced {
+            return Err(replaced(call, &t));
+        }
         let talk = t
             .parent
             .filter(|p| call.ledger.is_conversation(*p).unwrap_or(false));
-        let Some(talk) = talk.filter(|_| open(&t)) else {
+        let Some(talk) = talk.filter(|_| t.status == TaskStatus::Proposed) else {
             return Err(format!(
                 "{} is {}; only work offered in a conversation and not started can be started here",
                 t.id, t.status
             ));
         };
-        let e = |e: theseus_ledger::Error| e.to_string();
-        if Some(talk) == call.ledger.conversation().map_err(e)? {
-            let log = call.ledger.talk(talk).map_err(e)?;
-            let put_off = |t: &Task| {
-                log.iter()
-                    .any(|l| l.kind == TalkKind::NotYet && l.offer == Some(t.id))
-            };
-            let mut waiting = call.ledger.children(talk).map_err(e)?;
-            let done = |id: &TaskId| {
-                call.ledger
-                    .task(*id)
-                    .is_ok_and(|t| t.status == TaskStatus::Done)
-            };
-            waiting.retain(|c| open(c) && !put_off(c) && c.after.iter().all(done));
-            if waiting.last().map(|c| c.id) == Some(t.id) {
-                return Err(format!(
-                    "the card of {} is already in front of them, just above the box; tell them to pick “Start it” there",
-                    t.id
-                ));
-            }
+        if in_front(call, talk).map_err(|e| e.to_string())? == Some(t.id) {
+            return Err(format!(
+                "the card of {} is already in front of them, just above the box; tell them to pick “Start it” there",
+                t.id
+            ));
         }
         Ok(named(&t))
     },

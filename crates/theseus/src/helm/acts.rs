@@ -114,6 +114,7 @@ impl Context {
                 match status {
                     TaskStatus::Proposed => None,
                     TaskStatus::Active => Some("it has started already".into()),
+                    TaskStatus::Replaced => Some("a newer card took its place".into()),
                     _ => Some("it is over already".into()),
                 }
             }

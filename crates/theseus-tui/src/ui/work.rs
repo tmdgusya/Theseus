@@ -6,6 +6,7 @@ use theseus_ledger::TaskId;
 use super::*;
 use crate::reader::Try;
 use crate::sea::Standing;
+use crate::talk::Offer;
 
 /// How many runs, and steps of each, stand beside a row.
 const RUNS: usize = 4;
@@ -116,6 +117,12 @@ impl Tui {
                 out[i].made = &t.created_at;
             }
         }
+        for o in &self.snap.offered {
+            if let Some(t) = self.snap.task(o.task) {
+                let i = piece(&mut out, DeckKey::Work(o.task));
+                out[i].made = &t.created_at;
+            }
+        }
         out.sort_by(|a, b| b.began().cmp(a.began()));
         out
     }
@@ -182,6 +189,7 @@ impl Tui {
                 },
             },
             TaskStatus::Proposed => shown(Stand::Waits, "▒", "not started"),
+            TaskStatus::Replaced => shown(Stand::Stopped, "░", "replaced"),
             TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(id) => {
                 shown(Stand::Stopped, "░", "stopped")
             }
@@ -260,11 +268,18 @@ impl Tui {
     }
 
     /// The heading and the rows of the work, `sel` marked.
-    pub(super) fn work_rows(&self, rows: &mut Vec<Row>, sel: Option<DeckKey>, w: usize, s: Sty) {
+    /// Returns how many rows of choices stand below the marked one.
+    pub(super) fn work_rows(
+        &self,
+        rows: &mut Vec<Row>,
+        sel: Option<DeckKey>,
+        w: usize,
+        s: Sty,
+    ) -> usize {
         let pieces = self.pieces();
         if pieces.is_empty() {
             rows.push((Line::from(span("No work yet", s.dim)), false));
-            return;
+            return 0;
         }
         rows.push((self.work_summary(&pieces, w, s), false));
         let stands: Vec<Shown> = pieces.iter().map(|p| self.stand_of(p)).collect();
@@ -276,6 +291,7 @@ impl Tui {
         let time_w = widest(&mut times.iter().map(|t| width(t))).max(5);
         // the gutter, the glyph and the two slots; the rest is the work's
         let flex = w.saturating_sub(3 + role_w + 2 + 1 + time_w);
+        let mut rows_below = 0;
         for ((p, shown), time) in pieces.iter().zip(&stands).zip(&times) {
             let marks = (p.runs.iter().map(|r| Fresh::Run(r.id)))
                 .chain(p.steps.iter().map(|e| Fresh::Exec(e.id)));
@@ -321,12 +337,36 @@ impl Tui {
                 let why = span(fit(why, w.saturating_sub(3)), s.dim);
                 rows.push((Line::from(vec![span("   ", s.base), why]), here));
             }
+            if let DeckKey::Work(task) = p.key
+                && here
+            {
+                let choices = self.offer_choices(task);
+                if !choices.is_empty() {
+                    let choices = self.deck_choice_rows(choices, w, s);
+                    rows_below = choices.len();
+                    rows.extend(choices.into_iter().map(|line| (line, false)));
+                }
+            }
         }
         let full = |n: usize| n == reader::EXEC_LIMIT;
         if full(self.snap.runs.len()) || full(self.snap.execs.len()) {
             let line = span("   Older work is not shown", s.dim);
             rows.push((Line::from(line), false));
         }
+        rows_below
+    }
+
+    /// What can be picked about offered work that waits, in whichever talk it was offered.
+    pub(crate) fn offer_choices(&self, task: TaskId) -> Vec<(Choice, String)> {
+        let waits = |o: &&Offer| o.task == task && o.follows.is_none();
+        let Some(o) = self.snap.offered.iter().find(waits) else {
+            return Vec::new();
+        };
+        let mut out = vec![(Choice::Start(task), "Start it".to_owned())];
+        if !o.put_off {
+            out.push((Choice::Later(task), "Not yet".to_owned()));
+        }
+        out
     }
 
     /// What stands beside a row: how the work is, what ran for it, and how it came to this.
@@ -350,11 +390,37 @@ impl Tui {
             out.extend(md::lines(why, s.base, w, s));
         }
         out.push(Line::default());
-        out.extend(self.ran(&p.runs, &p.steps, w, s));
+        match key {
+            DeckKey::Work(t) if self.snap.offered.iter().any(|o| o.task == t) => {
+                let o = self.snap.offered.iter().find(|o| o.task == t);
+                out.extend(o.map_or_else(Vec::new, |o| self.terms(o, w, s)));
+            }
+            _ => out.extend(self.ran(&p.runs, &p.steps, w, s)),
+        }
         out.push(Line::default());
         if let Some(cite) = self.cite_of(key) {
             let chain = why::chain(self.reader.conn(), &self.bundle, &cite);
             out.extend(why_rows(&chain, "", w, s));
+        }
+        out
+    }
+
+    /// What offered work waits for, and what its crew will be told.
+    fn terms(&self, o: &Offer, w: usize, s: Sty) -> Vec<Line<'static>> {
+        let first = match &o.follows {
+            Some(first) => format!("It comes after “{first}”"),
+            None => "It waits for you to start it".to_owned(),
+        };
+        let mut lines = vec![(first, s.dim)];
+        lines.extend(chat::agreed_lines(&o.brief).map(|l| (l, s.base)));
+        lines.extend(o.pictures.iter().map(|l| (l.clone(), s.dim)));
+        if self.promises(o.task) {
+            lines.push((chat::PLANS.to_owned(), s.base));
+        }
+        let mut out = Vec::new();
+        for (text, style) in lines {
+            let text = wrap(&text, w).into_iter();
+            out.extend(text.map(|l| Line::from(span(l, style))));
         }
         out
     }

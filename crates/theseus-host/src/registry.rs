@@ -142,7 +142,7 @@ pub static REGISTRY: &[HostFn] = &[
     HostFn {
         name: "thread.propose",
         sig: Some(
-            "(task: { title: string; brief: Brief; serves?: ConceptId; role?: string; after?: TaskId[] }): Promise<TaskId>",
+            "(task: { title: string; brief: Brief; serves?: ConceptId; role?: string; after?: TaskId[]; replaces?: TaskId | TaskId[] }): Promise<TaskId>",
         ),
         kind: Kind::Effect(Fixed(Safe), effects::thread_propose),
     },

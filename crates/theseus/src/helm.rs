@@ -1579,6 +1579,7 @@ impl Bridge for Helm {
 
 #[cfg(test)]
 mod tests {
+    mod anew;
     mod crews;
     mod fonts;
     mod parts;

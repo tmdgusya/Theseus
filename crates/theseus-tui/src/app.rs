@@ -1553,6 +1553,11 @@ impl Tui {
             }
             _ => return self.choose_answer(choice),
         };
+        self.decide(task, start);
+    }
+
+    /// Starts offered work, or says not yet.
+    fn decide(&mut self, task: TaskId, start: bool) {
         let plans = start && self.promises(task);
         let reply = self.bridge.decide(task, start, plans);
         self.hear(reply);
@@ -2455,6 +2460,7 @@ impl Tui {
             DeckKey::Proposal(p) => self
                 .proposal(p)
                 .map_or_else(Vec::new, |p| self.change_choices(p)),
+            DeckKey::Work(t) => self.offer_choices(t),
             _ => Vec::new(),
         };
         let at = self
@@ -2474,6 +2480,8 @@ impl Tui {
             }
             (KeyCode::Enter, _) if at.is_some() => match choices[at.unwrap_or(0)].0 {
                 Choice::Change(p, pick) => self.pick_change(p, pick),
+                Choice::Start(t) => self.decide(t, true),
+                Choice::Later(t) => self.decide(t, false),
                 choice => self.choose_answer(choice),
             },
             (KeyCode::Up, _) => self.deck_to(rows[i.saturating_sub(1)]),

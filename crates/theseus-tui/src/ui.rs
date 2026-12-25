@@ -357,7 +357,7 @@ fn task_glyph(t: &Task) -> &'static str {
         _ if t.was_stopped() => "░",
         TaskStatus::Active => "█",
         TaskStatus::Proposed | TaskStatus::Partial | TaskStatus::Blocked => "▒",
-        TaskStatus::Done => "░",
+        TaskStatus::Done | TaskStatus::Replaced => "░",
         TaskStatus::Failed => "✗",
     }
 }
@@ -1164,7 +1164,7 @@ impl Tui {
         if needs > 0 || past > 0 || !self.snap.proposals.is_empty() {
             rows.push((Line::default(), false));
         }
-        self.work_rows(&mut rows, sel, w, s);
+        below = below.max(self.work_rows(&mut rows, sel, w, s));
         list_with(buf, left, &rows, below, self.at(s), s);
         let rw = usize::from(right.width);
         let out = match sel {
@@ -1646,6 +1646,17 @@ impl Tui {
                     Some(DeckKey::Proposal(p)) => self.proposal_keys(p),
                     Some(row) => {
                         let mut out = pairs(&[("↑↓", "move")]);
+                        if let DeckKey::Work(t) = row
+                            && !self.offer_choices(t).is_empty()
+                        {
+                            let enter = match self.answer {
+                                Some(Choice::Start(_)) => "start it",
+                                Some(_) => "not yet",
+                                None => "read why",
+                            };
+                            out.extend(pairs(&[("←→", "choose"), ("Enter", enter)]));
+                            return out;
+                        }
                         if self.can_stop(row) {
                             out.extend(pairs(&[("→", "stop it")]));
                         }

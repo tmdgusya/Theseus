@@ -43,14 +43,14 @@ pub use mode::Start;
 pub use parts::waiting_parts;
 pub use proposals::*;
 pub use rules::{Held, Rule, held_to};
-pub use talk::CONVERSATION;
+pub use talk::{CONVERSATION, newer_offer};
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
 pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 18] = [
+const MIGRATIONS: [&str; 19] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -69,6 +69,7 @@ const MIGRATIONS: [&str; 18] = [
     include_str!("schema_v16.sql"),
     include_str!("schema_v17.sql"),
     include_str!("schema_v18.sql"),
+    include_str!("schema_v22.sql"),
 ];
 
 #[derive(Debug)]
@@ -798,7 +799,7 @@ impl Ledger {
     /// Tasks in `status`, oldest first.
     pub fn tasks(&self, status: TaskStatus) -> Result<Vec<Task>> {
         self.task_list(
-            &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE status = ?1 ORDER BY id"),
+            &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE {TASK_STATUS} = ?1 ORDER BY id"),
             status.as_str(),
         )
     }
@@ -821,7 +822,7 @@ impl Ledger {
     fn with_deps(&self, mut task: Task) -> Result<Task> {
         let mut stmt = self
             .conn
-            .prepare("SELECT after FROM task_deps WHERE task_id = ?1 ORDER BY after")?;
+            .prepare("SELECT after FROM task_waits WHERE task_id = ?1 ORDER BY after")?;
         task.after = stmt
             .query_map([task.id.0], |r| r.get(0).map(TaskId))?
             .collect::<rusqlite::Result<_>>()?;
@@ -1089,6 +1090,7 @@ fn insert_task(tx: &Connection, t: &NewTask, orders: &Orders) -> Result<TaskId> 
         )?;
     }
     brief::write_brief(tx, id, &orders.brief)?;
+    talk::replace_offers(tx, id, t, &orders.replaces)?;
     Ok(id)
 }
 
@@ -1171,8 +1173,18 @@ fn log_row(row: &Row) -> Result<LogEntry> {
     })
 }
 
-const TASK_COLUMNS: &str =
-    "id, title, serves, status, parent, created_by_execution, created_by_seq, created_at, role";
+/// How a Task stands: an offer whose place a newer one took has a row for that (schema_v22).
+macro_rules! task_status {
+    () => {
+        "iif(tasks.id IN (SELECT task_id FROM replaced_offers), 'replaced', tasks.status)"
+    };
+}
+const TASK_STATUS: &str = task_status!();
+const TASK_COLUMNS: &str = concat!(
+    "id, title, serves, ",
+    task_status!(),
+    ", parent, created_by_execution, created_by_seq, created_at, role"
+);
 
 /// A Task row; its `after` is filled by [`Ledger::with_deps`].
 fn task_row(row: &Row) -> Result<Task> {
