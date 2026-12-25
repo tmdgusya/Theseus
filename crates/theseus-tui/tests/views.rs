@@ -2351,10 +2351,25 @@ fn one_card_names_the_parts_that_wait_and_starts_them_with_one_pick() {
         s.contains("• Ask ten readers") && s.contains("Start its 2 parts"),
         "{s}"
     );
+    let line = format!("/start {near} {far}");
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     let sent = h.sent.sent.borrow().clone();
-    assert_eq!(sent, [Sent::Submit(format!("/start {near} {far}"))]);
+    assert_eq!(sent, [Sent::Submit(line.clone())]);
+    // asked for in words, the same start stands on the answer's card, and there alone
+    let run = talk.begin(talk.say("go on with it"));
+    let card = talk.card(run, &[option(&line, "Start them", "Start the parts")]);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Start them") && !s.contains("split up"), "{s}");
+    assert_eq!(s.matches("Stop it").count(), 1, "{s}");
+    talk.l.choose_act(card, None).unwrap();
+    h.tui.refresh();
+    assert!(
+        h.screen().contains("Start its 2 parts"),
+        "not now: it waits"
+    );
 
     talk.l.start_parts(work, &[near, far]).unwrap();
     h.tui.refresh();

@@ -1377,7 +1377,7 @@ impl Tui {
             }
         };
         let again = talk.unanswered().map(|(id, ..)| id.0);
-        let parts = self.parts_to_start();
+        let parts = self.parts_cards();
         let mut out = Vec::new();
         for line in &talk.lines {
             let (here, acts) = match &line.what {

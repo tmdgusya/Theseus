@@ -1052,7 +1052,7 @@ impl Tui {
                 out.push(bare(s));
             }
         }
-        for (work, parts) in self.parts_to_start() {
+        for (work, parts) in self.parts_cards() {
             self.parts_card(&mut out, work, &parts, w, s);
         }
         for p in self.snap.open_petitions() {
@@ -1149,7 +1149,7 @@ impl Tui {
                         let line = span(fit(&self.parts_so_far(o.task), w), s.dim);
                         out.push(Said::new(span("│", s.dim), line));
                         // its card below has the choices
-                        if !self.parts_to_start().contains_key(&o.task) {
+                        if !self.parts_cards().contains_key(&o.task) {
                             out.push(self.under_way_row(o.task, s));
                         }
                         return;

@@ -223,7 +223,9 @@ fn picked_parts_go_out_beside_the_crews_that_are_out() {
 /// The parts can be asked for in words too: a card that names them, and one pick.
 #[test]
 fn theseus_offers_the_parts_when_asked() {
-    let dir = planned(TWO);
+    let parts =
+        format!("{{ title: 'Ask ten readers' }}, {{ title: 'Send it', serves: '{OTHER}' }}");
+    let dir = planned(&parts);
     let d = dir.path();
     let mut helm = offered(d, Mode::Ask);
     helm.decide(TaskId(2), true, false).unwrap();
@@ -244,7 +246,7 @@ fn theseus_offers_the_parts_when_asked() {
     assert_eq!(card.options[0].line, "/start task/3 task/4");
     assert_eq!(
         card.options[0].says,
-        "Start the parts of “Plan the survey”: “Ask ten readers”, “Count the answers”"
+        "Start the parts of “Plan the survey”: “Ask ten readers”, “Send it” (for another goal: Trustworthy notes)"
     );
     assert_eq!(waiting(d), [3, 4], "an offer starts nothing");
     helm.choose(OfferId(1), Some(0)).unwrap();

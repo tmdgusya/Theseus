@@ -12,7 +12,7 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use theseus_ledger::{ActOption, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
+use theseus_ledger::{ActOption, Part, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
 use theseus_script::ScriptError;
 
 use theseus_canon::Status;
@@ -169,7 +169,16 @@ pub static SPLIT: Wants = Wants {
             return Err(format!("no part of {} waits to be started", t.id));
         }
         let ids: Vec<_> = parts.iter().map(|p| p.task.to_string()).collect();
-        let titles: Vec<_> = parts.iter().map(|p| format!("“{}”", p.title)).collect();
+        let named = |p: &&Part| {
+            let serves = call.ledger.task(p.task).map_or(String::new(), |t| t.serves);
+            if serves == t.serves {
+                return format!("“{}”", p.title);
+            }
+            let goal = call.canon.and_then(|c| c.bundle().read(&serves));
+            let goal = goal.and_then(|g| g.title.as_deref()).unwrap_or(&serves);
+            format!("“{}” (for another goal: {goal})", p.title)
+        };
+        let titles: Vec<_> = parts.iter().map(named).collect();
         Ok(Arg {
             typed: ids.join(" "),
             called: format!("“{}”: {}", t.title, titles.join(", ")),

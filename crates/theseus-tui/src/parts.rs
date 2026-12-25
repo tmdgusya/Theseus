@@ -5,7 +5,13 @@ use std::collections::BTreeMap;
 
 use theseus_ledger::{Mode, Part, TaskId, TaskStatus};
 
+use crate::acts::State;
 use crate::app::Tui;
+
+fn start(parts: &[&Part]) -> String {
+    let named: Vec<String> = parts.iter().map(|p| p.task.to_string()).collect();
+    format!("/start {}", named.join(" "))
+}
 
 impl Tui {
     /// The card of `offer` says that it starts what it plans (Parts.tla `Says`).
@@ -30,12 +36,23 @@ impl Tui {
         out
     }
 
+    /// Those of [`Tui::parts_to_start`] with a card of their own near the box: not those whose
+    /// start the newest answer already has on its card.
+    pub(crate) fn parts_cards(&self) -> BTreeMap<TaskId, Vec<&Part>> {
+        let acts = self.snap.talk.newest().map_or(&[][..], |(_, _, acts)| acts);
+        let live = acts.iter().filter(|a| a.state == State::Open);
+        let lines: Vec<&str> = live
+            .flat_map(|a| a.options.iter().map(|o| o.line.as_str()))
+            .collect();
+        let mut out = self.parts_to_start();
+        out.retain(|_, parts| !lines.contains(&start(parts).as_str()));
+        out
+    }
+
     /// The command that starts the parts the card of `work` names: those and no others, whatever
     /// its crews plan meanwhile.
     pub(crate) fn start_parts(&self, work: TaskId) -> Option<String> {
-        let parts = self.parts_to_start().remove(&work)?;
-        let named: Vec<String> = parts.iter().map(|p| p.task.to_string()).collect();
-        Some(format!("/start {}", named.join(" ")))
+        Some(start(&self.parts_to_start().remove(&work)?))
     }
 
     /// Where the parts of `work` stand, whose own crew is back.
