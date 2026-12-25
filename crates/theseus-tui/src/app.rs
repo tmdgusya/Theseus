@@ -25,7 +25,7 @@ use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
 use crate::fonts::FontLine;
 use crate::genesis::FirstGoal;
 use crate::git::Git;
-use crate::model::{self, Item, Node, WatchGroup, WorldRow};
+use crate::model::{self, Item, WatchGroup, WorldRow};
 use crate::opener::Opener;
 use crate::pictures::{Look, Pictures};
 use crate::proposals::{Pick, ProposalSel};
@@ -36,7 +36,7 @@ use crate::sea::Sea;
 use crate::session::Session;
 use crate::sheet::{self, Sheets};
 use crate::talk::{Offer, What};
-use crate::{Bridge, Reply, Speaking, TuiOptions, entry, is_command, why};
+use crate::{Bridge, Reply, Speaking, TuiOptions, entry, is_command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -44,23 +44,22 @@ pub enum View {
     Chat,
     /// The Canon by type: Knowledge on screen.
     World,
-    /// The goals and the work that serves each: Goals on screen.
-    Thread,
-    /// What needs the user, and the executions: Work on screen.
+    /// What needs the user, and the work under the goals it serves: Work on screen.
     Deck,
     /// The logbook: History on screen.
     Log,
 }
 
-/// The views in the order of their tabs, and of F1 to F5.
-pub(crate) const VIEWS: [View; 5] = [View::Chat, View::Thread, View::Deck, View::Log, View::World];
+/// The views in the order of their tabs.
+pub(crate) const VIEWS: [View; 4] = [View::Chat, View::Deck, View::Log, View::World];
+/// What F1 to F5 open. The goals had a view of their own once, on F2; they are in Work now.
+const KEYS: [View; 5] = [View::Chat, View::Deck, View::Deck, View::Log, View::World];
 
 impl View {
     /// What the screen calls it. Nothing else names a view in words the user reads.
     pub const fn name(self) -> &'static str {
         match self {
             View::Chat => "Chat",
-            View::Thread => "Goals",
             View::Deck => "Work",
             View::Log => "History",
             View::World => "Knowledge",
@@ -71,7 +70,6 @@ impl View {
     pub const fn key(self) -> &'static str {
         match self {
             View::Chat => "F1",
-            View::Thread => "F2",
             View::Deck => "F3",
             View::Log => "F4",
             View::World => "F5",
@@ -287,10 +285,7 @@ pub(crate) enum WorldKey {
 #[derive(Default)]
 pub(crate) struct WorldSel {
     pub at: Option<WorldKey>,
-    /// Some: the cursor is in the selected concept's relations.
-    pub rel: Option<usize>,
     pub closed: BTreeSet<String>,
-    pub back: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -303,6 +298,8 @@ pub(crate) enum DeckKey {
     Talk,
     /// What ran while it dreamt.
     Dreams,
+    /// A goal that work serves, by a hash of its path.
+    Goal(u64),
     /// A script that belongs to no work.
     Exec(ExecutionId),
 }
@@ -369,10 +366,6 @@ pub(crate) struct LogSel {
     pub watch: Option<(String, Watch)>,
     pub entry: Option<LogKey>,
     pub cite: usize,
-    /// The citation whose why chain is unfolded, and the chain.
-    pub open: Option<(EntryId, usize)>,
-    pub why: Vec<why::Line>,
-    pub scroll: usize,
     /// Entries that arrived while the TUI ran and have not been on screen yet.
     pub unseen: BTreeSet<EntryId>,
 }
@@ -402,8 +395,6 @@ pub struct Tui {
     pub(crate) notice: Option<(String, bool)>,
     /// Ctrl+C was pressed with something to lose; a second one quits.
     quitting: bool,
-    /// → was pressed on running work on the Deck; Enter now stops it, any other key does not.
-    pub(crate) armed: Option<DeckKey>,
     /// The answer being given was told to stop.
     pub(crate) hushed: bool,
     /// Who works, as last seen.
@@ -433,6 +424,8 @@ pub struct Tui {
     pub(crate) sheets: Sheets,
     /// The pieces of work among the open pages.
     pub(crate) sessions: BTreeMap<TaskId, Session>,
+    /// What each piece of work is at now, and since when.
+    pub(crate) doing: BTreeMap<TaskId, (String, i64)>,
 
     /// When the thread began to run from the ship to the box. `None`: it is there.
     pub(crate) opening: Option<(Instant, Duration)>,
@@ -460,7 +453,6 @@ pub struct Tui {
     /// The engine said something while another view was open.
     pub(crate) unread: bool,
     pub(crate) world: WorldSel,
-    pub(crate) thread: Option<Node>,
     pub(crate) deck: Option<DeckKey>,
     /// The choice picked on the card under the Deck's cursor. `None`: nothing yet, as in the talk.
     pub(crate) answer: Option<Choice>,
@@ -527,7 +519,6 @@ impl Tui {
             shown: RefCell::default(),
             notice: None,
             quitting: false,
-            armed: None,
             hushed: false,
             sea: Sea::default(),
             idle: BTreeMap::new(),
@@ -538,6 +529,7 @@ impl Tui {
             git: Git::new(opts.world.clone()),
             sheets: Sheets::default(),
             sessions: BTreeMap::new(),
+            doing: BTreeMap::new(),
             world_root: opts.world,
             bundle,
             world_error: None,
@@ -566,7 +558,6 @@ impl Tui {
             planners: BTreeMap::new(),
             unread: false,
             world: WorldSel::default(),
-            thread: None,
             deck: None,
             answer: None,
             answered: Vec::new(),
@@ -705,7 +696,7 @@ impl Tui {
             "/proposals",
             "Look at the changes to the World that wait for you",
         ));
-        all.push(("/open ", "Open goals, work, history or knowledge"));
+        all.push(("/open ", "Open work, history or knowledge"));
         all
     }
 
@@ -894,7 +885,6 @@ impl Tui {
             if let Some(group) = tail {
                 self.follow(&group);
             }
-            self.reopen_why();
             self.dirty = true;
             if let Some(line) = shows {
                 self.show(&line);
@@ -1001,13 +991,10 @@ impl Tui {
     }
 
     fn follow(&mut self, (day, watch): &(String, Watch)) {
-        let last = self
-            .watches()
-            .into_iter()
-            .find(|g| &g.day == day && g.watch == *watch)
-            .and_then(|g| last_entry(&g));
-        if let Some(i) = last {
-            self.select_item(i);
+        let watches = self.watches();
+        let group = watches.iter().find(|g| &g.day == day && g.watch == *watch);
+        if let Some((g, last)) = group.and_then(|g| Some((g, last_entry(g)?))) {
+            self.select_item(g, last);
         }
     }
 
@@ -1025,7 +1012,6 @@ impl Tui {
         self.notice = None;
         self.hold_pictures();
         let quitting = std::mem::take(&mut self.quitting);
-        let armed = self.armed.take();
         self.opening = None;
         if let Some(wiped) = self.console.wiped.take() {
             match k.code {
@@ -1071,7 +1057,7 @@ impl Tui {
             }
             KeyCode::F(n @ 1..=5) => {
                 self.drive(Did::Cancel);
-                self.go(VIEWS[usize::from(n - 1)]);
+                self.go(KEYS[usize::from(n - 1)]);
             }
             _ if self.connect.is_open() => self.connect_key(k),
             KeyCode::Tab if !self.commands().is_empty() => self.complete(),
@@ -1084,11 +1070,6 @@ impl Tui {
                 }
             }
             KeyCode::Char(_) => {}
-            KeyCode::Enter if armed.is_some() && self.view == View::Deck && !self.typing() => {
-                if let Some(row) = armed.filter(|row| self.deck == Some(*row)) {
-                    self.stop_row(row);
-                }
-            }
             _ if self.typing() => self.box_key(k),
             _ => self.view_key(k),
         }
@@ -1243,7 +1224,6 @@ impl Tui {
         match self.view {
             View::Chat => self.chat_key(k),
             View::World => self.world_key(k),
-            View::Thread => self.thread_key(k),
             View::Deck => self.deck_key(k),
             View::Log => self.log_key(k),
         }
@@ -1916,11 +1896,10 @@ impl Tui {
         if let Some(name) = line.strip_prefix("/open").map(str::trim) {
             self.go(match name {
                 "chat" => View::Chat,
-                "goals" | "thread" => View::Thread,
-                "work" | "deck" => View::Deck,
+                "goals" | "thread" | "work" | "deck" => View::Deck,
                 "history" | "log" => View::Log,
                 "knowledge" | "world" => View::World,
-                _ => return Err("/open goals, work, history or knowledge".into()),
+                _ => return Err("/open work, history or knowledge".into()),
             });
             return Ok(String::new());
         }
@@ -1971,9 +1950,11 @@ impl Tui {
         }
         out.push_str("\nViews (Tab, or F1 to F5)\n");
         for (view, what) in [
-            (View::Thread, "the goals, and the work that serves each"),
-            (View::Deck, "what needs you, and what the crews are doing"),
-            (View::Log, "what happened, and why"),
+            (
+                View::Deck,
+                "your goals, and the work on each: open one to see into it",
+            ),
+            (View::Log, "what happened, day by day"),
             (
                 View::World,
                 "what Theseus knows and believes about the project",
@@ -2070,8 +2051,8 @@ impl Tui {
         if self.snap.task(id).is_none() {
             return Err(format!("there is no {id}"));
         }
-        self.view = View::Thread;
-        self.thread = Some(Node::Task(id));
+        self.view = View::Deck;
+        self.deck_to(DeckKey::Work(id));
         Ok(())
     }
 
@@ -2084,9 +2065,10 @@ impl Tui {
         self.log.watch = Some((e.day().to_owned(), e.watch));
         self.log.entry = Some(LogKey::Entry(id));
         self.log.cite = cite;
-        self.log.open = Some((id, cite));
-        self.log.scroll = 0;
-        self.reopen_why();
+        let at = self.snap.log.iter().position(|e| e.id == id);
+        if let Some(i) = at {
+            self.open_entry(i);
+        }
     }
 
     // ── Models ──────────────────────────────────────────────────────────────────
@@ -2285,6 +2267,11 @@ impl Tui {
         let key = self.world.at.as_ref();
         rows.iter()
             .position(|r| Some(&world_key(r)) == key)
+            // else on the first that is no heading
+            .or_else(|| {
+                rows.iter()
+                    .position(|r| matches!(r, WorldRow::Concept { .. }))
+            })
             .unwrap_or(0)
     }
 
@@ -2303,89 +2290,26 @@ impl Tui {
             .collect()
     }
 
-    pub(crate) fn selected_concept(&self) -> Option<String> {
-        let rows = self.world_rows();
-        match rows.get(self.world_index(&rows))? {
-            WorldRow::Concept { id } => Some(id.clone()),
-            WorldRow::Group { .. } => None,
-        }
-    }
-
     fn world_key(&mut self, k: KeyEvent) {
+        if k.code == KeyCode::Esc {
+            return self.go(View::Chat);
+        }
         let rows = self.world_rows();
         if rows.is_empty() {
             return;
         }
         let i = self.world_index(&rows);
-        if k.code == KeyCode::PageDown
-            && let WorldRow::Concept { id } = &rows[i]
-        {
-            return self.read_concept(id.clone());
-        }
-        if let Some(r) = self.world.rel {
-            let rels = self
-                .selected_concept()
-                .map(|id| self.relations(&id))
-                .unwrap_or_default();
-            match k.code {
-                KeyCode::Up => self.world.rel = Some(r.saturating_sub(1)),
-                KeyCode::Down => {
-                    self.world.rel = Some((r + 1).min(rels.len().saturating_sub(1)));
-                }
-                KeyCode::Esc | KeyCode::Left => self.world.rel = None,
-                KeyCode::Enter | KeyCode::Right => match rels.get(r) {
-                    Some((_, to, _)) if self.bundle.read(to).is_some() => {
-                        let to = to.clone();
-                        if let Some(from) = self.selected_concept() {
-                            self.world.back.push(from);
-                        }
-                        self.go_to_concept(&to);
-                    }
-                    Some((_, to, _)) => {
-                        self.notice = Some((
-                            format!("{to} is not in this World: nothing to follow"),
-                            false,
-                        ));
-                    }
-                    None => {}
-                },
-                KeyCode::Backspace => self.world_back(),
-                _ => {}
-            }
-            return;
-        }
-        match k.code {
-            KeyCode::Up => self.world.at = Some(world_key(&rows[i.saturating_sub(1)])),
-            KeyCode::Down => self.world.at = Some(world_key(&rows[(i + 1).min(rows.len() - 1)])),
-            KeyCode::Enter | KeyCode::Right => match &rows[i] {
+        if k.code == KeyCode::Enter {
+            match &rows[i] {
                 WorldRow::Group { ty, .. } => {
                     if !self.world.closed.remove(ty) {
                         self.world.closed.insert(ty.clone());
                     }
                 }
-                WorldRow::Concept { id } => self.enter_relations(id),
-            },
-            KeyCode::Backspace => self.world_back(),
-            KeyCode::Esc => self.go(View::Chat),
-            _ => {}
+                WorldRow::Concept { id } => self.read_concept(id.clone()),
+            }
         }
-    }
-
-    /// Puts the cursor in the relations of the concept `id`, the one selected.
-    pub(crate) fn enter_relations(&mut self, id: &str) {
-        if self.relations(id).is_empty() {
-            let title = self.bundle.read(id).map_or(id, why::title);
-            self.notice = Some((format!("{title} has no relations to follow"), false));
-        } else {
-            self.world.rel = Some(0);
-        }
-    }
-
-    fn world_back(&mut self) {
-        match self.world.back.pop() {
-            Some(id) => self.go_to_concept(&id),
-            None => self.notice = Some(("nothing to go back to".into(), false)),
-        }
+        self.world.at = Some(world_key(&rows[moved(i, k.code, rows.len())]));
     }
 
     pub(crate) fn go_to_concept(&mut self, id: &str) {
@@ -2395,49 +2319,24 @@ impl Tui {
                 .remove(c.ty.as_deref().unwrap_or(model::UNTYPED));
         }
         self.world.at = Some(WorldKey::Concept(id.to_owned()));
-        self.world.rel = None;
-    }
-
-    // ── Thread ──────────────────────────────────────────────────────────────────
-
-    fn thread_key(&mut self, k: KeyEvent) {
-        if k.code == KeyCode::Esc {
-            return self.go(View::Chat);
-        }
-        let rows = model::thread_rows(&self.bundle, &self.snap);
-        if rows.is_empty() {
-            return;
-        }
-        let i = rows
-            .iter()
-            .position(|r| Some(&r.node) == self.thread.as_ref())
-            .unwrap_or(0);
-        let j = match k.code {
-            KeyCode::Up => i.saturating_sub(1),
-            KeyCode::Down => (i + 1).min(rows.len() - 1),
-            KeyCode::PageDown | KeyCode::Enter => {
-                self.thread = Some(rows[i].node.clone());
-                match &rows[i].node {
-                    Node::Goal(id) => self.read_concept(id.clone()),
-                    Node::Task(id) if !self.snap.talks.contains(id) => self.open_work(*id),
-                    Node::Task(id) => self.read_why(Cite::Task(*id)),
-                    Node::Broken => {}
-                }
-                return;
-            }
-            _ => return,
-        };
-        self.thread = Some(rows[j].node.clone());
     }
 
     // ── Deck ────────────────────────────────────────────────────────────────────
 
+    /// What the cursor can be on in Work: what needs you, then the goals and the work under each.
     pub(crate) fn deck_rows(&self) -> Vec<DeckKey> {
         let petitions = self.snap.open_petitions().map(|p| DeckKey::Petition(p.id));
         petitions
             .chain(self.snap.proposals.iter().map(|p| DeckKey::Proposal(p.id)))
-            .chain(self.pieces().iter().map(|p| p.key))
+            .chain(self.work_keys())
             .collect()
+    }
+
+    /// The row of Work under the cursor: the one it was put on, else the first that is no heading.
+    pub(crate) fn deck_at(&self, rows: &[DeckKey]) -> Option<DeckKey> {
+        let heading = |k: &&DeckKey| !matches!(k, DeckKey::Goal(_));
+        let first = || rows.iter().find(heading).or(rows.first()).copied();
+        self.deck.filter(|k| rows.contains(k)).or_else(first)
     }
 
     fn deck_key(&mut self, k: KeyEvent) {
@@ -2448,10 +2347,10 @@ impl Tui {
             return self.go(View::Chat);
         }
         let rows = self.deck_rows();
-        if rows.is_empty() {
+        let Some(here) = self.deck_at(&rows) else {
             return;
-        }
-        let i = rows.iter().position(|r| Some(*r) == self.deck).unwrap_or(0);
+        };
+        let i = rows.iter().position(|r| *r == here).unwrap_or(0);
         // the answer under the cursor belongs to the petition under the cursor
         if self.deck != Some(rows[i]) {
             self.deck_to(rows[i]);
@@ -2461,6 +2360,7 @@ impl Tui {
             DeckKey::Proposal(p) => self
                 .proposal(p)
                 .map_or_else(Vec::new, |p| self.change_choices(p)),
+            DeckKey::Work(task) => self.work_acts(task),
             _ => Vec::new(),
         };
         let at = self
@@ -2480,22 +2380,35 @@ impl Tui {
             }
             (KeyCode::Enter, _) if at.is_some() => match choices[at.unwrap_or(0)].0 {
                 Choice::Change(p, pick) => self.pick_change(p, pick),
-                choice => self.choose_answer(choice),
-            },
-            (KeyCode::Up, _) => self.deck_to(rows[i.saturating_sub(1)]),
-            (KeyCode::Down, _) => self.deck_to(rows[(i + 1).min(rows.len() - 1)]),
-            (code, DeckKey::Proposal(p)) => self.proposal_key(p, code),
-            (KeyCode::PageDown | KeyCode::Enter, DeckKey::Work(task)) => self.open_work(task),
-            (KeyCode::PageDown | KeyCode::Enter, row) => {
-                if let Some(cite) = self.cite_of(row) {
-                    self.read_why(cite);
+                choice => {
+                    if matches!(rows[i], DeckKey::Work(_)) {
+                        self.answer = None;
+                    }
+                    self.do_here(choice);
                 }
+            },
+            (code, DeckKey::Proposal(p)) if reads || code == KeyCode::Enter => {
+                self.proposal_key(p, code);
             }
-            (KeyCode::Right, row) => self.arm(row),
-            _ => {}
+            (KeyCode::Enter, row) => self.open_deck_row(row),
+            (code, _) => self.deck_to(rows[moved(i, code, rows.len())]),
         }
     }
 
+    fn open_deck_row(&mut self, row: DeckKey) {
+        let work = match row {
+            DeckKey::Work(task) => Some(task),
+            DeckKey::Petition(p) => self.snap.work_of(p).map(|t| t.id),
+            _ => None,
+        };
+        if let Some(task) = work {
+            self.open_work(task);
+        } else if let Some(id) = self.goal_of(row) {
+            self.read_concept(id);
+        } else if let Some(cite) = self.cite_of(row) {
+            self.read_why(cite);
+        }
+    }
     pub(crate) fn deck_to(&mut self, key: DeckKey) {
         if self.deck != Some(key) {
             self.deck = Some(key);
@@ -2561,96 +2474,77 @@ impl Tui {
     }
 
     fn log_key(&mut self, k: KeyEvent) {
-        if k.code == KeyCode::Esc && self.log.open.is_none() {
+        if k.code == KeyCode::Esc {
             return self.go(View::Chat);
         }
         let watches = self.watches();
         let Some(w) = self.watch_index(&watches) else {
             return;
         };
-        let group = &watches[w];
-        let Some(item) = self.item_at(group) else {
+        let Some(item) = self.item_at(&watches[w]) else {
             return;
         };
-        let pos = group.items.iter().position(|&i| i == item).unwrap_or(0);
-        let shift_watch = |to: usize| (watches[to].day.clone(), watches[to].watch);
         match k.code {
-            KeyCode::Up => self.select_item(group.items[pos.saturating_sub(1)]),
-            KeyCode::Down => {
-                self.select_item(group.items[(pos + 1).min(group.items.len() - 1)]);
-            }
-            KeyCode::End => {
-                if let Some(&last) = group.items.last() {
-                    self.select_item(last);
+            KeyCode::Left | KeyCode::Right => {
+                if let Item::Entry(e) = item {
+                    let last = self.snap.log[e].cites.len().saturating_sub(1);
+                    self.log.cite = match k.code {
+                        KeyCode::Left => self.log.cite.saturating_sub(1),
+                        _ => (self.log.cite + 1).min(last),
+                    };
                 }
             }
-            KeyCode::Left | KeyCode::Right | KeyCode::Enter => match item {
-                Item::Entry(e) => self.entry_key(k, e),
-                Item::Change(c) if k.code == KeyCode::Enter => {
-                    let commit = self.git.changes[c].commit.clone();
-                    self.log.entry = Some(LogKey::Change(commit.hash.clone()));
-                    self.read_diff(commit, None);
+            KeyCode::Enter => {
+                self.select_item(&watches[w], item);
+                match item {
+                    Item::Entry(e) => self.open_entry(e),
+                    Item::Change(c) => {
+                        let commit = self.git.changes[c].commit.clone();
+                        self.read_diff(commit, None);
+                    }
                 }
-                Item::Change(_) => {}
-            },
-            KeyCode::Esc => {
-                self.log.open = None;
-                self.log.why.clear();
             }
-            KeyCode::PageDown => {
-                self.log.watch = Some(shift_watch((w + 1) % watches.len()));
-                self.log.entry = None;
-                self.log.scroll = 0;
+            // a day further
+            KeyCode::PageUp | KeyCode::PageDown => {
+                let to = match k.code {
+                    KeyCode::PageUp => w.saturating_sub(1),
+                    _ => (w + 1).min(watches.len() - 1),
+                };
+                if to != w
+                    && let Some(&first) = watches[to].items.first()
+                {
+                    self.select_item(&watches[to], first);
+                }
             }
-            KeyCode::PageUp => {
-                self.log.watch = Some(shift_watch((w + watches.len() - 1) % watches.len()));
-                self.log.entry = None;
-                self.log.scroll = 0;
+            code => {
+                let all = || {
+                    watches
+                        .iter()
+                        .flat_map(|g| g.items.iter().map(move |i| (g, *i)))
+                };
+                let at = all().position(|(_, i)| i == item).unwrap_or(0);
+                if let Some((g, to)) = all().nth(moved(at, code, all().count())) {
+                    self.select_item(g, to);
+                }
             }
-            _ => {}
         }
     }
 
-    /// A key for the logbook entry under the cursor: its citations, and why.
-    fn entry_key(&mut self, k: KeyEvent, i: usize) {
+    /// Why the entry `i` says what it says: what the citation under the cursor leads to.
+    fn open_entry(&mut self, i: usize) {
         let entry = &self.snap.log[i];
         let last = entry.cites.len().saturating_sub(1);
-        match k.code {
-            KeyCode::Left => self.log.cite = self.log.cite.saturating_sub(1),
-            KeyCode::Right => self.log.cite = (self.log.cite + 1).min(last),
-            KeyCode::Enter => {
-                let here = (entry.id, self.log.cite.min(last));
-                if self.log.open == Some(here) {
-                    self.log.open = None;
-                    self.log.why.clear();
-                } else {
-                    self.log.entry = Some(LogKey::Entry(entry.id));
-                    self.log.open = Some(here);
-                    self.reopen_why();
-                }
-            }
-            _ => {}
+        let cite = entry.cites.get(self.log.cite.min(last)).cloned();
+        self.read_why(cite.unwrap_or(Cite::Ref(Ref::Log(entry.id))));
+    }
+
+    pub(crate) fn select_item(&mut self, group: &WatchGroup, item: Item) {
+        let key = Some(self.log_key_of(item));
+        if self.log.entry != key {
+            self.log.cite = 0;
         }
-    }
-
-    fn select_item(&mut self, item: Item) {
-        self.log.entry = Some(self.log_key_of(item));
-        self.log.cite = 0;
-    }
-
-    /// Recomputes the open why chain against the current ledger and Canon.
-    fn reopen_why(&mut self) {
-        let Some((id, n)) = self.log.open else { return };
-        let cite: Option<Cite> = self
-            .snap
-            .log
-            .iter()
-            .find(|e| e.id == id)
-            .and_then(|e| e.cites.get(n).cloned());
-        self.log.why = match cite {
-            Some(c) => why::chain(self.reader.conn(), &self.bundle, &c),
-            None => Vec::new(),
-        };
+        self.log.watch = Some((group.day.clone(), group.watch));
+        self.log.entry = key;
     }
 }
 
@@ -2658,6 +2552,23 @@ impl Tui {
 fn last_entry(g: &WatchGroup) -> Option<Item> {
     let entry = |i: &&Item| matches!(i, Item::Entry(_));
     g.items.iter().rev().find(entry).copied()
+}
+
+/// How far PgUp and PgDn go in a list.
+const PAGE: usize = 10;
+
+/// Where a key takes the cursor of a list of `n` rows from its row `i`.
+fn moved(i: usize, code: KeyCode, n: usize) -> usize {
+    match code {
+        KeyCode::Up => i.saturating_sub(1),
+        KeyCode::Down => i + 1,
+        KeyCode::PageUp => i.saturating_sub(PAGE),
+        KeyCode::PageDown => i + PAGE,
+        KeyCode::Home => 0,
+        KeyCode::End => n,
+        _ => i,
+    }
+    .min(n.saturating_sub(1))
 }
 
 pub(crate) fn world_key(r: &WorldRow) -> WorldKey {

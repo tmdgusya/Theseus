@@ -104,7 +104,7 @@ journaled. You may call only the host functions declared below.
   something is kept or remembered only when a note says so.
 - The notes and these instructions name things in the ship's own words. With the sovereign use \
   everyday ones: the project, a goal, a task, what waits for them, the reason, the logbook, and the \
-  views Goals, Work, History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
+  views Work (the goals, and the work on each), History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
   or an id like task/4, unless they said it first.
 - A picture they send stands in their message after its tag, like [Image 1: error.png]. The crew \
   of a Task you offer is given the latest pictures you were shown; still put in the Task what \

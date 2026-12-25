@@ -13,8 +13,6 @@ use crate::reader::Entry;
 
 /// Most rows a card takes: the pane has the whole of it.
 const CARD: usize = 3;
-/// Below this width a change is not read beside the cards but on a page of its own.
-const BESIDE: u16 = 90;
 
 impl Tui {
     /// `Add “Pears”`, `Change “Be tidy”`, `Retire “Old rule”`.
@@ -95,13 +93,8 @@ impl Tui {
                 span("⚑ ", s.red)
             };
             let mut lines = wrap(&text, w.saturating_sub(3));
-            let most = if self.proposals.page.get() {
-                CARD - 1
-            } else {
-                CARD
-            };
-            if lines.len() > most {
-                lines.truncate(most);
+            if lines.len() > CARD {
+                lines.truncate(CARD);
                 let last = lines.pop().unwrap_or_default();
                 lines.push(fit(&format!("{last} …"), w.saturating_sub(3)));
             }
@@ -195,7 +188,7 @@ impl Tui {
         rows
     }
 
-    /// On a narrow screen an opened proposal takes the whole view, its choices on the last row.
+    /// An opened proposal takes the whole view, its choices on the last row.
     /// Whether this one did.
     pub(super) fn proposal_page(
         &self,
@@ -204,13 +197,11 @@ impl Tui {
         sel: Option<DeckKey>,
         s: Sty,
     ) -> bool {
-        let narrow = area.width < BESIDE;
-        self.proposals.page.set(narrow);
         let open = match sel {
             Some(DeckKey::Proposal(id)) => self.proposal(id),
             _ => None,
         };
-        let Some(p) = open.filter(|p| narrow && self.proposals.read == Some(p.id)) else {
+        let Some(p) = open.filter(|p| self.proposals.read == Some(p.id)) else {
             return false;
         };
         if area.width < 4 || area.height < 2 {
@@ -426,9 +417,6 @@ impl Tui {
         }
         if !read && picked.is_none() {
             out.extend(pairs(&[("↑↓", "move")]));
-            if rows > height && !self.proposals.page.get() {
-                out.extend(pairs(&[("PgUp PgDn", "read")]));
-            }
         }
         if rejecting || picked.is_some() {
             out.extend(pairs(&[("Esc", "leave it")]));

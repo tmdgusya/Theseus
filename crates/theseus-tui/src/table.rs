@@ -123,7 +123,7 @@ mod tests {
     fn twice_the_tasks_are_no_more_than_about_twice_the_looks() {
         let dir = tempfile::tempdir().unwrap();
         let (mut small, mut large) = (ship(dir.path(), 500), ship(dir.path(), 1000));
-        for view in [View::Chat, View::Thread, View::Deck, View::Log, View::World] {
+        for view in [View::Chat, View::Deck, View::Log, View::World] {
             for code in [KeyCode::Down, KeyCode::Up, KeyCode::Char('x')] {
                 let count = |tui: &mut Tui| {
                     let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();

@@ -400,6 +400,13 @@ impl Tui {
         let Some(conn) = self.reader.conn() else {
             return;
         };
+        let runs = |e: &&reader::Exec| e.status == Status::Running;
+        self.doing = (self.snap.execs.iter().filter(runs))
+            .filter_map(|e| {
+                let task = self.snap.exec_task.get(&e.id)?;
+                Some((*task, steps::read(conn, e.id).ok()?.now?))
+            })
+            .collect();
         for session in self.sessions.values_mut() {
             if let Err(e) = session.update(conn) {
                 self.notice = Some((format!("it cannot be read: {e}"), true));
@@ -407,8 +414,8 @@ impl Tui {
         }
     }
 
-    /// What can be done with the work `task`, the first thing first.
-    pub(crate) fn work_choices(&self, task: TaskId) -> Vec<(Choice, String)> {
+    /// What can be done now about how the work `task` stands.
+    pub(crate) fn work_acts(&self, task: TaskId) -> Vec<(Choice, String)> {
         let mut out: Vec<(Choice, String)> = Vec::new();
         let mut put = |c: Choice, word: &str| out.push((c, word.to_owned()));
         let Some(t) = self.snap.task(task) else {
@@ -451,6 +458,13 @@ impl Tui {
             }
             _ => {}
         }
+        out
+    }
+
+    /// The same with what there is to read, and what it asks, the first thing first.
+    pub(crate) fn work_choices(&self, task: TaskId) -> Vec<(Choice, String)> {
+        let mut out = self.work_acts(task);
+        let mut put = |c: Choice, word: &str| out.push((c, word.to_owned()));
         if self
             .sessions
             .get(&task)
@@ -608,7 +622,7 @@ impl Tui {
     }
 
     /// Does what was picked, and stays on the page.
-    fn do_here(&mut self, choice: Choice) {
+    pub(crate) fn do_here(&mut self, choice: Choice) {
         let reply = match choice {
             Choice::Changes(task) => match self.changes_page(task) {
                 Ok(Some(page)) => return self.open_page(page),

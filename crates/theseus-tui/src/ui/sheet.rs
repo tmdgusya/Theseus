@@ -266,11 +266,17 @@ impl Tui {
             _ if longer => pairs(&[("↑↓ PgUp PgDn", "scroll")]),
             _ => Vec::new(),
         });
-        if let Page::Concept(id) = &sheet.page
-            && self.view == View::World
-            && !self.relations(id).is_empty()
-        {
-            out.extend(pairs(&[("Enter", "relations")]));
+        if let Page::Concept { id, rel } = &sheet.page {
+            if rel.is_some() {
+                return Some(pairs(&[
+                    ("Enter", "open"),
+                    ("←→", "choose"),
+                    ("Esc", "leave it"),
+                ]));
+            }
+            if !self.relations(id).is_empty() {
+                out.extend(pairs(&[("→", "what it goes with")]));
+            }
         }
         Some(out)
     }
@@ -289,7 +295,7 @@ impl Tui {
         let (head, rows) = match &sheet.page {
             // it is drawn in `ui/session.rs`
             Page::Work(_) => return,
-            Page::Concept(id) => self.concept_page(id, w, s),
+            Page::Concept { id, rel } => self.concept_page(id, *rel, w, s),
             Page::History { id, commits, at } => {
                 let c = self.bundle.read(id.as_str());
                 let title = c.map_or(id.as_str(), why::title);
@@ -335,7 +341,11 @@ impl Tui {
                 let mut head = flow(&[(clean(&about), s.bold)], &[], &[], w);
                 head.truncate(3);
                 head.push(Line::from(span(format!("Why · {cite}"), s.dim)));
-                let rows = why_rows(&why::chain(conn, &self.bundle, cite), "", w, s);
+                let mut rows = why_rows(&why::chain(conn, &self.bundle, cite), "", w, s);
+                if let Cite::Task(task) = cite {
+                    rows.push(Line::default());
+                    rows.extend(self.ran_for(*task, w, s));
+                }
                 (head, plain(rows))
             }
             Page::Changes { task, seen } => {
@@ -413,7 +423,13 @@ impl Tui {
     }
 
     /// A concept, whole: what it is, how far it is when it is a goal, and its text.
-    fn concept_page(&self, id: &str, w: usize, s: Sty) -> (Vec<Line<'static>>, Vec<Row>) {
+    fn concept_page(
+        &self,
+        id: &str,
+        rel: Option<usize>,
+        w: usize,
+        s: Sty,
+    ) -> (Vec<Line<'static>>, Vec<Row>) {
         let Some(c) = self.bundle.read(id) else {
             let said = format!("{id} is not in this World any more");
             return (vec![Line::from(span(said, s.base))], Vec::new());
@@ -439,12 +455,37 @@ impl Tui {
             rows.extend(standing);
             rows.push(Line::default());
         }
+        // only a goal has to lead to what the project is for; for anything else no way is no alarm
+        let reaches = |w: theseus_canon::Why| w.end == theseus_canon::ThreadEnd::Vision;
+        if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
+            rows.push(Line::from(span("What it is for", s.dim)));
+            rows.extend(why_rows(&why::concept(&self.bundle, id), "  ", w, s));
+            rows.push(Line::default());
+        }
         let text = concept_text(c, w, s);
         if text.is_empty() {
             rows.push(Line::from(span("Nothing more is written here.", s.dim)));
         }
         rows.extend(text);
-        (head, plain(rows))
+        let mut rows = plain(rows);
+        let with = self.relations(id);
+        if !with.is_empty() {
+            rows.push((Line::default(), false));
+            rows.push((Line::from(span("What it goes with", s.dim)), false));
+        }
+        for (i, (kind, other, outgoing)) in with.iter().enumerate() {
+            let arrow = if *outgoing { "→" } else { "←" };
+            let mut line = vec![span(format!("  {arrow} {kind:<13} "), s.dim)];
+            match self.bundle.read(other) {
+                Some(t) => {
+                    line.push(span(format!("{} ", why::kind(t)), s.dim));
+                    line.push(span(why::title(t).to_owned(), s.base));
+                }
+                None => line.push(span(format!("✗ {other} (missing)"), s.red)),
+            }
+            rows.push((clip(line, w), rel == Some(i)));
+        }
+        (head, rows)
     }
 
     fn commit_rows(
