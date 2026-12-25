@@ -8,6 +8,8 @@
 //!   failed one's transcript on a new branch.
 //! - [`dispatch`] is the swarm: proposed Tasks whose dependencies are done go to crew runs, at
 //!   most `max` at once, under an autonomy level that says when to ask the sovereign first.
+//! - [`talk`] is the conversation: replies to the sovereign, and the Tasks offered in them, which
+//!   sail only once the sovereign starts them (`spec/Conversation.tla`).
 //! - [`settle`] rolls a Task's status up from its own report and its children's, and says when
 //!   the last Task of a Voyage finished.
 //! - Every crew run carries the rigging in force for its role ([`theseus_night::rigging`]): its
@@ -22,6 +24,7 @@ mod dispatch;
 mod model;
 mod role;
 mod sail;
+pub mod talk;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -36,8 +39,9 @@ use theseus_loop::{Exit, LoopEvent};
 
 pub use dispatch::{DispatchOptions, Tally, dispatch};
 pub use model::{Resolved, canonical_spec, resolve};
-pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL};
+pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
 pub use sail::{Order, model_alias, rollup, sail, settle, start};
+pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure(pub String);
@@ -107,6 +111,8 @@ pub struct Setup {
     pub observer: Observer,
     /// The keeper of the ship in this process, if one keeps it here.
     pub harbor: Option<Arc<dyn Harbor>>,
+    /// Cancelling it aborts every run driven with this setup.
+    pub cancel: CancellationToken,
 }
 
 impl Setup {

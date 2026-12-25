@@ -23,10 +23,17 @@ pub const UNIVERSAL: [&str; 5] = [
 /// The role a Task gets when it names none and no keyword matches.
 pub const DEFAULT_ROLE: &str = "shipwright";
 
+/// The role that answers the sovereign in a conversation ([`crate::talk`]).
+pub const VOICE: &str = "theseus";
+
+/// What [`VOICE`] may never be granted: a conversation does no work, and waits on no petition
+/// that would hold up every message after it.
+const NOT_IN_TALK: [&str; 5] = ["sh", "fs.write", "fs.edit", "memo.set", "petition.ask"];
+
 /// Names no World may give a role: the sovereign's signature, and the dispatcher's own gates.
 const RESERVED: [&str; 2] = ["captain", "dispatcher"];
 
-const BUILTIN: [(&str, &str); 8] = [
+const BUILTIN: [(&str, &str); 9] = [
     ("auditor", include_str!("../roles/auditor.md")),
     ("cartographer", include_str!("../roles/cartographer.md")),
     ("crew", include_str!("../roles/crew.md")),
@@ -35,6 +42,7 @@ const BUILTIN: [(&str, &str); 8] = [
     ("navigator", include_str!("../roles/navigator.md")),
     ("scout", include_str!("../roles/scout.md")),
     ("shipwright", include_str!("../roles/shipwright.md")),
+    (VOICE, include_str!("../roles/theseus.md")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -312,6 +320,17 @@ impl Crew {
                 Some(builtin) => builtin.overlay(id, doc)?,
                 None => Role::new(name, id, doc)?,
             };
+            if name == VOICE
+                && let Some(work) = role
+                    .grant
+                    .functions()
+                    .iter()
+                    .find(|f| NOT_IN_TALK.contains(f))
+            {
+                return Err(Failure(format!(
+                    "{id}: a conversation does no work, so {VOICE} cannot be granted `{work}`; it offers Tasks to roles that have it"
+                )));
+            }
             crew.roles.insert(name.to_owned(), role);
         }
         Ok(crew)

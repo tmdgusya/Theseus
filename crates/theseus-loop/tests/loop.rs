@@ -444,3 +444,37 @@ async fn a_provider_error_ends_the_loop_and_the_failed_turn_is_not_recorded() {
     ));
     assert_eq!(kinds(&transcript), ["user", "end"]);
 }
+
+#[tokio::test]
+async fn what_was_said_before_goes_ahead_of_the_transcript_and_costs_no_turns() {
+    let mock = MockApi::new([MockTurn::new().text("Two.")]);
+    let mut config = Config::new("You are a test.", "");
+    config.history = vec![Message::user("one?"), Message::user("two?")];
+    config.max_turns = 1;
+    let client = Client::new().with(mock.clone());
+    let mut agent = Agent::new(client, MockApi::model(), config);
+    let mut transcript = Vec::new();
+    let out = agent
+        .run(&mut transcript, &mut Fake::default(), "three?")
+        .await
+        .unwrap();
+    assert_eq!(out.exit, Exit::Ended(StopReason::Stop));
+    let asked = &mock.requests()[0].messages;
+    let words = ["one?", "two?", "three?"].map(Message::user);
+    assert_eq!(asked.as_slice(), words);
+    assert_eq!(transcript.len(), 3, "only this run's: prompt, answer, end");
+}
+
+#[tokio::test]
+async fn a_token_handed_out_before_aborts_the_loop() {
+    let mock = MockApi::new([MockTurn::new().text("late")]);
+    let mut agent = agent(&mock);
+    let token = CancellationToken::new();
+    agent.cancel_with(token.clone());
+    token.cancel();
+    let out = agent
+        .run(&mut Vec::new(), &mut Fake::default(), "hi")
+        .await
+        .unwrap();
+    assert_eq!(out.exit, Exit::Ended(StopReason::Aborted));
+}

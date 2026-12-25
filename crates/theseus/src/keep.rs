@@ -225,6 +225,8 @@ pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<String>), String> {
 /// A keeper at work on a thread of this process.
 pub struct Kept {
     pub handle: KeeperHandle,
+    /// What the keeper goes without, and why.
+    pub notes: Vec<String>,
     /// What the keeper has to say, oldest first, until someone hears it.
     news: Arc<Mutex<Vec<Reply>>>,
     _helm: Helm,
@@ -278,7 +280,6 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
     let (handle, notes) = rx
         .recv()
         .map_err(|_| "the keeper's thread died".to_string())??;
-    lock(&news).extend(notes.into_iter().map(Ok));
     let orders = handle.clone();
     let db = ship.db.clone();
     let heard = news.clone();
@@ -315,6 +316,7 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
         .map_err(|e| e.to_string())?;
     Ok(Kept {
         handle,
+        notes,
         news,
         _helm: helm,
     })

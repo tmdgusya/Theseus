@@ -18,11 +18,13 @@ use std::time::{Duration, Instant};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
-use theseus_crew::{Crew, DispatchOptions, Observer, Order, Setup, Signal};
+use theseus_crew::talk::{self, Talker};
+use theseus_crew::{CancellationToken, Crew, DispatchOptions, Observer, Order, Setup, Signal};
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq, Status,
+    TaskId,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
@@ -101,6 +103,33 @@ enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Say something to Theseus and print its answer. Work it offers waits for `theseus start`.
+    Say {
+        text: String,
+        /// Begin a new conversation instead of going on with the last one.
+        #[arg(long)]
+        new: bool,
+        /// One model for the answer, with no fallback, as for `theseus run`. Default: the models
+        /// of the `theseus` role.
+        #[arg(long)]
+        model: Option<String>,
+        #[command(flatten)]
+        models: Models,
+        #[command(flatten)]
+        output: Output,
+    },
+    /// Start a Task that Theseus offered in the conversation, and work it to its end.
+    Start {
+        /// task/N
+        task: String,
+        /// One model for the run, with no fallback. Default: the role's models.
+        #[arg(long)]
+        model: Option<String>,
+        #[command(flatten)]
+        models: Models,
+        #[command(flatten)]
+        output: Output,
+    },
     /// Send proposed Tasks whose dependencies are done to crews of their roles, several at once.
     Dispatch {
         /// Crews at sea at once.
@@ -126,7 +155,7 @@ enum Command {
         #[arg(long, default_value = "waking")]
         origin: Origin,
     },
-    /// Continue every run that has not ended (falling back to the next model where a provider
+    /// Answer every message still waiting, continue every run that has not ended (falling back to the next model where a provider
     /// failed), and rerun every lone execution that crashed or whose petition has been answered.
     Resume {
         #[command(flatten)]
@@ -220,13 +249,13 @@ struct TuiArgs {
     /// aegean, labyrinth, minotaur, ariadne or athena.
     #[arg(long)]
     palette: Option<Palette>,
-    /// How the departure splash draws the scene: braille, block, ascii or silhouette.
+    /// How the opening screen draws the ship: braille, block, ascii or silhouette.
     #[arg(long)]
     renderer: Option<Renderer>,
     /// A still picture: no waves, stars or oars moving.
     #[arg(long)]
     no_motion: bool,
-    /// Open on the views, without the departure splash.
+    /// Open at once, without the thread running from the ship to the box.
     #[arg(long)]
     no_splash: bool,
 }
@@ -359,6 +388,7 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         planks,
         observer,
         harbor: None,
+        cancel: CancellationToken::new(),
     }
 }
 
@@ -401,7 +431,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     };
     let json_out = matches!(
         &command,
-        Command::Run { output, .. } | Command::Resume { output, .. } | Command::Dispatch { output, .. }
+        Command::Run { output, .. } | Command::Say { output, .. } | Command::Start { output, .. } | Command::Resume { output, .. } | Command::Dispatch { output, .. }
             if output.json
     );
     let sink: Shared = Arc::new(Mutex::new(Sink {
@@ -437,6 +467,64 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let (task, exit) = runtime.block_on(theseus_crew::start(&setup, &cli.world, order))?;
             if show == Show::Run {
                 print::run_exit(&Ledger::open(&cli.db)?, task, &exit);
+            }
+            Ok(exit_code(&exit))
+        }
+        Command::Say {
+            text,
+            new,
+            model,
+            models,
+            output,
+        } => {
+            let show = output.show(false);
+            let setup = setup(&cli.db, models, observer(&sink, Show::Nothing));
+            let model = model.as_deref();
+            talk::ready(&setup, &cli.world, model)?;
+            let conversation = if new {
+                talk::open(&setup, &cli.world)?
+            } else {
+                talk::conversation(&setup, &cli.world)?
+            };
+            let ledger = Ledger::open(&cli.db)?;
+            let said = ledger.say(conversation, &text, None)?;
+            answer_waiting(&runtime, &setup, &cli.world, conversation, model)?;
+            let message = ledger
+                .talk(conversation)?
+                .into_iter()
+                .find(|m| m.id == said)
+                .ok_or("the message is not in the ledger")?;
+            let run = message.reply.ok_or("the message was not taken up")?;
+            let exit = Exit::Ended(serde_json::from_value(
+                ledger
+                    .run(ledger.last_attempt(run)?)?
+                    .stop
+                    .ok_or("the answer did not end")?,
+            )?);
+            if show == Show::Run {
+                print!("{}", print::reply(&ledger, &message, &exit)?);
+            }
+            Ok(exit_code(&exit))
+        }
+        Command::Start {
+            task,
+            model,
+            models,
+            output,
+        } => {
+            let id = TaskId(
+                task.strip_prefix("task/")
+                    .unwrap_or(&task)
+                    .parse()
+                    .map_err(|_| format!("not a Task: {task:?}"))?,
+            );
+            let show = output.show(false);
+            let setup = setup(&cli.db, models, observer(&sink, show));
+            talk::start_offer(&setup, &cli.world, id, model.as_deref())?;
+            let exit =
+                runtime.block_on(talk::sail_offer(&setup, &cli.world, id, model.as_deref()))?;
+            if show == Show::Run {
+                print::run_exit(&Ledger::open(&cli.db)?, id, &exit);
             }
             Ok(exit_code(&exit))
         }
@@ -517,8 +605,20 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let show = output.show(false);
             let setup = setup(&cli.db, models, observer(&sink, show));
             let mut code = ExitCode::SUCCESS;
+            for conversation in talk::unfinished(&ledger)? {
+                answer_waiting(&runtime, &setup, &cli.world, conversation, None)?;
+            }
+            for task in talk::left_ashore(&setup)? {
+                let exit = runtime.block_on(talk::sail_offer(&setup, &cli.world, task, None))?;
+                if show == Show::Run {
+                    print::run_exit(&ledger, task, &exit);
+                }
+            }
             for run in ledger.open_runs()? {
                 let task = ledger.run(run)?.task;
+                if ledger.is_conversation(task)? {
+                    continue; // another process is answering
+                }
                 let exit = runtime.block_on(theseus_crew::sail(&setup, task))?;
                 theseus_crew::settle(&setup, &ledger, task)?;
                 if show == Show::Run {
@@ -681,7 +781,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     autonomy: args.autonomy,
                 },
             )
-            .keep(ship, keeping);
+            .keep(ship, keeping)
+            .take_up();
             let aboard = helm.aboard();
             let mut opts = TuiOptions::new(&cli.db, &cli.world, Box::new(helm));
             opts.palette = args.palette.unwrap_or(opts.palette);
@@ -698,6 +799,22 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// Answers everything that waits in `conversation`, in order.
+fn answer_waiting(
+    runtime: &tokio::runtime::Runtime,
+    setup: &Setup,
+    world: &Path,
+    conversation: TaskId,
+    model: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let talker = Talker::take(setup)?;
+    while runtime
+        .block_on(talker.next(setup, world, conversation, model))?
+        .is_some()
+    {}
+    Ok(())
 }
 
 /// `theseus watch`: a dispatch round every `every`, saying what it did when it did something,
