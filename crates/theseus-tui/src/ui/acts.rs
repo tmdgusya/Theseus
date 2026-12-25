@@ -47,7 +47,14 @@ impl Tui {
                         }
                         block(out, span("◇", s.red), &title, s.bold, w, s);
                         let known = format!("{} · {}", only.note, only.line);
-                        note(out, known.trim_start_matches(" · "), s.dim);
+                        if only.note.is_empty() || width(&known) > w {
+                            if !only.note.is_empty() {
+                                note(out, &only.note, s.dim);
+                            }
+                            out.push(dim(&only.line));
+                        } else {
+                            note(out, &known, s.dim);
+                        }
                         let row = [
                             (Choice::Do(a.id, 0), only.button.as_str()),
                             (Choice::NotNow(a.id), "Not now"),
@@ -69,6 +76,9 @@ impl Tui {
                         out.push(self.choice_row(&[(Choice::NotNow(a.id), "Not now")], s));
                     }
                 }
+            }
+            State::Passed if a.look => {
+                out.push(Said::new(span("◇", s.dim), span(fit(&title, w), s.dim)));
             }
             State::Passed => gone(out, &title, "you were offered something else since"),
             State::Declined => gone(

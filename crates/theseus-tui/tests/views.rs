@@ -15,8 +15,8 @@ use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
 use theseus_ledger::{
     ActOption, Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution,
-    NewLogEntry, NewRun, NewTask, OfferId, Origin, PetitionId, PlankSet, Ref, RunId, TaskId,
-    TaskStatus,
+    NewLogEntry, NewRun, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet, Ref, RunId,
+    TaskId, TaskStatus,
 };
 use theseus_tui::{Bridge, ColorMode, Reply, Speaking, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
@@ -1761,4 +1761,36 @@ fn work_offered_stays_beside_the_box_while_the_talk_goes_on() {
     h.press(KeyCode::Left);
     h.press(KeyCode::Enter);
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
+}
+
+#[test]
+fn of_a_plan_only_the_step_that_can_start_has_a_button() {
+    let mut h = opened(120, 60);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("tidy it all"), "In six steps.");
+    let mut after = Vec::new();
+    for n in 1..=6 {
+        let e = talk
+            .l
+            .create_call_execution(run, &format!("c{n}"), &script())
+            .unwrap();
+        let step = NewTask {
+            title: format!("Step {n}"),
+            serves: "goals/voyage-hygiene.md".into(),
+            status: TaskStatus::Proposed,
+            parent: Some(talk.id),
+            created_by: Some((e, 1)),
+        };
+        let orders = Orders {
+            after: after.clone(),
+            ..Orders::default()
+        };
+        after = vec![talk.l.create_task_with(&step, &orders).unwrap()];
+    }
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
+    assert!(row_of(&s, " Start it ") < row_of(&s, "comes after “Step 1”"));
+    assert!(s.contains("comes after “Step 5”"), "{s}");
 }
