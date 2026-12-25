@@ -15,6 +15,7 @@ use ratatui_image::Image;
 use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 
 use super::md::{self, Link};
+use super::models::{MEND, unreadable};
 use super::*;
 use theseus_ledger::{Attachment, Mode, TaskId, TaskStatus};
 
@@ -547,6 +548,8 @@ impl Tui {
             }
         } else if let Some(why) = &self.adrift {
             out.extend(lines(why, s.red));
+        } else if self.unread().is_some() {
+            // said below, whatever else there is to say
         } else if self.no_model() {
             let text = "I need a model to think with. Press Enter to connect one.";
             out.extend(lines(text, s.base));
@@ -566,6 +569,10 @@ impl Tui {
                 "Ask me anything, or say what you want done. Work starts when you say so."
             };
             out.extend(lines(text, s.dim));
+        }
+        if let Some(why) = self.unread() {
+            out.extend(lines(&unreadable(why), s.red));
+            out.extend(lines(MEND, s.dim));
         }
         out
     }
@@ -1275,6 +1282,9 @@ impl Tui {
             }
             Prompt::Say if self.first_goal.is_none() && self.is_blank() => {
                 "Type your first goal".to_owned()
+            }
+            Prompt::Say if self.unread().is_some() && self.blocked().is_some() => {
+                "I can't read models.toml · /models says why".to_owned()
             }
             Prompt::Say if self.blocked().is_some() => {
                 let how = match self.view {

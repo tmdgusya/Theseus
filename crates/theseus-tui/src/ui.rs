@@ -1535,7 +1535,7 @@ impl Tui {
             }
             View::Chat if self.at_home() => {
                 let enter = match self.blocked() {
-                    Some(_) if self.example.is_none() => "connect a model",
+                    Some(_) if self.example.is_none() => self.connects(),
                     _ => "send",
                 };
                 pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
@@ -1558,7 +1558,7 @@ impl Tui {
                     }
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
                     None if self.speaking.is_some() => pairs(&[("Esc", "stop")]),
-                    None if self.blocked().is_some() => pairs(&[("Enter", "connect a model")]),
+                    None if self.blocked().is_some() => pairs(&[("Enter", self.connects())]),
                     None => pairs(&[("Enter", "send")]),
                 };
                 // the most useful first: a narrow footer drops the last

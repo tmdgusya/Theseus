@@ -2243,7 +2243,6 @@ fn a_result_offers_why_and_what_waits_still_comes_first() {
     assert!(s.contains("The work is done: in order"), "{s}");
     assert!(h.sent.sent.borrow().is_empty(), "it only shows");
     h.press(KeyCode::Esc);
-    h.press(KeyCode::Esc);
     assert_eq!(h.tui.view(), View::Chat);
 
     let run = talk.answer(talk.say("And the pears"), "I can.");
@@ -4450,6 +4449,7 @@ fn roster() -> Roster {
         ],
         only: None,
         blocked: Some(NO_MODEL.into()),
+        unread: None,
     }
 }
 
@@ -4802,6 +4802,60 @@ fn a_key_never_shows_in_debug_output() {
     let key = Hidden::new("sk-1");
     assert!(!format!("{key:?}").contains("sk-1"));
     assert_eq!(key.expose(), "sk-1");
+}
+
+/// A mistake in the file of models is no missing model: the bridge says where it is, offers no
+/// choice that could not be kept, and goes on by itself once it is mended.
+#[test]
+fn a_file_of_models_that_cannot_be_read_is_named_with_its_line() {
+    let why =
+        "/home/me/.config/theseus/models.toml, line 9: invalid type: sequence, expected a string";
+    for blocked in [Some(NO_MODEL.to_owned()), None] {
+        for (w, ht) in [(40, 14), (80, 24), (200, 60)] {
+            let broken = Roster {
+                aliases: roster().aliases,
+                blocked: blocked.clone(),
+                unread: Some(why.into()),
+                ..Roster::default()
+            };
+            let mut h = knows(w, ht, broken);
+            let says = |h: &mut Harness| {
+                let s = h.screen();
+                // a long path is broken where the line ends
+                let run: String = s
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && *c != '│')
+                    .collect();
+                let why: String = why.split_whitespace().collect();
+                assert!(run.contains(&format!("✗Ican'tread{why}")), "{w}x{ht}:\n{s}");
+                assert!(run.contains("Menditthere"), "{w}x{ht}:\n{s}");
+                for wrong in [
+                    "to connect one",
+                    "Connect a model",
+                    "connect a model",
+                    "Nothing",
+                ] {
+                    assert!(!s.contains(wrong), "{w}x{ht}: {wrong}\n{s}");
+                }
+            };
+            says(&mut h);
+            h.keys("/models");
+            h.press(KeyCode::Enter);
+            says(&mut h);
+            for _ in 0..3 {
+                h.press(KeyCode::Enter);
+            }
+            says(&mut h);
+            assert!(h.sent.sent.borrow().is_empty(), "nothing is chosen or kept");
+            *h.sent.roster.borrow_mut() = Some(roster());
+            h.tui.refresh();
+            let s = h.screen();
+            assert!(
+                !s.contains("can't read") && s.contains("deep"),
+                "{w}x{ht}:\n{s}"
+            );
+        }
+    }
 }
 
 #[test]

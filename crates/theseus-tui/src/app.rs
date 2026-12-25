@@ -1737,8 +1737,12 @@ impl Tui {
                 self.cast_off = None;
                 self.connect_one();
                 self.unsent = true;
-                let kept =
-                    "Your message waits until you quit, and goes out once a model is connected";
+                let kept = match self.unread() {
+                    Some(_) => "Your message waits in the box until you quit",
+                    None => {
+                        "Your message waits until you quit, and goes out once a model is connected"
+                    }
+                };
                 self.notice = Some((kept.into(), false));
             }
             return;
@@ -2060,7 +2064,8 @@ impl Tui {
     /// The rows of the list on screen, those the typed filter leaves.
     pub(crate) fn listed(&self) -> Vec<Listed<'_>> {
         let filter = Filter::new(&self.connect.typed.text);
-        let roster = self.roster.as_deref();
+        // while the file cannot be read, whatever is chosen could not be kept
+        let roster = self.roster.as_deref().filter(|r| r.unread.is_none());
         match &self.connect.step {
             Step::Aliases => {
                 let all = roster.iter().flat_map(|r| &r.aliases);
@@ -2137,10 +2142,16 @@ impl Tui {
     /// and one is to be connected first.
     pub(crate) fn no_model(&self) -> bool {
         self.blocked().is_some()
+            && self.unread().is_none()
             && self
                 .roster
                 .as_ref()
                 .is_some_and(|r| r.only.is_none() && r.aliases.iter().all(|a| a.model.is_none()))
+    }
+
+    /// What is wrong with the file of models, if it cannot be read.
+    pub(crate) fn unread(&self) -> Option<&str> {
+        self.roster.as_ref()?.unread.as_deref()
     }
 
     /// Why Theseus cannot answer now, as far as the engine has said.
