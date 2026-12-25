@@ -39,6 +39,8 @@ pub const PATIENCE: Duration = Duration::from_secs(3);
 const OWNER: &str = "owner";
 /// How the script that proposes a goal begins.
 const GOAL: &str = "// The sovereign set this goal.";
+/// And the one that drops it.
+const DROPPED: &str = "// The sovereign dropped this goal.";
 /// Longest name of a goal's file, in characters.
 const NAME: usize = 48;
 
@@ -269,16 +271,36 @@ impl Scribe<'_> {
     /// `/goal`: the sovereign's words become a Goal that serves the Vision. They are the author,
     /// so by Canon.tla `NoSelfApproval` it is the Captain who approves it.
     pub fn goal(&self, words: &str) -> Reply {
+        self.own(GOAL, |bundle| goal(bundle, words))
+    }
+
+    /// `/goal drop`: the sovereign drops a Goal. Its page stays, and says what it gave way to:
+    /// what it served.
+    pub fn drop_goal(&self, id: &str) -> Reply {
+        self.own(DROPPED, |bundle| {
+            let goal = bundle.read(id).filter(|c| c.is_type("Goal"));
+            let goal = goal.ok_or_else(|| format!("{id} is not a goal of this project"))?;
+            if goal.status == Some(canon::Status::Deprecated) {
+                return Err("this goal is dropped already".into());
+            }
+            let serves = goal.relations.iter().find(|r| r.rel == "serves");
+            let up = serves.map(|r| &r.to).ok_or("it serves nothing")?;
+            Ok(json!({ "op": "deprecate", "id": id, "supersededBy": up.as_str() }))
+        })
+    }
+
+    /// A change to the goals in the sovereign's own name. `opening`: how its script begins, and
+    /// why it is made.
+    fn own(&self, opening: &str, change: impl FnOnce(&Bundle) -> Result<Value, String>) -> Reply {
         let mut engine = self.engine()?;
         let canon = engine
             .canon
             .clone()
             .ok_or_else(|| format!("there is no World at {}", self.world.display()))?;
-        let change = goal(canon.bundle(), words)?;
+        let change = change(canon.bundle())?;
+        let because = Value::from(opening.trim_start_matches("// "));
         engine.author = ProposalAuthor::Human;
-        let code = format!(
-            "{GOAL}\nreturn await canon.propose({change}, \"The sovereign set this goal.\");\n"
-        );
+        let code = format!("{opening}\nreturn await canon.propose({change}, {because});\n");
         let id = match self.operate(&mut engine, "canon.propose", code)? {
             Value::String(id) => parse_id(&id)?,
             other => return Err(format!("canon.propose returned {other}, not a proposal")),
@@ -386,6 +408,11 @@ impl Scribe<'_> {
         let but = altered(&engine.ledger, &canon, id).map(|but| format!(". {but}"));
         let but = but.unwrap_or_default();
         let reply = match end {
+            End::Applied(commit) if own && p.op() == "deprecate" => Ok(format!(
+                "The goal is dropped, and new work no longer serves it. Its page stays: {}, commit {}{but}",
+                p.target,
+                short(&commit)
+            )),
             End::Applied(commit) if own => Ok(format!(
                 "Your goal is set, and new work can serve it. It is in {}, commit {}{but}",
                 p.target,
@@ -605,7 +632,7 @@ fn said(reply: Reply, told: Result<(), String>) -> Reply {
 /// Whether `e` is a goal the sovereign set. Its script carries their words, so nobody but
 /// [`Scribe::finish`] takes it up.
 pub fn is_goal(e: &Execution) -> bool {
-    e.role == OPERATOR && e.code.starts_with(GOAL)
+    e.role == OPERATOR && [GOAL, DROPPED].iter().any(|by| e.code.starts_with(by))
 }
 
 /// Puts back every file a crash left written without its commit: one that reads exactly as an

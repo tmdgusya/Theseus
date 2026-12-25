@@ -51,11 +51,15 @@ would be content to see replayed.
 - Log what matters with `log.write`, citing the records you speak of. Put numbers and ids in \
   `{ref.field}` placeholders; the engine fills them from the cited record.
 - Finish by calling `report({ status, summary })` with `done`, `partial`, `blocked` or `failed`. \
-  Report what happened, not what you hoped.";
+  Report what happened, not what you hoped.
+- The person whose project this is reads your summary, your questions and the reasons you give, just \
+  as you write them. Write to them, as *you*, in the language of the Task's title and of what they \
+  said, in short everyday sentences, without our words (sovereign, Canon, Vision, Task, crew) or \
+  ids.";
 
 /// Before the briefing of a crew that was given pictures.
 const WITH_PICTURES: &str =
-    "The sovereign sent the pictures above with the message that led to this Task.\n";
+    "The person sent the pictures above with the message that led to this Task.\n";
 
 /// `theseus run`: a new Task, worked by a crew run of `role`.
 pub struct Order {
@@ -717,7 +721,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                 return blind(setup, &ledger, run_id, &resolved.model.name);
             }
             let (before, cut, pictures) = talk::history(&ledger, m, &own)?;
-            let mut articles = talk::ARTICLES.to_owned();
+            let mut articles = talk::ARTICLES.replace(talk::ROLES, crew.to_offer().trim_end());
             if cut > 0 {
                 articles.push_str(&format!(
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."

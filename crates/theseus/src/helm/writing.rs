@@ -19,6 +19,8 @@ pub(super) const WRITING: Duration = Duration::from_secs(660);
 /// Something that is not about a proposal.
 pub(super) enum Writing {
     Goal(String),
+    /// The goal of this page is dropped.
+    Drop(String),
     /// `None`: the newest day in the logbook.
     Seal(Option<String>),
 }
@@ -28,6 +30,7 @@ impl Writing {
     pub(super) fn of(said: &Said<'_>) -> Option<Writing> {
         match said {
             Said::SetGoal(words) => Some(Writing::Goal((*words).to_owned())),
+            Said::DropGoal(id) => Some(Writing::Drop((*id).to_owned())),
             Said::Seal(date) => Some(Writing::Seal(date.map(str::to_owned))),
             _ => None,
         }
@@ -64,6 +67,7 @@ impl Context {
         self.apart(move |ctx| {
             let came = match writing {
                 Writing::Goal(words) => ctx.scribe().goal(&words),
+                Writing::Drop(id) => ctx.scribe().drop_goal(&id),
                 Writing::Seal(date) => ctx.seal(date),
             };
             let Some((offer, hold)) = card else {

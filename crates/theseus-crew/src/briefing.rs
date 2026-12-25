@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use theseus_genesis::decided;
 use theseus_host::canon::{Bundle, Concept, Status};
-use theseus_host::ledger::{Ledger, Task};
+use theseus_host::ledger::{Ledger, Task, Verdict};
 
 use crate::sail::{report_of, unreported};
 use crate::{Failure, fail};
@@ -49,10 +49,21 @@ fn work(task: &Task) -> String {
 fn agreed(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
     let agreed = ledger.agreed(task.id).map_err(fail)?;
     let said = agreed.brief.said.iter().map(|q| format!("\"{}\"", q.words));
+    let sent = ledger.dispatches(task.id).map_err(fail)?;
+    let gate = sent.iter().rev().find_map(|d| d.gate);
+    let verdicts = match gate {
+        Some(gate) => ledger.verdicts_with_words(gate).map_err(fail)?,
+        None => Vec::new(),
+    };
+    let approved = verdicts.into_iter().filter(|v| v.1 == Verdict::Approved);
     Ok([
         list("The person said, in these words:", said),
         list("Theseus added, on the card they saw:", agreed.brief.added),
         list("The crew that planned this part added:", agreed.planned),
+        list(
+            "The person approved this work, and said:",
+            approved.map(|(_, _, words)| format!("\"{words}\"")),
+        ),
     ]
     .concat())
 }

@@ -63,7 +63,8 @@ fn sentence(text: &str, from: usize, to: usize) -> &str {
     let ends = |i: usize, c: char| {
         let after = text[i + c.len_utf8()..].chars().next();
         c == '\n'
-            || "。！？".contains(c)
+            // the full stop, ! and ? of Chinese and Japanese, which no space follows
+            || matches!(u32::from(c), 0x3002 | 0xff01 | 0xff1f)
             || (".!?".contains(c) && after.is_none_or(char::is_whitespace))
     };
     let start = text[..from]
