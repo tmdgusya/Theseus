@@ -517,14 +517,22 @@ mod tests {
             format!("{text}\n[providers.ollama]\nbase_url = \"http://{address}/v1\"\n"),
         )
         .unwrap();
-        let ollama = |desk: &Desk| {
-            desk.shared.knock();
-            let roster = lock(&desk.shared.roster).0.clone();
-            let found = roster.providers.iter().find(|p| p.id == "ollama");
-            found.map(|p| (p.ready, p.standing.clone())).unwrap()
+        // the desk knocks and publishes by itself as well, so what it had read before may come last
+        let becomes = |standing: &str| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < deadline {
+                desk.shared.knock();
+                desk.shared.publish();
+                let roster = lock(&desk.shared.roster).0.clone();
+                let found = roster.providers.iter().find(|p| p.id == "ollama");
+                if found.is_some_and(|p| p.standing == standing) {
+                    return found.is_some_and(|p| p.ready);
+                }
+            }
+            panic!("never {standing}");
         };
-        assert_eq!(ollama(&desk), (true, "ready · running here".into()));
+        assert!(becomes("ready · running here"));
         drop(listener);
-        assert_eq!(ollama(&desk), (false, "not running here".into()));
+        assert!(!becomes("not running here"));
     }
 }
