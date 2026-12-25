@@ -154,10 +154,20 @@ impl Keyring {
                 }
             }
         };
+        let mut headers = endpoint.headers.clone();
+        if matches!(
+            (&endpoint.auth, &credential),
+            (Auth::Gcp(_), Credential::Bearer(_))
+        ) && let Some(project) = gcp::quota_project(&*self.env)
+        {
+            headers
+                .entry("x-goog-user-project".into())
+                .or_insert(project);
+        }
         Ok(Access {
             base_url: self.base_url(endpoint)?,
             credential,
-            headers: endpoint.headers.clone(),
+            headers,
             vars: endpoint
                 .vars
                 .iter()
