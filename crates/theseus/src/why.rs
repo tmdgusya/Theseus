@@ -115,6 +115,10 @@ impl Why<'_> {
                 self.execution(p.execution, Some(p.seq), depth + 1)
             }
             Ref::Log(id) => self.log(id, depth),
+            Ref::Task(id) => {
+                let task = self.ledger.task(id).map_err(err)?;
+                self.task(&task, depth, &self.world.clone())
+            }
             Ref::Proposal(id) => {
                 let p = self.ledger.proposal(id).map_err(err)?;
                 self.line(depth, proposals::headline(&p));

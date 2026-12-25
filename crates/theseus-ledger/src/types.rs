@@ -194,6 +194,8 @@ pub enum Ref {
     Petition(PetitionId),
     Log(EntryId),
     Proposal(ProposalId),
+    /// What a message may be about. Nothing cites a Task, so this is not read from text.
+    Task(TaskId),
 }
 
 impl fmt::Display for Ref {
@@ -204,6 +206,7 @@ impl fmt::Display for Ref {
             Ref::Petition(id) => write!(f, "{id}"),
             Ref::Log(id) => write!(f, "{id}"),
             Ref::Proposal(id) => write!(f, "{id}"),
+            Ref::Task(id) => write!(f, "{id}"),
         }
     }
 }

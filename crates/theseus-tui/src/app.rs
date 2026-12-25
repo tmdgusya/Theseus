@@ -101,6 +101,8 @@ const MODELS_COMMAND: (&str, &str) = (MODELS, "Connect a model, or choose anothe
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Prompt {
     Say,
+    /// The same on the page of a piece of work: what is said is about that.
+    About(TaskId),
     /// Talking a petition over, which leaves it open.
     Discuss(PetitionId),
     Answer(PetitionId),
@@ -118,8 +120,13 @@ impl Prompt {
     pub(crate) fn talks(self) -> bool {
         matches!(
             self,
-            Prompt::Say | Prompt::Discuss(_) | Prompt::DiscussChange(_)
+            Prompt::Say | Prompt::About(_) | Prompt::Discuss(_) | Prompt::DiscussChange(_)
         )
+    }
+
+    /// Nothing asked for the words: the box just stands open.
+    pub(crate) fn is_open(self) -> bool {
+        matches!(self, Prompt::Say | Prompt::About(_))
     }
 }
 
@@ -667,7 +674,7 @@ impl Tui {
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
     /// not, letters still go to it, and the other keys move the view.
     pub(crate) fn typing(&self) -> bool {
-        !self.console.line.text.is_empty() || self.console.prompt != Prompt::Say
+        !self.console.line.text.is_empty() || !self.console.prompt.is_open()
     }
 
     /// The commands that match what is typed, while a command is being typed.
@@ -1049,6 +1056,21 @@ impl Tui {
 
     /// Handles one key. `false`: the operator quit.
     pub fn key(&mut self, k: KeyEvent) -> bool {
+        let goes_on = self.press(k);
+        self.box_follows();
+        goes_on
+    }
+
+    /// The box belongs to the page above it: on the page of a piece of work it is about that, and
+    /// what was typed for one is not carried to another.
+    fn box_follows(&mut self) {
+        let to = self.work_open().map_or(Prompt::Say, Prompt::About);
+        if self.console.prompt.is_open() && self.console.prompt != to {
+            self.ask(to, None);
+        }
+    }
+
+    fn press(&mut self, k: KeyEvent) -> bool {
         self.dirty = true;
         if !self.motion {
             // a mark that was on screen when a key came has been seen
@@ -1586,11 +1608,8 @@ impl Tui {
             Choice::Stop(t) => return self.order(&format!("/stop {t}")),
             Choice::Again(t) => return self.order(&format!("/again {t}")),
             Choice::TalkOver(t) => {
-                if let Some(t) = self.snap.task(t) {
-                    let about = format!("About “{}”: ", t.title);
-                    self.ask(Prompt::Say, Some(&about));
-                }
-                return;
+                // its page, where the box is about it
+                return self.open_work(t);
             }
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
@@ -1634,9 +1653,16 @@ impl Tui {
             Some(Ref::Proposal(p)) if self.snap.proposals.iter().any(|q| q.id == p) => {
                 Prompt::DiscussChange(p)
             }
+            Some(Ref::Task(t)) => Prompt::About(t),
             _ => Prompt::Say,
         };
         let text = self.attached_again(id, &text);
+        if let Prompt::About(t) = about
+            && self.work_open() != Some(t)
+            && (how == Choice::Rewrite || self.attached.mentioned(&text))
+        {
+            self.open_work(t);
+        }
         if how == Choice::Rewrite {
             return self.ask(about, Some(&text));
         }
@@ -1648,6 +1674,7 @@ impl Tui {
         let about = match about {
             Prompt::Discuss(p) => Some(Ref::Petition(p)),
             Prompt::DiscussChange(p) => Some(Ref::Proposal(p)),
+            Prompt::About(t) => Some(Ref::Task(t)),
             _ => None,
         };
         let reply = self.deliver(&text, about);
@@ -1664,7 +1691,7 @@ impl Tui {
     }
 
     /// Does what was picked on a card.
-    fn pick(&mut self, choice: Choice) {
+    pub(crate) fn pick(&mut self, choice: Choice) {
         let reply = match choice {
             Choice::Do(o, n) => self.bridge.choose(o, Some(n)),
             Choice::NotNow(o) => self.bridge.choose(o, None),
@@ -1722,7 +1749,7 @@ impl Tui {
         }
         let c = &mut self.console;
         match k.code {
-            KeyCode::Esc if c.prompt != Prompt::Say => self.set_aside(),
+            KeyCode::Esc if !c.prompt.is_open() => self.set_aside(),
             KeyCode::Esc => {
                 let wiped = std::mem::take(&mut c.line).text;
                 if !wiped.trim().is_empty() {
@@ -1749,7 +1776,7 @@ impl Tui {
             }
             // reading on while a message is half written
             KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
-                if c.prompt == Prompt::Say && !home =>
+                if c.prompt.is_open() && !home =>
             {
                 self.view_key(k);
             }
@@ -1810,7 +1837,7 @@ impl Tui {
         let reply = match prompt {
             Prompt::Say => self.speak(&text, command),
             // a command is one also in the box a question is talked over in
-            Prompt::Discuss(_) | Prompt::DiscussChange(_) if command => {
+            Prompt::About(_) | Prompt::Discuss(_) | Prompt::DiscussChange(_) if command => {
                 let reply = self.speak(&text, command);
                 // which stays, unless the command left the talk
                 if self.console.prompt != prompt && self.view == View::Chat {
@@ -1818,6 +1845,7 @@ impl Tui {
                 }
                 reply
             }
+            Prompt::About(t) => self.deliver(&text, Some(Ref::Task(t))),
             Prompt::Discuss(p) => self.deliver(&text, Some(Ref::Petition(p))),
             Prompt::DiscussChange(p) => self.deliver(&text, Some(Ref::Proposal(p))),
             Prompt::Reject(p) => return self.reject_because(p, &text),
@@ -1885,8 +1913,15 @@ impl Tui {
                 self.chat.top = None;
                 self.go(View::Chat);
             }
+            // the page goes on with what was said
+            Prompt::About(task) if !command => {
+                if let Some(s) = self.sessions.get_mut(&task) {
+                    s.follow();
+                }
+            }
             Prompt::Say if words => self.still_waits(),
             Prompt::Say
+            | Prompt::About(_)
             | Prompt::Discuss(_)
             | Prompt::DiscussChange(_)
             | Prompt::Answer(_)
@@ -2120,7 +2155,7 @@ impl Tui {
                 }
                 self.show_entry(id, 0);
             }
-            Cite::Task(id) => {
+            Cite::Task(id) | Cite::Ref(Ref::Task(id)) => {
                 self.show_task(id)?;
                 self.read_why(cite);
             }

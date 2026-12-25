@@ -191,6 +191,10 @@ pub trait Bridge {
     fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
         Err("nothing can be talked over here".into())
     }
+    /// The sovereign talks about a piece of work. Theseus answers; the crew is not told.
+    fn discuss_work(&mut self, _work: TaskId, _text: &str) -> Reply {
+        Err("nothing answers here".into())
+    }
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
     /// engine appends a correction that points back at `entry`. It is never signed by the Captain
     /// (Logbook.tla: a correction is a crew entry, and the Captain signs only decisions).

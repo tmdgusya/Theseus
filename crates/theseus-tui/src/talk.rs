@@ -226,7 +226,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     let Some(id) = id else {
         return Ok(Conversation::default());
     };
-    // a ledger older than the talk about changes
+    // a ledger older than the talk about changes, or about work
     let (change, why, changes) = match conn.prepare("SELECT proposal FROM talk LIMIT 0") {
         Ok(_) => (
             "t.proposal",
@@ -235,11 +235,15 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
         ),
         Err(_) => ("NULL", "NULL", ""),
     };
+    let (work, title, works) = match talks_of_work(conn) {
+        true => ("t.work", "w.title", "LEFT JOIN tasks w ON w.id = t.work"),
+        false => ("NULL", "NULL", ""),
+    };
     let rows = collect(
         conn,
         &format!(
-            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}), t.offer, r.run_id, {change}
-             FROM talk t LEFT JOIN petitions p ON p.id = t.about {changes}
+            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}, {title}), t.offer, r.run_id, {change}, {work}
+             FROM talk t LEFT JOIN petitions p ON p.id = t.about {changes} {works}
              LEFT JOIN replies r ON r.message = t.id
              LEFT JOIN tasks k ON k.id = t.offer
              WHERE t.conversation = ?1 AND (t.kind IN ('said', 'ended')
@@ -257,6 +261,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                     .or(r
                         .get::<_, Option<i64>>(7)?
                         .map(|p| Ref::Proposal(ProposalId(p))))
+                    .or(r.get::<_, Option<i64>>(8)?.map(|t| Ref::Task(TaskId(t))))
                     .zip(r.get::<_, Option<String>>(4)?),
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, Option<i64>>(6)?,
@@ -269,22 +274,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
             (TalkKind::Ended, Some(task)) => ended(conn, task, &text)?,
             (_, Some(task)) if tries(conn, task)? => What::Again(offer_of(conn, task)?),
             (_, Some(task)) => What::Ordered(offer_of(conn, task)?),
-            _ => {
-                let (reply, offers, changes) = match run {
-                    Some(run) => (reply(conn, run)?, offers(conn, run)?, proposed(conn, run)?),
-                    None => (Reply::Waiting, Vec::new(), Vec::new()),
-                };
-                What::Said {
-                    text,
-                    about,
-                    reply,
-                    offers,
-                    acts: acts::read(conn, id)?,
-                    changes,
-                    pictures: pictures_of(conn, MessageId(id)).unwrap_or_default(),
-                    earlier: run.map_or_else(Vec::new, |run| earlier_pictures(conn, run)),
-                }
-            }
+            _ => said(conn, id, text, about, run)?,
         };
         lines.push(Line { id, what });
     }
@@ -292,6 +282,45 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
         id: Some(TaskId(id)),
         lines,
     })
+}
+
+/// A message, and what came of it.
+fn said(
+    conn: &Connection,
+    id: i64,
+    text: String,
+    about: Option<(Ref, String)>,
+    run: Option<i64>,
+) -> rusqlite::Result<What> {
+    let (reply, offers, changes) = match run {
+        Some(run) => (reply(conn, run)?, offers(conn, run)?, proposed(conn, run)?),
+        None => (Reply::Waiting, Vec::new(), Vec::new()),
+    };
+    Ok(What::Said {
+        text,
+        about,
+        reply,
+        offers,
+        acts: acts::read(conn, id)?,
+        changes,
+        pictures: pictures_of(conn, MessageId(id)).unwrap_or_default(),
+        earlier: run.map_or_else(Vec::new, |run| earlier_pictures(conn, run)),
+    })
+}
+
+/// The message `id`, as the conversation it is in tells it.
+pub(crate) fn message(conn: &Connection, id: i64) -> rusqlite::Result<What> {
+    let (text, run) = conn.query_row(
+        "SELECT t.text, r.run_id FROM talk t LEFT JOIN replies r ON r.message = t.id WHERE t.id = ?1",
+        [id],
+        |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?)),
+    )?;
+    said(conn, id, text.unwrap_or_default(), None, run)
+}
+
+/// Whether messages about a piece of work are on record as such.
+pub(crate) fn talks_of_work(conn: &Connection) -> bool {
+    conn.prepare_cached("SELECT work FROM talk LIMIT 0").is_ok()
 }
 
 /// What is news about the pictures sent before a message, from the attempts at its answer, `first`
