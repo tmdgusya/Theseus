@@ -17,6 +17,7 @@ use theseus_ledger::{
     Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution, NewLogEntry,
     NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
 };
+use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::{Bridge, ColorMode, Reply, Speaking, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
 
@@ -144,13 +145,7 @@ fn harness(w: u16, h: u16) -> Harness {
 
 impl Harness {
     fn go(&mut self, view: View) {
-        let n = match view {
-            View::Chat => 1,
-            View::World => 2,
-            View::Thread => 3,
-            View::Deck => 4,
-            View::Log => 5,
-        };
+        let n = view.key().trim_start_matches('F').parse().unwrap();
         self.press(KeyCode::F(n));
         assert_eq!(self.tui.view(), view);
     }
@@ -481,14 +476,17 @@ fn the_cursor_keeps_a_red_glyph_red() {
     let red = Color::Rgb(0xe8, 0x35, 0x2f);
     let flag = cell_of(&buf, "⚑ The pricing");
     assert_eq!(buf[flag].fg, red, "the ⚑ under the cursor");
-    let ink = Color::Rgb(0xee, 0xf1, 0xf6);
-    assert_eq!(buf[flag].bg, ink, "is on the cursor's reversed row");
+    let raised = buf[flag].bg;
+    assert_ne!(raised, INK, "a row never outshines the box");
+    let word = buf[cell_of(&buf, "The pricing")].clone();
+    assert_eq!((word.fg, word.bg), (INK, raised));
+    assert!(word.modifier.contains(Modifier::BOLD));
     // while something is typed the row is only chosen
     h.keys("y");
     let buf = h.draw();
     let flag = cell_of(&buf, "⚑ The pricing");
     assert_eq!(buf[flag].fg, red);
-    assert_ne!(buf[flag].bg, ink);
+    assert_ne!(buf[flag].bg, raised);
 }
 
 #[test]
@@ -740,9 +738,9 @@ fn an_example_can_be_sent_and_the_opening_screen_gives_way() {
         "an empty box sends nothing"
     );
     h.press(KeyCode::Down);
-    assert!(h.screen().contains("› Read this project"));
+    assert!(h.screen().contains("› Tell me what needs work here"));
     h.press(KeyCode::Enter);
-    let example = "Read this project and tell me what needs work";
+    let example = "Tell me what needs work here";
     assert_eq!(
         h.sent.sent.borrow().as_slice(),
         [Sent::Submit(example.into())]
@@ -756,7 +754,10 @@ fn an_example_can_be_sent_and_the_opening_screen_gives_way() {
 #[test]
 fn the_opening_screen_says_when_something_needs_you() {
     let s = opened(120, 40).screen();
-    assert!(s.contains("⚑ 1 needs you · F4 opens the Deck"), "{s}");
+    assert!(
+        s.contains("⚑ 1 needs you · F3 opens Work, where you answer"),
+        "{s}"
+    );
 }
 
 #[test]
@@ -818,6 +819,7 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
         assert!(row_of(&s, name) < row_of(&s, "Talk to Theseus"), "{s}");
     }
     // a command that wants more is filled in, not sent
+    h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("› /why "));
     h.press(KeyCode::Esc);
@@ -868,9 +870,16 @@ fn the_header_carries_state_not_brand() {
     for slop in ["T H E S E U S", "aegean", "budget", "executions ·", "live"] {
         assert!(!header.contains(slop), "{slop}:\n{header}");
     }
-    // the work in hand, from goal to Task
+    // the project, the work in hand and what it is for, in the box's column
     assert!(
-        header.contains("Halve the maintenance burden › Repo hygiene › Triage issues"),
+        header.starts_with(&format!(
+            "{}Theseus · Triage issues  for Repo hygiene",
+            " ".repeat(16)
+        )),
+        "{header}"
+    );
+    assert!(
+        header.contains(" Chat   Goals   Work   History   Knowledge "),
         "{header}"
     );
     // red is for what needs you
@@ -923,14 +932,11 @@ fn a_missing_ledger_is_shown_not_fatal() {
     term.draw(|f| tui.render(f)).unwrap();
     let s = text(term.backend().buffer());
     assert!(!s.contains("ledger"), "a first run opens clean:\n{s}");
-    tui.key(KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE));
+    tui.key(KeyEvent::new(KeyCode::F(4), KeyModifiers::NONE));
     term.draw(|f| tui.render(f)).unwrap();
     let s = text(term.backend().buffer());
-    assert!(
-        s.contains("no ledger yet · it appears after the first run"),
-        "{s}"
-    );
-    assert!(s.contains("The log is empty"), "{s}");
+    assert!(s.contains("Nothing happened yet."), "{s}");
+    assert!(!s.contains("ledger"), "{s}");
     assert!(
         !dir.path().join("none.db").exists(),
         "the TUI never creates the ledger"
@@ -1009,7 +1015,7 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
 
     // A refusal keeps the line in the box to try again.
     let s = why(&mut h, "exec/999");
-    assert!(s.contains("✗  exec/999 is not on the Deck"), "{s}");
+    assert!(s.contains("✗  exec/999 is not in Work"), "{s}");
     assert!(s.contains("› /why exec/999"), "the line stays to fix:\n{s}");
     for _ in "exec/999".chars() {
         h.press(KeyCode::Backspace);
@@ -1560,4 +1566,208 @@ fn a_new_conversation_opens_on_the_first_screen() {
     Talk::new(&h);
     h.tui.refresh();
     assert!(h.screen().contains("What shall we work on"));
+}
+
+// ── the shell at every size and in every palette ────────────────────────────────
+
+/// Letters no reader could make out, and signs nobody could see, by WCAG: 4.5 for text, 3 for a
+/// glyph. The opening scene and solid blocks are pictures.
+fn faint(buf: &Buffer) -> Vec<String> {
+    let mut out = Vec::new();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            let c = &buf[(x, y)];
+            let ch = c.symbol().chars().next().unwrap_or(' ');
+            if ch.is_whitespace() || matches!(ch, '\u{2580}'..='\u{259f}' | '\u{2800}'..='\u{28ff}')
+            {
+                continue;
+            }
+            let (Some(fg), Some(bg)) = (seen(c.fg), seen(c.bg)) else {
+                panic!("a colour the terminal decides at {x},{y}: {c:?}");
+            };
+            let least = if ch.is_alphanumeric() { 4.5 } else { 3.0 };
+            let got = contrast(fg, bg);
+            if got < least {
+                out.push(format!("{ch:?} at {x},{y}: {got:.2} < {least}"));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn everything_on_every_screen_can_be_read_in_every_palette() {
+    for palette in PALETTES {
+        for color in [ColorMode::TrueColor, ColorMode::Ansi256] {
+            for talked in [false, true] {
+                let mut h = opened(100, 30);
+                if talked {
+                    let talk = Talk::new(&h);
+                    let run = talk.answer(talk.say("What needs work?"), "The issues pile up.");
+                    talk.offer(run, "c1", "Every open issue has a label");
+                    talk.end(run, serde_json::json!({ "reason": "stop" }));
+                }
+                let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
+                opts.motion = false;
+                opts.color = Some(color);
+                opts.palette = palette;
+                h.tui = Tui::new(opts).unwrap();
+                let check = |h: &mut Harness, what: &str| {
+                    let buf = h.draw();
+                    let faint = faint(&buf);
+                    let name = palette.name;
+                    assert!(
+                        faint.is_empty(),
+                        "{name} {color:?}, {what}: {faint:#?}\n{}",
+                        text(&buf)
+                    );
+                };
+                for view in [View::Chat, View::Thread, View::Deck, View::Log, View::World] {
+                    h.go(view);
+                    check(&mut h, view.name());
+                    for key in [KeyCode::Down, KeyCode::Right, KeyCode::Enter, KeyCode::Down] {
+                        h.press(key);
+                        check(&mut h, view.name());
+                    }
+                    h.keys("/");
+                    check(&mut h, "the commands");
+                    h.press(KeyCode::Esc);
+                    h.press(KeyCode::Esc);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_box_is_the_brightest_thing_on_every_view() {
+    let mut h = opened(120, 40);
+    for view in [View::Thread, View::Deck, View::Log, View::World] {
+        h.go(view);
+        let buf = h.draw();
+        for y in 0..40 {
+            let slab = (0..120).filter(|&x| buf[(x, y)].bg == INK).count();
+            assert!(slab <= 20, "a bright slab of {slab} on {view:?}, row {y}");
+        }
+    }
+}
+
+/// The column where `needle` first starts.
+fn column_of(s: &str, needle: &str) -> usize {
+    let line = s.lines().nth(row_of(s, needle)).unwrap();
+    UnicodeWidthStr::width(&line[..line.find(needle).unwrap()])
+}
+
+#[test]
+fn the_header_and_the_footer_stand_in_the_column_of_the_box() {
+    for (w, ht) in [(40, 12), (80, 24), (120, 40), (200, 50)] {
+        let mut h = harness(w, ht);
+        for _ in 0..5 {
+            let s = h.screen();
+            let left = column_of(&s, "━ Talk to Theseus") - 1;
+            assert_eq!(column_of(&s, "Theseus"), left, "{w}×{ht}\n{s}");
+            let foot = s.lines().last().unwrap();
+            let end = UnicodeWidthStr::width(foot.trim_end());
+            assert_eq!(end, usize::from(w) - left, "{w}×{ht}\n{s}");
+            assert!(foot.contains("Tab views"), "{w}×{ht}\n{s}");
+            assert!(!foot.contains('…'), "keys go whole:\n{s}");
+            h.press(KeyCode::Tab);
+            if h.tui.view() == View::Chat {
+                h.press(KeyCode::Tab);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_opening_screen_is_whole_at_every_size() {
+    for (w, ht) in [(40, 12), (80, 24), (120, 40), (200, 50)] {
+        for blank_world in [false, true] {
+            let mut h = if blank_world {
+                blank(w, ht)
+            } else {
+                opened(w, ht)
+            };
+            let s = h.screen();
+            assert!(!s.contains('…'), "{w}×{ht}:\n{s}");
+            assert!(s.contains("What can you do?"), "{w}×{ht}:\n{s}");
+            assert!(s.contains("Tab views"), "{w}×{ht}:\n{s}");
+        }
+    }
+}
+
+#[test]
+fn the_command_list_scrolls_on_a_small_screen_and_covers_what_is_behind() {
+    let mut h = harness(40, 12);
+    h.go(View::World);
+    h.keys("/");
+    let s = h.screen();
+    assert!(s.contains("/help"), "{s}");
+    let list = row_of(&s, "/help")..row_of(&s, "Talk to Theseus");
+    for line in s.lines().take(list.end).skip(list.start) {
+        assert!(line.starts_with("  "), "stray letters: {line:?}\n{s}");
+    }
+    // at every step the command under the cursor is on screen, and says in full what it does
+    for name in ["/why", "/dispatch"] {
+        h.press(KeyCode::Down);
+        let buf = h.draw();
+        assert_eq!(buf[cell_of(&buf, name)].bg, INK, "{}", text(&buf));
+    }
+}
+
+#[test]
+fn an_empty_view_says_what_will_be_there_and_what_to_say() {
+    for (w, ht) in [(40, 12), (80, 24), (200, 50)] {
+        let mut h = blank(w, ht);
+        std::fs::remove_file(h.fx.world.join("world.md")).unwrap();
+        h.tui = again(&h);
+        for (view, what) in [
+            (View::Thread, "No goals yet."),
+            (View::Deck, "No work yet."),
+            (View::Log, "Nothing happened yet."),
+            (View::World, "Nothing is written down"),
+        ] {
+            h.go(view);
+            let s = h.screen();
+            let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(words.contains(what), "{s}");
+            let example = words.split_once('“').and_then(|(_, r)| r.split_once("”."));
+            assert!(example.is_some(), "{s}");
+            assert!(!s.contains('│'), "nothing beside it:\n{s}");
+        }
+    }
+}
+
+#[test]
+fn the_deck_s_choices_stay_on_screen_when_the_question_does_not_fit() {
+    let mut h = harness(40, 12);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    l.answer(h.fx.ids.open, "approve", &serde_json::json!("approve"))
+        .unwrap();
+    l.park(
+        h.fx.ids.asking,
+        2,
+        &"A question of many words. ".repeat(9),
+        None,
+    )
+    .unwrap();
+    h.tui.refresh();
+    h.go(View::Deck);
+    for word in ["why", "approve"] {
+        let s = h.screen();
+        assert!(s.contains(" approve  reject "), "{s}");
+        assert!(s.contains(&format!("Enter {word}")), "{s}");
+        h.press(KeyCode::Right);
+    }
+}
+
+#[test]
+fn a_long_notice_is_shown_whole() {
+    let mut h = harness(40, 12);
+    h.sent.at_sea.set(2);
+    assert!(h.ctrl('c'));
+    let s = h.screen();
+    let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("Ctrl+C again to quit"), "{s}");
+    assert!(s.contains("Talk to Theseus"), "{s}");
 }

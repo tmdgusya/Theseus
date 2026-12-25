@@ -21,51 +21,72 @@ use ratatui::style::{Color, Style};
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 /// Three colours carry everything: background, ink, and the red thread. `surface` is the
-/// background one step up, for bars.
+/// background one step up, for the box; `raised` is two steps up, for what can be pressed and for
+/// the row under the cursor; `dim` is ink toward the background, for secondary text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
     pub name: &'static str,
     pub bg: Rgb,
     pub surface: Rgb,
+    pub raised: Rgb,
     pub thread: Rgb,
     pub ink: Rgb,
+    pub dim: Rgb,
+    /// The same six on a terminal of 256 colours, in that order. Written down, not computed: the
+    /// nearest colours make Aegean and Minotaur look the same.
+    pub indexed: [u8; 6],
 }
 
 pub const AEGEAN: Palette = Palette {
     name: "aegean",
     bg: Rgb(0x05, 0x07, 0x0c),
     surface: Rgb(0x10, 0x14, 0x1d),
+    raised: Rgb(0x26, 0x2d, 0x3d),
     thread: Rgb(0xe8, 0x35, 0x2f),
     ink: Rgb(0xee, 0xf1, 0xf6),
+    dim: Rgb(0x87, 0x8a, 0x8f),
+    indexed: [232, 233, 236, 196, 255, 245],
 };
 pub const LABYRINTH: Palette = Palette {
     name: "labyrinth",
     bg: Rgb(0x0d, 0x0a, 0x06),
     surface: Rgb(0x1c, 0x16, 0x0e),
+    raised: Rgb(0x3d, 0x32, 0x21),
     thread: Rgb(0xd0, 0x8a, 0x3c),
     ink: Rgb(0xf1, 0xe6, 0xd2),
+    dim: Rgb(0x8d, 0x85, 0x78),
+    indexed: [232, 234, 237, 172, 254, 102],
 };
 pub const MINOTAUR: Palette = Palette {
     name: "minotaur",
     bg: Rgb(0x0e, 0x04, 0x05),
     surface: Rgb(0x1f, 0x0b, 0x0d),
+    raised: Rgb(0x4a, 0x1a, 0x20),
     thread: Rgb(0xff, 0x2d, 0x3f),
     ink: Rgb(0xfb, 0xe9, 0xe3),
+    dim: Rgb(0x93, 0x84, 0x81),
+    indexed: [232, 233, 52, 197, 255, 138],
 };
 /// The light palette, for light terminals.
 pub const ARIADNE: Palette = Palette {
     name: "ariadne",
     bg: Rgb(0xf4, 0xef, 0xe6),
     surface: Rgb(0xe8, 0xe1, 0xd4),
+    raised: Rgb(0xcf, 0xc4, 0xb0),
     thread: Rgb(0xc8, 0x20, 0x2f),
     ink: Rgb(0x16, 0x14, 0x0f),
+    dim: Rgb(0x66, 0x63, 0x5c),
+    indexed: [255, 254, 251, 160, 233, 241],
 };
 pub const ATHENA: Palette = Palette {
     name: "athena",
     bg: Rgb(0x09, 0x0c, 0x08),
     surface: Rgb(0x15, 0x1a, 0x13),
+    raised: Rgb(0x32, 0x3b, 0x2d),
     thread: Rgb(0xd9, 0xb4, 0x4a),
     ink: Rgb(0xec, 0xef, 0xe4),
+    dim: Rgb(0x88, 0x8b, 0x83),
+    indexed: [232, 234, 237, 179, 255, 245],
 };
 
 /// Aegean first: it is the default.
@@ -125,7 +146,7 @@ impl ColorMode {
 }
 
 /// The xterm-256 colours from 16 up: the 6×6×6 cube, then 24 greys.
-fn xterm_rgb(i: u8) -> Rgb {
+pub(crate) fn xterm_rgb(i: u8) -> Rgb {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     let i = usize::from(i);
     if i >= 232 {
@@ -156,6 +177,39 @@ fn oklab(Rgb(r, g, b): Rgb) -> [f64; 3] {
         1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
         0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
     ]
+}
+
+/// How far apart two colours look.
+#[cfg(test)]
+pub(crate) fn distance(a: Rgb, b: Rgb) -> f64 {
+    let (a, b) = (oklab(a), oklab(b));
+    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// The WCAG contrast between two colours, 1 to 21: 4.5 is enough to read by, 3 for a glyph.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let luminance = |Rgb(r, g, b): Rgb| {
+        let lin = |v: u8| {
+            let c = f64::from(v) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// What a terminal colour shows. `None` for one the terminal's own theme decides.
+pub fn seen(c: Color) -> Option<Rgb> {
+    match c {
+        Color::Rgb(r, g, b) => Some(Rgb(r, g, b)),
+        Color::Indexed(i @ 16..) => Some(xterm_rgb(i)),
+        _ => None,
+    }
 }
 
 static XTERM_LAB: LazyLock<Vec<(u8, [f64; 3])>> =
@@ -524,20 +578,28 @@ fn glyph(
 pub struct Ink {
     pub bg: Color,
     pub surface: Color,
+    /// What can be pressed, and the row under the cursor.
+    pub raised: Color,
     pub ink: Color,
-    /// Ink halfway to the background: secondary text.
+    /// Secondary text.
     pub dim: Color,
     pub thread: Color,
 }
 
 impl Ink {
     pub fn new(p: Palette, mode: ColorMode) -> Ink {
+        let six = [p.bg, p.surface, p.raised, p.thread, p.ink, p.dim];
+        let [bg, surface, raised, thread, ink, dim] = match mode {
+            ColorMode::TrueColor => six.map(|c| mode.color(c)),
+            ColorMode::Ansi256 => p.indexed.map(Color::Indexed),
+        };
         Ink {
-            bg: mode.color(p.bg),
-            surface: mode.color(p.surface),
-            ink: mode.color(p.ink),
-            dim: mode.color(mix(p.ink, p.bg, 0.48)),
-            thread: mode.color(p.thread),
+            bg,
+            surface,
+            raised,
+            ink,
+            dim,
+            thread,
         }
     }
 }
@@ -614,11 +676,61 @@ mod tests {
         for i in [16, 196, 231, 232, 244, 255] {
             assert_eq!(xterm256(xterm_rgb(i)), i, "{:?}", xterm_rgb(i));
         }
-        // In every palette the background, the ink and the dimmed ink stay three colours.
+    }
+
+    const MODES: [ColorMode; 2] = [ColorMode::TrueColor, ColorMode::Ansi256];
+
+    /// `p` in `mode` as the eye gets it: bg, surface, raised, thread, ink, dim.
+    fn shown(p: Palette, mode: ColorMode) -> [Rgb; 6] {
+        let i = Ink::new(p, mode);
+        [i.bg, i.surface, i.raised, i.thread, i.ink, i.dim].map(|c| seen(c).unwrap())
+    }
+
+    #[test]
+    fn every_palette_is_readable() {
         for p in PALETTES {
-            let (bg, ink) = (xterm256(p.bg), xterm256(p.ink));
-            assert_ne!(bg, ink, "{}", p.name);
-            assert_ne!(xterm256(mix(p.ink, p.bg, 0.48)), ink, "{}", p.name);
+            for mode in MODES {
+                let [bg, surface, raised, thread, ink, dim] = shown(p, mode);
+                for (what, a, b, least) in [
+                    ("ink on the background", ink, bg, 7.0),
+                    ("ink on the box", ink, surface, 7.0),
+                    ("ink on a button or the cursor's row", ink, raised, 7.0),
+                    ("dim on the background", dim, bg, 4.5),
+                    ("dim on the box", dim, surface, 4.5),
+                    ("dim is told from ink", dim, ink, 2.0),
+                    ("the thread as text", thread, bg, 4.5),
+                    ("a red glyph on the box", thread, surface, 3.0),
+                    ("a red glyph on the cursor's row", thread, raised, 3.0),
+                    ("a button on the background", raised, bg, 1.4),
+                    (
+                        "the cursor's row and what is only chosen",
+                        raised,
+                        surface,
+                        1.3,
+                    ),
+                ] {
+                    let got = contrast(a, b);
+                    let name = p.name;
+                    assert!(got >= least, "{what}, {name} {mode:?}: {got:.2} < {least}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_palettes_look_the_same() {
+        for (i, a) in PALETTES.iter().enumerate() {
+            for b in &PALETTES[..i] {
+                for mode in MODES {
+                    let far = shown(*a, mode)
+                        .into_iter()
+                        .zip(shown(*b, mode))
+                        .map(|(x, y)| distance(x, y))
+                        .fold(0.0, f64::max);
+                    let (a, b) = (a.name, b.name);
+                    assert!(far >= 0.08, "{a} and {b} {mode:?}: {far:.3}");
+                }
+            }
         }
     }
 }

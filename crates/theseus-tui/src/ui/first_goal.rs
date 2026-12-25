@@ -153,7 +153,7 @@ impl Tui {
             if f.g.stage == Stage::Launched {
                 say(
                     &mut out,
-                    "The first goal is on the Deck, where you can follow it.",
+                    "The first goal is in Work, where you can follow it.",
                     s.base,
                 );
             }

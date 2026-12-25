@@ -23,26 +23,56 @@ use crate::{Bridge, Reply, Speaking, TuiOptions};
 pub enum View {
     /// The conversation: where the TUI opens.
     Chat,
+    /// The Canon by type: Knowledge on screen.
     World,
+    /// The goals and the work that serves each: Goals on screen.
     Thread,
+    /// What needs the user, and the executions: Work on screen.
     Deck,
-    /// The Log (logbook) view.
+    /// The logbook: History on screen.
     Log,
 }
 
-pub(crate) const VIEWS: [(View, &str); 5] = [
-    (View::Chat, "Chat"),
-    (View::World, "World"),
-    (View::Thread, "Thread"),
-    (View::Deck, "Deck"),
-    (View::Log, "Log"),
+/// The views in the order of their tabs, and of F1 to F5.
+pub(crate) const VIEWS: [View; 5] = [View::Chat, View::Thread, View::Deck, View::Log, View::World];
+
+impl View {
+    /// What the screen calls it. Nothing else names a view in words the user reads.
+    pub const fn name(self) -> &'static str {
+        match self {
+            View::Chat => "Chat",
+            View::Thread => "Goals",
+            View::Deck => "Work",
+            View::Log => "History",
+            View::World => "Knowledge",
+        }
+    }
+
+    /// The key that opens it.
+    pub const fn key(self) -> &'static str {
+        match self {
+            View::Chat => "F1",
+            View::Thread => "F2",
+            View::Deck => "F3",
+            View::Log => "F4",
+            View::World => "F5",
+        }
+    }
+}
+
+/// What a first message can be, offered on the opening screen. Short enough for 40 columns.
+const EXAMPLES: [&str; 3] = [
+    "Tell me what needs work here",
+    "What is this project for?",
+    "What can you do?",
 ];
 
-/// What a first message can be, offered on the opening screen.
-pub(crate) const EXAMPLES: [&str; 3] = [
-    "Read this project and tell me what needs work",
-    "Explain what this project is for, in plain words",
-    "/help",
+/// The same where nothing was ever agreed on: the first message that is not a question becomes
+/// the first goal.
+const FIRST_EXAMPLES: [&str; 3] = [
+    "What can you do?",
+    "Make this easier to use",
+    "Build a booking app for salons",
 ];
 
 /// What the operator can do with the petition under the Deck's cursor. The first only shows why
@@ -343,6 +373,15 @@ impl Tui {
             && self.first_goal.is_none()
     }
 
+    /// What a first message can be.
+    pub(crate) fn examples(&self) -> [&'static str; 3] {
+        if self.is_blank() {
+            FIRST_EXAMPLES
+        } else {
+            EXAMPLES
+        }
+    }
+
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
     /// not, letters still go to it, and the other keys move the view.
     pub(crate) fn typing(&self) -> bool {
@@ -362,9 +401,12 @@ impl Tui {
     }
 
     fn all_commands(&self) -> Vec<(&'static str, &'static str)> {
-        let mut all = vec![("/why ", "Show the reason behind something, such as exec/4")];
+        // help comes first: on a small screen the list is longer than what shows
+        let mut all = vec![
+            ("/help", "Say what you can do here"),
+            ("/why ", "Show the reason behind something, such as exec/4"),
+        ];
         all.extend(self.bridge.commands());
-        all.push(("/help", "Say what you can do here"));
         all
     }
 
@@ -605,7 +647,7 @@ impl Tui {
             return true;
         }
         match k.code {
-            KeyCode::F(n @ 1..=5) => self.go(VIEWS[usize::from(n - 1)].0),
+            KeyCode::F(n @ 1..=5) => self.go(VIEWS[usize::from(n - 1)]),
             KeyCode::Tab if !self.commands().is_empty() => self.complete(),
             KeyCode::Tab => self.turn(1),
             KeyCode::BackTab => self.turn(VIEWS.len() - 1),
@@ -653,8 +695,8 @@ impl Tui {
     }
 
     fn turn(&mut self, by: usize) {
-        let at = VIEWS.iter().position(|(v, _)| *v == self.view).unwrap_or(0);
-        self.go(VIEWS[(at + by) % VIEWS.len()].0);
+        let at = VIEWS.iter().position(|v| *v == self.view).unwrap_or(0);
+        self.go(VIEWS[(at + by) % VIEWS.len()]);
     }
 
     /// Puts the command under the cursor in the box.
@@ -701,14 +743,14 @@ impl Tui {
             return;
         }
         if self.at_home() {
-            let last = EXAMPLES.len() - 1;
+            let last = self.examples().len() - 1;
             match k.code {
                 KeyCode::Down => self.example = Some(self.example.map_or(0, |i| (i + 1).min(last))),
                 KeyCode::Up => self.example = self.example.and_then(|i| i.checked_sub(1)),
                 KeyCode::Esc => self.example = None,
                 KeyCode::Enter => match self.example.take() {
                     Some(i) => {
-                        self.insert(EXAMPLES[i]);
+                        self.insert(self.examples()[i]);
                         self.submit();
                     }
                     None => self.notice = Some(("type a message first".into(), false)),
@@ -1002,14 +1044,19 @@ impl Tui {
         for (name, what) in self.all_commands() {
             out.push_str(&format!("{name:<11} {what}\n"));
         }
-        out.push_str(
-            "\nViews (Tab, or F1 to F5)\n\
-             World       what Theseus knows and believes about the project\n\
-             Thread      the goals, and the work that serves each\n\
-             Deck        what needs you, and what the crews are doing\n\
-             Log         what happened, and why\n\n\
-             Ctrl+T changes the theme. Ctrl+C quits.",
-        );
+        out.push_str("\nViews (Tab, or F1 to F5)\n");
+        for (view, what) in [
+            (View::Thread, "the goals, and the work that serves each"),
+            (View::Deck, "what needs you, and what the crews are doing"),
+            (View::Log, "what happened, and why"),
+            (
+                View::World,
+                "what Theseus knows and believes about the project",
+            ),
+        ] {
+            out.push_str(&format!("{:<11} {what}\n", view.name()));
+        }
+        out.push_str("\nCtrl+T changes the theme. Ctrl+C quits.");
         out
     }
 
@@ -1025,7 +1072,7 @@ impl Tui {
         match Cite::parse(target) {
             Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => {
                 if !self.snap.execs.iter().any(|e| e.id == id) {
-                    return Err(format!("{id} is not on the Deck"));
+                    return Err(format!("{id} is not in Work"));
                 }
                 self.view = View::Deck;
                 self.deck = Some(DeckKey::Exec(id));
@@ -1051,7 +1098,7 @@ impl Tui {
             }
             Cite::Ref(Ref::Log(id)) => {
                 if !self.snap.log.iter().any(|e| e.id == id) {
-                    return Err(format!("{id} is not in the logbook"));
+                    return Err(format!("{id} is not in History"));
                 }
                 self.show_entry(id, 0);
             }

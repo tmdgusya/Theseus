@@ -401,7 +401,7 @@ impl Helm {
     fn go(&self, voyage: Voyage) -> String {
         let said = match &voyage {
             Voyage::Start(order) => format!(
-                "a new Task for the {}: {:?}; it shows on the Deck as it sails",
+                "a new Task for the {}: {:?}; it shows in Work as it sails",
                 order.role, order.goal
             ),
             Voyage::Offer(_) => String::new(),
@@ -418,7 +418,7 @@ impl Helm {
                 *flight = Flight::Out;
                 let o = &self.ctx.orders;
                 format!(
-                    "dispatching at {}, at most {} crews at sea; the Deck shows them",
+                    "dispatching at {}, at most {} crews at sea; Work shows them",
                     o.autonomy, o.max
                 )
             }
@@ -644,7 +644,7 @@ impl Context {
             _ => return Err("the first goal waits for you to agree to its card".into()),
         };
         if !self.unworked(task)? {
-            return Err(format!("{task} is under way already; the Deck shows it"));
+            return Err(format!("{task} is under way already; Work shows it"));
         }
         let o = &self.orders;
         let exit = block_on(theseus_crew::begin(
@@ -1683,7 +1683,7 @@ mod tests {
         );
         let said = helm.answer_petition(PetitionId(1), "approve").unwrap();
         assert!(
-            said.ends_with("dispatching at L0, at most 2 crews at sea; the Deck shows them"),
+            said.ends_with("dispatching at L0, at most 2 crews at sea; Work shows them"),
             "{said}"
         );
         let sailed = news(&mut helm).unwrap();

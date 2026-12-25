@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::*;
 use theseus_ledger::TaskStatus;
 
-use crate::app::{CAST_OFF, EXAMPLES, OPENING};
+use crate::app::{CAST_OFF, OPENING};
 use crate::talk::{Offer, Reply, What};
 
 /// Widest the conversation gets: longer lines are hard to read.
@@ -35,23 +35,46 @@ fn eased(at: Instant, of: std::time::Duration) -> f64 {
 }
 
 /// The rows of `input` as the box shows them, `max` columns wide, and where the cursor is among
-/// them. Rows break anywhere: what is typed is shown as it is.
+/// them. Rows break between words, and inside one only when it is longer than a row. A space that
+/// ends a full row hangs in the free column beside the frame. A line break begins a row, and a tab
+/// reaches to the next fourth column.
 fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)) {
     let mut rows = vec![String::new()];
-    let (mut w, mut at) = (0, (0, 0));
-    for (i, ch) in input.chars().enumerate() {
-        let cw = ch.width().unwrap_or(0);
-        if w + cw > max {
+    let (mut w, mut at, mut i) = (0, (0, 0), 0);
+    let gap = [' ', '\t', '\n'];
+    for word in input.split_inclusive(gap) {
+        let ww = width(word.trim_end_matches(gap));
+        if w > 0 && w + ww > max && ww <= max {
             rows.push(String::new());
             w = 0;
         }
-        if i == cursor {
-            at = (rows.len() - 1, w);
+        for ch in word.chars() {
+            let cw = match ch {
+                '\n' => 0,
+                '\t' => (4 - w % 4).min(max.saturating_sub(w)).max(1),
+                _ => ch.width().unwrap_or(0),
+            };
+            if w + cw > max + usize::from(ch == ' ') {
+                rows.push(String::new());
+                w = 0;
+            }
+            if i == cursor {
+                at = (rows.len() - 1, w);
+            }
+            i += 1;
+            if ch == '\n' {
+                rows.push(String::new());
+                w = 0;
+                continue;
+            }
+            if let Some(row) = rows.last_mut() {
+                match ch {
+                    '\t' => row.push_str(&" ".repeat(cw)),
+                    _ => row.push(ch),
+                }
+            }
+            w += cw;
         }
-        if let Some(row) = rows.last_mut() {
-            row.push(ch);
-        }
-        w += cw;
     }
     if cursor >= input.chars().count() {
         if w >= max {
@@ -114,66 +137,48 @@ impl Tui {
     pub(super) fn home(&mut self, buf: &mut Buffer, area: Rect, s: Sty) -> Position {
         let col = column(area);
         let bh = self.box_height(area);
+        let mut area = area;
+        if let Some(wrong) = self.trouble(s) {
+            put(buf, Rect { height: 1, ..col }, 0, &wrong);
+            area.y += 1;
+            area.height -= 1;
+        }
         let room = area.height - 1;
-        // the turn of the thread, the greeting, a box of one row, the examples
-        let rest = 2 + 2 + 1 + 3 + 1 + EXAMPLES.len() as u16;
-        let art = room.saturating_sub(rest).min(SCENE.1);
-        let drawn = art >= SCENE.0 && area.width >= 60;
-        let greet = if drawn {
-            let above = (room - rest - art) / 2;
-            let sky = Rect {
-                height: above + art,
-                ..area
-            };
-            let (x, y) = self.scene(buf, sky, art);
-            let turn = sky.y + sky.height;
-            self.thread(buf, (x, y), turn, (col.x, turn + 5), s);
-            turn + 2
-        } else {
-            area.y + room.saturating_sub(rest - 2) / 2
-        };
         let text = Rect {
             x: col.x + 3,
-            y: greet,
             width: col.width.saturating_sub(4),
-            height: 2,
+            ..area
         };
-        put(
-            buf,
-            text,
-            0,
-            &Line::from(span(
-                match &self.project {
-                    Some(name) => format!("I'm Theseus. What shall we work on in {name}?"),
-                    None => "I'm Theseus. What shall we work on?".to_owned(),
-                },
-                s.bold,
-            )),
-        );
-        let open = self.snap.open_petitions().count();
-        let second = if open > 0 {
-            Line::from(vec![
-                span(format!("⚑ {open} {}", needs(open)), s.red),
-                span(" · F4 opens the Deck, where you answer", s.dim),
-            ])
-        } else if let Some(why) = &self.adrift {
-            Line::from(span(fit(why, usize::from(text.width)), s.red))
+        let greeting = self.greeting(usize::from(text.width), s);
+        let said = greeting.len() as u16;
+        let examples = self.examples();
+        let shown = examples.len() as u16;
+        // the turn of the thread, the greeting, a box of one row, the examples
+        let rest = 2 + said + 1 + 3 + 1 + shown;
+        let art = room.saturating_sub(rest).min(SCENE.1);
+        let drawn = art >= SCENE.0 && area.width >= 60;
+        // the rows left free beside the words, spent first above the box, then under it
+        let free = room.saturating_sub(said + 3 + shown);
+        let (above, under) = (free.min(1), free.saturating_sub(1).min(1));
+        let greet = if drawn {
+            area.y + (room - rest - art) / 2 + art + 2
         } else {
-            Line::from(span(
-                if self.is_blank() {
-                    "Tell me your first goal. I ask a few short questions, then start."
-                } else {
-                    "Ask me anything, or say what you want done. Work starts when you say so."
-                },
-                s.dim,
-            ))
+            area.y + (free - above - under) / 2
         };
-        put(buf, text, 1, &second);
-        if let Some(wrong) = self.trouble(s) {
-            put(buf, Rect { height: 1, ..area }, 0, &wrong);
+        // a long message takes the rows of the greeting, last ones first
+        let top = (greet + said + above).min(area.y + room.saturating_sub(bh));
+        if drawn {
+            let sky = Rect {
+                height: greet - 2 - area.y,
+                ..area
+            };
+            let from = self.scene(buf, sky, art);
+            self.thread(buf, from, greet - 2, (col.x, top), s);
         }
-        let top = greet + 3;
-        self.chat.home_box = top - area.y;
+        for (y, line) in (greet..top).zip(&greeting) {
+            put(buf, Rect { y, ..text }, 0, line);
+        }
+        self.chat.home_box = top - buf.area.y;
         let cursor = self.talk_box(
             buf,
             Rect {
@@ -185,31 +190,60 @@ impl Tui {
             s,
         );
         if self.console.input.is_empty() {
-            for (i, text) in EXAMPLES.iter().enumerate() {
-                let y = top + bh + 1 + i as u16;
-                if y >= area.y + room {
-                    break;
-                }
+            let rows = top + bh + under..area.y + room;
+            for (i, (y, text)) in rows.zip(examples).enumerate() {
                 let (lead, style) = if self.example == Some(i) {
                     ("› ", s.bold)
                 } else {
                     ("  ", s.dim)
                 };
-                let line = Line::from(vec![span(lead, s.red), span(*text, style)]);
-                put(
-                    buf,
-                    Rect {
-                        x: col.x + 2,
-                        y,
-                        width: col.width.saturating_sub(2),
-                        height: 1,
-                    },
-                    0,
-                    &line,
-                );
+                let line = Line::from(vec![span(lead, s.red), span(text, style)]);
+                let row = Rect {
+                    x: col.x + 2,
+                    y,
+                    width: col.width.saturating_sub(2),
+                    height: 1,
+                };
+                put(buf, row, 0, &line);
             }
         }
         cursor
+    }
+
+    /// What Theseus says first, and what waits or what can be said, wrapped to `w` columns.
+    fn greeting(&self, w: usize, s: Sty) -> Vec<Line<'static>> {
+        let hello = match &self.project {
+            Some(name) => format!("I'm Theseus. What shall we work on in {name}?"),
+            None => "I'm Theseus. What shall we work on?".to_owned(),
+        };
+        let lines = |text: &str, style: Style| {
+            let rows = wrap(text, w).into_iter();
+            rows.map(move |l| Line::from(span(l, style)))
+                .collect::<Vec<_>>()
+        };
+        let mut out = lines(&hello, s.bold);
+        let open = self.snap.open_petitions().count();
+        if open > 0 {
+            let flag = format!("⚑ {open} {}", needs(open));
+            let (key, name) = (View::Deck.key(), View::Deck.name());
+            let how = format!("{key} opens {name}, where you answer");
+            if width(&flag) + 3 + width(&how) <= w {
+                let how = span(format!(" · {how}"), s.dim);
+                out.push(Line::from(vec![span(flag, s.red), how]));
+            } else {
+                out.extend(lines(&flag, s.red));
+                out.extend(lines(&how, s.dim));
+            }
+        } else if let Some(why) = &self.adrift {
+            out.extend(lines(why, s.red));
+        } else if self.is_blank() {
+            let text = "Tell me your first goal. I ask a few short questions, then start.";
+            out.extend(lines(text, s.dim));
+        } else {
+            let text = "Ask me anything, or say what you want done. Work starts when you say so.";
+            out.extend(lines(text, s.dim));
+        }
+        out
     }
 
     /// The ship, dimmer than the box so that the box is what the eye lands on.
@@ -548,10 +582,10 @@ impl Tui {
             }
             let here = self.chat.pick == Some(*choice);
             picked |= here;
-            let style = if here {
-                self.cursor(s)
+            let style = if here && !self.typing() {
+                s.sel
             } else {
-                s.base.patch(s.chosen)
+                s.button
             };
             spans.push(span(format!(" {word} "), style));
             spans.push(span("  ", s.base));
@@ -591,6 +625,10 @@ impl Tui {
         let corner = if joined { '┢' } else { '┏' };
         let fill = "━".repeat(w.saturating_sub(3 + width(&title)));
         buf.set_string(area.x, area.y, format!("{corner}━{title}{fill}┓"), frame);
+        // red words do not read on the box: the flag and the frame say act now
+        let words = title.trim_start_matches(" ⚑");
+        let x = area.x + 2 + (width(&title) - width(words)) as u16;
+        buf.set_string(x, area.y, words, panel(s.bold));
         let end = area.y + area.height - 1;
         let foot = "━".repeat(w.saturating_sub(2));
         buf.set_string(area.x, end, format!("┗{foot}┛"), frame);
@@ -634,28 +672,64 @@ impl Tui {
         }
     }
 
-    /// The commands that match what is typed, on top of the box.
+    /// The commands that match what is typed, on top of the box. What lies behind their rows is
+    /// blanked, so that nothing sticks out beside them. When there is no room for all, the last
+    /// row says how many more there are.
     fn command_list(&self, buf: &mut Buffer, below: Rect, s: Sty) {
         let list = self.commands();
-        let h = list.len().min(usize::from(below.y - buf.area.y));
-        if h == 0 {
+        let room = usize::from(below.y - buf.area.y);
+        if list.is_empty() || room == 0 {
             return;
         }
         let at = self.command.min(list.len() - 1);
-        let skip = (at + 1).saturating_sub(h);
-        let names = list.iter().map(|(n, _)| width(n)).max().unwrap_or(0) + 2;
-        for (i, (name, what)) in list.iter().enumerate().skip(skip).take(h) {
-            let y = below.y - h as u16 + (i - skip) as u16;
-            let (name_st, what_st) = if i == at {
+        let names = list.iter().map(|(n, _)| width(n)).max().unwrap_or(0) + 4;
+        let w = usize::from(below.width);
+        let bg = self.ink().surface;
+        // the row of the cursor says what it does in full
+        let mut rows: Vec<(usize, &str, String)> = Vec::new();
+        for (i, (name, what)) in list.iter().enumerate() {
+            let max = w.saturating_sub(names + 1);
+            let parts = if i == at {
+                wrap(what, max)
+            } else {
+                vec![fit(what, max)]
+            };
+            for (k, part) in parts.into_iter().enumerate() {
+                rows.push((i, if k == 0 { name } else { "" }, part));
+            }
+        }
+        let cut = rows.len() > room && room > 1;
+        let h = rows.len().min(if cut { room - 1 } else { room });
+        let end = rows.iter().rposition(|r| r.0 == at).unwrap_or(0) + 1;
+        let skip = end.saturating_sub(h);
+        let top = below.y - h as u16 - u16::from(cut);
+        for y in top..below.y {
+            let all = " ".repeat(usize::from(buf.area.width));
+            buf.set_string(buf.area.x, y, all, s.base);
+        }
+        for (y, (i, name, what)) in (top..).zip(rows.iter().skip(skip).take(h)) {
+            let (name_st, what_st) = if *i == at {
                 (s.sel.add_modifier(Modifier::BOLD), s.sel)
             } else {
-                let bg = self.ink().surface;
                 (s.bold.bg(bg), s.dim.bg(bg))
             };
-            let w = usize::from(below.width);
-            let line = format!("  {}{what}", cell(name, names));
+            let line = format!("  {}{what}", cell(name, names - 2));
             buf.set_string(below.x, y, cell(&line, w), what_st);
             buf.set_stringn(below.x + 2, y, name, w.saturating_sub(2), name_st);
+        }
+        if cut {
+            let seen = |i: usize| (skip..skip + h).any(|r| rows[r].0 == i);
+            let up = (0..list.len()).take_while(|i| !seen(*i)).count();
+            let down = (0..list.len()).rev().take_while(|i| !seen(*i)).count();
+            let mut more = Vec::new();
+            if up > 0 {
+                more.push(format!("↑ {up} more"));
+            }
+            if down > 0 {
+                more.push(format!("↓ {down} more"));
+            }
+            let line = cell(&format!("  {}", more.join("   ")), w);
+            buf.set_string(below.x, below.y - 1, line, s.dim.bg(bg));
         }
     }
 }
@@ -672,6 +746,27 @@ mod tests {
         assert_eq!(at, (1, 2));
         // a full row puts the cursor on the next
         assert_eq!(typed("abcde", 5, 5).1, (1, 0));
+        // rows break between words, and the cursor goes with its word
+        let (rows, at) = typed("abc defg", 8, 5);
+        assert_eq!(rows, ["abc ", "defg"]);
+        assert_eq!(at, (1, 4));
+        assert_eq!(typed("abc defg", 4, 5).1, (1, 0));
+        assert_eq!(typed("abc defg", 3, 5).1, (0, 3));
+        // the space after a full row hangs beside it
+        let (rows, at) = typed("abcde fg", 5, 5);
+        assert_eq!(rows, ["abcde ", "fg"]);
+        assert_eq!(at, (0, 5));
+        assert_eq!(typed("abcde ", 6, 5).1, (1, 0));
+        // Korean breaks between words too, two columns a letter (non-ASCII on purpose)
+        let (rows, at) = typed("라벨을 먼저 살펴", 7, 9);
+        assert_eq!(rows, ["라벨을 ", "먼저 살펴"]);
+        assert_eq!(at, (1, 5));
+        // a line break begins a row, and a tab reaches to the next fourth column
+        let (rows, at) = typed("a\n\tb\n", 5, 9);
+        assert_eq!(rows, ["a", "    b", ""]);
+        assert_eq!(at, (2, 0));
+        assert_eq!(typed("a\n\tb\n", 1, 9).1, (0, 1));
+        assert_eq!(typed("a\n\tb\n", 3, 9).1, (1, 4));
         // wide characters take two columns and never straddle the edge (non-ASCII on purpose)
         let (rows, at) = typed("ab한글", 3, 5);
         assert_eq!(rows, ["ab한", "글"]);

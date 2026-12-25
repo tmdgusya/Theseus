@@ -3,7 +3,7 @@
 //! `PRAGMA data_version`. Tables a ledger may not have yet (the v2 thread: tasks, runs) read as
 //! empty.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -199,6 +199,8 @@ pub struct Snapshot {
     /// Every logbook entry, in the order written.
     pub log: Vec<Entry>,
     pub tasks: Vec<Task>,
+    /// The Tasks that are conversations: standing, and nobody's work.
+    pub talks: BTreeSet<TaskId>,
     /// The Task each execution of a run served, by execution.
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
     /// The conversation opened last.
@@ -339,6 +341,17 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             [],
             task_row,
         )?;
+    }
+    if has_table(&tx, "conversations")? {
+        let ids = collect(&tx, "SELECT task_id FROM conversations", [], |r| {
+            Ok(TaskId(r.get(0)?))
+        })?;
+        snap.talks = ids.into_iter().collect();
+        for t in &mut snap.tasks {
+            if snap.talks.contains(&t.id) {
+                t.title = "Your talk with Theseus".into();
+            }
+        }
     }
     if has_table(&tx, "run_calls")? {
         let pairs = collect(

@@ -1,8 +1,10 @@
 //! Drawing. Three colours: the background, ink (and ink dimmed toward the background), and the red
 //! thread, which on work screens means "act now": a petition, a failure, a broken thread, a
 //! correction. States read as block density: █ active · ▒ review or waiting · ░ done · ✗ failed,
-//! and a settled concept carries no mark. Reverse video is the cursor and nothing else; what is
-//! chosen but not under the cursor sits on the surface colour.
+//! and a settled concept carries no mark. The box is the brightest thing on every screen, so the
+//! row under the cursor is only raised and bold; reverse video is for what is as small as a word:
+//! the button, the command or the citation Enter acts on. What is chosen but not under the
+//! cursor sits on the surface colour.
 
 mod chat;
 mod first_goal;
@@ -29,10 +31,14 @@ struct Sty {
     base: Style,
     dim: Style,
     red: Style,
-    /// The cursor: the one row the keys act on.
+    /// The cursor on something small: the button or the citation Enter acts on.
     sel: Style,
-    /// Chosen but not the cursor: the active tab, the watch on show, a row while something is
-    /// being typed. A patch, so the text keeps its own colour.
+    /// The cursor's row in a list.
+    row: Style,
+    /// Something that can be pressed, and the active tab.
+    button: Style,
+    /// Chosen but not the cursor: the watch on show, a row while something is being typed. A
+    /// patch, so the text keeps its own colour.
     chosen: Style,
     bold: Style,
     /// The header flag while a petition is new.
@@ -48,6 +54,11 @@ impl Sty {
             dim: base.fg(ink.dim),
             red: base.fg(ink.thread),
             sel: Style::new().fg(ink.bg).bg(ink.ink),
+            row: Style::new()
+                .fg(ink.ink)
+                .bg(ink.raised)
+                .add_modifier(Modifier::BOLD),
+            button: base.bg(ink.raised).add_modifier(Modifier::BOLD),
             chosen: Style::new().bg(ink.surface).add_modifier(Modifier::BOLD),
             bold: base.add_modifier(Modifier::BOLD),
             flash: Style::new()
@@ -56,6 +67,21 @@ impl Sty {
                 .add_modifier(Modifier::BOLD),
             thread: ink.thread,
         }
+    }
+}
+
+/// Fewer rows than this, and the header leaves out today's spend.
+const TALL: u16 = 20;
+/// Widest the views get: past it the two panes lie too far apart to read as one.
+const STAGE: u16 = 148;
+
+/// Where the views are drawn: the whole width, or the middle of a wide terminal.
+fn stage(area: Rect) -> Rect {
+    let width = area.width.min(STAGE);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        width,
+        ..area
     }
 }
 
@@ -189,15 +215,16 @@ fn divider(buf: &mut Buffer, area: Rect, x: u16, s: Sty) {
     }
 }
 
-/// Draws `rows` into `area`, scrolled so the marked rows show. Marked rows take `mark`, and a
-/// red glyph keeps its red under it.
+/// Draws `rows` into `area`, scrolled so the marked rows show: all of them, or the last ones when
+/// they do not fit, since what can be pressed comes last. Marked rows take `mark`, and a red
+/// glyph keeps its red under it. What has a background of its own, a button, keeps it.
 fn list(buf: &mut Buffer, area: Rect, rows: &[Row], mark: Style, s: Sty) {
     let h = usize::from(area.height);
     let at = rows.iter().position(|(_, m)| *m).unwrap_or(0);
     let end = rows.iter().rposition(|(_, m)| *m).unwrap_or(at);
     let mut top = at.saturating_sub(h.saturating_sub(1).min(h * 2 / 3));
     if end >= top + h {
-        top = (end + 1).saturating_sub(h).min(at);
+        top = (end + 1).saturating_sub(h);
     }
     for (i, (line, marked)) in rows.iter().skip(top).take(h).enumerate() {
         let y = area.y + i as u16;
@@ -209,8 +236,11 @@ fn list(buf: &mut Buffer, area: Rect, rows: &[Row], mark: Style, s: Sty) {
         );
         if *marked {
             for x in area.x..area.x + area.width {
-                if let Some(c) = buf.cell_mut((x, y)) {
-                    let red = c.fg == s.thread;
+                if let Some(c) = buf.cell_mut((x, y))
+                    && Some(c.bg) == s.base.bg
+                {
+                    // red words would not read on the raised row; the glyph says it
+                    let red = c.fg == s.thread && !c.symbol().starts_with(char::is_alphanumeric);
                     c.set_style(mark);
                     if red {
                         c.fg = s.thread;
@@ -219,6 +249,16 @@ fn list(buf: &mut Buffer, area: Rect, rows: &[Row], mark: Style, s: Sty) {
             }
         }
     }
+}
+
+/// The width of a list beside its detail: what its rows need, from `least` to `most`.
+fn pane(need: usize, least: u16, most: u16) -> u16 {
+    (need as u16).clamp(least, most.max(least))
+}
+
+/// The concept a Task on the tree hangs from, when it does not serve a goal itself.
+fn via(concept: &str) -> String {
+    format!(" · via {}", fit(concept, 18))
 }
 
 /// Lines that carry no mark.
@@ -345,23 +385,32 @@ impl Tui {
             );
             return;
         }
-        let footer = Rect {
-            y: area.y + area.height - 1,
-            height: 1,
+        let low = self.footer(buf, area, s);
+        // what is above the footer, and one row for it: a long notice pushes the rest up
+        let area = Rect {
+            height: area.height - (low - 1),
             ..area
         };
         let cursor = if self.at_home() {
             self.home(buf, area, s)
         } else {
             let bh = self.box_height(area);
-            let header = Rect { height: 3, ..area };
+            let header = Rect {
+                height: if area.height < TALL || self.snap.today.is_none() {
+                    2
+                } else {
+                    3
+                },
+                ..chat::column(area)
+            };
+            let top = header.height + 1;
             let body = Rect {
-                y: area.y + 4,
-                height: area.height - 5 - bh,
-                ..area
+                y: area.y + top,
+                height: area.height - top - 1 - bh,
+                ..stage(area)
             };
             self.header(buf, header, s);
-            rule(buf, area, area.y + 3, s.dim);
+            rule(buf, area, area.y + top - 1, s.dim);
             match self.view {
                 View::Chat => {}
                 View::World => self.world_view(buf, body, s),
@@ -370,6 +419,11 @@ impl Tui {
                 View::Log => self.log_view(buf, body, s),
             }
             if self.view == View::Chat {
+                let body = Rect {
+                    x: area.x,
+                    width: area.width,
+                    ..body
+                };
                 self.conversation(buf, body, bh, s)
             } else {
                 let under = Rect {
@@ -380,13 +434,18 @@ impl Tui {
                 self.talk_box(buf, under, false, s)
             }
         };
-        self.footer(buf, footer, s);
         f.set_cursor_position(cursor);
     }
 
-    /// The cursor's look: reversed while the keys move it, chosen while something is being typed.
+    /// The look of the button or citation under the cursor: reversed while the keys move it,
+    /// chosen while something is being typed.
     fn cursor(&self, s: Sty) -> Style {
         if !self.typing() { s.sel } else { s.chosen }
+    }
+
+    /// The look of the list's row under the cursor: raised, so that the box stays brighter.
+    fn at(&self, s: Sty) -> Style {
+        if !self.typing() { s.row } else { s.chosen }
     }
 
     fn world_title(&self) -> String {
@@ -408,12 +467,8 @@ impl Tui {
         let mut out = Vec::new();
         match &self.reader.health {
             Health::Ok => {}
-            // on the opening screen there is nothing to miss yet
-            Health::Missing if self.at_home() => {}
-            Health::Missing => out.push(span(
-                "no ledger yet · it appears after the first run   ",
-                s.dim,
-            )),
+            // nothing was started yet: the views say so themselves
+            Health::Missing => {}
             Health::Error(e) => out.push(span(format!("ledger error: {e}   "), s.red)),
         }
         if let Some(e) = &self.world_error {
@@ -422,19 +477,15 @@ impl Tui {
         (!out.is_empty()).then(|| Line::from(out))
     }
 
-    /// The world, the work in hand (or what is wrong with the records), what runs and what
-    /// needs you; the views; today's spend. The oars move only while a crew rows.
+    /// The project, what is being worked on (or what is wrong with the records), what works and
+    /// what needs you; the views; today's spend, where there is room. The oars move only while a
+    /// crew rows.
     fn header(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let text = Rect {
-            x: area.x + 1,
-            width: area.width - 2,
-            ..area
-        };
-        let tw = usize::from(text.width);
+        let w = usize::from(area.width);
         let mut state = Vec::new();
-        let running = self.snap.execs.iter().filter(|e| self.live(e)).count();
-        if running > 0 {
-            state.push(span(format!("{} {running} running", self.oars()), s.dim));
+        let working = self.working();
+        if working > 0 {
+            state.push(span(format!("{} {working} working", self.oars()), s.dim));
         }
         let open = self.snap.open_petitions().count();
         if open > 0 {
@@ -442,7 +493,7 @@ impl Tui {
                 .snap
                 .open_petitions()
                 .any(|p| self.mark(Fresh::Petition(p.id)).is_some());
-            if running > 0 {
+            if working > 0 {
                 state.push(span("   ", s.base));
             }
             state.push(span(
@@ -450,104 +501,137 @@ impl Tui {
                 if new { s.flash } else { s.red },
             ));
         }
-        let state = Line::from(state);
-        let left = tw.saturating_sub(state.width() + 2);
-        let mut top = vec![span(self.world_title(), s.bold), span("   ", s.base)];
-        let room = left.saturating_sub(top.iter().map(|sp| width(&sp.content)).sum());
-        match self.trouble(s) {
-            Some(wrong) => top.extend(wrong.spans),
-            None if room > 0 => top.extend(self.breadcrumb(s, room).spans),
-            None => {}
+        let spent = area.height < 3 && self.snap.today.as_ref().is_some_and(over);
+        if spent && state.is_empty() {
+            state.push(span("budget ran out", s.red));
         }
-        put(buf, text, 0, &clip(top, left));
+        let state = Line::from(state);
+        let left = w.saturating_sub(state.width() + 2);
+        let name = self.project.clone().unwrap_or_else(|| self.world_title());
+        let mut top = vec![span(name, s.bold)];
+        let room = left.saturating_sub(width(&top[0].content) + 3);
+        if let Some(wrong) = self.trouble(s) {
+            top.push(span("   ", s.base));
+            top.extend(wrong.spans);
+        } else if room >= 12
+            && let Some(work) = self.in_hand(s, room)
+        {
+            top.push(span(" · ", s.dim));
+            top.extend(work.spans);
+        }
+        put(buf, area, 0, &clip(top, left));
         let sw = state.width() as u16;
-        buf.set_line(text.x + text.width.saturating_sub(sw), text.y, &state, sw);
+        buf.set_line(area.x + area.width.saturating_sub(sw), area.y, &state, sw);
 
+        let pad = if w < 56 { "" } else { " " };
         let mut tabs = Vec::new();
-        for (v, name) in VIEWS {
-            let style = if v == self.view {
-                s.base.patch(s.chosen)
+        for v in VIEWS {
+            let style = if v == self.view { s.button } else { s.dim };
+            let news = if v == View::Chat && self.unread {
+                " •"
             } else {
-                s.dim
+                ""
             };
-            let new = v == View::Chat && self.unread;
-            let name = if new {
-                " Chat • ".to_owned()
-            } else {
-                format!(" {name} ")
-            };
-            tabs.push(span(name, style));
+            tabs.push(span(format!("{pad}{}{news}{pad}", v.name()), style));
             tabs.push(span(" ", s.base));
         }
-        put(buf, Rect { x: area.x, ..text }, 1, &Line::from(tabs));
+        put(buf, area, 1, &Line::from(tabs));
         if let Some(today) = &self.snap.today {
-            put(buf, text, 2, &budget_line(today, tw, s));
+            put(buf, area, 2, &budget_line(today, w, s));
         }
     }
 
-    /// The work in hand, from the goal down to the Task: the latest active Task and the goals
-    /// its thread climbs through (the Vision is the world itself). Cut from the left, so the
-    /// Task always shows.
-    fn breadcrumb(&self, s: Sty, max: usize) -> Line<'static> {
-        let Some(task) = self
+    /// How many crews are at work. Theseus looking something up for its answer is not one.
+    fn working(&self) -> usize {
+        let crews = self.snap.execs.iter().filter(|e| {
+            let task = self.snap.exec_task.get(&e.id);
+            self.live(e) && !task.is_some_and(|t| self.snap.talks.contains(t))
+        });
+        crews.count()
+    }
+
+    /// The work in hand: the latest Task under way, what it is for, and how many more there are.
+    fn in_hand(&self, s: Sty, max: usize) -> Option<Line<'static>> {
+        let mut active = self
             .snap
             .tasks
             .iter()
             .rev()
-            .find(|t| t.status == TaskStatus::Active)
-        else {
-            return Line::from(span("No Task in progress", s.dim));
+            .filter(|t| t.status == TaskStatus::Active && !self.snap.talks.contains(&t.id));
+        let task = active.next()?;
+        let more = match active.count() {
+            0 => String::new(),
+            n => format!(" and {n} more"),
         };
-        let mut crumbs: Vec<String> = Vec::new();
-        if let Some(c) = self.bundle.read(&task.serves) {
-            let up: Vec<&Concept> = self.bundle.why(c.id.as_str()).map_or_else(Vec::new, |w| {
-                w.hops
-                    .iter()
-                    .filter_map(|h| self.bundle.read(h.to.as_str()))
-                    .collect()
-            });
-            crumbs = std::iter::once(c)
-                .chain(up)
-                .filter(|c| !c.is_vision())
-                .map(|c| why::title(c).to_owned())
-                .collect();
-            crumbs.reverse();
-        }
-        let sep = " › ";
-        let total = |from: usize| {
-            let cut = if from > 0 {
-                width("…") + width(sep)
-            } else {
-                0
-            };
-            crumbs[from..]
-                .iter()
-                .map(|c| width(c) + width(sep))
-                .sum::<usize>()
-                + width(&task.title)
-                + cut
+        let title = fit(&task.title, max.saturating_sub(width(&more)));
+        let goal = self
+            .bundle
+            .read(&task.serves)
+            .filter(|c| !c.is_vision())
+            .map(|c| format!("  for {}", why::title(c)))
+            .filter(|goal| width(&title) + width(&more) + width(goal) <= max);
+        let mut spans = vec![span(title, s.base), span(more, s.dim)];
+        spans.extend(goal.map(|g| span(g, s.dim)));
+        Some(Line::from(spans))
+    }
+
+    /// A view with nothing in it yet: what will be here, and what to say to Theseus to get it.
+    fn empty(&self, buf: &mut Buffer, area: Rect, view: View, s: Sty) {
+        let (what, say, example) = match view {
+            View::Thread => (
+                "No goals yet. They say what the work is for.",
+                "Tell Theseus what you want, such as",
+                "Make this easier to use",
+            ),
+            View::Deck => (
+                "No work yet. What you start can be followed here.",
+                "Tell Theseus what you want done, such as",
+                "Fix the failing tests",
+            ),
+            View::Log | View::Chat => (
+                "Nothing happened yet. What Theseus does, and why, is written here.",
+                "Give it something to do, such as",
+                "Fix the failing tests",
+            ),
+            View::World => (
+                "Nothing is written down about this project yet.",
+                "Tell Theseus",
+                "Read this project and write down what matters",
+            ),
         };
-        let mut from = 0;
-        while from < crumbs.len() && total(from) > max {
-            from += 1;
+        let area = Rect {
+            y: area.y,
+            height: area.height,
+            ..chat::column(buf.area)
+        };
+        let w = usize::from(area.width);
+        let mut lines: Vec<Line> = wrap(what, w)
+            .into_iter()
+            .map(|l| Line::from(span(l, s.base)))
+            .collect();
+        let next = wrap(&format!("{say} “{example}”."), w);
+        if lines.len() + next.len() < usize::from(area.height) {
+            lines.push(Line::default());
         }
-        let mut spans = Vec::new();
-        if from > 0 {
-            spans.push(span("…", s.dim));
-            spans.push(span(sep, s.dim));
+        lines.extend(next.into_iter().map(|l| Line::from(span(l, s.dim))));
+        for (i, line) in lines.iter().enumerate() {
+            put(buf, area, i as u16, line);
         }
-        for c in &crumbs[from..] {
-            spans.push(span(c.clone(), s.base));
-            spans.push(span(sep, s.dim));
-        }
-        spans.push(span(task.title.clone(), s.bold));
-        clip(spans, max)
     }
 
     // ── World ───────────────────────────────────────────────────────────────────
 
     fn world_view(&self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let lw = 36.min(area.width * 2 / 5);
+        let rows = self.world_rows();
+        if rows.is_empty() {
+            return self.empty(buf, area, View::World, s);
+        }
+        let titles = rows.iter().map(|r| match r {
+            WorldRow::Concept { id } => self.bundle.read(id).map_or(id.as_str(), why::title),
+            WorldRow::Group { ty, .. } => ty,
+        });
+        let need = 4 + titles.map(width).max().unwrap_or(0);
+        let lw = pane(need, 36.min(area.width * 2 / 5), area.width * 2 / 5);
         let left = Rect { width: lw, ..area };
         let right = Rect {
             x: area.x + lw + 3,
@@ -555,7 +639,6 @@ impl Tui {
             ..area
         };
         divider(buf, area, area.x + lw + 1, s);
-        let rows = self.world_rows();
         let at = self.world_index(&rows);
         let w = usize::from(lw);
         let lines: Vec<Row> = rows
@@ -585,7 +668,7 @@ impl Tui {
         let mark = if self.world.rel.is_some() {
             s.chosen
         } else {
-            self.cursor(s)
+            self.at(s)
         };
         list(buf, left, &lines, mark, s);
         match rows.get(at).map(world_key) {
@@ -619,12 +702,7 @@ impl Tui {
                 }
                 list(buf, right, &out, s.sel, s);
             }
-            None => put(
-                buf,
-                right,
-                0,
-                &Line::from(span("This World is empty", s.dim)),
-            ),
+            None => {}
         }
     }
 
@@ -683,13 +761,18 @@ impl Tui {
             out.push((Line::from(span("Thread", s.dim)), false));
             out.extend(plain(why_rows(&why::concept(&self.bundle, id), "  ", w, s)));
         }
-        list(buf, area, &out, self.cursor(s), s);
+        list(buf, area, &out, self.at(s), s);
     }
 
     // ── Thread ──────────────────────────────────────────────────────────────────
 
     fn thread_view(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let lw = 44.min(area.width / 2);
+        let rows = model::thread_rows(&self.bundle, &self.snap);
+        if rows.is_empty() {
+            return self.empty(buf, area, View::Thread, s);
+        }
+        let need = rows.iter().map(|r| self.thread_need(r)).max().unwrap_or(0);
+        let lw = pane(need, 44.min(area.width / 2), area.width / 2);
         let left = Rect { width: lw, ..area };
         let right = Rect {
             x: area.x + lw + 3,
@@ -697,16 +780,6 @@ impl Tui {
             ..area
         };
         divider(buf, area, area.x + lw + 1, s);
-        let rows = model::thread_rows(&self.bundle, &self.snap);
-        if rows.is_empty() {
-            put(
-                buf,
-                left,
-                0,
-                &Line::from(span("This World has no Vision and no Goal", s.dim)),
-            );
-            return;
-        }
         let at = rows
             .iter()
             .position(|r| Some(&r.node) == self.thread.as_ref())
@@ -717,7 +790,7 @@ impl Tui {
             .enumerate()
             .map(|(i, r)| {
                 let mut spans = vec![span(r.prefix.clone(), s.dim)];
-                let room = w.saturating_sub(width(&r.prefix) + 10);
+                let room = w.saturating_sub(width(&r.prefix));
                 match &r.node {
                     Node::Goal(id) => {
                         let c = self.bundle.read(id);
@@ -727,7 +800,9 @@ impl Tui {
                             "Epoch" => "◇",
                             _ => "○",
                         };
-                        spans.push(span(format!("{glyph} {kind} "), s.dim));
+                        let lead = format!("{glyph} {kind} ");
+                        let room = room.saturating_sub(width(&lead));
+                        spans.push(span(lead, s.dim));
                         spans.push(span(fit(c.map_or(id.as_str(), why::title), room), s.bold));
                     }
                     Node::Task(id) => match self.snap.task(*id) {
@@ -738,10 +813,10 @@ impl Tui {
                                 s.base
                             };
                             spans.push(span(format!("{} ", task_glyph(t.status)), gs));
+                            let via = r.via.as_deref().map(via);
+                            let room = room.saturating_sub(2 + via.as_deref().map_or(0, width));
                             spans.push(span(fit(&t.title, room), s.base));
-                            if let Some(via) = &r.via {
-                                spans.push(span(format!(" · via {}", fit(via, 18)), s.dim));
-                            }
+                            spans.extend(via.map(|v| span(v, s.dim)));
                         }
                         None => spans.push(span(id.to_string(), s.dim)),
                     },
@@ -750,7 +825,7 @@ impl Tui {
                 (Line::from(spans), i == at)
             })
             .collect();
-        list(buf, left, &lines, self.cursor(s), s);
+        list(buf, left, &lines, self.at(s), s);
         let rw = usize::from(right.width);
         let out: Vec<Line> = match &rows[at].node {
             Node::Goal(id) => self.goal_detail(id, &rows, at, rw, s),
@@ -766,6 +841,21 @@ impl Tui {
             ],
         };
         list(buf, right, &plain(out), s.sel, s);
+    }
+
+    /// How wide a row of the Goals is when nothing in it is cut.
+    fn thread_need(&self, r: &ThreadRow) -> usize {
+        let text = match &r.node {
+            Node::Goal(id) => self.bundle.read(id).map_or(width(id), |c| {
+                width(&why::kind(c)) + 1 + width(why::title(c))
+            }),
+            Node::Task(id) => {
+                let title = self.snap.task(*id).map_or(0, |t| width(&t.title));
+                title + r.via.as_deref().map_or(0, |v| width(&via(v)))
+            }
+            Node::Broken => 0,
+        };
+        width(&r.prefix) + 2 + text
     }
 
     /// A goal as the World shows a concept, then every Task under it, its children's included.
@@ -880,6 +970,10 @@ impl Tui {
     /// What needs you first, each petition a card: the whole question, then the keys that
     /// answer it. Then the executions, each led by its work.
     fn deck_view(&self, buf: &mut Buffer, area: Rect, s: Sty) {
+        let keys = self.deck_rows();
+        if keys.is_empty() && self.answered.is_empty() {
+            return self.empty(buf, area, View::Deck, s);
+        }
         let lw = (area.width * 3 / 5).max(40).min(area.width);
         let left = Rect { width: lw, ..area };
         let right = Rect {
@@ -888,7 +982,6 @@ impl Tui {
             ..area
         };
         divider(buf, area, area.x + lw + 1, s);
-        let keys = self.deck_rows();
         let sel = self
             .deck
             .filter(|k| keys.contains(k))
@@ -935,14 +1028,14 @@ impl Tui {
             if here {
                 let mut line = vec![span("  ", s.base)];
                 for (i, word) in ANSWERS.iter().enumerate() {
-                    let style = if i == self.answer {
-                        self.cursor(s)
-                    } else {
-                        s.dim
+                    let style = match i == self.answer {
+                        true => self.cursor(s),
+                        false if self.typing() => s.dim,
+                        false => s.button,
                     };
                     line.push(span(format!(" {word} "), style));
                 }
-                rows.push((Line::from(line), false));
+                rows.push((Line::from(line), true));
             }
         }
         for p in &receipts {
@@ -963,13 +1056,7 @@ impl Tui {
             rows.push((Line::default(), false));
         }
         if self.snap.execs.is_empty() {
-            rows.push((
-                Line::from(span(
-                    "No executions yet · they appear when the crew sets sail",
-                    s.dim,
-                )),
-                false,
-            ));
+            rows.push((Line::from(span("No work yet", s.dim)), false));
         } else {
             rows.push((self.exec_summary(w, s), false));
         }
@@ -982,7 +1069,7 @@ impl Tui {
                     .map(|l| (l, here)),
             );
         }
-        list(buf, left, &rows, self.cursor(s), s);
+        list(buf, left, &rows, self.at(s), s);
         let rw = usize::from(right.width);
         let out = match sel {
             Some(DeckKey::Petition(p)) => self.petition_pane(p, rw, s),
@@ -1184,20 +1271,11 @@ impl Tui {
             width: area.width.saturating_sub(lw + 4),
             ..area
         };
-        divider(buf, area, area.x + lw + 1, s);
         let watches = self.watches();
         let Some(wi) = self.watch_index(&watches) else {
-            put(
-                buf,
-                right,
-                0,
-                &Line::from(span(
-                    "The log is empty. What Theseus does, and why, is written here.",
-                    s.dim,
-                )),
-            );
-            return;
+            return self.empty(buf, area, View::Log, s);
         };
+        divider(buf, area, area.x + lw + 1, s);
         let watch_name = |g: &model::WatchGroup| {
             if g.watch == Watch::Night {
                 ("☾", "night")
@@ -1448,17 +1526,21 @@ impl Tui {
             View::Chat => {
                 let mut out = match self.chat.pick {
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
-                    None if self.speaking.is_some() => pairs(&[("Esc", "stop"), ("/", "commands")]),
-                    None => pairs(&[("Enter", "send"), ("/", "commands")]),
+                    None if self.speaking.is_some() => pairs(&[("Esc", "stop")]),
+                    None => pairs(&[("Enter", "send")]),
                 };
+                // the most useful first: a narrow footer drops the last
                 if self.chat.pick.is_none() && !self.choices().is_empty() {
                     out.extend(pairs(&[("←→", "choose")]));
                 }
+                if self.snap.open_petitions().next().is_some() {
+                    out.extend(pairs(&[(View::Deck.key(), "answer ⚑")]));
+                }
+                if self.chat.pick.is_none() {
+                    out.extend(pairs(&[("/", "commands")]));
+                }
                 if self.chat.rows > self.chat.height {
                     out.extend(pairs(&[("↑↓", "scroll")]));
-                }
-                if self.snap.open_petitions().next().is_some() {
-                    out.extend(pairs(&[("F4", "answer ⚑")]));
                 }
                 out
             }
@@ -1497,7 +1579,7 @@ impl Tui {
                             "why" if self.deck_open == Some(p) => "fold",
                             word => word,
                         };
-                        pairs(&[("↑↓", "move"), ("←→", "answer"), ("Enter", enter)])
+                        pairs(&[("Enter", enter), ("←→", "answer"), ("↑↓", "move")])
                     }
                     Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move")]),
                     None => Vec::new(),
@@ -1533,25 +1615,61 @@ impl Tui {
         }
     }
 
-    fn footer(&self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let w = usize::from(area.width);
+    /// The last rows of `area`, under the box: a notice, whole, or the keys that do something
+    /// now. Keys go whole or not at all, and the way to the other views goes last. Returns how
+    /// many rows it took.
+    fn footer(&self, buf: &mut Buffer, area: Rect, s: Sty) -> u16 {
+        let col = chat::column(area);
+        let w = usize::from(col.width);
+        let last = area.y + area.height - 1;
+        let row = |y| Rect {
+            y,
+            height: 1,
+            ..col
+        };
         if let Some((text, red)) = &self.notice {
             let style = if *red { s.red } else { s.base };
-            put(buf, area, 0, &Line::from(span(fit(text, w), style)));
-            return;
+            let lines = wrap(text, w);
+            let n = lines.len().min(3) as u16;
+            for (i, line) in lines.into_iter().take(3).enumerate() {
+                let y = last + 1 - n + i as u16;
+                put(buf, row(y), 0, &Line::from(span(line, style)));
+            }
+            return n;
         }
-        let left = keys_line(&self.keys(), s);
-        let right = keys_line(&pairs(&[("Tab", "views"), ("Ctrl+C", "quit")]), s);
-        let lw: usize = left.iter().map(|sp| width(&sp.content)).sum();
-        let rw: usize = right.iter().map(|sp| width(&sp.content)).sum();
-        if lw + rw + 2 <= w {
-            put(buf, area, 0, &Line::from(left));
-            let x = area.x + (w - rw) as u16;
-            buf.set_line(x, area.y, &Line::from(right), rw as u16);
-        } else {
-            put(buf, area, 0, &clip(left, w));
-        }
+        let keys = self.keys();
+        let wide = |p: &[(String, String)]| Line::from(keys_line(p, s)).width();
+        let ends = [
+            pairs(&[("Tab", "views"), ("Ctrl+C", "quit")]),
+            pairs(&[("Tab", "views")]),
+        ];
+        let fits = |n: usize, end: &[(String, String)]| {
+            let gap = if n > 0 && !end.is_empty() { 2 } else { 0 };
+            wide(&keys[..n]) + gap + wide(end) <= w
+        };
+        let least = keys.len().min(1);
+        let end = ends
+            .iter()
+            .find(|end| fits(keys.len(), end))
+            .or_else(|| ends.last().filter(|end| fits(least, end)));
+        let end = end.map_or(&[][..], Vec::as_slice);
+        let n = (least..=keys.len())
+            .rev()
+            .find(|n| fits(*n, end))
+            .unwrap_or(least);
+        put(buf, row(last), 0, &clip(keys_line(&keys[..n], s), w));
+        let right = Line::from(keys_line(end, s));
+        let rw = right.width() as u16;
+        buf.set_line(col.x + col.width.saturating_sub(rw), last, &right, rw);
+        1
     }
+}
+
+/// Today's spend has reached a daily cap.
+fn over(today: &reader::Today) -> bool {
+    let (cap, spent) = (&today.cap, &today.spent);
+    cap.tokens.is_some_and(|l| spent.tokens.total() >= l)
+        || cap.cost.is_some_and(|l| spent.cost >= l)
 }
 
 /// The one phrase for what waits on the operator, agreeing with its count.

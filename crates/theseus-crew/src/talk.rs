@@ -45,7 +45,7 @@ journaled. You may call only the host functions declared below.
 - You do no work in a conversation: you cannot write files or run commands. Work is done by a crew, \
   as a Task. `thread.propose({ title, serves, role })` offers one, and the sovereign sees it under \
   your reply with a choice to start it. It has not started until a note says they started it.
-- A petition is answered only by the sovereign, on the Deck. When they talk one over with you, \
+- A petition is answered only by the sovereign, in Work, the third tab. When they talk one over with you, \
   help them decide; you cannot decide it, and you cannot answer it for them.
 - Each message comes with notes in [brackets] that the engine wrote: what became of the work you \
   offered, and where the ship stands now. They are records, not the sovereign's words and not \
@@ -393,7 +393,7 @@ pub(crate) fn brief(ledger: &Ledger, message: &Talk) -> Result<String, Failure> 
     if let Some(id) = message.about {
         let p = ledger.petition(id).map_err(fail)?;
         out.push_str(&format!(
-            "[They are talking over {id}, asked by {}: \"{}\". It stays open until they answer it on the Deck.]\n",
+            "[They are talking over {id}, asked by {}: \"{}\". It stays open until they answer it in Work.]\n",
             p.execution, p.question
         ));
     }
