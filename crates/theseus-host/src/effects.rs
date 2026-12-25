@@ -1,8 +1,10 @@
 //! Host function handlers. Each runs after its intent is committed and before its outcome is.
 
+use std::cell::RefCell;
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -131,44 +133,108 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     Ok(Value::Null)
 }
 
-/// Kills a command and what it started, as far as that stayed in its process group.
-fn end_group(child: &mut Child) {
-    #[cfg(unix)]
-    let _ = Command::new("kill")
-        .arg("-KILL")
-        .arg(format!("-{}", child.id()))
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Ends a command whose Theseus is gone. Its process group is its own, so neither quitting nor a
-/// closed terminal reaches it, and it would work on while a resume begins the same work again. The
-/// guard waits on a pipe from this process; the system closes it however this process ends.
+/// Holds on to the process group of a command: dropped, it ends whatever is left in it.
+///
+/// The group is not this process's own, so neither quitting nor a closed terminal reaches it, and
+/// it would work on while a resume begins the same work again. So the guard is a process that waits
+/// on a pipe from this one; the system closes that pipe however this process ends, and then the
+/// guard kills the group. It is a member of the group itself: while it is not waited for, the
+/// number of the group cannot come to mean another one.
 #[cfg(unix)]
-struct Guard(Child);
+pub(crate) struct Guard {
+    process: Child,
+    group: u32,
+}
 
 #[cfg(unix)]
 impl Guard {
+    /// Fails when nobody is left in `group`.
     fn over(group: u32) -> std::io::Result<Guard> {
         let mut command = Command::new("sh");
         command
-            .args(["-c", "read -r _ || kill -KILL \"-$1\"", "sh"])
+            .args([
+                "-c",
+                // A command may end its own group politely, and leave some of it running.
+                "trap '' HUP INT QUIT TERM; read -r _ || kill -KILL \"-$1\"",
+                "sh",
+            ])
             .arg(group.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // A signal to this process's group is not for the guard.
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        command.spawn().map(Guard)
+        let number = i32::try_from(group).map_err(std::io::Error::other)?;
+        std::os::unix::process::CommandExt::process_group(&mut command, number);
+        command.spawn().map(|process| Guard { process, group })
     }
 
-    /// The command has ended here.
-    fn dismiss(mut self) {
-        if let Some(mut pipe) = self.0.stdin.take() {
+    /// The command is over. What it left running in the background, if anything, stays under a
+    /// guard until the run is over.
+    fn dismiss(mut self) -> Option<Guard> {
+        if let Some(mut pipe) = self.process.stdin.take() {
             let _ = pipe.write_all(b"\n");
         }
-        let _ = self.0.wait();
+        let _ = self.process.wait();
+        let group = self.group;
+        std::mem::forget(self);
+        Guard::over(group).ok()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .arg("-KILL")
+            .arg(format!("-{}", self.group))
+            .stderr(Stdio::null())
+            .status();
+        drop(self.process.stdin.take());
+        let _ = self.process.wait();
+    }
+}
+
+/// What the commands of an engine left running in the background.
+#[derive(Default)]
+pub(crate) struct Background {
+    #[cfg(unix)]
+    left: RefCell<Vec<Guard>>,
+}
+
+/// Reads a pipe to its end on a thread of its own; what came so far can be had before that.
+struct Drain {
+    read: Arc<Mutex<Vec<u8>>>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl Drain {
+    fn of(pipe: Option<impl Read + Send + 'static>) -> Drain {
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let into = read.clone();
+        let thread = thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let mut chunk = [0; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(n) => into
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        Drain { read, thread }
+    }
+
+    fn done(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    fn text(&self) -> String {
+        let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&read).into_owned()
     }
 }
 
@@ -183,6 +249,7 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     command
         .arg("-c")
         .arg(cmd)
+        .env(crate::UNDER, call.execution.id.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -203,59 +270,47 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let guard = match Guard::over(child.id()) {
         Ok(guard) => guard,
         Err(e) => {
-            end_group(&mut child);
+            let _ = child.kill();
+            let _ = child.wait();
             return Err(io_error("sh", e));
         }
     };
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut bytes);
-            }
-            String::from_utf8_lossy(&bytes).into_owned()
-        })
-    };
-    let stdout = drain(
-        child
-            .stdout
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
-    let stderr = drain(
-        child
-            .stderr
-            .take()
-            .map(|p| Box::new(p) as Box<dyn Read + Send>),
-    );
+    let stdout = Drain::of(child.stdout.take());
+    let stderr = Drain::of(child.stderr.take());
     let deadline = Instant::now() + timeout;
     let mut pause = Duration::from_millis(1);
-    let (code, timed_out, aborted) = loop {
-        if let Some(status) = child.try_wait().map_err(|e| io_error("sh", e))? {
-            break (status.code(), false, false);
+    let mut ended = None;
+    // The shell may be done while something it left in the background still holds the pipes.
+    let (timed_out, aborted) = loop {
+        if ended.is_none() {
+            ended = child.try_wait().map_err(|e| io_error("sh", e))?;
+        }
+        if ended.is_some() && stdout.done() && stderr.done() {
+            break (false, false);
         }
         let aborted = (call.aborted)();
         if aborted || Instant::now() >= deadline {
-            end_group(&mut child);
-            break (None, !aborted, aborted);
+            break (!aborted, aborted);
         }
         thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(20));
     };
-    #[cfg(unix)]
-    guard.dismiss();
-    // A process that left the group may still hold the pipes; an abort does not wait for it.
-    let grace = Instant::now() + Duration::from_millis(500);
-    let read = |pipe: thread::JoinHandle<String>| {
-        while aborted && !pipe.is_finished() {
-            if Instant::now() >= grace {
-                return String::new();
-            }
+    if timed_out || aborted {
+        #[cfg(unix)]
+        drop(guard);
+        let _ = child.kill();
+        let _ = child.wait();
+        // A process that left the group may still hold the pipes; nobody waits for that one.
+        let grace = Instant::now() + Duration::from_millis(500);
+        while !(stdout.done() && stderr.done()) && Instant::now() < grace {
             thread::sleep(Duration::from_millis(5));
         }
-        pipe.join().unwrap_or_default()
-    };
-    let (stdout, stderr) = (read(stdout), read(stderr));
+    } else {
+        #[cfg(unix)]
+        call.background.left.borrow_mut().extend(guard.dismiss());
+    }
+    let code = ended.and_then(|status| status.code());
+    let (stdout, stderr) = (stdout.text(), stderr.text());
     if aborted {
         // The script never reads this: it is the journal's word on what the command came to.
         let mut said =

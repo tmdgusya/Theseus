@@ -2988,6 +2988,7 @@ dependencies = [
  "ratatui",
  "reqwest",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

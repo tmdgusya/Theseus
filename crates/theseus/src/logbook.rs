@@ -9,6 +9,8 @@ use theseus_crew::Failure;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{Ledger, LogEntry};
 
+use crate::print::{inline, under};
+
 const WIDTH: usize = 72;
 
 fn day(e: &LogEntry) -> &str {
@@ -55,10 +57,10 @@ pub fn render(entries: &[LogEntry]) -> String {
             out,
             "{}{moon} {correction}{}  [{}]",
             time(e),
-            e.text,
+            under(&e.text, "       "),
             cites(e)
         );
-        let signature = format!("{} — {}", e.id, e.signer);
+        let signature = format!("{} — {}", e.id, inline(&e.signer));
         let pad = WIDTH.saturating_sub(signature.chars().count());
         let _ = writeln!(out, "{}{signature}", " ".repeat(pad));
     }

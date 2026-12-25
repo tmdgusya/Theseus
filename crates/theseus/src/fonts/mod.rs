@@ -14,6 +14,8 @@ mod machine;
 
 use clap::Subcommand;
 
+use crate::print::{say, show};
+
 pub use install::{install, note, settled};
 pub use look::{Lack, Why, elsewhere, look, peek, report};
 pub use machine::{Machine, Place};
@@ -79,7 +81,7 @@ pub static CASCADIA: Font = Font {
 
 /// The signs Theseus shows, all in D2Coding. A new one goes in here once
 /// `the_pinned_fonts_have_what_they_are_for` says that D2Coding has it.
-const SIGNS: &str = "·×±–—“”•…›←↑→↓⋯■▶▸▾◀◆◇○●☀☐☑☾⚑✓✕✗";
+const SIGNS: &str = "·×±–—“”•…›←↑→↓⋯■▶▸▾◀◆◇○●☀☐☑☾⚑✓✕✗⟨⟩";
 /// Lines and blocks, in D2Coding too. Many terminals draw these themselves.
 const LINES: &str = "─━│┃┆┏┓└┗┛├┢┼╭╯╱╲▀▄█▉▊▋▌▍▎▏░▒▓";
 /// Braille, in Cascadia Mono: the first and last pattern and one between stand for all of them.
@@ -97,12 +99,12 @@ pub enum Command {
 pub fn run(command: Option<&Command>) -> Result<(), String> {
     let machine = Machine::this();
     let Some(Command::Install) = command else {
-        println!("{}", report(&machine, "theseus fonts install"));
+        show(&format!("{}\n", report(&machine, "theseus fonts install")));
         return Ok(());
     };
     match install(&machine, "theseus fonts install", &[&D2CODING, &CASCADIA]) {
         Ok(said) => {
-            println!("Fonts: {said}");
+            say!("Fonts: {said}");
             Ok(())
         }
         Err(why) if why.again => Err(format!(

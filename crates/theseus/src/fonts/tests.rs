@@ -5,6 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 
+use theseus_host::ledger::plain;
+
 use super::fetch::sha256;
 use super::*;
 
@@ -90,6 +92,10 @@ fn every_character_theseus_prints_has_a_font() {
     for file in files.iter().filter(|f| !f.ends_with("fonts/mod.rs")) {
         let source = std::fs::read_to_string(file).unwrap();
         for c in printed(&source) {
+            if plain(&c.to_string()).is_empty() {
+                // left out of all that is printed
+                continue;
+            }
             seen.insert(c);
             let dots = ('\u{2800}'..='\u{28ff}').contains(&c);
             let korean = ('가'..='힣').contains(&c);

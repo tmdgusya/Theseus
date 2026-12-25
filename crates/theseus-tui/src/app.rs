@@ -534,7 +534,7 @@ impl Tui {
             && self.snap.talk.lines.is_empty()
             && self.first_goal.is_none()
             && self.left_elsewhere().is_empty()
-            && self.snap.needs_you() == 0
+            && self.needs_you() == 0
     }
 
     /// What a first message can be.
@@ -1224,7 +1224,7 @@ impl Tui {
         for p in self.snap.open_petitions() {
             out.extend(self.question_choices(p.id).into_iter().map(|(c, _)| c));
         }
-        if let Some(p) = self.snap.proposals.first() {
+        if let Some(p) = self.change_shown() {
             out.extend([Pick::Open, Pick::Talk].map(|pick| Choice::Change(p.id, pick)));
         }
         out.extend(self.held_choices().into_iter().map(|(c, _)| c));

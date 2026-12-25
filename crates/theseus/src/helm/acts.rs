@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use theseus_crew::Standing;
 use theseus_dream::{Order as DreamOrder, Store};
-use theseus_host::ledger::{Mode, OfferId, TaskId, TaskStatus};
+use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
 use theseus_improve::Store as Improvements;
 use theseus_tui::{Bridge, Reply};
 
 use super::crews::Ask;
+use super::writing::Writing;
 use super::{Context, Helm, Said, text};
 
 /// `Bridge::choose`. One that makes no sense any more is refused, and nothing is recorded.
@@ -30,6 +31,20 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
         .line;
     if let Some(why) = helm.moot(line) {
         return Err(why);
+    }
+    // Nothing is written before there is a World: a goal is then the first one, and talked over.
+    let ready = helm.elsewhere().is_none()
+        && !helm.is_blank()
+        && helm.genesis().is_none_or(|g| g.is_over());
+    if let Some(writing) = Writing::of(&Said::parse(line)).filter(|_| ready) {
+        // Whoever looks at the card sees by this that it is under way.
+        let hold = Hold::take(&helm.ctx.setup.db, &offer)
+            .map_err(text)?
+            .map_err(|who| format!("{who} is at it already"))?;
+        ledger.choose_act(offer, Some(n)).map_err(text)?;
+        helm.heard();
+        helm.ctx.write(writing, Some((offer, hold)));
+        return Ok(String::new());
     }
     ledger.choose_act(offer, Some(n)).map_err(text)?;
     let mut came = helm.submit(line);

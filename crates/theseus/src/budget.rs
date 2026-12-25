@@ -65,36 +65,21 @@ fn caps(b: &Budgets) -> String {
 }
 
 /// `theseus budget`: the budgets in force, then a day's spend against them (today's dreams
-/// against their share), by origin, role and model. `None`: nothing was started here, so the
-/// budgets are the ones that will be in force. It writes nothing.
-pub fn report(
-    ledger: Option<&Ledger>,
-    day: Option<&str>,
-    limits: &Limits,
-) -> Result<String, String> {
+/// against their share), by origin, role and model. The budgets are the configuration's: the next
+/// work puts them on record, and until then `ledger` only supposes them. It writes nothing.
+pub fn report(ledger: Ledger, day: Option<&str>, limits: &Limits) -> Result<String, String> {
     let e = |e: theseus_host::ledger::Error| e.to_string();
-    let Some(ledger) = ledger else {
-        return Ok(format!(
-            "budgets  {} ({})\nspent    nothing: nothing has been started here yet\n",
-            caps(&limits.budgets),
-            limits.source
-        ));
-    };
+    let set = ledger.budgets_set().map_err(e)?;
+    let ledger = &ledger.supposing(limits.budgets);
     let dream = &limits.dream;
     let day = ledger.day(day).map_err(e)?;
     let mut out = String::new();
-    match ledger.budgets_set().map_err(e)? {
-        Some(set) => {
-            let _ = writeln!(out, "budgets  {}", caps(&set.budgets));
-            let _ = writeln!(out, "         set {} from {}", set.at, set.source);
-        }
-        None => {
-            let _ = writeln!(
-                out,
-                "budgets  none: nothing is capped (set them in [budget] of the configuration)"
-            );
-        }
-    }
+    let _ = writeln!(out, "budgets  {}", caps(&limits.budgets));
+    let since = match set.filter(|set| set.budgets == limits.budgets) {
+        Some(set) => format!("since {}, ", set.at),
+        None => String::new(),
+    };
+    let _ = writeln!(out, "         {since}from {}", limits.source);
     let spent = ledger.spend(SpendOf::Day(Some(&day))).map_err(e)?;
     let _ = writeln!(out, "{day} (UTC)\n         spent {}", spend(&spent));
     if day == ledger.day(None).map_err(e)? {

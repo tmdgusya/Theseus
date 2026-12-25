@@ -29,7 +29,7 @@ pub use budget::Allowance;
 pub use clock::{Clock, NotNow, Refused, next_alarm, should_sleep};
 pub use config::DreamConfig;
 pub use habits::{Abstract, Shape};
-pub use keeper::{Applier, DreamKeeper, KeeperHandle, MarkApplied, Order, Rearm, Stepped};
+pub use keeper::{Applier, DreamKeeper, KeeperHandle, MarkApplied, Order, Rearm, Stepped, clock};
 pub use night::TEND;
 pub use replay::Replay;
 pub use step::{Asked, Cx, Done, DreamInfo, Mind, Proposed, Step, StepEnd, StepFuture};
