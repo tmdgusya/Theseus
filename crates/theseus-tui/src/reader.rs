@@ -458,7 +458,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         snap.talks = ids.into_iter().collect();
         for t in snap.tasks.iter_mut() {
             if snap.talks.contains(&t.id) {
-                t.title = "Your talk with Theseus".into();
+                TALK.clone_into(&mut t.title);
             }
         }
     }
@@ -672,7 +672,7 @@ fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
 }
 
 /// What the standing Task of a conversation is called on screen.
-const TALK: &str = "Our conversation";
+pub(crate) const TALK: &str = "Your talk with Theseus";
 
 /// `tasks`, each under the name people know it by.
 fn called(conn: &Connection, mut tasks: Vec<Task>) -> rusqlite::Result<Vec<Task>> {

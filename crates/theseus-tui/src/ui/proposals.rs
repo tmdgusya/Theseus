@@ -167,14 +167,13 @@ impl Tui {
                 .is_some_and(|d| d.verdict == Verdict::Rejected);
             let (glyph, text) = match &p.inscription {
                 _ if rejected => ("✓", format!("rejected · {title}")),
-                Some((Inscription::Applied { commit }, _)) => {
-                    let commit = commit.get(..10).unwrap_or(commit);
+                Some((Inscription::Applied { .. }, _)) => {
                     let but = if self.altered(&p) {
                         " · not word for word: a git hook or filter changed it"
                     } else {
                         ""
                     };
-                    ("✓", format!("in the World, commit {commit}{but} · {title}"))
+                    ("✓", format!("in the World{but} · {title}"))
                 }
                 Some((Inscription::Refused(why), _)) => {
                     ("✗", format!("not applied: {why} · {title}"))

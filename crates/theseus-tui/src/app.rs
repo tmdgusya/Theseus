@@ -164,6 +164,11 @@ pub(crate) enum Choice {
     Rewrite,
     /// Why it was asked; on the Deck.
     Why(PetitionId),
+    /// Why work was done, and where a card led.
+    WhyWork(TaskId),
+    WhyCard(OfferId),
+    /// The rest of `/help`.
+    AllHelp,
     /// The words that came back are the answer, need changing, or were talk.
     Send,
     /// The verdict on the question they are about, and whether they go along with it.
@@ -195,8 +200,9 @@ impl Choice {
             | Choice::Continue(t)
             | Choice::Stop(t)
             | Choice::Again(t)
-            | Choice::TalkOver(t) => (0, t.0),
-            Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) => (1, o.0),
+            | Choice::TalkOver(t)
+            | Choice::WhyWork(t) => (0, t.0),
+            Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) | Choice::WhyCard(o) => (1, o.0),
             Choice::Resend | Choice::Rewrite => (5, 0),
             Choice::Reply(p, _) | Choice::Other(p) | Choice::Discuss(p) | Choice::Why(p) => {
                 (2, p.0)
@@ -205,7 +211,13 @@ impl Choice {
             Choice::Change(p, _) => (4, p.0),
             Choice::Font(_) => (6, 0),
             Choice::AskOther(_) | Choice::Unpictured | Choice::Rework => (7, 0),
+            Choice::AllHelp => (8, 0),
         }
+    }
+
+    /// It only shows something: nothing waits for it.
+    fn reads(self) -> bool {
+        matches!(self, Choice::WhyWork(_) | Choice::WhyCard(_))
     }
 }
 
@@ -224,6 +236,18 @@ fn step(at: usize, code: KeyCode) -> usize {
 
 /// Offers with a choice in the conversation: the newest. `/start` takes any.
 const OFFERS: usize = 6;
+
+/// The commands a lone `/` lists. The others are found by their letters, and work the same.
+const FIRST: [&str; 8] = [
+    "/help",
+    "/why ",
+    MODELS,
+    "/new",
+    "/goal ",
+    "/autonomy",
+    "/budget",
+    "/open ",
+];
 
 pub(crate) struct Console {
     /// A line that was refused and is still in the box: the reason shows, not the list.
@@ -632,16 +656,29 @@ impl Tui {
         if !c.prompt.talks() || !c.line.text.starts_with('/') || refused {
             return Vec::new();
         }
+        let lone = c.line.text == "/";
         self.all_commands()
             .into_iter()
             .filter(|(name, _)| name.starts_with(&c.line.text))
+            .filter(|(name, _)| !lone || FIRST.contains(name))
             .collect()
+    }
+
+    /// How many commands a lone `/` leaves out.
+    pub(crate) fn commands_unlisted(&self) -> usize {
+        match self.commands().len() {
+            listed if listed > 0 && self.console.line.text == "/" => {
+                self.all_commands().len() - listed
+            }
+            _ => 0,
+        }
     }
 
     fn all_commands(&self) -> Vec<(&'static str, &'static str)> {
         // help comes first: on a small screen the list is longer than what shows
         let mut all = vec![
             ("/help", "Say what you can do here"),
+            ("/help all", "List every command, view and key"),
             ("/why ", "Show the reason behind something, such as exec/4"),
             MODELS_COMMAND,
         ];
@@ -1275,7 +1312,10 @@ impl Tui {
     /// newest line put up or is about, else on the one nearest the box. A red card has F3. Never on
     /// a stop while there is anything else.
     fn first_choice(&self, choices: &[Choice]) -> usize {
-        let calm = |c: &&Choice| !matches!(c, Choice::Stop(_));
+        if let Some(help) = choices.iter().position(|c| *c == Choice::AllHelp) {
+            return help;
+        }
+        let calm = |c: &&Choice| !matches!(c, Choice::Stop(_)) && !c.reads();
         let on = |card: (u8, i64)| choices.iter().position(|c| calm(&c) && c.card() == card);
         let nearest = || choices.iter().rfind(calm).and_then(|c| on(c.card()));
         if self.held.is_some() || self.attached.waits() {
@@ -1310,7 +1350,10 @@ impl Tui {
         let back = self.snap.talk.brought_back();
         cards.extend(back.map(|o| Choice::Start(o.task)));
         let newest = cards.iter().find_map(|c| on(c.card()));
-        newest.or_else(nearest).unwrap_or(0)
+        let newest = newest.or_else(nearest);
+        newest
+            .or_else(|| choices.iter().rposition(|c| c.reads()))
+            .unwrap_or(0)
     }
 
     /// What the conversation lets the sovereign choose now, in the order it stands on the screen:
@@ -1344,6 +1387,7 @@ impl Tui {
                     if undone.contains(task) {
                         out.extend([Choice::Again(*task), Choice::TalkOver(*task)]);
                     }
+                    out.push(Choice::WhyWork(*task));
                     continue;
                 }
             };
@@ -1354,7 +1398,15 @@ impl Tui {
                     out.extend(self.under_way(o.task));
                 }
             }
-            for a in acts.iter().filter(|a| a.state == State::Open) {
+            for a in acts {
+                match a.state {
+                    State::Open => {}
+                    State::Chosen(..) => {
+                        out.push(Choice::WhyCard(a.id));
+                        continue;
+                    }
+                    _ => continue,
+                }
                 if a.look {
                     out.extend((newest == Some(line.id)).then_some(Choice::Look(a.id)));
                     continue;
@@ -1369,6 +1421,9 @@ impl Tui {
             if again == Some(line.id) {
                 out.extend([Choice::Resend, Choice::Rewrite]);
             }
+        }
+        if self.help_is_folded() {
+            out.push(Choice::AllHelp);
         }
         if self.font_card().is_some() {
             out.extend([Choice::Font(true), Choice::Font(false)]);
@@ -1433,6 +1488,7 @@ impl Tui {
     fn show(&mut self, line: &str) {
         let reply = self.say(line, View::Chat);
         if reply.is_ok() && self.view != View::Chat {
+            self.pages_of_the_talk();
             self.notice = Some(("opened for you · Esc goes back to the talk".into(), false));
         }
         self.hear(reply);
@@ -1460,6 +1516,9 @@ impl Tui {
             }
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
+            Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
+            Choice::WhyCard(o) => return self.show(&format!("/why {o}")),
+            Choice::AllHelp => return self.hear(Ok(self.all_help())),
             Choice::Font(yes) => return self.pick_font(yes),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
@@ -1647,6 +1706,7 @@ impl Tui {
             self.notice = Some(("nothing to send yet".into(), false));
             return;
         }
+        self.unpick();
         if self.pictures_wait(command) {
             return;
         }
@@ -1700,8 +1760,12 @@ impl Tui {
                 self.cast_off = None;
                 self.connect_one();
                 self.unsent = true;
-                let kept =
-                    "Your message waits until you quit, and goes out once a model is connected";
+                let kept = match self.unread() {
+                    Some(_) => "Your message waits in the box until you quit",
+                    None => {
+                        "Your message waits until you quit, and goes out once a model is connected"
+                    }
+                };
                 self.notice = Some((kept.into(), false));
             }
             return;
@@ -1738,6 +1802,18 @@ impl Tui {
             | Prompt::DiscussChange(_)
             | Prompt::Answer(_)
             | Prompt::Reject(_) => {}
+        }
+    }
+
+    /// A pick is for the Enter that follows it, not for one that comes after a message.
+    fn unpick(&mut self) {
+        self.chat.pick = None;
+        self.answer = None;
+        if let Some(o) = &mut self.opener {
+            o.pick = None;
+        }
+        if let Some(f) = &mut self.first_goal {
+            f.pick = None;
         }
     }
 
@@ -1789,8 +1865,10 @@ impl Tui {
         if line == "/new" && self.open_afresh() {
             return Ok(String::new());
         }
-        if line == "/help" {
-            return Ok(self.help());
+        match line {
+            "/help" => return Ok(self.help()),
+            "/help all" => return Ok(self.all_help()),
+            _ => {}
         }
         if line == MODELS {
             self.connect_one();
@@ -1827,11 +1905,22 @@ impl Tui {
         } else {
             ""
         };
-        let mut out = format!(
+        format!(
             "Say it in your own words, such as “show me what happened” or “stop dreaming”. What \
              Theseus would do comes on a card, and nothing happens until you pick a button with ← → \
-             and Enter. Typing never decides.{starts}\n\nCommands\n"
-        );
+             and Enter. Typing never decides.{starts}"
+        )
+    }
+
+    /// What `/help` said stands last, with the rest of it still to be had.
+    pub(crate) fn help_is_folded(&self) -> bool {
+        let last = self.console.asides.last();
+        last.is_some_and(|a| a.after == self.snap.talk.last() && a.text == self.help())
+    }
+
+    /// Every command, view and key.
+    fn all_help(&self) -> String {
+        let mut out = "Commands\n".to_owned();
         // one line for a command and what may follow it, so that help fits a screen
         let mut rows: Vec<(&str, &str, Vec<&str>)> = Vec::new();
         for (name, what) in self.all_commands() {
@@ -2002,7 +2091,8 @@ impl Tui {
     /// The rows of the list on screen, those the typed filter leaves.
     pub(crate) fn listed(&self) -> Vec<Listed<'_>> {
         let filter = Filter::new(&self.connect.typed.text);
-        let roster = self.roster.as_deref();
+        // while the file cannot be read, whatever is chosen could not be kept
+        let roster = self.roster.as_deref().filter(|r| r.unread.is_none());
         match &self.connect.step {
             Step::Aliases => {
                 let all = roster.iter().flat_map(|r| &r.aliases);
@@ -2079,10 +2169,16 @@ impl Tui {
     /// and one is to be connected first.
     pub(crate) fn no_model(&self) -> bool {
         self.blocked().is_some()
+            && self.unread().is_none()
             && self
                 .roster
                 .as_ref()
                 .is_some_and(|r| r.only.is_none() && r.aliases.iter().all(|a| a.model.is_none()))
+    }
+
+    /// What is wrong with the file of models, if it cannot be read.
+    pub(crate) fn unread(&self) -> Option<&str> {
+        self.roster.as_ref()?.unread.as_deref()
     }
 
     /// Why Theseus cannot answer now, as far as the engine has said.

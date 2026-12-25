@@ -15,6 +15,9 @@ pub struct Roster {
     pub only: Option<Alias>,
     /// Why Theseus cannot answer now, and what helps.
     pub blocked: Option<String>,
+    /// What is wrong with the user's file of models, if it cannot be read: its path, the line and
+    /// the reason. Nothing else here is known then, and nothing is written to the file.
+    pub unread: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

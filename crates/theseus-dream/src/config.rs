@@ -72,7 +72,7 @@ impl Default for DreamConfig {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Raw {
-    time: Option<String>,
+    time: Option<Time>,
     idle_minutes: Option<u64>,
     executions: Option<u32>,
     gap_hours: Option<u64>,
@@ -91,28 +91,32 @@ struct Raw {
 #[derive(Deserialize)]
 struct File {
     #[serde(default)]
-    dreaming: Option<toml::Value>,
+    dreaming: Option<Raw>,
+}
+
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct Time(NaiveTime);
+
+impl TryFrom<String> for Time {
+    type Error = String;
+
+    fn try_from(t: String) -> Result<Time, String> {
+        let time = NaiveTime::parse_from_str(&t, "%H:%M");
+        time.map(Time)
+            .map_err(|_| format!("dreaming.time must be HH:MM, not {t:?}"))
+    }
 }
 
 impl DreamConfig {
     /// Reads the `[dreaming]` table of a TOML document; a missing table or key keeps its default.
     pub fn from_toml(text: &str) -> Result<DreamConfig, DreamError> {
-        let bad = |e: String| DreamError::Config(e);
-        let file: File = toml::from_str(text).map_err(|e| bad(e.to_string()))?;
-        let raw: Raw = match file.dreaming {
-            Some(v) => v
-                .try_into()
-                .map_err(|e: toml::de::Error| bad(e.to_string()))?,
-            None => Raw::default(),
-        };
+        let file: File = toml::from_str(text)
+            .map_err(|e| DreamError::Config(theseus_ai::toml_flaw(text, &e)))?;
+        let raw = file.dreaming.unwrap_or_default();
         let d = DreamConfig::default();
-        let time = match raw.time {
-            Some(t) => NaiveTime::parse_from_str(&t, "%H:%M")
-                .map_err(|_| bad(format!("dreaming.time must be HH:MM, not {t:?}")))?,
-            None => d.time,
-        };
         let config = DreamConfig {
-            time,
+            time: raw.time.map_or(d.time, |t| t.0),
             idle: raw
                 .idle_minutes
                 .map_or(d.idle, |m| Duration::from_secs(m * 60)),

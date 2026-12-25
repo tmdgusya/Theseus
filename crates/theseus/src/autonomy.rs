@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 use theseus_host::ledger::{Autonomy, Ledger, Mode, ModeChangeId, NewModeChange, TaskId};
 
-use crate::config::Config;
+use crate::config::{Config, typed};
 use crate::lock;
 
 /// The mode of this session, shared by everything on the bridge that decides by it.
@@ -235,20 +235,33 @@ fn means(mode: Mode) -> &'static str {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bridge {
-    autonomy: Option<String>,
+    autonomy: Option<Named>,
+}
+
+/// A mode by its name.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct Named(Mode);
+
+impl TryFrom<String> for Named {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Named, String> {
+        let mode = Mode::named(&name).map_err(|e| format!("autonomy: {e}"))?;
+        Ok(Named(mode))
+    }
 }
 
 /// `[bridge] autonomy` of the configuration file at `path`, which need not exist. Its other tables
 /// are other readers'.
 fn configured(path: &Path) -> Result<Option<Mode>, String> {
-    let (mut table, _) = Config::alone(path).read("bridge")?;
-    let Some(bridge) = table.remove("bridge") else {
-        return Ok(None);
-    };
-    let wrong = |e: String| format!("{}: [bridge] {e}", path.display());
-    let bridge: Bridge = bridge.try_into().map_err(|e| wrong(e.to_string()))?;
-    let named = |name: String| Mode::named(&name).map_err(|e| wrong(format!("autonomy: {e}")));
-    bridge.autonomy.map(named).transpose()
+    #[derive(Deserialize)]
+    struct File {
+        bridge: Option<Bridge>,
+    }
+    let (file, _) = Config::alone(path).parse("bridge", typed::<File>)?;
+    let named = file.bridge.and_then(|bridge| bridge.autonomy);
+    Ok(named.map(|Named(mode)| mode))
 }
 
 /// Theseus asks less in `mode` than in `than`.
