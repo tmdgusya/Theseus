@@ -650,6 +650,7 @@ impl Tui {
                 Prompt::Say if self.first_goal_hint().is_some() => {
                     self.first_goal_hint().unwrap_or_default().to_owned()
                 }
+                Prompt::Say if room < 36 => "Type, or / for commands".to_owned(),
                 Prompt::Say => "Type a message, or / for commands".to_owned(),
                 Prompt::Discuss(_) => "Ask about it, or say what you think".to_owned(),
                 Prompt::Answer(_) => "Type your answer".to_owned(),
