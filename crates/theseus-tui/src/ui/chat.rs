@@ -139,6 +139,8 @@ pub(super) struct Said {
     line: Words,
     /// It holds the choice under the cursor.
     pub picked: bool,
+    /// For each choice of a row of them, a word and the room after it, whether it is that one.
+    apart: Vec<bool>,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
@@ -160,11 +162,46 @@ impl Said {
         Said::of(knot, Words::Line(line.into()))
     }
 
+    /// It is a row of choices that is wider than `w`.
+    fn breaks(&self, w: usize) -> bool {
+        match &self.line {
+            Words::Line(line) if self.apart.len() > 1 => line.width() > w + 2,
+            _ => false,
+        }
+    }
+
+    /// A row of choices on as many rows as it needs: one that cannot be seen cannot be picked.
+    fn broken(self, w: usize) -> Vec<Said> {
+        if !self.breaks(w) {
+            return vec![self];
+        }
+        let Words::Line(line) = self.line else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(Vec<Span<'static>>, bool)> = Vec::new();
+        for (pair, here) in line.spans.chunks(2).zip(self.apart) {
+            let wide = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+            match rows.last_mut() {
+                Some((row, picked)) if wide(row) + pair[0].width() <= w => {
+                    row.extend_from_slice(pair);
+                    *picked |= here;
+                }
+                _ => rows.push((pair.to_vec(), here)),
+            }
+        }
+        let row = |(spans, picked)| Said {
+            picked,
+            ..Said::new(self.knot.clone(), spans)
+        };
+        rows.into_iter().map(row).collect()
+    }
+
     fn of(knot: Span<'static>, line: Words) -> Said {
         Said {
             knot,
             line,
             picked: false,
+            apart: Vec::new(),
             begins: false,
             picture: None,
         }
@@ -635,8 +672,12 @@ impl Tui {
         } else {
             self.cast_off = None;
         }
-        let mut rows = self.said(usize::from(col.width.saturating_sub(4)), s);
-        let open = self.first_goal_rows(usize::from(col.width.saturating_sub(4)), s);
+        let room = usize::from(col.width.saturating_sub(4));
+        let mut rows: Vec<Said> = self.said(room, s);
+        if rows.iter().any(|r| r.breaks(room)) {
+            rows = rows.into_iter().flat_map(|r| r.broken(room)).collect();
+        }
+        let open = self.first_goal_rows(room, s);
         let sky = if gone < 1.0 {
             0
         } else {
@@ -1269,16 +1310,18 @@ impl Tui {
     /// The same, for whoever draws many: `live` is all that can be chosen now.
     fn choices_among(&self, live: &[Choice], choices: &[(Choice, &str)], s: Sty) -> Said {
         let mut spans = Vec::new();
-        let mut picked = false;
+        let mut apart = Vec::new();
         for (choice, word) in choices {
             if !live.contains(choice) {
                 if let Choice::Start(task) = choice {
                     spans.push(span(format!("/start {task} starts it"), s.dim));
+                    spans.push(span("  ", s.base));
+                    apart.push(false);
                 }
                 continue;
             }
             let here = self.chat.pick == Some(*choice);
-            picked |= here;
+            apart.push(here);
             let style = if here && !self.typing() {
                 s.sel
             } else {
@@ -1288,7 +1331,8 @@ impl Tui {
             spans.push(span("  ", s.base));
         }
         Said {
-            picked,
+            picked: apart.contains(&true),
+            apart,
             ..Said::new(span("│", s.dim), spans)
         }
     }

@@ -387,6 +387,10 @@ pub(crate) struct LogSel {
     pub open: Option<(EntryId, usize)>,
     pub why: Vec<why::Line>,
     pub scroll: usize,
+    /// How many rows of the entry under the cursor stand above and below the window.
+    pub over: (usize, usize),
+    /// The next frame shows the citation under the cursor, however long its entry is.
+    pub reveal: bool,
     /// Entries that arrived while the TUI ran and have not been on screen yet.
     pub unseen: BTreeSet<EntryId>,
 }
@@ -1115,6 +1119,10 @@ impl Tui {
             }
             _ if self.typing() => self.box_key(k),
             _ => self.view_key(k),
+        }
+        // what was cleared just now has the first right to the box
+        if self.console.wiped.is_none() {
+            self.return_draft();
         }
         true
     }
@@ -2604,7 +2612,11 @@ impl Tui {
         };
         let pos = group.items.iter().position(|&i| i == item).unwrap_or(0);
         let shift_watch = |to: usize| (watches[to].day.clone(), watches[to].watch);
+        let (above, below) = self.log.over;
         match k.code {
+            // an entry longer than the window is read before the next one comes
+            KeyCode::Up if above > 0 => self.log.scroll -= above.min(3),
+            KeyCode::Down if below > 0 => self.log.scroll += below.min(3),
             KeyCode::Up => self.select_item(group.items[pos.saturating_sub(1)]),
             KeyCode::Down => {
                 self.select_item(group.items[(pos + 1).min(group.items.len() - 1)]);
@@ -2643,6 +2655,7 @@ impl Tui {
 
     /// A key for the logbook entry under the cursor: its citations, and why.
     fn entry_key(&mut self, k: KeyEvent, i: usize) {
+        self.log.reveal = true;
         let entry = &self.snap.log[i];
         let last = entry.cites.len().saturating_sub(1);
         match k.code {

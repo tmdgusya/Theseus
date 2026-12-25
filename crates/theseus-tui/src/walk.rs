@@ -18,12 +18,12 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 use theseus_ledger::disguises;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::app::{DeckKey, LogKey, Prompt, Tui, View};
 use crate::attach::spaced;
 use crate::is_command;
 use crate::model::Item;
+use crate::ui::width;
 
 #[cfg(test)]
 mod found;
@@ -434,7 +434,7 @@ pub fn shown(buf: &Buffer) -> String {
         while x < buf.area.right() {
             let symbol = bare(buf[(x, y)].symbol());
             out.push_str(symbol);
-            x += (symbol.width() as u16).max(1);
+            x += (width(symbol) as u16).max(1);
         }
         out.truncate(out.trim_end_matches(' ').len());
         out.push('\n');
@@ -777,8 +777,8 @@ impl<S: Ship> Walker<S> {
                     return fault("a link could break out", format!("{to:?}"));
                 }
             }
-            if symbol.width() > 1 {
-                let right = p.x + symbol.width() as u16 - 1;
+            if width(symbol) > 1 {
+                let right = p.x + width(symbol) as u16 - 1;
                 if right >= buf.area.right() {
                     return fault("half a character at the edge", at);
                 }
@@ -808,7 +808,7 @@ impl<S: Ship> Walker<S> {
                 under -= 1; // beneath a wide character, which wrote over it
                 continue;
             }
-            under = bare(buf[p].symbol()).width().saturating_sub(1);
+            under = width(bare(buf[p].symbol())).saturating_sub(1);
             if there[p] != buf[p] {
                 let what = format!("{:?} for {:?} at {p}", there[p].symbol(), buf[p].symbol());
                 return fault("something of the last frame is left", what);
@@ -895,7 +895,7 @@ impl<S: Ship> Walker<S> {
         }
         let (before, after) = line.text.split_at(cut);
         let seen = |g: &&str| {
-            g.width() > 0
+            width(g) > 0
                 && !g
                     .chars()
                     .any(|c| c.is_whitespace() || disguises(c) || c == '\u{a0}')
@@ -903,7 +903,7 @@ impl<S: Ship> Walker<S> {
         if let Some(g) = before.graphemes(true).next_back().filter(seen)
             && at.x > left + 4
         {
-            let x = at.x.saturating_sub(g.width() as u16);
+            let x = at.x.saturating_sub(width(g) as u16);
             if buf[(x, at.y)].symbol() != g {
                 return fault(
                     "the cursor is not behind its letter",
@@ -1002,7 +1002,7 @@ impl<S: Ship> Walker<S> {
     /// Words set aside belong to something that is still there to come back to.
     fn drafts_lead_back(&self) -> Check {
         let tui = &self.tui;
-        if tui.typing() {
+        if tui.typing() || tui.console.wiped.is_some() {
             return Ok(()); // it comes back once the box is free
         }
         for prompt in tui.drafts.keys() {
@@ -1096,6 +1096,9 @@ impl<S: Ship> Walker<S> {
         let one = self.tui.view == View::Deck && self.tui.deck_rows().len() < 2;
         let keys = self.tui.keys().into_iter();
         let keys = keys.filter(|(_, what)| !(one && what == "move"));
+        // what it says is there already
+        let said = shown(self.frame()).contains("nothing typed yet");
+        let keys = keys.filter(|(_, what)| !(said && what == "store it"));
         let keys = keys.filter(|(key, what)| foot.contains(&format!("{key} {what}")));
         keys.filter_map(|(key, what)| {
             let press = |codes: &[KeyCode]| codes.iter().map(|c| press(*c)).collect();
@@ -1230,6 +1233,7 @@ pub fn run<S: Ship>(make: &dyn Fn() -> Walker<S>, steps: &[Step]) -> Result<usiz
                 || heard > walker.heard.len()
                 || again.tui.notice.is_some()
                 || again.tui.chat.pick != walker.tui.chat.pick
+                || again.tui.console.line.text != walker.tui.console.line.text
                 || again.tui.console.asides.len() > walker.tui.console.asides.len()
                 || but_the_footer(again.frame()) != but_the_footer(walker.frame());
         }

@@ -1,11 +1,12 @@
 //! What walks found and was mended, each as the few steps that showed it.
 
 use ratatui::crossterm::event::KeyCode;
-use theseus_ledger::{ActOption, Hold, OfferId};
+use theseus_ledger::{ActOption, Hold, NewLogEntry, OfferId, ProposalId, Ref, TaskStatus};
 
 use super::ship::{Crew, moored, roster};
 use super::{Call, Dice, Ship, Step, Walker, shown, steps};
 use crate::app::{Listed, Prompt, Tui, View};
+use crate::ui::width;
 
 /// A bridge whose answer brought a card with two choices, `Tidy` and `Sweep`, under `lines` lines.
 fn with_a_card(lines: usize) -> (Walker<Crew>, OfferId) {
@@ -225,4 +226,100 @@ fn nothing_reaches_the_terminal_that_it_would_obey() {
     w.draw();
     w.check().unwrap();
     assert!(shown(w.frame()).contains("txt.exe"));
+}
+
+/// An entry of History longer than the window ended below it, with its citations.
+#[test]
+fn a_long_entry_of_history_is_read_to_its_end() {
+    let dice = &mut Dice::new(1);
+    let (crew, opts) = moored(dice, false);
+    let script = crew.script(dice, false);
+    let e = crew.l.create_execution(&script).unwrap();
+    let lines: Vec<String> = (1..=30).map(|n| format!("Row {n}.")).collect();
+    let entry = NewLogEntry {
+        execution: e,
+        seq: 1,
+        watch: "day".into(),
+        kind: "event".into(),
+        text: lines.join("\n\n"),
+        template: None,
+        cites: vec![Ref::Exec(e); 9],
+        signer: "Herald (deep)".into(),
+        dream: false,
+        corrects: None,
+    };
+    crew.l.append_log(&entry).unwrap();
+    let mut w = Walker::new(Tui::new(opts).unwrap(), crew);
+    w.tui.refresh();
+    walk(&mut w, "press F4");
+    let mut seen = shown(w.frame());
+    assert!(seen.contains("Row 1.") && !seen.contains("[exec/"));
+    walk(&mut w, "press Right");
+    assert!(shown(w.frame()).contains("[exec/"));
+    for _ in 0..30 {
+        walk(&mut w, "press Up");
+        seen.push_str(&shown(w.frame()));
+    }
+    for _ in 0..30 {
+        walk(&mut w, "press Down");
+        seen.push_str(&shown(w.frame()));
+    }
+    for line in &lines {
+        assert!(seen.contains(line), "{line}");
+    }
+    // each of its citations is there, on as many rows as they need
+    let screen = shown(w.frame());
+    assert_eq!(screen.matches("[exec/").count(), 9, "{screen}");
+}
+
+#[test]
+fn a_draft_that_was_waiting_comes_back_with_the_next_key_that_leaves_the_box_free() {
+    let (mut w, _) = with_a_card(1);
+    w.tui
+        .drafts
+        .insert(Prompt::DiscussChange(ProposalId(77)), "my doubts".into());
+    walk(&mut w, "type \"x\"\npress Esc");
+    assert_eq!(w.tui.console.line.text, "", "the x comes first");
+    walk(&mut w, "press Up");
+    assert_eq!(w.tui.console.line.text, "x");
+    walk(&mut w, "press Esc\npress F3");
+    assert_eq!(w.tui.console.line.text, "my doubts");
+}
+
+#[test]
+fn choices_that_do_not_fit_beside_each_other_go_on_the_next_row() {
+    let dice = &mut Dice::new(1);
+    let (crew, opts) = moored(dice, false);
+    let talk = crew.l.open_conversation("Talk", "world.md").unwrap();
+    crew.l.say(talk, "sort them", None).unwrap();
+    let sort = crew
+        .l
+        .order_task(talk, "Sort", "goals/voyage.md", "crew")
+        .unwrap();
+    assert!(crew.l.stop_task(sort).unwrap());
+    crew.l.set_task_status(sort, TaskStatus::Failed).unwrap();
+    let mut w = Walker::new(Tui::new(opts).unwrap(), crew);
+    w.tui.refresh();
+    walk(&mut w, "size 41x40\npress Left");
+    assert!(w.tui.choices().len() > 2);
+    for _ in 0..w.tui.choices().len() {
+        assert!(!w.marks(w.frame()).is_empty(), "{}", shown(w.frame()));
+        walk(&mut w, "press Right");
+    }
+}
+
+/// Half-wide kana carry their marks beside them, in a cell of their own.
+#[test]
+fn every_letter_has_the_room_it_takes() {
+    let (mut w, _) = with_a_card(1);
+    let (ka, mark) = (
+        char::from_u32(0xff76).unwrap(),
+        char::from_u32(0xff9e).unwrap(),
+    );
+    let kana = format!("{ka}{mark}");
+    walk(&mut w, &format!("size 60x20\ntype {:?}", kana.repeat(60)));
+    let all = shown(w.frame());
+    assert_eq!(all.matches(mark).count(), 60, "{all}");
+    // and what is left out of the frame takes none
+    assert_eq!(width("a\u{7}\u{ac00}\u{9b}\r\n"), 3);
 }

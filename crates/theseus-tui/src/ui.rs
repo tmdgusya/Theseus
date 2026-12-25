@@ -21,14 +21,13 @@ mod work;
 use std::collections::BTreeSet;
 
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use theseus_canon::Concept;
 use theseus_ledger::{EntryId, Origin, PetitionId, Ref, Status, TaskStatus, disguises};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
     self, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
@@ -113,8 +112,17 @@ fn span(text: impl Into<String>, style: Style) -> Span<'static> {
     Span::styled(text.into(), style)
 }
 
-fn width(s: &str) -> usize {
-    UnicodeWidthStr::width(s)
+/// How many columns `s` takes in the frame: letter by letter, as they are put there. Some take
+/// more that way than as a whole, and control characters are left out.
+pub(crate) fn width(s: &str) -> usize {
+    if s.is_ascii() {
+        return s.bytes().filter(|b| !b.is_ascii_control()).count();
+    }
+    let one = |g: &str| match g.contains(char::is_control) {
+        true => 0,
+        false => usize::from(g.cell_width()),
+    };
+    s.graphemes(true).map(one).sum()
 }
 
 /// Leaves out of a frame what a terminal would obey instead of show, wherever it came from: a
@@ -1299,6 +1307,8 @@ impl Tui {
         let title = Line::from(span(title, s.dim));
         let mut rows: Vec<(Line<'static>, Option<Item>)> = vec![(ellipsize(&title, w), None)];
         let cursor = self.cursor(s);
+        // the row of the citation under the cursor
+        let mut picked = None;
         // a watch keeps its UTC day: where the operator's date is another, it is said
         let mut date = group.day.clone();
         for &item in &group.items {
@@ -1414,6 +1424,7 @@ impl Tui {
             }
             // citations, then who signed it, beside them
             let mut cites = vec![bar.clone(), span("       ", s.base)];
+            let mut used = 8;
             for (k, c) in e.cites.iter().enumerate() {
                 let open = self.log.open == Some((e.id, k));
                 let mut style = if open {
@@ -1421,14 +1432,22 @@ impl Tui {
                 } else {
                     s.dim
                 };
-                if selected && k == self.log.cite.min(e.cites.len() - 1) {
-                    style = style.patch(cursor);
-                }
                 let text = if open {
                     format!("[{c} ▾]")
                 } else {
                     format!("[{c}]")
                 };
+                if used > 8 && used + width(&text) > w {
+                    let next = vec![bar.clone(), span("       ", s.base)];
+                    let full = std::mem::replace(&mut cites, next);
+                    rows.push((Line::from(full), Some(item)));
+                    used = 8;
+                }
+                used += width(&text) + 1;
+                if selected && k == self.log.cite.min(e.cites.len() - 1) {
+                    style = style.patch(cursor);
+                    picked = Some(rows.len());
+                }
                 cites.push(span(text, style));
                 cites.push(span(" ", s.base));
             }
@@ -1437,7 +1456,6 @@ impl Tui {
                 Some(_) => "— Theseus".to_owned(),
                 None => signature(&e.signer),
             };
-            let used: usize = cites.iter().map(|sp| width(&sp.content)).sum();
             let sig_style = if captain { s.bold } else { s.dim };
             if used + width(&sig) < w {
                 cites.push(span(" ", s.base));
@@ -1471,13 +1489,21 @@ impl Tui {
             .rposition(|(_, e)| *e == sel && sel.is_some())
             .unwrap_or(0);
         let mut top = self.log.scroll.min(rows.len().saturating_sub(1));
-        if first < top {
+        if last - first >= h {
+            // longer than the window: ↑ and ↓ go through it, and a key for a citation shows it
+            let row = picked.filter(|_| self.log.reveal);
+            top = row.unwrap_or(top).clamp(first, last + 1 - h);
+        } else if first < top {
             top = first;
+        } else if last >= top + h {
+            top = last + 1 - h;
         }
-        if last >= top + h {
-            top = first.min(last + 1 - h);
-        }
+        self.log.reveal = false;
         self.log.scroll = top;
+        self.log.over = (
+            top.saturating_sub(first),
+            (last + 1).saturating_sub(top + h),
+        );
         for (k, (line, _)) in rows.iter().skip(top).take(h).enumerate() {
             buf.set_line(right.x, right.y + k as u16, line, right.width);
         }
@@ -1640,7 +1666,10 @@ impl Tui {
                     }
                     out
                 } else {
-                    let mut out = pairs(&[("↑↓", "move")]);
+                    let mut out = Vec::new();
+                    if rows.len() > 1 {
+                        out.extend(pairs(&[("↑↓", "move")]));
+                    }
                     match rows.get(self.world_index(&rows)) {
                         Some(WorldRow::Group { open, .. }) => {
                             out.extend(pairs(&[("Enter", if *open { "fold" } else { "unfold" })]))
@@ -1711,7 +1740,10 @@ impl Tui {
                 let Some(item) = self.item_at(g) else {
                     return Vec::new();
                 };
-                let mut out = pairs(&[("↑↓", "entry")]);
+                let mut out = Vec::new();
+                if g.items.len() > 1 || self.log.over != (0, 0) {
+                    out.extend(pairs(&[("↑↓", "entry")]));
+                }
                 match item {
                     Item::Entry(i) => {
                         let e = &self.snap.log[i];

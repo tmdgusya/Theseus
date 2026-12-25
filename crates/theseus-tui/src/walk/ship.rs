@@ -527,7 +527,7 @@ fn pages(dice: &mut Dice) -> (String, String) {
 }
 
 impl Crew {
-    fn script(&self, dice: &mut Dice, dream: bool) -> NewExecution {
+    pub fn script(&self, dice: &mut Dice, dream: bool) -> NewExecution {
         NewExecution {
             run_id: None,
             code: dice.text(),
