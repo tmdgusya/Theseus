@@ -218,19 +218,6 @@ pub fn lookup(name: &str) -> Option<&'static HostFn> {
     REGISTRY.iter().find(|f| f.name == name)
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn every_call_the_runtime_shims_make_is_a_registered_shim() {
-        for name in theseus_script::SHIM_CALLS {
-            assert!(
-                super::lookup(name).is_some_and(super::HostFn::is_shim),
-                "{name}"
-            );
-        }
-    }
-}
-
 /// The declared host functions, in declaration order: every name a grant may list.
 pub fn host_functions() -> impl Iterator<Item = &'static str> {
     REGISTRY.iter().filter(|f| !f.is_shim()).map(|f| f.name)
@@ -332,4 +319,17 @@ pub fn declarations(grant: &Grant) -> String {
         out.push_str("};\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_call_the_runtime_shims_make_is_a_registered_shim() {
+        for name in theseus_script::SHIM_CALLS {
+            assert!(
+                super::lookup(name).is_some_and(super::HostFn::is_shim),
+                "{name}"
+            );
+        }
+    }
 }
