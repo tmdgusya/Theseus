@@ -15,6 +15,7 @@ use crate::connect::Typed;
 use crate::engine::ENGINE;
 use crate::look::LEDGER;
 use crate::meter::{self, Meter};
+use crate::pages::PAGES;
 use crate::screen::{Pace, SLOWEST, Screen, Sent};
 use crate::signals;
 use crate::woke::Woke;
@@ -150,6 +151,7 @@ impl Stage {
             meter.turn.layout = meter.lap();
         })?;
         meter.turn.diff = meter.lap();
+        meter.turn.said = tui.says() as u64;
         meter.turn.sent = self.terminal.backend().waits > 0;
         if !meter.turn.sent {
             // it is what is on screen already
@@ -174,11 +176,12 @@ impl Tui {
                 return Ok(self.key_at(k, at));
             }
             Woke::End => return Ok(false),
+            Woke::Stop => self.steps_aside()?,
             Woke::Back => self.comes_back()?,
             Woke::Event(Event::Paste(text), _) => self.paste(&text),
             Woke::Event(Event::Resize(..), _) => self.touch(),
             Woke::Deaf(e) => return Err(e),
-            Woke::Died(name) if name != LEDGER && name != ENGINE => {
+            Woke::Died(name) if ![LEDGER, ENGINE, PAGES].contains(&name) => {
                 return Err(io::Error::other(format!(
                     "the part of the bridge that is for the {name} broke; open Theseus again"
                 )));
@@ -271,11 +274,17 @@ mod tests {
     use ratatui::crossterm::event::KeyEvent;
     use ratatui::layout::Rect;
     use ratatui::{TerminalOptions, Viewport};
-    use theseus_ledger::{EntryId, Ledger, Mode, PetitionId};
+    use rusqlite::Connection;
+    use theseus_ledger::{
+        CallKey, EntryId, EntryKind, ExecutionId, Grade, Ledger, Mode, NewChange, NewExecution,
+        NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
+    };
 
     use super::*;
+    use crate::app::View;
     use crate::ground::Trouble;
     use crate::screen::Place;
+    use crate::sheet::Page;
     use crate::{Bridge, Live, Reply, Speaking, TuiOptions, Wake, turns};
 
     const LONG: Duration = Duration::from_millis(400);
@@ -457,6 +466,239 @@ mod tests {
         assert!(waited.is_none());
         assert!(!engine.frames.lock().unwrap().is_empty(), "it drew then");
         assert!(tui.dirty);
+    }
+
+    /// Work with `steps` steps, in the ledger of `dir`, and its run.
+    fn work(dir: &Path, steps: usize) -> (TaskId, RunId) {
+        let l = Ledger::open(&dir.join("ledger.sqlite")).unwrap();
+        let task = NewTask {
+            title: "Tidy the export".into(),
+            serves: "goals/hygiene.md".into(),
+            status: TaskStatus::Active,
+            parent: None,
+            created_by: None,
+        };
+        let task = l.create_task(&task).unwrap();
+        let run = l.create_run(&sails(task)).unwrap();
+        for n in 0..steps {
+            self::steps(dir, run, n);
+        }
+        (task, run)
+    }
+
+    /// A run of a crew that sets out for `task`.
+    fn sails(task: TaskId) -> NewRun {
+        NewRun {
+            task,
+            origin: Origin::Waking,
+            role: "shipwright".into(),
+            model: "deep".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        }
+    }
+
+    /// The crew of `run` begins its `n`th step.
+    fn steps(dir: &Path, run: RunId, n: usize) -> ExecutionId {
+        let l = Ledger::open(&dir.join("ledger.sqlite")).unwrap();
+        let script = NewExecution {
+            run_id: None,
+            code: "tidy".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "shipwright".into(),
+            model: None,
+        };
+        l.create_call_execution(run, &format!("c{n}"), &script)
+            .unwrap()
+    }
+
+    /// Takes in what the threads say until `done`.
+    fn hears(tui: &mut Tui, done: impl Fn(&Tui) -> bool) {
+        let until = Instant::now() + LONG * 25;
+        while !done(tui) {
+            let news = tui.meanwhile(Some(until), |w| !w.is_key());
+            tui.hear_of(news.expect("it comes in time"));
+        }
+    }
+
+    #[test]
+    fn the_screen_goes_on_while_a_page_is_read_and_the_next_keys_are_for_that_page() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, told) = staged(dir.path(), &engine);
+        let (task, _) = work(dir.path(), 3);
+        tui.refresh();
+        engine.frames.lock().unwrap().clear();
+        // whoever reads pages is at another one, until what was typed is on screen
+        let frames = engine.frames.clone();
+        let busy = move |_: Option<&Connection>| {
+            let since = Instant::now();
+            while !frames.lock().unwrap().contains('~') && since.elapsed() < LONG * 25 {
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        tui.read_aside(busy, |_, ()| {});
+        types(&told, "~\n");
+        tui.open_work(task);
+        assert!(engine.frames.lock().unwrap().contains('~'));
+        assert_eq!(tui.work_open(), Some(task));
+        let next = || tui.stage.as_mut().unwrap().first();
+        let keys = std::iter::from_fn(next).filter(Woke::is_key).count();
+        assert_eq!(keys, 2, "they wait for the page");
+    }
+
+    #[test]
+    fn a_command_that_opens_a_page_does_not_flash_the_talk() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let (task, run) = work(dir.path(), 0);
+        let step = steps(dir.path(), run, 0);
+        let l = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
+        let key = CallKey {
+            name: "fs.write".into(),
+            args_hash: String::new(),
+        };
+        l.commit_intent(step, 1, &key, Grade::Safe).unwrap();
+        let change = NewChange {
+            path: "a.md",
+            new: true,
+            was: None,
+            becomes: "a line",
+            left_out: None,
+        };
+        l.record_change(step, 1, &change).unwrap();
+        let ok = serde_json::json!({ "ok": null });
+        l.commit_done(step, 1, &ok).unwrap();
+        let talk = l.open_conversation("Talk", "world.md").unwrap();
+        l.say(talk, "~~~", None).unwrap();
+        tui.refresh();
+        tui.go(View::Deck);
+        tui.dirty = true;
+        tui.meanwhile(Some(Instant::now() + LONG / 4), |_| false);
+        engine.frames.lock().unwrap().clear();
+        // whoever reads pages is at another one for a while
+        tui.read_aside(|_| thread::sleep(LONG / 4), |_, ()| {});
+        tui.console.line = Typed::new(format!("/changes {task}"));
+        let enter = Event::Key(KeyEvent::from(KeyCode::Enter));
+        tui.take_in(Woke::Event(enter, Instant::now())).unwrap();
+        let frames = engine.frames.lock().unwrap().clone();
+        assert!(!frames.contains('~'), "{frames}");
+        let page = tui.sheet().map(|s| &s.page);
+        assert!(matches!(page, Some(Page::Changes { .. })));
+    }
+
+    #[test]
+    fn an_open_page_reads_on_and_back_beside_the_rest() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let (task, run) = work(dir.path(), 300);
+        tui.refresh();
+        tui.open_work(task);
+        let entries = move |tui: &Tui| tui.sessions[&task].entries.len() - 1;
+        let had = entries(&tui);
+        assert!(had < 300, "the newest first: {had}");
+        steps(dir.path(), run, 300);
+        hears(&mut tui, |tui| entries(tui) == had + 1);
+        let up = KeyEvent::from(KeyCode::Home);
+        while entries(&tui) < 301 {
+            let had = entries(&tui);
+            assert!(tui.session_key(task, up));
+            hears(&mut tui, |tui| entries(tui) > had);
+        }
+        let places = tui.sessions[&task].entries.iter().map(|e| &e.place);
+        assert!(places.is_sorted_by(|a, b| a < b), "in order, and each once");
+    }
+
+    #[test]
+    fn a_result_is_not_shown_before_what_was_said_right_after_it_was_read() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let (task, run) = work(dir.path(), 3);
+        let l = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
+        let report = serde_json::json!({ "status": "done", "summary": "All sorted" });
+        let stop = serde_json::json!({ "reason": "concluded", "value": { "report": report } });
+        l.append_session(run, &[(EntryKind::End, stop)]).unwrap();
+        l.set_task_status(task, TaskStatus::Done).unwrap();
+        thread::sleep(Duration::from_millis(3));
+        let talk = l.conversation().unwrap().unwrap();
+        for _ in 0..130 {
+            l.say(talk, "And now?", Some(Ref::Task(task))).unwrap();
+        }
+        tui.refresh();
+        tui.open_work(task);
+        let result = move |tui: &Tui| {
+            let mut entries = tui.sessions[&task].entries.iter();
+            entries.position(|e| matches!(e.what, crate::session::What::Ended))
+        };
+        assert!(tui.sessions[&task].older && result(&tui).is_none());
+        tui.session_key(task, KeyEvent::from(KeyCode::Home));
+        hears(&mut tui, |tui| !tui.sessions[&task].older);
+        let after = tui.sessions[&task].entries.len() - 1 - result(&tui).unwrap();
+        assert_eq!(after, 130);
+    }
+
+    /// What a crew hears and says is on its page only: nothing else of the ledger changes.
+    #[test]
+    fn an_open_page_shows_what_its_crew_hears_and_says_as_it_comes() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let l = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
+        let talk = l.conversation().unwrap().unwrap();
+        let task = l.order_task(talk, "Tidy the export", "goals/hygiene.md", "crew");
+        let task = task.unwrap();
+        let run = l.create_run(&sails(task)).unwrap();
+        tui.refresh();
+        tui.go(View::Deck);
+        tui.open_work(task);
+        tui.key(KeyCode::End.into());
+        let shows = |tui: &mut Tui, words: &str| {
+            let until = Instant::now() + LONG * 25;
+            loop {
+                let mut seen = Terminal::new(TestBackend::new(100, 30)).unwrap();
+                seen.draw(|f| tui.render(f)).unwrap();
+                let seen = seen.backend().to_string();
+                if seen.contains(words) {
+                    return;
+                }
+                let news = tui.meanwhile(Some(until), |w| !w.is_key());
+                tui.hear_of(news.unwrap_or_else(|| panic!("no {words:?} in {seen}")));
+            }
+        };
+        let said = |role: &str, text: &str| {
+            let text = serde_json::json!([{ "type": "text", "text": text }]);
+            serde_json::json!({ "role": role, "content": text })
+        };
+        shows(&mut tui, "To the crew of");
+        l.say_to(task, "keep the old names", &[]).unwrap();
+        shows(&mut tui, "keep the old names");
+        shows(&mut tui, "sent · it hears this");
+        let heard = l.append_session_heard(run, &[], None, |_| said("user", "keep them"));
+        assert!(heard.unwrap().is_some());
+        shows(&mut tui, "│  heard");
+        let answer = said("assistant", "I keep them.");
+        l.append_session(run, &[(EntryKind::Message, answer)])
+            .unwrap();
+        shows(&mut tui, "I keep them.");
+        l.stop_task(task).unwrap();
+        shows(&mut tui, "To Theseus, about");
+    }
+
+    #[test]
+    fn a_page_opens_after_the_thread_that_reads_them_broke() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let (task, run) = work(dir.path(), 3);
+        tui.refresh();
+        tui.open_work(task);
+        let read: Option<()> = tui.read_now(|_| panic!("as it was told to"));
+        assert!(read.is_none());
+        hears(&mut tui, |tui| tui.pages.is_none());
+        steps(dir.path(), run, 3);
+        hears(&mut tui, |tui| tui.sessions[&task].entries.len() == 5);
+        tui.sheet_key(KeyEvent::from(KeyCode::Esc));
+        assert_eq!(tui.work_open(), None);
+        tui.open_work(task);
+        assert_eq!(tui.work_open(), Some(task));
     }
 
     #[test]

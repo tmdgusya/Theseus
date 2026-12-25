@@ -39,6 +39,8 @@ pub enum What {
     Said {
         text: String,
         about: Option<(Ref, String)>,
+        /// It was said to the crew of the work it is about, which ended without an answer.
+        passed: bool,
         reply: Reply,
         offers: Vec<Offer>,
         /// What else Theseus offered in its answer: things the bridge can do.
@@ -151,6 +153,18 @@ impl Conversation {
         }
     }
 
+    /// The newest message that was said to a crew first and that nobody answers yet.
+    pub fn left(&self) -> Option<i64> {
+        self.lines.iter().rev().find_map(|l| match &l.what {
+            What::Said {
+                passed: true,
+                reply: Reply::Waiting,
+                ..
+            } => Some(l.id),
+            _ => None,
+        })
+    }
+
     /// The newest message: its line, whether its answer is settled, and what was offered in it.
     pub fn newest(&self) -> Option<(i64, bool, &[Act])> {
         self.lines.iter().rev().find_map(|l| match &l.what {
@@ -242,10 +256,11 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
         true => ("t.work", "w.title", "LEFT JOIN tasks w ON w.id = t.work"),
         false => ("NULL", "NULL", ""),
     };
+    let word = was_word(conn)?;
     let rows = collect(
         conn,
         &format!(
-            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}, {title}), t.offer, r.run_id, {change}, {work}
+            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}, {title}), t.offer, r.run_id, {change}, {work}, {word}
              FROM talk t LEFT JOIN petitions p ON p.id = t.about {changes} {works}
              LEFT JOIN replies r ON r.message = t.id
              LEFT JOIN tasks k ON k.id = t.offer
@@ -268,6 +283,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                     .zip(r.get::<_, Option<String>>(4)?),
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, Option<i64>>(6)?,
+                r.get::<_, bool>(9)?,
             ))
         },
     )?;
@@ -276,7 +292,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
         .into_iter()
         .collect();
     let mut lines = Vec::new();
-    for (id, kind, text, about, offer, run) in rows.into_iter().rev() {
+    for (id, kind, text, about, offer, run, passed) in rows.into_iter().rev() {
         // Nothing leads from a run to its retries, so whoever asks for them walks through all runs.
         // Few have any.
         let runs = match run.is_some_and(|run| retried.contains(&run)) {
@@ -287,7 +303,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
             (TalkKind::Ended, Some(task)) => ended(conn, task, &text)?,
             (_, Some(task)) if tries(conn, task)? => What::Again(offer_of(conn, task)?),
             (_, Some(task)) => What::Ordered(offer_of(conn, task)?),
-            _ => said(conn, id, text, about, run.map(|run| (runs, run)))?,
+            _ => said(conn, id, text, about, passed, run.map(|run| (runs, run)))?,
         };
         lines.push(Line { id, what });
     }
@@ -304,6 +320,7 @@ fn said(
     id: i64,
     text: String,
     about: Option<(Ref, String)>,
+    passed: bool,
     run: Option<(&str, i64)>,
 ) -> rusqlite::Result<What> {
     let (reply, offers, changes) = match run {
@@ -317,6 +334,7 @@ fn said(
     Ok(What::Said {
         text,
         about,
+        passed,
         reply,
         offers,
         acts: acts::read(conn, id)?,
@@ -328,13 +346,28 @@ fn said(
 
 /// The message `id`, as the conversation it is in tells it.
 pub(crate) fn message(conn: &Connection, id: i64) -> rusqlite::Result<What> {
-    let (text, run) = conn.query_row(
-        "SELECT t.text, r.run_id FROM talk t LEFT JOIN replies r ON r.message = t.id WHERE t.id = ?1",
-        [id],
-        |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?)),
-    )?;
+    let word = was_word(conn)?;
+    let sql = format!(
+        "SELECT t.text, r.run_id, {word} FROM talk t LEFT JOIN replies r ON r.message = t.id
+         WHERE t.id = ?1"
+    );
+    let (text, run, passed) = conn.query_row(&sql, [id], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, Option<i64>>(1)?,
+            r.get(2)?,
+        ))
+    })?;
     let run = run.map(|run| (RUNS, run));
-    said(conn, id, text.unwrap_or_default(), None, run)
+    said(conn, id, text.unwrap_or_default(), None, passed, run)
+}
+
+/// The SQL that tells whether the message `t` was said to a crew first.
+fn was_word(conn: &Connection) -> rusqlite::Result<&'static str> {
+    Ok(match has_table(conn, "words")? {
+        true => "t.word IS NOT NULL",
+        false => "0",
+    })
 }
 
 /// Whether messages about a piece of work are on record as such.

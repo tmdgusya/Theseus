@@ -200,6 +200,10 @@ fn other_work_stays_open_where_it_is_and_under_work() {
         b.press(KeyCode::Down);
     }
     b.press(KeyCode::Right);
+    // the list has its title alone, so its page comes first
+    b.press(KeyCode::Enter);
+    b.until("Enter do it");
+    assert_eq!(status(d, 2), TaskStatus::Proposed);
     b.press(KeyCode::Enter);
     until("it is done too", || status(d, 2) == TaskStatus::Done);
 }

@@ -3,10 +3,14 @@
 //! the newest is read first, and what is older only when somebody scrolls up to it.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use rusqlite::{Connection, params};
-use theseus_ledger::{Agreed, ExecutionId, PetitionId, Spend, SpendOf, Status, TaskId, TaskStatus};
+use theseus_ledger::{
+    Agreed, ExecutionId, PetitionId, Spend, SpendOf, Status, TaskId, TaskStatus, Told as Word,
+    WordId,
+};
 
 use crate::acts::State;
 use crate::app::{Choice, Tui};
@@ -17,6 +21,7 @@ use crate::steps::{self, Detail, Step};
 use crate::story::{self, Told};
 use crate::talk::{self, Reply};
 use crate::ui::chat::Said;
+use crate::ui::read::WasRead;
 
 /// How many entries are read at a time.
 const PAGE: usize = 120;
@@ -36,11 +41,18 @@ pub(crate) enum What {
     Step(Box<Step>, Vec<PetitionId>, Vec<TaskId>),
     /// What was said about the work, with what Theseus answered. Its crew does not hear it.
     Asked(Box<talk::What>),
+    /// What the user said to the crew, or to the work above it, by its title.
+    Told(Box<Word>, Option<String>),
     /// Another run took over, and why.
     Turned(String),
+    /// What came of it, where it ended.
+    Ended,
     /// Nothing to show: what a tool sent back.
     Nothing,
 }
+
+/// An entry as it was read.
+type Found = (Place, What);
 
 pub(crate) struct Entry {
     pub place: Place,
@@ -64,6 +76,44 @@ impl Entry {
     }
 }
 
+/// How a piece of work goes on: what came since [`Known`], and what of that had not ended.
+struct Since {
+    known: Known,
+    new: Vec<Found>,
+    /// With the parts of the steps that are unfolded.
+    again: Vec<(Place, What, Option<Vec<Detail>>)>,
+    takes: bool,
+    spend: Spend,
+    mark: i64,
+    /// `None`: as it was.
+    changed: Option<Option<Brief>>,
+    report: Option<String>,
+    ran: Option<(i64, Option<i64>, Option<String>)>,
+}
+
+/// What a page has already, as far as it takes to read on.
+struct Known {
+    task: TaskId,
+    last: Place,
+    mark: i64,
+    /// What was said, also to its crew, of which more may come, and the steps that have not ended, with whether they
+    /// are unfolded.
+    said: Vec<Place>,
+    steps: Vec<(Place, ExecutionId, bool)>,
+}
+
+/// What there is before an entry, and whether there is still more before that.
+type Older = (Vec<Found>, bool);
+
+/// All it takes to open a page.
+pub(crate) struct Opened {
+    task: TaskId,
+    begun: Vec<Told>,
+    agreed: Agreed,
+    older: Older,
+    since: Since,
+}
+
 pub(crate) struct Session {
     pub task: TaskId,
     /// How it came to be, and what was agreed about it.
@@ -74,6 +124,8 @@ pub(crate) struct Session {
     pub older: bool,
     pub spend: Spend,
     pub changed: Option<Brief>,
+    /// What is typed here goes to its crew.
+    pub takes: bool,
     /// Grows with what is on record about its files.
     mark: i64,
     /// What it reported, or what ended it.
@@ -87,6 +139,11 @@ pub(crate) struct Session {
     pub pick: Option<Choice>,
     /// The next frame brings the cursor into sight.
     pub reveal: bool,
+    /// The words that the pick takes were not all on the screen yet. Enter goes on to them, with
+    /// the next frame.
+    pub hidden: bool,
+    pub goes_on: bool,
+    pub read: WasRead,
     /// How the last frame was laid out: the first row of each entry, the first row on screen, how
     /// many rows there are, and how many had room.
     pub starts: Vec<usize>,
@@ -95,10 +152,17 @@ pub(crate) struct Session {
     pub height: usize,
     /// What the rows were drawn for: a width, and a palette.
     pub look: u64,
+
+    /// It is being read on, and once more after that, for there is more by now.
+    reads: bool,
+    again: bool,
+    /// What is older is being read.
+    reads_back: bool,
 }
 
 /// The entries of the runs of a Task: what was said (0) and what was run (1), and that a run
-/// followed another (-1). With them what the user said about it (2).
+/// followed another (-1). With them what the user said about it (2) and to its crew (3), and what
+/// its runs heard of what was said to the work above it (4).
 const STREAM: &str = "WITH own (id, started_at, first) AS (
       SELECT id, started_at, id = min(id) OVER () FROM runs WHERE task_id = ?1),
     stream (at, kind, id) AS (
@@ -107,20 +171,120 @@ const STREAM: &str = "WITH own (id, started_at, first) AS (
       UNION ALL SELECT e.started_at, 1, e.id FROM own o JOIN run_calls c ON c.run_id = o.id
         JOIN executions e ON e.id = c.execution_id
       UNION ALL SELECT started_at, -1, id FROM own WHERE NOT first
-      {asked})
+      {asked} {told})
     SELECT at, kind, id FROM stream";
 const ASKED: &str = "UNION ALL SELECT at, 2, id FROM talk WHERE work = ?1";
+const TOLD: &str = "UNION ALL SELECT at, 3, id FROM words WHERE task_id = ?1
+      UNION ALL SELECT min(h.at), 4, h.word FROM own o JOIN heard h ON h.run_id = o.id
+        JOIN words w ON w.id = h.word WHERE w.task_id <> ?1 GROUP BY h.word";
 
-impl Session {
-    pub fn read(conn: &Connection, task: &Task) -> rusqlite::Result<Session> {
-        let mut out = Session {
+impl Opened {
+    pub fn read(conn: &Connection, task: &Task) -> rusqlite::Result<Opened> {
+        let older = before(conn, task.id, &("~".into(), 0, 0))?;
+        let known = Known {
+            task: task.id,
+            last: older.0.last().map_or(BEGUN, |(place, _)| place.clone()),
+            mark: 0,
+            said: Vec::new(),
+            steps: Vec::new(),
+        };
+        Ok(Opened {
             task: task.id,
             begun: story::begun(conn, task),
             agreed: theseus_ledger::agreed(conn, task.id).unwrap_or_default(),
-            entries: vec![Entry::new((String::new(), -2, 0), What::Begun)],
+            since: since(conn, known)?,
+            older,
+        })
+    }
+}
+
+/// Where stands how it came to be.
+const BEGUN: Place = (String::new(), -2, 0);
+
+/// Where stands what came of it: after all that its runs did until `at`, and before what was said
+/// from then on.
+fn ended(at: Option<&str>) -> Place {
+    (at.unwrap_or("~").into(), 2, 0)
+}
+
+/// Reads what is before `place`.
+fn before(conn: &Connection, task: TaskId, place: &Place) -> rusqlite::Result<Older> {
+    let mut places = places(
+        conn,
+        "WHERE (at, kind, id) < (?2, ?3, ?4) ORDER BY at DESC, kind DESC, id DESC",
+        task,
+        place,
+    )?;
+    let more = places.len() == PAGE;
+    places.reverse();
+    Ok((entries(conn, task, places)?, more))
+}
+
+/// Reads what came since, and what had not ended once more.
+fn since(conn: &Connection, known: Known) -> rusqlite::Result<Since> {
+    let task = known.task;
+    let (mut new, mut last): (Vec<Found>, _) = (Vec::new(), known.last.clone());
+    loop {
+        let which = "WHERE (at, kind, id) > (?2, ?3, ?4) ORDER BY at, kind, id";
+        let places = places(conn, which, task, &last)?;
+        let more = places.len() == PAGE;
+        new.extend(entries(conn, task, places)?);
+        match new.last() {
+            Some((place, _)) if more => last = place.clone(),
+            _ => break,
+        }
+    }
+    let said = entries(conn, task, known.said.clone())?.into_iter();
+    let mut again: Vec<_> = said.map(|(place, what)| (place, what, None)).collect();
+    if !known.steps.is_empty() {
+        let parts = parts(conn, task)?;
+        for (place, id, open) in &known.steps {
+            let step = steps::read(conn, *id)?;
+            let details = open.then(|| steps::details(conn, &step)).transpose()?;
+            let what = What::Step(
+                Box::new(step),
+                questions(conn, *id)?,
+                split_off(&parts, *id),
+            );
+            again.push((place.clone(), what, details));
+        }
+    }
+    let mark = changed::mark(conn, task).unwrap_or(0);
+    Ok(Since {
+        new,
+        again,
+        takes: theseus_ledger::takes_words(conn, task).unwrap_or(false),
+        spend: reader::spend(conn, SpendOf::Task(task)),
+        mark,
+        changed: (mark != known.mark).then(|| changed::brief(conn, task)),
+        report: talk::report(conn, task.0)?,
+        ran: conn.query_row(
+            "SELECT CAST(strftime('%s', min(started_at)) AS INTEGER),
+               CASE WHEN count(*) = count(ended_at)
+                 THEN CAST(strftime('%s', max(ended_at)) AS INTEGER) END, max(ended_at)
+             FROM runs WHERE task_id = ?1",
+            [task.0],
+            |r| {
+                let from: Option<i64> = r.get(0)?;
+                let (to, at) = (r.get(1)?, r.get(2)?);
+                Ok(from.map(|from| (from, to, at)))
+            },
+        )?,
+        known,
+    })
+}
+
+impl Session {
+    fn new(read: Opened) -> Session {
+        let mut out = Session {
+            task: read.task,
+            begun: read.begun,
+            agreed: read.agreed,
+            entries: vec![Entry::new(BEGUN, What::Begun)],
             older: false,
             spend: Spend::default(),
             changed: None,
+            takes: false,
             mark: 0,
             report: None,
             ran: None,
@@ -128,98 +292,132 @@ impl Session {
             at: None,
             pick: None,
             reveal: false,
+            hidden: false,
+            goes_on: false,
+            read: WasRead::default(),
             starts: Vec::new(),
             first: 0,
             rows: 0,
             height: 0,
             look: 0,
+            reads: false,
+            again: false,
+            reads_back: false,
         };
-        out.back(conn)?;
-        out.update(conn)?;
-        Ok(out)
+        out.precede(read.older);
+        out.go_on(read.since);
+        out
     }
 
-    /// Reads what is before the first entry.
-    pub fn back(&mut self, conn: &Connection) -> rusqlite::Result<()> {
-        let before = match self.entries.get(1) {
-            Some(e) => e.place.clone(),
-            None => ("~".into(), 0, 0),
+    /// Nothing is being read any more.
+    pub fn forget(&mut self) {
+        (self.reads, self.again, self.reads_back) = (false, false, false);
+    }
+
+    /// The place of the first entry that was read, and of the last.
+    fn ends(&self) -> (Place, Place) {
+        let place = |e: Option<&Entry>| e.map_or(BEGUN, |e| e.place.clone());
+        let read = || (self.entries[1..].iter()).filter(|e| !matches!(e.what, What::Ended));
+        (place(read().next()), place(read().next_back()))
+    }
+
+    /// Puts what came of it where it ended, once the page reaches back that far.
+    fn place_result(&mut self) {
+        self.entries.retain(|e| !matches!(e.what, What::Ended));
+        if self.report.is_none() && self.changed.is_none() {
+            return;
+        }
+        let at = match &self.ran {
+            Some((_, Some(_), at)) => ended(at.as_deref()),
+            _ => ended(None),
         };
-        let mut places = places(
-            conn,
-            "WHERE (at, kind, id) < (?2, ?3, ?4) ORDER BY at DESC, kind DESC, id DESC",
-            self.task,
-            &before,
-        )?;
-        self.older = places.len() == PAGE;
-        places.reverse();
-        let read = entries(conn, self.task, places)?;
+        if self.older && at < self.ends().0 {
+            return;
+        }
+        let i = self.entries.partition_point(|e| e.place < at);
+        self.entries.insert(i, Entry::new(at, What::Ended));
+    }
+
+    /// Takes in what is before the first entry.
+    fn precede(&mut self, (found, more): Older) {
+        self.older = more;
+        let read = found
+            .into_iter()
+            .map(|(place, what)| Entry::new(place, what));
         self.entries.splice(1..1, read);
         self.entries[0].rows = None;
-        Ok(())
+        self.place_result();
     }
 
-    /// Reads what came since, and what has not ended once more.
-    pub fn update(&mut self, conn: &Connection) -> rusqlite::Result<()> {
-        while let Some(last) = self.entries.last().map(|e| e.place.clone()) {
-            let new = places(
-                conn,
-                "WHERE (at, kind, id) > (?2, ?3, ?4) ORDER BY at, kind, id",
-                self.task,
-                &last,
-            )?;
-            let more = new.len() == PAGE;
-            self.entries.extend(entries(conn, self.task, new)?);
-            if !more {
-                break;
+    fn known(&self) -> Known {
+        let mut known = Known {
+            task: self.task,
+            last: self.ends().1,
+            mark: self.mark,
+            said: Vec::new(),
+            steps: Vec::new(),
+        };
+        for e in &self.entries {
+            match &e.what {
+                What::Asked(said) if !settled(said) => known.said.push(e.place.clone()),
+                What::Told(word, None) if !word.answered && word.passed.is_none() => {
+                    known.said.push(e.place.clone());
+                }
+                // a script that has ended is told once and for all
+                What::Step(step, ..) if goes_on(step) => {
+                    let step = (e.place.clone(), step.id, e.open.is_some());
+                    known.steps.push(step);
+                }
+                _ => {}
             }
         }
-        let parts = parts(conn, self.task)?;
+        known
+    }
+
+    /// Takes in how it went on.
+    fn go_on(&mut self, since: Since) {
+        if since.known.last != self.ends().1 {
+            // it was read for a page that was closed since
+            self.again = true;
+            return;
+        }
         for e in &mut self.entries {
-            if let What::Asked(said) = &mut e.what
-                && !settled(said)
+            if let What::Step(_, asked, split) = &e.what
+                && !(asked.is_empty() && split.is_empty())
             {
-                **said = talk::message(conn, e.place.2)?;
-                e.rows = None;
-            }
-            let What::Step(step, asked, split) = &mut e.what else {
-                continue;
-            };
-            let id = step.id;
-            // a script that has ended is told once and for all
-            if matches!(step.status, Status::Running | Status::Parked) {
-                **step = steps::read(conn, id)?;
-                *asked = questions(conn, id)?;
-                *split = split_off(&parts, id);
-                if e.open.is_some() {
-                    e.open = Some(steps::details(conn, step)?);
-                }
-                e.rows = None;
-            } else if !asked.is_empty() || !split.is_empty() {
                 // how they stand is news of its own
                 e.rows = None;
             }
         }
-        self.spend = reader::spend(conn, SpendOf::Task(self.task));
-        let mark = changed::mark(conn, self.task).unwrap_or(0);
-        if mark != self.mark {
-            self.mark = mark;
-            self.changed = changed::brief(conn, self.task);
+        for (place, what, details) in since.again {
+            let Ok(at) = self.entries.binary_search_by(|e| e.place.cmp(&place)) else {
+                continue;
+            };
+            let e = &mut self.entries[at];
+            if e.open.is_some() && details.is_none() {
+                // it was unfolded meanwhile
+                self.again = true;
+                continue;
+            }
+            if e.open.is_some() {
+                e.open = details;
+            }
+            e.what = what;
+            e.rows = None;
         }
-        self.report = talk::report(conn, self.task.0)?;
-        self.ran = conn.query_row(
-            "SELECT CAST(strftime('%s', min(started_at)) AS INTEGER),
-               CASE WHEN count(*) = count(ended_at)
-                 THEN CAST(strftime('%s', max(ended_at)) AS INTEGER) END, max(ended_at)
-             FROM runs WHERE task_id = ?1",
-            [self.task.0],
-            |r| {
-                let from: Option<i64> = r.get(0)?;
-                let (to, at) = (r.get(1)?, r.get(2)?);
-                Ok(from.map(|from| (from, to, at)))
-            },
-        )?;
-        Ok(())
+        self.entries.retain(|e| !matches!(e.what, What::Ended));
+        let new = since.new.into_iter();
+        self.entries
+            .extend(new.map(|(place, what)| Entry::new(place, what)));
+        self.takes = since.takes;
+        self.spend = since.spend;
+        self.mark = since.mark;
+        if let Some(changed) = since.changed {
+            self.changed = changed;
+        }
+        self.report = since.report;
+        self.ran = since.ran;
+        self.place_result();
     }
 
     /// The step it is at now.
@@ -255,7 +453,7 @@ impl Session {
     }
 
     /// Puts the row `row` on top of the page; at the end it follows what comes.
-    fn scroll(&mut self, row: usize) {
+    pub fn scroll(&mut self, row: usize) {
         let last = self.rows.saturating_sub(self.height);
         self.first = row.min(last);
         self.top = match row < last {
@@ -304,7 +502,11 @@ fn places(
     from: &Place,
 ) -> rusqlite::Result<Vec<Place>> {
     let asked = if talk::talks_of_work(conn) { ASKED } else { "" };
-    let stream = STREAM.replace("{asked}", asked);
+    let told = match reader::has_table(conn, "words")? {
+        true => TOLD,
+        false => "",
+    };
+    let stream = STREAM.replace("{asked}", asked).replace("{told}", told);
     let mut stmt = conn.prepare_cached(&format!("{stream} {which} LIMIT {PAGE}"))?;
     let rows = stmt.query_map(params![task.0, from.0, from.1, from.2], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -341,7 +543,7 @@ fn questions(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Vec<Petitio
     )
 }
 
-fn entries(conn: &Connection, task: TaskId, places: Vec<Place>) -> rusqlite::Result<Vec<Entry>> {
+fn entries(conn: &Connection, task: TaskId, places: Vec<Place>) -> rusqlite::Result<Vec<Found>> {
     if places.is_empty() {
         return Ok(Vec::new());
     }
@@ -368,11 +570,31 @@ fn entries(conn: &Connection, task: TaskId, places: Vec<Place>) -> rusqlite::Res
                 What::Step(step, questions(conn, id)?, split_off(&parts, id))
             }
             2 => What::Asked(Box::new(talk::message(conn, place.2)?)),
+            3 => What::Told(Box::new(told(conn, place.2)?), None),
+            4 => {
+                let mut word = told(conn, place.2)?;
+                word.heard.retain(|h| h.task == task);
+                let to = reader::task(conn, word.word.task).map(|t| t.title);
+                What::Told(Box::new(word), Some(to.unwrap_or_default()))
+            }
             _ => What::Turned(turned(conn, task, place.2)?),
         };
-        out.push(Entry::new(place, what));
+        out.push((place, what));
     }
     Ok(out)
+}
+
+/// The word `id`, and how far it came.
+fn told(conn: &Connection, id: i64) -> rusqlite::Result<Word> {
+    let word = theseus_ledger::told_word(conn, WordId(id));
+    word.ok()
+        .flatten()
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
+}
+
+/// Its script has not ended.
+fn goes_on(step: &Step) -> bool {
+    matches!(step.status, Status::Running | Status::Parked)
 }
 
 /// Nothing more comes of a message: it was answered, and nothing in the answer waits for a pick.
@@ -430,18 +652,24 @@ pub(crate) fn doing(conn: &Connection, snap: &reader::Snapshot) -> BTreeMap<Task
 impl Tui {
     /// Opens `task` over the view, at its newest row.
     pub(crate) fn open_work(&mut self, id: TaskId) {
-        let read = self.reader.conn().and_then(|conn| {
-            let task = reader::task(conn, id)?;
-            Some(Session::read(conn, &task))
+        let read = self.read_now(move |conn| {
+            let task = reader::task(conn?, id)?;
+            Some(Opened::read(conn?, &task))
         });
         match read {
-            Some(Ok(session)) => {
-                self.sessions.insert(id, session);
+            Some(Some(Ok(read))) => {
+                self.sessions.insert(id, Session::new(read));
                 self.open_page(Page::Work(id));
             }
-            Some(Err(e)) => self.notice = Some((format!("it cannot be read: {e}"), true)),
-            None => self.notice = Some(("there is no record of it".into(), false)),
+            Some(Some(Err(e))) => self.unread_work(&e),
+            Some(None) => self.notice = Some(("there is no record of it".into(), false)),
+            None => self.notice = Some(("it could not be read. Try again".into(), true)),
         }
+    }
+
+    fn unread_work(&mut self, e: &rusqlite::Error) {
+        self.notice = Some((format!("it cannot be read: {e}"), true));
+        self.dirty = true;
     }
 
     /// The work whose page is on top.
@@ -456,14 +684,37 @@ impl Tui {
     pub(crate) fn read_on(&mut self) {
         let open = self.sheets.open_work();
         self.sessions.retain(|task, _| open.contains(task));
-        let Some(conn) = self.reader.conn() else {
+        for task in open {
+            self.read_on_in(task);
+        }
+    }
+
+    fn read_on_in(&mut self, task: TaskId) {
+        let Some(s) = self.sessions.get_mut(&task) else {
             return;
         };
-        for session in self.sessions.values_mut() {
-            if let Err(e) = session.update(conn) {
-                self.notice = Some((format!("it cannot be read: {e}"), true));
-            }
+        if std::mem::replace(&mut s.reads, true) {
+            s.again = true;
+            return;
         }
+        let known = s.known();
+        let read = |conn: Option<&Connection>| conn.map(|conn| since(conn, known));
+        self.read_aside(read, move |tui, read| {
+            let Some(s) = tui.sessions.get_mut(&task) else {
+                return;
+            };
+            s.reads = false;
+            match read {
+                Some(Ok(since)) => s.go_on(since),
+                Some(Err(e)) => tui.unread_work(&e),
+                None => {}
+            }
+            tui.dirty = true;
+            let again = |s: &mut Session| std::mem::take(&mut s.again);
+            if tui.sessions.get_mut(&task).is_some_and(again) {
+                tui.read_on_in(task);
+            }
+        });
     }
 
     /// What can be done now about how the work `task` stands.
@@ -554,7 +805,7 @@ impl Tui {
     }
 
     /// What waits for a pick in the newest answer about `task`.
-    fn offered_here(&self, task: TaskId) -> Vec<(Choice, String)> {
+    pub(crate) fn offered_here(&self, task: TaskId) -> Vec<(Choice, String)> {
         let asked = self.sessions.get(&task).and_then(Session::asked);
         let Some(talk::What::Said { offers, acts, .. }) = asked else {
             return Vec::new();
@@ -616,6 +867,12 @@ impl Tui {
                 };
                 s.pick = Some(choices[to]);
             }
+            KeyCode::Enter
+                if (s.pick).is_some_and(|c| c.takes_words() && !s.read.whole(c.card())) =>
+            {
+                s.goes_on = true;
+                self.chat.went_on = Some(Instant::now());
+            }
             KeyCode::Enter if s.pick.is_some() => {
                 let choice = s.pick.take();
                 if let Some(choice) = choice {
@@ -653,6 +910,7 @@ impl Tui {
         };
         if s.pick.is_some() {
             let enter = match s.pick {
+                _ if s.hidden => "show it",
                 Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => {
                     "answer · it is final"
                 }
@@ -684,43 +942,65 @@ impl Tui {
         out
     }
 
-    /// Reads what is older once its beginning is near.
+    /// Reads what is older once its beginning is near, in time for whoever holds PgUp.
     fn read_older(&mut self, task: TaskId) {
-        if let (Some(conn), Some(s)) = (self.reader.conn(), self.sessions.get_mut(&task))
-            && s.older
-            && s.first < s.height
-        {
-            if s.top.is_none() {
-                s.top = s.place_of(s.first);
-            }
-            if let Err(e) = s.back(conn) {
-                s.older = false;
-                self.notice = Some((format!("it cannot be read: {e}"), true));
-            }
+        const NEAR: usize = 3;
+        let Some(s) = self.sessions.get_mut(&task) else {
+            return;
+        };
+        let far = s.first > s.height * NEAR;
+        if far || !s.older || s.reads_back {
+            return;
         }
+        s.reads_back = true;
+        let first = s.ends().0;
+        let from = first.clone();
+        let read = move |conn: Option<&Connection>| conn.map(|conn| before(conn, task, &from));
+        self.read_aside(read, move |tui, read| {
+            let Some(s) = tui.sessions.get_mut(&task) else {
+                return;
+            };
+            s.reads_back = false;
+            match read {
+                // else it was read for a page that was closed since
+                Some(Ok(older)) if s.ends().0 == first => s.precede(older),
+                Some(Err(e)) => {
+                    s.older = false;
+                    tui.unread_work(&e);
+                }
+                _ => {}
+            }
+            tui.dirty = true;
+        });
     }
 
     /// Opens the step or the part under the cursor, or folds the step again.
     fn unfold(&mut self, task: TaskId, (place, n): &Spot) {
-        let (Some(conn), Some(s)) = (self.reader.conn(), self.sessions.get_mut(&task)) else {
+        let entries = self.sessions.get(&task).map(|s| &s.entries);
+        let e = entries.and_then(|all| all.iter().find(|e| e.place == *place));
+        let Some((e, What::Step(step, _, parts))) = e.map(|e| (e, &e.what)) else {
             return;
         };
-        let Some(e) = s.entries.iter_mut().find(|e| e.place == *place) else {
-            return;
-        };
-        let What::Step(step, _, parts) = &e.what else {
-            return;
-        };
+        let (step, open) = (step.clone(), e.open.is_some());
         if let Some(part) = n.checked_sub(1) {
             if let Some(part) = parts.get(part).copied() {
                 self.open_work(part);
             }
             return;
         }
-        e.open = match e.open {
-            Some(_) => None,
-            None => steps::details(conn, step).ok(),
+        let details = match open {
+            true => None,
+            false => self
+                .read_now(move |conn| steps::details(conn?, &step).ok())
+                .flatten(),
         };
+        let Some(s) = self.sessions.get_mut(&task) else {
+            return;
+        };
+        let Some(e) = s.entries.iter_mut().find(|e| e.place == *place) else {
+            return;
+        };
+        e.open = details;
         e.rows = None;
         s.reveal = true;
         if s.top.is_none() {

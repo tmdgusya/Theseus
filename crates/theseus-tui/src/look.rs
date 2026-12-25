@@ -36,6 +36,9 @@ pub(crate) struct Look {
     /// The World, when its files changed.
     pub world: Option<(Print, Result<Bundle, String>)>,
     pub health: Health,
+    /// Something was committed to the ledger. What is said in a piece of work shows on its page
+    /// only, not in [`Look::ledger`].
+    pub wrote: bool,
     /// The ledger, when it changed, and what is new in it.
     pub ledger: Option<Read>,
     /// How the rules stand, when the World or the ledger changed.
@@ -96,7 +99,8 @@ impl Eyes {
             self.bundle = bundle.clone();
         }
         let polled = self.reader.poll();
-        let weigh = world.is_some() || polled.is_some();
+        let wrote = polled.is_some();
+        let weigh = world.is_some() || wrote;
         let ledger = self.read(polled);
         let rules = (self.reader.conn().filter(|_| weigh))
             .and_then(|conn| Weighed::read(conn, &self.bundle));
@@ -104,6 +108,7 @@ impl Eyes {
         Look {
             world,
             health: self.reader.health.clone(),
+            wrote,
             ledger,
             rules,
             sea: Sea::look(path, &self.snap),
@@ -170,7 +175,7 @@ fn watch(mut eyes: Eyes, asked: &Receiver<u64>, told: &Sender<Woke>) {
         look.answers = answers;
         let (health, sea, head) = (look.health.clone(), look.sea.clone(), look.head.clone());
         let now = (health, sea, head, look.elsewhere);
-        let read = look.world.is_some() || look.ledger.is_some() || look.rules.is_some();
+        let read = look.world.is_some() || look.wrote || look.rules.is_some();
         let news = read || last.as_ref() != Some(&now);
         if (news || answers > 0) && told.send(Woke::Look(Box::new(look))).is_err() {
             return;

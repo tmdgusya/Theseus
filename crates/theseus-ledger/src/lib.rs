@@ -21,6 +21,7 @@ mod talk;
 mod text;
 mod types;
 mod verdict;
+mod words;
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -49,10 +50,14 @@ pub use talk::{CONVERSATION, newer_offer};
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
 pub use verdict::VERDICTS;
+pub use words::{
+    Answer, Hearing, MAX_WORD, MAX_WORDS, Told, Word, answer_to, takes_words, told, told_word,
+    words_to,
+};
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 24] = [
+const MIGRATIONS: [&str; 26] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -77,6 +82,8 @@ const MIGRATIONS: [&str; 24] = [
     include_str!("schema_v22.sql"),
     include_str!("schema_v23.sql"),
     include_str!("schema_v24.sql"),
+    include_str!("schema_v25.sql"),
+    include_str!("schema_v26.sql"),
 ];
 
 #[derive(Debug)]
@@ -693,6 +700,12 @@ impl Ledger {
                 id.0,
                 0,
             ),
+            // the sovereign's own
+            Ref::Word(id) => (
+                "SELECT 'waking' FROM words WHERE id = ?1 AND ?2 = 0",
+                id.0,
+                0,
+            ),
             // not a record one cites
             Ref::Task(_) => return Ok(None),
             // An entry carries its own dream mark, which already covers everything it cites.
@@ -790,6 +803,20 @@ impl Ledger {
                         Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => Some(why),
                         _ => None,
                     },
+                })
+            }
+            Ref::Word(id) => {
+                let told = self
+                    .told_word(id)?
+                    .ok_or_else(|| Error::Invalid(format!("no {r}")))?;
+                json!({
+                    "id": id.to_string(),
+                    "task": told.word.task.to_string(),
+                    "text": told.word.text,
+                    "at": told.word.at,
+                    "heard_by": told.heard.iter().map(|h| h.run.to_string()).collect::<Vec<_>>(),
+                    "answered": told.answered,
+                    "passed_to_theseus": told.passed.is_some(),
                 })
             }
             Ref::Task(_) => return Ok(None),
@@ -1031,19 +1058,7 @@ impl Ledger {
     /// entry ends the run row in the same transaction; nothing may follow it.
     pub fn append_session(&self, run: RunId, entries: &[(EntryKind, Value)]) -> Result<()> {
         let tx = self.write()?;
-        let mut parent: Option<i64> = tx.query_row(
-            "SELECT coalesce((SELECT max(id) FROM session_entries WHERE run_id = ?1),
-                             (SELECT branch_from FROM runs WHERE id = ?1))",
-            [run.0],
-            |r| r.get(0),
-        )?;
-        for (kind, body) in entries {
-            tx.execute(
-                "INSERT INTO session_entries (run_id, parent, kind, body) VALUES (?1, ?2, ?3, ?4)",
-                params![run.0, parent, kind.as_str(), body.to_string()],
-            )?;
-            parent = Some(tx.last_insert_rowid());
-        }
+        append(&tx, run, entries)?;
         tx.commit()?;
         Ok(())
     }
@@ -1232,6 +1247,24 @@ fn log_row(row: &Row) -> Result<LogEntry> {
         corrects: row.get::<_, Option<i64>>(9)?.map(EntryId),
         call: execution.zip(seq).map(|(e, s)| (ExecutionId(e), s)),
     })
+}
+
+/// Appends entries to a run's transcript, each after the last. Returns the id of its last entry.
+fn append(tx: &Connection, run: RunId, entries: &[(EntryKind, Value)]) -> Result<Option<i64>> {
+    let mut last: Option<i64> = tx.query_row(
+        "SELECT coalesce((SELECT max(id) FROM session_entries WHERE run_id = ?1),
+                         (SELECT branch_from FROM runs WHERE id = ?1))",
+        [run.0],
+        |r| r.get(0),
+    )?;
+    for (kind, body) in entries {
+        tx.execute(
+            "INSERT INTO session_entries (run_id, parent, kind, body) VALUES (?1, ?2, ?3, ?4)",
+            params![run.0, last, kind.as_str(), body.to_string()],
+        )?;
+        last = Some(tx.last_insert_rowid());
+    }
+    Ok(last)
 }
 
 /// How a Task stands: an offer whose place a newer one took has a row for that (schema_v22).

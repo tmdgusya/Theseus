@@ -33,6 +33,7 @@ use crate::ground::Ground;
 use crate::look::{Aside as LooksAside, Eyes, LEDGER, Look as Seen, Print, fingerprint, load};
 use crate::model::{self, Item, WatchGroup, WorldRow};
 use crate::opener::Opener;
+use crate::pages::{PAGES, Pages};
 use crate::pictures::{Look, Pictures};
 use crate::proposals::{Pick, ProposalSel};
 use crate::questions::Held;
@@ -432,9 +433,6 @@ pub(crate) struct ChatScroll {
     /// The row that what is asked about the first goal begins at, below the talk, and what tells
     /// it from what was asked before ([`Tui::goal_card`]).
     pub goal_at: Option<(usize, (u8, i64))>,
-    /// The rows of the card whose words the pick takes, for a walk to look for on the screen.
-    #[cfg(any(test, feature = "walk"))]
-    pub taken: Vec<ratatui::text::Line<'static>>,
     /// The aside that the next frame shows from its beginning, when what follows it is longer
     /// than the screen.
     pub from: Option<usize>,
@@ -569,6 +567,11 @@ pub struct Tui {
     pub(crate) sheets: Sheets,
     /// The pieces of work among the open pages.
     pub(crate) sessions: BTreeMap<TaskId, Session>,
+    /// Who reads what they show; `None`: this thread.
+    pub(crate) pages: Option<Pages>,
+    /// Until then the screen stays as it was: a command is about to open a page, and the talk
+    /// that lies between would only flash.
+    pub(crate) still: Option<Instant>,
     /// What each piece of work is at now, and since when.
     pub(crate) doing: BTreeMap<TaskId, (String, i64)>,
 
@@ -601,10 +604,14 @@ pub struct Tui {
     pub(crate) planners: BTreeMap<TaskId, bool>,
     /// The engine said something while another view was open.
     pub(crate) unread: bool,
+    /// The last message the bridge was asked to answer that a crew had left.
+    passed_on: i64,
     pub(crate) world: WorldSel,
     pub(crate) deck: Option<DeckKey>,
     /// The choice picked on the card under the Deck's cursor. `None`: nothing yet, as in the talk.
     pub(crate) answer: Option<Choice>,
+    /// The question under that cursor, if the last frame showed it and its options whole.
+    pub(crate) deck_whole: Option<PetitionId>,
     /// Petitions answered from this Deck: they stay as receipts until the Deck is left.
     pub(crate) answered: Vec<PetitionId>,
     pub(crate) proposals: ProposalSel,
@@ -708,6 +715,8 @@ impl Tui {
             git: Git::new(opts.world.clone()),
             sheets: Sheets::default(),
             sessions: BTreeMap::new(),
+            pages: None,
+            still: None,
             doing: BTreeMap::new(),
             world_root: opts.world,
             bundle,
@@ -738,9 +747,11 @@ impl Tui {
             moot: BTreeMap::new(),
             planners: BTreeMap::new(),
             unread: false,
+            passed_on: 0,
             world: WorldSel::default(),
             deck: None,
             answer: None,
+            deck_whole: None,
             answered: Vec::new(),
             proposals: ProposalSel::default(),
             kept: Kept::default(),
@@ -969,7 +980,16 @@ impl Tui {
     /// Whether the screen needs drawing: something changed, something moves, or the clock moved
     /// something on. At rest nothing is drawn.
     pub fn needs_draw(&self) -> bool {
+        if self.stands_still().is_some() {
+            return false;
+        }
         self.dirty || self.flows() || self.steps() != self.drawn_steps
+    }
+
+    /// For how long the screen stays as it was.
+    fn stands_still(&self) -> Option<Duration> {
+        let left = self.still?.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
     }
 
     /// The next frame is drawn whatever happens (the terminal was resized).
@@ -1019,6 +1039,7 @@ impl Tui {
             return Duration::ZERO;
         }
         let mut wait = self.pictures.due().unwrap_or(self.poll).min(self.poll);
+        wait = wait.min(self.stands_still().unwrap_or(wait));
         let mut step = |since: Instant, every: Duration| {
             let over = (since.elapsed().as_micros() % every.as_micros()) as u64;
             wait = wait.min(every.saturating_sub(Duration::from_micros(over)));
@@ -1043,6 +1064,7 @@ impl Tui {
             world,
             self.reader.path(),
         );
+        self.pages = Some(Pages::new(self.reader.path(), told.clone())?);
         self.looks = Looks::Aside(LooksAside::new(eyes, told)?);
         Ok(())
     }
@@ -1128,6 +1150,13 @@ impl Tui {
             }
         }
         self.flow();
+    }
+
+    /// How much of the answer that is being given is on screen, if its end is in view.
+    pub(crate) fn says(&self) -> usize {
+        let in_view = self.view == View::Chat && self.chat.top.is_none();
+        let said = self.speaking.as_ref().filter(|_| in_view);
+        said.map_or(0, |s| s.text.len())
     }
 
     /// Shows as much of what was heard as is due by now.
@@ -1243,7 +1272,14 @@ impl Tui {
                 self.bridge.hears(*round);
                 self.outside(Tui::hear_engine);
             }
+            Woke::Page(read) => self.outside(read),
             Woke::Died(LEDGER) => self.blind(),
+            Woke::Died(PAGES) => {
+                // from now on they are read here, which is slower and no worse
+                self.pages = None;
+                self.sessions.values_mut().for_each(Session::forget);
+                self.read_on();
+            }
             Woke::Died(ENGINE) => {
                 self.bridge.broke();
                 self.hear(Err(BROKE.into()));
@@ -1303,6 +1339,12 @@ impl Tui {
             if let Some(line) = shows {
                 self.show(&line);
             }
+            if let Some(left) = self.snap.talk.left().filter(|id| *id > self.passed_on) {
+                self.passed_on = left;
+                self.bridge.answer_left();
+            }
+        } else if seen.wrote && !self.sessions.is_empty() {
+            self.read_on();
         }
         self.weigh_rules(seen.rules);
         if self.ending.is_some_and(|look| look <= self.came) {
@@ -2253,7 +2295,9 @@ impl Tui {
         if words && (self.first_words(&text) || self.first_goal_said(&text)) {
             return;
         }
-        if words && !self.attached.mentioned(&text) && (self.nod(&text) || self.hold(&text)) {
+        let plain = !command && !self.attached.mentioned(&text);
+        let holds = plain && prompt.is_open();
+        if words && plain && self.nod(&text) || holds && self.hold(&text) {
             return;
         }
         let asides = self.console.asides.len();
@@ -2284,7 +2328,9 @@ impl Tui {
             }
         };
         let sent = reply.is_ok();
-        if !prompt.talks() {
+        // on the page of work the talk is out of sight
+        let unseen = matches!(prompt, Prompt::About(_)) && !sent;
+        if !prompt.talks() || unseen {
             self.notice = match &reply {
                 Ok(said) if said.is_empty() => None,
                 Ok(said) => Some((said.clone(), false)),
@@ -2352,6 +2398,10 @@ impl Tui {
                 if let Some(s) = self.sessions.get_mut(&task) {
                     s.follow();
                 }
+                if !self.asked_by(task).is_empty() {
+                    let waits = "Sent · its question still waits for your pick";
+                    self.notice = Some((waits.into(), false));
+                }
             }
             Prompt::Say if words => self.still_waits(),
             Prompt::Say
@@ -2381,7 +2431,14 @@ impl Tui {
         let from = self.view;
         self.chat.top = None;
         self.go(View::Chat);
+        // whoever waits longer than this sees that something goes on
+        const MOST: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 150 });
+        let verb = text.split(' ').next().unwrap_or_default();
+        let opens = ["/changes", "/history", "/proposals", "/read", "/why"].contains(&verb);
+        let passes = command && opens && from != View::Chat;
+        self.still = passes.then(|| Instant::now() + MOST);
         let reply = self.converse(text, from);
+        self.still = None;
         let went = home && !(command && reply == Ok(String::new()));
         self.cast_off = (went && self.motion).then(Instant::now);
         reply
@@ -2587,6 +2644,18 @@ impl Tui {
                 }
             }
             Cite::Ref(Ref::Proposal(id)) => self.why_proposal(id)?,
+            Cite::Ref(Ref::Word(id)) => {
+                let told = theseus_ledger::told_word(
+                    self.reader.conn().ok_or("nothing was said yet")?,
+                    id,
+                );
+                let told = told
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| format!("there is no {id}"))?;
+                self.show_task(told.word.task)?;
+                self.read_why(cite);
+            }
             Cite::Ref(Ref::Log(id)) => {
                 if !self.snap.log.iter().any(|e| e.id == id) {
                     return Err(format!("{id} is not in History"));
@@ -2946,6 +3015,7 @@ impl Tui {
             }
             (KeyCode::Enter, _) if at.is_some() => match choices[at.unwrap_or(0)].0 {
                 Choice::Change(p, pick) => self.pick_change(p, pick),
+                choice if !self.decides_here(choice) => self.read_first(rows[i], choice),
                 choice => {
                     if matches!(rows[i], DeckKey::Work(_)) {
                         self.answer = None;
@@ -2958,6 +3028,41 @@ impl Tui {
             }
             (KeyCode::Enter, row) => self.open_deck_row(row),
             (code, _) => self.deck_to(rows[moved(i, code, rows.len())]),
+        }
+    }
+
+    /// Whether Work shows all the words that `choice` takes. Of work that is offered it has the
+    /// title alone, and of a long question only as much as there is room for.
+    pub(crate) fn decides_here(&self, choice: Choice) -> bool {
+        match choice {
+            Choice::Reply(p, _) => self.deck_whole == Some(p),
+            _ => !choice.takes_words(),
+        }
+    }
+
+    /// Opens what the row `row` is about, where all of it can be read, with `choice` under the
+    /// cursor.
+    fn read_first(&mut self, row: DeckKey, choice: Choice) {
+        let work = match row {
+            DeckKey::Work(task) => Some(task),
+            DeckKey::Petition(p) => self.snap.work_of(p).map(|t| t.id),
+            _ => None,
+        };
+        self.answer = None;
+        self.chat.went_on = Some(Instant::now());
+        match work {
+            Some(task) => {
+                self.open_work(task);
+                if let Some(s) = self.sessions.get_mut(&task) {
+                    s.pick = Some(choice);
+                }
+            }
+            // its card in the talk has it whole
+            None => {
+                self.go(View::Chat);
+                self.chat.pick = Some(choice);
+                self.chat.reveal = true;
+            }
         }
     }
 

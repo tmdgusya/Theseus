@@ -403,6 +403,57 @@ fn a_pick_starts_again_what_has_to_come_first() {
     assert!(tries(unpicked, failed), "what is done is not done again");
 }
 
+/// `spec/Words.tla` with a part tried again (`WordsAgain.tla`): the new try hears what was said to the
+/// part before it and to the whole, in the order it was said.
+#[test]
+fn a_part_that_starts_again_hears_what_was_said_to_the_part_before_it() {
+    let ship = Ship::new();
+    let work = ship.task("Plan the survey", ship.talk, GOAL);
+    ship.l.decide_offer(work, true).unwrap();
+    let ask = ship.task("Ask", work, GOAL);
+    let new = NewTask {
+        title: "Sort".into(),
+        serves: GOAL.into(),
+        status: TaskStatus::Proposed,
+        parent: Some(work),
+        created_by: None,
+    };
+    let orders = Orders {
+        role: Some("scout".into()),
+        after: vec![ask],
+        ..Orders::default()
+    };
+    let sort = ship.l.create_task_with(&new, &orders).unwrap();
+    ship.worked(work, "done");
+    ship.dispatch(ask, Autonomy::L2, None).unwrap();
+    ship.l.set_task_status(ask, TaskStatus::Active).unwrap();
+    let told = [
+        ship.l.say_to(work, "be kind", &[]).unwrap(),
+        ship.l.say_to(ask, "ask ten", &[]).unwrap(),
+        ship.l.say_to(work, "be quick", &[]).unwrap(),
+    ];
+    ship.l.stop_task(ask).unwrap();
+    ship.l.set_task_status(ask, TaskStatus::Failed).unwrap();
+    let went = ship.l.start_parts(work, &[ask, sort]).unwrap();
+    let anew = went.into_iter().find(|t| *t != sort).unwrap();
+    let words = |task| -> Vec<WordId> {
+        let words = ship.l.words_to(task).unwrap();
+        words.into_iter().map(|w| w.id).collect()
+    };
+    assert_eq!(words(anew), told);
+    assert_eq!(words(sort), [told[0], told[2]]);
+    // nobody can say more to the one that ended, and the new try is told when its crew sets out
+    assert!(ship.l.say_to(ask, "late", &[]).is_err());
+    let pick = ship.l.pick_for(anew, Autonomy::L1).unwrap().unwrap();
+    ship.dispatch(anew, Autonomy::L1, Some(pick.id)).unwrap();
+    ship.l.set_task_status(anew, TaskStatus::Active).unwrap();
+    let run = ship.begin(anew);
+    let brief = serde_json::json!({ "role": "user", "content": [] });
+    ship.l.append_briefing(run, &brief, &told).unwrap();
+    let heard = ship.l.told_word(told[1]).unwrap().unwrap().heard;
+    assert_eq!((heard[0].task, heard[0].briefed), (anew, true));
+}
+
 /// What a part waits for may be an offer that was tried again.
 /// The part waits for the one that took its place, and is not offered while that is undone.
 #[test]

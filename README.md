@@ -31,7 +31,7 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
   <img src="docs/images/card-dark.png" alt="The card, This is what I understood: what gets better, what to keep to, who it is for, and what to work on. The choice Looks right, start is selected.">
 </picture>
 
-**Watch it work, and stop it when you like.** Open any piece of work, and it reads like a session: what you asked, what it says and does, what it asks you, what came of it. You can go on talking meanwhile. "Stop it" stops the work, and what was done stays.
+**Watch it work, and stop it when you like.** Open any piece of work, and it reads like a session: what you asked, what it says and does, what it asks you, what came of it. Talk to the crew while it works. It hears you after the step it is on, and you see when it did. "Stop it" stops the work, and what was done stays.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/work-light.png">
@@ -40,7 +40,7 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/opened-light.png">
-  <img src="docs/images/opened-dark.png" alt="The same work, opened: what was asked and agreed, what it says, and the steps it took. The box below says About Turn my grandmother's recipe cards into a little cookbook.">
+  <img src="docs/images/opened-dark.png" alt="The same work, opened: what was asked and agreed, what it says, and the steps it took. The box below talks to the crew at work on it, which hears this after the step it is on.">
 </picture>
 
 **Answer with a pick.** What only you can know, Theseus asks. The work waits, and the question stands in the talk with its answers. You can type about it as long as you like; only a pick decides.

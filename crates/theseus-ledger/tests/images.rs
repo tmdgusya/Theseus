@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, StatementStatus};
 use theseus_ledger::*;
 
 fn ledger(dir: &Path) -> Ledger {
@@ -195,6 +195,45 @@ fn every_run_says_what_it_showed_and_what_it_left_out() {
     assert_eq!(news[0].1, "blind sees no pictures");
     let changed = conn.execute("UPDATE image_sends SET left_out = NULL", []);
     assert!(changed.is_err());
+}
+
+/// What is asked before an answer is no more work the more answers there are.
+#[test]
+fn no_answer_waits_for_all_the_others_to_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let conn = raw(dir.path());
+    let talk = l.open_conversation(CONVERSATION, "world.md").unwrap();
+    let m = l.say_with(talk, "look", None, &[picture(1, b"one")], None, &[]);
+    let a = l.attachments(m.unwrap()).unwrap()[0].id;
+    let answers = |more: usize| {
+        let mut last = None;
+        for _ in 0..more {
+            let next = l.waiting_message(talk).unwrap().map(|m| m.id);
+            let next = next.unwrap_or_else(|| l.say(talk, "and?", None).unwrap());
+            let run = run(&l, talk, next, &["blind"]);
+            let end = serde_json::json!({ "reason": "stop" });
+            l.append_session(run, &[(EntryKind::End, end)]).unwrap();
+            last = Some(run.0);
+        }
+        [
+            "INSERT INTO image_sends (run_id, attachment, left_out) VALUES (?1, ?2, 'why')",
+            "SELECT max(id) FROM runs WHERE retry_of = ?1 AND ?2 > 0",
+            "SELECT max(id) FROM runs WHERE task_id = ?2 AND ?1 > 0",
+        ]
+        .map(|sql| {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let mut rows = stmt.query(rusqlite::params![last, a.0]).unwrap();
+            while rows.next().unwrap().is_some() {}
+            drop(rows);
+            stmt.get_status(StatementStatus::VmStep)
+        })
+    };
+    let few = answers(10);
+    let many = answers(150);
+    for (few, many) in few.into_iter().zip(many) {
+        assert!(many <= few + 50, "{few} steps became {many}");
+    }
 }
 
 /// A ledger from before pictures: what was said in it stays, and has none.

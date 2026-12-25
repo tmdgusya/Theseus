@@ -2,20 +2,22 @@
 //! of the work offered in reply. The order of replies and the rule that offered work waits for
 //! the sovereign are the schema's, so no caller can get around them.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::proposals::has_table;
 use crate::{
     Attempt, Error, Ledger, MessageId, ModeChangeId, NewRun, NewTask, Orders, PetitionId,
     ProposalId, Ref, Result, RunId, TASK_COLUMNS, TASK_STATUS, Talk, TalkKind, Task, TaskId,
-    TaskStatus,
+    TaskStatus, WordId,
 };
 
 /// What a conversation's Task is called.
 pub const CONVERSATION: &str = "Talk with the sovereign";
 
 const COLUMNS: &str = "t.id, t.conversation, t.kind, t.text, t.about, t.offer, t.at,
-    (SELECT run_id FROM replies WHERE message = t.id), t.standing, t.proposal, t.work";
+    (SELECT run_id FROM replies WHERE message = t.id), t.standing, t.proposal, t.work, t.word";
 
 impl Ledger {
     /// Opens a conversation that serves the concept `serves`: a Task that stands as long as the
@@ -230,6 +232,22 @@ impl Ledger {
         )?))
     }
 
+    /// [`Ledger::last_attempt`] for every answer in `conversation`, by the run that first took the
+    /// message up. Asked for one at a time, each reads all the runs there are.
+    pub fn last_attempts(&self, conversation: TaskId) -> Result<BTreeMap<RunId, RunId>> {
+        let mut stmt = self.conn.prepare(
+            "WITH RECURSIVE line(first, id) AS (
+               SELECT p.run_id, p.run_id FROM talk t JOIN replies p ON p.message = t.id
+               WHERE t.conversation = ?1
+               UNION ALL SELECT l.first, r.id FROM runs r JOIN line l ON r.retry_of = l.id)
+             SELECT first, max(id) FROM line GROUP BY first",
+        )?;
+        let rows = stmt.query_map([conversation.0], |r| {
+            Ok((RunId(r.get(0)?), RunId(r.get(1)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The sovereign starts a Task offered in a conversation (Conversation.tla `Start`), which
     /// makes it active, or says not yet (`NotYet`), which leaves it open. Refused for any other
     /// Task, and for one already started.
@@ -421,7 +439,8 @@ fn same_title(a: &str, b: &str) -> bool {
 }
 
 /// Closes the offers whose place `id`, which is being made in `tx` as `new`, takes: those in `named`,
-/// and of its own talk one with the same title (Conversation.tla `Propose`).
+/// and of its own talk one with the same title (Conversation.tla `Propose`). Writes down that it has
+/// the title of work that was stopped (`TwinStopped`).
 pub(crate) fn replace_offers(
     tx: &Connection,
     id: TaskId,
@@ -482,11 +501,15 @@ pub(crate) fn replace_offers(
                 r.get::<_, String>(2)?,
             ))
         })?;
+        let mut last = None;
         for row in rows {
             let (task, title, status) = row?;
             if !same_title(&title, &new.title) {
                 continue;
             }
+            let start = "SELECT id FROM talk WHERE offer = ?1 AND kind = 'started'";
+            let start: Option<i64> = tx.query_row(start, [task.0], |r| r.get(0)).optional()?;
+            last = last.max(start.map(|at| (at, task.0)));
             match status.as_str() {
                 "proposed" if !old.contains(&task) => old.push(task),
                 "active" => {
@@ -496,6 +519,12 @@ pub(crate) fn replace_offers(
                 }
                 _ => {}
             }
+        }
+        if let Some((_, last)) = last {
+            tx.execute(
+                "INSERT INTO offers_again (task_id, of) SELECT ?1, task_id FROM stops WHERE task_id = ?2",
+                params![id.0, last],
+            )?;
         }
     }
     for task in old {
@@ -539,6 +568,7 @@ fn talk_row(r: &Row) -> Result<Talk> {
             (None, Some(p)) => Some(Ref::Proposal(ProposalId(p))),
             (None, None) => r.get::<_, Option<i64>>(10)?.map(|t| Ref::Task(TaskId(t))),
         },
+        word: r.get::<_, Option<i64>>(11)?.map(WordId),
         offer: r.get::<_, Option<i64>>(5)?.map(TaskId),
         at: r.get(6)?,
         reply: r.get::<_, Option<i64>>(7)?.map(RunId),

@@ -67,6 +67,13 @@ fn is_rest(paste: &str) -> bool {
     paste.ends_with('\n')
 }
 
+/// Whether `paste`, or a line of what was left of it, stands in `text`.
+pub(crate) fn stands_in(paste: &str, text: &str) -> bool {
+    let whole = paste.trim();
+    !whole.is_empty() && text.contains(whole)
+        || is_rest(paste) && lines(paste).any(|l| text.contains(l))
+}
+
 /// The lines of `paste` with words in them.
 fn lines(paste: &str) -> impl Iterator<Item = &str> {
     let lines = paste.lines().map(str::trim);

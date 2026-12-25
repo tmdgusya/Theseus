@@ -34,7 +34,7 @@ pub fn find(spoken: &[Spoken], said: &str) -> Option<Quote> {
             message: m.message,
             words: line(&m.text[from..to]),
             sentence: line(&m.text[at.0..at.1]),
-            pasted: pasted(m, at),
+            pasted: pieces(m, at).max_by_key(|p| p.chars().count()),
             at,
         })
     };
@@ -526,18 +526,23 @@ fn sentence(text: &str, from: usize, to: usize) -> (usize, usize) {
     (start.map_or(0, |s| s.0), end.map_or(text.len(), |s| s.1))
 }
 
-/// What was pasted of the sentence at `start` to `end` of `m`: the longest piece.
-fn pasted(m: &Spoken, (start, end): (usize, usize)) -> Option<String> {
-    let within = |piece: &String| {
+/// What was pasted of a [`Quote::sentence`] of theirs.
+pub fn pasted_in(spoken: &[Spoken], sentence: &str) -> Vec<String> {
+    let quote = find(spoken, sentence);
+    let said = quote.and_then(|q| Some((spoken.iter().find(|m| m.message == q.message)?, q.at)));
+    said.map_or_else(Vec::new, |(m, at)| pieces(m, at).collect())
+}
+
+/// What was pasted of the sentence at `start` to `end` of `m`.
+fn pieces(m: &Spoken, (start, end): (usize, usize)) -> impl Iterator<Item = String> {
+    let within = move |piece: &String| {
         let places = m.text.match_indices(piece.as_str());
         let cut = |(at, _): (usize, &str)| (at.max(start), end.min(at + piece.len()));
         let cuts = places.map(cut).filter(|(from, to)| from < to);
         cuts.map(|(from, to)| line(&m.text[from..to])).max()
     };
     let pieces = m.pasted.iter().filter_map(within);
-    pieces
-        .filter(|p| !p.is_empty())
-        .max_by_key(|p| p.chars().count())
+    pieces.filter(|p| !p.is_empty())
 }
 
 /// On one line.

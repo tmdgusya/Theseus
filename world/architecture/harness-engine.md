@@ -249,7 +249,7 @@ turn:
   run(code)    ─▶ create Execution ─▶ run script (§4)
                     ─▶ ToolResult { return value, console output (truncated), errors (as data) }
   report() called ─▶ run ends
-  steering queue ─▶ injected before the next turn
+  the queue of words said to the run (Ledger) ─▶ heard before the next turn, in one commit with what ran
   finish_turn (hook: continue | end)
 ```
 
@@ -257,6 +257,7 @@ turn:
 - Large intermediate results stay in script variables. Only the `return` value and the output go back to the model.
   If the output exceeds the limit, it is truncated; the full text stays in the Ledger and only a reference is returned.
 - Loop semantics (turns, result pairing, steering, abort, budget) are exactly [`AgentLoop.tla`](../../spec/AgentLoop.tla). That spec holds for any number of tools.
+- What the user says to a crew at work is in the Ledger before anybody hears it (`words`), and that a run heard it is in the commit of the message that tells it (`heard`). So a crash or a change of model neither loses a word nor tells it twice. A report is not taken while a word waits ([`Words.tla`](../../spec/Words.tla)).
 
 ### 3.3 Events
 

@@ -65,12 +65,16 @@ impl Tui {
         };
         let yes = button(yes, !self.fonts.no);
         let no = button("Not now", self.fonts.no);
-        let whole = width(text) + 4 + yes.width() + no.width() <= room;
-        let (text, gap) = if whole { (text, "  ") } else { (short, " ") };
+        let left = room.saturating_sub(yes.width() + no.width());
+        // what can be picked is never what is cut
+        let (text, gap) = match width(text) + 4 <= left {
+            true => (text.to_owned(), "  "),
+            false => (fit(short, left.saturating_sub(2)), " "),
+        };
         let lead = if here { "› " } else { "  " };
         Line::from(vec![
             span(lead, s.red),
-            span(text.to_owned(), if here { s.bold } else { s.dim }),
+            span(text, if here { s.bold } else { s.dim }),
             span(gap, s.base),
             yes,
             span(gap, s.base),

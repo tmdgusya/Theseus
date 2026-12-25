@@ -20,6 +20,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use theseus_ledger::disguises;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthChar;
 
 use crate::app::{Choice, DeckKey, LogKey, Prompt, Tui, View};
 use crate::attach::spaced;
@@ -570,16 +571,19 @@ impl<S: Ship> Walker<S> {
             means: matches!(tui.chat.pick, Some(Choice::Verdict(_, false))),
             chooses: !tui.goal_choices().is_empty(),
             cursors: self.cursors(),
-            takes: match tui.view {
-                View::Chat => {
-                    let on_screen = |line: &Line| {
-                        let mut row = Buffer::empty(Rect::new(0, 0, 400, 1));
-                        row.set_line(0, 0, line, 400);
-                        shown(&row)
-                    };
-                    tui.chat.taken.iter().map(on_screen).collect()
-                }
-                _ => Vec::new(),
+            takes: {
+                let on_screen = |line: &Line| {
+                    let mut row = Buffer::empty(Rect::new(0, 0, 400, 1));
+                    row.set_line(0, 0, line, 400);
+                    shown(&row)
+                };
+                let page = tui.work_open().and_then(|t| tui.sessions.get(&t));
+                let read = match page {
+                    Some(page) => Some(&page.read),
+                    None => (tui.view == View::Chat).then_some(&tui.chat.read),
+                };
+                let rows = read.map_or(&[][..], |r| &r.taken);
+                rows.iter().map(on_screen).collect()
             },
         }
     }
@@ -651,9 +655,15 @@ impl<S: Ship> Walker<S> {
             if before.models {
                 continue;
             }
-            let marked = letters(&marked(&self.tui, &before.frame));
+            // a mark that no cell holds by itself is on the button and not in the frame
+            let cells = |w: &str| {
+                let mut w = letters(w);
+                w.retain(|c| c.width() != Some(0));
+                w
+            };
+            let marked = cells(&marked(&self.tui, &before.frame));
             let on_it = |w: &String| {
-                let w = letters(w);
+                let w = cells(w);
                 !marked.is_empty() && w.starts_with(&marked)
                     || w.is_empty() && !self.marks(&before.frame).is_empty()
             };

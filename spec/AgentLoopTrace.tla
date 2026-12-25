@@ -132,8 +132,8 @@ Traces == <<
     [ev |-> "ToolExecutionEnd", kind |-> "", id |-> 2, calls |-> {}, n |-> 0],
     [ev |-> "MessageEnd", kind |-> "result", id |-> 1, calls |-> {}, n |-> 0],
     [ev |-> "MessageEnd", kind |-> "result", id |-> 2, calls |-> {}, n |-> 0],
-    [ev |-> "MessageEnd", kind |-> "user", id |-> 0, calls |-> {}, n |-> 0],
     [ev |-> "TurnEnd", kind |-> "", id |-> 0, calls |-> {}, n |-> 1],
+    [ev |-> "MessageEnd", kind |-> "user", id |-> 0, calls |-> {}, n |-> 0],
     [ev |-> "TurnStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 2],
     [ev |-> "MessageStart", kind |-> "", id |-> 0, calls |-> {}, n |-> 2],
     [ev |-> "MessageEnd", kind |-> "assistant", id |-> 0, calls |-> {}, n |-> 0],
@@ -174,14 +174,21 @@ ProcessEnd(exits) ==
     /\ returned' = IF exits THEN returned + steerQ ELSE returned
     /\ UNCHANGED <<phase, transcript, base, k, steersUsed, consumed, turns, nextId, stopReason, cut>>
 
+\* The event after the results of this turn shows a message heard in the same commit
+HeardWithResults ==
+    LET after == l + k IN
+    after \in DOMAIN Traces[t] /\ Traces[t][after].ev = "MessageEnd" /\ Traces[t][after].kind = "user"
+
 \* The action that appends a commit whose first entry e shows. Results end the loop by abort,
 \* or by a script when the ledger ends with them; otherwise they are committed.
 Commit(e) ==
-  CASE e.kind = "user" -> AgentStart
+  CASE e.kind = "user" -> AgentStart \/ Hear
     [] e.kind = "assistant" /\ e.calls = {} -> RespondFinal \/ RespondFinalFollowUp
     [] e.kind = "assistant" -> RespondWithTools(Cardinality(e.calls))
     [] e.kind = "result" /\ aborted -> AbortSettle
-    [] e.kind = "result" /\ D.end = "concluded" /\ Len(D.msgs) = Len(transcript) + k -> Conclude
+    [] e.kind = "result" /\ D.end = "concluded" /\ Len(D.msgs) = Len(transcript) + k ->
+           Conclude \/ (steerQ > 0 /\ turns < MaxTurns /\ ConcludeSpent)
+    [] e.kind = "result" /\ HeardWithResults -> ConcludeFollowUp
     [] e.kind = "result" -> CommitResults
     [] OTHER -> FALSE
 
@@ -223,7 +230,8 @@ Step(e) ==
             \/ phase = "executing" /\ e.n = turns
          /\ UNCHANGED <<vars, seen, live>>
     [] e.ev = "MessageStart" ->
-         /\ live /\ phase = "requesting" /\ turns < MaxTurns /\ e.n = turns + 1
+         \* nothing is asked while a message waits
+         /\ live /\ phase = "requesting" /\ turns < MaxTurns /\ e.n = turns + 1 /\ steerQ = 0
          /\ UNCHANGED <<vars, seen, live>>
     [] e.ev = "MessageEnd"         -> live /\ Message(e) /\ UNCHANGED live
     [] e.ev = "ToolExecutionStart" -> live /\ ToolExecutionStart(e.id) /\ UNCHANGED <<seen, live>>

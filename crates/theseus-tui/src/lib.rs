@@ -47,6 +47,7 @@ mod meter;
 mod mode;
 mod model;
 mod opener;
+mod pages;
 mod parts;
 mod pictures;
 mod proposals;
@@ -229,7 +230,11 @@ pub trait Bridge {
     fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
         Err("nothing can be talked over here".into())
     }
-    /// The sovereign talks about a piece of work. Theseus answers; the crew is not told.
+    /// A crew ended without a word about what the sovereign had said to it, so Theseus has the
+    /// message now and gives the answer. Called once for each. Why it cannot is news.
+    fn answer_left(&mut self) {}
+    /// The sovereign says something to a piece of work: to its crew while one can hear it
+    /// ([`theseus_ledger::takes_words`]), else to Theseus, who answers.
     fn discuss_work(&mut self, _work: TaskId, _text: &str) -> Reply {
         Err("nothing answers here".into())
     }

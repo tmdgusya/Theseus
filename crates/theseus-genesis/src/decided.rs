@@ -5,6 +5,7 @@
 //! the page, until they decide something else.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use rusqlite::Connection;
 use theseus_canon::{Bundle, Change, Concept, ConceptId, Way};
@@ -116,6 +117,63 @@ impl Loose {
     }
 }
 
+/// Most rules in force at a time: every crew reads all of them before each piece of work.
+const RULES: usize = 12;
+/// What they may take up together, in characters.
+const ALL_RULES: usize = 3_000;
+
+/// A rule there is no room for. It says so to whoever picks: every way out is theirs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Full {
+    /// As many are kept as there may be.
+    Many(usize),
+    /// It takes more characters than all of them may together.
+    Long(usize),
+    /// It would fit if some of the others, so many, were not kept.
+    Beside(usize),
+}
+
+impl fmt::Display for Full {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let read = "Every crew reads all your rules before it starts";
+        match self {
+            Full::Many(n) => write!(
+                f,
+                "No more rules fit: you keep {n}. {read}. Drop one, and this one can be kept."
+            ),
+            Full::Long(n) => write!(
+                f,
+                "This rule is too long to keep: it takes {n} characters, and all your rules together may take {ALL_RULES}. {read}. Said in fewer words, it can be kept."
+            ),
+            Full::Beside(n) => {
+                let others = match n {
+                    1 => "the one you keep".to_owned(),
+                    n => format!("the {n} you keep"),
+                };
+                write!(
+                    f,
+                    "This rule does not fit beside {others}: together they may take {ALL_RULES} characters. {read}. Drop one, or say this one in fewer words."
+                )
+            }
+        }
+    }
+}
+
+/// Whether `way` fits beside `others`.
+pub fn room<'a>(
+    others: impl IntoIterator<Item = &'a Way>,
+    way: &Way,
+) -> std::result::Result<(), Full> {
+    let size = |w: &Way| w.line().chars().count() + w.when.chars().count();
+    let (many, taken) = (others.into_iter()).fold((0, 0), |(n, taken), w| (n + 1, taken + size(w)));
+    match size(way) {
+        long if long > ALL_RULES => Err(Full::Long(long)),
+        _ if many >= RULES => Err(Full::Many(many)),
+        more if taken + more > ALL_RULES => Err(Full::Beside(many)),
+        _ => Ok(()),
+    }
+}
+
 /// The rules of a World, by the record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rules {
@@ -158,6 +216,24 @@ impl Rules {
     /// The rule on page `id`.
     pub fn get(&self, id: &str) -> Option<&HeldRule> {
         self.held.iter().find(|h| h.id.as_str() == id)
+    }
+
+    /// Whether `way` fits on the page `id`, beside every other rule they keep.
+    pub fn room(&self, id: &ConceptId, way: &Way) -> std::result::Result<(), Full> {
+        let others = self.held.iter().filter(|h| h.id != *id);
+        room(others.map(|h| &h.way), way)
+    }
+
+    /// The same for the rules `loose`, all picked at once and written down in this order.
+    pub fn room_for(&self, loose: &[Loose]) -> Vec<std::result::Result<(), Full>> {
+        let mut kept: Vec<&Way> = self.held.iter().map(|h| &h.way).collect();
+        (loose.iter())
+            .map(|l| {
+                room(kept.iter().copied(), &l.way)?;
+                kept.push(&l.way);
+                Ok(())
+            })
+            .collect()
     }
 
     /// The path for a rule to come.
@@ -219,4 +295,32 @@ fn rule(path: &str, decision: &Decision, world: &Bundle) -> Option<HeldRule> {
         page,
         besides,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn way(chars: usize) -> Way {
+        Way {
+            said: "x".repeat(chars),
+            means: None,
+            when: String::new(),
+            said_in: None,
+        }
+    }
+
+    #[test]
+    fn what_does_not_fit_says_why_and_what_would() {
+        let some = |n: usize, chars| vec![way(chars); n];
+        assert_eq!(room(&some(11, 100), &way(100)), Ok(()));
+        assert_eq!(room(&some(12, 1), &way(1)), Err(Full::Many(12)));
+        assert_eq!(room(&some(2, 1000), &way(900)), Ok(()));
+        assert_eq!(room(&some(2, 1000), &way(1100)), Err(Full::Beside(2)));
+        assert!(matches!(room(&[], &way(3001)), Err(Full::Long(_))));
+        let says = |full: Full| full.to_string();
+        assert!(says(Full::Long(3001)).contains("Said in fewer words"));
+        assert!(says(Full::Beside(2)).contains("beside the 2 you keep"));
+        assert!(says(Full::Many(12)).contains("you keep 12"));
+    }
 }

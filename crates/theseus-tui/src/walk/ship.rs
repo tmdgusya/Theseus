@@ -17,7 +17,7 @@ use theseus_ledger::{
     Grade, Hold, Inscription, Ledger, MessageId, Mode, NewChange, NewExecution, NewLogEntry,
     NewProposal, NewRun, NewSpend, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet,
     ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId, TaskStatus, Tokens, VERDICTS,
-    Verdict,
+    Verdict, Word,
 };
 
 use super::{Call, Dice, Ship, Step, Walker, press, seeds, steps, told};
@@ -219,6 +219,15 @@ impl Bridge for Engine {
 
     fn discuss_proposal(&mut self, proposal: ProposalId, text: &str) -> Reply {
         self.say(text, Some(Ref::Proposal(proposal)))
+    }
+
+    fn discuss_work(&mut self, work: TaskId, text: &str) -> Reply {
+        if !self.ledger()?.takes_words(work).map_err(fail)? {
+            return self.say(text, Some(Ref::Task(work)));
+        }
+        self.hears(text);
+        self.ledger()?.say_to(work, text, &[]).map_err(fail)?;
+        Ok(String::new())
     }
 
     fn decide(&mut self, offer: TaskId, start: bool, plans: bool) -> Reply {
@@ -741,7 +750,15 @@ impl Crew {
             self.l.create_run(&self.orders(task, "crew")).ok()?;
             return Some(());
         };
-        match dice.below(9) {
+        match dice.below(10) {
+            9 => {
+                // it hears what was said to it
+                let told = |_: &[Word]| {
+                    let text = dice.text();
+                    json!({ "role": "user", "content": [{ "type": "text", "text": text }] })
+                };
+                self.l.append_session_heard(run, &[], None, told).ok()?;
+            }
             0 | 1 => {
                 let e = self.step(dice, run)?;
                 if dice.one_in(2) {

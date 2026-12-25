@@ -2,6 +2,10 @@
 
 ## 2026-12-26
 
+- Update: what the user types into work under way reaches its crew ([Conversation](architecture/conversation.md#said-to-a-crew-at-work)): on record first, heard between two steps, once and in order, also over a crash; what no crew answered goes to Theseus. A part that starts again hears what was said to the part before it. `spec/Words.tla`, `spec/WordsAgain.tla` and `spec/WordsAnswered.tla` pass TLC (3,038,276, 7,501,221 and 22,254 states), 18 mutations detected. Yolo does not start again what the user stopped: an offer that brings it back waits for a pick (`spec/StoppedWork.tla`, 511,476 states, 4 mutations detected). Ledger schema v25; v26 lets a long conversation be answered as quickly as a short one.
+
+- Update: a commit hook that rewrites the first goal's pages no longer stops the work; what it made of them is told and not signed (`spec/Genesis.tla`).
+
 - Update: what waits for a stopped or failed part starts again from it with one pick, and nothing is offered that cannot start ([Conversation](architecture/conversation.md#parts-of-started-work)). A plan tried again keeps the promise its card shows. `spec/DispatchAgain.tla` is new and passes TLC (1,596,953 states), 8 mutations detected; `Parts.tla` has the retry, 4 more. Ledger schema v24.
 
 - Update: the drawing thread of the bridge waits for nothing, and says all the same when the folder, the disk, the ledger's file or git gives way ([TUI](architecture/tui.md)). Work shows a goal's day and sign, and how a goal ended.

@@ -19,6 +19,7 @@ use theseus_canon::Status;
 
 use crate::goal::GoalOrder;
 use crate::keep;
+use crate::quote;
 use crate::registry::Call;
 
 /// The one function that puts a card in the conversation. Only the role that talks with the
@@ -114,6 +115,42 @@ pub static WORK: Wants = Wants {
         Ok(named(&t))
     },
 };
+
+/// Words of the sovereign's for the crew of work under way. The whole sentence goes, for what was
+/// quoted may leave out the "not" in it.
+pub static TELL: Wants = Wants {
+    ts: "task: TaskId; said: string",
+    fields: true,
+    read: |call, asked| {
+        let e = |e: theseus_ledger::Error| e.to_string();
+        let t = task(call, &asked["task"])?;
+        if !call.ledger.takes_words(t.id).map_err(e)? {
+            return Err(match t.status {
+                TaskStatus::Proposed => {
+                    format!("{} has not started; offer it anew with what they add", t.id)
+                }
+                TaskStatus::Active => format!("nobody will work on {} any more", t.id),
+                _ => format!("{} has ended; offer `again`, or new work", t.id),
+            });
+        }
+        let said = asked["said"].as_str().ok_or("needs `said`, their words")?;
+        let spoken = call.ledger.spoken(keep::conversation(call)?).map_err(e)?;
+        let quote = quote::find(&spoken, said).ok_or_else(|| {
+            let near = quote::nearest(&spoken, said);
+            let near =
+                near.map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
+            format!("they did not say {said:?} in this talk.{near} Copy their words exactly")
+        })?;
+        Ok(Arg {
+            typed: format!("{} {}", t.id, quote.sentence),
+            called: format!("the crew of “{}”: “{}”", t.title, quote.sentence),
+            note: quote.pasted.map(|p| format!("You pasted “{p}”.\n{TOLD}")),
+            ..Arg::default()
+        })
+    },
+};
+/// What comes of that, on its card.
+const TOLD: &str = "It hears this after the step it is on, and answers on the page of the work.";
 
 /// Work offered in a conversation that ended undone and was not tried again.
 pub static UNDONE: Wants = Wants {
@@ -543,7 +580,8 @@ pub static KEPT: Wants = Wants {
 const FIRST: &str = "goal.first";
 
 /// What makes no sense before there is a World: there is no work, and nothing is known yet.
-const NEEDS_WORLD: [&str; 27] = [
+const NEEDS_WORLD: [&str; 28] = [
+    "tell",
     "goal.soon",
     "goal.done",
     "goal.drop",
@@ -717,6 +755,15 @@ pub static ACTIONS: &[Action] = &[
         button: "Start now",
         says: "Start a crew on {} right away",
         note: "",
+        look: false,
+    },
+    Action {
+        name: "tell",
+        wants: Some(&TELL),
+        line: "/tell {}",
+        button: "Tell it",
+        says: "Tell {}",
+        note: TOLD,
         look: false,
     },
     Action {

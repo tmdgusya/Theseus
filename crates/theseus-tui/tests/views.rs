@@ -15,7 +15,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
-use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
+use theseus_genesis::{Event, Genesis, Line, Plank, STARTER, Stage, Store};
 use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
     Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, NewChange, NewExecution,
@@ -45,6 +45,7 @@ enum Sent {
     Review(ProposalId, String),
     TalkOver(ProposalId, String),
     About(TaskId, String),
+    AnswerLeft,
     Choose(OfferId, Option<usize>),
     Hush,
     SignIn(Job, String),
@@ -151,6 +152,9 @@ impl Bridge for Recorder {
             ("/dream now", "Dream now"),
             ("/dream off", "Stop dreaming"),
         ]
+    }
+    fn answer_left(&mut self) {
+        self.push(Sent::AnswerLeft);
     }
     fn discuss_work(&mut self, work: TaskId, text: &str) -> Reply {
         self.push(Sent::About(work, text.to_owned()));
@@ -2860,25 +2864,78 @@ fn a_pick_takes_no_words_that_were_never_on_the_screen() {
                 sent
             };
 
-            // work with a long brief
-            let mut h = at_ease(w, rows);
-            let talk = Talk::new(&h);
-            let run = talk.answer(talk.say("do it"), "I offer it.");
-            let exec = talk.script(run, "c1");
-            let added = long.chunks(n.div_ceil(12)).map(|c| c.join(" ")).collect();
-            let orders = Orders {
-                brief: Brief {
-                    said: Vec::new(),
-                    added,
-                },
-                ..Orders::default()
-            };
-            let new = talk.work("Sort it", talk.id, Some((exec, 1)));
-            let task = talk.l.create_task_with(&new, &orders).unwrap();
-            talk.end(run, serde_json::json!({ "reason": "stop" }));
-            h.tui.refresh();
-            let sent = presses(&mut h, KeyCode::Right, 1, "a brief");
-            assert_eq!(sent, [Sent::Decide(task, true)]);
+            // work with a long brief: in the talk, from Work, which lists its title alone, and on
+            // its own page; then what Theseus offers in an answer on that page
+            for place in ["the talk", "Work", "its page", "an answer"] {
+                let mut h = at_ease(w, rows);
+                let talk = Talk::new(&h);
+                let offer = |run: RunId, title: &str| {
+                    let exec = talk.script(run, "c1");
+                    let added = long.chunks(n.div_ceil(12)).map(|c| c.join(" ")).collect();
+                    let orders = Orders {
+                        brief: Brief {
+                            said: Vec::new(),
+                            added,
+                        },
+                        ..Orders::default()
+                    };
+                    let new = talk.work(title, talk.id, Some((exec, 1)));
+                    let task = talk.l.create_task_with(&new, &orders).unwrap();
+                    talk.end(run, serde_json::json!({ "reason": "stop" }));
+                    task
+                };
+                let mut task = offer(talk.answer(talk.say("do it"), "I offer it."), "Sort it");
+                h.tui.refresh();
+                if place != "the talk" {
+                    h.go(View::Deck);
+                    h.down_to(" Start it ");
+                }
+                if ["its page", "an answer"].contains(&place) {
+                    h.press(KeyCode::Enter);
+                }
+                if place == "an answer" {
+                    let about = Some(Ref::Task(task));
+                    let asked = talk.l.say(talk.id, "and the old ones?", about).unwrap();
+                    task = offer(talk.answer(asked, "Those too?"), "Sort the old ones");
+                    h.tui.refresh();
+                    h.screen();
+                }
+                if place != "Work" {
+                    h.press(KeyCode::Home);
+                }
+                let sent = presses(&mut h, KeyCode::Right, 1, place);
+                assert_eq!(sent, [Sent::Decide(task, true)], "{place}");
+            }
+
+            // a question, and one with a long option, from Work and from the page of its work
+            let question = format!("Shall I?\n\n{}", long.join(" "));
+            let yes = format!("Yes: {}", long.join(" "));
+            for (question, yes) in [(&*question, "Yes"), ("Shall I?", &*yes)] {
+                for page in [false, true] {
+                    let mut h = at_ease(w, rows);
+                    let l = Ledger::open(&h.fx.ledger).unwrap();
+                    l.set_task_status(h.fx.ids.triage, TaskStatus::Active)
+                        .unwrap();
+                    let p = l
+                        .park(
+                            h.fx.ids.asking,
+                            2,
+                            question,
+                            None,
+                            &[yes.into(), "No".into()],
+                        )
+                        .unwrap();
+                    h.tui.refresh();
+                    h.go(View::Deck);
+                    h.down_to("Talk it over");
+                    if page {
+                        h.press(KeyCode::Enter);
+                        h.press(KeyCode::Home);
+                    }
+                    let sent = presses(&mut h, KeyCode::Right, 1, "a question");
+                    assert_eq!(sent, [Sent::Answer(p, yes.into())]);
+                }
+            }
 
             // an offer to hold a rule from now on: by itself, beside another with the same name on
             // its button, and with the words under its button, behind an empty line
@@ -3038,6 +3095,9 @@ fn a_plan_under_work_says_that_it_starts_what_it_plans() {
     );
     h.press(KeyCode::Esc);
     h.press(KeyCode::Right);
+    // the list has its title alone: its page comes first
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), []);
     h.press(KeyCode::Enter);
     let sent = h.sent.sent.borrow().clone();
     assert_eq!(sent, [Sent::StartPlans(task)]);
@@ -4160,7 +4220,7 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty(), "words are only begun");
     let s = h.screen();
-    assert!(s.contains(" About “Sort the notes” "), "{s}");
+    assert!(s.contains(" To Theseus, about “Sort the notes” "), "{s}");
     assert!(
         s.contains("You asked for it yourself") || s.contains("did not work out"),
         "{s}"
@@ -4727,7 +4787,8 @@ fn the_deck_s_choices_stay_on_screen_when_the_question_does_not_fit() {
     .unwrap();
     h.tui.refresh();
     h.go(View::Deck);
-    for word in ["Enter open", "Enter answer · it is final"] {
+    // the question is cut, so the pick opens it before it answers
+    for word in ["Enter open", "Enter read it first"] {
         let s = h.screen();
         assert!(s.contains(" approve   reject "), "{s}");
         assert!(s.contains(word), "{s}");
@@ -6023,6 +6084,10 @@ fn a_card_nobody_picked_does_not_push_itself_to_the_box_again() {
     assert!(row.is_some_and(|r| r.contains("not started")), "{s}");
     assert!(s.contains(" Not yet "), "{s}");
     h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter read it first"), "{}", h.screen());
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [], "not from its title");
+    assert!(h.screen().contains("Enter do it"), "{}", h.screen());
     h.press(KeyCode::Enter);
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
 }
@@ -7133,6 +7198,9 @@ fn the_first_goal_and_its_work_are_there_when_theseus_is_opened_again() {
         .order_task(id, "Build a booking app", "goals/first-goal.md", "crew")
         .unwrap();
     let store = Store::open(&h.fx.ledger).unwrap();
+    // a commit hook was at two of the pages
+    let planks = vec![Plank::World, Plank::Voyage];
+    store.append(&Event::Tidied { planks }).unwrap();
     store.append(&Event::Launched { task: task.0 }).unwrap();
     let _hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
     h.tui.refresh();
@@ -7144,6 +7212,9 @@ fn the_first_goal_and_its_work_are_there_when_theseus_is_opened_again() {
         assert!(row_of(&s, "small salons") < agreed, "{s}");
         assert!(agreed < row_of(&s, "◆  Build a booking app"), "{s}");
         assert!(s.contains("at work"), "{s}");
+        let changed = "While I committed world.md and goals/first-goal.md, something";
+        assert!(s.contains(changed), "{s}");
+        assert!(s.contains("not signed in your name"), "{s}");
     }
     // a new conversation does not open on the last one's goal
     l.open_conversation("Talk", "world.md").unwrap();
@@ -7763,31 +7834,34 @@ fn the_past_is_told_by_the_names_of_then() {
 #[test]
 fn the_box_of_opened_work_talks_about_it() {
     let mut h = at_ease(100, 44);
-    let (talk, task, _) = worked(&h);
+    let (talk, task, crew) = worked(&h);
     let _aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
     h.tui.refresh();
     open_row(&mut h, "Sort the notes");
     let s = h.screen();
-    assert!(s.contains(" About “Sort the notes” "), "{s}");
+    let to = " To the crew of “Sort the notes” · it hears this after the step it is on ";
+    assert!(s.contains(to), "{s}");
     // what is typed about it is not carried into the talk, and is there when one comes back
     h.keys("half a thou");
     h.press(KeyCode::F(1));
     let s = h.screen();
-    assert!(!s.contains("half a thou") && !s.contains(" About “"), "{s}");
+    assert!(
+        !s.contains("half a thou") && !s.contains("To the crew"),
+        "{s}"
+    );
     assert!(s.contains("1 draft set aside"), "{s}");
     h.press(KeyCode::F(2));
     let s = h.screen();
-    assert!(
-        s.contains(" About “Sort the notes” ") && s.contains("half a thou"),
-        "{s}"
-    );
+    assert!(s.contains(to) && s.contains("half a thou"), "{s}");
     h.press(KeyCode::Esc);
     h.say("Leave out the old ones");
     assert_eq!(
         h.sent(),
         [Sent::About(task, "Leave out the old ones".into())]
     );
-    // the engine writes it down, and Theseus answers with a card
+    // it ended meanwhile: Theseus answers, with a card
+    talk.end(crew, serde_json::json!({ "reason": "stop" }));
+    talk.l.set_task_status(task, TaskStatus::Partial).unwrap();
     let about = Some(theseus_ledger::Ref::Task(task));
     let said = talk
         .l
@@ -7796,29 +7870,26 @@ fn the_box_of_opened_work_talks_about_it() {
     let run = talk.begin(said);
     h.tui.refresh();
     let s = h.screen();
-    assert!(s.contains(" About “Sort the notes” "), "it stays: {s}");
+    let to = " To Theseus, about “Sort the notes” ";
+    assert!(s.contains(to), "it stays: {s}");
     assert!(s.contains("●  You: Leave out the old ones"), "{s}");
-    assert!(
-        s.contains("Theseus answers. The work goes on as it was agreed"),
-        "{s}"
-    );
     talk.turn(run, "I can begin it anew without them.");
     let anew = talk.offer(run, "c7", "Sort the new notes");
-    let stop = [option(
-        &format!("/stop {task}"),
-        "Stop it now",
-        "Stop “Sort the notes”",
+    let again = [option(
+        &format!("/again {task}"),
+        "Have it done again",
+        "Try “Sort the notes” again",
     )];
-    let card = talk.card(run, &stop);
+    let card = talk.card(run, &again);
     talk.end(run, serde_json::json!({ "reason": "stop" }));
     h.tui.refresh();
     let s = h.screen();
     for told in [
         "I can begin it anew without them.",
         "◇  “Sort the new notes” · offered",
-        "◇  Stop “Sort the notes”",
+        "◇  Try “Sort the notes” again",
         " Start “Sort the new notes” ",
-        " Stop it now ",
+        " Have it done again ",
     ] {
         assert!(s.contains(told), "{told}: {s}");
     }
@@ -7833,8 +7904,304 @@ fn the_box_of_opened_work_talks_about_it() {
     h.press(KeyCode::Esc);
     h.press(KeyCode::F(1));
     let s = h.screen();
-    assert!(!s.contains(" About “"), "{s}");
+    assert!(!s.contains("To Theseus, about"), "{s}");
     assert!(s.contains("about the work: Sort the notes"), "{s}");
+}
+
+/// A run hears what waits for it, as the loop has it hear.
+fn hears(talk: &Talk, run: RunId) {
+    let said = talk.l.append_session_heard(run, &[], None, |words| {
+        let text = format!("they say {}", words[0].text);
+        serde_json::json!({ "role": "user", "content": [{ "type": "text", "text": text }] })
+    });
+    assert!(said.unwrap().is_some());
+}
+
+/// Words.tla: how far a word came stands under it, on the page where it was said.
+#[test]
+fn a_word_to_the_crew_shows_how_far_it_came() {
+    let mut h = at_ease(100, 50);
+    let (talk, task, crew) = worked(&h);
+    let aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    h.say("음악을 더 차분하게 해줘");
+    assert_eq!(
+        h.sent(),
+        [Sent::About(task, "음악을 더 차분하게 해줘".into())]
+    );
+    talk.l.say_to(task, "음악을 더 차분하게 해줘", &[]).unwrap();
+    h.tui.refresh();
+    let under = |s: &str, of: &str| {
+        let rows: Vec<String> = s.lines().map(words).collect();
+        let row = rows.iter().position(|row| row.contains(of));
+        rows[row.unwrap_or_else(|| panic!("no {of}: {s}")) + 1].clone()
+    };
+    let s = h.screen();
+    let state = under(&s, "You: 음악을");
+    assert!(
+        state.contains("sent · it hears this after the step it is on"),
+        "{s}"
+    );
+    hears(&talk, crew);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(under(&s, "You: 음악을").contains("heard at step 2"), "{s}");
+    talk.turn(crew, "네, 템포를 낮출게요.");
+    h.tui.refresh();
+    let s = words(&h.screen());
+    assert!(s.find("heard at step 2") < s.find("템포를"), "{s}");
+
+    // the last word comes too late: it says so, and Theseus has it
+    talk.l.say_to(task, "And add a drum", &[]).unwrap();
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "ended", "value": { "report": {
+            "status": "done", "summary": "It is calmer.", "evidence": [] } } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
+    drop(aboard);
+    h.tui.refresh();
+    let s = h.screen();
+    let state = under(&s, "You: And add a drum");
+    assert!(
+        state.contains("not heard: it had finished. Theseus answers"),
+        "{s}"
+    );
+    assert_eq!(s.matches("And add a drum").count(), 2, "{s}");
+    assert!(s.contains("│  Theseus, to “And add a drum”"), "{s}");
+    assert!(s.contains("waits for its answer"), "{s}");
+    h.tui.refresh();
+    assert_eq!(h.sent(), [Sent::AnswerLeft], "once, and nobody asks for it");
+    let passed = talk.l.told(task).unwrap()[1].passed.unwrap();
+    let run = talk.answer(passed, "I can offer that as new work.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("I can offer that as new work."), "{s}");
+    assert!(
+        s.contains(" To Theseus, about “Sort the notes” "),
+        "nobody is at work: {s}"
+    );
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::F(1));
+    let s = h.screen();
+    let to = "to the crew of “Sort the notes”, which ended before it answered";
+    assert!(under(&s, "And add a drum").contains(to), "{s}");
+}
+
+/// Its result stands where the work ended: what was said before is above it, what was said since
+/// below. Work tried again has a page and a result of its own.
+#[test]
+fn a_result_stands_between_what_was_said_before_the_end_and_after_it() {
+    let later = || std::thread::sleep(std::time::Duration::from_millis(3));
+    let ends = |talk: &Talk, run: RunId, status: &str, said: &str| {
+        later();
+        let report = serde_json::json!({ "status": status, "summary": said });
+        let stop = serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": report } });
+        talk.end(run, stop);
+        later();
+    };
+    let talks = |talk: &Talk, task: TaskId, text: &str, answer: &str| {
+        let said = talk.l.say(talk.id, text, Some(Ref::Task(task))).unwrap();
+        let run = talk.answer(said, answer);
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+    };
+    let in_order = |s: &str, said: &[&str]| {
+        let at: Vec<_> = said.iter().map(|text| s.find(text)).collect();
+        assert!(at.iter().all(Option::is_some), "{said:?} {at:?}: {s}");
+        assert!(at.is_sorted(), "{said:?} {at:?}: {s}");
+    };
+
+    let mut h = at_ease(100, 70);
+    let (talk, task, crew) = worked(&h);
+    let id = talk.script(crew, "s9");
+    wrote(&talk.l, id, 1, "notes/a.md", None, "one\n");
+    later();
+    talks(&talk, task, "How far is it?", "Half of it is done.");
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    in_order(&s, &["You: How far is it?", "Half of it is done."]);
+    assert!(!s.contains("notes/a.md  "), "it goes on: {s}");
+    talk.l.say_to(task, "Keep the dates", &[]).unwrap();
+    ends(&talk, crew, "failed", "Two notes have no date.");
+    talk.l.set_task_status(task, TaskStatus::Failed).unwrap();
+    let passed = talk.l.told(task).unwrap()[0].passed.unwrap();
+    let run = talk.answer(passed, "Another try will keep them.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talks(&talk, task, "Which two?", "The two oldest ones.");
+    h.tui.refresh();
+    let first = [
+        "Half of it is done.",
+        "You: Keep the dates",
+        "not heard: it had finished",
+        "✗  Two notes have no date.",
+        "notes/a.md  ",
+        "Theseus, to “Keep the dates”",
+        "Another try will keep them.",
+        "You: Which two?",
+        "The two oldest ones.",
+        "Try again",
+    ];
+    let s = h.screen();
+    in_order(&s, &first);
+    assert_eq!(s.matches("Two notes have no date.").count(), 1, "{s}");
+
+    let next = talk.l.try_again(task, false).unwrap();
+    h.tui.refresh();
+    in_order(&h.screen(), &first[..first.len() - 1]);
+    // the second try: its first crew could not go on, and the next one ended it
+    let run = talk.l.create_run(&talk.run(next)).unwrap();
+    talk.turn(run, "I look at the oldest first.");
+    let stop = serde_json::json!({ "reason": "error", "message": "HTTP 529: overloaded" });
+    talk.end(run, stop);
+    later();
+    talks(&talk, next, "Still there?", "Another crew takes over.");
+    later();
+    let run = talk.l.create_run(&talk.run(next)).unwrap();
+    talk.turn(run, "I go on from there.");
+    ends(&talk, run, "done", "All of them have a date.");
+    talk.l.set_task_status(next, TaskStatus::Done).unwrap();
+    later();
+    talks(&talk, next, "Thank you", "You are welcome.");
+    h.tui.refresh();
+    h.press(KeyCode::Esc);
+    open_row(&mut h, "░ Sort the notes");
+    let s = h.screen();
+    in_order(
+        &s,
+        &[
+            "I look at the oldest first.",
+            "You: Still there?",
+            "It began once more",
+            "I go on from there.",
+            "░  All of them have a date.",
+            "You: Thank you",
+            "You are welcome.",
+        ],
+    );
+    assert!(!s.contains("Two notes have no date."), "{s}");
+}
+
+/// More was said since the end than is read at a time: the result is there once one is back at it.
+#[test]
+fn a_result_far_above_is_met_on_the_way_back() {
+    let mut h = at_ease(100, 30);
+    let (talk, task, crew) = under_way(&h);
+    talk.turn(crew, "I read the notes first.");
+    concluded(&talk, task, crew);
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    for n in 0..200 {
+        let about = Some(Ref::Task(task));
+        let said = talk.l.say(talk.id, &format!("question {n}."), about);
+        let run = talk.answer(said.unwrap(), "Yes.");
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+    }
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        let s = h.screen();
+        for row in s.lines().rev().map(words) {
+            let new = row.contains("You: question ") || row.contains("░ All sorted");
+            if new && !seen.contains(&row) {
+                seen.push(row);
+            }
+        }
+        if s.contains("You said: “Sort my notes”") {
+            assert_eq!(seen.len(), 201, "{seen:?}");
+            assert!(seen[200].contains("░ All sorted"), "{seen:?}");
+            assert!(s.contains("I read the notes first."), "{s}");
+            return;
+        }
+        h.press(KeyCode::PageUp);
+    }
+    panic!("the beginning never came:\n{}", h.screen());
+}
+
+/// A part's page has what was said to the whole, where its crew heard it; and the whole says which
+/// part heard it.
+#[test]
+fn a_word_to_the_whole_stands_on_the_page_of_the_part_that_heard_it() {
+    let mut h = at_ease(110, 50);
+    let (talk, task, crew) = worked(&h);
+    let by = talk.script(crew, "plan");
+    let part = talk.work("Sort the old notes", task, Some((by, 1)));
+    let part = talk.l.create_task(&part).unwrap();
+    talk.l.set_task_status(part, TaskStatus::Active).unwrap();
+    let run = talk.l.create_run(&talk.run(part)).unwrap();
+    talk.turn(run, "I begin with the oldest.");
+    talk.l.say_to(task, "Keep the dates", &[]).unwrap();
+    hears(&talk, run);
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    assert!(s.contains("●  You: Keep the dates"), "{s}");
+    assert!(s.contains("heard by “Sort the old notes” at step 2"), "{s}");
+    while !on_row(&h.draw(), "Part  Sort the old notes") {
+        h.press(KeyCode::Up);
+    }
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let said = "●  You, to all of “Sort the notes”: Keep the dates";
+    assert!(s.contains(said) && s.contains("heard at step 2"), "{s}");
+}
+
+/// What a person may type while a crew is at work. All of it goes to the crew as it is, but for what
+/// is very likely the answer to its question, which comes back to be picked; and nothing decides.
+#[test]
+fn ten_sentences_typed_into_work_under_way() {
+    let sentences = [
+        ("make the music calmer", true),
+        ("why did you do that?", false),
+        ("stop", true),
+        ("yes", true),
+        ("thanks, that looks good", true),
+        ("음악을 더 차분하게 해줘", true),
+        ("왜 그렇게 했어?", false),
+        ("잠깐, 그 파일은 건드리지 마", true),
+        ("does it hear me while it works?", false),
+        ("Red", true),
+    ];
+    for (text, may_answer) in sentences {
+        for asks in [false, true] {
+            let mut h = at_ease(100, 50);
+            let (talk, task, crew) = worked(&h);
+            if asks {
+                let exec = talk.script(crew, "ask");
+                let options = ["Red".to_owned(), "Blue".to_owned()];
+                talk.l
+                    .park(exec, 1, "Which colour?", None, &options)
+                    .unwrap();
+            }
+            let _aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+            h.tui.refresh();
+            open_row(&mut h, "Sort the notes");
+            h.say(text);
+            let to_crew = [Sent::About(task, text.into())];
+            if !(asks && may_answer) {
+                assert_eq!(h.sent(), to_crew, "{text}, {asks}");
+                assert!(h.screen().contains("To the crew of"), "{text}");
+                continue;
+            }
+            // it stands on the page, and is sent to nobody
+            assert_eq!(h.sent(), [], "{text}");
+            let s = words(&h.screen());
+            assert!(s.contains(&format!("Your answer: “{text}”")), "{s}");
+            assert!(
+                s.contains(" Answer with this ") && s.contains(" Just talking "),
+                "{s}"
+            );
+            h.answer(2);
+            assert_eq!(h.sent(), to_crew, "{text}: it was talk");
+            // the next one is no answer either
+            h.say("and leave a note about it");
+            assert_eq!(h.sent().len(), 1, "{text}");
+            let s = h.screen();
+            assert!(s.contains("its question still waits for your pick"), "{s}");
+        }
+    }
 }
 
 /// A goal says by when and by what sign it is reached; one that is over says how it ended, and

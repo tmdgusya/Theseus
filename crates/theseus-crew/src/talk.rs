@@ -7,6 +7,7 @@
 //! the ledger after a crash. What makes it a conversation is its history, the transcripts of the
 //! replies before it, and its brief, which says what changed since then.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use theseus_host::canon::{ALL_WORK, Bundle, Change, Measure, Way, diff, diff_tex
 use theseus_host::ledger::{
     self, ActOffer, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger, MessageId,
     ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
-    TaskStatus, held,
+    TaskStatus, WordId, held,
 };
 use theseus_loop::Exit;
 use theseus_pictures::LATER;
@@ -96,7 +97,12 @@ journaled. You may call only the host functions declared below.
   want it, with the whole brief, and name the offer it changes: `replaces: \"task/N\"`, or a list when \
   it takes the place of several. That closes the earlier card, so they cannot start the old one by \
   mistake. Leave `replaces` out when it is other work: the earlier card stays open for them. Work \
-  that has started is not replaced: offer to stop it, and offer the work anew once it is stopped.
+  that has started is not replaced: its crew is told (below), or it is stopped and offered anew.
+- While a crew works, it can be told something: offer `tell` with the task and their words in \
+  `said`, copied from their messages. It hears them after the step it is on, holds to them and \
+  answers them on the page of that work, where they can also type to it themselves. When what they \
+  say changes most of the work, offer to stop it instead, and the work anew. What the notes say was \
+  told to a crew it knows: do not offer it again.
 - Work serves a goal. The notes list the goals under way: when one of them is what a Task is for, \
   name it in `serves`. When they say what they aim for, offer `goal.soon` for the next days or \
   weeks and `goal` for anything longer, in their own words; put a day or a way to tell that it is \
@@ -635,17 +641,23 @@ pub(crate) fn history(
     own: &[Attachment],
 ) -> Result<(Vec<Value>, usize, Vec<Shown>), Failure> {
     let mut exchanges = Vec::new();
+    // asked for once: this is read before every answer, however long the talk is
+    let last = ledger.last_attempts(message.conversation).map_err(fail)?;
+    let mut sent: BTreeMap<MessageId, Vec<Attachment>> = BTreeMap::new();
+    for p in ledger.attachments_in(message.conversation).map_err(fail)? {
+        sent.entry(p.message).or_default().push(p);
+    }
     for m in ledger.talk(message.conversation).map_err(fail)? {
         if m.id >= message.id {
             break;
         }
         if let Some(first) = m.reply {
-            let mut messages = bodies(ledger, ledger.last_attempt(first).map_err(fail)?)?;
+            let mut messages = bodies(ledger, last.get(&first).copied().unwrap_or(first))?;
             if let Some(asked) = messages.first_mut() {
                 without_the_ship(asked);
             }
             let size = serde_json::to_string(&messages).map_err(fail)?.len();
-            exchanges.push((size, messages, ledger.attachments(m.id).map_err(fail)?));
+            exchanges.push((size, messages, sent.remove(&m.id).unwrap_or_default()));
         }
     }
     let sizes: Vec<_> = exchanges.iter().map(|(n, ..)| *n).collect();
@@ -738,11 +750,36 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
         (None, None) => "without a report".to_owned(),
     };
     Ok(format!(
-        "{} \"{}\" ended {status}, {said}{}",
+        "{} \"{}\" ended {status}, {said}{}{}",
         task.id,
         task.title,
-        changed(ledger, task.id)?
+        changed(ledger, task.id)?,
+        told_crew(ledger, task.id)?
     ))
+}
+
+/// What the sovereign said to the crew of `task` last, and whether it answered.
+fn told_crew(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
+    const LAST: usize = 3;
+    let told = ledger.told(task).map_err(fail)?;
+    let mut out = String::new();
+    for w in &told[told.len().saturating_sub(LAST)..] {
+        let words = short(&w.word.text, 200);
+        let came = match (w.answered, w.heard.is_empty()) {
+            (true, _) => {
+                let said = ledger.answer_to(w.word.id).map_err(fail)?.said;
+                let said = said.unwrap_or_else(|| "its report".into());
+                format!("it answered: \"{}\"", short(&said, 200))
+            }
+            (_, false) => "it has heard that".into(),
+            (_, true) if w.passed.is_some() => "it ended before it heard that".into(),
+            _ => "it hears that after the step it is on".into(),
+        };
+        out.push_str(&format!(
+            "; the sovereign told its crew: \"{words}\", and {came}"
+        ));
+    }
+    Ok(out)
 }
 
 /// The files `task` changed, as far as is on record; empty when none are.
@@ -873,7 +910,7 @@ pub(crate) fn brief(
         Some(Ref::Proposal(id)) => {
             out.push_str(&change_note(&ledger.proposal(id).map_err(fail)?));
         }
-        Some(Ref::Task(id)) => out.push_str(&work_note(setup, ledger, id)?),
+        Some(Ref::Task(id)) => out.push_str(&work_note(setup, ledger, id, message.word)?),
         _ => {}
     }
     out.push_str(message.text.as_deref().unwrap_or_default());
@@ -942,7 +979,12 @@ fn cut_off(ledger: &Ledger, message: &Talk) -> Result<Option<String>, Failure> {
 }
 
 /// The piece of work they are talking about: how it stands, what was agreed and what its crew said.
-fn work_note(setup: &Setup, ledger: &Ledger, id: TaskId) -> Result<String, Failure> {
+fn work_note(
+    setup: &Setup,
+    ledger: &Ledger,
+    id: TaskId,
+    word: Option<WordId>,
+) -> Result<String, Failure> {
     const LAST: usize = 1200;
     let task = ledger.task(id).map_err(fail)?;
     let mut out = format!(
@@ -979,11 +1021,22 @@ fn work_note(setup: &Setup, ledger: &Ledger, id: TaskId) -> Result<String, Failu
         let files = changed(ledger, id)?;
         out.push_str(files.trim_start_matches(';'));
     }
-    if underway {
+    if let Some(word) = word {
+        let heard = ledger.told_word(word).map_err(fail)?;
+        let how = match heard.is_some_and(|w| !w.heard.is_empty()) {
+            true => "had heard it, but ended without a word about it",
+            false => "had ended before it could hear it",
+        };
+        out.push_str(&format!(
+            "\nThey said this to the crew of that work, which {how}. Tell them so in a few words, and \
+             answer it yourself. When they want something changed or done, offer what fits: `again` \
+             for work that did not end well, whose next crew is told this too; else new work with \
+             it in the brief.",
+        ));
+    } else if underway {
         out.push_str(
-            "\nIts crew hears nothing of this and goes on with what was agreed. When they want it \
-             otherwise, say so, and offer what brings it about: to stop it, and the work anew with \
-             what they want in its brief; or further work for when this has ended.",
+            "\nIts crew does not hear this message. When they want something of it, offer `tell` with \
+             their words.",
         );
     }
     out.push_str("]\n");
@@ -1130,12 +1183,15 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         }
     }
     // Standing Tasks, a conversation or the one dreams run under, are not work.
+    let works = |t: &Task| -> Result<bool, Failure> {
+        let last = ledger.last_run_of(t.id).map_err(fail)?;
+        let dreams = last.is_some_and(|r| r.origin == Origin::Dream);
+        Ok(!dreams && !ledger.is_conversation(t.id).map_err(fail)?)
+    };
     let work = |status| -> Result<Vec<Task>, Failure> {
         let mut tasks = Vec::new();
         for t in ledger.tasks(status).map_err(fail)? {
-            let last = ledger.last_run_of(t.id).map_err(fail)?;
-            let dreams = last.is_some_and(|r| r.origin == Origin::Dream);
-            if !dreams && !ledger.is_conversation(t.id).map_err(fail)? {
+            if works(&t)? {
                 tasks.push(t);
             }
         }
@@ -1147,7 +1203,8 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
     }
     for t in active {
         let how = going(setup, ledger, t.id, held.contains(&t.id))?;
-        out.push(format!("{} \"{}\" {how}", t.id, t.title));
+        let told = told_crew(ledger, t.id)?;
+        out.push(format!("{} \"{}\" {how}{told}", t.id, t.title));
     }
     let parts = ledger.waiting_parts().map_err(fail)?;
     for t in work(TaskStatus::Proposed)? {
@@ -1213,11 +1270,19 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         TaskStatus::Blocked,
         TaskStatus::Failed,
     ] {
-        ended.extend(work(status)?);
+        ended.extend(ledger.tasks(status).map_err(fail)?);
     }
     ended.sort_by_key(|t| std::cmp::Reverse(t.id));
-    for t in ended.iter().take(4) {
-        out.push(short(&outcome(ledger, t, t.status.as_str())?, 300));
+    // of all that ever ended only the last few are looked into
+    let mut told = 0;
+    for t in &ended {
+        if told == 4 {
+            break;
+        }
+        if works(t)? {
+            out.push(short(&outcome(ledger, t, t.status.as_str())?, 300));
+            told += 1;
+        }
     }
     out.extend(before(ledger, message)?);
     let book = ledger.logbook(None).map_err(fail)?;
@@ -1302,6 +1367,7 @@ mod tests {
         let mut kept = LedgerTranscript {
             ledger: &ledger,
             run,
+            task: talk,
             sight: Sight::of(&ledger, run, Vec::new(), None).unwrap(),
             opening: None,
         };
@@ -1340,6 +1406,52 @@ mod tests {
         let note = "your last answer did not finish: the sovereign stopped it, \
                     after they had read: \"Pears are sw\"";
         assert!(brief.contains(note), "{brief}");
+    }
+
+    /// This is read before every answer. Counted in what SQLite does, so that it holds on a busy
+    /// machine too.
+    #[test]
+    fn what_was_said_is_read_as_quickly_in_a_long_talk() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let each = |messages: usize| {
+            let dir = tempfile::tempdir().unwrap();
+            let ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+            let talk = ledger.open_conversation(CONVERSATION, "world.md").unwrap();
+            let new = NewRun {
+                task: talk,
+                origin: Origin::Waking,
+                role: VOICE.into(),
+                model: "deep".into(),
+                plank_set: PlankSet::default(),
+                world: None,
+            };
+            for n in 0..messages {
+                let said = ledger.say(talk, &format!("Pear {n}?"), None).unwrap();
+                let run = ledger.create_reply(said, &new, &Attempt::default());
+                let run = run.unwrap();
+                let body =
+                    json!({ "role": "user", "content": [{ "type": "text", "text": "Pear?" }] });
+                let end = json!({ "reason": "stop", "turns": 1 });
+                let entries = [(EntryKind::Message, body), (EntryKind::End, end)];
+                ledger.append_session(run, &entries).unwrap();
+            }
+            let last = ledger.say(talk, "And now?", None).unwrap();
+            let last = ledger.message(last).unwrap();
+            let steps = Arc::new(AtomicUsize::new(0));
+            let count = steps.clone();
+            let note = move || {
+                count.fetch_add(1, Relaxed);
+                false
+            };
+            ledger.reading().progress_handler(10, Some(note));
+            let (before, cut, _) = history(&ledger, &last, &[]).unwrap();
+            assert_eq!((before.len(), cut), (messages, 0));
+            steps.load(Relaxed) * 10 / messages
+        };
+        let (short, long) = (each(20), each(200));
+        assert!(long < short * 2, "{short} steps a message, then {long}");
     }
 
     #[test]

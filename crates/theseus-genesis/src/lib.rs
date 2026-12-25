@@ -20,7 +20,7 @@ mod ship;
 mod store;
 
 pub use asks::{Asks, asks};
-pub use decided::{Decisions, HeldRule, Loose, Rules, Stands};
+pub use decided::{Decisions, Full, HeldRule, Loose, Rules, Stands, room};
 pub use machine::{
     Answer, Event, Found, Genesis, Line, Plank, Refusal, Stage, Step, World, next, planks,
 };
@@ -50,8 +50,8 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Carries out an agreement from wherever it stands: Genesis.tla's `Write`,
-/// `Vouch`, `CreateTask`, `Launch` and `Yield`, one at a time, until Genesis is over. The caller holds the
-/// pen ([`Ship::pen`]). Stopping between any two steps loses nothing: the next call looks at
+/// `Vouch`, `Tell`, `CreateTask`, `Launch` and `Yield`, one at a time, until Genesis is over. The
+/// caller holds the pen ([`Ship::pen`]). Stopping between any two steps loses nothing: the next call looks at
 /// what is there and goes on. `before` sees each step first and may stop the work, as a crash
 /// would.
 pub fn carry_out(
@@ -66,10 +66,13 @@ pub fn carry_out(
         let Some(step) = next(&g, world)? else {
             return Ok(g);
         };
-        before(step)?;
+        before(step.clone())?;
         match step {
             Step::Write => world.write(&g)?,
             Step::Vouch(p) => world.vouch(&g, p)?,
+            Step::Tell(planks) => {
+                store.append(&Event::Tidied { planks })?;
+            }
             Step::CreateTask => {
                 world.create_task(&g)?;
             }

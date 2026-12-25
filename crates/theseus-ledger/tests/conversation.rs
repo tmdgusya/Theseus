@@ -44,7 +44,8 @@ enum Offer {
     Ended,
 }
 
-/// Conversation.tla's variables that live in the ledger. `log` holds (kind, task).
+/// Conversation.tla's variables that live in the ledger. `log` holds (kind, task), the task a
+/// message is about among them, from 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Spec {
     log: Vec<(TalkKind, usize)>,
@@ -76,6 +77,22 @@ impl Spec {
             && !self.log.contains(&(TalkKind::NotYet, t + 1))
             && self.giver[t] == Some(Who::Bridge)
             && self.from[t].is_some_and(|i| self.reply[i] == Reply::Settled)
+            && !self.brings_back(t)
+    }
+    /// `BringsBack(t)`.
+    fn brings_back(&self, t: usize) -> bool {
+        let said = |i| self.log.iter().filter(|e| e.0 == TalkKind::Said).nth(i);
+        let about = self.from[t].and_then(said).map_or(0, |e| e.1);
+        let start = |u: &usize| {
+            self.log
+                .iter()
+                .position(|e| *e == (TalkKind::Started, u + 1))
+        };
+        let twins = self.twins(t, self.title[t]);
+        let last = twins.filter(|u| start(u).is_some()).max_by_key(start);
+        about > 0 && self.stopped[about - 1]
+            || last.is_some_and(|u| self.stopped[u])
+            || (0..TASKS).any(|u| self.newer[u] == Some(t) && self.brings_back(u))
     }
     fn waiting(&self) -> Option<usize> {
         self.reply.iter().position(|r| *r == Reply::None)
@@ -97,7 +114,8 @@ impl Spec {
 
 #[derive(Debug, Clone, Copy)]
 enum Op {
-    Say,
+    /// About that Task, if there is one.
+    Say(Option<usize>),
     ReplyStart(usize, Who),
     ReplyResume(Who),
     AttemptFails,
@@ -249,9 +267,10 @@ impl Ship {
     fn perform(&mut self, op: Op) -> bool {
         let l = &self.l;
         match op {
-            Op::Say => {
+            Op::Say(about) => {
                 let n = self.messages.len();
-                let said = l.say(self.talk, &format!("message {n}"), None).unwrap();
+                let about = about.map(|t| Ref::Task(self.tasks[t].unwrap()));
+                let said = l.say(self.talk, &format!("message {n}"), about).unwrap();
                 self.messages.push(said);
                 true
             }
@@ -349,7 +368,12 @@ impl Ship {
                 if self.tasks[t].is_some() {
                     return false;
                 }
-                let task = l.order_task(self.talk, &format!("order {t}"), "world.md", "crew");
+                let task = l.order_task(
+                    self.talk,
+                    &format!("offer {}", TASKS + t),
+                    "world.md",
+                    "crew",
+                );
                 self.tasks[t] = Some(task.unwrap());
                 true
             }
@@ -475,7 +499,10 @@ impl Ship {
                 .collect(),
             log: log
                 .iter()
-                .map(|e| (e.kind, e.offer.map_or(0, of)))
+                .map(|e| match e.about {
+                    Some(Ref::Task(t)) => (e.kind, of(t)),
+                    _ => (e.kind, e.offer.map_or(0, of)),
+                })
                 .collect(),
             offer: std::array::from_fn(|t| match self.tasks[t] {
                 None => Offer::None,
@@ -509,8 +536,8 @@ impl Ship {
 fn step(s: &Spec, op: Op) -> Option<Spec> {
     let mut n = s.clone();
     match op {
-        Op::Say => {
-            n.log.push((TalkKind::Said, 0));
+        Op::Say(about) => {
+            n.log.push((TalkKind::Said, about.map_or(0, |t| t + 1)));
             n.reply.push(Reply::None);
         }
         Op::ReplyStart(i, who) => {
@@ -683,12 +710,37 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                 let i = rng.below(spec.reply.len() + 1);
                 // mostly other work; else one or two offers changed, one named and one by its title
                 let named = [0, 0, 0, 1 << rng.below(TASKS), rng.below(1 << TASKS)][rng.below(5)];
-                let title = if rng.below(3) == 0 { 0 } else { t };
+                let mut title = if rng.below(3) == 0 { 0 } else { t };
+                // or the title of work that was stopped
+                if let Some(u) = spec.stopped.iter().position(|s| *s)
+                    && rng.below(4) == 0
+                {
+                    title = spec.title[u];
+                }
                 let propose = Op::Propose(t, named, title);
                 // mostly this bridge answers, or little would be covered
                 let who = [Who::Bridge, Who::Bridge, Who::Bridge, Who::Other][rng.below(4)];
-                let op = match rng.below(33) {
-                    0 => Op::Say,
+                // now and then about work, mostly such as was stopped
+                let there = |u: &usize| spec.offer[*u] != Offer::None;
+                let about = match rng.below(4) {
+                    0 => (0..TASKS).find(|u| spec.stopped[*u]),
+                    1 => Some(rng.below(TASKS)).filter(there),
+                    _ => None,
+                };
+                let at_work = |o: &Offer| matches!(o, Offer::Started | Offer::Sailing);
+                // in some episodes work is stopped early, and offered again in yolo
+                let bring = episode % 4 == 0 && rng.below(2) == 0;
+                let stopped = spec.stopped.contains(&true);
+                let roll = match rng.below(33) {
+                    18.. if bring && stopped => 14 + rng.below(2),
+                    roll => roll,
+                };
+                let op = match roll {
+                    18.. if bring && !stopped => match spec.offer.iter().position(at_work) {
+                        Some(t) => Op::Stop(t),
+                        None => Op::Order(t),
+                    },
+                    0 => Op::Say(about),
                     // half the time the one the spec takes, or replies would hardly ever start
                     1 => Op::ReplyStart(i, who),
                     2 => Op::ReplyStart(spec.waiting().unwrap_or(i), who),
@@ -722,7 +774,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                             None if spec.mode != Mode::Yolo => Op::SetMode(Mode::Yolo),
                             None if spec.open().is_none() => match spec.waiting() {
                                 Some(i) => Op::ReplyStart(i, who),
-                                None => Op::Say,
+                                None => Op::Say(about),
                             },
                             None if spec.talking.is_none() => Op::ReplyResume(who),
                             None if spec.answering().is_none() => Op::Retry,
@@ -756,7 +808,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                             (Some(old), Some(t), Some(_)) => Op::Propose(t, 1 << old, t),
                             (None, Some(t), Some(_)) => Op::Propose(t, 0, t),
                             (.., None) if spec.open().is_some() => Op::ReplyResume(who),
-                            (.., None) if spec.waiting().is_none() => Op::Say,
+                            (.., None) if spec.waiting().is_none() => Op::Say(about),
                             _ => Op::ReplyStart(spec.waiting().unwrap_or(i), who),
                         }
                     }
@@ -802,6 +854,46 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
     );
     assert!(by_order > steps / 500, "{by_order}");
     assert!(anew > steps / 100, "{anew}");
+}
+
+/// Conversation.tla `BringsBack`: every way in which an offer may bring back stopped work, and work
+/// that was stopped once and picked since is like any other.
+#[test]
+fn an_order_starts_nothing_that_was_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ship = Ship::new(&dir.path().join("ledger.db"));
+    ship.order(None, Mode::Yolo);
+    let answers =
+        |ship: &mut Ship, about: Option<usize>, (t, named, title): (usize, usize, usize)| {
+            let n = ship.messages.len();
+            assert!(ship.perform(Op::Say(about)));
+            assert!(ship.perform(Op::ReplyStart(n, Who::Bridge)));
+            assert!(ship.perform(Op::Propose(t, named, title)));
+            assert!(ship.perform(Op::ReplyEnd));
+        };
+    // task 0 is ordered and stopped; its title is TASKS
+    assert!(ship.perform(Op::Order(0)) && ship.perform(Op::Stop(0)));
+    assert!(ship.perform(Op::End(0)));
+
+    // an answer about it, with another title
+    answers(&mut ship, Some(0), (1, 0, 1));
+    assert!(!ship.perform(Op::StartByOrder(1, 1)));
+    // what takes the place of that offer, in answer to something else
+    answers(&mut ship, None, (2, 1 << 1, 2));
+    assert!(!ship.perform(Op::StartByOrder(2, 1)));
+    assert!(ship.perform(Op::Start(2)), "their own pick starts it");
+    assert!(ship.perform(Op::Sail(2)) && ship.perform(Op::End(2)));
+
+    // its title, in answer to something else
+    ship.tasks[1] = None;
+    answers(&mut ship, None, (1, 0, TASKS));
+    assert!(!ship.perform(Op::StartByOrder(1, 1)));
+    assert!(ship.perform(Op::Start(1)) && ship.perform(Op::Sail(1)));
+    assert!(ship.perform(Op::End(1)));
+    // the last one of that title was picked, and came to its end
+    ship.tasks[2] = None;
+    answers(&mut ship, None, (2, 0, TASKS));
+    assert!(ship.perform(Op::StartByOrder(2, 1)));
 }
 
 #[test]
@@ -901,7 +993,7 @@ fn a_conversation_is_append_only_and_keeps_what_a_message_was_about() {
 /// One answer given by `who` under an order of the bridge, with an offer in it.
 fn offered(ship: &mut Ship, who: Who) -> TaskId {
     ship.order(None, Mode::Yolo);
-    assert!(ship.perform(Op::Say));
+    assert!(ship.perform(Op::Say(None)));
     assert!(ship.perform(Op::ReplyStart(0, who)));
     assert!(ship.perform(Op::Propose(0, 0, 0)));
     ship.tasks[0].unwrap()
@@ -919,7 +1011,7 @@ fn an_answer_between_two_attempts_is_not_over_and_its_offer_waits() {
         let refused = ship.l.start_by_order(task, order).unwrap_err().to_string();
         assert!(refused.contains("is not over"), "{refused}");
         // nor is the next message taken up before it
-        assert!(ship.perform(Op::Say));
+        assert!(ship.perform(Op::Say(None)));
         assert!(!ship.perform(Op::ReplyStart(1, Who::Bridge)));
         (ship, task, order)
     };
@@ -994,6 +1086,8 @@ fn a_retry_answers_the_message_its_first_run_took_up() {
     let second = l.create_run_with(&run(ship.talk), &retry).unwrap();
     assert_eq!(l.message_of(second).unwrap().unwrap().id, said);
     assert_eq!(l.last_attempt(first).unwrap(), second);
+    let all = l.last_attempts(l.message_of(first).unwrap().unwrap().conversation);
+    assert_eq!(all.unwrap().get(&first), Some(&second));
     assert_eq!(l.waiting_message(ship.talk).unwrap(), None);
 }
 
@@ -1005,7 +1099,7 @@ fn an_offer_made_anew_keeps_its_place_in_the_line() {
     let path = dir.path().join("ledger.db");
     let mut ship = Ship::new(&path);
     ship.order(None, Mode::Pilot);
-    assert!(ship.perform(Op::Say) && ship.perform(Op::ReplyStart(0, Who::Bridge)));
+    assert!(ship.perform(Op::Say(None)) && ship.perform(Op::ReplyStart(0, Who::Bridge)));
     let l = &ship.l;
     let mut n = 0;
     let mut offer = |title: &str, after: &[TaskId], replaces: &[TaskId]| {

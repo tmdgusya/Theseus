@@ -83,6 +83,8 @@ struct Writer<'a> {
     page: bool,
     /// The addresses set down apart from the text (`[name]: address`) that something led to.
     led: HashSet<String>,
+    /// The line above `src`, where this is only the end of a text, was blank.
+    below_blank: bool,
 }
 
 const OPTIONS: Options = Options::ENABLE_TABLES
@@ -97,13 +99,35 @@ pub(super) fn rows(text: &str, base: Style, w: usize, s: Sty) -> Vec<Row> {
 
 fn lay(text: &str, base: Style, w: usize, page: bool, s: Sty) -> Vec<Row> {
     // what cannot be seen, or turns the text round, is not Markdown's to pass on
-    let text = &theseus_ledger::plain(text);
+    lay_after(None, &theseus_ledger::plain(text), base, w, page, s).rows
+}
+
+/// The rows of a text or of its end, and what is known of its last block, which more text may
+/// still change. Once the first line of that is whole, nothing changes those before it any more,
+/// unless `leads`: a `|` alone may yet become the next row of the table above.
+struct Laid {
+    rows: Vec<Row>,
+    /// Where its last block begins, in the text and in `rows`.
+    last: (usize, usize),
+    /// Something in it is defined for the whole text: an address or a footnote.
+    leads: bool,
+}
+
+/// Lays out `text`, which goes on after `above`: the last row, and whether a blank line follows.
+fn lay_after(
+    above: Option<(&Row, bool)>,
+    text: &str,
+    base: Style,
+    w: usize,
+    page: bool,
+    s: Sty,
+) -> Laid {
     let mut writer = Writer {
         src: text,
         w: w.max(4),
         base,
         s,
-        out: Vec::new(),
+        out: above.iter().map(|(row, _)| (*row).clone()).collect(),
         frames: Vec::new(),
         lists: Vec::new(),
         segs: Vec::new(),
@@ -114,6 +138,7 @@ fn lay(text: &str, base: Style, w: usize, page: bool, s: Sty) -> Vec<Row> {
         table: None,
         page,
         led: HashSet::new(),
+        below_blank: above.is_none_or(|(_, blank)| blank),
     };
     let parser = Parser::new_ext(text, OPTIONS);
     let mut apart: Vec<(String, Range<usize>)> = parser
@@ -125,6 +150,8 @@ fn lay(text: &str, base: Style, w: usize, page: bool, s: Sty) -> Vec<Row> {
         .into_offset_iter()
         .map(|(event, at)| as_named(text, event, at))
         .peekable();
+    let (mut last, mut depth) = ((0, 0), 0);
+    let mut leads = !apart.is_empty();
     while let Some((mut event, mut at)) = events.next() {
         // the parser cuts text at each mark it weighed; a mark that was escaped stays apart
         if let Event::Text(t) = &event {
@@ -142,6 +169,15 @@ fn lay(text: &str, base: Style, w: usize, page: bool, s: Sty) -> Vec<Row> {
                 event = Event::Text(whole.into());
             }
         }
+        leads |= matches!(event, Event::Start(Tag::FootnoteDefinition(_)));
+        if depth == 0 {
+            last = (at.start, writer.out.len());
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
         writer.event(event, at);
     }
     writer.flush();
@@ -153,14 +189,113 @@ fn lay(text: &str, base: Style, w: usize, page: bool, s: Sty) -> Vec<Row> {
         writer.push(text[at].trim_end(), s.dim, Kind::Text);
         writer.flush();
     }
-    if writer.out.is_empty() {
+    let mut rows = writer.out;
+    if rows.is_empty() {
         // nothing to draw (no text, or a definition alone): it stands as it was written
         let raw = wrap(text, w).into_iter();
-        return raw
-            .map(|l| Row::Text(span(l, base).into(), Vec::new()))
-            .collect();
+        let raw = raw.map(|l| Row::Text(span(l, base).into(), Vec::new()));
+        rows.extend(raw);
+        last = (0, 0);
     }
-    writer.out
+    if above.is_some() {
+        rows.remove(0);
+        last.1 = last.1.saturating_sub(1);
+    }
+    Laid { rows, last, leads }
+}
+
+/// A text laid out in pieces, one after the other.
+pub(super) type Pieces = Rc<Vec<Rc<Vec<Row>>>>;
+
+/// A text that more is written to: what it has so far keeps its rows, but for its last block. So
+/// an answer costs as much at its end as at its beginning.
+#[derive(Default)]
+pub(super) struct Growing {
+    look: Option<([Style; 3], usize)>,
+    /// The text as it was laid out last, and how much of it is in `settled`.
+    text: String,
+    done: usize,
+    settled: Vec<Rc<Vec<Row>>>,
+    /// The line above what is not settled is blank.
+    blank: bool,
+    /// All of it is laid out each time: see [`Laid::leads`].
+    whole: bool,
+    laid: Pieces,
+}
+
+/// How much text it takes, in bytes, before blocks are settled.
+const PIECE: usize = 2048;
+
+impl Growing {
+    /// `text` goes on from what was laid out here for the same `look`.
+    pub fn goes_on(&self, text: &str, base: Style, w: usize, s: Sty) -> bool {
+        self.look == Some((looks(base, s), w))
+            && self.done > 0
+            && text
+                .as_bytes()
+                .starts_with(&self.text.as_bytes()[..self.done])
+    }
+
+    pub fn lay(&mut self, text: &str, base: Style, w: usize, s: Sty) -> Pieces {
+        self.lay_by(PIECE, text, base, w, s)
+    }
+
+    fn lay_by(&mut self, piece: usize, text: &str, base: Style, w: usize, s: Sty) -> Pieces {
+        let look = Some((looks(base, s), w));
+        if self.look == look && self.text == text {
+            return self.laid.clone();
+        }
+        let whole = self.whole && self.look == look && text.starts_with(&self.text);
+        if whole || !self.goes_on(text, base, w, s) {
+            *self = Growing {
+                look,
+                blank: true,
+                whole,
+                ..Growing::default()
+            };
+        }
+        self.text = text.to_owned();
+        let rest = &text[self.done..];
+        let above = self.settled.last().and_then(|p| p.last());
+        let end = theseus_ledger::plain(rest);
+        let laid = lay_after(above.map(|r| (r, self.blank)), &end, base, w, false, s);
+        if laid.leads && !self.whole {
+            self.settled.clear();
+            self.done = 0;
+            self.whole = true;
+            // what is defined here may be meant further up
+            self.laid = Rc::new(vec![Rc::new(rows(text, base, w, s))]);
+            return self.laid.clone();
+        }
+        let (mut rows, (from, row)) = (laid.rows, laid.last);
+        // a block begins with a line, and [`theseus_ledger::plain`] takes no line away
+        let lines = end[..from].matches('\n').count();
+        let whole_line = end[from..].contains('\n');
+        if !self.whole && whole_line && lines > 0 && row > 0 && from >= piece {
+            let ends = rest.match_indices('\n').nth(lines - 1);
+            let from = ends.map_or(1, |(at, _)| at + 1);
+            let line = rest[..from - 1].rsplit('\n').next().unwrap_or_default();
+            self.blank = theseus_ledger::plain(line).chars().all(quiet);
+            let last = rows.split_off(row);
+            self.settled
+                .push(Rc::new(std::mem::replace(&mut rows, last)));
+            self.done += from;
+        }
+        let mut all = self.settled.clone();
+        all.push(Rc::new(rows));
+        self.laid = Rc::new(all);
+        self.laid.clone()
+    }
+}
+
+/// All the styles a text is drawn in, so that another palette or colour depth is another.
+pub(super) fn looks(base: Style, s: Sty) -> [Style; 3] {
+    [base, s.dim, Style::new().bg(s.surface)]
+}
+
+/// What a blank line is made of.
+fn quiet(c: char) -> bool {
+    c.is_whitespace() || c == '>'
 }
 
 /// Underscores that belong to a name, as in `tidy/__main__.py`, are not marks: they stay. `at`
@@ -519,9 +654,13 @@ impl Writer<'_> {
     /// author left between the two is kept.
     fn open(&mut self, at: usize) {
         self.flush();
-        let line = self.src[..at].rfind('\n').unwrap_or(0);
-        let above = self.src[..line].rsplit('\n').next().unwrap_or_default();
-        let blank = above.chars().all(|c| c.is_whitespace() || c == '>');
+        let blank = match self.src[..at].rfind('\n') {
+            Some(line) => {
+                let above = self.src[..line].rsplit('\n').next().unwrap_or_default();
+                above.chars().all(quiet)
+            }
+            None => self.below_blank,
+        };
         let begun = matches!(self.frames.last(), Some(Frame::Item(Some(_), _)));
         if self.out.is_empty() || !blank || begun {
             return;
@@ -564,6 +703,7 @@ impl Writer<'_> {
 
     fn row(&mut self, mut lead: Vec<Span<'static>>, text: Vec<Span<'static>>, links: Vec<Link>) {
         lead.extend(text);
+        crate::table::looked_at();
         self.out.push(Row::Text(Line::from(lead), links));
     }
 
@@ -1031,6 +1171,66 @@ mod tests {
             assert!(l.width() <= w, "{l} is wider than {w}");
         }
         out
+    }
+
+    const PAGE: &str = include_str!("../../../../docs/reference.md");
+
+    /// Texts with every block there is, and with what could be taken for one half way.
+    const GROWING: [&str; 6] = [
+        "# One\n\nWords and **more** of `them`\nin two lines.\n\n- a\n- b\n\n  still b\n  1. in it\n\n\n- c\n* other\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\nAfter it\n===\n\n> said\nlazily\n\n> again\n---\n\n***\nend",
+        "그리고 **alias(이름)**은\n다음 줄\n\n```rust\nfn a() {\n\n    b()\n}\n```\nnext\n\n    set in\n\n    more\n\n1. x\n2. y\n\n7. z\n\n~~gone~~ 1~3 https://a.example/b.\n\n![pic](a.png)\n\nlast",
+        "words\n1. one\n- two\n> three\n# four\n```\nfive\n\n\nsix",
+        "see [it] and [that][x].\n\nmore\n\nstill more\n\n[it]: https://a.example\n\n[x]: /b 'title'\n\nend [it]",
+        "a note[^1] here\n\nmore\n\n[^1]: which says\n  this\n\nend[^1]",
+        "a\u{1b}[31mb\n\n\u{202e}c\u{1b}[\n\n<b>d</b>\n\n<div>\ne\n\nf\n</div>\n\n<!-- g\n\nh -->\ni\n\n\u{2028}\n\nj",
+    ];
+
+    #[test]
+    fn a_text_that_grows_looks_at_every_letter_as_if_it_had_been_there_whole() {
+        let s = sty();
+        let show = |rows: &[Row]| format!("{rows:#?}");
+        for text in GROWING {
+            for w in [12, 60] {
+                let mut grows = Growing::default();
+                let ends = text.char_indices().map(|(at, _)| at);
+                for end in ends.chain([text.len()]) {
+                    let now = &text[..end];
+                    let laid = grows.lay_by(1, now, s.base, w, s);
+                    let laid: Vec<Row> = laid.iter().flat_map(|p| p.iter().cloned()).collect();
+                    let whole = rows(now, s.base, w, s);
+                    let plain = |rows: Vec<Row>| {
+                        let lines = named_rows(rows, w, s).into_iter();
+                        lines.map(|l| l.to_string()).collect::<Vec<_>>()
+                    };
+                    let same = show(&laid) == show(&whole);
+                    assert!(same, "{now:?}\n{:#?}\n{:#?}", plain(laid), plain(whole));
+                }
+            }
+        }
+        // a text that is another one is laid out anew
+        let mut grows = Growing::default();
+        for text in [PAGE, GROWING[0], &PAGE[..9000], PAGE] {
+            let laid = grows.lay(text, s.base, 60, s);
+            let laid: Vec<Row> = laid.iter().flat_map(|p| p.iter().cloned()).collect();
+            assert!(show(&laid) == show(&rows(text, s.base, 60, s)));
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_long_answer_costs_what_its_beginning_did() {
+        let s = sty();
+        let step = |blocks: usize| {
+            let mut grows = Growing::default();
+            let mut text = "Some words, and *more*.\n\n- a\n- b\n\n".repeat(blocks);
+            grows.lay(&text, s.base, 60, s);
+            let more = |grows: &mut Growing, text: &mut String| {
+                text.push_str("and then ");
+                grows.lay(text, s.base, 60, s);
+            };
+            more(&mut grows, &mut text);
+            crate::table::looks(|| more(&mut grows, &mut text))
+        };
+        assert!(step(4000) <= step(40), "{} rows, {}", step(4000), step(40));
     }
 
     fn said(text: &str, w: usize) -> Vec<String> {

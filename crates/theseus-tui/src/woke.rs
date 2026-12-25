@@ -11,6 +11,7 @@ use ratatui::crossterm::event::{Event, KeyEventKind};
 
 use crate::engine::Round;
 use crate::look::Look;
+use crate::pages::Taken;
 use crate::screen::Sent;
 
 pub(crate) enum Woke {
@@ -18,6 +19,8 @@ pub(crate) enum Woke {
     Event(Event, Instant),
     /// The system asks the bridge to end.
     End,
+    /// Somebody outside asks it to stand still.
+    Stop,
     /// The bridge was stopped, and goes on.
     Back,
     /// Keys cannot be read any more.
@@ -26,6 +29,8 @@ pub(crate) enum Woke {
     Sent(io::Result<Sent>),
     /// Something new in the ledger or the World, or the answer to a question for it.
     Look(Box<Look>),
+    /// What was read for a page.
+    Page(Taken),
     /// The engine has something to say.
     Engine,
     /// Its answers to all that it is asked anew all the time.

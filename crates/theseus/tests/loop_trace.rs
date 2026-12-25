@@ -4,7 +4,7 @@
 //! thrown and malformed scripts, a report before the last call, a final answer, the turn budget,
 //! a provider failure, petitions. Each runs once clean, then once per loop event of each of its
 //! processes with `THESEUS_CRASH_AT` aborting right after that event, and is resumed (its
-//! petitions answered) until the run ends. The binary never steers or aborts a run, so in-process
+//! petitions answered) until the run ends. The binary never steers or aborts a run here, so in-process
 //! scenarios drive theseus-loop's `Agent` itself, steering and aborting after chosen events, and
 //! metering it against a spend budget that runs out.
 //!
@@ -26,11 +26,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
-use theseus_ai::{AiError, CancellationToken, Client, MockApi, MockEnd, MockTurn};
+use theseus_ai::{AiError, CancellationToken, Client, Message, MockApi, MockEnd, MockTurn};
 use theseus_host::ledger::{EntryKind, Ledger, RunId, RunStatus};
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Meter, MeterError, RunCall, RunOutput, Spent,
-    ToolError,
+    StopReason, ToolError, Transcript,
 };
 
 /// Every scenario's turn budget: `MaxTurns` in `spec/AgentLoopTrace.cfg`.
@@ -405,13 +405,25 @@ fn in_process_scenarios() -> Vec<InProcess> {
             spend: None,
         },
         InProcess {
-            name: "steering left over at a report",
-            turns: vec![calls(1, &["conclude", "never"])],
+            name: "a report waits for what was said",
+            turns: vec![calls(1, &["conclude", "never"]), calls(3, &["conclude"])],
             acts: vec![("MessageStart", 1, Steer), ("ToolExecutionStart", 1, Steer)],
             spend: None,
         },
         InProcess {
-            name: "steering left over at the budget",
+            name: "steering left over at a report on the last turn",
+            turns: vec![calls(1, &["1"]), calls(2, &["2"]), calls(3, &["conclude"])],
+            acts: vec![("ToolExecutionStart", 3, Steer)],
+            spend: None,
+        },
+        InProcess {
+            name: "steering left over at a report that spent the last money",
+            turns: vec![calls(1, &["conclude"])],
+            acts: vec![("ToolExecutionStart", 1, Steer)],
+            spend: Some(1),
+        },
+        InProcess {
+            name: "steering heard, and left over at the budget",
             turns: vec![
                 calls(1, &["1"]),
                 calls(2, &["2"]),
@@ -488,6 +500,38 @@ fn gaps() -> Vec<InProcess> {
     Vec::new()
 }
 
+/// A transcript that hands over what was said to the run, as many messages as one.
+struct Told {
+    entries: Vec<Entry>,
+    said: Rc<RefCell<usize>>,
+}
+
+impl Transcript for Told {
+    type Error = std::convert::Infallible;
+
+    fn load(&self) -> Result<Vec<Entry>, Self::Error> {
+        Ok(self.entries.clone())
+    }
+
+    fn append(&mut self, entries: &[Entry]) -> Result<(), Self::Error> {
+        Transcript::append(&mut self.entries, entries)
+    }
+
+    fn append_heard(
+        &mut self,
+        entries: &[Entry],
+        end: Option<StopReason>,
+    ) -> Result<Vec<Entry>, Self::Error> {
+        let mut all = entries.to_vec();
+        match self.said.take() {
+            0 => all.extend(end.map(Entry::End)),
+            _ => all.push(Entry::Message(Message::user("also this"))),
+        }
+        self.append(&all)?;
+        Ok(all)
+    }
+}
+
 fn in_process(s: InProcess) -> Trace {
     let mock = MockApi::new(s.turns);
     let mut agent = Agent::new(
@@ -503,7 +547,8 @@ fn in_process(s: InProcess) -> Trace {
     }
     let log = Rc::new(RefCell::new(Vec::new()));
     let events = log.clone();
-    let steering = agent.steering();
+    let said = Rc::new(RefCell::new(0));
+    let says = said.clone();
     let cancel = agent.cancel_token();
     let mut counts: HashMap<String, u32> = HashMap::new();
     let acts = s.acts;
@@ -526,7 +571,7 @@ fn in_process(s: InProcess) -> Trace {
             if at == name && nth == n {
                 let marker = match act {
                     Act::Steer => {
-                        steering.push("also this");
+                        *says.borrow_mut() += 1;
                         "Steer"
                     }
                     Act::Abort => {
@@ -538,21 +583,24 @@ fn in_process(s: InProcess) -> Trace {
             }
         }
     });
-    let mut transcript: Vec<Entry> = Vec::new();
+    let mut transcript = Told {
+        entries: Vec::new(),
+        said: said.clone(),
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let outcome = runtime
+    runtime
         .block_on(agent.run(&mut transcript, &mut Fake, "go"))
         .unwrap();
     let mut events = log.take();
-    // What the run handed back is in its outcome, not its events.
+    // What the run left unheard is no event of the loop.
     if let Some(end) = events.iter_mut().rfind(|e| e["event"] == "AgentEnd") {
-        end["left"] = json!(outcome.unconsumed.len());
+        end["left"] = json!(*said.borrow());
     }
     let mut messages = Vec::new();
     let mut end = "none".to_owned();
-    for entry in transcript {
+    for entry in transcript.entries {
         match entry {
             Entry::Message(m) => messages.push(serde_json::to_value(m).unwrap()),
             // beside the end, and no part of the transcript (AgentLoop.tla `cut`)

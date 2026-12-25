@@ -146,6 +146,8 @@ pub(crate) struct Said {
     pub picked: bool,
     /// It holds one that takes the words of this card ([`Choice::takes_words`]).
     pub card: Option<(u8, i64)>,
+    /// On the page of a piece of work: the card whose choices, at its foot, this is about.
+    pub about: Option<(u8, i64)>,
     /// For each choice of a row of them, a word and the room after it, whether it is that one.
     apart: Vec<bool>,
     /// What is read next begins here (`ChatScroll::from`).
@@ -211,6 +213,7 @@ impl Said {
             line,
             picked: false,
             card: None,
+            about: None,
             apart: Vec::new(),
             begins: false,
             picture: None,
@@ -278,7 +281,7 @@ const LONG: usize = 4096;
 /// The rows of the texts of the last frame, so that a key does not lay them all out again. They
 /// are found by a hash of their ends, so that a long text is not read through to look for it.
 #[derive(Default)]
-pub(crate) struct Wrapped(HashMap<u64, Vec<Kept>>);
+pub(crate) struct Wrapped(HashMap<u64, Vec<Kept>>, md::Growing);
 
 struct Kept {
     text: String,
@@ -291,7 +294,7 @@ struct Kept {
 enum Rows {
     Plain(Rc<Vec<String>>),
     /// With all the styles it was drawn in, so that another palette or colour depth is another.
-    Md([Style; 3], Rc<Vec<md::Row>>),
+    Md([Style; 3], md::Pieces),
 }
 
 impl Wrapped {
@@ -333,8 +336,11 @@ impl Wrapped {
     }
 
     /// `text` laid out as Markdown, plain words in `base`.
-    fn md(&mut self, text: &str, base: Style, w: usize, s: Sty) -> Rc<Vec<md::Row>> {
-        let look = [base, s.dim, Style::new().bg(s.surface)];
+    fn md(&mut self, text: &str, base: Style, w: usize, s: Sty) -> md::Pieces {
+        let look = md::looks(base, s);
+        // an answer that was given just now is laid out but for its end
+        let given = self.1.goes_on(text, base, w, s);
+        let given = given.then(|| self.1.lay(text, base, w, s));
         let (kept, same) = self.kept(text, w);
         for k in kept.iter_mut() {
             if let Rows::Md(drawn, rows) = &k.rows
@@ -345,7 +351,7 @@ impl Wrapped {
                 return rows.clone();
             }
         }
-        let rows = Rc::new(md::rows(text, base, w, s));
+        let rows = given.unwrap_or_else(|| Rc::new(vec![Rc::new(md::rows(text, base, w, s))]));
         kept.push(Kept {
             text: text.to_owned(),
             w,
@@ -353,6 +359,11 @@ impl Wrapped {
             used: true,
         });
         rows
+    }
+
+    /// The same for a text that is being written.
+    fn grows(&mut self, text: &str, base: Style, w: usize, s: Sty) -> md::Pieces {
+        self.1.lay(text, base, w, s)
     }
 
     /// Lets go of what the last frame did not show.
@@ -466,14 +477,41 @@ impl Tui {
         w: usize,
         s: Sty,
     ) {
-        let rows = self.wrapped.borrow_mut().md(text, base, w, s);
+        let pieces = self.wrapped.borrow_mut().md(text, base, w, s);
+        self.laid_out(out, knot, &pieces, w, s);
+    }
+
+    /// [`Tui::written`], for what is being written.
+    pub(super) fn being_written(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        text: &str,
+        base: Style,
+        w: usize,
+        s: Sty,
+    ) {
+        let pieces = self.wrapped.borrow_mut().grows(text, base, w, s);
+        self.laid_out(out, knot, &pieces, w, s);
+    }
+
+    fn laid_out(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        pieces: &md::Pieces,
+        w: usize,
+        s: Sty,
+    ) {
         let from = out.len();
-        for (i, row) in rows.iter().enumerate() {
-            match row {
-                md::Row::Text(..) => {
-                    out.push(Said::of(span("│", s.dim), Words::Md(rows.clone(), i)));
+        for rows in pieces.iter() {
+            for (i, row) in rows.iter().enumerate() {
+                match row {
+                    md::Row::Text(..) => {
+                        out.push(Said::of(span("│", s.dim), Words::Md(rows.clone(), i)));
+                    }
+                    md::Row::Picture { lead, src, alt } => self.picture(out, lead, src, alt, w, s),
                 }
-                md::Row::Picture { lead, src, alt } => self.picture(out, lead, src, alt, w, s),
             }
         }
         if let Some(first) = out.get_mut(from) {
@@ -802,16 +840,14 @@ impl Tui {
         if (std::mem::take(&mut self.chat.reveal) || goes_on)
             && let Some(picked) = picked
         {
-            let new = self.chat.read.unread(&rows, &cards, picked);
-            let new = new.filter(|(_, card)| takes && (card.start < at || below(at, card.end - 1)));
-            // the words it takes, all at once or from where they went on
-            let to = match new.map(|(row, card)| (row, card.start, card.len())) {
-                Some((_, start, n)) if n < height => {
-                    Some(start.saturating_sub((height - 1 - n) / 2))
-                }
-                Some((row, start, _)) if goes_on => {
-                    let again = usize::from(row > start && height > 3);
-                    Some(row - again)
+            let card = read::card_at(&cards, picked).filter(|_| takes);
+            let out = |c: &&read::Card| c.rows.start < at || below(at, c.rows.end - 1);
+            let card = card.filter(out);
+            let new = card.and_then(|c| Some((c, self.chat.read.unread(&rows, c)?)));
+            let to = match new {
+                // the words it takes, all at once or from where they went on
+                Some((card, row)) if goes_on || card.rows.len() < height => {
+                    Some(read::goes_on(card, row, height))
                 }
                 // the choice, with the row or two that say what it is about
                 _ if picked < at + 2 || below(at, picked) => {
@@ -842,19 +878,11 @@ impl Tui {
             Some(_) => seen..seen,
             None => seen..seen + free,
         };
-        self.chat.read.drawn(&rows, &cards, in_sight);
-        self.chat.hidden = picked.is_some_and(|row| {
-            let new = || self.chat.read.unread(&rows, &cards, row).is_some();
-            row < at || below(at, row) || takes && new()
-        });
-        #[cfg(any(test, feature = "walk"))]
-        {
-            let card = picked
-                .filter(|_| takes)
-                .and_then(|p| read::card_of(&cards, p));
-            self.chat.taken =
-                card.map_or_else(Vec::new, |c| rows[c].iter().map(Said::line).collect());
-        }
+        let card = picked.and_then(|row| read::card_at(&cards, row));
+        let card = card.filter(|_| takes);
+        self.chat.read.drawn(&rows, &cards, in_sight, card);
+        self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row))
+            || card.is_some_and(|c| self.chat.read.unread(&rows, c).is_some());
         let first = top - shown as u16;
         if sky > 0 {
             for y in body.y..first {
@@ -1048,6 +1076,7 @@ impl Tui {
                 What::Said {
                     text,
                     about,
+                    passed,
                     reply,
                     offers,
                     acts,
@@ -1063,7 +1092,13 @@ impl Tui {
                             Ref::Task(_) => "work",
                             _ => "question",
                         };
-                        let text = format!("about the {what}: {}", md::flat(words));
+                        let text = match passed {
+                            true => format!(
+                                "to the crew of “{}”, which ended before it answered",
+                                md::flat(words)
+                            ),
+                            false => format!("about the {what}: {}", md::flat(words)),
+                        };
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
                     }
                     for line in earlier {
@@ -1120,7 +1155,7 @@ impl Tui {
                                 _ => heard,
                             };
                             if !text.is_empty() {
-                                self.written(&mut out, span("│", s.dim), text, s.base, w, s);
+                                self.being_written(&mut out, span("│", s.dim), text, s.base, w, s);
                             }
                             let doing = if self.hushed {
                                 "stopping…"
@@ -1389,21 +1424,11 @@ impl Tui {
         }
     }
 
-    /// The parts of `work` that wait for the sovereign, and one pick that starts them all
-    /// (Parts.tla `StartParts`). It names every one of them, and the goal of one that serves
-    /// another than the work does.
-    fn parts_card(&self, out: &mut Vec<Said>, work: TaskId, parts: &[&Part], w: usize, s: Sty) {
-        let Some(task) = self.snap.task(work) else {
-            return;
-        };
-        let head = match parts.len() {
-            1 => format!("“{}” was split up, and one part waits for you", task.title),
-            n => format!("“{}” was split up, and {n} parts wait for you", task.title),
-        };
-        self.block(out, span("◇", s.red), &head, s.bold, w, s);
+    /// What starting `parts` starts, a line each and the last ones in one.
+    pub(super) fn part_names(&self, task: &reader::Task, parts: &[&Part]) -> Vec<String> {
         let again = self.starts_again(parts);
         let all = again.iter().chain(parts.iter().map(|p| &p.task));
-        let mut names = all.filter_map(|id| self.snap.task(*id)).map(|part| {
+        let names = all.filter_map(|id| self.snap.task(*id)).map(|part| {
             let mut line = part.title.clone();
             if part.serves != task.serves {
                 let goal = self.bundle.read(&part.serves);
@@ -1420,14 +1445,27 @@ impl Tui {
             }
             line
         });
-        for name in names.by_ref().take(LISTED) {
-            self.block(out, span("│", s.dim), &format!("• {name}"), s.base, w, s);
-        }
+        let mut names: Vec<String> = names.collect();
         // its button starts them too, so they are named as well, on fewer rows
-        let more: Vec<String> = names.collect();
-        if !more.is_empty() {
-            let more = format!("• {}", more.join("; "));
-            self.block(out, span("│", s.dim), &more, s.base, w, s);
+        let more = names.split_off(names.len().min(LISTED));
+        names.extend((!more.is_empty()).then(|| more.join("; ")));
+        names.into_iter().map(|n| format!("• {n}")).collect()
+    }
+
+    /// The parts of `work` that wait for the sovereign, and one pick that starts them all
+    /// (Parts.tla `StartParts`). It names every one of them, and the goal of one that serves
+    /// another than the work does.
+    fn parts_card(&self, out: &mut Vec<Said>, work: TaskId, parts: &[&Part], w: usize, s: Sty) {
+        let Some(task) = self.snap.task(work) else {
+            return;
+        };
+        let head = match parts.len() {
+            1 => format!("“{}” was split up, and one part waits for you", task.title),
+            n => format!("“{}” was split up, and {n} parts wait for you", task.title),
+        };
+        self.block(out, span("◇", s.red), &head, s.bold, w, s);
+        for name in self.part_names(task, parts) {
+            self.block(out, span("│", s.dim), &name, s.base, w, s);
         }
         let start = self.start_parts_word(parts);
         let mut choices = vec![
@@ -1541,7 +1579,8 @@ impl Tui {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
             Prompt::About(task) => {
                 let title = self.snap.task(task).map_or("", |t| t.title.as_str());
-                (format!(" About “{title}” "), s.bold)
+                let room = usize::from(area.width).saturating_sub(4);
+                (self.crew_title(task, &md::flat(title), room), s.bold)
             }
             Prompt::Discuss(p) => (format!(" Talk it over: {} ", asked(p)), s.bold),
             Prompt::Answer(p) => (format!(" ⚑ Your answer to: {} ", asked(p)), s.red),

@@ -71,7 +71,7 @@ fn under(text: &str, head: &str) -> Vec<String> {
 
 fn check(l: &Ledger, all: &[Work]) {
     for (t, work) in all.iter().enumerate() {
-        let told = briefing(l, &l.task(work.id).unwrap(), None).unwrap();
+        let told = briefing(l, &l.task(work.id).unwrap(), None, &[]).unwrap();
         let (said, added) = agreed(all, t);
         let quoted: Vec<_> = said.iter().map(|w| format!("\"{}\"", WORDS[*w])).collect();
         let notes = |n: &[usize]| n.iter().map(|n| NOTES[*n].to_owned()).collect::<Vec<_>>();
@@ -260,7 +260,7 @@ fn a_briefing_has_one_order_and_a_limit() {
     all.brief.added = vec!["a".repeat(theseus_host::MAX_BRIEF - 100)];
     let id = l.create_task_with(&task(talk), &all).unwrap();
     let world = Bundle::load(dir.path().join("world")).unwrap();
-    let told = briefing(&l, &l.task(id).unwrap(), Some(&world)).unwrap();
+    let told = briefing(&l, &l.task(id).unwrap(), Some(&world), &[]).unwrap();
     let order = [
         "Your Task is task/2 \"Work\".",
         "The person said, in these words:\n- \"use the median\"\nYour part of that: \"Work\". Leave anything else",
@@ -330,7 +330,7 @@ fn what_holds_for_one_goal_is_told_to_no_other_work() {
         };
         let id = l.create_task(&work).unwrap();
         let world = Bundle::load(dir.path().join("world")).unwrap();
-        briefing(&l, &l.task(id).unwrap(), Some(&world)).unwrap()
+        briefing(&l, &l.task(id).unwrap(), Some(&world), &[]).unwrap()
     };
     let lines = "The person said about the goal this serves:\n- Who it is for: a guest\n- What to keep to: no *discount*\n";
     for serves in ["goals/first-goal.md", "goals/part.md"] {

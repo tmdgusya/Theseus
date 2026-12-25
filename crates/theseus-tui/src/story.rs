@@ -9,7 +9,8 @@ use theseus_canon::{Bundle, ThreadEnd};
 use theseus_genesis::Line;
 
 use theseus_ledger::{
-    ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answering, held, kept, newer_offer,
+    ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, WordId, answering, held, kept,
+    newer_offer,
 };
 
 use crate::genesis::{CARD, label, line};
@@ -62,6 +63,7 @@ pub(crate) fn story(conn: &Connection, worlds: Worlds<'_>, cite: &Cite) -> Vec<T
             .ok()
             .flatten()
             .and_then(|p| of_execution(conn, worlds, p.execution)),
+        Cite::Ref(Ref::Word(id)) => of_word(conn, worlds, *id),
         _ => None,
     }
     .unwrap_or_default()
@@ -79,6 +81,10 @@ pub(crate) fn subject(conn: Option<&Connection>, cite: &Cite) -> String {
             .ok()
             .flatten()
             .map(|p| p.rationale),
+        Cite::Ref(Ref::Word(id)) => theseus_ledger::told_word(conn, *id)
+            .ok()
+            .flatten()
+            .map(|t| t.word.text),
         _ => None,
     });
     named.unwrap_or_else(|| cite.to_string())
@@ -88,6 +94,47 @@ fn of_execution(conn: &Connection, worlds: Worlds<'_>, id: ExecutionId) -> Optio
     let (_, task) = reader::run_of(conn, id)?;
     let exec = reader::execution(conn, id)?;
     Some(of_task(conn, worlds, &task, Some(&exec)))
+}
+
+/// The story of something you said to work under way: to which work, and what its crew did after it.
+fn of_word(conn: &Connection, worlds: Worlds<'_>, id: WordId) -> Option<Vec<Told>> {
+    let told = theseus_ledger::told_word(conn, id).ok().flatten()?;
+    let task = reader::task(conn, told.word.task)?;
+    let mut out = vec![(
+        WORK,
+        format!("“{}” was under way", short(&task.title, QUOTE)),
+    )];
+    out.extend(said_to_it(conn, &told));
+    let answer = theseus_ledger::answer_to(conn, id).unwrap_or_default();
+    if !told.heard.is_empty() {
+        let steps = match answer.did.len() {
+            0 => "It took no step after that".to_owned(),
+            1 => "It took one more step after that".to_owned(),
+            n => format!("It took {n} more steps after that"),
+        };
+        out.push((CHANGED, steps));
+    }
+    out.extend(ending(conn, &task));
+    out.push((SERVES, serves(conn, worlds, &task)));
+    Some(out)
+}
+
+/// What you said to work under way, and who answered.
+fn said_to_it(conn: &Connection, told: &theseus_ledger::Told) -> Vec<Told> {
+    let when = moment(&told.word.at);
+    let words = short(&told.word.text, QUOTE);
+    let mut out = vec![(YOU, format!("You said to it: “{words}” · {when}"))];
+    let answer = theseus_ledger::answer_to(conn, told.word.id).unwrap_or_default();
+    out.push(match (told.heard.first(), answer.said, told.passed) {
+        (Some(_), Some(said), _) => (WORK, format!("It answered: “{}”", short(&said, QUOTE))),
+        (_, _, Some(_)) => (
+            THESEUS,
+            "The work ended before that was answered, so Theseus took it".into(),
+        ),
+        (Some(_), None, None) => (WORK, "It has heard that".into()),
+        (None, ..) => (WORK, "It hears that after the step it is on".into()),
+    });
+    out
 }
 
 /// The story of `task`, or of one step of it.
@@ -104,6 +151,14 @@ fn of_task(conn: &Connection, worlds: Worlds<'_>, task: &Task, step: Option<&Exe
     } else {
         beginning(conn, task, QUOTE, &mut out);
         questions(conn, task.id, &mut out);
+        let words = theseus_ledger::told(conn, task.id).unwrap_or_default();
+        let earlier = words.len().saturating_sub(QUESTIONS);
+        if earlier > 0 {
+            out.push((YOU, format!("You said {earlier} more to it before")));
+        }
+        for told in &words[earlier..] {
+            out.extend(said_to_it(conn, told));
+        }
         if let Some(at) = stopped(conn, task.id) {
             out.push((YOU, format!("You stopped it · {}", moment(&at))));
         }

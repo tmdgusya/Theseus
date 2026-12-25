@@ -188,6 +188,18 @@ fn it_does_not_get_in_the_way_of_the_first_message() {
     assert_eq!(s.shows().matches("the disk is full").count(), 1);
 }
 
+/// The random walk picked a "Not now" that a narrow terminal had cut off.
+#[test]
+fn what_can_be_picked_is_never_cut_off() {
+    let long = Fonts::Offer {
+        text: "Korean and symbols may show as boxes.".into(),
+        short: "Some letters have no font".into(),
+        yes: "Get a font".into(),
+    };
+    let shown = open(40, 12, Some(long)).shows();
+    assert!(shown.contains("…  Get a font   Not now"), "{shown}");
+}
+
 #[test]
 fn it_never_takes_the_row_under_the_cursor() {
     let mut s = open(80, 24, None);

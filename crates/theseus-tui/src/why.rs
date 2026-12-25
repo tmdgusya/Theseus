@@ -237,6 +237,42 @@ impl Why<'_> {
                 );
                 self.execution(p.execution, Some(p.seq), depth + 1);
             }
+            Ref::Word(id) => {
+                let found = |c| theseus_ledger::told_word(c, id).ok().flatten();
+                let Some(told) = self.conn.and_then(found) else {
+                    return self.push(
+                        depth,
+                        Mark::Broken,
+                        "",
+                        format!("{id} — not on record here"),
+                    );
+                };
+                let at = clock(&told.word.at);
+                self.push(depth, Mark::Head, "", format!("{id} · you said it at {at}"));
+                self.push(depth, Mark::Field, "words", told.word.text);
+                for h in &told.heard {
+                    let how = match h.briefed {
+                        true => "in its briefing".to_owned(),
+                        false => format!("before step {}", h.step),
+                    };
+                    let of = format!("by {} of {} {how}, {}", h.run, h.task, clock(&h.at));
+                    self.push(depth, Mark::Field, "heard", of);
+                }
+                let answer = |c| theseus_ledger::answer_to(c, id).ok();
+                let answer = self.conn.and_then(answer).unwrap_or_default();
+                if let Some(said) = answer.said {
+                    self.push(depth, Mark::Field, "it said", said);
+                }
+                for exec in answer.did {
+                    self.push(depth, Mark::Hop, "", format!("then it ran {exec}"));
+                }
+                if let Some(message) = told.passed {
+                    let to = format!("Theseus, as {message}");
+                    self.push(depth, Mark::Field, "went to", to);
+                }
+                self.push(depth, Mark::Hop, "", format!("said to {}", told.word.task));
+                self.cite(&Cite::Task(told.word.task), depth + 1);
+            }
             Ref::Log(id) => {
                 if !self.seen.insert(id.to_string()) {
                     return self.push(depth, Mark::Head, "", format!("{id} (above)"));

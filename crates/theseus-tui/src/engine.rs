@@ -392,6 +392,10 @@ impl Engine {
         }
     }
 
+    pub fn answer_left(&mut self) {
+        self.begin(|b| b.answer_left());
+    }
+
     pub fn sign_in(&mut self, job: Job, provider: String) {
         self.begin(move |b| b.sign_in(job, &provider));
     }
