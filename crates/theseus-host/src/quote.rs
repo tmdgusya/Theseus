@@ -14,25 +14,31 @@ pub struct Quote {
     pub message: MessageId,
     /// What was quoted, out to the ends of its first and last word.
     pub words: String,
-    /// The whole sentence it stands in.
+    /// The whole sentence it stands in. This is what goes on a card and to a crew: what was quoted
+    /// may leave out the "never" before it, or the "not" after it.
     pub sentence: String,
     /// What of that sentence they pasted, the longest piece of it.
     pub pasted: Option<String>,
+    /// Where that sentence is in the message.
+    pub at: (usize, usize),
 }
 
 /// Where the sovereign said `said`; the latest message with it, for what they said last holds. Words
-/// that only nearly match count when a single passage of theirs does.
+/// that only nearly match count when a single passage of theirs does. Words they said more than once
+/// in a message stand in every sentence from the first to the last of these.
 pub fn find(spoken: &[Spoken], said: &str) -> Option<Quote> {
-    let quote = |m: &Spoken, (from, to): (usize, usize)| {
-        let sentence = sentence(&m.text, from, to);
-        Quote {
+    let quote = |m: &Spoken, places: &[(usize, usize)]| {
+        let (&(from, to), &(_, end)) = (places.first()?, places.last()?);
+        let at = sentence(&m.text, from, end);
+        Some(Quote {
             message: m.message,
             words: line(&m.text[from..to]),
-            sentence: line(sentence),
-            pasted: pasted(m, sentence),
-        }
+            sentence: line(&m.text[at.0..at.1]),
+            pasted: pasted(m, at),
+            at,
+        })
     };
-    let exact = |m: &Spoken| place(&m.text, said).map(|at| quote(m, at));
+    let exact = |m: &Spoken| quote(m, &places(&m.text, said));
     if let Some(found) = spoken.iter().rev().find_map(exact) {
         return Some(found);
     }
@@ -45,18 +51,22 @@ pub fn find(spoken: &[Spoken], said: &str) -> Option<Quote> {
         .flat_map(|m| words(&m.text))
         .map(|w| w.letters)
         .collect();
-    let near: Vec<Quote> = spoken
+    let near: Vec<(&Spoken, Vec<(usize, usize)>)> = spoken
         .iter()
         .rev()
-        .flat_map(|m| {
-            let found = nearly(&m.text, said, &wanted, &typed);
-            found.into_iter().map(move |at| quote(m, at))
-        })
+        .map(|m| (m, nearly(&m.text, said, &wanted, &typed)))
+        .filter(|(_, places)| !places.is_empty())
         .collect();
-    let first = near.first()?.clone();
-    let letters = |q: &Quote| all_letters(&q.words);
-    let one = near.iter().all(|q| letters(q) == letters(&first));
-    one.then_some(first)
+    let mut passages = near
+        .iter()
+        .flat_map(|(m, places)| places.iter().map(|&(from, to)| &m.text[from..to]))
+        .map(all_letters);
+    let one = passages.next()?;
+    if passages.any(|other| other != one) {
+        return None;
+    }
+    let (m, places) = near.first()?;
+    quote(m, places)
 }
 
 /// The sentence of the sovereign's that has the most of `said` in it, to be quoted instead.
@@ -72,8 +82,9 @@ pub fn nearest(spoken: &[Spoken], said: &str) -> Option<String> {
     for m in spoken.iter().rev() {
         let mut from = 0;
         while from < m.text.len() {
-            let one = sentence(&m.text, from, from);
-            from += one.len().max(1);
+            let (start, end) = sentence(&m.text, from, from);
+            let one = &m.text[start..end];
+            from = end.max(after(&m.text, from));
             let shared = pairs(one).intersection(&wanted).count();
             // a third of it, or it only happens to share some letters
             if shared * 3 >= wanted.len().max(1) && best.is_none_or(|(most, _)| shared > most) {
@@ -112,10 +123,10 @@ fn all_letters(text: &str) -> String {
 }
 
 /// Where `said` stands in `text`, spaces, case and punctuation aside, out to whole words.
-fn place(text: &str, said: &str) -> Option<(usize, usize)> {
+fn places(text: &str, said: &str) -> Vec<(usize, usize)> {
     let wanted = all_letters(said);
     if wanted.is_empty() {
-        return None;
+        return Vec::new();
     }
     let (mut all, mut at) = (String::new(), Vec::new());
     for (from, c) in letters(text) {
@@ -123,22 +134,25 @@ fn place(text: &str, said: &str) -> Option<(usize, usize)> {
         all.push(c);
     }
     let numbers_said = numbers(said, 0, said.len());
-    let (start, last) = all
-        .match_indices(&wanted)
+    let whole = |start: usize, last: usize| {
+        let from = text[..start]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let to = text[last..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |n| last + n);
+        (from, to)
+    };
+    all.match_indices(&wanted)
         .map(|(i, _)| (at[i], at[i + wanted.len() - 1]))
-        .find(|&(start, last)| {
+        .filter(|&(start, last)| {
             let end = after(text, last);
             begins(text, start) && stops(text, end) && numbers(text, start, end) == numbers_said
-        })?;
-    let from = text[..start]
-        .char_indices()
-        .rev()
-        .find(|(_, c)| c.is_whitespace())
-        .map_or(0, |(i, c)| i + c.len_utf8());
-    let to = text[last..]
-        .find(char::is_whitespace)
-        .map_or(text.len(), |n| last + n);
-    Some((from, to))
+        })
+        .map(|(start, last)| whole(start, last))
+        .collect()
 }
 
 /// The end of the character at `at`.
@@ -355,15 +369,37 @@ fn mends(a: &[u8], b: &[u8], (i, j): (usize, usize), shorter: usize, left: usize
         || shorter >= 8 && vowel(x) && vowel(y) && on(i + 1, j + 1, left - 1)
 }
 
-/// The sentence, or the sentences, around `from..to`. A line break ends one, and so does a stop
-/// with a space after it.
-fn sentence(text: &str, from: usize, to: usize) -> &str {
+/// Short words whose stop ends no sentence.
+const SHORT: [&str; 18] = [
+    "etc", "vs", "approx", "incl", "excl", "resp", "esp", "cf", "ca", "fig", "min", "max", "mr",
+    "mrs", "ms", "dr", "st", "prof",
+];
+
+/// Whether the stop at `at` only shortens a word or trails off ("i.e.", "no. 5", "never... that"),
+/// so that the sentence goes on. When in doubt it does: too much of a sentence misleads nobody.
+fn goes_on(text: &str, at: usize) -> bool {
+    let word = text[..at].rsplit(char::is_whitespace).next().unwrap_or("");
+    let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let word = word.to_lowercase();
+    // a Korean word of one letter ("마.") is a whole one
+    let one = |part: &str| part.len() == 1 && part.chars().all(|c| c.is_ascii_alphabetic());
+    let next = text[at + 1..].trim_start().chars().next();
+    text[..at].ends_with('.')
+        || word.split('.').all(one)
+        || SHORT.contains(&word.as_str())
+        || word == "no" && next.is_some_and(char::is_numeric)
+}
+
+/// The sentence, or the sentences, around `from..to`: from where to where. A line break ends one, and
+/// so does a stop with a space after it. One without an end is whole, however long.
+fn sentence(text: &str, from: usize, to: usize) -> (usize, usize) {
     let ends = |i: usize, c: char| {
         let after = text[i + c.len_utf8()..].chars().next();
         c == '\n'
             // the full stop, ! and ? of Chinese and Japanese, which no space follows
             || matches!(u32::from(c), 0x3002 | 0xff01 | 0xff1f)
             || (".!?".contains(c) && after.is_none_or(char::is_whitespace))
+                && !(c == '.' && goes_on(text, i))
     };
     let start = text[..from]
         .char_indices()
@@ -377,13 +413,11 @@ fn sentence(text: &str, from: usize, to: usize) -> &str {
         .map(|(i, c)| (last + i, c))
         .find(|&(i, c)| ends(i, c))
         .map_or(text.len(), |(i, c)| i + c.len_utf8());
-    &text[start..end]
+    (start, end)
 }
 
-/// What of `sentence`, a part of `m`, was pasted: the longest piece.
-fn pasted(m: &Spoken, sentence: &str) -> Option<String> {
-    let start = sentence.as_ptr() as usize - m.text.as_ptr() as usize;
-    let end = start + sentence.len();
+/// What was pasted of the sentence at `start` to `end` of `m`: the longest piece.
+fn pasted(m: &Spoken, (start, end): (usize, usize)) -> Option<String> {
     let within = |piece: &String| {
         let places = m.text.match_indices(piece.as_str());
         let cut = |(at, _): (usize, &str)| (at.max(start), end.min(at + piece.len()));
@@ -587,5 +621,160 @@ mod tests {
         assert_eq!(near("qqq zzz"), None);
         let long = said(&[&"push ".repeat(100)]);
         assert_eq!(nearest(&long, "push it").unwrap().chars().count(), 301);
+    }
+
+    #[test]
+    fn the_whole_sentence_comes_with_a_quote() {
+        let sentence = |text: &str, q: &str| find(&said(&[text]), q).unwrap().sentence;
+        for (text, quoted, whole) in [
+            // the turn before it, after it, and at the end of it
+            ("Never push to main", "push to main", "Never push to main"),
+            (
+                "ok. push to main? not before friday, no",
+                "not before friday",
+                "not before friday, no",
+            ),
+            (
+                "main에 push하지는 마. 고마워",
+                "main에 push하지는",
+                "main에 push하지는 마.",
+            ),
+            (
+                "push to main is what you must not do!",
+                "push to main",
+                "push to main is what you must not do!",
+            ),
+            // a stop that ends nothing
+            (
+                "Do not, e.g. on fridays, push to main.",
+                "push to main",
+                "Do not, e.g. on fridays, push to main.",
+            ),
+            (
+                "Never... push to main",
+                "push to main",
+                "Never... push to main",
+            ),
+            (
+                "Skip bosc, conference etc. and keep the rest. Bye",
+                "keep the rest",
+                "Skip bosc, conference etc. and keep the rest.",
+            ),
+            (
+                "Never touch pear no. 5 again",
+                "5 again",
+                "Never touch pear no. 5 again",
+            ),
+            // several wishes in one
+            (
+                "Use the median and keep the csv as it is",
+                "use the median",
+                "Use the median and keep the csv as it is",
+            ),
+            // said twice, it cannot be known which was meant
+            (
+                "Never push to main. On fridays push to main. Bye",
+                "push to main",
+                "Never push to main. On fridays push to main.",
+            ),
+            // what stands beside it may belong to it: the card shows what it is, and that is all
+            (
+                "Only on Fridays. Push to main.",
+                "push to main",
+                "Push to main.",
+            ),
+            // their own line break is an end
+            (
+                "- never push\n- keep README.md and config.toml",
+                "config.toml",
+                "- keep README.md and config.toml",
+            ),
+        ] {
+            assert_eq!(sentence(text, quoted), whole, "{quoted}");
+        }
+        let endless = format!("never {}push to main", "ever ".repeat(3_000));
+        assert_eq!(sentence(&endless, "push to main"), endless);
+    }
+
+    /// Briefing.tla NothingClipped: whatever is quoted, no more and no less comes of it than the
+    /// sentences it stands in, as they were typed.
+    #[test]
+    fn no_line_is_a_part_of_the_sentence_it_came_from() {
+        const WORDS: [&str; 24] = [
+            "never",
+            "don't",
+            "push",
+            "to",
+            "main",
+            "unless",
+            "median",
+            "insted",
+            "csv",
+            "keep",
+            "only",
+            "friday",
+            "커밋하지",
+            "마",
+            "안",
+            "돼",
+            "중앙값으로",
+            "e.g.",
+            "etc.",
+            "v1.5",
+            "README.md",
+            "$20",
+            "seperate",
+            "without",
+        ];
+        const ENDS: [&str; 5] = [". ", "! ", "?\n", "\n", " \n\n"];
+        let mut seed: u64 = 0x7e5e;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut quoted = 0;
+        for _ in 0..20_000 {
+            // no word twice, so that it is known where a quote is from
+            let mut words = WORDS.to_vec();
+            for i in 1..words.len() {
+                words.swap(i, below(i + 1));
+            }
+            words.truncate(2 + below(14));
+            let (mut text, mut sentences) = (String::new(), vec![Vec::new()]);
+            for (i, word) in words.iter().enumerate() {
+                sentences.last_mut().unwrap().push(i);
+                text.push_str(word);
+                // a stop after a stop would shorten nothing
+                if below(4) == 0 && !word.ends_with('.') {
+                    text.push_str(ENDS[below(ENDS.len())]);
+                    sentences.push(Vec::new());
+                } else {
+                    text.push(' ');
+                }
+            }
+            let from = below(words.len());
+            let to = from + 1 + below(words.len() - from);
+            let quote = words[from..to].join(" ");
+            let Some(q) = find(&said(&[&text]), &quote) else {
+                continue;
+            };
+            quoted += 1;
+            let touched = |s: &&Vec<usize>| s.iter().any(|i| (from..to).contains(i));
+            let of: Vec<usize> = sentences
+                .iter()
+                .filter(touched)
+                .flatten()
+                .copied()
+                .collect();
+            let wanted: Vec<&str> = of.iter().map(|i| words[*i]).collect();
+            let bare = |w: &str| w.trim_end_matches(['.', '!', '?']).to_owned();
+            let came: Vec<String> = q.sentence.split(' ').map(bare).collect();
+            let wanted: Vec<String> = wanted.into_iter().map(bare).collect();
+            assert_eq!(came, wanted, "{quote:?} in {text:?}");
+            assert_eq!(line(&text[q.at.0..q.at.1]), q.sentence);
+        }
+        assert!(quoted > 15_000, "only {quoted} were found");
     }
 }

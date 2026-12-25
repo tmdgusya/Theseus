@@ -210,7 +210,7 @@ fn a_brief_quotes_only_what_the_sovereign_said_in_this_talk() {
         .ledger
         .say(
             talk,
-            "Use the  median, NOT the average! Keep the kinds seperate.",
+            "Use the  median, NOT the average! Keep the kinds seperate. Don't commit to main.",
             None,
         )
         .unwrap();
@@ -218,7 +218,7 @@ fn a_brief_quotes_only_what_the_sovereign_said_in_this_talk() {
     let code = r#"
         const bad = async (brief: any) => { try { await thread.propose({ title: "x", brief }); return "ran"; } catch (e: any) { return e.message; } };
         const t = await thread.propose({ title: "Count again", brief: {
-          said: ["use the median", "Use the median,", "not the average", "keep the kinds separate"], added: [" Into\n report.md ", ""] } });
+          said: ["use the median", "Use the median,", "not the average", "keep the kinds separate", "commit to main"], added: [" Into\n report.md ", ""] } });
         return { t, elsewhere: await bad({ said: ["never push"] }), changed: await bad({ said: ["use the average"] }),
                  shape: await bad(["use the median"]), key: await bad({ says: [] }), long: await bad({ added: ["a".repeat(6001)] }) };
     "#;
@@ -250,11 +250,11 @@ fn a_brief_quotes_only_what_the_sovereign_said_in_this_talk() {
     assert_eq!(
         words,
         [
-            "Use the median,",
-            "NOT the average!",
-            "Keep the kinds seperate."
+            "Use the median, NOT the average!",
+            "Keep the kinds seperate.",
+            "Don't commit to main."
         ],
-        "as they typed it"
+        "one line for a sentence, whole and as they typed it"
     );
     assert!(agreed.brief.said.iter().all(|q| q.message == said));
     assert_eq!(agreed.brief.added, ["Into report.md"]);
