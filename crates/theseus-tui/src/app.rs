@@ -1177,11 +1177,9 @@ impl Tui {
 
     fn help(&self) -> String {
         let mut out = String::from(
-            "Say it in your own words and press Enter: ask something, or say what you want done, also \
-             things like “show me what happened” or “stop dreaming”. Theseus answers here. What it \
-             would do comes on a card, and nothing happens until you pick a button with ← → and \
-             Enter. Typing never decides. How the work ended comes back here.\n\n\
-             Commands, if you like them shorter\n",
+            "Say it in your own words, such as “show me what happened” or “stop dreaming”. What \
+             Theseus would do comes on a card, and nothing happens until you pick a button with ← → \
+             and Enter. Typing never decides.\n\nCommands\n",
         );
         for (name, what) in self.all_commands() {
             out.push_str(&format!("{name:<11} {what}\n"));
