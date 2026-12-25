@@ -513,7 +513,8 @@ pub fn told(ship: &Ship) -> Result<String, String> {
 /// day's dreams may still spend, and the last dream. It only reads.
 pub fn status(ledger: Ledger, db: &Path, config: &Config) -> Result<String, String> {
     let e = |e: theseus_dream::DreamError| e.to_string();
-    let budgets = crate::budget::Limits::read(config)?.budgets;
+    let limits = crate::budget::Limits::read(config)?;
+    let budgets = limits.holding(&ledger)?;
     let config = dream_config(config)?;
     let clock = theseus_dream::clock(db, &config, Utc::now()).map_err(e)?;
     let (v, k) = (&clock.vars, &clock.constants);

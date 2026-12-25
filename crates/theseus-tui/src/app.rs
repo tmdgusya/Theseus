@@ -1772,6 +1772,10 @@ impl Tui {
         if line == "/help" {
             return Ok(self.help());
         }
+        if line == MODELS {
+            self.connect_one();
+            return Ok(String::new());
+        }
         if let Some(rest) = line.strip_prefix("/proposals")
             && (rest.is_empty() || rest.starts_with(' '))
         {

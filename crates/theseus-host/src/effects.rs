@@ -604,7 +604,7 @@ fn hit(c: &Concept) -> Value {
 
 /// A concept a Task may serve: a Goal, or the Vision itself (charter article 2).
 pub fn servable(c: &Concept) -> bool {
-    c.is_type("Goal") || c.is_vision()
+    (c.is_type("Goal") || c.is_vision()) && c.status != Some(Status::Deprecated)
 }
 
 /// The thread from a concept up to the Vision, as the script and `theseus why` see it.

@@ -21,7 +21,7 @@ use tokio::task::JoinSet;
 
 use crate::fleet::{NoSeat, Seat};
 use crate::model::canonical_spec;
-use crate::role::{Crew, Rule};
+use crate::role::{Crew, DEFAULT_ROLE, Rule};
 use crate::sail::{
     Link, Plan, connected, end_execution, links, open_world, retry_due, role_chain, sail_aboard,
     unreachable, usable,
@@ -222,8 +222,9 @@ fn offered(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
     }
 }
 
-/// The plan the dispatcher would give `task`: the role it names or its title asks for, on the
-/// models that role may use and that can be called now, or on `model` alone.
+/// The plan for `task`, which was offered in a conversation: the role it names, or
+/// [`DEFAULT_ROLE`], on the models that role may use and that can be called now, or on `model`
+/// alone.
 pub(crate) fn plan_for(
     setup: &Setup,
     world: &Path,
@@ -231,7 +232,7 @@ pub(crate) fn plan_for(
     model: Option<&str>,
 ) -> Result<Plan, Failure> {
     let d = Dispatcher::open(setup, world, fixed(Autonomy::L1), None)?;
-    let (role, _) = d.crew.assign(task);
+    let role = task.role.clone().unwrap_or_else(|| DEFAULT_ROLE.into());
     if let Some(spec) = model {
         let spec = canonical_spec(spec, Path::new(".")).map_err(Failure)?;
         return Ok(Plan {

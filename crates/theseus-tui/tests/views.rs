@@ -17,10 +17,10 @@ use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
 use theseus_ledger::{
-    ActOption, Attempt, Budgets, Cap, Decider, EntryId, EntryKind, ExecutionId, Hold, Inscription,
-    Ledger, MessageId, Mode, NewExecution, NewLogEntry, NewModeChange, NewProposal, NewRun,
-    NewTask, OfferId, Orders, Origin, PetitionId, PlankSet, ProposalAuthor, ProposalId, Ref, RunId,
-    TaskId, TaskStatus, Verdict,
+    ActOption, Attempt, Brief, Budgets, Cap, Decider, EntryId, EntryKind, ExecutionId, Hold,
+    Inscription, Ledger, MessageId, Mode, NewExecution, NewLogEntry, NewModeChange, NewProposal,
+    NewRun, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet, ProposalAuthor, ProposalId,
+    Quoted, Ref, RunId, TaskId, TaskStatus, Verdict,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{begins, clock, day, moment};
@@ -2162,6 +2162,72 @@ impl Talk {
             })
             .unwrap()
     }
+}
+
+/// Briefing.tla: the card shows whose words are whose before the work is started, and `/why` where
+/// they are from.
+#[test]
+fn a_card_shows_what_was_agreed_and_whose_words_they_are() {
+    let mut h = opened(80, 50);
+    let talk = Talk::new(&h);
+    let message = talk.say("do it again but use the median. dont touch the old file");
+    let run = talk.answer(message, "I offer it.");
+    let exec = talk.script(run, "c1");
+    let quoted = |words: &str| Quoted {
+        words: words.into(),
+        message,
+    };
+    let orders = Orders {
+        brief: Brief {
+            said: vec![quoted("use the median."), quoted("dont touch the old file")],
+            added: vec!["The new report goes to report-2.md, beside the one from yesterday that they liked.".into()],
+        },
+        ..Orders::default()
+    };
+    let new = NewTask {
+        title: "The report uses the median".into(),
+        serves: "goals/voyage-hygiene.md".into(),
+        status: TaskStatus::Proposed,
+        parent: Some(talk.id),
+        created_by: Some((exec, 1)),
+    };
+    let task = talk.l.create_task_with(&new, &orders).unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    let places: Vec<_> = [
+        "◇  The report uses the median",
+        "│  you said: “use the median.”",
+        "│  you said: “dont touch the old file”",
+        "│  I add: The new report goes to report-2.md,",
+        "Start it",
+    ]
+    .iter()
+    .map(|line| s.find(line).unwrap_or_else(|| panic!("{line}\n{s}")))
+    .collect();
+    assert!(places.is_sorted(), "{s}");
+    h.say(&format!("/why {task}"));
+    let s = h.screen();
+    assert!(s.contains(&format!("“use the median.” · {message}")), "{s}");
+}
+
+/// Asked for in a talk, the models open as if `/models` had been typed.
+#[test]
+fn models_open_at_once_when_they_are_asked_for() {
+    let mut h = opened(100, 50);
+    let talk = Talk::new(&h);
+    let run = talk.begin(talk.say("can u use gpt instead"));
+    h.tui.refresh();
+    let look = ActOption {
+        look: true,
+        ..option("/models", "Open it", "Connect a model")
+    };
+    talk.card(run, &[look]);
+    talk.turn(run, "Pick one here.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Models"), "{s}");
 }
 
 #[test]
