@@ -358,6 +358,7 @@ impl Tui {
                 out.push(bare(s));
                 self.block(out, thread(), text, s.dim, w, s);
             }
+            What::Ended => self.result(out, session, w, s),
             What::Nothing => {}
             What::Step(step, asked, parts) => {
                 let ask = |out: &mut Vec<Said>| {
@@ -657,7 +658,7 @@ impl Tui {
         }
     }
 
-    /// What stands at the end of the page: what goes on now, what it asks, or what came of it.
+    /// What stands at the end of the page: what goes on now, and what it asks.
     fn session_end(&self, out: &mut Vec<Said>, session: &Session, w: usize, s: Sty) {
         let task = session.task;
         let Some(t) = self.snap.task(task) else {
@@ -719,20 +720,6 @@ impl Tui {
                 let line = format!("{} {doing}", self.oars());
                 out.push(Said::new(thread(), span(fit(&line, w), s.base)));
             }
-        } else if let Some(report) = &session.report {
-            let (knot, style) = match t.status {
-                TaskStatus::Failed if !t.was_stopped() => (span("✗", s.red), s.base),
-                _ => (span("░", s.base), s.base),
-            };
-            self.written(out, knot, report, style, w, s);
-        }
-        if t.status != TaskStatus::Active
-            && let Some(changed) = &session.changed
-        {
-            if out.len() > 1 {
-                out.push(bare(s));
-            }
-            changed_brief(out, changed, w, s);
         }
         if self.undone().contains(&task) && self.promises(task) {
             self.block(out, thread(), chat::PLANS, s.base, w, s);
@@ -740,6 +727,31 @@ impl Tui {
         if out.len() == 1 && session.entries.len() == 1 && t.status == TaskStatus::Active {
             let line = "Nothing was done for it yet";
             out.push(Said::new(thread(), span(line, s.dim)));
+        }
+        if out.len() == 1 {
+            out.clear();
+        }
+    }
+
+    /// What came of the work, and the files it changed.
+    fn result(&self, out: &mut Vec<Said>, session: &Session, w: usize, s: Sty) {
+        let Some(t) = self.snap.task(session.task) else {
+            return;
+        };
+        if t.status == TaskStatus::Active {
+            return;
+        }
+        if let Some(report) = &session.report {
+            out.push(bare(s));
+            let knot = match t.status {
+                TaskStatus::Failed if !t.was_stopped() => span("✗", s.red),
+                _ => span("░", s.base),
+            };
+            self.written(out, knot, report, s.base, w, s);
+        }
+        if let Some(changed) = &session.changed {
+            out.push(bare(s));
+            changed_brief(out, changed, w, s);
         }
     }
 

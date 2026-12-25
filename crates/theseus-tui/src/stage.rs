@@ -277,7 +277,7 @@ mod tests {
     use rusqlite::Connection;
     use theseus_ledger::{
         CallKey, EntryId, EntryKind, ExecutionId, Grade, Ledger, Mode, NewChange, NewExecution,
-        NewRun, NewTask, Origin, PetitionId, PlankSet, RunId, TaskId, TaskStatus,
+        NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
     };
 
     use super::*;
@@ -607,6 +607,34 @@ mod tests {
         }
         let places = tui.sessions[&task].entries.iter().map(|e| &e.place);
         assert!(places.is_sorted_by(|a, b| a < b), "in order, and each once");
+    }
+
+    #[test]
+    fn a_result_is_not_shown_before_what_was_said_right_after_it_was_read() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let (task, run) = work(dir.path(), 3);
+        let l = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
+        let report = serde_json::json!({ "status": "done", "summary": "All sorted" });
+        let stop = serde_json::json!({ "reason": "concluded", "value": { "report": report } });
+        l.append_session(run, &[(EntryKind::End, stop)]).unwrap();
+        l.set_task_status(task, TaskStatus::Done).unwrap();
+        thread::sleep(Duration::from_millis(3));
+        let talk = l.conversation().unwrap().unwrap();
+        for _ in 0..130 {
+            l.say(talk, "And now?", Some(Ref::Task(task))).unwrap();
+        }
+        tui.refresh();
+        tui.open_work(task);
+        let result = move |tui: &Tui| {
+            let mut entries = tui.sessions[&task].entries.iter();
+            entries.position(|e| matches!(e.what, crate::session::What::Ended))
+        };
+        assert!(tui.sessions[&task].older && result(&tui).is_none());
+        tui.session_key(task, KeyEvent::from(KeyCode::Home));
+        hears(&mut tui, |tui| !tui.sessions[&task].older);
+        let after = tui.sessions[&task].entries.len() - 1 - result(&tui).unwrap();
+        assert_eq!(after, 130);
     }
 
     /// What a crew hears and says is on its page only: nothing else of the ledger changes.

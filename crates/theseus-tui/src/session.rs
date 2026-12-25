@@ -45,6 +45,8 @@ pub(crate) enum What {
     Told(Box<Word>, Option<String>),
     /// Another run took over, and why.
     Turned(String),
+    /// What came of it, where it ended.
+    Ended,
     /// Nothing to show: what a tool sent back.
     Nothing,
 }
@@ -199,6 +201,12 @@ impl Opened {
 /// Where stands how it came to be.
 const BEGUN: Place = (String::new(), -2, 0);
 
+/// Where stands what came of it: after all that its runs did until `at`, and before what was said
+/// from then on.
+fn ended(at: Option<&str>) -> Place {
+    (at.unwrap_or("~").into(), 2, 0)
+}
+
 /// Reads what is before `place`.
 fn before(conn: &Connection, task: TaskId, place: &Place) -> rusqlite::Result<Older> {
     let mut places = places(
@@ -306,10 +314,28 @@ impl Session {
         (self.reads, self.again, self.reads_back) = (false, false, false);
     }
 
-    /// The place of the first entry, and of the last.
+    /// The place of the first entry that was read, and of the last.
     fn ends(&self) -> (Place, Place) {
         let place = |e: Option<&Entry>| e.map_or(BEGUN, |e| e.place.clone());
-        (place(self.entries.get(1)), place(self.entries.last()))
+        let read = || (self.entries[1..].iter()).filter(|e| !matches!(e.what, What::Ended));
+        (place(read().next()), place(read().next_back()))
+    }
+
+    /// Puts what came of it where it ended, once the page reaches back that far.
+    fn place_result(&mut self) {
+        self.entries.retain(|e| !matches!(e.what, What::Ended));
+        if self.report.is_none() && self.changed.is_none() {
+            return;
+        }
+        let at = match &self.ran {
+            Some((_, Some(_), at)) => ended(at.as_deref()),
+            _ => ended(None),
+        };
+        if self.older && at < self.ends().0 {
+            return;
+        }
+        let i = self.entries.partition_point(|e| e.place < at);
+        self.entries.insert(i, Entry::new(at, What::Ended));
     }
 
     /// Takes in what is before the first entry.
@@ -320,6 +346,7 @@ impl Session {
             .map(|(place, what)| Entry::new(place, what));
         self.entries.splice(1..1, read);
         self.entries[0].rows = None;
+        self.place_result();
     }
 
     fn known(&self) -> Known {
@@ -378,6 +405,7 @@ impl Session {
             e.what = what;
             e.rows = None;
         }
+        self.entries.retain(|e| !matches!(e.what, What::Ended));
         let new = since.new.into_iter();
         self.entries
             .extend(new.map(|(place, what)| Entry::new(place, what)));
@@ -389,6 +417,7 @@ impl Session {
         }
         self.report = since.report;
         self.ran = since.ran;
+        self.place_result();
     }
 
     /// The step it is at now.

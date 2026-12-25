@@ -7990,6 +7990,136 @@ fn a_word_to_the_crew_shows_how_far_it_came() {
     assert!(under(&s, "And add a drum").contains(to), "{s}");
 }
 
+/// Its result stands where the work ended: what was said before is above it, what was said since
+/// below. Work tried again has a page and a result of its own.
+#[test]
+fn a_result_stands_between_what_was_said_before_the_end_and_after_it() {
+    let later = || std::thread::sleep(std::time::Duration::from_millis(3));
+    let ends = |talk: &Talk, run: RunId, status: &str, said: &str| {
+        later();
+        let report = serde_json::json!({ "status": status, "summary": said });
+        let stop = serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": report } });
+        talk.end(run, stop);
+        later();
+    };
+    let talks = |talk: &Talk, task: TaskId, text: &str, answer: &str| {
+        let said = talk.l.say(talk.id, text, Some(Ref::Task(task))).unwrap();
+        let run = talk.answer(said, answer);
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+    };
+    let in_order = |s: &str, said: &[&str]| {
+        let at: Vec<_> = said.iter().map(|text| s.find(text)).collect();
+        assert!(at.iter().all(Option::is_some), "{said:?} {at:?}: {s}");
+        assert!(at.is_sorted(), "{said:?} {at:?}: {s}");
+    };
+
+    let mut h = at_ease(100, 70);
+    let (talk, task, crew) = worked(&h);
+    let id = talk.script(crew, "s9");
+    wrote(&talk.l, id, 1, "notes/a.md", None, "one\n");
+    later();
+    talks(&talk, task, "How far is it?", "Half of it is done.");
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    in_order(&s, &["You: How far is it?", "Half of it is done."]);
+    assert!(!s.contains("notes/a.md  "), "it goes on: {s}");
+    talk.l.say_to(task, "Keep the dates", &[]).unwrap();
+    ends(&talk, crew, "failed", "Two notes have no date.");
+    talk.l.set_task_status(task, TaskStatus::Failed).unwrap();
+    let passed = talk.l.told(task).unwrap()[0].passed.unwrap();
+    let run = talk.answer(passed, "Another try will keep them.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talks(&talk, task, "Which two?", "The two oldest ones.");
+    h.tui.refresh();
+    let first = [
+        "Half of it is done.",
+        "You: Keep the dates",
+        "not heard: it had finished",
+        "✗  Two notes have no date.",
+        "notes/a.md  ",
+        "Theseus, to “Keep the dates”",
+        "Another try will keep them.",
+        "You: Which two?",
+        "The two oldest ones.",
+        "Try again",
+    ];
+    let s = h.screen();
+    in_order(&s, &first);
+    assert_eq!(s.matches("Two notes have no date.").count(), 1, "{s}");
+
+    let next = talk.l.try_again(task, false).unwrap();
+    h.tui.refresh();
+    in_order(&h.screen(), &first[..first.len() - 1]);
+    // the second try: its first crew could not go on, and the next one ended it
+    let run = talk.l.create_run(&talk.run(next)).unwrap();
+    talk.turn(run, "I look at the oldest first.");
+    let stop = serde_json::json!({ "reason": "error", "message": "HTTP 529: overloaded" });
+    talk.end(run, stop);
+    later();
+    talks(&talk, next, "Still there?", "Another crew takes over.");
+    later();
+    let run = talk.l.create_run(&talk.run(next)).unwrap();
+    talk.turn(run, "I go on from there.");
+    ends(&talk, run, "done", "All of them have a date.");
+    talk.l.set_task_status(next, TaskStatus::Done).unwrap();
+    later();
+    talks(&talk, next, "Thank you", "You are welcome.");
+    h.tui.refresh();
+    h.press(KeyCode::Esc);
+    open_row(&mut h, "░ Sort the notes");
+    let s = h.screen();
+    in_order(
+        &s,
+        &[
+            "I look at the oldest first.",
+            "You: Still there?",
+            "It began once more",
+            "I go on from there.",
+            "░  All of them have a date.",
+            "You: Thank you",
+            "You are welcome.",
+        ],
+    );
+    assert!(!s.contains("Two notes have no date."), "{s}");
+}
+
+/// More was said since the end than is read at a time: the result is there once one is back at it.
+#[test]
+fn a_result_far_above_is_met_on_the_way_back() {
+    let mut h = at_ease(100, 30);
+    let (talk, task, crew) = under_way(&h);
+    talk.turn(crew, "I read the notes first.");
+    concluded(&talk, task, crew);
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    for n in 0..200 {
+        let about = Some(Ref::Task(task));
+        let said = talk.l.say(talk.id, &format!("question {n}."), about);
+        let run = talk.answer(said.unwrap(), "Yes.");
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+    }
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        let s = h.screen();
+        for row in s.lines().rev().map(words) {
+            let new = row.contains("You: question ") || row.contains("░ All sorted");
+            if new && !seen.contains(&row) {
+                seen.push(row);
+            }
+        }
+        if s.contains("You said: “Sort my notes”") {
+            assert_eq!(seen.len(), 201, "{seen:?}");
+            assert!(seen[200].contains("░ All sorted"), "{seen:?}");
+            assert!(s.contains("I read the notes first."), "{s}");
+            return;
+        }
+        h.press(KeyCode::PageUp);
+    }
+    panic!("the beginning never came:\n{}", h.screen());
+}
+
 /// A part's page has what was said to the whole, where its crew heard it; and the whole says which
 /// part heard it.
 #[test]
