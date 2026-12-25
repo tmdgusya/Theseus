@@ -491,7 +491,7 @@ pub static ACTIONS: &[Action] = &[
         line: "/forget {}",
         button: "Drop it",
         says: "No longer hold work to {}",
-        note: "Work under way still follows it.",
+        note: keep::DROPS,
         look: false,
     },
     Action {

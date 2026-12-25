@@ -1,0 +1,212 @@
+//! What the sovereign decided, by the record (`spec/Canon.tla`, `HeldTo`). A page is a file: a crew
+//! with a shell, a colleague's commit or a project that was cloned can put any words there, a
+//! signature included. So nothing is told as the sovereign's word because a page says so. It is
+//! their word when the ledger has their decision, and it stays their word when somebody writes over
+//! the page, until they decide something else.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::Connection;
+use theseus_canon::{Bundle, Change, Concept, ConceptId, Way};
+use theseus_ledger::{self as ledger, ProposalId, RulePick, Seen, content_hash};
+
+use crate::machine::Genesis;
+use crate::{Result, recall, ship};
+
+struct Decision {
+    proposal: ProposalId,
+    /// `None`: they dropped the page.
+    text: Option<String>,
+    at: String,
+}
+
+/// The pages the sovereign decided, each as they last did.
+#[derive(Default)]
+pub struct Decisions {
+    pages: BTreeMap<String, Decision>,
+    /// The paths, the one decided last first.
+    newest: Vec<String>,
+    /// The card of the first goal, which no proposal has.
+    first: Option<Genesis>,
+}
+
+impl Decisions {
+    pub fn read(conn: &Connection) -> Result<Decisions> {
+        let mut all = Decisions::default();
+        for d in ledger::decided(conn)? {
+            let change = Change::from_fields(|name| d.change[name].as_str());
+            let text = match change {
+                Ok(Change::Create { text, .. } | Change::Update { text, .. }) => Some(text),
+                Ok(Change::Deprecate { .. }) | Err(_) => None,
+            };
+            let decision = Decision {
+                proposal: d.proposal,
+                text,
+                at: d.at,
+            };
+            all.newest.push(d.page.clone());
+            all.pages.insert(d.page, decision);
+        }
+        all.first = recall(conn);
+        Ok(all)
+    }
+
+    /// `page` says what the sovereign decided, and nobody wrote over it since.
+    pub fn stands_in(&self, page: &Concept) -> bool {
+        match (self.pages.get(page.id.as_str()), &self.first) {
+            (Some(d), _) => d.text.as_ref().is_some_and(|text| page.reads_as(text)),
+            (None, Some(first)) => ship::agreed(first, page),
+            (None, None) => false,
+        }
+    }
+}
+
+/// How the page of a rule reads now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stands {
+    AsDecided,
+    /// Somebody wrote over it. The rule it says now, if it says another one.
+    Otherwise(Option<Way>),
+    Gone,
+}
+
+/// A rule that work is held to: the sovereign picked it, in these words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldRule {
+    pub id: ConceptId,
+    pub way: Way,
+    /// The change that made it a rule, as it was written, and when they decided it.
+    pub decided: ProposalId,
+    pub text: String,
+    pub at: String,
+    pub page: Stands,
+    /// The SHA-256 of the page as it is; empty when there is none.
+    pub hash: String,
+}
+
+impl HeldRule {
+    pub fn seen(&self) -> Seen {
+        Seen {
+            page: self.id.to_string(),
+            hash: self.hash.clone(),
+            decided: Some(self.decided),
+        }
+    }
+}
+
+/// A rule that a page says a person verified, and that nobody picked here. No work is held to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loose {
+    pub id: ConceptId,
+    pub way: Way,
+    pub hash: String,
+}
+
+impl Loose {
+    pub fn seen(&self) -> Seen {
+        Seen {
+            page: self.id.to_string(),
+            hash: self.hash.clone(),
+            decided: None,
+        }
+    }
+}
+
+/// The rules of a World, by the record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rules {
+    /// The one picked last first.
+    pub held: Vec<HeldRule>,
+    pub loose: Vec<Loose>,
+    /// Every page they ever decided: none of these paths is given to another rule.
+    decided: BTreeSet<String>,
+}
+
+impl Rules {
+    pub fn read(conn: &Connection, world: &Bundle) -> Result<Rules> {
+        Ok(Rules::of(&Decisions::read(conn)?, world))
+    }
+
+    pub fn of(decisions: &Decisions, world: &Bundle) -> Rules {
+        let held: Vec<HeldRule> = (decisions.newest.iter())
+            .filter_map(|path| rule(path, &decisions.pages[path], world))
+            .collect();
+        let known = |w: &Way| held.iter().any(|h| same(&h.way, w));
+        let loose = world.concepts().filter_map(|c| {
+            let way = c.claims()?;
+            let here = held.iter().any(|h| h.id == c.id);
+            (!here && !known(way)).then(|| Loose {
+                id: c.id.clone(),
+                way: way.clone(),
+                hash: content_hash(c.text().as_bytes()),
+            })
+        });
+        let loose = loose.collect();
+        let decided = decisions.newest.iter().cloned().collect();
+        Rules {
+            held,
+            loose,
+            decided,
+        }
+    }
+
+    /// The rule on page `id`.
+    pub fn get(&self, id: &str) -> Option<&HeldRule> {
+        self.held.iter().find(|h| h.id.as_str() == id)
+    }
+
+    /// The path for a rule to come.
+    pub fn next(&self, world: &Bundle) -> ConceptId {
+        world.next_way(|path| self.decided.contains(path))
+    }
+
+    /// What the sovereign has not been asked yet, or not since the page changed: the rules nobody
+    /// picked here, and those whose page reads otherwise than they decided. A page that a change they
+    /// approved is being written to reads otherwise for a moment, and is not asked about.
+    pub fn unasked(&self, conn: &Connection) -> Result<(Vec<&Loose>, Vec<&HeldRule>)> {
+        let picks = ledger::rule_picks(conn)?;
+        let left: Vec<&Seen> = (picks.iter())
+            .filter(|p| p.pick == RulePick::Leave)
+            .map(|p| &p.seen)
+            .collect();
+        let waiting = ledger::waiting(conn)?;
+        let moving = |page: &str| waiting.iter().any(|p| p.unfinished() && p.target == page);
+        let new = |seen: Seen| !left.contains(&&seen) && !moving(&seen.page);
+        let loose = self.loose.iter().filter(|l| new(l.seen())).collect();
+        let held = self.held.iter();
+        let otherwise = held.filter(|h| h.page != Stands::AsDecided && new(h.seen()));
+        Ok((loose, otherwise.collect()))
+    }
+}
+
+/// The same rule, wherever it was said.
+fn same(a: &Way, b: &Way) -> bool {
+    (&a.said, &a.means, &a.when) == (&b.said, &b.means, &b.when)
+}
+
+fn rule(path: &str, decision: &Decision, world: &Bundle) -> Option<HeldRule> {
+    let id = ConceptId::new(path).ok()?;
+    let text = decision.text.clone()?;
+    let way = Concept::parse(&id, &text)?.way?;
+    let now = world.read(path);
+    let page = match now {
+        Some(c) if c.reads_as(&text) => Stands::AsDecided,
+        Some(c) => Stands::Otherwise(c.claims().filter(|w| !same(w, &way)).cloned()),
+        None if world.contains_file(path) => Stands::Otherwise(None),
+        None => Stands::Gone,
+    };
+    // a page that cannot be read is told by the file itself
+    let bytes = match page {
+        Stands::Gone => None,
+        _ => std::fs::read(world.root().join(path)).ok(),
+    };
+    Some(HeldRule {
+        id,
+        way,
+        decided: decision.proposal,
+        text,
+        at: decision.at.clone(),
+        hash: bytes.map_or_else(String::new, |b| content_hash(&b)),
+        page,
+    })
+}

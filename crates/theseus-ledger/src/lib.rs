@@ -42,7 +42,7 @@ pub use images::{
 pub use mode::Start;
 pub use parts::waiting_parts;
 pub use proposals::*;
-pub use rules::{Held, Rule, held_to};
+pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
 pub use talk::CONVERSATION;
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
@@ -50,7 +50,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 20] = [
+const MIGRATIONS: [&str; 21] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -70,6 +70,7 @@ const MIGRATIONS: [&str; 20] = [
     include_str!("schema_v17.sql"),
     include_str!("schema_v18.sql"),
     include_str!("schema_v19.sql"),
+    include_str!("schema_v20.sql"),
     include_str!("schema_v21.sql"),
 ];
 
@@ -266,6 +267,11 @@ impl Ledger {
         }
     }
 
+    /// Its connection, for a function elsewhere that only reads.
+    pub fn reading(&self) -> &Connection {
+        &self.conn
+    }
+
     /// Reads as if `budgets` were in force: those of a configuration that no work has put on
     /// record yet.
     pub fn supposing(mut self, budgets: Budgets) -> Ledger {
@@ -351,6 +357,14 @@ impl Ledger {
             .query_map([], |r| r.get(0).map(ExecutionId))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(ids)
+    }
+
+    /// The last execution of `role` whose script begins with `opening`.
+    pub fn begun_with(&self, role: &str, opening: &str) -> Result<Option<ExecutionId>> {
+        let sql = "SELECT max(id) FROM executions
+                   WHERE role = ?1 AND substr(code, 1, length(?2)) = ?2";
+        let id: Option<i64> = (self.conn).query_row(sql, [role, opening], |r| r.get(0))?;
+        Ok(id.map(ExecutionId))
     }
 
     /// Ends an execution. `status` must be terminal.

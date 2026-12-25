@@ -1069,6 +1069,7 @@ impl Tui {
         if let Some(p) = self.change_shown() {
             self.change_card(&mut out, p, w, s);
         }
+        self.rule_cards(&mut out, w, s);
         for t in self.left_elsewhere() {
             if let Some(task) = self.snap.task(t) {
                 self.block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);

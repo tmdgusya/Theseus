@@ -5,7 +5,7 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use theseus_canon::{Approver, Author, Bundle, Canon, Change, ConceptId, Verifier};
+use theseus_canon::{Approver, Author, Bundle, Canon, Change, Concept, ConceptId, Verifier};
 use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus};
 
 use crate::machine::{Found, Genesis, Plank, World};
@@ -326,6 +326,9 @@ fn prose(text: &str) -> String {
 /// How a vision begins that nobody has put into words yet.
 pub const UNDECIDED: &str = "Not decided yet.";
 
+/// What the page of the first Principle says about it.
+const WINS: &str = "What wins when two good things conflict.";
+
 /// How the line of a World's page begins that says who the project is for.
 const WHO: &str = "Who it is for: ";
 
@@ -339,15 +342,40 @@ pub struct Decided {
 /// Reads back what [`page`] wrote, or what somebody wrote in its place. What nobody has decided
 /// yet is left out.
 pub fn decided(bundle: &Bundle) -> Decided {
-    let Some(world) = bundle.read(WORLD).filter(|c| c.text() != STARTER) else {
-        return Decided::default();
-    };
-    let line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let world = bundle.read(WORLD).filter(|c| c.text() != STARTER);
+    world.map_or_else(Decided::default, told)
+}
+
+fn line(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn told(world: &Concept) -> Decided {
     let vision = world.vision.as_deref().map(line);
     let who = world.body().lines().find_map(|l| l.strip_prefix(WHO));
     Decided {
         vision: vision.filter(|v| !v.is_empty() && !v.starts_with(UNDECIDED)),
         who: who.map(|w| line(&said(w))).filter(|w| !w.is_empty()),
+    }
+}
+
+/// What `c` says is what the sovereign agreed to on the card of the first goal. Only the words
+/// that are told as theirs count, so a page that an earlier Theseus laid out otherwise does too.
+pub(crate) fn agreed(g: &Genesis, c: &Concept) -> bool {
+    let is = |now: Option<&String>, agreed: Option<&str>| now.cloned() == agreed.map(line);
+    match c.id.as_str() {
+        _ if g.agreed.is_none() => false,
+        WORLD => {
+            let now = told(c);
+            is(now.vision.as_ref(), g.why.text()) && is(now.who.as_ref(), g.who.text())
+        }
+        PRINCIPLE => {
+            let rule = g.rule.text().map(line);
+            rule.is_some()
+                && c.title.as_deref().map(line) == rule
+                && c.description.as_deref() == Some(WINS)
+        }
+        _ => false,
     }
 }
 
@@ -372,7 +400,7 @@ fn page(g: &Genesis, p: Plank) -> String {
         Plank::Principle => {
             let rule = g.rule.text().unwrap_or_default();
             format!(
-                "---\ntype: Principle\ntitle: {}\ndescription: What wins when two good things conflict.\nstatus: draft\n{made}\n---\n\n{}\n\nThis wins when two good things conflict.\n",
+                "---\ntype: Principle\ntitle: {}\ndescription: {WINS}\nstatus: draft\n{made}\n---\n\n{}\n\nThis wins when two good things conflict.\n",
                 yaml(rule),
                 prose(rule),
             )

@@ -317,7 +317,6 @@ impl Tui {
         Some(out)
     }
 
-    /// The page being read, over the whole view.
     /// What `work` was split into, each part by name with what it does or waits for.
     fn part_rows(&self, work: TaskId, w: usize, s: Sty) -> Vec<Line<'static>> {
         let parts = self.parts_of(work);
@@ -342,6 +341,7 @@ impl Tui {
         out
     }
 
+    /// The page being read, over the whole view.
     pub(super) fn sheet_view(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
         // over the box, whatever room the views have
         let col = Rect {
@@ -510,6 +510,14 @@ impl Tui {
             Line::from(span(about, s.dim)),
         ];
         let mut rows = Vec::new();
+        if let Some(note) = self.rule_note(c) {
+            rows.extend(
+                wrap(&note, w)
+                    .into_iter()
+                    .map(|l| Line::from(span(l, s.base))),
+            );
+            rows.push(Line::default());
+        }
         if let Some(d) = &c.description {
             rows.extend(md::page(d, w, s));
             rows.push(Line::default());
@@ -523,7 +531,12 @@ impl Tui {
         let reaches = |w: theseus_canon::Why| w.end == theseus_canon::ThreadEnd::Vision;
         if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
             rows.push(Line::from(span("What it is for", s.dim)));
-            rows.extend(why_rows(&why::concept(&self.bundle, id), "  ", w, s));
+            rows.extend(why_rows(
+                &why::concept(&self.bundle, &self.kept.rules, id),
+                "  ",
+                w,
+                s,
+            ));
             rows.push(Line::default());
         }
         let text = concept_text(c, w, s);

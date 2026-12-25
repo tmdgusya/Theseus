@@ -32,6 +32,7 @@ use crate::proposals::{Pick, ProposalSel};
 use crate::questions::Held;
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
 use crate::roster::{Alias, Filter, Model, Provider, Roster};
+use crate::rules::{Kept, OnPage};
 use crate::sea::Sea;
 use crate::session::Session;
 use crate::sheet::{self, Sheets};
@@ -188,6 +189,9 @@ pub(crate) enum Choice {
     NotNow(OfferId),
     /// What can be done with a change to the World.
     Change(ProposalId, Pick),
+    /// What is to become of a page that says a rule they did not decide: that of the rule this
+    /// change made, or (`None`) every rule nobody picked here.
+    Rule(Option<ProposalId>, OnPage),
     /// What a card only shows.
     Look(OfferId),
     /// The card about fonts: do it, or not now.
@@ -218,6 +222,7 @@ impl Choice {
             Choice::Font(_) => (6, 0),
             Choice::AskOther(_) | Choice::Unpictured | Choice::Rework => (7, 0),
             Choice::AllHelp => (8, 0),
+            Choice::Rule(p, _) => (9, p.map_or(0, |p| p.0)),
         }
     }
 
@@ -464,6 +469,8 @@ pub struct Tui {
     /// Petitions answered from this Deck: they stay as receipts until the Deck is left.
     pub(crate) answered: Vec<PetitionId>,
     pub(crate) proposals: ProposalSel,
+    /// The rules the sovereign keeps, and the pages that say otherwise.
+    pub(crate) kept: Kept,
     /// Petitions answered from this screen: the conversation shows how already.
     pub(crate) given: BTreeSet<PetitionId>,
     /// Words that may be an answer, waiting for the sovereign to say so.
@@ -569,6 +576,7 @@ impl Tui {
             answer: None,
             answered: Vec::new(),
             proposals: ProposalSel::default(),
+            kept: Kept::default(),
             given: BTreeSet::new(),
             held: None,
             attached: Attachments::default(),
@@ -860,7 +868,8 @@ impl Tui {
     pub fn refresh(&mut self) {
         self.last_poll = Some(Instant::now());
         let print = fingerprint(&self.world_root);
-        if print != self.world_print {
+        let mut weigh = print != self.world_print;
+        if weigh {
             self.world_print = print;
             self.dirty = true;
             match load(&self.world_root) {
@@ -888,7 +897,9 @@ impl Tui {
         self.dirty |= elsewhere != self.elsewhere;
         self.elsewhere = elsewhere;
         let health = self.reader.health.clone();
-        if let Some(snap) = self.reader.poll()
+        let read = self.reader.poll();
+        weigh |= read.is_some();
+        if let Some(snap) = read
             && snap != self.snap
         {
             if self.loaded {
@@ -921,6 +932,9 @@ impl Tui {
                 self.show(&line);
             }
         }
+        if weigh {
+            self.weigh_rules();
+        }
         self.dirty |= self.look_out();
         self.weigh_cards();
         self.find_planners();
@@ -936,6 +950,7 @@ impl Tui {
                 continue;
             }
             self.hear(news);
+            self.rules_heard();
             self.unread |= self.view != View::Chat;
             self.dirty = true;
         }
@@ -1492,6 +1507,7 @@ impl Tui {
         if let Some(p) = self.change_shown() {
             out.extend([Pick::Open, Pick::Talk].map(|pick| Choice::Change(p.id, pick)));
         }
+        out.extend(self.rule_choices());
         out.extend(self.held_choices().into_iter().map(|(c, _)| c));
         out.extend(self.unseen_choices().into_iter().map(|(c, _)| c));
         out
@@ -1578,6 +1594,7 @@ impl Tui {
             }
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
+            Choice::Rule(of, pick) => return self.pick_rule(of, pick),
             Choice::Changes(t) => return self.show(&format!("/changes {t}")),
             Choice::ShowParts(t) => return self.show_parts(t),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),

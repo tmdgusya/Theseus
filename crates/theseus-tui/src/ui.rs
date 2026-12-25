@@ -15,6 +15,7 @@ pub(crate) mod md;
 mod models;
 mod proposals;
 mod question;
+mod rules;
 mod session;
 mod sheet;
 mod work;

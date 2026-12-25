@@ -139,12 +139,12 @@ fn changed(meta: &Metadata) -> Option<Duration> {
 }
 
 /// Whether what stands in the file is what a recorded call put there: then it is known whose.
-fn known(ledger: &Ledger, name: &str, path: &Path, meta: &Metadata) -> bool {
-    let Ok(Some(put)) = ledger.last_put(name) else {
-        return false;
-    };
+/// `None`: that cannot be told, for the file is long, or what was put there is not kept.
+fn known(ledger: &Ledger, name: &str, path: &Path, meta: &Metadata) -> Option<bool> {
+    let put = ledger.last_put(name).ok()??;
     // a file too long to be kept as text was still written by the call, if it is the same
-    meta.len() <= 64 * TEXT && std::fs::read(path).is_ok_and(|bytes| content_hash(&bytes) == put)
+    let short = meta.len() <= 64 * TEXT;
+    short.then(|| std::fs::read(path).is_ok_and(|bytes| content_hash(&bytes) == put))
 }
 
 /// The files of `folder`. Those git is told to leave out are not looked at.
@@ -213,10 +213,14 @@ impl Before {
                 continue;
             }
             let name = called(folder, entry.path());
-            // stamped before the command began, and a call wrote it just then
-            let millis = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
-            let before = at < began && ledger.put_since(&name, millis).unwrap_or(false);
-            if before || own(&name) || known(ledger, &name, entry.path(), &meta) {
+            // Stamped before the command began, and a call wrote it just then. The clock of the
+            // stamps goes in steps, so the command may have changed it within the same one: where
+            // the text can tell, it does.
+            let before = || {
+                let millis = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
+                at < began && ledger.put_since(&name, millis).unwrap_or(false)
+            };
+            if own(&name) || known(ledger, &name, entry.path(), &meta).unwrap_or_else(before) {
                 continue;
             }
             if ledger.is_own_file(entry.path()) {

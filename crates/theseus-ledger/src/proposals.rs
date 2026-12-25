@@ -157,6 +157,51 @@ impl Proposal {
     }
 }
 
+/// A page as the sovereign last decided it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decided {
+    pub proposal: ProposalId,
+    pub page: String,
+    pub change: Value,
+    /// When they approved it.
+    pub at: String,
+}
+
+/// The last change to each page that the sovereign decided, the newest first. A change that was not
+/// theirs to decide does not count, whatever it did to the page.
+pub fn decided(conn: &Connection) -> Result<Vec<Decided>> {
+    if !has_table(conn, "inscriptions")? {
+        return Ok(Vec::new());
+    }
+    // in the order they were begun, each with the pen: a crash may delay when the end of one is told
+    let mut stmt = conn.prepare(
+        "WITH known AS (
+           SELECT p.id, p.target, p.change, d.at, max(b.id) AS place
+           FROM proposals p JOIN proposal_decisions d ON d.proposal = p.id
+           JOIN inscriptions b ON b.proposal = p.id AND b.state = 'begun'
+           WHERE d.decided_by = 'human'
+             AND EXISTS (SELECT 1 FROM inscriptions WHERE proposal = p.id AND state = 'applied')
+           GROUP BY p.id)
+         SELECT id, target, change, at FROM known k
+         WHERE place = (SELECT max(place) FROM known WHERE target = k.target)
+         ORDER BY place DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let row = (r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?);
+        Ok(row)
+    })?;
+    rows.map(|r| {
+        let (id, page, change, at) = r?;
+        Ok(Decided {
+            proposal: ProposalId(id),
+            page,
+            change: serde_json::from_str(&change)?,
+            at,
+        })
+    })
+    .collect()
+}
+
 const COLUMNS: &str =
     "p.id, p.execution_id, p.seq, p.target, p.change, p.rationale, p.sovereign, p.at,
      p.author, p.base, d.verdict, d.decided_by, d.reason, d.mark, d.at,
@@ -280,6 +325,11 @@ impl Ledger {
             |r| r.get(0),
         )?;
         Ok(ProposalId(id))
+    }
+
+    /// [`decided`].
+    pub fn decided(&self) -> Result<Vec<Decided>> {
+        decided(&self.conn)
     }
 
     /// Every proposal, oldest first.
