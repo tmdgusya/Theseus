@@ -418,7 +418,10 @@ impl Tui {
             }
         };
         if !told.is_empty() {
-            self.written(out, thread(), told, s.base, w, s);
+            match reply {
+                Reply::Given { .. } => self.written(out, thread(), told, s.base, w, s),
+                _ => self.being_written(out, thread(), told, s.base, w, s),
+            }
         }
         if let Some(line) = now {
             self.block(out, thread(), &line, s.dim, w, s);
