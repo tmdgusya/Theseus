@@ -140,6 +140,14 @@ impl Conversation {
         })
     }
 
+    /// What the newest message is about.
+    pub fn about(&self) -> Option<Ref> {
+        self.lines.iter().rev().find_map(|l| match &l.what {
+            What::Said { about, .. } => Some(about.as_ref().map(|(of, _)| *of)),
+            _ => None,
+        })?
+    }
+
     /// Work offered and not decided whose card the talk has moved on from: the newest, which is
     /// shown again beside the box, so that a "yes" typed there still finds its button. Not while
     /// a newer answer has something else to choose.

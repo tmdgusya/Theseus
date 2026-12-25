@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
 use theseus_ledger::{
-    EntryId, ExecutionId, Mode, OfferId, PetitionId, Proposal, ProposalId, Ref, RunId, TaskId,
+    EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId,
 };
 
 use crate::acts::State;
@@ -549,7 +549,7 @@ impl Tui {
             && self.snap.talk.lines.is_empty()
             && self.first_goal.is_none()
             && self.left_elsewhere().is_empty()
-            && self.snap.needs_you() == 0
+            && self.needs_you() == 0
     }
 
     /// What a first message can be.
@@ -1223,26 +1223,6 @@ impl Tui {
         newest.or_else(nearest).unwrap_or(0)
     }
 
-    /// The change to the World that the conversation has a card for: the one just talked over
-    /// while it waits, else the first.
-    pub(crate) fn change_on_card(&self) -> Option<&Proposal> {
-        let about = self
-            .snap
-            .talk
-            .lines
-            .iter()
-            .rev()
-            .find_map(|l| match &l.what {
-                What::Said { about, .. } => Some(about.as_ref().map(|(of, _)| *of)),
-                _ => None,
-            });
-        let talked = match about.flatten() {
-            Some(Ref::Proposal(p)) => self.proposal(p),
-            _ => None,
-        };
-        talked.or(self.snap.proposals.first())
-    }
-
     /// What the conversation lets the sovereign choose now, in the order it stands on the screen:
     /// the work offered and the open cards, then the questions that wait, then the words that came
     /// back: nearest the box last.
@@ -1306,7 +1286,7 @@ impl Tui {
         for p in self.snap.open_petitions() {
             out.extend(self.question_choices(p.id).into_iter().map(|(c, _)| c));
         }
-        if let Some(p) = self.change_on_card() {
+        if let Some(p) = self.change_shown() {
             out.extend([Pick::Open, Pick::Talk].map(|pick| Choice::Change(p.id, pick)));
         }
         out.extend(self.held_choices().into_iter().map(|(c, _)| c));

@@ -508,6 +508,76 @@ fn gone(file: &Path) -> bool {
     state.map_or(true, |s| s.contains(") Z"))
 }
 
+/// The shell is done at once; what it left in the background still writes to its output.
+#[test]
+fn an_abort_and_the_time_limit_reach_what_a_command_left_in_the_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("pid");
+    let code = |o: &str| {
+        let p = pid.display();
+        format!("return await sh('sleep 60 & echo $! > {p}.tmp; mv {p}.tmp {p}; echo started'{o});")
+    };
+    let started = std::time::Instant::now();
+    let mut e = engine(dir.path());
+    let id = launch(&e, &code(""), Origin::Waking);
+    let begun = pid.clone();
+    abort_when(&mut e, move || begun.exists());
+    let RunOutcome::Failed { error, .. } = e.run(id).unwrap() else {
+        panic!("an aborted script does not return");
+    };
+    assert_eq!(error.name, "Aborted");
+    assert!(started.elapsed().as_secs() < 20);
+    soon_gone(&pid);
+
+    let mut e = engine(dir.path());
+    let id = launch(&e, &code(", { timeout: 1000 }"), Origin::Waking);
+    let RunOutcome::Done { completion, .. } = e.run(id).unwrap() else {
+        panic!("it returns what there was");
+    };
+    let Completion::Return(got) = completion else {
+        panic!("it returns");
+    };
+    assert_eq!(got["timedOut"], true, "{got}");
+    assert_eq!(got["stdout"], "started\n", "{got}");
+    assert!(started.elapsed().as_secs() < 40);
+    soon_gone(&pid);
+}
+
+/// A server left running for the next script serves until its run is over, and no longer.
+#[test]
+fn what_a_command_leaves_running_ends_with_its_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("pid");
+    let mut e = engine(dir.path());
+    let p = pid.display();
+    // SIGTERM to the whole group is a common way to clean up, and must not free the rest
+    let code = format!(
+        "await sh('trap \"\" TERM; sleep 60 >/dev/null 2>&1 & echo $! > {p}; kill -TERM 0'); return 1;"
+    );
+    let id = launch(&e, &code, Origin::Waking);
+    let started = std::time::Instant::now();
+    assert!(matches!(e.run(id).unwrap(), RunOutcome::Done { .. }));
+    assert!(started.elapsed().as_secs() < 20, "nobody waits for it");
+    assert!(!gone(&pid), "the next script may use it");
+    let id = launch(
+        &e,
+        "return (await sh('echo alone')).stdout;",
+        Origin::Waking,
+    );
+    assert!(matches!(e.run(id).unwrap(), RunOutcome::Done { .. }));
+    assert!(!gone(&pid));
+    drop(e);
+    soon_gone(&pid);
+}
+
+fn soon_gone(file: &Path) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !gone(file) {
+        assert!(std::time::Instant::now() < until, "still there after 10s");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// This test runs itself in a second process, which is killed outright.
 #[test]
 fn a_command_does_not_outlive_the_theseus_that_ran_it() {

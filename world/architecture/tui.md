@@ -63,7 +63,7 @@ Mock-up: [docs/tui-chat.html](../../docs/tui-chat.html)
 
 A person who opens Theseus must see at once that they can talk to it.
 
-- **There are no modes.** Letters always go to the box, on every view and from the first key, even while the opening plays. Views move with keys that type nothing: arrows, `Enter`, `Tab`, `F1` to `F5`, `Esc` back to the conversation. `Alt+Enter` starts a new line; pasted text keeps its lines and is never sent by itself. `Ctrl+C` with unsent words asks once.
+- **There are no modes.** Letters always go to the box, on every view and from the first key, even while the opening plays. Views move with keys that type nothing: arrows, `Enter`, `Tab`, `F1` to `F5`, `Esc` back to the conversation. `Alt+Enter` starts a new line; pasted text keeps its lines and is never sent by itself. `Esc` clears the box, and `↑` right after it brings the words back. `Ctrl+C` with unsent words asks once.
 - **The box is the brightest object.** It has the only heavy frame and says "Talk to Theseus". The scene above it is dimmed.
 - **Ariadne's thread ends in the box.** It leaves the ship, runs once to the corner of the box (1.4 seconds), and goes on down the margin of the conversation. Intent begins with the user, so the user holds that end. It is red on the opening screen, where the first message is what to do next, and dim once the talk is under way.
 - **Theseus speaks first**, says what a message does, and offers three examples. When a Petition is open, it says so there instead.
@@ -74,9 +74,10 @@ Until a model is connected, Theseus says that instead, once and as the thing to 
 The conversation is read from the Ledger, so it is there again when the bridge is reopened. How it works is in [Conversation](conversation.md). On the screen:
 
 - An answer shows as it is given. The oars beside it row while Theseus thinks or looks something up, and `Esc` stops it. A stopped or cut answer keeps its words, marked unfinished; the model is never given them as an answer. When another window answers, the bridge names it.
-- Work Theseus offers is a card (`◇`) with what it serves and two choices, "Start it" and "Not yet". `←→` picks one and `Enter` does it. Nothing is picked at first, so a stray `Enter` starts nothing. A started card shows its crew at work, a plank for each step (`█` finished, `▒` under way), and the result comes back below it. `/task` work and the first goal stand in the conversation in the same way, from start to result.
+- **Choosing works one way on every card**, in the talk and in Work. Nothing is picked at first, so a stray `Enter` decides nothing. `←→` picks, and from then on `↑↓` moves in the card too, until `Esc` leaves it. In the talk the arrows begin at the card the newest answer put up or was about; one that is red has `F3` as well.
+- Work Theseus offers is a card (`◇`) with what it serves and two choices, "Start it" and "Not yet". A started card shows its crew at work, a plank for each step (`█` finished, `▒` under way), and the result comes back below it. `/task` work and the first goal stand in the conversation in the same way, from start to result.
 - A Petition that waits is a card too: pick one of its own answers, write another, or talk it over, which leaves it open. A picked answer is final; one you write is shown once more before it is sent.
-- A change to the World that waits is a card as well. "Read it" opens it in Work with its diff.
+- A change to the World that waits is a card as well: the one the newest message is about, else the first. "Read it" opens it in Work.
 - Everything here can also be asked for in plain words: Theseus offers it on a card, and only a pick does it. What only shows something opens by itself, and `Esc` goes back.
 
 ### How much Theseus does by itself
@@ -86,6 +87,8 @@ The name of the mode (ask, pilot, auto, yolo) is always on the box, in its own c
 ### Connecting a model
 
 - **The box says which models `deep` and `fast` are**, or the one `--model` names, on its lower edge, on every view: dim when all is well, red with the reason in two or three words when one cannot be called.
+- **The first model is asked for by its provider**, and takes both jobs. `deep` and `fast` are named only where that model is picked, and `/models` can give each its own afterwards.
+- **A provider on this machine is ready only while it answers.** The desk knocks at it every three seconds, on a thread of its own, so the screen never waits.
 - **`/models` borrows the box**, and says there what `deep` and `fast` are for. The steps (alias, provider, key or sign-in, model) take the place of the conversation, with the rows to pick from right above the box, and what a step asks for is typed in the box: a filter, a setting, a key shown as dots. `Enter` picks, `Esc` steps back, `Tab` keys a provider anew. `F1` to `F5` leave at once, and `Ctrl+C` and `Ctrl+T` do what they always do.
 - **What was half typed waits.** `/models` may stand behind a message, as after one that was refused: the message is in the box again when the flow is over. Right behind a word, `/models` may be the end of a path, so it counts there only while Theseus cannot answer.
 - **A pasted key goes into the line that asks for it, or nowhere.** It never reaches the conversation or the Ledger.
@@ -105,8 +108,8 @@ The name of the mode (ask, pilot, auto, yolo) is always on the box, in its own c
 
 ## Interaction
 
-- **Petition** (⚑): a request from Theseus for the user's decision, answered in the talk or in Work: `←→` picks and `Enter` decides. In the talk nothing is picked at first, and in Work the first choice only shows why it was asked, so a stray `Enter` decides nothing. Everywhere in the TUI a Petition waiting on the user reads "needs you".
-- **Proposal review**: a change that waits is read in Work as a diff. Approve or Reject with one pick, and say why if you like. Theseus can open a change but never decides one, in any mode. The approval is recorded in the Ledger and as `Approved-by: human` in the commit; it does not verify the concept, which [`Canon.tla`](../../spec/Canon.tla) does not allow.
+- **Petition** (⚑): a request from Theseus for the user's decision, answered in the talk or in Work: `←→` picks and `Enter` decides, and the same presses pick the same answer in both. In Work, `Enter` with nothing picked shows why it was asked. Everywhere in the TUI a Petition waiting on the user reads "needs you".
+- **Proposal review**: a change that waits is read in Work: its title and text first, line by line, then its header. While it is read, `↑↓` scrolls it. Approve takes one pick. A rejection, with a reason or without, is shown once more before it is sent, because it is final. Theseus can open a change but never decides one, in any mode. The approval is recorded in the Ledger and as `Approved-by: human` in the commit; it does not verify the concept, which [`Canon.tla`](../../spec/Canon.tla) does not allow.
 - **Slash commands**: the list is under [Status](#status-build). `/reindex` is planned.
 - The user may edit the Canon directly in an editor. Theseus detects the change in the Sense step and takes it in.
 

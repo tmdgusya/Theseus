@@ -25,6 +25,7 @@ pub struct Call<'a> {
     pub aborted: &'a dyn Fn() -> bool,
     /// The folder relative paths are in, when it is not this process's own.
     pub dir: Option<&'a Path>,
+    pub(crate) background: &'a effects::Background,
 }
 
 pub type Handler = fn(&Call<'_>, &[Value]) -> Result<Value, ScriptError>;

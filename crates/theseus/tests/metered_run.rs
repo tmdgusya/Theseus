@@ -52,6 +52,7 @@ fn fixture() -> tempfile::TempDir {
 
 fn theseus(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_theseus"))
+        .env_remove("THESEUS_UNDER")
         .args(args)
         .args(["--db", "ledger.db"])
         .current_dir(dir)

@@ -29,6 +29,11 @@ pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
 pub use theseus_script as script;
 
+/// Set for every command a script runs with `sh`, to the execution that ran it. Under it `theseus`
+/// refuses what only the sovereign decides. It stops accidents and plain attempts: a command can
+/// take the variable away, and nothing here is a sandbox.
+pub const UNDER: &str = "THESEUS_UNDER";
+
 use registry::{Call, HostFn, Kind, lookup};
 
 /// What a journaled call produced. Stored in `journal.result` and replayed verbatim.
@@ -192,6 +197,8 @@ pub struct Engine {
     /// every call and during long ones: from then on no call starts.
     pub aborted: Aborted,
     subscribers: Vec<Subscriber>,
+    /// Ends with the engine, and so with the run it works for.
+    background: effects::Background,
 }
 
 pub type Aborted = Box<dyn Fn() -> bool>;
@@ -209,6 +216,7 @@ impl Engine {
             author: ProposalAuthor::Crew,
             aborted: Box::new(|| false),
             subscribers: Vec::new(),
+            background: effects::Background::default(),
         }
     }
 
@@ -290,6 +298,7 @@ impl Engine {
             aborted: self.aborted.as_ref(),
             dir,
             subscribers: &mut self.subscribers,
+            background: &self.background,
             execution,
             seq: 0,
             stop: None,
@@ -532,6 +541,7 @@ struct Pass<'e> {
     aborted: &'e dyn Fn() -> bool,
     dir: Option<PathBuf>,
     subscribers: &'e mut Vec<Subscriber>,
+    background: &'e effects::Background,
     execution: Execution,
     seq: Seq,
     stop: Option<Stop>,
@@ -799,6 +809,7 @@ impl Pass<'_> {
             author: self.author,
             aborted: self.aborted,
             dir: self.dir.as_deref(),
+            background: self.background,
         };
         let result = match handler(&call, args) {
             Ok(v) => CallResult::Ok(v),

@@ -25,7 +25,7 @@ use theseus_dream::spec::Mode;
 use theseus_dream::{Allowance, DreamConfig, DreamKeeper, KeeperHandle, Mind, Order, Stepped};
 use theseus_fantasy::Practice;
 use theseus_host::canon::Canon;
-use theseus_host::ledger::{Ledger, PlankSet};
+use theseus_host::ledger::{Ledger, PlankSet, kept};
 use theseus_improve::{ExamSet, Repo, ScriptExaminee, Shipyard, Store};
 use theseus_night::{Auditor, RoleAuditor, Shipwright, install};
 use theseus_tui::Reply;
@@ -56,10 +56,15 @@ pub struct Helm {
 
 /// Who keeps the ship, from outside: `None` when nobody does.
 pub fn holder(db: &Path) -> Result<Option<String>, String> {
-    match take(db, "")? {
-        Ok(_) => Ok(None),
-        Err(holder) => Ok(Some(holder)),
+    // looking takes nothing and makes no lock file where nobody ever kept the ship
+    if !kept(db) {
+        return Ok(None);
     }
+    let said = std::fs::read_to_string(lock_path(db)).unwrap_or_default();
+    Ok(Some(match said.is_empty() {
+        true => "another process".into(),
+        false => said,
+    }))
 }
 
 fn lock_path(db: &Path) -> PathBuf {
@@ -442,10 +447,12 @@ fn elsewhere(ship: &Ship, order: Order, holder: &str) -> Result<String, String> 
 pub fn told(ship: &Ship) -> Result<String, String> {
     let e = |e: theseus_dream::DreamError| e.to_string();
     let config = dream_config(&ship.config)?;
-    let keeper = DreamKeeper::open(&ship.db, &ship.world, config.clone(), Utc::now()).map_err(e)?;
-    let clock = keeper.handle().clock();
+    let ledger = Ledger::open_existing(&ship.db)
+        .map_err(|e| e.to_string())?
+        .ok_or("nothing has been started here yet")?;
+    let clock = theseus_dream::clock(&ship.db, &config, Utc::now()).map_err(e)?;
     let v = &clock.vars;
-    let ledger = Ledger::open(&ship.db).map_err(|e| e.to_string())?;
+    let store = theseus_dream::Store::open_read_only(&ship.db).map_err(e)?;
     let mut out = Vec::new();
     if v.off {
         out.push("Dreaming is off. /dream on turns it on.".into());
@@ -468,7 +475,9 @@ pub fn told(ship: &Ship) -> Result<String, String> {
                 .format("%Y-%m-%d %H:%M")
         )),
     }
-    if let Some(last) = keeper.store().records().map_err(e)?.pop() {
+    if let Some(store) = store
+        && let Some(last) = store.records().map_err(e)?.pop()
+    {
         let at = theseus_tui::when::moment(&last.woke_at);
         out.push(match last.digested.len() {
             1 => format!("The last time was {at}, over 1 step of work."),
@@ -495,16 +504,17 @@ pub fn told(ship: &Ship) -> Result<String, String> {
 }
 
 /// `theseus dream status`: who keeps the ship, the scheduler as the records leave it, what the
-/// day's dreams may still spend, and the last dream.
-pub fn status(ship: &Ship) -> Result<String, String> {
+/// day's dreams may still spend, and the last dream. It only reads.
+pub fn status(ledger: Ledger, db: &Path, config: &Config) -> Result<String, String> {
     let e = |e: theseus_dream::DreamError| e.to_string();
-    let config = dream_config(&ship.config)?;
-    let keeper = DreamKeeper::open(&ship.db, &ship.world, config.clone(), Utc::now()).map_err(e)?;
-    let clock = keeper.handle().clock();
+    let budgets = crate::budget::Limits::read(config)?.budgets;
+    let config = dream_config(config)?;
+    let clock = theseus_dream::clock(db, &config, Utc::now()).map_err(e)?;
     let (v, k) = (&clock.vars, &clock.constants);
-    let ledger = Ledger::open(&ship.db).map_err(|e| e.to_string())?;
+    let ledger = ledger.supposing(budgets);
+    let store = theseus_dream::Store::open_read_only(db).map_err(e)?;
     let mut out = Vec::new();
-    out.push(match holder(&ship.db)? {
+    out.push(match holder(db)? {
         Some(h) => format!("keeper    {h}"),
         None => "keeper    none: theseus tui or theseus watch keeps the ship; theseus dream now sleeps once".into(),
     });
@@ -545,8 +555,10 @@ pub fn status(ship: &Ship) -> Result<String, String> {
         "budget    {}",
         crate::budget::dreams(&a, config.budget_share)
     ));
-    if let Some(last) = keeper.store().records().map_err(e)?.pop() {
-        let applied = if keeper.store().staged().map_err(e)? == Some(last.run) {
+    if let Some(store) = store
+        && let Some(last) = store.records().map_err(e)?.pop()
+    {
+        let applied = if store.staged().map_err(e)? == Some(last.run) {
             "waits to be applied once nobody sails"
         } else {
             "applied"
