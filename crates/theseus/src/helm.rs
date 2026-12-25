@@ -1387,6 +1387,11 @@ impl Bridge for Helm {
 
     fn trace(&mut self, target: &str) -> Option<Reply> {
         if let Some(id) = crate::pictures::target(target) {
+            if !self.ctx.setup.db.exists() {
+                return Some(Err(format!(
+                    "nothing was said here yet, so there is no {id} here"
+                )));
+            }
             let ledger = self.ctx.ledger();
             return Some(ledger.and_then(|l| crate::pictures::why(&l, id).map_err(text)));
         }

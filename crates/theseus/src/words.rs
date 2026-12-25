@@ -31,6 +31,7 @@ pub fn error(e: impl std::fmt::Display) -> String {
         Some(id) if id.starts_with("petition/") => {
             format!("there is no {id}; Work shows the questions that wait for you")
         }
+        Some(id) if id.starts_with("picture/") => format!("there is no {id} here"),
         Some(id) if id.starts_with("task/") => format!("there is no {id}; Work shows them all"),
         _ => said,
     }
