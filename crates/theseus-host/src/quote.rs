@@ -190,7 +190,16 @@ fn joins(before: Option<char>, mark: char, after: Option<char>) -> bool {
     };
     let both = |is: fn(char) -> bool| is(before) && is(after);
     both(char::is_numeric) && !mark.is_whitespace()
-        || both(char::is_alphanumeric) && "'\u{2019}-_.".contains(mark)
+        || both(char::is_alphanumeric) && ("'-_.".contains(mark) || u32::from(mark) == CURLY)
+}
+
+/// The curly apostrophe. It and the signs of money are looked for by number: they are never printed
+/// from here, so no font has to have them.
+const CURLY: u32 = 0x2019;
+
+/// Signs of money besides the dollar's.
+fn money(c: char) -> bool {
+    matches!(u32::from(c), 0xa2..=0xa5 | 0x20a0..=0x20cf)
 }
 
 /// Scripts written without spaces between words. The passage goes out to the next space there.
@@ -204,7 +213,7 @@ fn numbers(text: &str, from: usize, to: usize) -> Vec<&str> {
     let (mut found, mut at) = (Vec::new(), from);
     while let Some(n) = text[at..to].find(char::is_numeric) {
         let digit = at + n;
-        let sign = |c: char| "-+$\u{20ac}\u{a3}\u{a5}\u{20a9}<>=~^#.".contains(c);
+        let sign = |c: char| "-+$<>=~^#.".contains(c) || money(c);
         let start = text[..digit].trim_end_matches(sign).len();
         let mut end = digit;
         while let Some(c) = text[end..].chars().next() {
