@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::io::{Read, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -24,7 +24,7 @@ const SLEEP_CAP: Duration = Duration::from_secs(600);
 const RANDOM_BYTES_CAP: usize = 65_536;
 const LOG_KINDS: [&str; 5] = ["position", "event", "decision", "weather", "note"];
 
-fn type_error(message: impl Into<String>) -> ScriptError {
+pub(crate) fn type_error(message: impl Into<String>) -> ScriptError {
     ScriptError::new("TypeError", message)
 }
 
@@ -36,7 +36,7 @@ fn io_error(path: &str, e: std::io::Error) -> ScriptError {
     ScriptError::new("IoError", format!("{path}: {e}"))
 }
 
-fn str_arg<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a str, ScriptError> {
+pub(crate) fn str_arg<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a str, ScriptError> {
     args.get(i)
         .and_then(Value::as_str)
         .ok_or_else(|| type_error(format!("{what} must be a string")))
@@ -71,31 +71,6 @@ pub fn fs_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     std::fs::read_to_string(at(call, path))
         .map(Value::String)
         .map_err(|e| io_error(path, e))
-}
-
-pub fn fs_list(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
-    let pattern = str_arg(args, 0, "fs.list(glob)")?;
-    let whole = match call.dir {
-        Some(dir) if !Path::new(pattern).is_absolute() => {
-            format!(
-                "{}/{pattern}",
-                glob::Pattern::escape(&dir.to_string_lossy())
-            )
-        }
-        _ => pattern.to_owned(),
-    };
-    let paths = glob::glob(&whole).map_err(|e| type_error(format!("bad glob {pattern:?}: {e}")))?;
-    let mut found: Vec<String> = paths
-        .filter_map(Result::ok)
-        .map(|p| {
-            // named as they would be there
-            let near = call.dir.filter(|_| whole != pattern);
-            let shown = near.and_then(|dir| p.strip_prefix(dir).ok()).unwrap_or(&p);
-            shown.to_string_lossy().into_owned()
-        })
-        .collect();
-    found.sort();
-    Ok(json!(found))
 }
 
 pub fn fs_write(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
