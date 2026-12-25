@@ -257,12 +257,14 @@ impl Tui {
         let last = sheet.rows.saturating_sub(sheet.height);
         // a list keeps its cursor on screen; a text stays where it was scrolled to
         if let Some(at) = rows.iter().position(|(_, m)| *m) {
-            let low = (at + 1).saturating_sub(sheet.height);
+            let low = (at + 2).saturating_sub(sheet.height);
             sheet.top = sheet.top.clamp(low, at.max(low));
         }
         sheet.top = sheet.top.min(last);
         let from = sheet.top;
-        for (i, (line, marked)) in rows.iter().skip(from).take(sheet.height).enumerate() {
+        // the last row says how much is left, and is text again at the end
+        let shown = sheet.height - usize::from(from < last && sheet.height > 1);
+        for (i, (line, marked)) in rows.iter().skip(from).take(shown).enumerate() {
             put(buf, under, i as u16, line);
             if *marked {
                 let row = Rect {
@@ -274,7 +276,8 @@ impl Tui {
             }
         }
         if from < last {
-            let more = Line::from(span(format!(" ↓ {} more ", last - from), s.dim));
+            let more = rows.len() - from - shown;
+            let more = Line::from(span(format!(" ↓ {more} more "), s.dim));
             let mw = more.width() as u16;
             let x = area.x + area.width.saturating_sub(mw + 1);
             buf.set_line(x, area.y + area.height - 1, &more, mw);

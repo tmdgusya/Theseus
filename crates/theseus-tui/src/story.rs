@@ -22,6 +22,9 @@ const GOING: &str = "█ ";
 const CHANGED: &str = "± ";
 const SERVES: &str = "◀ ";
 
+const UNFINISHED: &str = "The work is not finished";
+const WAITS: &str = "It waits for your answer";
+
 /// Longest a quote gets.
 const QUOTE: usize = 160;
 /// Most questions told; the records have the rest.
@@ -84,10 +87,15 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
         questions(conn, task.id, &mut out);
     }
     changes(conn, task.id, step, &mut out);
+    // while it waits for you, that is how it stands: said once, with the question
+    let waits = out.iter().any(|(_, t)| t == WAITS);
     let end = (!is_conversation(conn, task.id))
         .then(|| ending(conn, task))
-        .flatten();
-    if let Some(e) = step {
+        .flatten()
+        .filter(|(_, text)| !(waits && text == UNFINISHED));
+    if let Some(e) = step
+        && !(waits && reader::waits(conn, e.id))
+    {
         let (glyph, mut text) = this_step(conn, e);
         // the step that ended the work gave the work's own report: once is enough
         if let Some((head, report)) = text.split_once(": ")
@@ -202,7 +210,7 @@ fn questions(conn: &Connection, task: TaskId, out: &mut Vec<Told>) {
         out.push((THESEUS, format!("You were asked: “{question}”")));
         out.push(match answer {
             Some(a) => (YOU, format!("You answered: “{}”", short(a, QUOTE))),
-            None => (GOING, "It waits for your answer".into()),
+            None => (GOING, WAITS.into()),
         });
     }
 }
@@ -285,7 +293,7 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
     let tail = report.map_or_else(String::new, |r| format!(": {r}"));
     Some(match task.status {
         TaskStatus::Proposed => return None,
-        TaskStatus::Active => (GOING, format!("The work is not finished{tail}")),
+        TaskStatus::Active => (GOING, format!("{UNFINISHED}{tail}")),
         TaskStatus::Done => (ENDED, format!("The work is done{tail}")),
         TaskStatus::Partial => (ENDED, format!("The work is done in part{tail}")),
         TaskStatus::Blocked => (FAILED, format!("The work is blocked{tail}")),

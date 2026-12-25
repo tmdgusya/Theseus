@@ -149,6 +149,8 @@ impl Git {
                             self.changes = commits
                                 .list
                                 .into_iter()
+                                // a merge has nothing of its own: what it brought is here
+                                .filter(|commit| !commit.paths.is_empty())
                                 .filter_map(|commit| {
                                     let at = commit.utc()?;
                                     Some(Change { at, commit })

@@ -1904,7 +1904,7 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
         .park(step, 1, "May I relabel old ones?", None)
         .unwrap();
     h.tui.refresh();
-    assert!(told(&h.screen()).contains("█ It waits for your answer █ The work is not finished"));
+    assert!(told(&h.screen()).contains("█ It waits for your answer ◀ It serves"));
     talk.l
         .answer(
             asked,
