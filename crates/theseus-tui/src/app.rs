@@ -38,7 +38,7 @@ use crate::proposals::{Pick, ProposalSel};
 use crate::questions::Held;
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
 use crate::roster::{Alias, Filter, Model, Provider, Roster};
-use crate::rules::{Kept, OnPage};
+use crate::rules::{Kept, OnPage, Shown};
 use crate::sea::Sea;
 use crate::session::Session;
 use crate::sheet::{self, Sheets};
@@ -205,9 +205,8 @@ pub(crate) enum Choice {
     NotNow(OfferId),
     /// What can be done with a change to the World.
     Change(ProposalId, Pick),
-    /// What is to become of a page that says a rule they did not decide: that of the rule this
-    /// change made, or (`None`) every rule nobody picked here.
-    Rule(Option<ProposalId>, OnPage),
+    /// What is to become of the pages that a card about rules shows, as it showed them.
+    Rule(Shown, OnPage),
     /// What a card only shows.
     Look(OfferId),
     /// The card about fonts: do it, or not now.
@@ -238,7 +237,7 @@ impl Choice {
             Choice::Font(_) => (6, 0),
             Choice::AskOther(_) | Choice::Unpictured | Choice::Rework => (7, 0),
             Choice::AllHelp => (8, 0),
-            Choice::Rule(p, _) => (9, p.map_or(0, |p| p.0)),
+            Choice::Rule(shown, _) => (9, shown.of.map_or(0, |p| p.0)),
         }
     }
 
@@ -1967,7 +1966,7 @@ impl Tui {
             Choice::TalkOver(t) => return self.open_from_the_talk(t),
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
-            Choice::Rule(of, pick) => return self.pick_rule(of, pick),
+            Choice::Rule(shown, pick) => return self.pick_rule(shown, pick),
             Choice::Changes(t) => return self.show(&format!("/changes {t}")),
             Choice::ShowParts(t) => return self.open_from_the_talk(t),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),

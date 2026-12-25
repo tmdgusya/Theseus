@@ -322,6 +322,17 @@ pub enum Error {
     Uncommitted(ConceptId),
     #[error("{0} has changes that are not committed; commit or undo them first")]
     Dirty(ConceptId),
+    #[error("{0} has text staged in git that its file does not have; commit or unstage it first")]
+    Staged(ConceptId),
+    /// `why` stopped a change, and somebody had written on the page meanwhile.
+    #[error(
+        "{why}. Meanwhile {id} was written over, by a commit hook or by somebody. Git keeps that text: git cat-file -p {blob}"
+    )]
+    Meanwhile {
+        id: ConceptId,
+        blob: String,
+        why: Box<Error>,
+    },
     #[error("another Theseus is writing to this World right now")]
     PenHeld,
     #[error("{0} has no `status: draft` or `status: stable` to verify")]
@@ -988,10 +999,56 @@ impl Canon {
         }
     }
 
-    /// Puts `id` back to what git has, or away when git has no such file: it was written for an
-    /// inscription that never got its commit. The caller holds the pen and knows whose writing
-    /// it is.
+    /// Canon.tla `KeepFound`: commits `id` by itself, as it stands on disk, if git does not have it
+    /// so. Then whatever is written there next loses nothing of what somebody wrote by hand. The
+    /// commit says that nobody approved it. A page that was only taken away comes back as git has
+    /// it. `None`: git had all there is. The caller holds the pen.
+    pub fn keep_found(&mut self, id: &ConceptId) -> Result<Option<String>, Error> {
+        let path = id.as_str();
+        let root = self.root().to_path_buf();
+        let status = git(&root, &["status", "--porcelain", "--ignored", "--", path])?;
+        if status.is_empty() {
+            return Ok(None);
+        }
+        self.require_unstaged(id)?;
+        let there = fs::symlink_metadata(root.join(path));
+        if there.is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            git(&root, &["reset", "--quiet", "--", path])?;
+            git(&root, &["checkout", "--quiet", "--", path])?;
+            self.bundle = Bundle::load(&root)?;
+            return Ok(None);
+        }
+        let message = format!(
+            "canon: keep {id}\n\nIt was written by hand and not committed, and goes in here as it was found.\nNobody has approved it or vouched for it.\n"
+        );
+        let kept = commit_paths(&root, &[path], &message, self.commit_limit);
+        if kept.is_err() {
+            let _ = git(&root, &["reset", "--quiet", "--", path]);
+        }
+        self.bundle = Bundle::load(&root)?;
+        kept.map(Some)
+    }
+
+    /// Refuses if text of `id` is in git's index alone: neither a commit nor the file has it, so
+    /// writing the page would lose it.
+    fn require_unstaged(&self, id: &ConceptId) -> Result<(), Error> {
+        let status = git(self.root(), &["status", "--porcelain", "--", id.as_str()])?;
+        let apart = |l: &str| {
+            let mut stands = l.chars();
+            let (index, file) = (stands.next(), stands.next());
+            !matches!(index, Some(' ' | '?' | '!' | 'D')) && file != Some(' ')
+        };
+        match status.lines().any(apart) {
+            true => Err(Error::Staged(id.clone())),
+            false => Ok(()),
+        }
+    }
+
+    /// Puts `id` back to what git has, or away when git has no such file. Only for a page that
+    /// Theseus wrote itself, for an inscription that never got its commit: what is on disk is lost.
+    /// Somebody else's writing is for [`Canon::keep_found`]. The caller holds the pen.
     pub fn put_back(&self, id: &ConceptId) -> Result<(), Error> {
+        self.require_unstaged(id)?;
         let path = id.as_str();
         git(self.root(), &["reset", "--quiet", "--", path])?;
         if git(self.root(), &["ls-files", "--", path])?.is_empty() {
@@ -1004,13 +1061,16 @@ impl Canon {
 
     /// Canon.tla `PutBack`: makes `id` read again as the sovereign decided it in `record`, whatever
     /// somebody wrote there since, and commits that. `decided` is what they approved and `at` when,
-    /// so it says that they verified it, as it did. The caller has their pick, and holds the pen.
+    /// so it says that they verified it, as it did. `mark` goes into the commit, as in
+    /// [`Canon::inscribe_marked`]. What git does not have is not written over: that is for
+    /// [`Canon::keep_found`] first. The caller has their pick, and holds the pen.
     pub fn put_right(
         &mut self,
         id: &ConceptId,
         decided: &str,
         at: &str,
         record: &str,
+        mark: Option<&str>,
     ) -> Result<String, Error> {
         let current = Bundle::load(self.root())?;
         let by = Verifier::Human("owner".into());
@@ -1024,8 +1084,12 @@ impl Canon {
             note: &format!(" — it reads again as decided in {record}"),
         };
         let writes = vec![(id.clone(), text), log_write(&current, &entry)];
-        self.require_clean(&writes[1].0)?;
-        let message = format!("canon: restore {id}\n\nIt reads again as decided in {record}.\n");
+        for (id, _) in &writes {
+            self.require_clean(id)?;
+        }
+        let mark = mark.map_or_else(String::new, |m| format!("\n{MARK}: {m}\n"));
+        let message =
+            format!("canon: restore {id}\n\nIt reads again as decided in {record}.\n{mark}");
         // a page that cannot be read goes out of the way first, and comes back if this fails
         let path = self.root().join(id.as_str());
         let broken = current.contains_file(id.as_str()) && current.markdown(id.as_str()).is_none();
@@ -1045,7 +1109,8 @@ impl Canon {
     }
 
     /// Writes `writes`, then commits them together. On failure the files this call wrote go back
-    /// to how they were, so no change sits on disk without its commit.
+    /// to how they were, so no change sits on disk without its commit. What somebody wrote there
+    /// meanwhile is kept in git, and the error says where.
     fn write_and_commit(
         &mut self,
         current: &Bundle,
@@ -1066,16 +1131,29 @@ impl Canon {
         }
         let mut written = Vec::new();
         let limit = self.commit_limit;
-        let result = commit(&root, current, &writes, &mut written, message, limit);
+        let mut result = commit(&root, current, &writes, &mut written, message, limit);
         if result.is_err() && !written.is_empty() {
-            for id in &written {
+            for (id, text) in &written {
                 let path = root.join(id.as_str());
+                match aside(&root, id, text) {
+                    Ok(None) => {}
+                    Ok(Some(blob)) => {
+                        let id = (*id).clone();
+                        result = result.map_err(|why| Error::Meanwhile {
+                            id,
+                            blob,
+                            why: Box::new(why),
+                        });
+                    }
+                    // it stays where it is, then
+                    Err(_) => continue,
+                }
                 let _ = match current.markdown(id.as_str()) {
                     Some(old) => write_atomic(&path, old),
                     None => fs::remove_file(&path),
                 };
             }
-            let paths: Vec<&str> = written.iter().map(|id| id.as_str()).collect();
+            let paths: Vec<&str> = written.iter().map(|(id, _)| id.as_str()).collect();
             let _ = git(&root, &[&["reset", "--quiet", "--"][..], &paths].concat());
         }
         self.bundle = Bundle::load(&root)?;
@@ -1129,21 +1207,42 @@ fn log_write(current: &Bundle, entry: &Entry<'_>) -> (ConceptId, String) {
     (log, text)
 }
 
+/// Puts what is in the file `id` into git under a name of its own, unless it is `ours`: a hook may
+/// run for minutes, and whoever wrote there in that time did it over our text. The object it is.
+fn aside(root: &Path, id: &ConceptId, ours: &str) -> Result<Option<String>, Error> {
+    match fs::read(root.join(id.as_str())) {
+        Ok(found) if found == ours.as_bytes() => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        found => found?,
+    };
+    let args = ["hash-object", "-w", "--no-filters", "--", id.as_str()];
+    let blob = git(root, &args)?.trim().to_owned();
+    // without a name git would throw it away one day
+    let name = format!("refs/theseus/found/{blob}");
+    git(root, &["update-ref", &name, &blob])?;
+    Ok(Some(blob))
+}
+
 /// Writes each file, then commits them all. A file `current` does not have is created only if it
 /// is still absent, so a concurrent writer that got there first fails this call with
-/// [`Error::Exists`] instead of being overwritten. `written` collects what this call changed on
-/// disk, for the caller to undo on failure.
+/// [`Error::Exists`] instead of being overwritten, and one that wrote over a file with
+/// [`Error::Conflict`]. `written` collects what this call changed on disk, for the caller to undo
+/// on failure.
 fn commit<'a>(
     root: &Path,
     current: &Bundle,
     writes: &'a [(ConceptId, String)],
-    written: &mut Vec<&'a ConceptId>,
+    written: &mut Vec<&'a (ConceptId, String)>,
     message: &str,
     limit: Duration,
 ) -> Result<String, Error> {
-    for (id, text) in writes {
+    for write in writes {
+        let (id, text) = write;
         let path = root.join(id.as_str());
-        if current.contains_file(id.as_str()) {
+        if let Some(known) = current.markdown(id.as_str()) {
+            if fs::read(&path)? != known.as_bytes() {
+                return Err(Error::Conflict(id.clone()));
+            }
             write_atomic(&path, text)?;
         } else if let Err(e) = write_new(&path, text) {
             return Err(if e.kind() == io::ErrorKind::AlreadyExists {
@@ -1152,11 +1251,21 @@ fn commit<'a>(
                 e.into()
             });
         }
-        written.push(id);
+        written.push(write);
     }
     let paths: Vec<&str> = writes.iter().map(|(id, _)| id.as_str()).collect();
-    git(root, &[&["add", "--"][..], &paths].concat())?;
-    let args = [&["commit", "--quiet", "-m", message, "--"][..], &paths].concat();
+    commit_paths(root, &paths, message, limit)
+}
+
+/// Commits these files as they are, and nothing else.
+fn commit_paths(
+    root: &Path,
+    paths: &[&str],
+    message: &str,
+    limit: Duration,
+) -> Result<String, Error> {
+    git(root, &[&["add", "--"][..], paths].concat())?;
+    let args = [&["commit", "--quiet", "-m", message, "--"][..], paths].concat();
     let head = || git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok();
     let before = head();
     if let Err(e) = git_within(root, &args, limit) {

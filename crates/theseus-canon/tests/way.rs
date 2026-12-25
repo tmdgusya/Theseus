@@ -3,7 +3,7 @@
 mod common;
 
 use common::{git, write};
-use theseus_canon::{ALL_WORK, Bundle, Canon, ConceptId, Diagnostic, Way};
+use theseus_canon::{ALL_WORK, Bundle, Canon, ConceptId, Diagnostic, Error, Way};
 
 fn world() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
@@ -136,9 +136,30 @@ fn a_page_is_put_right_whatever_was_done_to_it() {
                 commit_all(tmp.path());
             }
             let mut canon = Canon::open(tmp.path()).unwrap();
-            canon
-                .put_right(&id, &page, "2026-12-24T00:00:00Z", "proposal/1")
-                .unwrap();
+            let mut right =
+                |mark| canon.put_right(&id, &page, "2026-12-24T00:00:00Z", "proposal/1", mark);
+            if !committed {
+                assert!(matches!(right(None), Err(Error::Dirty(_))));
+                assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), text);
+            }
+            let found = canon.keep_found(&id).unwrap();
+            assert_eq!(found.is_some(), !committed && text.is_some());
+            if let Some(found) = found {
+                // as it was, by itself, and in nobody's name
+                assert_eq!(canon.committed(&found, &id).unwrap(), text.unwrap());
+                let of = |f: &str| git(tmp.path(), &["show", "--name-only", f, &found]);
+                assert_eq!(of("--format=").trim(), id.as_str());
+                let says = of("--format=%B");
+                assert!(says.contains("Nobody has approved it"), "{says}");
+                assert!(!says.contains("-by:"), "{says}");
+            }
+            if committed || text.is_some() {
+                let mark = Some("rule-pick/1 now");
+                let put = canon
+                    .put_right(&id, &page, "2026-12-24T00:00:00Z", "proposal/1", mark)
+                    .unwrap();
+                assert_eq!(canon.inscribed("rule-pick/1 now").unwrap(), Some(put));
+            }
             let c = canon.bundle().read(id.as_str()).unwrap();
             assert!(c.reads_as(&page) && c.claims().is_some(), "{}", c.text());
             canon.require_clean(&id).unwrap();
@@ -151,4 +172,29 @@ fn a_page_is_put_right_whatever_was_done_to_it() {
         ),
         "{log}"
     );
+}
+
+/// What somebody wrote under a rule is told apart from the rule, whichever words that had.
+#[test]
+fn what_else_a_page_says_is_told_apart_from_the_rule() {
+    let tmp = world();
+    let id: ConceptId = "always/rule-1.md".parse().unwrap();
+    let (one, two) = (way("one"), way("two"));
+    let page = one.page(&id, &"world.md".parse().unwrap(), "2026-12-25T00:00:00Z");
+    let of = |text: &str, rules: &[&Way]| {
+        write(tmp.path(), id.as_str(), text);
+        let bundle = Bundle::load(tmp.path()).unwrap();
+        bundle.read(id.as_str()).unwrap().besides(rules)
+    };
+    assert_eq!(of(&page, &[&one]), "");
+    let why = "Because the *old* way broke.\n\n- twice\n- in May";
+    let noted = format!("{page}\n{why}\n");
+    assert_eq!(of(&noted, &[&one]), why);
+    // right under the quote, and above it
+    let tight = page.replacen("> one\n", "> one\nmine\n", 1);
+    let tight = tight.replacen("---\n\n> ", "---\n\nfirst\n\n> ", 1);
+    assert_eq!(of(&tight, &[&one]), "first\n\nmine");
+    // the header has the new words, and the text under it still the old ones
+    let half = noted.replacen("said: \"one\"", "said: \"two\"", 1);
+    assert_eq!(of(&half, &[&two, &one]), why);
 }

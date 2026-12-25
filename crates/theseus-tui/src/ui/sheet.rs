@@ -209,6 +209,7 @@ fn told(c: &Commit) -> Option<String> {
             "verify" => "Confirmed",
             "withdraw" => "No longer confirmed:",
             "restore" => "Put back",
+            "keep" => "Kept as somebody wrote it:",
             _ => return None,
         };
         match (out.is_empty(), done == last) {
