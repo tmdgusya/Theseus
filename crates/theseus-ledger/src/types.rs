@@ -34,6 +34,7 @@ id_type!(ModeChangeId, "autonomy");
 id_type!(OfferId, "offer");
 id_type!(AttachmentId, "picture");
 id_type!(PickId, "pick");
+id_type!(WordId, "word");
 
 /// Position of a host call within one execution. The first call is 1.
 pub type Seq = u32;
@@ -193,6 +194,8 @@ pub enum Ref {
     Petition(PetitionId),
     Log(EntryId),
     Proposal(ProposalId),
+    /// Something said to work under way.
+    Word(WordId),
 }
 
 impl fmt::Display for Ref {
@@ -203,6 +206,7 @@ impl fmt::Display for Ref {
             Ref::Petition(id) => write!(f, "{id}"),
             Ref::Log(id) => write!(f, "{id}"),
             Ref::Proposal(id) => write!(f, "{id}"),
+            Ref::Word(id) => write!(f, "{id}"),
         }
     }
 }
@@ -210,8 +214,9 @@ impl fmt::Display for Ref {
 impl FromStr for Ref {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        let bad =
-            || format!("not a ref (exec/N, exec/N#SEQ, petition/N, log/N, proposal/N): {s:?}");
+        let bad = || {
+            format!("not a ref (exec/N, exec/N#SEQ, petition/N, log/N, proposal/N, word/N): {s:?}")
+        };
         let (kind, rest) = s.split_once('/').ok_or_else(bad)?;
         match kind {
             "exec" => match rest.split_once('#') {
@@ -224,6 +229,7 @@ impl FromStr for Ref {
             "petition" => Ok(Ref::Petition(PetitionId(rest.parse().map_err(|_| bad())?))),
             "log" => Ok(Ref::Log(EntryId(rest.parse().map_err(|_| bad())?))),
             "proposal" => Ok(Ref::Proposal(ProposalId(rest.parse().map_err(|_| bad())?))),
+            "word" => Ok(Ref::Word(WordId(rest.parse().map_err(|_| bad())?))),
             _ => Err(bad()),
         }
     }
