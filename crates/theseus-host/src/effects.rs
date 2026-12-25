@@ -819,8 +819,10 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
         let spoken = call.ledger.spoken(parent).map_err(ledger_error)?;
         for words in quotes {
             let q = quote::find(&spoken, &words).ok_or_else(|| {
+                let near = quote::nearest(&spoken, &words)
+                    .map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
                 type_error(format!(
-                    "brief.said: the person did not say {words:?} in this talk. Copy their words exactly, one piece each, or put it in brief.added as yours"
+                    "brief.said: the person did not say {words:?} in this talk.{near} Copy their words exactly, one piece each, or put it in brief.added as yours"
                 ))
             })?;
             if !said.iter().any(|s| s.words == q.words) {
