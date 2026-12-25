@@ -2861,7 +2861,13 @@ fn work_shows_as_under_way_only_while_somebody_does_it() {
     talk.l
         .finish(first, theseus_ledger::Status::Done, &done)
         .unwrap();
-    talk.script(crew, "s2");
+    // and only if it did what it was to do
+    let second = talk.script(crew, "s2");
+    let failed = serde_json::json!({ "status": "failed", "error": { "name": "Error", "message": "no" }, "console": [] });
+    talk.l
+        .finish(second, theseus_ledger::Status::Failed, &failed)
+        .unwrap();
+    talk.script(crew, "s3");
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("at work · 1 step done █▒"), "{s}");
