@@ -570,16 +570,19 @@ impl<S: Ship> Walker<S> {
             means: matches!(tui.chat.pick, Some(Choice::Verdict(_, false))),
             chooses: !tui.goal_choices().is_empty(),
             cursors: self.cursors(),
-            takes: match tui.view {
-                View::Chat => {
-                    let on_screen = |line: &Line| {
-                        let mut row = Buffer::empty(Rect::new(0, 0, 400, 1));
-                        row.set_line(0, 0, line, 400);
-                        shown(&row)
-                    };
-                    tui.chat.taken.iter().map(on_screen).collect()
-                }
-                _ => Vec::new(),
+            takes: {
+                let on_screen = |line: &Line| {
+                    let mut row = Buffer::empty(Rect::new(0, 0, 400, 1));
+                    row.set_line(0, 0, line, 400);
+                    shown(&row)
+                };
+                let page = tui.work_open().and_then(|t| tui.sessions.get(&t));
+                let read = match page {
+                    Some(page) => Some(&page.read),
+                    None => (tui.view == View::Chat).then_some(&tui.chat.read),
+                };
+                let rows = read.map_or(&[][..], |r| &r.taken);
+                rows.iter().map(on_screen).collect()
             },
         }
     }

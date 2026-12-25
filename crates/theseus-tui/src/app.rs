@@ -432,9 +432,6 @@ pub(crate) struct ChatScroll {
     /// The row that what is asked about the first goal begins at, below the talk, and what tells
     /// it from what was asked before ([`Tui::goal_card`]).
     pub goal_at: Option<(usize, (u8, i64))>,
-    /// The rows of the card whose words the pick takes, for a walk to look for on the screen.
-    #[cfg(any(test, feature = "walk"))]
-    pub taken: Vec<ratatui::text::Line<'static>>,
     /// The aside that the next frame shows from its beginning, when what follows it is longer
     /// than the screen.
     pub from: Option<usize>,
@@ -605,6 +602,8 @@ pub struct Tui {
     pub(crate) deck: Option<DeckKey>,
     /// The choice picked on the card under the Deck's cursor. `None`: nothing yet, as in the talk.
     pub(crate) answer: Option<Choice>,
+    /// The question under that cursor, if the last frame showed it and its options whole.
+    pub(crate) deck_whole: Option<PetitionId>,
     /// Petitions answered from this Deck: they stay as receipts until the Deck is left.
     pub(crate) answered: Vec<PetitionId>,
     pub(crate) proposals: ProposalSel,
@@ -741,6 +740,7 @@ impl Tui {
             world: WorldSel::default(),
             deck: None,
             answer: None,
+            deck_whole: None,
             answered: Vec::new(),
             proposals: ProposalSel::default(),
             kept: Kept::default(),
@@ -2946,6 +2946,7 @@ impl Tui {
             }
             (KeyCode::Enter, _) if at.is_some() => match choices[at.unwrap_or(0)].0 {
                 Choice::Change(p, pick) => self.pick_change(p, pick),
+                choice if !self.decides_here(choice) => self.read_first(rows[i], choice),
                 choice => {
                     if matches!(rows[i], DeckKey::Work(_)) {
                         self.answer = None;
@@ -2958,6 +2959,41 @@ impl Tui {
             }
             (KeyCode::Enter, row) => self.open_deck_row(row),
             (code, _) => self.deck_to(rows[moved(i, code, rows.len())]),
+        }
+    }
+
+    /// Whether Work shows all the words that `choice` takes. Of work that is offered it has the
+    /// title alone, and of a long question only as much as there is room for.
+    pub(crate) fn decides_here(&self, choice: Choice) -> bool {
+        match choice {
+            Choice::Reply(p, _) => self.deck_whole == Some(p),
+            _ => !choice.takes_words(),
+        }
+    }
+
+    /// Opens what the row `row` is about, where all of it can be read, with `choice` under the
+    /// cursor.
+    fn read_first(&mut self, row: DeckKey, choice: Choice) {
+        let work = match row {
+            DeckKey::Work(task) => Some(task),
+            DeckKey::Petition(p) => self.snap.work_of(p).map(|t| t.id),
+            _ => None,
+        };
+        self.answer = None;
+        self.chat.went_on = Some(Instant::now());
+        match work {
+            Some(task) => {
+                self.open_work(task);
+                if let Some(s) = self.sessions.get_mut(&task) {
+                    s.pick = Some(choice);
+                }
+            }
+            // its card in the talk has it whole
+            None => {
+                self.go(View::Chat);
+                self.chat.pick = Some(choice);
+                self.chat.reveal = true;
+            }
         }
     }
 

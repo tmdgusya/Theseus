@@ -3,6 +3,7 @@
 //! the newest is read first, and what is older only when somebody scrolls up to it.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use rusqlite::{Connection, params};
@@ -17,6 +18,7 @@ use crate::steps::{self, Detail, Step};
 use crate::story::{self, Told};
 use crate::talk::{self, Reply};
 use crate::ui::chat::Said;
+use crate::ui::read::WasRead;
 
 /// How many entries are read at a time.
 const PAGE: usize = 120;
@@ -87,6 +89,11 @@ pub(crate) struct Session {
     pub pick: Option<Choice>,
     /// The next frame brings the cursor into sight.
     pub reveal: bool,
+    /// The words that the pick takes were not all on the screen yet. Enter goes on to them, with
+    /// the next frame.
+    pub hidden: bool,
+    pub goes_on: bool,
+    pub read: WasRead,
     /// How the last frame was laid out: the first row of each entry, the first row on screen, how
     /// many rows there are, and how many had room.
     pub starts: Vec<usize>,
@@ -128,6 +135,9 @@ impl Session {
             at: None,
             pick: None,
             reveal: false,
+            hidden: false,
+            goes_on: false,
+            read: WasRead::default(),
             starts: Vec::new(),
             first: 0,
             rows: 0,
@@ -255,7 +265,7 @@ impl Session {
     }
 
     /// Puts the row `row` on top of the page; at the end it follows what comes.
-    fn scroll(&mut self, row: usize) {
+    pub fn scroll(&mut self, row: usize) {
         let last = self.rows.saturating_sub(self.height);
         self.first = row.min(last);
         self.top = match row < last {
@@ -616,6 +626,12 @@ impl Tui {
                 };
                 s.pick = Some(choices[to]);
             }
+            KeyCode::Enter
+                if (s.pick).is_some_and(|c| c.takes_words() && !s.read.whole(c.card())) =>
+            {
+                s.goes_on = true;
+                self.chat.went_on = Some(Instant::now());
+            }
             KeyCode::Enter if s.pick.is_some() => {
                 let choice = s.pick.take();
                 if let Some(choice) = choice {
@@ -653,6 +669,7 @@ impl Tui {
         };
         if s.pick.is_some() {
             let enter = match s.pick {
+                _ if s.hidden => "show it",
                 Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => {
                     "answer · it is final"
                 }

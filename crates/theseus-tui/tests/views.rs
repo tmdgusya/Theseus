@@ -2860,25 +2860,78 @@ fn a_pick_takes_no_words_that_were_never_on_the_screen() {
                 sent
             };
 
-            // work with a long brief
-            let mut h = at_ease(w, rows);
-            let talk = Talk::new(&h);
-            let run = talk.answer(talk.say("do it"), "I offer it.");
-            let exec = talk.script(run, "c1");
-            let added = long.chunks(n.div_ceil(12)).map(|c| c.join(" ")).collect();
-            let orders = Orders {
-                brief: Brief {
-                    said: Vec::new(),
-                    added,
-                },
-                ..Orders::default()
-            };
-            let new = talk.work("Sort it", talk.id, Some((exec, 1)));
-            let task = talk.l.create_task_with(&new, &orders).unwrap();
-            talk.end(run, serde_json::json!({ "reason": "stop" }));
-            h.tui.refresh();
-            let sent = presses(&mut h, KeyCode::Right, 1, "a brief");
-            assert_eq!(sent, [Sent::Decide(task, true)]);
+            // work with a long brief: in the talk, from Work, which lists its title alone, and on
+            // its own page; then what Theseus offers in an answer on that page
+            for place in ["the talk", "Work", "its page", "an answer"] {
+                let mut h = at_ease(w, rows);
+                let talk = Talk::new(&h);
+                let offer = |run: RunId, title: &str| {
+                    let exec = talk.script(run, "c1");
+                    let added = long.chunks(n.div_ceil(12)).map(|c| c.join(" ")).collect();
+                    let orders = Orders {
+                        brief: Brief {
+                            said: Vec::new(),
+                            added,
+                        },
+                        ..Orders::default()
+                    };
+                    let new = talk.work(title, talk.id, Some((exec, 1)));
+                    let task = talk.l.create_task_with(&new, &orders).unwrap();
+                    talk.end(run, serde_json::json!({ "reason": "stop" }));
+                    task
+                };
+                let mut task = offer(talk.answer(talk.say("do it"), "I offer it."), "Sort it");
+                h.tui.refresh();
+                if place != "the talk" {
+                    h.go(View::Deck);
+                    h.down_to(" Start it ");
+                }
+                if ["its page", "an answer"].contains(&place) {
+                    h.press(KeyCode::Enter);
+                }
+                if place == "an answer" {
+                    let about = Some(Ref::Task(task));
+                    let asked = talk.l.say(talk.id, "and the old ones?", about).unwrap();
+                    task = offer(talk.answer(asked, "Those too?"), "Sort the old ones");
+                    h.tui.refresh();
+                    h.screen();
+                }
+                if place != "Work" {
+                    h.press(KeyCode::Home);
+                }
+                let sent = presses(&mut h, KeyCode::Right, 1, place);
+                assert_eq!(sent, [Sent::Decide(task, true)], "{place}");
+            }
+
+            // a question, and one with a long option, from Work and from the page of its work
+            let question = format!("Shall I?\n\n{}", long.join(" "));
+            let yes = format!("Yes: {}", long.join(" "));
+            for (question, yes) in [(&*question, "Yes"), ("Shall I?", &*yes)] {
+                for page in [false, true] {
+                    let mut h = at_ease(w, rows);
+                    let l = Ledger::open(&h.fx.ledger).unwrap();
+                    l.set_task_status(h.fx.ids.triage, TaskStatus::Active)
+                        .unwrap();
+                    let p = l
+                        .park(
+                            h.fx.ids.asking,
+                            2,
+                            question,
+                            None,
+                            &[yes.into(), "No".into()],
+                        )
+                        .unwrap();
+                    h.tui.refresh();
+                    h.go(View::Deck);
+                    h.down_to("Talk it over");
+                    if page {
+                        h.press(KeyCode::Enter);
+                        h.press(KeyCode::Home);
+                    }
+                    let sent = presses(&mut h, KeyCode::Right, 1, "a question");
+                    assert_eq!(sent, [Sent::Answer(p, yes.into())]);
+                }
+            }
 
             // an offer to hold a rule from now on: by itself, beside another with the same name on
             // its button, and with the words under its button, behind an empty line
@@ -3038,6 +3091,9 @@ fn a_plan_under_work_says_that_it_starts_what_it_plans() {
     );
     h.press(KeyCode::Esc);
     h.press(KeyCode::Right);
+    // the list has its title alone: its page comes first
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), []);
     h.press(KeyCode::Enter);
     let sent = h.sent.sent.borrow().clone();
     assert_eq!(sent, [Sent::StartPlans(task)]);
@@ -4727,7 +4783,8 @@ fn the_deck_s_choices_stay_on_screen_when_the_question_does_not_fit() {
     .unwrap();
     h.tui.refresh();
     h.go(View::Deck);
-    for word in ["Enter open", "Enter answer · it is final"] {
+    // the question is cut, so the pick opens it before it answers
+    for word in ["Enter open", "Enter read it first"] {
         let s = h.screen();
         assert!(s.contains(" approve   reject "), "{s}");
         assert!(s.contains(word), "{s}");
@@ -6023,6 +6080,10 @@ fn a_card_nobody_picked_does_not_push_itself_to_the_box_again() {
     assert!(row.is_some_and(|r| r.contains("not started")), "{s}");
     assert!(s.contains(" Not yet "), "{s}");
     h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter read it first"), "{}", h.screen());
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [], "not from its title");
+    assert!(h.screen().contains("Enter do it"), "{}", h.screen());
     h.press(KeyCode::Enter);
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
 }
