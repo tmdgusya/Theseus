@@ -596,6 +596,60 @@ fn text_that_is_only_staged_stops_whatever_would_lose_it() {
     }
 }
 
+/// Git says nothing of a file it was told to take for unchanged, or of a new one it was told not to
+/// name. What stands there is somebody's text all the same.
+#[test]
+fn text_that_git_status_hides_is_kept_and_never_written_over() {
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    for (rel, hides) in [
+        (target, &["update-index", "--assume-unchanged", target][..]),
+        (target, &["update-index", "--skip-worktree", target]),
+        ("goals/new.md", &["config", "status.showUntrackedFiles", "no"]),
+    ] {
+        for staged in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = world_repo(tmp.path());
+            let page = id(rel);
+            let text = read(&root, target).replacen("title: ", "title: My ", 1);
+            if staged {
+                write(&root, rel, "staged");
+                git(&root, &["add", "--", rel]);
+            }
+            git(&root, hides);
+            write(&root, rel, &text);
+            let mut canon = Canon::open(&root).unwrap();
+            assert!(matches!(canon.require_clean(&page), Err(Error::Dirty(_))));
+            let put = canon.put_right(&page, &text, "2026-12-24T00:00:00Z", "proposal/1", None);
+            assert!(matches!(put, Err(Error::Dirty(_))), "{hides:?}: {put:?}");
+            assert_eq!(read(&root, rel), text);
+            if staged {
+                assert!(matches!(canon.keep_found(&page), Err(Error::Staged(_))));
+                assert_eq!(git(&root, &["show", &format!(":./{rel}")]), "staged");
+                continue;
+            }
+            let found = canon.keep_found(&page).unwrap().expect("a commit has it");
+            assert_eq!(canon.committed(&found, &page).unwrap(), text);
+            canon.require_clean(&page).unwrap();
+            assert_eq!(canon.keep_found(&page).unwrap(), None);
+        }
+    }
+}
+
+/// A file that git writes to disk otherwise than it keeps it is no text of somebody's.
+#[test]
+fn line_ends_that_git_makes_are_not_taken_for_new_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    git(&root, &["config", "core.autocrlf", "true"]);
+    fs::remove_file(root.join(target)).unwrap();
+    git(&root, &["checkout", "--", target]);
+    assert!(read(&root, target).contains("\r\n"));
+    let mut canon = Canon::open(&root).unwrap();
+    canon.require_clean(&id(target)).unwrap();
+    assert_eq!(canon.keep_found(&id(target)).unwrap(), None);
+}
+
 /// What a user's repository does at a commit can neither hold Theseus for ever nor reach its
 /// screen. Whatever goes wrong, nothing is half done, no lock is left, and it can be tried again.
 #[test]
