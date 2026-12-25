@@ -5,7 +5,7 @@ use theseus_ledger::{ActOption, Hold, NewLogEntry, OfferId, ProposalId, Ref, Tas
 
 use super::ship::{Crew, moored, roster};
 use super::{Call, Dice, Ship, Step, Walker, shown, steps};
-use crate::app::{Listed, Prompt, Tui, View};
+use crate::app::{Listed, Prompt, Speaker, Tui, View};
 use crate::ui::width;
 
 /// A bridge whose answer brought a card with two choices, `Tidy` and `Sweep`, under `lines` lines.
@@ -322,4 +322,20 @@ fn every_letter_has_the_room_it_takes() {
     assert_eq!(all.matches(mark).count(), 60, "{all}");
     // and what is left out of the frame takes none
     assert_eq!(width("a\u{7}\u{ac00}\u{9b}\r\n"), 3);
+}
+
+#[test]
+fn a_window_made_smaller_while_the_ship_sails_off_is_drawn() {
+    let (crew, mut opts) = moored(&mut Dice::new(1), false);
+    opts.motion = true;
+    let mut w = Walker::new(Tui::new(opts).unwrap(), crew);
+    w.tui.refresh();
+    for small in ["144x29", "60x12", "1x1"] {
+        w.tui.cast_off = None;
+        w.tui.console.asides.clear();
+        walk(&mut w, "size 131x90");
+        w.tui.cast_off = Some(std::time::Instant::now());
+        w.tui.aside(Speaker::You, "hello".into());
+        walk(&mut w, &format!("size {small}"));
+    }
 }

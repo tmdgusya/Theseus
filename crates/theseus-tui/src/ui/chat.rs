@@ -843,7 +843,9 @@ impl Tui {
         let mut scene = Buffer::empty(sky);
         self.scene(&mut scene, sky, rows);
         let up = (f64::from(sky.height) * gone).round() as u16;
-        for y in (sky.y + up).max(body.y + up)..sky.y + sky.height {
+        // the window may be smaller by now than the one it began in
+        let low = (sky.y + sky.height).min(body.y + body.height + up);
+        for y in (sky.y + up).max(body.y + up)..low {
             for x in sky.x..sky.x + sky.width {
                 buf[(x, y - up)] = scene[(x, y)].clone();
             }
