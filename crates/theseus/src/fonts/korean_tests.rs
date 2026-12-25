@@ -289,7 +289,7 @@ impl Desk {
     }
 
     /// The files the font is made from, in the font folder already, so that nothing is fetched.
-    fn source(&self) -> Source {
+    pub(crate) fn source(&self) -> Source {
         let folder = self.machine.folder().unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         let made = |name: &'static str, bytes: Vec<u8>| {
@@ -615,4 +615,45 @@ fn it_comes_before_what_the_person_put_behind_their_font() {
         undo(&d.machine, "a test").unwrap();
         assert!(loose(&d.machine).unwrap().is_some());
     }
+}
+
+/// foot whose settings call it `xterm-256color`, as many do, and which says nothing else.
+#[test]
+fn a_terminal_that_goes_by_another_name_is_known_by_what_started_it() {
+    let mut d = desk("xterm-256color");
+    d.write(FOOT, "font=Wide Mono:size=13\n");
+    let name = |d: &Desk| d.machine.terminal().map(|t| t.name);
+    let runs = |pid: &str, name: &str, parent: u32| {
+        let dir = d.machine.root.join("proc").join(pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stat"), format!("7 ({name}) S {parent} 1 1 0")).unwrap();
+    };
+    runs("self", "theseus", 30);
+    runs("30", "a (b) c", 20);
+    runs("20", "systemd", 0);
+    assert_eq!(name(&d), None);
+    runs("20", "foot", 10);
+    runs("10", "alacritty", 1);
+    assert_eq!(name(&d), Some("foot"));
+    assert!(loose(&d.machine).unwrap().is_some());
+    // it was started from a shell in Alacritty and got this from there
+    d.machine
+        .env
+        .insert("ALACRITTY_WINDOW_ID".into(), "1".into());
+    assert_eq!(name(&d), Some("foot"));
+
+    // in tmux it is who looks at it that counts, not who started it
+    d.machine
+        .env
+        .remove(std::ffi::OsStr::new("ALACRITTY_WINDOW_ID"));
+    d.machine.env.insert("TMUX".into(), "x,1,0".into());
+    let tmux = d.dir.path().join("bin/tmux");
+    let script = "#!/bin/sh\ncase \"$3\" in *termname*) echo xterm-256color;; *pid*) echo 50;; *) exit 1;; esac\n";
+    std::fs::write(&tmux, script).unwrap();
+    std::fs::set_permissions(&tmux, PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(name(&d), None);
+    let dir = d.machine.root.join("proc/50");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("stat"), "50 (tmux: client) S 10 1 1 0").unwrap();
+    assert_eq!(name(&d), Some("Alacritty"));
 }

@@ -157,7 +157,7 @@ impl Plan {
 }
 
 /// The files the font is made from.
-pub(super) struct Source {
+pub(crate) struct Source {
     pub(super) regular: File,
     pub(super) bold: File,
     pub(super) licence: File,
@@ -174,7 +174,7 @@ pub fn set(m: &Machine, by: &str) -> Result<String, Why> {
     set_from(m, by, &source)
 }
 
-pub(super) fn set_from(m: &Machine, by: &str, source: &Source) -> Result<String, Why> {
+pub(crate) fn set_from(m: &Machine, by: &str, source: &Source) -> Result<String, Why> {
     let Some(found) = loose(m)? else {
         return Ok("Korean letters stand as they should here.".into());
     };

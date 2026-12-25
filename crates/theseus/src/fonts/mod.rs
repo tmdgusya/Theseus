@@ -28,6 +28,8 @@ use crate::print::{say, show};
 pub use install::{install, note, settled};
 pub use look::{How, Lack, Why, elsewhere, look, peek, report};
 pub use machine::{Machine, Place};
+#[cfg(test)]
+pub(crate) use mend::set_from;
 pub use mend::{TOOK_BACK, is_set, plan, set, undo};
 pub use spacing::loose;
 

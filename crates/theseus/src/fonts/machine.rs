@@ -190,7 +190,7 @@ impl Machine {
         });
         let is = |name: &str, value: &str| self.var(name).is_some_and(|v| v == value);
         let term = self.var("TERM").and_then(|t| by_term(t.to_str()?));
-        inside.or(term).or_else(|| {
+        inside.or(term).or_else(|| self.started_by()).or_else(|| {
             [
                 (is("TERM_PROGRAM", "ghostty"), &GHOSTTY),
                 (is("TERM_PROGRAM", "WezTerm"), &WEZTERM),
@@ -206,6 +206,45 @@ impl Machine {
             .into_iter()
             .find_map(|(it, terminal)| it.then_some(terminal))
         })
+    }
+
+    /// The terminal this runs in, by the programs that started it, nearest first. foot leaves no
+    /// other sign once its settings give `TERM` another name, as many do.
+    fn started_by(&self) -> Option<&'static Terminal> {
+        let stat = |pid: &str| {
+            let text = std::fs::read_to_string(self.root.join("proc").join(pid).join("stat"));
+            let text = text.ok()?;
+            // the name stands in brackets and may hold any sign
+            let (name, rest) = text.split_once('(')?.1.rsplit_once(')')?;
+            let parent = rest.split_whitespace().nth(1)?;
+            Some((name.to_owned(), parent.to_owned()))
+        };
+        let mut pid = match self.var("TMUX") {
+            // tmux was started by whatever came first; who looks at it now is another program
+            Some(_) => {
+                let client = self.ask("tmux", &["display-message", "-p", "#{client_pid}"])?;
+                client.trim().to_owned()
+            }
+            None => "self".to_owned(),
+        };
+        // far more than there ever are, in case they change while they are read
+        for _ in 0..64 {
+            let (name, parent) = stat(&pid)?;
+            let found = match name.as_str() {
+                "foot" => Some(&FOOT),
+                "kitty" => Some(&KITTY),
+                "ghostty" => Some(&GHOSTTY),
+                "alacritty" => Some(&ALACRITTY),
+                "wezterm-gui" => Some(&WEZTERM),
+                "konsole" => Some(&KONSOLE),
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
+            }
+            pid = parent;
+        }
+        None
     }
 
     /// The person's own font folder.

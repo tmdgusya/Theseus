@@ -283,3 +283,21 @@ fn who_leaves_korean_as_it_is_is_not_asked_again() {
     let moot = bridge.moot("/fonts undo").unwrap();
     assert_eq!(moot, "I have changed nothing for Korean letters here");
 }
+
+#[test]
+fn once_it_is_set_korean_brings_up_nothing_after_a_restart() {
+    let dir = world(&[]);
+    let d = dir.path();
+    let mut desk = loose_desk();
+    let source = desk.source();
+    crate::fonts::set_from(&desk.machine, "you, on the card", &source).unwrap();
+    // neither for who reads Korean nor for who writes it
+    for lang in ["en_US.UTF-8", "ko_KR.UTF-8"] {
+        desk.machine.env.insert("LANG".into(), lang.into());
+        let mut bridge = looked(helm(d, None, Mode::Pilot).with_fonts(desk.machine.clone()));
+        assert_eq!(Bridge::fonts(&mut bridge), None);
+        let _ = bridge.submit("한글");
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(Bridge::fonts(&mut bridge), None);
+    }
+}
