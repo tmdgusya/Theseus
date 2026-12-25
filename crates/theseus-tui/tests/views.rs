@@ -5231,9 +5231,12 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
             ),
         ],
     );
-    let s = h.settled("Jan 4 · ☾ night");
-    for watch in ["Jan 2 · ☀ day", "Jan 4 · ☾ night", "Jan 4 · ☀ day"] {
-        assert!(s.contains(watch), "{watch}: {s}");
+    let on = |at: &str| theseus_tui::when::label(&day(at));
+    let night = format!("{} · ☾ night", on("2026-01-04T02:30:00Z"));
+    let s = h.settled(&night);
+    for at in ["2026-01-02T10:00:00Z", "2026-01-04T12:00:00Z"] {
+        let watch = format!("{} · ☀ day", on(at));
+        assert!(s.contains(&watch), "{watch}: {s}");
     }
     // the logbook's own newest night is still what it opens on
     assert!(s.contains("Rehearsed triageIssues"), "{s}");
