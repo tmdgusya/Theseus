@@ -2946,6 +2946,40 @@ fn approving_is_one_pick_and_what_went_wrong_stays_in_sight() {
     assert!(s.contains("✓ in the World, commit 0123456789"), "{s}");
 }
 
+/// An approved change is written by git, whose hooks may take minutes. Meanwhile it needs nobody,
+/// cannot be decided again, and does not look like one that failed.
+#[test]
+fn a_change_that_is_being_written_says_so_and_waits_for_nobody() {
+    let mut h = with_proposals(140, 40);
+    let one = ProposalId(1);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    l.decide_proposal(one, Verdict::Approved, Decider::Human, None)
+        .unwrap();
+    let hold = Hold::take(&h.fx.ledger, &one).unwrap().unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("⚑ 1 needs you"), "{s}");
+    h.keys("/proposals proposal/1");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("◆ Being written into the World"), "{s}");
+    assert!(right_pane(&s).contains("it is being written"), "{s}");
+    assert!(!s.contains("Try again") && !s.contains("yet:"), "{s}");
+    h.press(KeyCode::Right);
+
+    // it failed, and an Enter that was on its way does not send it again
+    drop(hold);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains(" Why   Try again ") && s.contains("Needs you 2"),
+        "{s}"
+    );
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("Why · proposal/1"));
+    assert!(h.sent.sent.borrow().is_empty());
+}
+
 #[test]
 fn a_change_to_the_vision_says_whose_it_is_and_a_rejection_may_say_why() {
     let mut h = with_proposals(140, 40);

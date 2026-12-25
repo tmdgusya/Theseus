@@ -681,7 +681,7 @@ impl Tui {
             self.offer(&mut out, o, w, s);
             out.push(bare(s));
         }
-        if let Some(p) = self.snap.proposals.first() {
+        if let Some(p) = self.change_shown() {
             self.change_card(&mut out, p, w, s);
         }
         for t in self.left_elsewhere() {

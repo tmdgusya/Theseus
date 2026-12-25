@@ -149,6 +149,9 @@ impl Ledger {
 
     /// The budgets in force; none capped when none were ever set.
     pub fn budgets(&self) -> Result<Budgets> {
+        if let Some(supposed) = self.supposed {
+            return Ok(supposed);
+        }
         Ok(self
             .budgets_set()?
             .map(|set| set.budgets)

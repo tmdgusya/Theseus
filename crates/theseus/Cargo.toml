@@ -27,6 +27,7 @@ toml_edit = "0.25"
 
 [dev-dependencies]
 ratatui = "0.30"
+rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
 
 [lints]

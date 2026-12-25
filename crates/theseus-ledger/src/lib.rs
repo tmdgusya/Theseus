@@ -11,6 +11,7 @@ mod proposals;
 mod spend;
 mod stop;
 mod talk;
+mod text;
 mod types;
 
 use std::fmt;
@@ -26,6 +27,7 @@ pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use mode::Start;
 pub use proposals::*;
 pub use talk::CONVERSATION;
+pub use text::{plain, plain_json, revealed};
 pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
@@ -93,6 +95,34 @@ pub fn read_only(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+fn version(conn: &Connection) -> Result<i64> {
+    Ok(conn.pragma_query_value(None, "user_version", |r| r.get(0))?)
+}
+
+/// Why a ledger at version `found` cannot be read here.
+fn foreign(found: i64) -> Error {
+    let ours = MIGRATIONS.len();
+    Error::Invalid(if found > ours as i64 {
+        format!(
+            "a newer Theseus wrote it (version {found}, and this one knows {ours}). Update Theseus to open it"
+        )
+    } else {
+        format!(
+            "an older Theseus wrote it (version {found}, and this one reads {ours}). Open Theseus there once, and it is brought up to date"
+        )
+    })
+}
+
+/// [`read_only`] for a caller that can read what older builds left too. One that a newer build
+/// wrote is an error: nobody here knows what its rows mean.
+pub fn read_older(path: &Path) -> Result<Connection> {
+    let conn = read_only(path)?;
+    match version(&conn)? {
+        v if v > MIGRATIONS.len() as i64 => Err(foreign(v)),
+        _ => Ok(conn),
+    }
+}
+
 /// [`read_only`], when `table` is there: a crate's tables join the ledger the first time it
 /// writes. `None` when they have not, or there is no ledger yet.
 pub fn read_only_with(path: &Path, table: &str) -> Result<Option<Connection>> {
@@ -113,23 +143,32 @@ pub fn read_only_with(path: &Path, table: &str) -> Result<Option<Connection>> {
 
 pub struct Ledger {
     conn: Connection,
+    /// The budgets a reader is told of, in place of those on record.
+    supposed: Option<Budgets>,
 }
 
 impl Ledger {
     pub fn open(path: &Path) -> Result<Ledger> {
         let conn = Connection::open(path)?;
+        let found = version(&conn)?;
+        if found > MIGRATIONS.len() as i64 {
+            return Err(foreign(found));
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        let ledger = Ledger { conn };
+        let ledger = Ledger {
+            conn,
+            supposed: None,
+        };
         // Under the write lock, so two processes opening one old ledger migrate it once.
         let tx = ledger.write()?;
-        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let applied = usize::try_from(version)
+        let found = version(&tx)?;
+        let applied = usize::try_from(found)
             .ok()
             .filter(|&v| v <= MIGRATIONS.len())
-            .ok_or_else(|| Error::Invalid(format!("unknown schema version {version}")))?;
+            .ok_or_else(|| foreign(found))?;
         if applied < MIGRATIONS.len() {
             for sql in &MIGRATIONS[applied..] {
                 tx.execute_batch(sql)?;
@@ -147,17 +186,21 @@ impl Ledger {
             return Ok(None);
         }
         let conn = read_only(path)?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version == 0 {
-            return Ok(None);
+        match version(&conn)? {
+            0 => Ok(None),
+            v if v == MIGRATIONS.len() as i64 => Ok(Some(Ledger {
+                conn,
+                supposed: None,
+            })),
+            v => Err(foreign(v)),
         }
-        if version != MIGRATIONS.len() as i64 {
-            return Err(Error::Invalid(format!(
-                "it is at schema version {version} and this build reads {}",
-                MIGRATIONS.len()
-            )));
-        }
-        Ok(Some(Ledger { conn }))
+    }
+
+    /// Reads as if `budgets` were in force: those of a configuration that no work has put on
+    /// record yet.
+    pub fn supposing(mut self, budgets: Budgets) -> Ledger {
+        self.supposed = Some(budgets);
+        self
     }
 
     /// A transaction that holds the write lock from its first statement. Crew runs write one
