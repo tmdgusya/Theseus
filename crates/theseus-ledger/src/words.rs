@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use crate::proposals::has_table;
 use crate::{
-    EntryKind, Error, Ledger, MessageId, Result, RunId, TaskId, TaskStatus, WordId, append,
+    EntryKind, Error, ExecutionId, Ledger, MessageId, Result, RunId, TaskId, TaskStatus, WordId,
+    append,
 };
 
 /// Longest word a crew is told, in characters, and what all words to one piece of work may take
@@ -160,6 +161,46 @@ fn how_far(conn: &Connection, word: Word) -> Result<Told> {
     })
 }
 
+/// What the crew that first heard `word` said and did next.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// Its next words; `None` when it said nothing after it.
+    pub said: Option<String>,
+    /// The scripts it ran after it, oldest first.
+    pub did: Vec<ExecutionId>,
+}
+
+/// [`Answer`] to `word`; empty when nobody heard it.
+pub fn answer_to(conn: &Connection, word: WordId) -> Result<Answer> {
+    const AFTER: &str = "WITH RECURSIVE after (run_id, entry) AS (
+        SELECT * FROM (SELECT run_id, entry FROM heard WHERE word = ?1 ORDER BY run_id LIMIT 1)
+        UNION SELECT r.id, a.entry FROM after a JOIN runs r ON r.retry_of = a.run_id)
+      SELECT %s FROM after a
+      JOIN session_entries e ON e.run_id = a.run_id AND e.id > a.entry
+        AND json_extract(e.body, '$.role') = 'assistant'
+      JOIN json_each(e.body, '$.content') c";
+    let said = "json_extract(c.value, '$.text')";
+    let sql = format!(
+        "{} WHERE json_extract(c.value, '$.type') = 'text' AND trim({said}, char(9, 10, 13, 32)) <> ''
+         ORDER BY e.id, c.key LIMIT 1",
+        AFTER.replace("%s", said)
+    );
+    let said = conn
+        .query_row(&sql, [word.0], |r| r.get::<_, String>(0))
+        .optional()?;
+    let sql = format!(
+        "{} JOIN run_calls x ON x.run_id = a.run_id AND x.call_id = json_extract(c.value, '$.id')
+         WHERE json_extract(c.value, '$.type') = 'tool_call' ORDER BY x.execution_id",
+        AFTER.replace("%s", "x.execution_id")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let did = stmt.query_map([word.0], |r| r.get(0).map(ExecutionId))?;
+    Ok(Answer {
+        said: said.map(|s| s.trim().to_owned()),
+        did: did.collect::<rusqlite::Result<_>>()?,
+    })
+}
+
 /// The words that `run` has still to hear.
 fn waiting(conn: &Connection, run: RunId) -> Result<Vec<Word>> {
     let task: i64 = conn.query_row("SELECT task_id FROM runs WHERE id = ?1", [run.0], |r| {
@@ -249,6 +290,11 @@ impl Ledger {
     /// [`told_word`].
     pub fn told_word(&self, word: WordId) -> Result<Option<Told>> {
         told_word(&self.conn, word)
+    }
+
+    /// [`answer_to`].
+    pub fn answer_to(&self, word: WordId) -> Result<Answer> {
+        answer_to(&self.conn, word)
     }
 
     /// Words.tla `Begin`: appends the first entry of a run's transcript, a briefing that tells the

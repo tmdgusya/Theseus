@@ -2045,6 +2045,18 @@ impl Tui {
                 }
             }
             Cite::Ref(Ref::Proposal(id)) => self.why_proposal(id)?,
+            Cite::Ref(Ref::Word(id)) => {
+                let told = theseus_ledger::told_word(
+                    self.reader.conn().ok_or("nothing was said yet")?,
+                    id,
+                );
+                let told = told
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| format!("there is no {id}"))?;
+                self.show_task(told.word.task)?;
+                self.read_why(cite);
+            }
             Cite::Ref(Ref::Log(id)) => {
                 if !self.snap.log.iter().any(|e| e.id == id) {
                     return Err(format!("{id} is not in History"));

@@ -48,7 +48,10 @@ pub use talk::{CONVERSATION, newer_offer};
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
 pub use verdict::VERDICTS;
-pub use words::{Hearing, MAX_WORD, MAX_WORDS, Told, Word, takes_words, told, told_word, words_to};
+pub use words::{
+    Answer, Hearing, MAX_WORD, MAX_WORDS, Told, Word, answer_to, takes_words, told, told_word,
+    words_to,
+};
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.

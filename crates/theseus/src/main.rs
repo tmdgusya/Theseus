@@ -152,6 +152,13 @@ enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Say something to the crew of a Task that is being worked on, in whatever process. It hears it
+    /// after the step it is on.
+    Tell {
+        /// task/N
+        task: String,
+        words: String,
+    },
     /// Stop a Task that is being worked on, in whatever process, and wait until its crew is back.
     /// What it had done stays, and nothing takes it up again.
     Stop {
@@ -393,6 +400,7 @@ fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
             Command::Answer { .. } => "theseus answer",
             Command::Start { .. } => "theseus start",
             Command::Stop { .. } => "theseus stop",
+            Command::Tell { .. } => "theseus tell",
             Command::Run { .. } => "theseus run",
             Command::Say { .. } => "theseus say",
             Command::Dispatch { .. } => "theseus dispatch",
@@ -523,6 +531,7 @@ fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<
         }
         Command::Start { .. }
         | Command::Stop { .. }
+        | Command::Tell { .. }
         | Command::Answer { .. }
         | Command::Approve { .. }
         | Command::Reject { .. }
@@ -800,6 +809,12 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 print::run_exit(&Ledger::open(&cli.db)?, id, &exit);
             }
             Ok(exit_code(&exit))
+        }
+        Command::Tell { task, words } => {
+            let ledger = Ledger::open(&cli.db)?;
+            let word = ledger.say_to(task_id(&task)?, &words)?;
+            say!("said ({word}); its crew hears it after the step it is on: theseus why {word}");
+            Ok(ExitCode::SUCCESS)
         }
         Command::Stop { task } => {
             let id = task_id(&task)?;

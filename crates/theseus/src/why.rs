@@ -15,7 +15,7 @@ use theseus_host::bridge::OFFER;
 use theseus_host::canon::{ALL_WORK, Canon, ThreadEnd};
 use theseus_host::ledger::{
     ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task, TaskId,
-    held,
+    WordId, held,
 };
 
 use crate::budget;
@@ -115,6 +115,7 @@ impl Why<'_> {
                 self.execution(p.execution, Some(p.seq), depth + 1)
             }
             Ref::Log(id) => self.log(id, depth),
+            Ref::Word(id) => self.word(id, depth),
             Ref::Proposal(id) => {
                 let p = self.ledger.proposal(id).map_err(err)?;
                 self.line(depth, proposals::headline(&p));
@@ -133,6 +134,50 @@ impl Why<'_> {
                 self.execution(p.execution, Some(p.seq), depth + 1)
             }
         }
+    }
+
+    /// Something the sovereign said to a crew at work: who heard it, and what came of it.
+    fn word(&mut self, id: WordId, depth: usize) -> Result<(), Failure> {
+        let told = self.ledger.told_word(id).map_err(err)?;
+        let told = told.ok_or_else(|| Failure(format!("{id} does not exist")))?;
+        self.line(depth, format!("{id} · you said it at {}", told.word.at));
+        self.field(depth, "words", format!("“{}”", told.word.text));
+        for h in &told.heard {
+            let how = match h.briefed {
+                true => "in its briefing".to_owned(),
+                false => format!("before its step {}", h.step),
+            };
+            let of = match h.task == told.word.task {
+                true => String::new(),
+                false => format!(", for {}", h.task),
+            };
+            self.field(
+                depth,
+                "heard",
+                format!("by {} {how}, at {}{of}", h.run, h.at),
+            );
+        }
+        if told.heard.is_empty() {
+            self.field(depth, "heard", "by no crew");
+        }
+        let answer = self.ledger.answer_to(id).map_err(err)?;
+        if let Some(said) = answer.said {
+            self.field(depth, "it said", format!("“{}”", short(&said)));
+        }
+        if !answer.did.is_empty() {
+            let did: Vec<_> = answer.did.iter().map(ToString::to_string).collect();
+            self.field(depth, "it ran", did.join(" · "));
+        }
+        if let Some(message) = told.passed {
+            self.field(
+                depth,
+                "answered",
+                format!("by Theseus, as {message}: no crew had"),
+            );
+        }
+        self.line(depth, format!("◀ said to {}", told.word.task));
+        let task = self.ledger.task(told.word.task).map_err(err)?;
+        self.task(&task, depth + 1, &self.world.clone())
     }
 
     fn log(&mut self, id: theseus_host::ledger::EntryId, depth: usize) -> Result<(), Failure> {
@@ -506,6 +551,14 @@ impl Why<'_> {
         }
         for line in agreed.planned {
             self.field(depth, "planned", line);
+        }
+        for word in self.ledger.told(task.id).map_err(err)? {
+            let w = word.word;
+            self.field(
+                depth,
+                "told",
+                format!("“{}” at {} · {}", w.text, w.at, w.id),
+            );
         }
         if !task.after.is_empty() {
             let mut deps = Vec::new();
