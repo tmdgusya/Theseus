@@ -211,10 +211,17 @@ pub fn reply(
         .offers(message.id)
         .map_err(|e| theseus_crew::Failure(e.to_string()))?
     {
-        out.push_str(&format!(
-            "\n◇ {} {:?}\n  start it with: theseus start {}\n",
-            task.id, task.title, task.id
-        ));
+        let agreed = ledger
+            .agreed(task.id)
+            .map_err(|e| theseus_crew::Failure(e.to_string()))?;
+        out.push_str(&format!("\n◇ {} {:?}\n", task.id, task.title));
+        for q in &agreed.brief.said {
+            out.push_str(&format!("  you said: “{}”\n", q.words));
+        }
+        for line in &agreed.brief.added {
+            out.push_str(&format!("  I add: {line}\n"));
+        }
+        out.push_str(&format!("  start it with: theseus start {}\n", task.id));
     }
     let cards = ledger
         .act_offers(message.conversation)

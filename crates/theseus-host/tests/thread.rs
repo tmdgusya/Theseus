@@ -186,6 +186,91 @@ fn a_proposed_task_carries_the_role_it_asks_for_and_the_tasks_it_waits_for() {
     );
 }
 
+/// Briefing.tla `Offer` and `Split`: a quote is looked up in the talk, and a crew quotes nobody.
+#[test]
+fn a_brief_quotes_only_what_the_sovereign_said_in_this_talk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), true);
+    let run = |e: &Engine, task| {
+        e.ledger
+            .create_run(&NewRun {
+                task,
+                origin: Origin::Waking,
+                role: "theseus".into(),
+                model: "mock".into(),
+                plank_set: PlankSet::default(),
+                world: None,
+            })
+            .unwrap()
+    };
+    let other = e.ledger.open_conversation("Talk", "world.md").unwrap();
+    e.ledger.say(other, "never push", None).unwrap();
+    let talk = e.ledger.open_conversation("Talk", "world.md").unwrap();
+    let said = e
+        .ledger
+        .say(talk, "Use the  median, NOT the average!", None)
+        .unwrap();
+    let first = run(&e, talk);
+    let code = r#"
+        const bad = async (brief: any) => { try { await thread.propose({ title: "x", brief }); return "ran"; } catch (e: any) { return e.message; } };
+        const t = await thread.propose({ title: "Count again", brief: {
+          said: ["use the median", "Use the median,", "not the average"], added: [" Into\n report.md ", ""] } });
+        return { t, elsewhere: await bad({ said: ["never push"] }), changed: await bad({ said: ["use the average"] }),
+                 shape: await bad(["use the median"]), key: await bad({ says: [] }), long: await bad({ added: ["a".repeat(6001)] }) };
+    "#;
+    let id = e.start_call(launch(code), first, "c1").unwrap();
+    let v = returned(e.run(id).unwrap());
+    let task = theseus_host::ledger::TaskId(3);
+    assert_eq!(v["t"], "task/3");
+    for (key, says) in [
+        ("elsewhere", "did not say \"never push\""),
+        ("changed", "did not say \"use the average\""),
+        ("shape", "brief must be"),
+        ("key", "brief must be"),
+        ("long", "at most 6000 fit"),
+    ] {
+        let why = v[key].as_str().unwrap();
+        assert!(why.contains(says), "{key}: {why}");
+    }
+    assert_eq!(
+        e.ledger.children(talk).unwrap().len(),
+        1,
+        "a refusal offers nothing"
+    );
+    let agreed = e.ledger.agreed(task).unwrap();
+    let words: Vec<_> = agreed.brief.said.iter().map(|q| q.words.as_str()).collect();
+    assert_eq!(words, ["Use the median,", "NOT the average!"]);
+    assert!(agreed.brief.said.iter().all(|q| q.message == said));
+    assert_eq!(agreed.brief.added, ["Into report.md"]);
+
+    // Its crew reads the same, and hands it on without quoting anybody.
+    e.ledger.decide_offer(task, true).unwrap();
+    let crew = run(&e, task);
+    let code = r#"
+        const part = (brief: any) => thread.propose({ title: "Part", brief });
+        let refused = "";
+        try { await part({ said: ["use the median"] }); } catch (e: any) { refused = e.message; }
+        return { brief: (await thread.task()).brief, refused, part: await part({ added: ["Only March."] }) };
+    "#;
+    let id = e.start_call(launch(code), crew, "c2").unwrap();
+    let v = returned(e.run(id).unwrap());
+    assert_eq!(
+        v["brief"],
+        json!({ "said": words, "added": ["Into report.md"], "planned": [] })
+    );
+    assert!(
+        v["refused"]
+            .as_str()
+            .unwrap()
+            .contains("did not hear the talk")
+    );
+    let part = e.ledger.agreed(theseus_host::ledger::TaskId(4)).unwrap();
+    assert_eq!(
+        (part.brief, part.planned),
+        (agreed.brief, vec!["Only March.".to_owned()])
+    );
+}
+
 #[test]
 fn an_execution_outside_a_run_or_a_world_is_told_so() {
     let dir = tempfile::tempdir().unwrap();

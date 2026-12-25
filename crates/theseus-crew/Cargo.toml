@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 base64 = "0.22"
 theseus-ai = { path = "../theseus-ai" }
+theseus-genesis = { path = "../theseus-genesis" }
 theseus-host = { path = "../theseus-host" }
 theseus-improve = { path = "../theseus-improve" }
 theseus-loop = { path = "../theseus-loop" }
