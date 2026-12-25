@@ -137,7 +137,10 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     let title = short(&first.title, QUOTE);
     let by = creator(conn, first.id);
     let said = by.is_some_and(|(exec, _)| asked(conn, exec, out));
-    if offered {
+    if offered && by.is_none() {
+        // no script offered it: it is there because you asked for it by name
+        out.push((YOU, format!("You asked for it yourself: “{title}”")));
+    } else if offered {
         if !said {
             let lost = "What you said before it is not on record".to_owned();
             out.push((THESEUS, lost));

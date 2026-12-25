@@ -1980,4 +1980,25 @@ fn work_that_no_talk_began_says_so() {
         "{s}"
     );
     assert!(!story.contains("You said"), "{s}");
+
+    // work in the talk that no script offered was asked for by name
+    let talk = Talk::new(&h);
+    let task = talk
+        .l
+        .create_task(&NewTask {
+            title: "Sort the notes".into(),
+            serves: "goals/voyage-hygiene.md".into(),
+            status: TaskStatus::Proposed,
+            parent: Some(talk.id),
+            created_by: None,
+        })
+        .unwrap();
+    talk.l.decide_offer(task, true).unwrap();
+    h.submit(&format!("/why {task}"));
+    let story = told(&h.screen());
+    assert!(
+        story.contains("● You asked for it yourself: “Sort the notes”"),
+        "{story}"
+    );
+    assert!(!story.contains("Theseus offered"), "{story}");
 }
