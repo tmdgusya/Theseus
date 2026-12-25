@@ -831,23 +831,7 @@ impl Tui {
         if let Some(item) = sel {
             self.select_item(&watches[wi], item);
         }
-        // the days that can be in sight with the one the cursor is on
-        let (mut from, mut above) = (wi, Vec::new());
-        while from > 0 && above.len() < h {
-            from -= 1;
-            let mut day = self.day_rows(&watches, from, None, usize::from(area.width), s);
-            day.append(&mut above);
-            above = day;
-        }
-        let mut rows = above;
-        rows.extend(self.day_rows(&watches, wi, sel, usize::from(area.width), s));
-        let own = rows.len();
-        for to in wi + 1..watches.len() {
-            if rows.len() >= own + h {
-                break;
-            }
-            rows.extend(self.day_rows(&watches, to, None, usize::from(area.width), s));
-        }
+        let rows = self.rows_around(&watches, wi, sel, (usize::from(area.width), h), s);
         let here = |(_, e): &(Line, Option<Item>)| sel.is_some() && *e == sel;
         let first = rows.iter().position(here).unwrap_or(0);
         let last = rows.iter().rposition(here).unwrap_or(0);
@@ -900,17 +884,61 @@ impl Tui {
         self.log.unseen = left;
     }
 
-    /// The rows of the day `wi` of `watches`, `sel` with its cursor.
+    /// The item `sel` of the day `wi`, with all that can be in sight before and after it on a
+    /// screen of `h` rows. What is further off is not laid out: a log only ever grows.
+    fn rows_around(
+        &self,
+        watches: &[model::WatchGroup],
+        wi: usize,
+        sel: Option<Item>,
+        (w, h): (usize, usize),
+        s: Sty,
+    ) -> Vec<(Line<'static>, Option<Item>)> {
+        let at = watches[wi].items.iter().position(|i| Some(*i) == sel);
+        let at = at.unwrap_or(0);
+        let (mut day, mut first) = (wi, at);
+        let (mut above, mut n) = (Vec::new(), 0);
+        while n <= h && (first > 0 || day > 0) {
+            if first == 0 {
+                day -= 1;
+                first = watches[day].items.len();
+            }
+            let from = first.saturating_sub(1);
+            let rows = self.day_rows(watches, day, from..first, None, w, s);
+            first = from;
+            n += rows.len();
+            above.push(rows);
+        }
+        let mut rows: Vec<_> = above.into_iter().rev().flatten().collect();
+        rows.extend(self.day_rows(watches, wi, at..at + 1, sel, w, s));
+        let own = rows.len();
+        let (mut day, mut next) = (wi, at + 1);
+        while rows.len() <= own + h {
+            if next >= watches[day].items.len() {
+                (day, next) = (day + 1, 0);
+                if day == watches.len() {
+                    break;
+                }
+            }
+            rows.extend(self.day_rows(watches, day, next..next + 1, None, w, s));
+            next += 1;
+        }
+        rows
+    }
+
+    /// The rows of some items of the day `wi` of `watches`, `sel` with its cursor. The heading
+    /// comes with the first of them.
     fn day_rows(
         &self,
         watches: &[model::WatchGroup],
         wi: usize,
+        items: std::ops::Range<usize>,
         sel: Option<Item>,
         w: usize,
         s: Sty,
     ) -> Vec<(Line<'static>, Option<Item>)> {
         let group = &watches[wi];
-        let fixes = model::corrections(&self.snap.log);
+        let fixes = &self.snap.fixes;
         let night = group.watch == Watch::Night;
         let (sym, name) = if night {
             ("☾", "night")
@@ -932,20 +960,27 @@ impl Tui {
             span(title, s.dim),
         ];
         let mut rows: Vec<(Line<'static>, Option<Item>)> = Vec::new();
-        if wi > 0 {
-            rows.push((Line::default(), None));
+        if items.start == 0 {
+            if wi > 0 {
+                rows.push((Line::default(), None));
+            }
+            rows.push((clip(title, w), None));
         }
-        rows.push((clip(title, w), None));
         let cursor = self.cursor(s);
-        // a watch keeps its UTC day: where the operator's date is another, it is said
-        let mut date = group.day.clone();
-        for &item in &group.items {
-            let selected = sel == Some(item);
-            let on = when::day(match item {
+        let on = |item: Item| {
+            when::day(match item {
                 Item::Entry(i) => &self.snap.log[i].at,
                 Item::Change(k) => &self.git.changes[k].at,
                 Item::Ended(k) => &self.snap.ended[k].at,
-            });
+            })
+        };
+        // a watch keeps its UTC day: where the operator's date is another, it is said
+        let before = items.start.checked_sub(1).map(|i| on(group.items[i]));
+        let mut date = before.unwrap_or_else(|| group.day.clone());
+        for &item in group.items.get(items).unwrap_or_default() {
+            crate::table::looked_at();
+            let selected = sel == Some(item);
+            let on = on(item);
             if on != date {
                 rows.push((
                     Line::from(span(format!(" {}", when::label(&on)), s.dim)),
@@ -1490,5 +1525,91 @@ fn verified(c: &Concept) -> String {
     match c.verified.last() {
         Some(v) => format!("verified {} {}", v.by, when::day(&v.at)),
         None => "unverified".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    use theseus_ledger::Ledger;
+
+    use super::*;
+    use crate::table::{Quiet, looks};
+    use crate::{TuiOptions, model::Item};
+
+    /// History over a ledger of `n` entries, ten a day.
+    fn history(dir: &std::path::Path, n: usize) -> Tui {
+        let db = dir.join(format!("log-{n}.sqlite"));
+        drop(Ledger::open(&db).unwrap());
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let sql = format!(
+            "BEGIN;
+             INSERT INTO executions (id, code, code_hash, status, origin, plank_set, role)
+               VALUES (1, '1', 'h', 'done', 'waking', '{{}}', 'crew');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {n})
+             INSERT INTO logbook (id, at, watch, kind, text, cites, signer, dream, corrects,
+                                  execution_id, seq)
+               SELECT i, strftime('%Y-%m-%dT%H:%M:%fZ', '2026-01-01', '+' || (i * 144) || ' minutes'),
+                 'day', 'note', replace(printf('%.*c', 1 + i % 60, 'x'), 'x', 'pear ') || i,
+                 '[\"exec:1\"]', 'crew:shipwright', 0, iif(i % 7 = 0, i - 3, NULL), 1, i FROM n;
+             COMMIT;"
+        );
+        conn.execute_batch(&sql).unwrap();
+        let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
+        let mut opts = TuiOptions::new(&db, world, Box::new(Quiet));
+        opts.motion = false;
+        let mut tui = Tui::new(opts).unwrap();
+        tui.go(View::Log);
+        tui
+    }
+
+    #[test]
+    fn a_long_history_is_no_more_work_than_a_short_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = |n: usize| {
+            let mut tui = history(dir.path(), n);
+            let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            [KeyCode::End, KeyCode::Up, KeyCode::PageUp].map(|code| {
+                looks(|| {
+                    tui.key(KeyEvent::from(code));
+                    term.draw(|f| tui.render(f)).unwrap();
+                })
+            })
+        };
+        let (short, long) = (count(300), count(1500));
+        for (short, long) in short.into_iter().zip(long) {
+            assert!(short >= 5, "the entries are there: {short}");
+            assert!(long <= short + 10, "{short}, {long}");
+        }
+    }
+
+    #[test]
+    fn what_is_laid_out_around_the_cursor_is_a_piece_of_the_whole_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let tui = history(dir.path(), 60);
+        let (watches, s, h) = (tui.watches(), Sty::new(tui.ink()), 12);
+        let text = |rows: &[(Line, Option<Item>)]| -> Vec<String> {
+            rows.iter().map(|(l, _)| l.to_string()).collect()
+        };
+        assert!(watches.len() > 5);
+        for (day, group) in watches.iter().enumerate() {
+            for &item in &group.items {
+                let sel = Some(item);
+                let all = tui.rows_around(&watches, day, sel, (80, 10_000), s);
+                let some = tui.rows_around(&watches, day, sel, (80, h), s);
+                let at = |rows: &[(Line, Option<Item>)]| {
+                    let first = rows.iter().position(|(_, i)| *i == sel).unwrap();
+                    (first, rows.iter().rposition(|(_, i)| *i == sel).unwrap())
+                };
+                let ((first, last), (from, to)) = (at(&all), at(&some));
+                let cut = first - from;
+                assert_eq!(text(&some), text(&all)[cut..cut + some.len()]);
+                assert!(cut == 0 || from > h, "all before it that can be in sight");
+                let below = some.len() - 1 - to;
+                assert!(below > h || last + below + 1 == all.len(), "and after it");
+            }
+        }
     }
 }

@@ -30,6 +30,8 @@ pub(crate) struct Aim {
     goal: Option<String>,
     /// What the first arrow would pick.
     arrow: Option<Choice>,
+    /// All that this or what is picked is about, where one choice is about several things.
+    about: Vec<String>,
 }
 
 impl Aim {
@@ -42,7 +44,7 @@ impl Aim {
                 }
             )*};
         }
-        each!(view, pages, prompt, connect, row, pick, goal, arrow);
+        each!(view, pages, prompt, connect, row, pick, goal, arrow, about);
     }
 }
 
@@ -69,7 +71,13 @@ fn named(row: &Listed) -> String {
 
 impl Tui {
     pub(crate) fn aim(&self) -> Aim {
-        let choices = self.choices();
+        let choices = self.choices_here();
+        let pick = self.picked_here();
+        let arrow = match (self.view, choices.is_empty()) {
+            _ if self.work_open().is_some() => choices.first().copied(),
+            (View::Chat, false) => Some(choices[self.first_choice(&choices)]),
+            _ => None,
+        };
         let rows = match self.view {
             View::Deck => self.deck_rows(),
             _ => Vec::new(),
@@ -90,12 +98,41 @@ impl Tui {
                 .deck
                 .filter(|k| rows.contains(k))
                 .or_else(|| rows.first().copied()),
-            pick: (self.chat.pick, self.answer),
+            pick: (pick, self.answer),
             goal,
-            arrow: match (self.view, choices.is_empty()) {
-                (View::Chat, false) => Some(choices[self.first_choice(&choices)]),
-                _ => None,
-            },
+            arrow,
+            about: pick.or(arrow).map_or_else(Vec::new, |c| self.about(c)),
+        }
+    }
+
+    /// What ← and → go through: on the page of a piece of work, or in the conversation.
+    fn choices_here(&self) -> Vec<Choice> {
+        match self.work_open() {
+            Some(task) => (self.work_choices(task).into_iter())
+                .map(|(c, _)| c)
+                .collect(),
+            None => self.choices(),
+        }
+    }
+
+    fn picked_here(&self) -> Option<Choice> {
+        match self.work_open() {
+            Some(task) => self.sessions.get(&task)?.pick,
+            None => self.chat.pick,
+        }
+    }
+
+    fn about(&self, choice: Choice) -> Vec<String> {
+        match choice {
+            Choice::Parts(task) => {
+                let parts = self.parts_to_start().remove(&task).unwrap_or_default();
+                parts.iter().map(|p| p.task.to_string()).collect()
+            }
+            Choice::Rule(None, _) => {
+                let rules = self.kept.loose.iter();
+                rules.map(|l| format!("{} {}", l.id, l.hash)).collect()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -155,12 +192,20 @@ impl Tui {
                 KeyCode::Left | KeyCode::Right
                     if from.arrow != now.arrow && now.pick.0.is_none() =>
                 {
-                    let choices = self.choices();
+                    let choices = self.choices_here();
                     match from.arrow.filter(|c| choices.contains(c)) {
-                        Some(choice) if !self.typing() && from.view == now.view => {
+                        Some(choice)
+                            if !self.typing()
+                                && (from.view, from.pages) == (now.view, now.pages) =>
+                        {
                             self.touch();
-                            self.chat.pick = Some(choice);
-                            self.chat.reveal = true;
+                            match self.work_open().and_then(|t| self.sessions.get_mut(&t)) {
+                                Some(page) => page.pick = Some(choice),
+                                None => {
+                                    self.chat.pick = Some(choice);
+                                    self.chat.reveal = true;
+                                }
+                            }
                             self.they_know();
                             return true;
                         }
@@ -187,7 +232,9 @@ impl Tui {
         let same = |a: &Aim, b: &Aim| {
             (&a.connect, a.prompt, &a.goal) == (&b.connect, b.prompt, &b.goal)
                 // with words in the box Enter sends them, whatever else is on the screen
-                && (self.typing() || (a.view, a.pages, a.row, a.pick) == (b.view, b.pages, b.row, b.pick))
+                && (self.typing()
+                    || (a.view, a.pages, a.row, a.pick, &a.about)
+                        == (b.view, b.pages, b.row, b.pick, &b.about))
         };
         same(from, now)
     }
@@ -347,6 +394,55 @@ mod tests {
         s.press(KeyCode::Right, read);
         s.press(KeyCode::Enter, read);
         assert_eq!(s.heard(), [format!("true {new}")]);
+    }
+
+    #[test]
+    fn a_question_that_comes_up_on_the_page_of_work_is_not_answered_by_keys_pressed_before() {
+        let mut s = Ship::new();
+        let work = NewTask {
+            title: "Mend the sail".into(),
+            serves: "world.md".into(),
+            status: TaskStatus::Active,
+            parent: None,
+            created_by: None,
+        };
+        let work = s.l.create_task(&work).unwrap();
+        let run = NewRun {
+            task: work,
+            origin: Origin::Waking,
+            role: "shipwright".into(),
+            model: "a/b".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        };
+        let run = s.l.create_run(&run).unwrap();
+        s.hears();
+        s.tui.open_work(work);
+        s.shows();
+        let read = Instant::now() + ms(1000);
+        s.press(KeyCode::Null, read);
+        let before = s.tui.choices_here()[0];
+        let script = NewExecution {
+            run_id: None,
+            code: "ask".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "shipwright".into(),
+            model: None,
+        };
+        let by = s.l.create_call_execution(run, "c", &script).unwrap();
+        let options = ["Burn it".to_owned(), "Keep it".to_owned()];
+        s.l.park(by, 1, "What about the old one?", None, &options)
+            .unwrap();
+        s.hears();
+        let reply = s.tui.choices_here()[0];
+        assert!(matches!(reply, Choice::Reply(..)), "{reply:?}");
+        s.press(KeyCode::Right, Instant::now());
+        assert_eq!(s.tui.picked_here(), Some(before));
+        let read = Instant::now() + ms(1000);
+        s.press(KeyCode::Esc, read);
+        s.press(KeyCode::Right, read);
+        assert_eq!(s.tui.picked_here(), Some(reply));
     }
 
     #[test]

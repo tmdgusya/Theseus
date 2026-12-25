@@ -647,7 +647,8 @@ fn scrolling(s: &mut Stage, most: Duration) -> Result<()> {
 fn views(s: &mut Stage, most: Duration) -> Result<()> {
     s.hold(
         &[
-            "\x1bOQ", DOWN, "\x1bOR", DOWN, DOWN, "\x1bOS", DOWN, "\x1b[15~", DOWN, "\x1bOP",
+            "\x1bOR", DOWN, "\r", DOWN, "\x1b", "\x1bOS", UP, UP, "\r", DOWN, "\x1b", "\x1b[15~",
+            DOWN, "\r", DOWN, "\x1b", "\x1bOP",
         ],
         12,
         most,
