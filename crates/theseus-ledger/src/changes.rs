@@ -167,6 +167,20 @@ impl Ledger {
         Ok(last.flatten())
     }
 
+    /// Whether `path` is this ledger's own file, or one SQLite keeps beside it.
+    pub fn is_own_file(&self, path: &std::path::Path) -> bool {
+        let Some(own) = self.conn.path().map(std::path::Path::new) else {
+            return false;
+        };
+        let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        let (Some(it), Some(db)) = (name(path), name(own)) else {
+            return false;
+        };
+        let beside = ["", "-wal", "-shm", "-journal"];
+        beside.iter().any(|end| it.strip_prefix(&db) == Some(end))
+            && path.with_file_name(&db).canonicalize().ok() == own.canonicalize().ok()
+    }
+
     /// Whether a call wrote the file at `path` since `since`, in milliseconds since 1970.
     pub fn put_since(&self, path: &str, since: i64) -> Result<bool> {
         Ok(self.conn.query_row(

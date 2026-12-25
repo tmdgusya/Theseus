@@ -183,7 +183,11 @@ pub fn look(ledger: &Ledger, folder: &Path, began: SystemTime) -> Look {
         // stamped before the command began, and a call wrote it just then
         let millis = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
         let before = at < began && ledger.put_since(&name, millis).unwrap_or(false);
-        if before || own(&name) || known(ledger, &name, entry.path(), &meta) {
+        if before
+            || own(&name)
+            || ledger.is_own_file(entry.path())
+            || known(ledger, &name, entry.path(), &meta)
+        {
             continue;
         }
         if out.files.len() < NAMED {

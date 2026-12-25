@@ -129,9 +129,9 @@ fn the_talk_hears_which_files_the_work_changed() {
         heard.contains("; files it wrote: pears.md (+1 -0)"),
         "{heard}"
     );
-    let unseen = heard.split("by whom nobody saw: ").nth(1).unwrap_or(&heard);
+    // `--events` writes beside it; the ledger's own files are not told
     assert!(
-        unseen.contains("made.txt") && !unseen.contains("pears.md"),
+        heard.contains("by whom nobody saw: events.jsonl, made.txt\\n"),
         "{heard}"
     );
 }
