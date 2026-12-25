@@ -13,7 +13,7 @@ use theseus_host::canon::{Bundle, Canon, Concept, History, Way};
 use theseus_host::ledger::{
     Attachment, Attempt, EntryKind, ExecutionId, Grade, Held, Ledger, MessageId, NewRun, NewSpend,
     NewTask, Orders, Origin, PlankSet, Rule, Run, RunId, RunStatus, Spender, Status, TaskId,
-    TaskStatus, Tokens,
+    TaskStatus, Tokens, Word, WordId,
 };
 use theseus_host::{
     Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Yolo, elsewhere,
@@ -25,7 +25,7 @@ use theseus_loop::{
 };
 use theseus_night::Rigging;
 
-use crate::briefing::briefing;
+use crate::briefing::{briefing, heard};
 use crate::dispatch::{closed_voyage, dispatched_plan};
 use crate::first_talk::{self, company};
 use crate::fleet::Aboard;
@@ -658,6 +658,7 @@ fn end_stopped(setup: &Setup, ledger: &Ledger, run: RunId) -> Result<(), Failure
     let mut transcript = LedgerTranscript {
         ledger,
         run,
+        task: ledger.run(run).map_err(fail)?.task,
         // nothing is shown to anyone any more
         sight: Sight::of(ledger, run, Vec::new(), None)?,
         opening: None,
@@ -773,6 +774,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     }
     let begun = !ledger.session(run_id).map_err(fail)?.is_empty();
     let sees = resolved.model.accepts_images();
+    let mut told = Vec::new();
     let (articles, before, prompt, own, mut pictures) = match &message {
         Some(m) => {
             let own = ledger.attachments(m.id).map_err(fail)?;
@@ -796,7 +798,9 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         None => {
             let along = pictures::taken_along(&ledger, task.id, &resolved.reference)?;
             let world = canon.as_deref().map(Canon::bundle);
-            let mut briefing = briefing(&ledger, &task, world)?;
+            let words = ledger.words_to(task.id).map_err(fail)?;
+            let mut briefing = briefing(&ledger, &task, world, &words)?;
+            told = words.iter().map(|w| w.id).collect();
             if !begun && let Some(world) = world {
                 ledger.hold_to(run_id, &held_to(world)).map_err(fail)?;
             }
@@ -848,8 +852,9 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     let mut transcript = LedgerTranscript {
         ledger: &ledger,
         run: run_id,
+        task: task.id,
         sight,
-        opening: (!begun).then_some(opening),
+        opening: (!begun).then_some((opening, told)),
     };
     let outcome = agent
         .run(&mut transcript, &mut executor, prompt)
@@ -998,9 +1003,11 @@ pub(crate) fn said_before_the_end(stop: &Value) -> Option<&str> {
 pub(crate) struct LedgerTranscript<'a> {
     pub ledger: &'a Ledger,
     pub run: RunId,
+    pub task: TaskId,
     pub sight: Sight<'a>,
-    /// The first message of an empty transcript, its pictures by their hash.
-    pub opening: Option<Value>,
+    /// The first message of an empty transcript, its pictures by their hash, and the words of the
+    /// sovereign it tells.
+    pub opening: Option<(Value, Vec<WordId>)>,
 }
 
 impl Transcript for LedgerTranscript<'_> {
@@ -1026,31 +1033,68 @@ impl Transcript for LedgerTranscript<'_> {
     }
 
     fn append(&mut self, entries: &[Entry]) -> Result<(), Failure> {
-        let mut rows: Vec<(EntryKind, Value)> = Vec::with_capacity(entries.len());
-        let mut cut = None;
-        for e in entries {
-            rows.push(match e {
-                Entry::Message(m @ Message::User { .. }) => {
-                    let body = self.opening.take().unwrap_or_else(|| json!(m));
-                    (EntryKind::Message, body)
-                }
-                Entry::Message(m) => (EntryKind::Message, json!(m)),
-                // no entry of its own: it is part of how the run ended
-                Entry::Cut(said) => {
-                    cut = Some(said);
-                    continue;
-                }
-                Entry::End(r) => {
-                    let mut end = json!(r);
-                    if let Some(said) = cut.take() {
-                        end[SAID] = json!(said);
-                    }
-                    (EntryKind::End, end)
-                }
-            });
+        if let [Entry::Message(Message::User { .. })] = entries
+            && let Some((briefing, told)) = self.opening.take()
+        {
+            return (self.ledger)
+                .append_briefing(self.run, &briefing, &told)
+                .map_err(fail);
         }
-        self.ledger.append_session(self.run, &rows).map_err(fail)
+        self.ledger
+            .append_session(self.run, &rows(entries))
+            .map_err(fail)
     }
+
+    fn append_heard(
+        &mut self,
+        entries: &[Entry],
+        end: Option<StopReason>,
+    ) -> Result<Vec<Entry>, Failure> {
+        let reported = matches!(end, Some(StopReason::Concluded { .. }));
+        let say = |words: &[Word]| {
+            let text = heard(self.ledger, self.task, words, reported);
+            json!(Message::user(text))
+        };
+        let told = self
+            .ledger
+            .append_session_heard(
+                self.run,
+                &rows(entries),
+                end.as_ref().map(|e| json!(e)),
+                say,
+            )
+            .map_err(fail)?;
+        let mut all = entries.to_vec();
+        match told {
+            Some(message) => all.push(Entry::Message(self.sight.message(message)?)),
+            None => all.extend(end.map(Entry::End)),
+        }
+        Ok(all)
+    }
+}
+
+/// `entries` as the ledger keeps them.
+fn rows(entries: &[Entry]) -> Vec<(EntryKind, Value)> {
+    let mut rows = Vec::with_capacity(entries.len());
+    let mut cut = None;
+    for e in entries {
+        rows.push(match e {
+            Entry::Message(m) => (EntryKind::Message, json!(m)),
+            // no entry of its own: it is part of how the run ended
+            Entry::Cut(said) => {
+                cut = Some(said);
+                continue;
+            }
+            Entry::End(r) => {
+                let mut end = json!(r);
+                if let Some(said) = cut.take() {
+                    end[SAID] = json!(said);
+                }
+                (EntryKind::End, end)
+            }
+        });
+    }
+    rows
 }
 
 /// Runs a `run` call as an execution bound to the call id: the first request creates and runs

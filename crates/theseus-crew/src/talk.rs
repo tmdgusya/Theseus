@@ -1133,6 +1133,7 @@ mod tests {
         let mut kept = LedgerTranscript {
             ledger: &ledger,
             run,
+            task: talk,
             sight: Sight::of(&ledger, run, Vec::new(), None).unwrap(),
             opening: None,
         };
