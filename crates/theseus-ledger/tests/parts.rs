@@ -321,6 +321,10 @@ fn a_pick_starts_again_what_has_to_come_first() {
         let orders = Orders {
             role: Some("scout".into()),
             after: after.to_vec(),
+            brief: Brief {
+                added: vec![format!("{title} in ink")],
+                ..Brief::default()
+            },
             ..Orders::default()
         };
         ship.l.create_task_with(&new, &orders).unwrap()
@@ -371,6 +375,13 @@ fn a_pick_starts_again_what_has_to_come_first() {
         let task = ship.l.task(new).unwrap();
         assert_eq!(ship.l.tries(new).unwrap(), Some(old));
         assert_eq!((task.role.as_deref(), task.after), (Some("scout"), after));
+        let told = ship.l.agreed(new).unwrap();
+        assert_eq!(
+            told,
+            ship.l.agreed(old).unwrap(),
+            "its crew is told the same"
+        );
+        assert_eq!(told.planned.len(), 1);
     }
     assert_eq!(ship.l.task(count).unwrap().after, [sort2]);
     assert_eq!(ship.l.ready_tasks().unwrap(), [ask2]);
