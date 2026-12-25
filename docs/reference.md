@@ -65,7 +65,7 @@ A provider of yours that needs a key names its variable with `api_key_env`.
 
 ## Spending limits
 
-There is no limit until you set one. To cap spend, add a `[budget]` table to `.theseus/config.toml` (beside the Ledger, or pass `--config`). Each cap takes `tokens`, `cost` in USD, or both:
+There is no limit until you set one. For a day's limit in dollars, say so ("at most 2 dollars a day") and pick it, or type `/budget day 2`; `/budget day none` takes it away. It holds until the file changes. To cap more than that, add a `[budget]` table to `.theseus/config.toml` (beside the Ledger, or pass `--config`). Each cap takes `tokens`, `cost` in USD, or both:
 
 ```toml
 [budget]
@@ -81,6 +81,8 @@ Caps for every project go in `~/.config/theseus/config.toml`. A project's own fi
 The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it".
 
 - **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands, which do the same.
+- **The card shows what the crew will be told**: your own words, quoted, and apart from them what Theseus adds. If a condition is missing, say so, and Theseus offers the work again. `/why task/N` shows them later.
+- **To drop a goal**, say so, or type `/goal drop <its page>`. Its page stays, and new work no longer serves it.
 - **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
 - **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.
 - **Stop work** with "Stop it" under it, `/stop task/N` or `/stop all`. What it had done stays, and nothing takes it up again unless you start it again. `Esc` stops only the answer, and what you have read stays.
