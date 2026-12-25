@@ -6,6 +6,9 @@
 //!
 //! Decoding is slow, so it is done on a thread of its own. How many rows a picture takes is
 //! known at once from the file's header, and nothing moves when the picture arrives.
+//!
+//! A picture that moves plays while it is in sight ([`crate::film`]), a few times, and then rests
+//! on its first frame. It does so where frames cost little: not over ssh or in tmux, nor in ink.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -14,7 +17,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgba, RgbaImage, imageops};
@@ -22,9 +25,11 @@ use ratatui::layout::Size;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui_image::picker::{Picker, ProtocolType};
+use ratatui_image::protocol::kitty::Kitty;
 use ratatui_image::sliced::SlicedProtocol;
 
 use crate::art::{self, ColorMode, Ink, Palette, Renderer, Rgb};
+use crate::film::{self, Film};
 use crate::svg;
 
 /// Most rows a picture takes.
@@ -34,6 +39,12 @@ const BYTES: u64 = 64 << 20;
 const PIXELS: u64 = 100_000_000;
 /// Pictures kept ready, before the ones no longer on screen are let go.
 const KEPT: usize = 32;
+/// Pictures that play at the same time.
+const PLAYING: usize = 2;
+/// Pixels sent to kitty for one frame of them: about 1.3 MB, which no key has to wait for.
+const FRAME: u32 = 250_000;
+/// The name of the threads that read pictures.
+pub(crate) const THREAD: &str = "pictures";
 
 /// A file as it is now: another one under the same name is another picture.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -93,7 +104,19 @@ struct Head {
     size: (u32, u32),
     /// It has no size of its own, only a shape, and takes the room there is.
     grows: bool,
+    moves: bool,
     kind: Kind,
+}
+
+/// One that is in sight and moves.
+struct Playing {
+    film: Film,
+    /// Which of the terminal's names it uses (`Pictures::names`).
+    names: usize,
+    /// The frame of the bridge it was last in sight in, in how many places then, and before.
+    seen: u64,
+    places: usize,
+    before: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -111,6 +134,12 @@ pub(crate) struct Pictures {
     /// Each with the frame it was last asked for in.
     made: RefCell<HashMap<Key, (State, u64)>>,
     frame: Cell<u64>,
+    /// Pictures that move are let move.
+    moving: bool,
+    films: RefCell<HashMap<Key, Playing>>,
+    /// What kitty is told to call the frames of each that plays, by turns: the frame in sight
+    /// stays whole until the next one is, and the terminal keeps no more than these.
+    names: [[u32; 2]; PLAYING],
     orders: RefCell<Option<Sender<Order>>>,
     done: (Sender<Done>, Receiver<Done>),
 }
@@ -132,13 +161,27 @@ impl Pictures {
             heads: RefCell::default(),
             made: RefCell::default(),
             frame: Cell::new(0),
+            moving: false,
+            films: RefCell::default(),
+            names: std::array::from_fn(|i| {
+                let name = std::process::id().wrapping_mul(0x9e37_79b1) & 0xffff_fff0;
+                [name + 2 * i as u32 + 1, name + 2 * i as u32 + 2]
+            }),
             orders: RefCell::default(),
             done: channel(),
         }
     }
 
-    /// Draws with what the terminal answered it can do.
-    pub fn draw_with(&mut self, picker: Picker) {
+    /// Draws with what the terminal answered it can do. `motion`: pictures may move.
+    pub fn draw_with(&mut self, picker: Picker, motion: bool) {
+        let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+        let far =
+            picker.tmux_detected() || ["TMUX", "SSH_CONNECTION", "SSH_TTY"].into_iter().any(set);
+        let able = matches!(
+            picker.protocol_type(),
+            ProtocolType::Kitty | ProtocolType::Sixel
+        );
+        self.moving = motion && able && !far;
         self.picker = (picker.protocol_type() != ProtocolType::Halfblocks).then_some(picker);
     }
 
@@ -163,17 +206,98 @@ impl Pictures {
                 slot.0 = state;
             }
         }
+        for playing in self.films.borrow_mut().values_mut() {
+            any |= playing.film.step();
+        }
         any
     }
 
-    /// A frame begins: what the last ones did not show may be let go.
-    pub fn next_frame(&self) {
+    /// Pictures that move do so here.
+    pub fn moving(&self) -> bool {
+        self.moving
+    }
+
+    /// How long until a picture that moves may have another frame. `None`: none moves.
+    pub fn due(&self) -> Option<Duration> {
+        let films = self.films.borrow();
+        films.values().filter_map(|p| p.film.due()).min()
+    }
+
+    /// `shown`, which [`Pictures::show`] gave, is in sight in this frame: if it can move, it does.
+    pub fn in_sight(&self, shown: &Rc<SlicedProtocol>) {
+        if !self.moving {
+            return;
+        }
+        let now = self.frame.get();
+        let mut films = self.films.borrow_mut();
+        let of = |p: &Playing| p.film.frame().is_some_and(|f| Rc::ptr_eq(f, shown));
+        let made = self.made.borrow();
+        let still = |(s, _): &(State, u64)| matches!(s, State::Pixels(p) if Rc::ptr_eq(p, shown));
+        let key = films.iter().find(|(_, p)| of(p)).map(|(k, _)| k);
+        let Some(key) = key.or_else(|| made.iter().find(|(_, m)| still(m)).map(|(k, _)| k)) else {
+            return;
+        };
+        let key = key.clone();
+        if let Some(playing) = films.get_mut(&key) {
+            playing.places = match playing.seen == now {
+                true => playing.places + 1,
+                false => 1,
+            };
+            playing.seen = now;
+            return;
+        }
+        let heads = self.heads.borrow();
+        let moves = heads
+            .get(&key.0)
+            .is_some_and(|h| h.as_ref().is_ok_and(|h| h.moves));
+        let taken = |n: &usize| films.values().any(|p| p.names == *n && !p.film.over());
+        let free = (0..PLAYING).find(|n| !taken(n));
+        if let (true, Some(names)) = (moves, free) {
+            let film = self.film(&key, names);
+            let playing = Playing {
+                film,
+                names,
+                seen: now,
+                places: 1,
+                before: 1,
+            };
+            films.insert(key, playing);
+        }
+    }
+
+    fn film(&self, key: &Key, names: usize) -> Film {
+        let (print, cells, drawn) = key;
+        let palette = drawn.parse().unwrap_or_default();
+        let picker = self.picker.clone();
+        let (cells, mut names) = (*cells, self.names[names]);
+        let mut bg = None;
+        Film::play(&print.path, move |frame| {
+            let img = DynamicImage::from(frame);
+            let bg = *bg.get_or_insert_with(|| ground(&img, palette));
+            names.swap(0, 1);
+            pixels(img, cells, bg, picker.as_ref()?, Some(names[0])).ok()
+        })
+    }
+
+    /// A frame begins: what the last ones did not show may be let go. `true`: a picture begins to
+    /// move again, for which another frame is needed.
+    pub fn next_frame(&self) -> bool {
         let now = self.frame.get() + 1;
         self.frame.set(now);
+        let mut films = self.films.borrow_mut();
+        // out of sight it stops, and begins anew when it is back or is shown once more
+        let mut again = false;
+        films.retain(|_, p| {
+            let more = p.places > std::mem::replace(&mut p.before, p.places);
+            let anew = p.film.over() && more;
+            again |= anew;
+            p.seen + 1 == now && !anew
+        });
         let mut made = self.made.borrow_mut();
         if made.len() > KEPT {
             made.retain(|_, (s, used)| *used + 2 > now || matches!(s, State::Waiting));
         }
+        again
     }
 
     /// The picture at `path`, at most `width` columns wide.
@@ -205,6 +329,10 @@ impl Pictures {
         let mut made = self.made.borrow_mut();
         if let Some((state, used)) = made.get_mut(&key) {
             *used = self.frame.get();
+            let films = self.films.borrow();
+            if let Some(frame) = films.get(&key).and_then(|p| p.film.frame()) {
+                return Shown::Pixels(frame.clone());
+            }
             return match state {
                 State::Waiting => Shown::Waiting(cells.1),
                 State::Pixels(p) => Shown::Pixels(p.clone()),
@@ -239,7 +367,8 @@ impl Pictures {
         let to = orders.get_or_insert_with(|| {
             let (tx, rx) = channel::<Order>();
             let done = self.done.0.clone();
-            std::thread::spawn(move || {
+            let thread = std::thread::Builder::new().name(THREAD.into());
+            let _ = thread.spawn(move || {
                 for order in rx {
                     // a decoder that panics loses its own picture only
                     let made = std::panic::catch_unwind(|| make(&order))
@@ -288,6 +417,7 @@ fn head(path: &Path) -> Result<Head, String> {
                 Some((size, own)) => Ok(Head {
                     size,
                     grows: !own,
+                    moves: false,
                     kind: Kind::Svg,
                 }),
                 None => Err(why),
@@ -312,6 +442,7 @@ fn head(path: &Path) -> Result<Head, String> {
     Ok(Head {
         size: if across { (h, w) } else { (w, h) },
         grows: false,
+        moves: film::moves(path, u64::from(w) * u64::from(h)),
         kind: Kind::Pixels(turn),
     })
 }
@@ -352,16 +483,47 @@ fn make(order: &Order) -> Result<Made, String> {
         let line = |r| Line::from(Span::styled(r, style));
         return Ok(Made::Ink(rows.into_iter().map(line).collect()));
     };
-    // never larger than it is, on whole cells of the background
+    pixels(img, (*cols, *rows), bg, picker, None).map(Made::Pixels)
+}
+
+/// `img` on `bg` for the terminal, never larger than it is, on whole cells. `name`: what kitty
+/// calls it, instead of a name of its own.
+fn pixels(
+    img: DynamicImage,
+    (cols, rows): (u16, u16),
+    bg: Rgb,
+    picker: &Picker,
+    name: Option<u32>,
+) -> Result<SlicedProtocol, String> {
+    let (font, size) = (picker.font_size(), Size::new(cols, rows));
+    let (w, h) = (
+        u32::from(cols) * u32::from(font.width.max(1)),
+        u32::from(rows) * u32::from(font.height.max(1)),
+    );
     let img = match img.width() > w || img.height() > h {
         true => img.resize(w, h, imageops::FilterType::Triangle),
         false => img,
     };
     let mut canvas = RgbaImage::from_pixel(w, h, Rgba([bg.0, bg.1, bg.2, 255]));
     imageops::overlay(&mut canvas, &img.to_rgba8(), 0, 0);
-    SlicedProtocol::new(picker, canvas.into(), Some(Size::new(*cols, *rows)))
-        .map(Made::Pixels)
-        .map_err(|e| e.to_string())
+    let canvas = DynamicImage::from(canvas);
+    match (name, picker.protocol_type()) {
+        (Some(name), ProtocolType::Kitty) => {
+            let tmux = picker.tmux_detected();
+            // it is sent whole, and the terminal stretches it to its cells
+            let much = (f64::from(FRAME) / (f64::from(w) * f64::from(h))).sqrt();
+            let canvas = match much < 1.0 {
+                true => {
+                    let side = |n: u32| (f64::from(n) * much).round().max(1.0) as u32;
+                    canvas.resize_exact(side(w), side(h), imageops::FilterType::Triangle)
+                }
+                false => canvas,
+            };
+            Kitty::new(canvas, size, name, tmux, false, false).map(SlicedProtocol::Kitty)
+        }
+        _ => SlicedProtocol::new(picker, canvas, Some(size)),
+    }
+    .map_err(|e| e.to_string())
 }
 
 fn light(r: u8, g: u8, b: u8) -> f64 {
@@ -501,6 +663,60 @@ mod tests {
         assert!(!boxes(art::AEGEAN));
         // nothing to see through: a dark picture stays as it is
         assert!(on(lines(0, 255), art::AEGEAN));
+    }
+
+    #[test]
+    fn one_that_moves_plays_while_it_is_in_sight() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().canonicalize().unwrap();
+        let file = here.join("a.gif");
+        let forever = image::codecs::gif::Repeat::Infinite;
+        film::tests::gif(&file, &[(0, 100), (255, 100)], forever);
+        let mut pictures = Pictures::within(vec![here]);
+        let mut picker = Picker::halfblocks();
+        picker.set_protocol_type(ProtocolType::Kitty);
+        pictures.picker = Some(picker);
+        pictures.moving = true;
+        let look = Look {
+            renderer: Renderer::Braille,
+            palette: art::AEGEAN,
+            mode: ColorMode::TrueColor,
+        };
+        // draws frames with the picture in so many places until `done`
+        let draw = |places: usize, done: &dyn Fn() -> bool| {
+            for _ in 0..1000 {
+                pictures.arrived();
+                if let Shown::Pixels(p) = pictures.show(&file, 10, look) {
+                    (0..places).for_each(|_| pictures.in_sight(&p));
+                }
+                let again = pictures.next_frame();
+                if done() {
+                    return again;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("it takes too long");
+        };
+        let plays = || pictures.due().is_some();
+        let over = || !pictures.films.borrow().is_empty() && !plays();
+        draw(1, &plays);
+        draw(1, &over);
+        // it rests as long as it stays there
+        assert!(!draw(1, &|| true));
+        assert!(over());
+        // shown in one more place, it plays again
+        assert!(draw(2, &|| true));
+        draw(2, &plays);
+        // out of sight nothing plays
+        draw(0, &|| true);
+        assert!(!plays());
+        pictures.moving = false;
+        for _ in 0..3 {
+            if let Shown::Pixels(p) = pictures.show(&file, 10, look) {
+                pictures.in_sight(&p);
+            }
+        }
+        assert!(pictures.films.borrow().is_empty());
     }
 
     #[test]

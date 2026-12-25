@@ -714,6 +714,7 @@ impl Tui {
                 i += 1;
                 continue;
             };
+            self.pictures.in_sight(picture);
             let left = usize::from(picture.size().height - skip);
             let n = left.min(rows.len() - i) as u16;
             let area = Rect {
