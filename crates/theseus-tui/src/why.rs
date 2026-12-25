@@ -560,6 +560,9 @@ impl Why<'_> {
     fn thread(&mut self, start: &str, rel: Option<&'static str>, depth: u16) {
         let bundle = self.bundle;
         let Some(first) = bundle.read(start) else {
+            if crate::model::before_a_world(bundle, start) {
+                return self.push(depth, Mark::Hop, "", "there is no goal yet");
+            }
             return self.push(
                 depth,
                 Mark::Broken,

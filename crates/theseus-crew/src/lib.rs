@@ -26,6 +26,7 @@
 pub mod briefing;
 mod dispatch;
 mod errand;
+mod first_talk;
 mod fleet;
 mod model;
 mod pictures;

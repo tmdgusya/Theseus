@@ -79,7 +79,6 @@ fn looking_at_a_project_writes_nothing() {
     home.ok("shop/src", &["crew"]);
     for args in [
         &["run", "Sell"][..],
-        &["say", "Hello"],
         &["why", "exec/1"],
         &["answer", "1", "yes"],
     ] {
@@ -90,9 +89,39 @@ fn looking_at_a_project_writes_nothing() {
             "{args:?}: {err}"
         );
     }
+    // talk needs no goal, but a model
+    let out = home.theseus("shop/src", &["say", "Hello"]);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && err.contains("no model is connected"),
+        "{err}"
+    );
     assert_eq!(names(&home.at("shop")), [".git", "src"]);
     assert_eq!(names(&home.at("shop/src")), ["pay"]);
     assert_eq!(names(home.0.path()), ["shop"]);
+}
+
+/// Said from a script, before there is a goal: answered, kept in `.theseus/`, and nothing else.
+#[test]
+fn talk_without_a_world_is_answered_and_kept_out_of_git() {
+    let home = Home::new();
+    home.write(
+        "shop/turns.json",
+        &json!([{ "text": "It sells." }]).to_string(),
+    );
+    let said = home.ok(
+        "shop",
+        &["say", "What is it?", "--model", "mock:turns.json"],
+    );
+    assert!(said.contains("It sells."), "{said}");
+    assert_eq!(
+        names(&home.at("shop")),
+        [".git", ".theseus", "src", "turns.json"]
+    );
+    let ignore = std::fs::read_to_string(home.at("shop/.theseus/.gitignore")).unwrap();
+    assert_eq!(ignore.trim(), "*");
+    // it is counted like every other call
+    assert!(home.ok("shop", &["budget"]).contains("1 request"));
 }
 
 #[test]
@@ -156,4 +185,50 @@ fn the_home_directory_keeps_the_user_s_own_world() {
     home.ok("", &["exec", "one.js"]);
     assert!(ledger.is_file());
     assert!(!home.at(".theseus").exists() && !home.at("world").exists());
+}
+
+/// `world/` is a name a project may have used long before Theseus came. What the folder is, its
+/// page, the ledger and git say; that Theseus was spoken to there says nothing.
+#[test]
+fn a_folder_that_is_only_named_world_stays_the_project_s_own() {
+    let home = Home::new();
+    let turns = json!([{ "text": "One." }, { "text": "Two." }, { "text": "Three." }]);
+    home.write("turns.json", &turns.to_string());
+    let mock = format!("mock:{}", home.at("turns.json").display());
+    let say = |at: &str| home.ok(at, &["say", "What is it?", "--model", &mock]);
+    let worlds = |at: &str| {
+        let db = home.at(at).join(".theseus/ledger.sqlite");
+        let l = theseus_host::ledger::Ledger::open(&db).unwrap();
+        let talk = l.conversation().unwrap().unwrap();
+        let runs = l.runs_of(talk).unwrap().into_iter();
+        let names = runs.map(|r| {
+            let world = PathBuf::from(r.world.unwrap());
+            world.file_name().unwrap().to_str().unwrap().to_owned()
+        });
+        names.collect::<Vec<_>>()
+    };
+
+    // a game's own page is not our World, however often we talk
+    let page = "---\ntitle: The realm\n---\n# The realm of Zed\n";
+    home.write("shop/world/world.md", page);
+    say("shop");
+    say("shop");
+    assert_eq!(worlds("shop"), ["theseus-world", "theseus-world"]);
+    assert!(!home.at("shop/theseus-world").exists());
+
+    // a World that is there without a ledger opens, and is still ours once its page is broken
+    home.write("farm/world/world.md", WORLD);
+    say("farm");
+    home.write("farm/world/world.md", "broken");
+    say("farm");
+    std::fs::remove_file(home.at("farm/world/world.md")).unwrap();
+    home.write("farm/world/map.txt", "x");
+    let out = home.theseus("farm", &["say", "And now?", "--model", &mock]);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains("gone from world"), "{err}");
+    assert!(
+        worlds("farm").iter().all(|w| w == "world"),
+        "{:?}",
+        worlds("farm")
+    );
 }

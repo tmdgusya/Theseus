@@ -234,7 +234,7 @@ fn only_the_one_who_talks_offers_what_the_bridge_can_do() {
     for role in Crew::builtin().roles() {
         let offers = role.grant.functions().contains(&"bridge.offer");
         assert_eq!(offers, role.name == "theseus", "{}", role.name);
-        let shown = theseus_host::declarations(&role.grant).contains("type Action");
+        let shown = theseus_host::declarations(&role.grant, true).contains("type Action");
         assert_eq!(shown, offers, "{}", role.name);
     }
     let doc = "---\ntype: Crew Role\ntheseus:\n  role:\n    grant: [fs.read, bridge.offer]\n---\n";

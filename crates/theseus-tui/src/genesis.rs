@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use theseus_genesis::{Event, Genesis, Line, STARTER, Stage};
+use theseus_genesis::{Event, Genesis, Line, STARTER, Ship, Stage, place, planks};
 
 use crate::app::{CAST_OFF, Prompt, Speaker, Tui};
 use crate::connect::Typed;
@@ -34,15 +34,6 @@ pub(crate) const CONNECT: &str = "Connect a model";
 /// The agreement while no model could take the work: it waits for one, and then goes on by itself.
 const CONNECT_FIRST: &str = "Looks right, connect a model and start";
 const TALK: &str = "None, just talking";
-
-pub(crate) fn question(q: Line) -> &'static str {
-    match q {
-        Line::Who => "Who will use it first?",
-        Line::Why => "What gets better when it works?",
-        Line::Rule => "If I can't have both, which wins: easy to use, or doing more?",
-        Line::Goal => "What shall we work on?",
-    }
-}
 
 /// Why a question is asked, for whoever asks back.
 fn reason(q: Line) -> &'static str {
@@ -186,6 +177,8 @@ pub(crate) struct FirstGoal {
     pub reworded: Option<String>,
     /// The version of the card that is agreed to as soon as a model is connected.
     agreeing: Option<u32>,
+    /// What an agreement writes and commits, for the card.
+    pub writes: String,
 }
 
 impl FirstGoal {
@@ -200,6 +193,7 @@ impl FirstGoal {
             shown: 0,
             reworded: None,
             agreeing: None,
+            writes: String::new(),
         }
     }
 
@@ -229,8 +223,39 @@ impl Tui {
         }
     }
 
+    /// What an agreement to `g` writes into the project, and where it is kept.
+    fn writes(&self, g: &Genesis) -> String {
+        let world = self.world_root.display().to_string();
+        let kept = match Ship::in_git(&self.world_root) {
+            true => "commit them on the branch you are on",
+            false => "commit them to a git repository of their own there",
+        };
+        let [first, second] = place::WORLDS;
+        let beside = self.world_root.with_file_name(first);
+        let why = (self.world_root.ends_with(second))
+            .then(|| place::room(&beside).err())
+            .flatten();
+        let why = why.map_or_else(String::new, |why| format!(" ({first}/ {why})"));
+        format!(
+            "Once you agree, I write this as {} short pages in {}/{why} and {kept}. Then the work starts.",
+            planks(g).count(),
+            world.trim_end_matches('/'),
+        )
+    }
+
     /// Takes in where the first goal stands now.
     pub(crate) fn watch_first_goal(&mut self) {
+        self.follow_first_goal();
+        let laid = |f: &&FirstGoal| f.g.stage == Stage::Card && f.writes.is_empty();
+        if let Some(g) = self.first_goal.as_ref().filter(laid).map(|f| f.g.clone()) {
+            let writes = self.writes(&g);
+            if let Some(f) = &mut self.first_goal {
+                f.writes = writes;
+            }
+        }
+    }
+
+    fn follow_first_goal(&mut self) {
         if let Some(f) = &mut self.first_goal
             && f.globe.as_ref().is_some_and(|s| s.gone() >= 1.0)
         {
@@ -267,11 +292,17 @@ impl Tui {
             }
             self.dirty();
         }
+        let last = (self.ordered(&g)).map_or(self.snap.talk.last(), |at| at - 1);
+        let asides = self.console.asides.len();
         let Some(f) = &mut self.first_goal else {
             return;
         };
         if f.g == g {
             return;
+        }
+        // what was asked on the way to the agreement was said before it
+        if f.g.is_open() && !g.is_open() && f.after < last {
+            (f.since, f.after) = (asides, last);
         }
         let (was, is) = (f.g.stage, g.stage);
         let answered = f.g.asking() != g.asking();
@@ -300,6 +331,7 @@ impl Tui {
         if was != is || answered || f.g.card != g.card {
             f.pick = None;
             f.reworded = None;
+            f.writes.clear();
         }
         f.g = g;
         if is == Stage::Yielded {
@@ -314,15 +346,19 @@ impl Tui {
     /// Tells again what was agreed on, above the work that came of it, when Theseus is opened
     /// again on the conversation that work was ordered in.
     fn recall_first_goal(&mut self, g: Genesis) {
-        let at = self.snap.talk.lines.iter().find_map(|l| match &l.what {
-            What::Ordered(o) if g.stage == Stage::Launched && g.task == Some(o.task.0) => {
-                Some(l.id)
-            }
-            _ => None,
-        });
-        let Some(at) = at else { return };
+        let Some(at) = self.ordered(&g) else { return };
         self.first_goal = Some(FirstGoal::new(g, 0, at - 1));
         self.dirty();
+    }
+
+    /// The line of the talk that ordered the work on `g`.
+    fn ordered(&self, g: &Genesis) -> Option<i64> {
+        let of_it = |o: &crate::talk::Offer| g.stage == Stage::Launched && g.task == Some(o.task.0);
+        let mut lines = self.snap.talk.lines.iter();
+        lines.find_map(|l| match &l.what {
+            What::Ordered(o) if of_it(o) => Some(l.id),
+            _ => None,
+        })
     }
 
     fn dirty(&mut self) {
@@ -415,6 +451,11 @@ impl Tui {
         let choices = self.goal_choices();
         if choices.is_empty() {
             return false;
+        }
+        // an answer that is being given is what Esc stops first
+        if k.code == Esc && self.speaking.is_some() {
+            self.hush();
+            return true;
         }
         let pick = match (&mut self.opener, &mut self.first_goal) {
             (Some(o), _) => &mut o.pick,
@@ -625,6 +666,16 @@ impl Tui {
             return true;
         };
         let asks = text.ends_with(['?', '？']);
+        if asks && f.g.is_open() && self.blocked().is_none() {
+            // Theseus answers it, and the question or the card stays open below
+            if self.talk_of(text) {
+                self.clear_box();
+            }
+            return true;
+        }
+        let Some(f) = &mut self.first_goal else {
+            return true;
+        };
         let reply = match (f.g.stage, f.g.asking()) {
             (Stage::Asking, Some(question)) if !asks => {
                 self.clear_box();

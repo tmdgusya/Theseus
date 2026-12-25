@@ -498,8 +498,10 @@ fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<
         | Command::Crew { .. }
         | Command::Exec { .. }
         | Command::Fonts { .. }
-        | Command::Connect(_) => Ok(None),
-        Command::Run { .. } | Command::Say { .. } | Command::Watch { .. } => {
+        | Command::Connect(_)
+        // answered also where there is no World yet, and told why when it cannot be
+        | Command::Say { .. } => Ok(None),
+        Command::Run { .. } | Command::Watch { .. } => {
             if theseus_genesis::Ship::is_blank(world) {
                 return Err(format!(
                     "{nothing}: run `theseus` there and state the first goal"
@@ -679,7 +681,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Approve { .. } | Command::Reject { .. } if !cli.db.exists() => {
             return Err("nothing was proposed yet".into());
         }
-        Command::Tui(_) if !cli.db.exists() => {}
+        // it makes one once it is sure of an answer
+        Command::Tui(_) | Command::Say { .. } if !cli.db.exists() => {}
         _ => ship::moor(&cli.db, &config)?,
     }
     let ship = |catalog: Option<PathBuf>| keep::Ship {
@@ -745,7 +748,17 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let show = output.show(false);
             let setup = connected(setup(&cli.db, models, observer(&sink, Show::Nothing)));
             let model = model.as_deref();
+            let blank = theseus_genesis::Ship::is_blank(&cli.world);
+            if blank
+                && !cli.world.join("world.md").exists()
+                && let Some(why) = ship::gone(&cli.world, &cli.db, false)
+            {
+                return Err(why.into());
+            }
             talk::ready(&setup, &cli.world, model)?;
+            if !cli.db.exists() {
+                ship::moor(&cli.db, &config)?;
+            }
             let conversation = if new {
                 talk::open(&setup, &cli.world)?
             } else {

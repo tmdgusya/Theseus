@@ -17,6 +17,16 @@ pub enum Line {
 
 impl Line {
     pub const QUESTIONS: [Line; 3] = [Line::Who, Line::Why, Line::Rule];
+
+    /// What the sovereign is asked for this line.
+    pub fn question(self) -> &'static str {
+        match self {
+            Line::Who => "Who will use it first?",
+            Line::Why => "What gets better when it works?",
+            Line::Rule => "If I can't have both, which wins: easy to use, or doing more?",
+            Line::Goal => "What shall we work on?",
+        }
+    }
 }
 
 /// What became of a question.
@@ -57,8 +67,12 @@ pub enum Stage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    /// `offer`: the card it was picked on, when Theseus put it in words (GenesisTalk.tla
+    /// `BeginByPick`).
     Begun {
         goal: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offer: Option<i64>,
     },
     /// `text`: `None` when the question was skipped.
     Answered {
@@ -108,6 +122,8 @@ pub enum Refusal {
 pub struct Genesis {
     pub stage: Stage,
     pub goal: String,
+    /// The card the goal was picked on; `None`: the sovereign typed it.
+    pub offer: Option<i64>,
     pub who: Answer,
     pub why: Answer,
     pub rule: Answer,
@@ -192,12 +208,13 @@ impl Genesis {
         // a dropped goal leaves only the number its card had
         let last = before.map_or(0, |g| g.card);
         let Some(g) = before.filter(|g| g.stage != Stage::Dropped) else {
-            let Event::Begun { goal } = event else {
+            let Event::Begun { goal, offer } = event else {
                 return Err(Refusal::NotBegun);
             };
             return Ok(Genesis {
                 stage: Stage::Asking,
                 goal: words(goal)?,
+                offer: *offer,
                 who: Answer::None,
                 why: Answer::None,
                 rule: Answer::None,
@@ -235,6 +252,7 @@ impl Genesis {
                 g = Genesis {
                     stage: Stage::Dropped,
                     goal: String::new(),
+                    offer: None,
                     who: Answer::None,
                     why: Answer::None,
                     rule: Answer::None,
@@ -300,6 +318,11 @@ impl Plank {
     fn vouchable(self, g: &Genesis) -> bool {
         self != Plank::World || g.why.text().is_some()
     }
+}
+
+/// The planks an agreement to this card writes.
+pub fn planks(g: &Genesis) -> impl Iterator<Item = Plank> {
+    Plank::ALL.into_iter().filter(|p| p.needed(g))
 }
 
 /// What stands where a plank goes.

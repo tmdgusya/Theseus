@@ -548,6 +548,11 @@ impl Tui {
             }
         } else if let Some(why) = &self.adrift {
             out.extend(lines(why, s.red));
+        } else if self.world_page_broken() {
+            // the top line says what is wrong with it
+            let page = self.world_root.join("world.md");
+            let text = format!("Mend {}, or bring it back from git.", page.display());
+            out.extend(lines(&text, s.base));
         } else if self.unread().is_some() {
             // said below, whatever else there is to say
         } else if self.no_model() {
@@ -560,7 +565,7 @@ impl Tui {
         } else if let Some(why) = self.blocked() {
             out.extend(lines(&format!("✗ {why}"), s.red));
         } else if self.is_blank() {
-            let text = "Tell me your first goal. I ask a few short questions, then start.";
+            let text = "Ask me anything about this project, or tell me your first goal.";
             out.extend(lines(text, s.dim));
         } else {
             let text = if self.yolo() {
@@ -842,6 +847,12 @@ impl Tui {
         let answered: Vec<(i64, &reader::Petition)> = (self.snap.petitions.iter())
             .filter_map(|p| Some((self.snap.asked.get(&p.id)?.after?, p)))
             .collect();
+        if self.is_blank() && self.project.is_some() && self.talks() {
+            let kept = "I keep this talk in .theseus/, which git does not see. Nothing else here \
+                changes until you agree to a goal.";
+            self.block(&mut out, span("│", s.dim), kept, s.dim, w, s);
+            out.push(bare(s));
+        }
         for line in &self.snap.talk.lines {
             self.answers_told(&mut out, &answered, from, line.id, w, s);
             from = line.id;
@@ -1325,7 +1336,7 @@ impl Tui {
                 (format!(" Talk it over: {} ", self.change_name(p)), s.bold)
             }
             Prompt::Reject(p) => (format!(" ⚑ Why not: {} ", self.change_name(p)), s.red),
-            Prompt::Change(line) => (format!(" {} ", crate::genesis::question(line)), s.bold),
+            Prompt::Change(line) => (format!(" {} ", line.question()), s.bold),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log
@@ -1348,7 +1359,7 @@ impl Tui {
             Prompt::Say if self.first_goal_hint().is_some() => {
                 self.first_goal_hint().unwrap_or_default().to_owned()
             }
-            Prompt::Say if self.first_goal.is_none() && self.is_blank() => {
+            Prompt::Say if self.first_goal.is_none() && self.is_blank() && !self.talks() => {
                 "Type your first goal".to_owned()
             }
             Prompt::Say if self.unread().is_some() && self.blocked().is_some() => {

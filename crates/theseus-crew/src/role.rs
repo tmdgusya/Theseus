@@ -393,6 +393,12 @@ impl Crew {
         Ok(role)
     }
 
+    pub(crate) fn change(&mut self, name: &str, how: impl FnOnce(&mut Role)) {
+        if let Some(role) = self.roles.get_mut(name) {
+            how(role);
+        }
+    }
+
     /// What is wrong with the role docs that were left out, each naming its file.
     pub fn problems(&self) -> &[Failure] {
         &self.problems

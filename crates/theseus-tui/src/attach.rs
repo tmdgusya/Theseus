@@ -495,9 +495,11 @@ impl Tui {
             && !self.before_the_goal()
     }
 
-    /// The project has no goal yet: what is typed goes to that talk, which is all words.
+    /// What is typed goes to the first goal, which is all words. Before one is stated a model that
+    /// is connected answers, pictures too.
     fn before_the_goal(&self) -> bool {
-        self.is_blank() || self.first_goal.as_ref().is_some_and(|f| !f.g.is_over())
+        (self.is_blank() && self.blocked().is_some())
+            || self.first_goal.as_ref().is_some_and(|f| !f.g.is_over())
     }
 
     fn told_of(&mut self, why: Option<String>, what: &str) {
@@ -748,7 +750,7 @@ impl Tui {
     /// What of `words` was pasted into the box. Of a piece that was changed since, it is what still
     /// reads as it did; and what is left of a page is still a page's, so it keeps a line break
     /// ([`is_own`]).
-    fn pasted_in(&self, words: &str) -> Vec<String> {
+    pub(crate) fn pasted_in(&self, words: &str) -> Vec<String> {
         let mut found: Vec<String> = Vec::new();
         for piece in &self.pasted {
             let left = left_of(piece.trim(), words);
@@ -774,7 +776,10 @@ impl Tui {
             .all
             .retain(|a| texts.iter().any(|t| t.contains(&a.tag)));
         texts.extend(self.held.as_ref().map(|h| &*h.words));
-        texts.extend(self.opener.as_ref().map(|o| &*o.words));
+        if let Some(o) = &self.opener {
+            texts.push(&o.words);
+            texts.extend(o.before.as_deref());
+        }
         self.pasted
             .retain(|p| texts.iter().any(|t| !left_of(p.trim(), t).is_empty()));
     }

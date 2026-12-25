@@ -33,6 +33,7 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Debug, Clone, PartialEq)]
 enum Sent {
     Submit(String),
+    Talk(String),
     Answer(PetitionId, String),
     Correct(EntryId, String),
     Discuss(PetitionId, String),
@@ -79,13 +80,26 @@ impl Bridge for Recorder {
         if let Some(why) = self.refuses.borrow().clone() {
             return Err(why);
         }
+        let line = line.strip_prefix("/genesis ").unwrap_or(line);
         if self.first.borrow().is_some() && !line.starts_with('/') && !line.ends_with('?') {
-            return self.first_goal(Event::Begun { goal: line.into() });
+            return self.first_goal(Event::Begun {
+                goal: line.into(),
+                offer: None,
+            });
         }
         Ok(format!("received: {line}"))
     }
+    /// As the engine does it where there is no World yet: talk is kept, whatever stands open.
     fn say_with(&mut self, said: WithPictures) -> Reply {
-        self.submit(&said.words)
+        let Some(path) = self.first.borrow().clone() else {
+            return self.submit(&said.words);
+        };
+        self.push(Sent::Talk(said.words.clone()));
+        let l = Ledger::open(&path).map_err(|e| e.to_string())?;
+        let talk = l.conversation().unwrap();
+        let talk = talk.unwrap_or_else(|| l.open_conversation("Talk", "world.md").unwrap());
+        l.say(talk, &said.words, None).map_err(|e| e.to_string())?;
+        Ok(String::new())
     }
     fn refused(&self) -> BTreeMap<TaskId, String> {
         self.no_crew.borrow().clone()
@@ -1721,11 +1735,19 @@ impl Harness {
     }
 }
 
+/// [`blank`] with no model connected.
+fn unconnected(w: u16, h: u16) -> Harness {
+    let mut x = blank(w, h);
+    *x.sent.roster.borrow_mut() = Some(roster());
+    x.tui.refresh();
+    x
+}
+
 #[test]
 fn a_first_goal_is_asked_about_and_laid_on_one_card() {
     let mut h = blank(110, 40);
     let s = h.screen();
-    assert!(s.contains("Tell me your first goal"), "{s}");
+    assert!(s.contains("or tell me your first goal"), "{s}");
     h.goal("Build a booking app");
     let s = h.screen();
     assert!(
@@ -1741,6 +1763,8 @@ fn a_first_goal_is_asked_about_and_laid_on_one_card() {
         "{s}"
     );
     // a question back is talk, and the question stays open under it
+    let mut h = unconnected(110, 40);
+    h.goal("Build a booking app");
     h.say("why?");
     let s = h.screen();
     assert!(
@@ -1832,13 +1856,14 @@ fn a_first_message_is_a_goal_only_once_it_is_picked() {
         "How do I use this program",
         "Build a till",
     ] {
-        let mut h = blank(80, 24);
+        let mut h = unconnected(80, 24);
         h.say(line);
         let s = h.screen();
         assert!(s.contains("Is this your first goal?"), "{line}\n{s}");
         assert!(no_goal(&h), "{line}");
         h.press(KeyCode::Enter); // on nothing
         assert!(no_goal(&h), "{line}");
+        h.press(KeyCode::Up); // Connect a model
         h.press(KeyCode::Up);
         h.press(KeyCode::Enter);
         let s = h.screen();
@@ -1846,7 +1871,8 @@ fn a_first_message_is_a_goal_only_once_it_is_picked() {
         assert!(no_goal(&h) && s.contains("Type your first goal"), "{s}");
         // it did say what else there is, and /new clears the talk
         h.say("/new");
-        assert!(h.screen().contains("I ask a few short questions"));
+        assert!(h.screen().contains("Press Enter to connect one"));
+        assert_eq!(h.sent(), [], "{line}");
     }
     // a question is answered, and leaves the words that wait
     let mut h = blank(80, 24);
@@ -1854,6 +1880,68 @@ fn a_first_message_is_a_goal_only_once_it_is_picked() {
     h.say("what are you?");
     assert!(h.screen().contains("예약 앱 만들기"));
     assert_eq!(h.sent(), [Sent::Submit("what are you?".into())]);
+}
+
+/// With a model, whatever is no goal is talk, which the engine answers and keeps.
+#[test]
+fn a_project_without_a_goal_is_talked_about_once_a_model_is_connected() {
+    let mut h = blank(80, 24);
+    h.say("안녕하세요");
+    h.say("이 코드 좀 설명해줘");
+    h.press(KeyCode::Up); // No, just talking
+    h.press(KeyCode::Enter);
+    // nothing said on the way there is lost
+    let said = "안녕하세요\n이 코드 좀 설명해줘";
+    assert_eq!(h.sent(), [Sent::Talk(said.into())]);
+    let s = h.screen();
+    assert!(no_goal(&h) && s.contains("이 코드 좀 설명해줘"), "{s}");
+    assert!(!s.contains("Is this your first goal?"), "{s}");
+    assert!(s.contains("Type a message"), "{s}");
+    // from then on a plain line is talk too, and is not asked about
+    h.say("그렇게 해줘");
+    assert_eq!(h.sent().last(), Some(&Sent::Submit("그렇게 해줘".into())));
+    assert!(!h.screen().contains("Is this your first goal?"));
+    // a new conversation is the engine's to open
+    h.say("/new");
+    assert_eq!(h.sent().last(), Some(&Sent::Submit("/new".into())));
+
+    // a question while the first goal is open is answered above it, and the question stays
+    let mut h = blank(80, 30);
+    h.goal("Build a till");
+    h.say("누가 쓰는지가 왜 중요해?");
+    let said = Sent::Talk("누가 쓰는지가 왜 중요해?".into());
+    assert_eq!(h.sent().last(), Some(&said));
+    let s = h.screen();
+    assert!(
+        row_of(&s, "왜 중요해?") < row_of(&s, "Who will use it first?"),
+        "{s}"
+    );
+    assert_eq!(h.first().asking(), Some(Line::Who));
+    // Esc stops the answer before it takes anything back
+    *h.sent.speaking.borrow_mut() = Some(Speaking::default());
+    h.tui.refresh_if_due();
+    h.press(KeyCode::Esc);
+    assert_eq!(h.sent().last(), Some(&Sent::Hush));
+    assert_eq!(h.first().asking(), Some(Line::Who));
+}
+
+#[test]
+fn the_card_says_what_an_agreement_writes() {
+    let mut h = Harness::at_card(110, 40);
+    // the fixture's World is in no repository
+    let s = h.screen();
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("I write this as 2 short pages"), "{s}");
+    assert!(flat.contains("a git repository of their own"), "{s}");
+    assert!(flat.contains("Then the work starts."), "{s}");
+    // a line that adds a page is counted
+    for _ in 0..3 {
+        h.press(KeyCode::Up);
+    }
+    h.press(KeyCode::Enter);
+    h.say("Quick to use, always");
+    let s = h.screen();
+    assert!(s.contains("3 short pages"), "{s}");
 }
 
 #[test]
@@ -5997,4 +6085,21 @@ fn a_question_is_drawn_and_a_change_is_shown_as_it_is_written() {
     ] {
         assert!(pane.contains(written), "{written}:\n{s}");
     }
+}
+
+/// A World's page that says nothing any more is told as broken, and no first goal is asked for.
+#[test]
+fn a_world_whose_page_says_nothing_is_no_project_without_a_goal() {
+    let mut h = blank(80, 24);
+    std::fs::write(h.fx.world.join("world.md"), "nothing of the kind\n").unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("it no longer says what this project is for"),
+        "{s}"
+    );
+    assert!(
+        s.contains("bring it back from git") && !s.contains("first goal"),
+        "{s}"
+    );
 }

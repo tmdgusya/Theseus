@@ -14,7 +14,9 @@ What the [README](../README.md) leaves out: models, spending limits, the bridge 
 
 Run `theseus` in a project folder, or any folder inside it. Each project has its own World:
 
-- Opening a project writes nothing. Your first goal creates `.theseus/`, which git ignores. Once you agree to what Theseus understood, the World is committed to the branch you are on, in `world/`, or in `theseus-world/` if the project already uses that name for something else.
+- Opening a project writes nothing. The first thing you say creates `.theseus/`, which git does not see.
+- Before there is a goal, ask anything: with a model connected, Theseus reads the project and answers, and changes nothing. If you want what came up in the talk, say "do that" and pick it; it becomes your first goal, and three short questions follow.
+- Once you agree to what Theseus understood, the World is committed to the branch you are on, in `world/`. If that folder holds other files, or git ignores it, it goes into `theseus-world/`; the card says which. If neither can be used, Theseus says so before it asks anything, and `--world` names another folder.
 - The World follows the branch. On a branch without it, Theseus tells you which branch has it.
 - Outside git, `world/` becomes a small git repository of its own.
 - In your home directory itself, Theseus uses a personal World in `~/.local/share/theseus` (or `$THESEUS_HOME`).
@@ -119,7 +121,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 |---|---|
 | `theseus tui` | Opens the bridge, as a bare `theseus` on a terminal does: a conversation, its answers drawn as Markdown with the pictures of your project in them, with Goals, Work, History and Knowledge behind it (`Tab`, or `F1` to `F5`). See [The bridge](#the-bridge). |
 | `theseus fonts` | Shows whether every character Theseus prints has a font here, and what to set in your terminal. `theseus fonts install` adds the missing ones; `set` brings Korean letters closer together and `undo` takes that back. |
-| `theseus say <message>` | One message of the same conversation from the command line, and its answer. `--new` begins a new conversation, `--model` picks the model. |
+| `theseus say <message>` | One message of the same conversation from the command line, and its answer, also before there is a goal. `--new` begins a new conversation, `--model` picks the model. |
 | `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |
 | `theseus stop task/N` | Stops one Task that is being worked on, in whatever process, with the commands it runs, and waits until its crew is back. What it had done stays, the other Tasks go on, and nothing takes it up again. |
 | `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
@@ -129,7 +131,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 | `theseus model [alias provider/id]` | Shows the aliases and how they stand, or gives one a model. |
 | `theseus login [provider]` | Signs in, or stores an API key (`--key`). Without a provider, lists them. `theseus logout <provider>` forgets what was stored. |
 | `theseus petitions` | Lists the Petitions waiting for you, with the answers each one offers. |
-| `theseus answer <petition> <text>` | Answers a Petition. The decision goes into the logbook, signed `captain`. |
+| `theseus answer <petition> <text>` | Answers a Petition. A yes or no takes `approve` or `reject`, with words after a colon if you like (`reject: not this week`). The decision goes into the logbook, signed `captain`. |
 | `theseus proposals` | Lists the changes to the World that wait for you. |
 | `theseus approve <proposal>` | Writes the change into the World as one git commit, which `theseus why proposal/N` names. Run it again if it could not be written. |
 | `theseus reject <proposal> [reason]` | Turns the change down. Nothing in the World changes. |

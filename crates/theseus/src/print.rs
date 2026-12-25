@@ -329,8 +329,8 @@ pub fn crew_role(role: &Role) -> String {
     let mut out = String::new();
     role_block(&mut out, role);
     let _ = writeln!(out, "  role-spec {}", role.digest());
-    let _ = writeln!(out, "  host-api  {}\n", host_api_hash(&role.grant));
-    out.push_str(&declarations(&role.grant));
+    let _ = writeln!(out, "  host-api  {}\n", host_api_hash(&role.grant, true));
+    out.push_str(&declarations(&role.grant, true));
     out
 }
 

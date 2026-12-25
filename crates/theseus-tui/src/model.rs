@@ -118,6 +118,14 @@ fn goal_above(bundle: &Bundle, id: &str) -> Option<String> {
         .map(|h| h.to.to_string())
 }
 
+/// Whether what `serves` names is a World that nobody has written yet: the talk before a first goal
+/// hangs under nothing, and that is no broken thread.
+pub(crate) fn before_a_world(bundle: &Bundle, serves: &str) -> bool {
+    serves == "world.md"
+        && bundle.broken_page().is_none()
+        && !bundle.concepts().any(|c| c.is_type("World") || is_goal(c))
+}
+
 pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
     let mut children: BTreeMap<Node, Vec<(Node, Option<String>)>> = BTreeMap::new();
     let mut roots: Vec<Node> = Vec::new();
@@ -134,6 +142,9 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
     }
     let known = |t: &TaskId| !snap.talks.contains(t) && snap.task(*t).is_some();
     for t in snap.tasks.iter() {
+        if snap.talks.contains(&t.id) && before_a_world(bundle, &t.serves) {
+            continue;
+        }
         let (parent, via) = match t.parent.filter(known) {
             Some(p) => (Node::Task(p), None),
             None => match bundle.read(&t.serves) {

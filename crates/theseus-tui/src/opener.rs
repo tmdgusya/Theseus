@@ -2,18 +2,23 @@
 //! a goal, and no list of words tells them apart in every language. So what is typed comes back
 //! once, with "Is this your first goal?", and only a pick makes it one. A line that ends in a
 //! question mark is answered, and an example that was picked has been picked already.
+//!
+//! With a model connected Theseus answers for real (`spec/GenesisTalk.tla`), and once it has, all
+//! that is typed is talk: it puts a goal on a card itself when that is what is wanted.
 
 use std::time::Instant;
 
 use crate::app::{Speaker, Tui};
+use crate::attach::WithPictures;
 use crate::connect::Typed;
 use crate::genesis::{CONNECT, plain};
+use crate::talk::What;
 
 const YES: &str = "Yes, start with this";
 const EARLIER: &str = "No, what I said before it";
 const TALK: &str = "No, just talking";
 
-/// What Theseus is for, said to whoever was not stating a goal.
+/// What Theseus is for, said to whoever was not stating a goal while no model can answer them.
 const ABOUT: &str = "Then nothing is saved. I take one goal, ask a few short questions, and start \
     the work once you agree. So tell me one thing you want done, in your own words. /help says \
     what else you can do.";
@@ -37,6 +42,12 @@ impl Opener {
 }
 
 impl Tui {
+    /// Something was said to Theseus in this conversation.
+    pub(crate) fn talks(&self) -> bool {
+        let mut lines = self.snap.talk.lines.iter();
+        lines.any(|l| matches!(l.what, What::Said { .. }))
+    }
+
     /// A line typed before there is a goal. `true`: it came back, and nothing was sent.
     pub(crate) fn first_words(&mut self, text: &str) -> bool {
         let picked = self.example.is_some_and(|i| self.examples()[i] == text);
@@ -46,6 +57,9 @@ impl Tui {
         }
         if self.opener.is_some() && self.names_a_choice(text) {
             return true;
+        }
+        if self.opener.is_none() && (self.talks() || self.attached.mentioned(text)) {
+            return false;
         }
         let before = self.opener.take().map(|o| o.words);
         if self.at_home() && self.motion {
@@ -78,6 +92,14 @@ impl Tui {
         };
         let words = match choice {
             CONNECT => return self.connect_one(),
+            TALK if self.blocked().is_none() => {
+                let words = o.before.iter().chain([&o.words]);
+                let words = words.map(String::as_str).collect::<Vec<_>>().join("\n");
+                if self.talk_of(&words) {
+                    self.opener = None;
+                }
+                return;
+            }
             TALK => {
                 let words = o.words.clone();
                 self.opener = None;
@@ -87,7 +109,7 @@ impl Tui {
             EARLIER => o.before.clone().unwrap_or_default(),
             _ => o.words.clone(),
         };
-        let reply = self.bridge.submit(&words);
+        let reply = self.bridge.submit(&format!("/genesis {words}"));
         // refused, it waits to be picked again
         if reply.is_ok() {
             self.opener = None;
@@ -97,6 +119,21 @@ impl Tui {
         self.refresh();
     }
 
+    /// Sends `words` as talk, whatever they look like. `false`: it was refused, and the reason
+    /// is on screen.
+    pub(crate) fn talk_of(&mut self, words: &str) -> bool {
+        let reply = self.bridge.say_with(WithPictures {
+            words: words.to_owned(),
+            pasted: self.pasted_in(words),
+            ..WithPictures::default()
+        });
+        let sent = reply.is_ok();
+        self.hear(reply);
+        self.chat.top = None;
+        self.refresh();
+        sent
+    }
+
     /// Esc: the words are in the box again, as they were before they were sent.
     pub(crate) fn unsay(&mut self) {
         if let Some(o) = self.opener.take() {
@@ -104,13 +141,14 @@ impl Tui {
         }
     }
 
-    /// `/new` before there is a goal: the opening screen again. `false`: there is a goal.
+    /// `/new` before there is a goal: the opening screen again. `false`: there is a goal, or a
+    /// talk on record, which the engine closes.
     pub(crate) fn open_afresh(&mut self) -> bool {
         let afresh = self.first_goal.is_none() && self.is_blank();
         if afresh {
             self.opener = None;
             self.console.asides.clear();
         }
-        afresh
+        afresh && !self.talks()
     }
 }

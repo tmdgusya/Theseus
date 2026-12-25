@@ -20,7 +20,7 @@ This is how [Daedalus' Blueprint](../philosophy/daedalus-blueprint.md) is implem
 
 ## Status (build)
 
-As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the specs marked passed below and 4 `*Trace.tla` modules. `Conversation.tla`, `ConversationActs.tla`, `ConversationAnswers.tla`, `StandingOrder.tla`, `DispatchLevels.tla`, `Genesis.tla`, `Connection.tla` and `Connect.tla` made it 20 on 2026-12-25, `CanonCrash.tla`, `Pictures.tla` and `Briefing.tla` 23, and `Changes.tla`, `Parts.tla` and `DispatchParts.tla` 26. All 26 pass. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
+As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the specs marked passed below and 4 `*Trace.tla` modules. `Conversation.tla`, `ConversationActs.tla`, `ConversationAnswers.tla`, `StandingOrder.tla`, `DispatchLevels.tla`, `Genesis.tla`, `Connection.tla` and `Connect.tla` made it 20 on 2026-12-25, `CanonCrash.tla`, `Pictures.tla` and `Briefing.tla` 23, and `Changes.tla`, `Parts.tla`, `DispatchParts.tla` and `GenesisTalk.tla` 27. All 27 pass. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
 
 - Corrected in the catalog: `Dispatch.tla` was planned and is now built and checked, with 9 mutations caught (commit `69e39c5`). Its row now names Charter Articles 1 and 5, as the spec does, in place of Article 6. `AgentLoop.tla` gained `Conclude` and `SpendExhausted`, and `AgentLoop.cfg` now reaches 2,642 states. The extended-model count of 519,282 states predates both actions and was not measured again.
 - Trace validation is built differently from §3. There is no Ledger `events` table. Four scripts drive the real binary through test scenarios with a crash injected at every event, export each run as a trace, and have TLC replay it in a `*Trace.tla` module: `trace-check.sh` (Journal), `logbook-trace-check.sh`, `loop-trace-check.sh` and `dispatch-trace-check.sh`. Each keeps a list of known gaps that TLC must keep rejecting. A gap that starts to pass fails the check until its scenario moves to the passing list. The lists are empty now. The loop, logbook and dispatch checks found four real bugs, and all four are fixed.
@@ -28,7 +28,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 - CI runs `spec/check.sh` and all four trace checks on every push.
 - `Thread.tla`, `Petition.tla` and `Ledger.tla` are still planned. The Logician role exists, but no World has used it to attach `verified: process:tlc` yet.
 
-- Added on 2026-12-25: `Genesis.tla`. A model-based test ties it to `theseus-genesis`.
+- Added on 2026-12-25: `Genesis.tla`. A model-based test ties it to `theseus-genesis`. `GenesisTalk.tla` extends it and has no such test; a test on the bridge walks its one path.
 
 ## 1. Spec catalog
 
@@ -42,6 +42,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 | `SelfImprove.tla` | Self-improvement: rigging, hull, keel, gates, hull mode, regression rollback | Articles 1·3·4·7·8 | ✅ TLC passed (104,120 states, 5 mutations caught) |
 | `Canon.tla` | Proposal → approval → Inscribe → verification, and a crash between a decision, its commit and the record of it (`CanonCrash.tla`) | Articles 1·3·4·5 | ✅ TLC passed (95,430 and 38,697 states, 15 mutations caught) |
 | `Genesis.tla` | Creating the World: questions, one card, stepping back and starting over, the agreement, then the writing; hand edits, crashes and branch switches | Articles 1·5·6 | ✅ TLC passed (43,140 states, 17 mutations caught) |
+| `GenesisTalk.tla` | [The talk around a first goal](conversation.md#before-there-is-a-world): an answer before there is a World, read-only and counted; a goal that comes out of it by a pick; one conversation before and after | Articles 1·2·3·6 | ✅ TLC passed (243,950 states, 9 mutations caught) |
 | `Thread.tla` | Goal graph: no orphans; when a parent is deprecated, children are propagated to review | Article 2 | Planned |
 | `Dispatch.tla` | Swarm: DAG dependencies, concurrency limits, autonomy gates, provider fallback, retries, one Task stopped, a crash mid-swarm | Articles 1·5 | ✅ TLC passed (609,041 states, 21 mutations caught); with a level that changes, `DispatchLevels.tla` (400,563 states, 6 caught) |
 | `Conversation.tla` | [Conversation](conversation.md): ordered answers, offers only the sovereign starts, work they stop or try again, results that come back, a crash | Articles 1·2·3·5 | ✅ TLC passed (542,481 states, 21 mutations caught); with the autonomy modes, `StandingOrder.tla` (2,097,866 states, 8 caught) |

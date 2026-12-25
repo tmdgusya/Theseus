@@ -31,6 +31,7 @@ pub fn error(e: impl std::fmt::Display) -> String {
         Some(id) if id.starts_with("petition/") => {
             format!("there is no {id}; Work shows the questions that wait for you")
         }
+        Some(id) if id.starts_with("picture/") => format!("there is no {id} here"),
         Some(id) if id.starts_with("task/") => format!("there is no {id}; Work shows them all"),
         _ => said,
     }
@@ -249,9 +250,11 @@ mod tests {
             "proposals",
             "words",
             "resume",
+            "ship",
         ] {
             files.push(crates.join(format!("theseus/src/{one}.rs")));
         }
+        files.push(crates.join("theseus-genesis/src/place.rs"));
         files.retain(|f| f.exists() && !f.components().any(|c| c.as_os_str() == "tests"));
         // the why pages tell the record in its own words
         files.retain(|f| !f.ends_with("theseus-tui/src/why.rs"));

@@ -407,9 +407,57 @@ pub static KEPT: Wants = Wants {
     read: keep::rule,
 };
 
+/// The first goal, which only a project without a World can be offered.
+const FIRST: &str = "goal.first";
+
+/// What makes no sense before there is a World: there is no work, and nothing is known yet.
+const NEEDS_WORLD: [&str; 24] = [
+    "goal.drop",
+    "keep",
+    "forget",
+    "goal",
+    "open.proposal",
+    "open.proposals",
+    "answer",
+    "dispatch",
+    "start",
+    "start.parts",
+    "task",
+    "stop",
+    "stop.all",
+    "resume",
+    "again",
+    "dream.now",
+    "dream.off",
+    "dream.on",
+    "log.seal",
+    "open.knowledge",
+    "open.goals",
+    "open.work",
+    "read",
+    "history",
+];
+
+/// What can be offered now. `world`: the project has one.
+fn actions(world: bool) -> impl Iterator<Item = &'static Action> {
+    ACTIONS.iter().filter(move |a| match world {
+        true => a.name != FIRST,
+        false => !NEEDS_WORLD.contains(&a.name),
+    })
+}
+
 // There is no entry for `/approve` or `/reject`: a change to the World is decided where it can be
 // read, so Theseus opens it and leaves the rest to the sovereign.
 pub static ACTIONS: &[Action] = &[
+    Action {
+        name: FIRST,
+        wants: Some(&WORDS),
+        line: "/genesis {}",
+        button: "Start with this",
+        says: "Your first goal: {}",
+        note: "Three short questions come first. Nothing is written into the project, and no work starts, until you agree to what I understood.",
+        look: false,
+    },
     Action {
         name: "goal",
         wants: Some(&WORDS),
@@ -850,10 +898,11 @@ fn read(call: &Call<'_>, asked: &Value) -> Result<ActOption, String> {
     let name = asked["do"]
         .as_str()
         .ok_or("each action is { do: string, with?: string }")?;
-    let action = ACTIONS.iter().find(|a| a.name == name).ok_or_else(|| {
-        let names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
+    let mut can = actions(call.canon.is_some());
+    let action = can.find(|a| a.name == name).ok_or_else(|| {
+        let names: Vec<&str> = actions(call.canon.is_some()).map(|a| a.name).collect();
         format!(
-            "{name:?} is not something the bridge can do; it can do {}",
+            "{name:?} is not something the bridge can do now; it can do {}",
             names.join(", ")
         )
     })?;
@@ -922,17 +971,18 @@ pub(crate) fn offer(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErro
     )))
 }
 
-/// The table as the model sees it.
-pub(crate) fn declarations() -> String {
+/// The table as the model sees it. `world`: the project has one.
+pub(crate) fn declarations(world: bool) -> String {
     let mut out = String::from(
         "// What the bridge can do for the sovereign, on a card they choose from.\ntype Action =\n",
     );
-    for (i, a) in ACTIONS.iter().enumerate() {
+    let last = actions(world).last().map(|a| a.name);
+    for a in actions(world) {
         let with = a.wants.map_or_else(String::new, |w| match w.fields {
             true => format!("; {}", w.ts),
             false => format!("; with: {}", w.ts),
         });
-        let end = if i + 1 == ACTIONS.len() { ";" } else { "" };
+        let end = if Some(a.name) == last { ";" } else { "" };
         let look = if a.look { "opens at once: " } else { "" };
         let _ = writeln!(
             out,
@@ -946,6 +996,18 @@ pub(crate) fn declarations() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn before_there_is_a_world_no_work_can_be_offered() {
+        let names = |world| actions(world).map(|a| a.name).collect::<Vec<_>>();
+        for name in NEEDS_WORLD {
+            assert!(names(true).contains(&name), "{name} is not in the table");
+            assert!(!names(false).contains(&name), "{name}");
+        }
+        assert!(names(false).contains(&FIRST) && !names(true).contains(&FIRST));
+        assert!(declarations(false).trim_end().contains("}; //"));
+        assert!(!declarations(false).contains("do: \"task\""));
+    }
 
     #[test]
     fn every_entry_is_whole() {

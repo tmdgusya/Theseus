@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use theseus_crew::Standing;
 use theseus_dream::{Order as DreamOrder, Store};
+use theseus_genesis::Store as Goals;
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
 use theseus_improve::Store as Improvements;
@@ -50,7 +51,12 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
         return Ok(String::new());
     }
     ledger.choose_act(offer, Some(n)).map_err(text)?;
-    let mut came = helm.submit(line);
+    let mut came = match Said::parse(line) {
+        Said::Begin(goal) => helm
+            .begin(goal, Some(offer.0))
+            .map(|_| "its three questions came next".into()),
+        _ => helm.submit(line),
+    };
     let sends = matches!(
         Said::parse(line),
         Said::Decide(..) | Said::Parts(_) | Said::Goal(_) | Said::Crews(Ask::Again(_))
@@ -112,6 +118,13 @@ impl Context {
                 }
             }
             Said::Crews(ask) => self.crews_moot(ask),
+            Said::Begin(_) => {
+                let goal = Goals::open(&self.setup.db).and_then(|s| s.load());
+                let begun = goal.is_ok_and(|g| g.is_some());
+                (begun || !theseus_genesis::Ship::is_blank(&self.world))
+                    .then(|| "you have a first goal already".into())
+                    .or_else(|| theseus_genesis::place::berth(&self.world).err())
+            }
             Said::Answer(petition, _) => {
                 let asked = self.ledger().ok()?.petition(*petition).ok()?;
                 (asked.answer.is_some()).then(|| "it is answered already".into())

@@ -162,6 +162,8 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
         let at = decisions(conn, first.id).first().map(|d| moment(&d.at));
         let when = at.map_or_else(String::new, |at| format!(" · {at}"));
         out.push((YOU, format!("You had “{title}” tried again{ended}{when}")));
+    } else if offered && by.is_none() && picked(conn, &first).is_some() {
+        // told with the first goal below
     } else if offered && by.is_none() {
         // no script offered it: it is there because you asked for it by name
         out.push((YOU, format!("You asked for it yourself: “{title}”")));
@@ -208,11 +210,30 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     }
 }
 
+/// The card the first goal was picked on, and the script that put it in the talk, if `task` is the
+/// work on it and the goal came from there.
+fn picked(conn: &Connection, task: &Task) -> Option<(i64, ExecutionId)> {
+    let g = theseus_genesis::recall(conn).filter(|g| g.task == Some(task.id.0))?;
+    let id = g.offer?;
+    let sql = "SELECT execution FROM action_offers WHERE id = ?1";
+    let exec = conn.query_row(sql, [id], |r| r.get(0).map(ExecutionId));
+    Some((id, exec.ok()?))
+}
+
 /// What you said about your first goal, and that you agreed to it, if `task` is the work on it.
 fn first_goal(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     let Some(g) = theseus_genesis::recall(conn).filter(|g| g.task == Some(task.id.0)) else {
         return;
     };
+    if let Some((id, exec)) = picked(conn, task) {
+        asked(conn, exec, out);
+        let goal = short(&g.goal, QUOTE);
+        out.push((
+            THESEUS,
+            format!("Theseus put it on a card: “{goal}” · /why offer/{id}"),
+        ));
+        out.push((YOU, "You picked it as your first goal".into()));
+    }
     for l in CARD.into_iter().filter(|l| *l != Line::Goal) {
         out.push(match line(&g, l) {
             Some(said) => (YOU, format!("{}: “{}”", label(l), short(said, QUOTE))),
@@ -406,6 +427,9 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
 fn serves(bundle: &Bundle, task: &Task) -> String {
     let id = task.serves.as_str();
     let Some(first) = bundle.read(id) else {
+        if crate::model::before_a_world(bundle, id) {
+            return "There is no goal yet for it to serve".into();
+        }
         return format!("It serves {id}, which is not in this World");
     };
     let mut text = match why::title(first) {
@@ -492,4 +516,103 @@ fn first_origin(conn: &Connection, task: TaskId) -> Option<Origin> {
     let sql = "SELECT origin FROM runs WHERE task_id = ?1 ORDER BY id LIMIT 1";
     let origin: String = conn.query_row(sql, [task.0], |r| r.get(0)).ok()?;
     origin.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use theseus_genesis::{Event, Store};
+    use theseus_ledger::{ActOption, Attempt, Ledger, NewExecution, NewRun, NewTask, PlankSet};
+
+    use super::*;
+
+    fn told(conn: &Connection, bundle: &Bundle, task: TaskId) -> Vec<String> {
+        let story = story(conn, bundle, &Cite::Task(task)).into_iter();
+        story.map(|(_, text)| text).collect()
+    }
+
+    /// GenesisTalk.tla `BeginByPick`: the work leads back to the words it came from.
+    #[test]
+    fn a_goal_picked_from_the_talk_says_what_was_said_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.sqlite");
+        let l = Ledger::open(&db).unwrap();
+        let talk = l.open_conversation("Talk", "world.md").unwrap();
+        let said = l.say(talk, "Do that", None).unwrap();
+        let run = NewRun {
+            task: talk,
+            origin: Origin::Waking,
+            role: "theseus".into(),
+            model: "deep".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        };
+        let run = l.create_reply(said, &run, &Attempt::default()).unwrap();
+        let script = NewExecution {
+            run_id: None,
+            code: "1".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "theseus".into(),
+            model: None,
+        };
+        let exec = l.create_call_execution(run, "card", &script).unwrap();
+        let option = ActOption {
+            name: "goal.first".into(),
+            line: "/genesis A dry run".into(),
+            button: "Start with this".into(),
+            says: String::new(),
+            look: false,
+            note: String::new(),
+            keeps: None,
+        };
+        let offer = l.offer_acts(exec, 1, &[option]).unwrap();
+        let conn = Connection::open(&db).unwrap();
+
+        // before there is a World the talk serves nothing, and nothing is broken
+        let world = dir.path().join("world");
+        std::fs::create_dir(&world).unwrap();
+        let bundle = Bundle::load(&world).unwrap();
+        let before = told(&conn, &bundle, talk);
+        assert_eq!(
+            before.last().unwrap(),
+            "There is no goal yet for it to serve"
+        );
+        // a page that is there and cannot be read is another matter
+        std::fs::write(world.join("world.md"), b"\xff\xfe").unwrap();
+        let bundle = Bundle::load(&world).unwrap();
+        let broken = told(&conn, &bundle, talk);
+        assert!(
+            broken.last().unwrap().contains("not in this World"),
+            "{broken:?}"
+        );
+
+        let task = NewTask {
+            title: "A dry run".into(),
+            serves: "goals/first-goal.md".into(),
+            status: TaskStatus::Active,
+            parent: Some(talk),
+            created_by: None,
+        };
+        let task = l.create_task(&task).unwrap();
+        let store = Store::open(&db).unwrap();
+        let goal = "A dry run".into();
+        let offer = Some(offer.0);
+        store.append(&Event::Begun { goal, offer }).unwrap();
+        for question in Line::QUESTIONS {
+            let text = None;
+            store.append(&Event::Answered { question, text }).unwrap();
+        }
+        store.append(&Event::Agreed { card: 1 }).unwrap();
+        store.append(&Event::Launched { task: task.0 }).unwrap();
+        let story = told(&conn, &bundle, task);
+        assert_eq!(
+            story[..3],
+            [
+                "You said: “Do that”",
+                "Theseus put it on a card: “A dry run” · /why offer/1",
+                "You picked it as your first goal",
+            ],
+            "{story:?}"
+        );
+    }
 }

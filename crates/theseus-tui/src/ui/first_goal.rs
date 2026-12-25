@@ -3,7 +3,7 @@
 
 use super::chat::{Said, column};
 use super::*;
-use crate::genesis::{CARD, label, line, question};
+use crate::genesis::{CARD, label, line};
 use crate::globe::{self, Look};
 use theseus_genesis::{Answer, Genesis, Stage};
 
@@ -132,7 +132,7 @@ impl Tui {
                 Answer::Given(text) => text,
                 Answer::Skipped => "skipped",
             };
-            say(&mut out, question(q), s.dim);
+            say(&mut out, q.question(), s.dim);
             for (i, part) in wrap(answer, w).into_iter().enumerate() {
                 let knot = if i == 0 {
                     span("●", s.base)
@@ -190,7 +190,7 @@ impl Tui {
         };
         match (f.g.stage, f.g.asking()) {
             (_, Some(q)) => out.extend(
-                wrap(question(q), w)
+                wrap(q.question(), w)
                     .into_iter()
                     .map(|part| Said::new(span("│", s.dim), span(part, s.bold))),
             ),
@@ -202,6 +202,9 @@ impl Tui {
                 ));
                 let lines = self.under_their_questions(f, w, s);
                 out.extend(lines);
+                if f.reworded.is_none() {
+                    self.block(&mut out, span("│", s.dim), &f.writes, s.dim, w, s);
+                }
                 if let Some(words) = &f.reworded {
                     self.block(&mut out, span("●", s.base), words, s.bold, w, s);
                     let ask = "Which line shall say that?";
@@ -226,7 +229,7 @@ impl Tui {
         let mut out = Vec::new();
         let new = f.preview();
         for (i, l) in CARD.into_iter().enumerate() {
-            let ask = wrap(question(l), w).into_iter();
+            let ask = wrap(l.question(), w).into_iter();
             out.extend(ask.map(|part| Said::new(span("│", s.dim), span(part, s.dim))));
             let picked = f.pick == Some(i);
             let words = new.filter(|(at, _)| *at == l).map(|(_, words)| words);

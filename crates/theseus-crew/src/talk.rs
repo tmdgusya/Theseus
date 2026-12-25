@@ -23,12 +23,13 @@ use theseus_loop::Exit;
 use theseus_pictures::LATER;
 
 use crate::dispatch::{finished, plan_for};
+use crate::first_talk::{company, goal_note, no_world};
 use crate::model::{canonical_spec, resolve};
 use crate::pictures::{OLD, PAST, SPENT, Shown, aged, blind_words};
 use crate::role::{Crew, Role, VOICE};
 use crate::sail::{
-    Order, Plan, attempt, attempts, chart, connected, open_world, report_of, retry_due, role_chain,
-    said_before_the_end, sail_planned, unreported, usable, vision,
+    Order, Plan, WORLD, attempt, attempts, chart, connected, open_world, report_of, retry_due,
+    role_chain, said_before_the_end, sail_planned, unreported, usable, vision,
 };
 use crate::{Failure, Setup, fail, settle};
 
@@ -113,7 +114,11 @@ journaled. You may call only the host functions declared below.
 /// The World's Vision, and a new conversation that serves it. Earlier ones stay in the ledger.
 pub fn open(setup: &Setup, world: &Path) -> Result<TaskId, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let serves = vision(&open_world(world)?, world)?;
+    let serves = match no_world(world) {
+        // the page that an agreement on the first goal writes
+        true => WORLD.to_owned(),
+        false => vision(&open_world(world)?, world)?,
+    };
     ledger
         .open_conversation(CONVERSATION, &serves)
         .map_err(fail)
@@ -133,9 +138,12 @@ pub fn conversation(setup: &Setup, world: &Path) -> Result<TaskId, Failure> {
 /// How Theseus would answer now: the models it may use. `Err`: why it cannot, such as no model
 /// being connected; then nothing should be recorded as said.
 fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failure> {
-    let world = canonical(world)?;
-    let canon = open_world(&world)?;
-    let crew = Crew::load(Some(canon.bundle()));
+    let world = match world.exists() {
+        true => canonical(world)?,
+        // it is made once there is a goal
+        false => std::path::absolute(world).map_err(fail)?,
+    };
+    let (_, crew) = company(&world)?;
     let chain = match model {
         Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
         None => role_chain(crew.role(VOICE)?, &world)?,
@@ -179,7 +187,6 @@ pub struct Eyes {
 }
 
 /// The models that would answer, in the order they are tried, and whether each takes pictures.
-/// Without a World yet there is nobody to show one to.
 pub fn eyes(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Vec<Eyes>, Failure> {
     let chain = plan(setup, world, model)?.chain;
     chain.iter().map(|spec| eyes_of(setup, spec)).collect()
@@ -230,12 +237,8 @@ fn plan_for_message(
     Ok(plan)
 }
 
-/// Whether Theseus can answer now; `Err` says what is missing. Where there is no World yet, that
-/// is only a model.
+/// Whether Theseus can answer now; `Err` says what is missing.
 pub fn ready(setup: &Setup, world: &Path, model: Option<&str>) -> Result<(), Failure> {
-    if !world.exists() {
-        return connected(setup, world, VOICE, model).map_err(unanswered);
-    }
     plan(setup, world, model).map(|_| ())
 }
 
@@ -748,11 +751,13 @@ fn changed(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
 
 /// The user message of a reply: what became of offers since the message before, where the ship
 /// stands, and the sovereign's words. Built once, when the reply starts; the transcript keeps it.
+/// `world`: what the World knows, `None` while there is none; `place`: where it is or will be.
 pub(crate) fn brief(
     setup: &Setup,
     ledger: &Ledger,
     message: &Talk,
     world: Option<&Bundle>,
+    place: Option<&str>,
 ) -> Result<String, Failure> {
     let log = ledger.talk(message.conversation).map_err(fail)?;
     let earlier: Vec<&Talk> = log.iter().take_while(|e| e.id < message.id).collect();
@@ -798,7 +803,13 @@ pub(crate) fn brief(
     list(&mut out, SINCE, &news, 12);
     let mut now: Vec<String> = world.map(rules).unwrap_or_default();
     let most = 30 + now.len();
-    now.extend(ship(setup, ledger, message)?);
+    match (world, place) {
+        (None, Some(place)) => {
+            now.extend(goal_note(setup, Path::new(place))?);
+            now.extend(before(ledger, message)?);
+        }
+        _ => now.extend(ship(setup, ledger, message)?),
+    }
     if let Some(standing) = &setup.standing {
         now.extend(standing());
     }
@@ -1016,19 +1027,7 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
     for t in ended.iter().take(4) {
         out.push(short(&outcome(ledger, t, t.status.as_str())?, 300));
     }
-    let earlier = ledger.earlier_conversations().map_err(fail)?;
-    for m in earlier
-        .iter()
-        .filter(|m| m.conversation != message.conversation)
-        .take(3)
-    {
-        out.push(format!(
-            "an earlier conversation, {}, began {} with \"{}\"",
-            m.conversation,
-            m.at.get(..10).unwrap_or(&m.at),
-            short(m.text.as_deref().unwrap_or_default(), 80)
-        ));
-    }
+    out.extend(before(ledger, message)?);
     let book = ledger.logbook(None).map_err(fail)?;
     for e in &book[book.len().saturating_sub(4)..] {
         out.push(format!(
@@ -1041,6 +1040,25 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         ));
     }
     Ok(out)
+}
+
+/// The conversations before the one `message` is in.
+fn before(ledger: &Ledger, message: &Talk) -> Result<Vec<String>, Failure> {
+    let all = ledger.earlier_conversations().map_err(fail)?;
+    let earlier = all
+        .iter()
+        .filter(|m| m.conversation != message.conversation);
+    Ok(earlier
+        .take(3)
+        .map(|m| {
+            format!(
+                "an earlier conversation, {}, began {} with \"{}\"",
+                m.conversation,
+                m.at.get(..10).unwrap_or(&m.at),
+                short(m.text.as_deref().unwrap_or_default(), 80)
+            )
+        })
+        .collect())
 }
 
 /// How many turns of canned `model` the conversation before `message` already played.
@@ -1126,7 +1144,7 @@ mod tests {
             cancel: Default::default(),
             fleet: Default::default(),
         };
-        let brief = brief(&setup, &ledger, &message(second), None).unwrap();
+        let brief = brief(&setup, &ledger, &message(second), None, None).unwrap();
         let note = "your last answer did not finish: the sovereign stopped it, \
                     after they had read: \"Pears are sw\"";
         assert!(brief.contains(note), "{brief}");

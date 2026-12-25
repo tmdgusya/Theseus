@@ -1,6 +1,9 @@
 //! Stopping work, going on with it and trying it again, from the bridge.
 
+use std::fs::File;
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::Command;
 
 use theseus_host::ledger::{
     Autonomy, DispatchDecision, EntryKind, Hold, NewDispatch, NewRun, NewTask, Orders, PlankSet,
@@ -983,6 +986,55 @@ fn work_that_yolo_starts_is_under_way_as_soon_as_it_has_started() {
     until("it has started", || status(d, 2) == TaskStatus::Active);
     assert!(helm.at_sea() > 0);
     std::fs::write(d.join("go"), "").unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 2), TaskStatus::Done);
+}
+
+/// What yolo starts by itself counts as at sea from before it is on record: whoever quits then is
+/// told that work pauses.
+#[test]
+fn work_yolo_starts_is_at_sea_before_it_is_under_way() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = "await thread.propose({ title: 'Sort the notes', role: 'crew' });";
+    let answer = json!([{ "run": [offer] }, { "text": "There it is." }]);
+    turns(d, "voice.json", answer);
+    let sorted = json!([{ "run": ["report({ status: 'done', summary: 'sorted' });"] }]);
+    turns(d, "crew.json", sorted);
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/autonomy yolo").unwrap();
+    // the answer leaves the offer to whoever has its seat
+    let seat = helm.ctx.setup.fleet.seat(TaskId(2), 4).ok().unwrap();
+    helm.submit("Sort my notes").unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 2), TaskStatus::Proposed);
+
+    // a crew's model is read before the start is recorded: from a pipe, that lasts until we write
+    let (script, pipe) = (d.join("mocks/crew.json"), d.join("mocks/pipe"));
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let turns = std::fs::read(&script).unwrap();
+    std::fs::rename(&script, d.join("mocks/whole.json")).unwrap();
+    std::fs::rename(&pipe, &script).unwrap();
+    drop(seat);
+    let ctx = helm.ctx.clone();
+    let starts = thread::spawn(move || ctx.yolo(true));
+    let (opened, reads) = std::sync::mpsc::channel();
+    let path = script.clone();
+    thread::spawn(move || opened.send(File::options().write(true).open(path)));
+    let mut pipe = reads
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap()
+        .unwrap();
+    let (at_sea, stands) = (helm.at_sea(), status(d, 2));
+    std::fs::rename(d.join("mocks/whole.json"), &script).unwrap();
+    pipe.write_all(&turns).unwrap();
+    drop(pipe);
+    starts.join().unwrap();
+    assert_eq!((at_sea, stands), (1, TaskStatus::Proposed));
     quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Done);
 }
