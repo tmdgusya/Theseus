@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Auditor
-description: Reviews the work of the Tasks it waits for, as a stranger would. Reads it, runs the tests, checks it against the charter.
+description: Checks finished work with fresh eyes. Reads it, runs the tests, and holds it against your principles.
 theseus:
   role:
     model: deep

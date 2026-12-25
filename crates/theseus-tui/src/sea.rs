@@ -252,55 +252,81 @@ impl Tui {
         undone.take(UNDONE).collect()
     }
 
-    /// The first of two steps to stop what the Deck's cursor is on: it says what Enter does now.
-    pub(crate) fn arm(&mut self, id: ExecutionId) {
-        let Some(e) = self.snap.execs.iter().find(|e| e.id == id) else {
-            return;
-        };
-        let task = self.snap.exec_task.get(&id).copied();
-        let title = task
-            .and_then(|t| self.snap.task(t))
-            .map(|t| t.title.clone());
-        let (say, act) = match (task, title) {
-            _ if self.stopping(e) => ("it is stopping already".into(), false),
-            _ if self.cut_off(e) => ("nothing runs here: it was cut off".into(), false),
-            _ if !matches!(e.status, Status::Running | Status::Parked) => {
-                ("it has ended: there is nothing to stop".into(), false)
+    /// The work somebody is on now.
+    pub(crate) fn at_work(&self) -> impl Iterator<Item = TaskId> + '_ {
+        self.sea.tasks.keys().copied()
+    }
+
+    /// How many are at work: crews, scripts of their own, and the dreams. Theseus looking
+    /// something up for its answer is not one.
+    pub(crate) fn working(&self) -> usize {
+        self.sea.tasks.len() + self.sea.scripts.len() + usize::from(self.sea.dreaming)
+    }
+
+    /// Whether `row` of Work can be stopped: somebody is on it, or it waits for an answer.
+    pub(crate) fn can_stop(&self, row: DeckKey) -> bool {
+        match row {
+            DeckKey::Work(t) => {
+                (self.snap.task(t)).is_some_and(|t| t.status == TaskStatus::Active)
+                    && matches!(self.stands(t), Standing::Works | Standing::Asks)
             }
-            _ if e.origin != Origin::Waking => {
-                ("Theseus is dreaming; /dream off stops it".into(), false)
+            DeckKey::Talk => self.sea.talking,
+            _ => false,
+        }
+    }
+
+    /// The first of two steps to stop what the cursor of Work is on: it says what Enter does now.
+    pub(crate) fn arm(&mut self, row: DeckKey) {
+        let live = |e: &Exec| self.row_of(e) == row && self.live(e);
+        let (say, act) = match row {
+            DeckKey::Work(t) => {
+                let title = (self.snap.task(t)).map_or_else(String::new, |t| t.title.clone());
+                let active = |t: &crate::reader::Task| t.status == TaskStatus::Active;
+                match self.stands(t) {
+                    _ if !self.snap.task(t).is_some_and(active) => {
+                        ("it has ended: there is nothing to stop".into(), false)
+                    }
+                    Standing::Stopping => ("it is stopping already".into(), false),
+                    Standing::Left => ("nothing runs here: it was cut off".into(), false),
+                    Standing::Starting => ("it is only setting out: try again".into(), false),
+                    Standing::Parts => (
+                        "its own part is done; its other parts stop on rows of their own".into(),
+                        false,
+                    ),
+                    Standing::Works | Standing::Asks => match self.away(t) {
+                        Some(who) => (format!("{who} works on it; stop it there"), false),
+                        None => (
+                            format!("Enter stops “{title}” · any other key lets it go on"),
+                            true,
+                        ),
+                    },
+                }
             }
-            (Some(t), _) if self.snap.talks.contains(&t) => (
+            DeckKey::Talk if self.sea.talking => (
                 "Enter stops Theseus's answer · any other key lets it go on".into(),
                 true,
             ),
-            (Some(t), _) if self.away(t).is_some() => (
-                format!(
-                    "{} works on it; stop it there",
-                    self.away(t).unwrap_or_default()
-                ),
-                false,
-            ),
-            (Some(_), Some(title)) => (
-                format!("Enter stops “{title}” · any other key lets it go on"),
-                true,
-            ),
-            _ => ("it belongs to no task and ends by itself".into(), false),
+            DeckKey::Dreams if self.sea.dreaming => {
+                ("Theseus is dreaming; /dream off stops it".into(), false)
+            }
+            DeckKey::Exec(_) if self.snap.execs.iter().any(live) => {
+                ("it belongs to no work and ends by itself".into(), false)
+            }
+            _ => ("it has ended: there is nothing to stop".into(), false),
         };
-        self.armed = act.then_some(id);
+        self.armed = act.then_some(row);
         self.notice = Some((say, act));
     }
 
     /// The second step.
-    pub(crate) fn stop_exec(&mut self, id: ExecutionId) {
-        let Some(task) = self.snap.exec_task.get(&id).copied() else {
-            return;
-        };
-        let reply = if self.snap.talks.contains(&task) {
-            self.hush();
-            Ok("Stopping the answer.".to_owned())
-        } else {
-            self.bridge.submit(&format!("/stop {task}"))
+    pub(crate) fn stop_row(&mut self, row: DeckKey) {
+        let reply = match row {
+            DeckKey::Talk => {
+                self.hush();
+                Ok("Stopping the answer.".to_owned())
+            }
+            DeckKey::Work(task) => self.bridge.submit(&format!("/stop {task}")),
+            _ => return,
         };
         self.notice = Some(match reply {
             Ok(said) => (said, false),

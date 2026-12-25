@@ -5,6 +5,7 @@
 use std::thread;
 use std::time::Duration;
 
+use theseus_host::canon::History;
 use theseus_host::ledger::{Hold, OfferId, Verdict};
 use theseus_tui::Reply;
 
@@ -46,19 +47,18 @@ impl Context {
 
     /// Does what follows from a decision about a change. Says where that stands now.
     pub(super) fn carry_out(&self, decided: Decided) -> String {
-        let id = decided.id;
         let now = match decided.verdict {
-            Verdict::Approved => format!("{id} is approved. I am writing it into the World."),
-            Verdict::Rejected => format!("{id} is rejected. Nothing changed"),
+            Verdict::Approved => "The change is approved. I am writing it into the World.",
+            Verdict::Rejected => "The change is rejected. Nothing changed",
         };
-        let said = now.clone();
         self.apart(move |ctx| {
             let end = ctx.scribe().end(decided);
-            if end.as_ref() != Ok(&said) {
+            // what is said already is not said twice
+            if end.as_deref() != Ok(now) {
                 ctx.tell(end);
             }
         });
-        now
+        now.into()
     }
 
     /// Writes `writing`. What comes of it is told on the card it was picked on, or in the talk.
@@ -86,8 +86,13 @@ impl Context {
     /// The day `/log seal` is about: `date`, or the newest in the logbook.
     pub(super) fn day(&self, date: Option<String>) -> Result<String, String> {
         let entries = self.ledger()?.logbook(None).map_err(text)?;
-        date.or_else(|| Some(entries.last()?.at.get(..10)?.to_owned()))
-            .ok_or_else(|| "the logbook is empty; nothing to seal".into())
+        let day = date
+            .or_else(|| Some(entries.last()?.at.get(..10)?.to_owned()))
+            .ok_or("nothing is written down yet, so there is no day to close")?;
+        if History::new(&self.world).head().is_none() {
+            return Err("a closed day is kept in git, and this project is not in git yet; `git init` in its folder starts that".into());
+        }
+        Ok(day)
     }
 
     fn seal(&self, date: Option<String>) -> Reply {

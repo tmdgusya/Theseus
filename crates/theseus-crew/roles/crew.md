@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Crew
-description: The generic crew member, for a run the operator starts without naming a role. Every host function is granted.
+description: Does any work that names no role. May use everything.
 theseus:
   role:
     model: deep

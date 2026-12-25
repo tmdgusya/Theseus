@@ -16,8 +16,9 @@ struct Asks {
 }
 
 impl Tui {
-    /// Which models `deep` and `fast` are, for the lower edge of the box: quiet, and red with the
-    /// reason for one that cannot be called now.
+    /// What will answer, for the lower edge of the box: the model the bridge was given, else which
+    /// `deep` and `fast` are. Quiet, and red with the reason for one that cannot be called now.
+    /// While none names a model there is nothing to say: the screen says what to do about that.
     pub(super) fn standing(&self, w: usize, s: Sty) -> Line<'static> {
         let Some(roster) = &self.roster else {
             return Line::default();
@@ -25,14 +26,23 @@ impl Tui {
         // ` ✗ deep … · ✗ fast … ` and the troubles share what the names leave
         let room = (w.saturating_sub(24) / 2).clamp(8, 32);
         let mut spans = vec![span(" ", s.dim)];
-        for alias in roster.aliases.iter().take(2) {
+        let aliases = match &roster.only {
+            Some(only) => std::slice::from_ref(only),
+            None if roster.aliases.iter().take(2).any(|a| a.model.is_some()) => &roster.aliases[..],
+            None => return Line::default(),
+        };
+        for alias in aliases.iter().take(2) {
             if spans.len() > 1 {
                 spans.push(span(" · ", s.dim));
             }
             let model = alias.model.as_deref().unwrap_or_default();
             let id = model.split_once('/').map_or(model, |(_, id)| id);
+            let name = match alias.name.as_str() {
+                "" => String::new(),
+                name => format!("{name} "),
+            };
             spans.push(match &alias.trouble {
-                None => span(format!("{} {}", alias.name, fit(id, room)), s.dim),
+                None => span(format!("{name}{}", fit(id, room)), s.dim),
                 Some(trouble) => {
                     let left = room.saturating_sub(width(trouble) + 1);
                     let id = if left < 8 || id.is_empty() {
@@ -40,7 +50,7 @@ impl Tui {
                     } else {
                         format!("{} ", fit(id, left))
                     };
-                    span(format!("✗ {} {id}{trouble}", alias.name), s.red)
+                    span(format!("✗ {name}{id}{trouble}"), s.red)
                 }
             });
         }
@@ -63,9 +73,7 @@ impl Tui {
         let top = if self.at_home() {
             area.y
         } else {
-            self.header(buf, Rect { height: 3, ..area }, s);
-            rule(buf, area, area.y + 3, s.dim);
-            area.y + 4
+            self.top(buf, area, s)
         };
         let below = area.y + area.height - 1 - bh;
         let body = Rect {
@@ -178,7 +186,7 @@ impl Tui {
             height: rows as u16,
             ..text
         };
-        list(buf, list_at, &shown, s.sel, s);
+        list(buf, list_at, &shown, s.row, s);
     }
 
     /// The keys of `/models` on this step.
@@ -218,7 +226,7 @@ fn place(step: &Step) -> (String, String) {
         Step::Closed => (String::new(), String::new()),
         Step::Aliases => (
             String::new(),
-            "Theseus and the crew ask for `deep` or `fast`. Which one gets a model?".into(),
+            "Which one gets a model? deep does the thinking, fast the short jobs.".into(),
         ),
         Step::Providers { alias } => (
             alias.clone(),

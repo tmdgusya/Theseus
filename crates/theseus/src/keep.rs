@@ -138,7 +138,7 @@ fn mind(spec: &str, catalog: Option<&Path>) -> Result<Mind, String> {
 /// and said.
 fn minds(crew: &Crew, role: &str, ship: &Ship, notes: &mut Vec<String>) -> Vec<Mind> {
     let Ok(role) = crew.role(role) else {
-        notes.push(format!("the crew has no {role}"));
+        notes.push(format!("there is no {role} to dream with"));
         return Vec::new();
     };
     role.chain()
@@ -190,7 +190,7 @@ fn shipwright(ship: &Ship, crew: &Crew, notes: &mut Vec<String>) -> Result<Shipw
     }
     let auditor = minds(crew, "auditor", ship, notes);
     let auditor: Option<Box<dyn Auditor>> = if auditor.is_empty() {
-        notes.push("no auditor model resolves, so improvements wait ungated".into());
+        notes.push("no model can check changes to my own program, so they wait".into());
         None
     } else {
         Some(Box::new(RoleAuditor {
@@ -230,13 +230,11 @@ pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<String>), String> {
         DreamKeeper::open(&ship.db, &ship.world, config, Utc::now()).map_err(|e| e.to_string())?;
     match mind {
         Some(mind) => keeper = keeper.with_mind(mind),
-        None => {
-            notes.push("the dream thinks without a model: Replay keeps the evidence unread".into())
-        }
+        None => notes.push("no model reads the finished work, so it is only kept".into()),
     }
     match shipwright(ship, &crew, &mut notes) {
         Ok(wright) => keeper = install(keeper, wright).map_err(|e| e.to_string())?,
-        Err(why) => notes.push(format!("the night rehearses nothing: {why}")),
+        Err(why) => notes.push(format!("no change to my own program is tried: {why}")),
     }
     Ok((keeper, notes))
 }
@@ -443,6 +441,66 @@ fn elsewhere(ship: &Ship, order: Order, holder: &str) -> Result<String, String> 
         "{holder} looks after this and has not taken it on in {}s; it does so when it looks next",
         PATIENCE.as_secs()
     ))
+}
+
+/// `/dream`: the same as [`status`], told to someone who has read no docs.
+pub fn told(ship: &Ship) -> Result<String, String> {
+    let e = |e: theseus_dream::DreamError| e.to_string();
+    let config = dream_config(&ship.config)?;
+    let ledger = Ledger::open_existing(&ship.db)
+        .map_err(|e| e.to_string())?
+        .ok_or("nothing has been started here yet")?;
+    let clock = theseus_dream::clock(&ship.db, &config, Utc::now()).map_err(e)?;
+    let v = &clock.vars;
+    let store = theseus_dream::Store::open_read_only(&ship.db).map_err(e)?;
+    let mut out = Vec::new();
+    if v.off {
+        out.push("Dreaming is off. /dream on turns it on.".into());
+    } else {
+        out.push(
+            "Dreaming is on: while you are away I look back over finished work and note what is worth keeping."
+                .into(),
+        );
+    }
+    match (v.mode, v.phase) {
+        (Mode::Dreaming, _) => out.push("I am at it now.".into()),
+        (_, Some(_)) => out.push("I was called away from it, and go on with it next time.".into()),
+        _ if v.off => {}
+        _ if v.alarm => out.push("I do it next when you are away and no work is under way.".into()),
+        _ => out.push(format!(
+            "I do it next at {}, or sooner after much new work.",
+            clock
+                .alarm_at
+                .with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+        )),
+    }
+    if let Some(store) = store
+        && let Some(last) = store.records().map_err(e)?.pop()
+    {
+        let at = theseus_tui::when::moment(&last.woke_at);
+        out.push(match last.digested.len() {
+            1 => format!("The last time was {at}, over 1 step of work."),
+            n => format!("The last time was {at}, over {n} steps of work."),
+        });
+    }
+    let a = Allowance::today(&ledger, &config).map_err(e)?;
+    let mut spent = format!(
+        "It has used {} of the {} tokens it may use today",
+        crate::budget::grouped(a.spent.tokens.total()),
+        crate::budget::grouped(a.tokens)
+    );
+    if a.exhausted() {
+        spent.push_str(", so it spends nothing more today");
+    }
+    out.push(spent + ".");
+    match holder(&ship.db)? {
+        Some(h) if !h.contains(&format!("(pid {})", std::process::id())) => {
+            out.push(format!("{h} looks after this."));
+        }
+        _ => {}
+    }
+    Ok(out.join("\n"))
 }
 
 /// `theseus dream status`: who keeps the ship, the scheduler as the records leave it, what the

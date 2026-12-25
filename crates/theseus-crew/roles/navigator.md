@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Navigator
-description: Plans. Splits a Task into subtasks with the role for each and the order between them.
+description: Plans. Splits work into parts, with the role for each and the order between them.
 theseus:
   role:
     model: deep

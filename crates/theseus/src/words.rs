@@ -18,6 +18,21 @@ pub fn named(ledger: &Ledger, task: TaskId) -> String {
         .map_or_else(|_| task.to_string(), |t| quoted(&t.title))
 }
 
+/// What went wrong, without the name of the part that says so.
+pub fn error(e: impl std::fmt::Display) -> String {
+    let said = e.to_string();
+    match said.strip_prefix("ledger: no ") {
+        Some(id) if id.starts_with("proposal/") => {
+            format!("there is no {id}; /proposals shows the changes that wait for you")
+        }
+        Some(id) if id.starts_with("petition/") => {
+            format!("there is no {id}; Work shows the questions that wait for you")
+        }
+        Some(id) if id.starts_with("task/") => format!("there is no {id}; Work shows them all"),
+        _ => said,
+    }
+}
+
 pub fn quoted(title: &str) -> String {
     format!("“{title}”")
 }

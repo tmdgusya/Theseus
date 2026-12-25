@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Shipwright
-description: Builds. Writes code, documents and artifacts, and runs what proves them.
+description: Builds. Writes code, documents and other files, and runs what shows that they work.
 theseus:
   role:
     model: deep

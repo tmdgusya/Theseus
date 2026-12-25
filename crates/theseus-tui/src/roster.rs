@@ -11,6 +11,8 @@ pub struct Roster {
     /// Those that can be called now first.
     pub providers: Vec<Provider>,
     pub models: Vec<Model>,
+    /// The one model the bridge was given (`--model`): it answers whatever the aliases name.
+    pub only: Option<Alias>,
     /// Why Theseus cannot answer now, and what helps.
     pub blocked: Option<String>,
 }

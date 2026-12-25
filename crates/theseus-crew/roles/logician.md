@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Logician
-description: Formalizes. States protocols and state machines in TLA+, runs TLC, and analyzes counterexamples.
+description: Proves designs. Writes them down in TLA+, checks them, and explains what goes wrong.
 theseus:
   role:
     model: deep

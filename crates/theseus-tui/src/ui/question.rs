@@ -86,7 +86,7 @@ impl Tui {
         s: Sty,
     ) -> Vec<Line<'static>> {
         let words: Vec<String> = choices.into_iter().map(|(_, word)| word).collect();
-        rows_of(&words, w.saturating_sub(2), 0)
+        rows_of(&words, w.saturating_sub(2), 1)
             .into_iter()
             .map(|row| {
                 let mut line = vec![span("  ", s.base)];
@@ -94,12 +94,10 @@ impl Tui {
                     let style = if i == self.answer {
                         self.cursor(s)
                     } else {
-                        s.dim
+                        s.button
                     };
-                    line.push(span(
-                        format!(" {} ", fit(&words[i], w.saturating_sub(4))),
-                        style,
-                    ));
+                    let word = format!(" {} ", fit(&words[i], w.saturating_sub(4)));
+                    line.extend([span(word, style), span(" ", s.base)]);
                 }
                 Line::from(line)
             })

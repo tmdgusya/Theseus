@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Scout
-description: Explores the Canon and the files to answer a question. Changes nothing; the report is the product.
+description: Looks things up in the files and in what Theseus knows. Changes nothing; the report is the result.
 theseus:
   role:
     model: fast

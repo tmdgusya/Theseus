@@ -244,7 +244,7 @@ impl Tui {
         }
         let known = |conn| theseus_ledger::proposal(conn, id).ok().flatten();
         if self.reader.conn().and_then(known).is_none() {
-            return Err(format!("{id} is not in the ledger"));
+            return Err(format!("there is no {id}"));
         }
         let cite = Cite::Ref(Ref::Proposal(id));
         let line = self.snap.log.iter().rev().find_map(|e| {

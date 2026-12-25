@@ -38,7 +38,7 @@ const GOAL: &str = "// The sovereign set this goal.";
 const NAME: usize = 48;
 
 fn text(e: impl std::fmt::Display) -> String {
-    e.to_string()
+    crate::words::error(e)
 }
 
 pub fn parse_id(s: &str) -> Result<ProposalId, String> {
@@ -198,7 +198,7 @@ impl Scribe<'_> {
         let canon = Canon::open(self.world).ok();
         let _pen = canon.and_then(|c| c.pen(self.patience).ok());
         let told = self.tell(&mut engine, id);
-        said(Ok(format!("{id} is rejected. Nothing changed")), told)
+        said(Ok("The change is rejected. Nothing changed".into()), told)
     }
 
     /// Takes up what an earlier process left between a decision and its end. Says how each went.
@@ -376,15 +376,15 @@ impl Scribe<'_> {
                 short(&commit)
             )),
             End::Applied(commit) => Ok(format!(
-                "{id} is approved, and {} is in the World: commit {}{but}",
+                "The change is approved, and {} is in the World: commit {}{but}",
                 p.target,
                 short(&commit)
             )),
             End::Refused(why) => Err(format!(
-                "{id} was not applied: {why}. Nothing changed, and it is closed; ask for it again if you still want it"
+                "The change was not applied: {why}. Nothing changed, and it is closed; ask for it again if you still want it"
             )),
             End::Failed(why) => Err(format!(
-                "{id} is approved, but it is not in the World yet: {why}. It still waits for you, to try again"
+                "The change is approved, but it is not in the World yet: {why}. It still waits for you, to try again"
             )),
         };
         said(reply, told)

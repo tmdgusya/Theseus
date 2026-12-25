@@ -27,7 +27,7 @@ pub enum NotNow {
     Dreaming,
     #[error("work is under way; I look back over it when it is finished")]
     CrewSailing,
-    #[error("dreaming is off; /dream on (theseus dream on) turns it on")]
+    #[error("dreaming is off")]
     Off,
     #[error("there is no finished work to look back over yet")]
     NothingToDigest,
