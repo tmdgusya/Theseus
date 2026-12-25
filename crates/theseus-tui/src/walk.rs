@@ -847,7 +847,13 @@ impl<S: Ship> Walker<S> {
         let drawn = fresh.draw(|f| self.tui.render(f));
         let now = drawn.expect("a test terminal draws").buffer;
         self.tui.fresh = marks;
-        if *now != was {
+        // a second may go by between the two: how long work has taken is another then
+        let but_time = |buf: &Buffer| {
+            let mut text = shown(buf);
+            text.retain(|c| !c.is_ascii_digit() && c != ' ');
+            text
+        };
+        if *now != was && (shown(now) == shown(&was) || but_time(now) != but_time(&was)) {
             let differ = area.positions().find(|p| now[*p] != was[*p]);
             let row = |buf: &Buffer| {
                 let y = differ.map_or(0, |p| p.y);
