@@ -2992,6 +2992,7 @@ dependencies = [
  "theseus-crew",
  "theseus-dream",
  "theseus-fantasy",
+ "theseus-genesis",
  "theseus-host",
  "theseus-improve",
  "theseus-loop",
@@ -3073,6 +3074,19 @@ dependencies = [
  "tempfile",
  "theseus-host",
  "theseus-ledger",
+]
+
+[[package]]
+name = "theseus-genesis"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "theseus-canon",
+ "theseus-ledger",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3162,6 +3176,7 @@ dependencies = [
  "tempfile",
  "theseus-ai",
  "theseus-canon",
+ "theseus-genesis",
  "theseus-ledger",
  "unicode-width",
 ]
