@@ -148,6 +148,14 @@ pub fn answered_elsewhere(db: &Path) -> bool {
     locked(&beside(db, ".talk")).is_some_and(|who| who != HERE)
 }
 
+/// Which other process keeps the ship, as it says it, for telling who may be writing the ledger.
+pub(crate) fn keeper(db: &Path) -> Option<String> {
+    let said = kept(db).then(|| std::fs::read_to_string(beside(db, ".keeper")))?;
+    let me = format!("(pid {})", std::process::id());
+    said.ok()
+        .filter(|said| !said.is_empty() && !said.ends_with(&me))
+}
+
 /// A process keeps the ship, and with it whatever is dreamt (`theseus tui`, `theseus watch`).
 pub fn kept(db: &Path) -> bool {
     locked(&beside(db, ".keeper")).is_some()

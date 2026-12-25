@@ -2,11 +2,12 @@
 //! are the newest `budgets` row. The reads say what a day, a Task, a run or an execution spent,
 //! whether a budget has run out, and what is left before one does.
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{
     Budgets, BudgetsSet, Cap, Error, ExecutionId, Ledger, Measure, NewSpend, Overrun, Remaining,
-    Result, RunId, Scope, Spend, SpendGroup, SpendId, SpendOf, SpendRow, Spender, TaskId, Tokens,
+    Result, RunId, Saw, Scope, Spend, SpendGroup, SpendId, SpendOf, SpendRow, Spender, TaskId,
+    Tokens, bring_up,
 };
 
 const SUMS: &str = "count(*), coalesce(sum(input), 0), coalesce(sum(output), 0),
@@ -135,16 +136,20 @@ impl Ledger {
     /// Puts `budgets` in force, read from `source`. Nothing is written when they are the ones in
     /// force already; returns whether they changed.
     pub fn set_budgets(&self, budgets: &Budgets, source: &str) -> Result<bool> {
-        let tx = self.write()?;
-        if self.budgets()? == *budgets {
-            return Ok(false);
-        }
-        tx.execute(
-            "INSERT INTO budgets (limits, source) VALUES (?1, ?2)",
-            params![serde_json::to_string(budgets)?, source],
-        )?;
-        tx.commit()?;
-        Ok(true)
+        let look = |_: &Connection| {
+            Ok(match self.budgets()? == *budgets {
+                true => Saw::Settled,
+                false => Saw::Behind,
+            })
+        };
+        let saw = bring_up(&self.conn, look, |tx| {
+            tx.execute(
+                "INSERT INTO budgets (limits, source) VALUES (?1, ?2)",
+                params![serde_json::to_string(budgets)?, source],
+            )?;
+            Ok(())
+        })?;
+        Ok(saw == Saw::Behind)
     }
 
     /// The budgets in force; none capped when none were ever set.
