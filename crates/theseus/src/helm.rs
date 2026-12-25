@@ -36,7 +36,18 @@ use crate::{Shared, exit_code, lock, logbook, print};
 /// that name, on the line that records a petition's answer.
 pub const OPERATOR: &str = "operator";
 
-const HELP: &str = "a line sets a goal for the crew · /dispatch · /why <exec/N | petition/N | log/N | task/N | concept> · /log seal [YYYY-MM-DD] · /dream [now | off | on]";
+/// The slash commands of the bridge, as the TUI lists them.
+const COMMANDS: &[(&str, &str)] = &[
+    ("/dispatch", "Send crews to the tasks that are ready"),
+    (
+        "/dream",
+        "Show whether Theseus is dreaming, and what it may spend",
+    ),
+    ("/dream now", "Let Theseus review its work now"),
+    ("/dream off", "Stop dreaming"),
+    ("/dream on", "Dream again"),
+    ("/log seal", "Close the newest day of the logbook"),
+];
 
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
 /// keeper hears so. Its own `dreaming.idle` counts from there.
@@ -86,7 +97,7 @@ struct Context {
     news: Arc<Mutex<Vec<Reply>>>,
 }
 
-/// A line typed in the Console. `/why` never comes here: the TUI answers it by reading.
+/// A line typed in the box. `/why` and `/help` never come here: the TUI answers them.
 #[derive(Debug, PartialEq, Eq)]
 enum Said<'a> {
     Goal(&'a str),
@@ -95,7 +106,6 @@ enum Said<'a> {
     Seal(Option<&'a str>),
     /// `/dream now|off|on`; `None`: `/dream`, where the keeper stands.
     Dream(Option<DreamOrder>),
-    Help,
     Unknown(&'a str),
 }
 
@@ -113,7 +123,6 @@ impl Said<'_> {
                 Ok(order) => Said::Dream(Some(order)),
                 Err(_) => Said::Unknown(line),
             },
-            [] | ["help"] => Said::Help,
             _ => Said::Unknown(line),
         }
     }
@@ -183,11 +192,6 @@ impl Helm {
 
     /// The bridge of `ship`, kept as `keeping` says.
     pub fn keep(mut self, ship: Ship, keeping: Keeping) -> Helm {
-        if let Keeping::Elsewhere(holder) = &keeping {
-            self.ctx.tell(Ok(format!(
-                "{holder} keeps this ship: it dreams and gates crews; /dream goes to it"
-            )));
-        }
         self.keeper = Some((ship, keeping));
         self
     }
@@ -224,18 +228,18 @@ impl Helm {
         }
     }
 
-    /// `/dream`: where the keeper stands.
+    /// `/dream`: where the keeper stands, and what it goes without.
     fn dream_status(&self) -> Reply {
-        let (ship, _) = self
+        let (ship, keeping) = self
             .keeper
             .as_ref()
             .ok_or("no keeper keeps this ship from here")?;
         let status = keep::status(ship)?;
-        Ok(status
-            .lines()
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join(" · "))
+        let mut lines: Vec<&str> = status.lines().map(str::trim).collect();
+        if let Keeping::Here(kept) = keeping {
+            lines.extend(kept.notes.iter().map(String::as_str));
+        }
+        Ok(lines.join("\n"))
     }
 
     /// How many threads are still at work. Quitting stops them where they stand, as a crash
@@ -476,9 +480,12 @@ impl Bridge for Helm {
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
             Said::Dream(None) => self.dream_status(),
-            Said::Help => Ok(HELP.into()),
             Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
         }
+    }
+
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        COMMANDS
     }
 
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
@@ -736,7 +743,13 @@ mod tests {
             "sealed once"
         );
 
-        assert!(helm.submit("/help").unwrap().contains("/dispatch"));
+        // every command the TUI lists is one the bridge takes
+        for (command, _) in helm.commands() {
+            assert!(
+                !matches!(Said::parse(command), Said::Unknown(_) | Said::Goal(_)),
+                "{command}"
+            );
+        }
         assert!(helm.submit("/launch the boats").is_err());
     }
 
@@ -753,13 +766,13 @@ mod tests {
         let held = keep::take(&ship.db, "tui").unwrap().unwrap();
         let kept = keep::start(&ship, held).unwrap();
         let mut helm = helm(d, None, Autonomy::L1).keep(ship.clone(), Keeping::Here(kept));
-        // What the keeper goes without, it says: this World's repository has no exam set.
-        let notes = helm.news();
+        // What the keeper goes without, `/dream` says, not the first screen: this World's
+        // repository has no exam set.
+        assert!(helm.news().is_empty());
+        let status = helm.submit("/dream").unwrap();
         assert!(
-            notes.iter().any(|n| n
-                .as_ref()
-                .is_ok_and(|n| n.starts_with("the night rehearses nothing: no exam set"))),
-            "{notes:?}"
+            status.contains("\nthe night rehearses nothing: no exam set"),
+            "{status}"
         );
 
         let refused = helm.submit("/dream now").unwrap_err();
@@ -774,14 +787,7 @@ mod tests {
         // A second bridge on the same ledger: the first keeps the ship, and orders go to it.
         let mut visitor = self::helm(d, None, Autonomy::L1)
             .keep(ship.clone(), Keeping::Elsewhere("theseus tui".into()));
-        let welcome = visitor.news();
-        assert!(
-            welcome[0]
-                .as_ref()
-                .unwrap()
-                .starts_with("theseus tui keeps this ship"),
-            "{welcome:?}"
-        );
+        assert!(visitor.news().is_empty());
         assert_eq!(
             visitor.submit("/dream off").unwrap(),
             "/dream off goes to theseus tui"

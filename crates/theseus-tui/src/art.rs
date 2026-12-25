@@ -404,10 +404,10 @@ pub fn field(x: f64, y: f64, t: f64, stage: u8) -> (f64, bool) {
 /// How brightness becomes text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Renderer {
-    /// `⣿`: 2×4 dots per cell, 4×4 ordered dithering. The splash default.
+    /// `⣿`: 2×4 dots per cell, 4×4 ordered dithering. The default.
     #[default]
     Braille,
-    /// `▀▄░▒▓█`: half-cell resolution. Headers and small screens.
+    /// `▀▄░▒▓█`: half-cell resolution.
     Block,
     /// `@%#*+=-:.`: for terminals without Unicode.
     Ascii,
@@ -475,7 +475,6 @@ pub struct Camera {
 }
 
 /// Cell `(col, row)` of a `(cols, rows)` grid, sampled 2×4: its glyph, and whether it is red.
-/// Without `labyrinth` the sail is plain black.
 fn glyph(
     r: Renderer,
     cam: Camera,
@@ -483,7 +482,6 @@ fn glyph(
     (col, row): (u16, u16),
     t: f64,
     stage: u8,
-    labyrinth: bool,
 ) -> (char, bool) {
     let (mut bits, mut top, mut bot, mut red) = (0u32, 0.0, 0.0, false);
     let (c, rw) = (f64::from(col), f64::from(row));
@@ -492,10 +490,7 @@ fn glyph(
             let (fx, fy) = (sx as f64, sy as f64);
             let x = cam.cx + (c - f64::from(cols) / 2.0 + (fx + 0.5) / 2.0) * cam.s;
             let y = cam.cy + (rw - f64::from(rows) / 2.0 + (fy + 0.5) / 4.0) * 2.0 * cam.s;
-            let (b, rd) = match field(x, y, t, stage) {
-                (_, true) if !labyrinth => (0.0, false),
-                f => f,
-            };
+            let (b, rd) = field(x, y, t, stage);
             if sy < 2 {
                 top += b;
             } else {
@@ -547,30 +542,12 @@ impl Ink {
     }
 }
 
-/// Paints the scene over `area` of `buf`. Without `labyrinth` the sail carries no red.
-#[allow(clippy::too_many_arguments)]
-pub fn draw(
-    buf: &mut Buffer,
-    area: Rect,
-    r: Renderer,
-    cam: Camera,
-    t: f64,
-    stage: u8,
-    labyrinth: bool,
-    ink: Ink,
-) {
+/// Paints the scene over `area` of `buf`.
+pub fn draw(buf: &mut Buffer, area: Rect, r: Renderer, cam: Camera, t: f64, stage: u8, ink: Ink) {
     let area = area.intersection(buf.area);
     for row in 0..area.height {
         for col in 0..area.width {
-            let (ch, red) = glyph(
-                r,
-                cam,
-                (area.width, area.height),
-                (col, row),
-                t,
-                stage,
-                labyrinth,
-            );
+            let (ch, red) = glyph(r, cam, (area.width, area.height), (col, row), t, stage);
             let fg = if red { ink.thread } else { ink.ink };
             if let Some(cell) = buf.cell_mut((area.x + col, area.y + row)) {
                 cell.set_char(ch).set_style(Style::new().fg(fg).bg(ink.bg));
@@ -579,187 +556,25 @@ pub fn draw(
     }
 }
 
-// ── the wordmark and the splash ─────────────────────────────────────────────────
+// ── the opening scene ────────────────────────────────────────────────────────────
 
-const FONT: [(char, [&str; 7]); 5] = [
-    (
-        'T',
-        [
-            "11111", "00100", "00100", "00100", "00100", "00100", "00100",
-        ],
-    ),
-    (
-        'H',
-        [
-            "10001", "10001", "10001", "11111", "10001", "10001", "10001",
-        ],
-    ),
-    (
-        'E',
-        [
-            "11111", "10000", "10000", "11110", "10000", "10000", "11111",
-        ],
-    ),
-    (
-        'S',
-        [
-            "01111", "10000", "10000", "01110", "00001", "00001", "11110",
-        ],
-    ),
-    (
-        'U',
-        [
-            "10001", "10001", "10001", "10001", "10001", "10001", "01110",
-        ],
-    ),
-];
-const WORD: &str = "THESEUS";
-
-fn font_pixel(letter: char, gx: usize, gy: usize) -> bool {
-    FONT.iter()
-        .find(|(c, _)| *c == letter)
-        .is_some_and(|(_, rows)| rows[gy].as_bytes()[gx] == b'1')
-}
-
-/// The wordmark's size at a scale: one font pixel is `pw` cells wide and one cell tall, or at
-/// `pw == 1` half a cell tall (two font rows per text row, `▀▄`).
-struct Wordmark {
-    pw: usize,
-    gap: usize,
-}
-
-impl Wordmark {
-    /// The largest scale that fits `cols`.
-    fn fit(cols: u16) -> Option<Wordmark> {
-        [3, 2, 1]
-            .into_iter()
-            .map(|pw| Wordmark { pw, gap: pw + 1 })
-            .find(|w| w.width() + 4 <= usize::from(cols))
-    }
-    fn width(&self) -> usize {
-        WORD.len() * 5 * self.pw + (WORD.len() - 1) * self.gap
-    }
-    fn rows(&self) -> u16 {
-        if self.pw == 1 { 4 } else { 7 }
-    }
-    fn pixel(&self, x: usize, gy: usize) -> bool {
-        let pitch = 5 * self.pw + self.gap;
-        let (letter, o) = (x / pitch, x % pitch);
-        o < 5 * self.pw && gy < 7 && font_pixel(WORD.as_bytes()[letter] as char, o / self.pw, gy)
-    }
-}
-
-/// Rows the splash needs below the art: wordmark, the red thread, the subtitle, the hint.
-fn splash_footer(w: &Wordmark) -> u16 {
-    1 + w.rows() + 1 + 1 + 1 + 1 + 1
-}
-
-/// The departure splash: the full scene, `THESEUS` in block letters, one red thread, and the
-/// subtitle. `None` when the area is below 80×24, where the splash is skipped.
-pub fn splash(buf: &mut Buffer, area: Rect, r: Renderer, t: f64, ink: Ink) -> Option<()> {
-    if area.width < 80 || area.height < 24 {
-        return None;
-    }
-    let w = Wordmark::fit(area.width)?;
-    buf.set_style(area, Style::new().bg(ink.bg).fg(ink.ink));
-    let art_h = area.height - splash_footer(&w);
-    let art = Rect {
-        height: art_h,
-        ..area
+/// Paints the ship, the moon and the sea over `area`, sized so the scene fills its lowest `rows`
+/// rows and the sky the rest. Returns the cell just under the middle of the hull, where the
+/// thread leaves the ship.
+pub fn scene(buf: &mut Buffer, area: Rect, rows: u16, r: Renderer, t: f64, ink: Ink) -> (u16, u16) {
+    // From above the moon's top to the end of its wake.
+    const TALL: f64 = 0.74;
+    const BOTTOM: f64 = 0.79;
+    let s = TALL / (2.0 * f64::from(rows));
+    let half = f64::from(area.height) / 2.0;
+    let cam = Camera {
+        cx: 0.5,
+        cy: BOTTOM - half * 2.0 * s,
+        s,
     };
-    // Fit the scene: about 1.05 world units across, and at least 0.58 down, from above the
-    // moon's top to the end of its wake.
-    let s = (1.05 / f64::from(art.width)).max(0.58 / (2.0 * f64::from(art_h)));
-    draw(
-        buf,
-        art,
-        r,
-        Camera {
-            cx: 0.5,
-            cy: 0.45,
-            s,
-        },
-        t,
-        STAGE_MAX,
-        true,
-        ink,
-    );
-
-    let left = area.x + (area.width - w.width() as u16) / 2;
-    let top = area.y + art_h + 1;
-    let style = Style::new().fg(ink.ink).bg(ink.bg);
-    for row in 0..w.rows() {
-        for x in 0..w.width() {
-            let ch = if w.pw == 1 {
-                let (a, b) = (
-                    w.pixel(x, usize::from(row) * 2),
-                    w.pixel(x, usize::from(row) * 2 + 1),
-                );
-                match (a, b) {
-                    (true, true) => '█',
-                    (true, false) => '▀',
-                    (false, true) => '▄',
-                    (false, false) => ' ',
-                }
-            } else if w.pixel(x, usize::from(row)) {
-                '█'
-            } else {
-                ' '
-            };
-            if let Some(cell) = buf.cell_mut((left + x as u16, top + row)) {
-                cell.set_char(ch).set_style(style);
-            }
-        }
-    }
-    let thread_y = top + w.rows() + 1;
-    for x in 0..w.width() as u16 {
-        if let Some(cell) = buf.cell_mut((left + x, thread_y)) {
-            cell.set_char('▀')
-                .set_style(Style::new().fg(ink.thread).bg(ink.bg));
-        }
-    }
-    let sub = "The ship that builds worlds";
-    centered(
-        buf,
-        area,
-        thread_y + 2,
-        sub,
-        Style::new().fg(ink.ink).bg(ink.bg),
-    );
-    centered(
-        buf,
-        area,
-        thread_y + 3,
-        "Press any key to set sail",
-        Style::new().fg(ink.dim).bg(ink.bg),
-    );
-    Some(())
-}
-
-fn centered(buf: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {
-    let w = unicode_width::UnicodeWidthStr::width(text) as u16;
-    let x = area.x + area.width.saturating_sub(w) / 2;
-    buf.set_stringn(x, y, text, usize::from(area.width), style);
-}
-
-/// The small moon and ship of the header, in blocks. On work screens red means "act now", so the
-/// sail is plain black here; the labyrinth lights only on the splash.
-pub fn emblem(buf: &mut Buffer, area: Rect, t: f64, ink: Ink) {
-    let s = (0.98 / f64::from(area.width)).max(0.48 / (2.0 * f64::from(area.height)));
-    draw(
-        buf,
-        area,
-        Renderer::Block,
-        Camera {
-            cx: 0.5,
-            cy: 0.43,
-            s,
-        },
-        t,
-        STAGE_MAX,
-        false,
-        ink,
-    );
+    draw(buf, area, r, cam, t, STAGE_MAX, ink);
+    let hull = ((HORIZON - cam.cy) / (2.0 * s) + half).ceil() as u16;
+    (area.x + area.width / 2, area.y + hull.min(area.height))
 }
 
 #[cfg(test)]

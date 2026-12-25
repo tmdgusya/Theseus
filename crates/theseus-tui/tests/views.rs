@@ -55,6 +55,9 @@ impl Bridge for Recorder {
             .push(Sent::Correct(entry, note.to_owned()));
         Err("corrections attach to the next watch".into())
     }
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[("/dispatch", "Send crews to the tasks that are ready")]
+    }
     fn news(&mut self) -> Vec<Reply> {
         std::mem::take(&mut self.news.borrow_mut())
     }
@@ -71,13 +74,13 @@ struct Harness {
     sent: Recorder,
 }
 
-fn harness(w: u16, h: u16, splash: bool) -> Harness {
+/// The TUI as it opens: on the conversation, with nothing said yet.
+fn opened(w: u16, h: u16) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let fx = common::build(dir.path());
     let sent = Recorder::default();
     let mut opts = TuiOptions::new(&fx.ledger, &fx.world, Box::new(sent.clone()));
     opts.motion = false;
-    opts.splash = splash;
     opts.color = Some(ColorMode::TrueColor);
     let tui = Tui::new(opts).unwrap();
     Harness {
@@ -89,7 +92,39 @@ fn harness(w: u16, h: u16, splash: bool) -> Harness {
     }
 }
 
+/// The TUI on the Log.
+fn harness(w: u16, h: u16) -> Harness {
+    let mut h = opened(w, h);
+    h.go(View::Log);
+    h
+}
+
 impl Harness {
+    fn go(&mut self, view: View) {
+        let n = match view {
+            View::Chat => 1,
+            View::World => 2,
+            View::Thread => 3,
+            View::Deck => 4,
+            View::Log => 5,
+        };
+        self.press(KeyCode::F(n));
+        assert_eq!(self.tui.view(), view);
+    }
+
+    fn ctrl(&mut self, ch: char) -> bool {
+        self.tui
+            .key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+    }
+
+    /// On the Deck's first petition: the answer `n` to the right of `why`, chosen.
+    fn answer(&mut self, n: usize) {
+        for _ in 0..n {
+            self.press(KeyCode::Right);
+        }
+        self.press(KeyCode::Enter);
+    }
+
     fn draw(&mut self) -> Buffer {
         self.term.draw(|f| self.tui.render(f)).unwrap();
         self.term.backend().buffer().clone()
@@ -190,9 +225,8 @@ fn cell_of(buf: &Buffer, needle: &str) -> (u16, u16) {
 }
 
 #[test]
-fn opens_on_the_night_watch_with_the_dream_in_italics() {
-    let mut h = harness(120, 40, false);
-    assert_eq!(h.tui.view(), View::Log);
+fn the_log_opens_on_the_night_watch_with_the_dream_in_italics() {
+    let mut h = harness(120, 40);
     let s = h.screen();
     assert!(s.contains("☾ night watch · "), "{s}");
     // in a night watch a dream is the rule: italics, and no ☾ on every line
@@ -212,13 +246,12 @@ fn opens_on_the_night_watch_with_the_dream_in_italics() {
         day.contains(" day ") && day.split('│').next().unwrap().trim_end().ends_with('3'),
         "{s}"
     );
-    assert!(!s.contains("━"), "no ruled headings:\n{s}");
 }
 
 #[test]
 fn day_watch_shows_the_captain_and_the_correction() {
-    let mut h = harness(120, 40, false);
-    h.press(KeyCode::Tab);
+    let mut h = harness(120, 40);
+    h.press(KeyCode::PageDown);
     let s = h.screen();
     assert!(s.contains("☀ day watch · "), "{s}");
     // the captain's line is signed Captain and set off by a bar
@@ -238,8 +271,8 @@ fn day_watch_shows_the_captain_and_the_correction() {
 
 #[test]
 fn enter_on_a_citation_unfolds_the_why_chain_to_the_vision() {
-    let mut h = harness(120, 40, false);
-    h.press(KeyCode::Tab); // day watch; its first entry is the failure, citing exec/1#1
+    let mut h = harness(120, 40);
+    h.press(KeyCode::PageDown); // day watch; its first entry is the failure, citing exec/1#1
     h.press(KeyCode::Enter);
     let s = h.screen();
     let failed = h.fx.ids.failed;
@@ -266,7 +299,7 @@ fn enter_on_a_citation_unfolds_the_why_chain_to_the_vision() {
 
 #[test]
 fn a_dream_citation_unfolds_without_a_task() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     h.press(KeyCode::Enter); // night watch, the rehearsal, citing the dream execution
     let s = h.screen();
     let dream = format!("{} · done · ☾ dream · shipwright", h.fx.ids.dream);
@@ -277,7 +310,7 @@ fn a_dream_citation_unfolds_without_a_task() {
 
 #[test]
 fn a_new_entry_arrives_marked_until_seen() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     let s = h.screen();
     assert!(!s.contains("Awake. One hull"));
     // the first look is not news
@@ -308,7 +341,7 @@ fn a_new_entry_arrives_marked_until_seen() {
 
 #[test]
 fn entries_landing_below_the_fold_say_so() {
-    let mut h = harness(100, 24, false);
+    let mut h = harness(100, 24);
     h.log(2, "Awake.");
     h.tui.refresh();
     h.press(KeyCode::Up); // off the tail: new entries do not pull the cursor down
@@ -325,18 +358,18 @@ fn entries_landing_below_the_fold_say_so() {
         .filter(|n| !s.contains(&format!("Rehearsal {n} finished")))
         .count();
     assert!(
-        below > 0 && s.contains(&format!("↓ {below} new · G latest")),
+        below > 0 && s.contains(&format!("↓ {below} new · End latest")),
         "{s}"
     );
-    h.press(KeyCode::Char('G'));
+    h.press(KeyCode::End);
     let s = h.screen();
     assert!(s.contains("Rehearsal 14 finished"), "{s}");
-    assert!(!s.contains("new · G latest"), "{s}");
+    assert!(!s.contains("new · End latest"), "{s}");
 }
 
 #[test]
 fn nothing_is_drawn_at_rest() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     let first = h.draw();
     assert!(!h.tui.needs_draw(), "a frame with nothing new is not drawn");
     h.tui.refresh();
@@ -352,8 +385,8 @@ fn nothing_is_drawn_at_rest() {
 
 #[test]
 fn deck_puts_what_needs_you_first_as_a_card() {
-    let mut h = harness(80, 24, false);
-    h.keys("3");
+    let mut h = harness(80, 24);
+    h.go(View::Deck);
     let s = h.screen();
     assert!(s.contains("⚑ 1 needs you"), "header flag:\n{s}");
     assert!(s.contains("Needs you 1"), "{s}");
@@ -365,7 +398,7 @@ fn deck_puts_what_needs_you_first_as_a_card() {
         .flat_map(str::split_whitespace)
         .collect();
     assert!(left.join(" ").contains(question), "{s}");
-    assert!(s.contains("y approve  n reject  e amend  d discuss"), "{s}");
+    assert!(s.contains(" why  approve  reject  amend  discuss "), "{s}");
     assert!(
         s.contains("Executions 4   1 needs you · 1 failed · 2 done"),
         "{s}"
@@ -399,16 +432,16 @@ fn deck_puts_what_needs_you_first_as_a_card() {
 
 #[test]
 fn the_cursor_keeps_a_red_glyph_red() {
-    let mut h = harness(120, 40, false);
-    h.keys("3");
+    let mut h = harness(120, 40);
+    h.go(View::Deck);
     let buf = h.draw();
     let red = Color::Rgb(0xe8, 0x35, 0x2f);
     let flag = cell_of(&buf, "⚑ The pricing");
     assert_eq!(buf[flag].fg, red, "the ⚑ under the cursor");
     let ink = Color::Rgb(0xee, 0xf1, 0xf6);
     assert_eq!(buf[flag].bg, ink, "is on the cursor's reversed row");
-    // while the Console has the keys the row is only chosen
-    h.press(KeyCode::Char('y'));
+    // while something is typed the row is only chosen
+    h.keys("y");
     let buf = h.draw();
     let flag = cell_of(&buf, "⚑ The pricing");
     assert_eq!(buf[flag].fg, red);
@@ -417,15 +450,16 @@ fn the_cursor_keeps_a_red_glyph_red() {
 
 #[test]
 fn answering_a_petition_leaves_a_receipt_and_wakes_its_execution() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
-    h.keys("3");
-    h.press(KeyCode::Char('y'));
+    h.go(View::Deck);
+    h.answer(1);
     let s = h.screen();
     assert!(
-        s.contains("⚑ answer › approve"),
-        "y prefills the answer:\n{s}"
+        s.contains(&format!("⚑ Your answer to {}", h.fx.ids.open)) && s.contains("› approve"),
+        "approve is filled in, not sent:\n{s}"
     );
+    assert!(h.sent.sent.borrow().is_empty());
     assert!(s.contains("Enter send · an answer is final"), "{s}");
     h.press(KeyCode::Enter);
     assert_eq!(
@@ -450,72 +484,57 @@ fn answering_a_petition_leaves_a_receipt_and_wakes_its_execution() {
 
 #[test]
 fn a_refused_answer_keeps_the_draft_and_esc_sets_it_aside() {
-    let mut h = harness(120, 40, false);
-    h.keys("3");
-    h.press(KeyCode::Char('e'));
+    let mut h = harness(120, 40);
+    h.go(View::Deck);
+    h.answer(3);
     h.keys("only for new customers");
     // no ledger: the recorder answers Ok but nothing changes, so refuse through a closed ledger
     *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.parent().unwrap().join("gone/none.db"));
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(
-        s.contains("⚑ answer › amend: only for new customers"),
-        "{s}"
-    );
+    assert!(s.contains("› amend: only for new customers"), "{s}");
     h.press(KeyCode::Esc);
     let s = h.screen();
     assert!(s.contains("1 draft set aside"), "{s}");
-    // back on the petition, the draft is where it was left, whichever answer key reopens it
-    h.press(KeyCode::Char('y'));
-    assert!(
-        h.screen()
-            .contains("⚑ answer › amend: only for new customers")
-    );
+    // back on the petition, the draft is where it was left, whichever answer reopens it
+    h.press(KeyCode::Left);
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("› amend: only for new customers"));
 }
 
 #[test]
 fn quitting_with_voyages_at_sea_asks_once_more() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     h.sent.at_sea.set(1);
-    assert!(
-        h.tui
-            .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
-    );
-    assert!(h.screen().contains("q again to quit"));
-    assert!(
-        !h.tui
-            .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
-    );
-    let mut calm = harness(120, 40, false);
-    assert!(
-        !calm
-            .tui
-            .key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
-    );
+    assert!(h.ctrl('c'));
+    assert!(h.screen().contains("Ctrl+C again to quit"));
+    assert!(!h.ctrl('c'));
+    assert!(!harness(120, 40).ctrl('c'));
 }
 
 #[test]
-fn console_lines_go_to_the_bridge_and_the_reply_shows() {
-    let mut h = harness(120, 40, false);
-    h.keys(":First 10 paying customers");
+fn a_message_goes_to_the_bridge_from_any_view_and_the_reply_shows_in_the_chat() {
+    let mut h = harness(120, 40);
+    // no key opens the box: letters go to it, also ones that once moved the view or quit
+    h.keys("quit 3 jobs");
+    assert_eq!(h.tui.view(), View::Log, "typing does not leave the view");
+    assert!(h.screen().contains("› quit 3 jobs"));
     h.press(KeyCode::Enter);
     assert_eq!(
         h.sent.sent.borrow().as_slice(),
-        [Sent::Submit("First 10 paying customers".into())]
+        [Sent::Submit("quit 3 jobs".into())]
     );
+    assert_eq!(h.tui.view(), View::Chat);
     let s = h.screen();
-    assert!(s.contains("you › First 10 paying customers"), "{s}");
-    assert!(
-        s.contains("theseus › received: First 10 paying customers"),
-        "{s}"
-    );
+    assert!(s.contains("●  quit 3 jobs"), "{s}");
+    assert!(s.contains("│  received: quit 3 jobs"), "{s}");
 }
 
 #[test]
 fn a_correction_request_goes_through_the_bridge_and_a_refusal_keeps_it() {
-    let mut h = harness(120, 40, false);
-    h.press(KeyCode::Tab);
-    h.press(KeyCode::Char('c'));
+    let mut h = harness(120, 40);
+    h.press(KeyCode::PageDown);
+    h.ctrl('e');
     h.keys("token expired");
     h.press(KeyCode::Enter);
     assert_eq!(
@@ -532,8 +551,8 @@ fn a_correction_request_goes_through_the_bridge_and_a_refusal_keeps_it() {
 
 #[test]
 fn thread_hangs_tasks_under_goals_and_marks_the_broken_thread() {
-    let mut h = harness(120, 40, false);
-    h.keys("2");
+    let mut h = harness(120, 40);
+    h.go(View::Thread);
     let s = h.screen();
     let vision = row_of(&s, "◆ Vision Theseus");
     let epoch = row_of(&s, "◇ Epoch Halve the maintenance burden");
@@ -560,8 +579,8 @@ fn thread_hangs_tasks_under_goals_and_marks_the_broken_thread() {
 
 #[test]
 fn world_lists_the_canon_by_type_and_walks_relations() {
-    let mut h = harness(120, 40, false);
-    h.keys("1");
+    let mut h = harness(120, 40);
+    h.go(View::World);
     let s = h.screen();
     let world = row_of(&s, "▾ World 1");
     let charter = row_of(&s, "▾ Charter 1");
@@ -586,17 +605,17 @@ fn world_lists_the_canon_by_type_and_walks_relations() {
         "{ship}:\n{s}"
     );
     assert!(s.contains("Principle · stable"), "{s}");
-    h.press(KeyCode::Char('b'));
+    h.press(KeyCode::Backspace);
     assert!(h.screen().contains("Vision · stable"));
     // a key that does nothing says why
-    h.press(KeyCode::Char('b'));
+    h.press(KeyCode::Backspace);
     assert!(h.screen().contains("nothing to go back to"));
 }
 
 #[test]
 fn a_settled_concept_carries_no_mark_and_a_draft_does() {
-    let mut h = harness(120, 40, false);
-    h.keys("1");
+    let mut h = harness(120, 40);
+    h.go(View::World);
     let s = h.screen();
     let world = Bundle::load(&h.fx.world).unwrap();
     assert!(
@@ -610,47 +629,199 @@ fn a_settled_concept_carries_no_mark_and_a_draft_does() {
     );
 }
 
+const INK: Color = Color::Rgb(0xee, 0xf1, 0xf6);
+
 #[test]
-fn splash_draws_the_scene_the_wordmark_and_the_thread() {
-    let mut h = harness(120, 40, true);
+fn it_opens_on_a_box_to_talk_in_at_the_end_of_the_thread() {
+    let mut h = opened(120, 40);
+    assert_eq!(h.tui.view(), View::Chat);
     let buf = h.draw();
     let s = text(&buf);
-    let braille = s
-        .chars()
-        .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
-        .count();
-    assert!(
-        braille > 500,
-        "the moon is drawn in braille ({braille} cells):\n{s}"
-    );
-    assert!(s.contains("The ship that builds worlds"), "{s}");
-    assert!(s.contains("██████"), "the wordmark:\n{s}");
-    // the labyrinth on the sail and the thread under the wordmark are red
-    let red = Color::Rgb(0xe8, 0x35, 0x2f);
-    let reds = buf
+    assert!(s.contains("I'm Theseus. What shall we work on?"), "{s}");
+    assert!(s.contains("Type here"), "{s}");
+    let title = cell_of(&buf, "Talk to Theseus");
+    assert_eq!(buf[title].fg, INK, "the box is bright");
+    // the ship is there and dimmer than the box
+    let moon: Vec<Color> = buf
         .content()
         .iter()
-        .filter(|c| c.fg == red && c.symbol() != " ")
-        .count();
-    assert!(reds > 40, "{reds}");
-    // any key sets sail
-    h.press(KeyCode::Char('x'));
-    assert!(h.screen().contains(" 1 World "));
+        .filter(|c| ('\u{2801}'..='\u{28ff}').contains(&c.symbol().chars().next().unwrap()))
+        .map(|c| c.fg)
+        .collect();
+    assert!(moon.len() > 300, "{}:\n{s}", moon.len());
+    assert!(
+        !moon.contains(&INK),
+        "nothing in the scene outshines the box"
+    );
+    // the red thread runs unbroken from under the hull into the corner of the box
+    let corner = cell_of(&buf, "┢");
+    let (mut x, mut y) = (corner.0, corner.1 - 1);
+    while buf[(x, y)].symbol() == "│" {
+        assert_eq!(buf[(x, y)].fg, RED);
+        y -= 1;
+    }
+    assert_eq!(buf[(x, y)].symbol(), "╭", "{s}");
+    x += 1;
+    while buf[(x, y)].symbol() == "─" {
+        assert_eq!(buf[(x, y)].fg, RED);
+        x += 1;
+    }
+    assert_eq!((buf[(x, y)].symbol(), x), ("╯", 60), "{s}");
+    assert_eq!(buf[(x, y - 1)].symbol(), "│", "{s}");
+    // the cursor waits in the box
+    let at = h.term.get_cursor_position().unwrap();
+    assert_eq!((at.x, at.y), (corner.0 + 4, corner.1 + 1));
 }
 
 #[test]
-fn splash_is_skipped_below_80_by_24() {
-    let mut h = harness(79, 30, true);
+fn the_first_key_is_typed_even_while_the_thread_still_runs() {
+    let mut h = opened(120, 40);
+    let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
+    opts.color = Some(ColorMode::TrueColor);
+    h.tui = Tui::new(opts).unwrap();
     let s = h.screen();
-    assert!(s.contains(" 1 World "), "{s}");
+    assert!(!s.contains('╭'), "the thread has only begun:\n{s}");
+    assert!(h.tui.needs_draw(), "and moves");
+    h.keys("h");
+    let s = h.screen();
+    assert!(s.contains("› h"), "{s}");
+    assert!(s.contains('╭'), "the thread is there at once:\n{s}");
+}
+
+#[test]
+fn an_example_can_be_sent_and_the_opening_screen_gives_way() {
+    let mut h = opened(120, 40);
+    h.press(KeyCode::Enter);
+    assert!(
+        h.sent.sent.borrow().is_empty(),
+        "an empty box sends nothing"
+    );
+    h.press(KeyCode::Down);
+    assert!(h.screen().contains("› Read this project"));
+    h.press(KeyCode::Enter);
+    let example = "Read this project and tell me what needs work";
+    assert_eq!(
+        h.sent.sent.borrow().as_slice(),
+        [Sent::Submit(example.into())]
+    );
+    let s = h.screen();
+    assert!(!s.contains("What shall we work on"), "{s}");
+    assert!(s.contains(&format!("●  {example}")), "{s}");
+    assert!(s.contains("Talk to Theseus"), "the box stays:\n{s}");
+}
+
+#[test]
+fn the_opening_screen_says_when_something_needs_you() {
+    let s = opened(120, 40).screen();
+    assert!(s.contains("⚑ 1 needs you · F4 opens the Deck"), "{s}");
+}
+
+#[test]
+fn the_box_is_on_every_view_at_every_size() {
+    for (w, ht) in [(40, 12), (60, 16), (80, 24), (120, 40), (200, 60)] {
+        let mut h = opened(w, ht);
+        for _ in 0..5 {
+            let s = h.screen();
+            assert!(s.contains("Talk to Theseus"), "{w}×{ht}:\n{s}");
+            h.press(KeyCode::Tab);
+        }
+        assert_eq!(h.tui.view(), View::Chat, "Tab comes back around");
+        h.keys(&"long words ".repeat(60));
+        h.press(KeyCode::Home);
+        for _ in 0..5 {
+            h.screen();
+            h.press(KeyCode::Tab);
+        }
+    }
+}
+
+#[test]
+fn the_conversation_scrolls_back_and_follows_again_at_the_end() {
+    let mut h = opened(100, 24);
+    for n in 1..=20 {
+        h.keys(&format!("message {n}."));
+        h.press(KeyCode::Enter);
+    }
+    let s = h.screen();
+    assert!(s.contains("●  message 20."), "{s}");
+    assert!(!s.contains("●  message 1."), "{s}");
+    h.press(KeyCode::Home);
+    let s = h.screen();
+    assert!(s.contains("●  message 1."), "{s}");
+    assert!(s.contains("more · End latest"), "{s}");
+    // news does not pull the reader down
+    h.sent.news.borrow_mut().push(Ok("a crew came home".into()));
+    h.tui.refresh();
+    assert!(h.screen().contains("●  message 1."));
+    // half a message does not stop the reading
+    h.keys("wait");
+    h.press(KeyCode::PageDown);
+    assert!(!h.screen().contains("●  message 1."));
+    for _ in 0..20 {
+        h.press(KeyCode::PageDown);
+    }
+    assert!(h.screen().contains("a crew came home"));
+    h.sent.news.borrow_mut().push(Ok("and another".into()));
+    h.tui.refresh();
+    assert!(h.screen().contains("and another"), "at the end it follows");
+}
+
+#[test]
+fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
+    let mut h = opened(120, 40);
+    h.keys("/");
+    let s = h.screen();
+    for name in ["/why", "/dispatch", "/help"] {
+        assert!(row_of(&s, name) < row_of(&s, "Talk to Theseus"), "{s}");
+    }
+    // a command that wants more is filled in, not sent
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("› /why "));
+    h.press(KeyCode::Esc);
+    h.keys("/di");
+    assert!(!h.screen().contains("/why"));
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent.sent.borrow().as_slice(),
+        [Sent::Submit("/dispatch".into())]
+    );
+    // help names the same commands, and never reaches the bridge
+    h.keys("/help");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("/dispatch   Send crews"), "{s}");
+    assert_eq!(h.sent.sent.borrow().len(), 1);
+}
+
+#[test]
+fn pasted_lines_are_typed_not_sent() {
+    let mut h = opened(120, 40);
+    h.tui.paste("first line\nsecond line\n");
+    assert!(h.screen().contains("› first line second line"));
+    assert!(h.sent.sent.borrow().is_empty());
+}
+
+#[test]
+fn a_stray_enter_on_a_petition_answers_nothing() {
+    let mut h = opened(120, 40);
+    h.go(View::Deck);
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty());
+    // leaving the Deck half way through an answer keeps it, and the box talks again
+    h.answer(1);
+    h.press(KeyCode::Tab);
+    let s = h.screen();
+    assert!(s.contains("Talk to Theseus"), "{s}");
+    assert!(s.contains("1 draft set aside"), "{s}");
 }
 
 #[test]
 fn the_header_carries_state_not_brand() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     let buf = h.draw();
     let s = text(&buf);
-    let header: String = s.lines().take(6).collect::<Vec<_>>().join("\n");
+    let header: String = s.lines().take(3).collect::<Vec<_>>().join("\n");
     for slop in ["T H E S E U S", "aegean", "budget", "executions ·", "live"] {
         assert!(!header.contains(slop), "{slop}:\n{header}");
     }
@@ -659,9 +830,9 @@ fn the_header_carries_state_not_brand() {
         header.contains("Halve the maintenance burden › Repo hygiene › Triage issues"),
         "{header}"
     );
-    // the emblem is drawn without red: red is for what needs you
+    // red is for what needs you
     let red = Color::Rgb(0xe8, 0x35, 0x2f);
-    let reds: String = (0..6)
+    let reds: String = (0..3)
         .flat_map(|y| (0..120).map(move |x| (x, y)))
         .filter(|&(x, y)| buf[(x, y)].fg == red && buf[(x, y)].symbol() != " ")
         .map(|(x, y)| buf[(x, y)].symbol().to_owned())
@@ -676,7 +847,6 @@ fn a_256_colour_terminal_gets_indexed_colours() {
     let mut opts = TuiOptions::new(&fx.ledger, &fx.world, Box::new(Recorder::default()));
     opts.color = Some(ColorMode::Ansi256);
     opts.motion = false;
-    opts.splash = false;
     let mut tui = Tui::new(opts).unwrap();
     let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
     term.draw(|f| tui.render(f)).unwrap();
@@ -705,9 +875,12 @@ fn a_missing_ledger_is_shown_not_fatal() {
         Box::new(Recorder::default()),
     );
     opts.motion = false;
-    opts.splash = false;
     let mut tui = Tui::new(opts).unwrap();
     let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| tui.render(f)).unwrap();
+    let s = text(term.backend().buffer());
+    assert!(!s.contains("ledger"), "a first run opens clean:\n{s}");
+    tui.key(KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE));
     term.draw(|f| tui.render(f)).unwrap();
     let s = text(term.backend().buffer());
     assert!(
@@ -722,30 +895,33 @@ fn a_missing_ledger_is_shown_not_fatal() {
 }
 
 #[test]
-fn news_from_the_engine_shows_in_the_console_at_the_next_poll() {
-    let mut h = harness(120, 40, false);
+fn news_from_the_engine_shows_in_the_chat_and_marks_its_tab() {
+    let mut h = harness(120, 40);
     h.sent.news.borrow_mut().extend([
         Ok("task/3 \"Sort the notes\": t1-1 reported done — sorted".to_owned()),
         Err("\"Chart the reef\" did not set sail: role reefer: no such role".to_owned()),
     ]);
     assert!(!h.screen().contains("reported done"));
     h.tui.refresh();
+    assert!(h.screen().contains(" Chat • "));
+    h.go(View::Chat);
     let s = h.screen();
+    assert!(!s.contains("Chat •"), "{s}");
     assert!(
-        s.contains("theseus › task/3 \"Sort the notes\": t1-1 reported done — sorted"),
+        s.contains("│  task/3 \"Sort the notes\": t1-1 reported done — sorted"),
         "{s}"
     );
-    assert!(s.contains("✗ \"Chart the reef\" did not set sail"), "{s}");
+    assert!(s.contains("✗  \"Chart the reef\" did not set sail"), "{s}");
     h.tui.refresh();
     assert_eq!(h.screen().matches("reported done").count(), 1, "heard once");
 }
 
 #[test]
 fn why_goes_to_the_record_and_never_reaches_the_bridge() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     let ids = h.fx.ids;
     let why = |h: &mut Harness, target: &str| {
-        h.keys(&format!(":/why {target}"));
+        h.keys(&format!("/why {target}"));
         h.press(KeyCode::Enter);
         h.screen()
     };
@@ -788,13 +964,10 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
         "{s}"
     );
 
-    // A refusal leaves the Console open to try again.
+    // A refusal keeps the line in the box to try again.
     let s = why(&mut h, "exec/999");
-    assert!(s.contains("✗ exec/999 is not on the Deck"), "{s}");
-    assert!(
-        s.contains("you › /why exec/999"),
-        "the line stays to fix:\n{s}"
-    );
+    assert!(s.contains("✗  exec/999 is not on the Deck"), "{s}");
+    assert!(s.contains("› /why exec/999"), "the line stays to fix:\n{s}");
     for _ in "exec/999".chars() {
         h.press(KeyCode::Backspace);
     }
@@ -802,7 +975,7 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(
-        s.contains("✗ no/such/thing.md: no such record or concept"),
+        s.contains("✗  no/such/thing.md: no such record or concept"),
         "{s}"
     );
     assert!(
@@ -847,7 +1020,7 @@ fn budget_row(buf: &Buffer) -> (String, Vec<(String, Color)>) {
 
 #[test]
 fn with_no_cap_the_header_says_so_in_words_and_draws_no_bar() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     let (line, _) = budget_row(&h.draw());
     assert_eq!(line, "today  nothing spent   no daily cap");
     common::spend(&h.fx, &daily(None), 700_000, 120_000);
@@ -861,7 +1034,7 @@ fn with_no_cap_the_header_says_so_in_words_and_draws_no_bar() {
 
 #[test]
 fn under_the_cap_a_bar_against_it_with_only_the_percentage_bright() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     common::spend(&h.fx, &daily(Some(1_000_000)), 820_000, 0);
     h.tui.refresh();
     let buf = h.draw();
@@ -887,7 +1060,7 @@ fn under_the_cap_a_bar_against_it_with_only_the_percentage_bright() {
 
 #[test]
 fn the_dreams_share_of_the_bar_is_dim_and_marked() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     common::spend(&h.fx, &daily(Some(1_000_000)), 700_000, 120_000);
     h.tui.refresh();
     let buf = h.draw();
@@ -904,7 +1077,7 @@ fn the_dreams_share_of_the_bar_is_dim_and_marked() {
 
 #[test]
 fn a_cap_reached_turns_the_bar_red_and_says_runs_stop() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     common::spend(&h.fx, &daily(Some(800_000)), 700_000, 120_000);
     h.tui.refresh();
     let buf = h.draw();
@@ -925,7 +1098,7 @@ fn a_cap_reached_turns_the_bar_red_and_says_runs_stop() {
         "only what says act now"
     );
     // narrow, the dreams' part gives way before the words that say act now
-    let mut h = harness(80, 24, false);
+    let mut h = harness(70, 24);
     common::spend(&h.fx, &daily(Some(800_000)), 700_000, 120_000);
     h.tui.refresh();
     let (line, _) = budget_row(&h.draw());
@@ -934,7 +1107,7 @@ fn a_cap_reached_turns_the_bar_red_and_says_runs_stop() {
 
 #[test]
 fn a_run_stopped_by_its_budget_says_which_and_what_it_spent() {
-    let mut h = harness(120, 40, false);
+    let mut h = harness(120, 40);
     let l = Ledger::open(&h.fx.ledger).unwrap();
     l.set_budgets(
         &Budgets {
@@ -949,7 +1122,7 @@ fn a_run_stopped_by_its_budget_says_which_and_what_it_spent() {
     .unwrap();
     let e = common::stopped_by_budget(&h.fx);
     h.tui.refresh();
-    h.keys("3");
+    h.go(View::Deck);
     h.press(KeyCode::Down);
     let buf = h.draw();
     let s = text(&buf);

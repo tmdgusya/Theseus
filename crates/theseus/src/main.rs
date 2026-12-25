@@ -220,13 +220,13 @@ struct TuiArgs {
     /// aegean, labyrinth, minotaur, ariadne or athena.
     #[arg(long)]
     palette: Option<Palette>,
-    /// How the departure splash draws the scene: braille, block, ascii or silhouette.
+    /// How the opening screen draws the ship: braille, block, ascii or silhouette.
     #[arg(long)]
     renderer: Option<Renderer>,
     /// A still picture: no waves, stars or oars moving.
     #[arg(long)]
     no_motion: bool,
-    /// Open on the views, without the departure splash.
+    /// Open at once, without the thread running from the ship to the box.
     #[arg(long)]
     no_splash: bool,
 }

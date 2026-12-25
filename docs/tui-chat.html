@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theseus chat home</title>
+<meta name="claude:search" content="Clickable mock-up of a chat-first terminal interface for Theseus. A red thread leaves a black ship before a moon and ends in the message box. Type a message, start a task, answer a decision, open the reason behind a result, and browse goals, work, history and knowledge. Dark night-sea look drawn on a character grid, with notes on what each animation means.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Sans+KR:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#05070c;--sf:#10141d;--p:#e8352f;--i:#eef1f6;--soft:#a3a9b5;--rule:#262b36}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--i);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1080px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:32px;line-height:1.05;margin:0 0 6px;font-weight:600}
+h2{font-size:24px;line-height:1.15;margin:48px 0 12px;font-weight:600}
+p{margin:0 0 12px;max-width:68ch;color:var(--soft)}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border:1px solid #454c5b;border-radius:6px;background:none;color:var(--i);cursor:pointer}
+button[aria-pressed=true]{background:var(--i);color:var(--bg);border-color:var(--i);font-weight:600}
+button:focus-visible{outline:3px solid var(--p);outline-offset:2px}
+#motion{margin-left:auto}
+#term{position:relative;border:1px solid var(--rule);border-radius:8px;padding:8px;overflow:hidden;cursor:text}
+#term:focus-within{border-color:#59606f}
+canvas{display:block;margin:0 auto}
+#in{position:absolute;left:8px;bottom:40px;width:60%;height:40px;opacity:0;font-size:16px;border:0;pointer-events:none}
+#log{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+dl{margin:0;display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr);border-top:1px solid var(--rule)}
+dt,dd{margin:0;padding:12px 0;border-bottom:1px solid var(--rule)}
+dt{font-weight:600;padding-right:20px}dd{color:var(--soft)}
+code{font:14px "JetBrains Mono",monospace;color:var(--i)}
+small{display:block;font-size:14px;color:var(--soft);margin-top:10px}
+@media(max-width:640px){dl{grid-template-columns:minmax(0,1fr)}dt{border:0;padding-bottom:0}dd{padding-top:2px}}
+</style>
+</head>
+<body>
+<main>
+<h1>Theseus chat home</h1>
+<p>Type in the terminal as you would in the real one. Enter sends, <code>/</code> lists commands, Tab looks around.</p>
+<nav aria-label="Screen">
+<button type="button" id="s-first" data-s="first">First launch</button>
+<button type="button" id="s-nomodel" data-s="nomodel">No model yet</button>
+<button type="button" id="s-working" data-s="working">Working</button>
+<button type="button" id="s-ask" data-s="ask">Needs you</button>
+<button type="button" id="s-done" data-s="done">Result</button>
+<button type="button" id="s-back" data-s="back">Coming back</button>
+<button type="button" id="motion" aria-pressed="true">Motion</button>
+</nav>
+<div id="term"><canvas id="cv" aria-hidden="true"></canvas>
+<input id="in" aria-label="Talk to Theseus" autocomplete="off" autocapitalize="off" spellcheck="false">
+<div id="log" role="log" aria-label="Conversation"></div></div>
+<small>Replies, tasks and numbers are scripted samples. No model is running.</small>
+
+<h2>Why people will see that they can talk</h2>
+<dl>
+<dt>The box is ready at once</dt><dd>Your first key lands in it, even while the opening is still playing. There is no mode to enter first.</dd>
+<dt>It is the brightest object</dt><dd>A heavy frame titled “Talk to Theseus”, with a cursor and “Type here” inside. The scene above is dimmer and never overlaps it.</dd>
+<dt>Theseus speaks first</dt><dd>A greeting invites a reply, and three examples show what a reply can be. Arrow keys and Enter send one.</dd>
+<dt>It never goes away</dt><dd>After your first message the box settles at the bottom and stays there on every screen. Typing a letter anywhere goes to it.</dd>
+</dl>
+
+<h2>What moves, and what it means</h2>
+<dl>
+<dt>The thread reaches you</dt><dd>Ariadne’s thread: it leaves the ship and ends in the message box, because intent begins with you. Plays once, 1.4 seconds.</dd>
+<dt>The thread runs on</dt><dd>The same line continues down the margin and ties each message, task and result together. Its lower end is always the box.</dd>
+<dt>Light climbs the thread</dt><dd>Open “why” on a result and its reasons appear one by one, back up to the Vision.</dd>
+<dt>Planks are replaced</dt><dd>Ship of Theseus: each finished step swaps one <code>▒</code> plank for <code>█</code>. It moves only when real work finishes, so it never fakes progress.</dd>
+<dt>Oars row</dt><dd>They move only while a crew is working. When they stop, nothing is running.</dd>
+<dt>The sail rises</dt><dd>Without a model the ship has no sail. Connecting one raises it and fills the moon.</dd>
+</dl>
+<p style="margin-top:14px">Red still means one thing: act now. On the first screen that is your first message; later it is a decision or a failure. Motion stays at 10 frames a second or less, and with motion off every screen shows its final state.</p>
+</main>
+<script>
+{
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(v => (v + 0.5) / 16);
+
+const segD = (px, py, ax, ay, bx, by) => {
+  const vx = bx - ax, vy = by - ay;
+  const u = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy)));
+  return Math.hypot(px - ax - u * vx, py - ay - u * vy);
+};
+const polyD = (px, py, pts) => {
+  let m = 1e9;
+  for (let k = 0; k < pts.length - 1; k++) m = Math.min(m, segD(px, py, pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]));
+  return m;
+};
+
+// Scene (world coordinates: x 0-1, y downward on the same scale). The moon is half sunk below the horizon.
+const HZ = 0.62;
+const MOON = [0.5, 0.6, 0.4];
+const STERN = [[-0.2, -0.02], [-0.232, -0.065], [-0.25, -0.115], [-0.243, -0.158], [-0.22, -0.178], [-0.198, -0.165], [-0.196, -0.145]];
+const PROW = [[0.196, -0.03], [0.216, -0.075], [0.224, -0.112], [0.21, -0.13]];
+const CRATERS = [[-0.17, -0.2, 0.05, 0.22], [0.16, -0.12, 0.04, 0.2], [0.07, -0.27, 0.03, 0.16], [-0.25, -0.07, 0.035, 0.18], [0.26, -0.24, 0.028, 0.16]];
+const STARS = [];
+for (let n = 0; n < 60; n++) {
+  const a = Math.sin(n * 12.9898) * 43758.5453, b = Math.sin(n * 78.233) * 12345.678;
+  STARS.push([(a - Math.floor(a)) * 2.4 - 0.7, (b - Math.floor(b)) * 0.55, n]);
+}
+
+// Ship: 'hull' silhouette, 'red' labyrinth emblem, 'eye' prow eye, null
+function ship(x, y, t, st) {
+  const bob = 0.003 * Math.sin(t * 0.9);
+  const K = 0.86, lx = (x - 0.5) / K, ly = (y - (HZ - 0.016 + bob)) / K + 0.01 * lx;
+  if (st >= 4 && Math.hypot(lx - 0.178, ly + 0.018) < 0.009) return 'eye';
+  if (st >= 1) {
+    if (lx >= -0.21 && lx <= 0.21) {
+      const bot = 0.032 * (1 - (lx / 0.21) ** 2) + 0.004;
+      const top = -0.045 + 0.012 * (lx / 0.21) ** 2;
+      if (ly >= top && ly <= bot) return 'hull';
+    }
+    if (lx > 0.2 && lx < 0.262 && Math.abs(ly + 0.002) < 0.012 * (1 - (lx - 0.2) / 0.062)) return 'hull';
+    if (polyD(lx, ly, STERN) < 0.013) return 'hull';
+    if (polyD(lx, ly, PROW) < 0.012) return 'hull';
+  }
+  if (st >= 2) {
+    for (let n = 0; n < 8; n++) {
+      if (Math.hypot(lx - (-0.16 + n * 0.046), (ly + 0.05) * 0.9) < 0.016) return 'hull';
+    }
+    for (let n = 0; n < 12; n++) {
+      const ox = -0.17 + n * 0.031, sw = 0.012 * Math.sin(t * 1.6);
+      if (segD(lx, ly, ox, -0.01, ox - 0.05 + sw, 0.075) < 0.0045) return 'hull';
+    }
+  }
+  if (st >= 5) {
+    const top = -0.37, bot = -0.088;
+    if (ly > top && ly < bot) {
+      const f = (ly - top) / (bot - top);
+      const belly = Math.sin(Math.PI * f);
+      const xl = -0.15 - 0.012 * belly, xr = 0.15 + 0.032 * belly;
+      const hem = bot - 0.025 * Math.cos(Math.PI * lx / 0.3);
+      if (lx > xl && lx < xr && ly < hem) {
+        if (st >= 6) {
+          const r = Math.hypot(lx - 0.008, ly + 0.24);
+          if (Math.abs(r - 0.075) < 0.0075 || Math.abs(r - 0.044) < 0.0068 || r < 0.014) return 'red';
+          if (Math.abs(lx - 0.008) < 0.006 && ly > -0.32 && ly < -0.284) return 'red';
+          if (Math.abs(ly + 0.24) < 0.006 && lx > 0.05 && lx < 0.083) return 'red';
+        }
+        return 'hull';
+      }
+    }
+  }
+  if (st >= 3) {
+    if (Math.abs(lx) < 0.007 && ly > -0.44 && ly < -0.03) return 'hull';
+    if (Math.abs(ly + 0.375) < 0.007 && Math.abs(lx) < 0.178) return 'hull';
+    if (segD(lx, ly, 0, -0.44, -0.198, -0.165) < 0.0032) return 'hull';
+    if (segD(lx, ly, 0, -0.44, 0.21, -0.13) < 0.0032) return 'hull';
+    if (segD(lx, ly, -0.178, -0.375, -0.2, -0.05) < 0.0028) return 'hull';
+    if (segD(lx, ly, 0.178, -0.375, 0.205, -0.045) < 0.0028) return 'hull';
+    if (Math.abs(lx) < 0.016 && ly > -0.455 && ly < -0.43) return 'hull';
+  }
+  return null;
+}
+
+// Brightness 0-1 at a coordinate, plus a red flag
+function field(x, y, t, st) {
+  const s = Math.abs(x - 0.5) < 0.26 ? ship(x, y, t, st) : null;
+  if (s === 'red') return [1, true];
+  if (s === 'eye') return [1, false];
+  if (s === 'hull') return [0, false];
+  const full = st >= 6 ? 1 : 0.5 + st * 0.06;
+  const [mx, my, R] = MOON;
+  if (y < HZ) {
+    const r = Math.hypot(x - mx, y - my);
+    if (r < R) {
+      let m = 1 - 0.3 * (r / R) ** 4;
+      for (const [cx, cy, cr, d] of CRATERS) {
+        const q = Math.hypot(x - mx - cx, y - my - cy) / cr;
+        if (q < 1) m -= d * (1 - q * q * 0.5);
+      }
+      return [m * full, false];
+    }
+    let b = 0.42 * Math.exp(-(r - R) / 0.022) * full;
+    if (st >= 6) {
+      for (const [sx, sy, n] of STARS) {
+        if (Math.hypot(sx - mx, sy - my) < R + 0.06) continue;
+        if (Math.abs(x - sx) < 0.003 && Math.abs(y - sy) < 0.003) b = Math.max(b, 0.5 + 0.5 * Math.sin(t * 0.7 + n));
+      }
+    }
+    return [b, false];
+  }
+  const dy = y - HZ;
+  if (dy < 0.036 && Math.abs(x - mx) < R * (1.05 - dy * 4)) {
+    const g = Math.sin(x * 140 + Math.sin(x * 23 + t) * 3 + dy * 300 - t * 2);
+    return [dy < 0.008 || g > -0.55 ? full : 0.3 * full, false];
+  }
+  const w = R * 0.8 * (1 - (dy - 0.03) * 2.4);
+  if (w <= 0) return [0, false];
+  const band = dy * 900 / (1 + dy * 14);
+  const rip = Math.sin(band + 1.4 * Math.sin(x * 9 + band * 0.3 + t * 0.6) - t * 1.1);
+  const wid = w * (0.55 + 0.45 * Math.sin(band * 0.5 + 1.7));
+  const lit = Math.abs(x - mx) < wid && rip > -0.1 ? 0.95 * full : 0;
+  return [lit, false];
+}
+
+// Grid: cols×rows cells, 2×4 samples per cell
+const DOT = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+const RAMP_A = ' .:-=+*#%@', RAMP_B = ' ░▒▓█';
+const qz = b => b > 0.8 ? 4 : b > 0.58 ? 3 : b > 0.34 ? 2 : b > 0.12 ? 1 : 0;
+function grid(mode, cols, rows, t, st, cx, cy, s) {
+  const out = [];
+  for (let r = 0; r < rows; r++) {
+    const row = [];
+    for (let c = 0; c < cols; c++) {
+      let bits = 0, top = 0, bot = 0, red = false;
+      for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 2; sx++) {
+        const X = cx + (c - cols / 2 + (sx + 0.5) / 2) * s;
+        const Y = cy + (r - rows / 2 + (sy + 0.5) / 4) * 2 * s;
+        const [b, rd] = field(X, Y, t, st);
+        if (sy < 2) top += b; else bot += b;
+        if (rd) red = true;
+        if (b > BAYER[((r * 4 + sy) % 4) * 4 + ((c * 2 + sx) % 4)]) bits |= DOT[sy][sx];
+      }
+      top /= 4; bot /= 4;
+      const v = (top + bot) / 2;
+      let ch;
+      if (mode === 'block') {
+        if (Math.abs(top - bot) > 0.4) ch = top > bot ? '▀' : '▄';
+        else ch = RAMP_B[qz(v)];
+      } else if (mode === 'braille') ch = String.fromCharCode(0x2800 + bits);
+      else if (mode === 'ascii') ch = RAMP_A[Math.min(9, Math.round(v * 9.4))];
+      else ch = Math.abs(top - bot) > 0.5 ? (top > bot ? '▀' : '▄') : v > 0.45 ? '█' : ' ';
+      row.push([ch, red]);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+
+const $ = id => document.getElementById(id);
+const cv = $('cv'), inp = $('in'), term = $('term');
+const COL = {i: '#eef1f6', d: '#8d94a2', f: '#454c5b', m: '#7d8593', p: '#e8352f', bg: '#05070c', sf: '#10141d'};
+const R = 36, ART = 19;
+let C = 100, cw = 8.7, ch = 18, buf = [], hits = [];
+let motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+let S, timers = [], sea = 0;
+const now = () => performance.now();
+
+// ── a terminal buffer: one glyph and one style per cell ──
+const wide = c => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60]/.test(c);
+const width = s => [...s].reduce((n, c) => n + (wide(c) ? 2 : 1), 0);
+const clear = () => { buf = Array.from({length: R}, () => Array.from({length: C}, () => [' ', 'i', '', 0])); hits = []; };
+function put(x, y, s, f = 'i', bold = 0, bg = '') {
+  for (const c of s) {
+    if (y >= 0 && y < R && x >= 0 && x < C) buf[y][x] = [c, f, bg, bold];
+    x += wide(c) ? 2 : 1;
+    if (wide(c) && y >= 0 && y < R && x <= C) buf[y][x - 1] = ['', f, bg, bold];
+  }
+  return x;
+}
+const wipe = (x, y, w, bg = '') => put(x, y, ' '.repeat(Math.max(0, w)), 'i', 0, bg);
+function wrap(s, w) {
+  const out = []; let line = '';
+  for (const word of s.split(' ')) {
+    if (line && width(line) + 1 + width(word) > w) { out.push(line); line = word; } else line = line ? line + ' ' + word : word;
+  }
+  return [...out, line];
+}
+// box glyphs as [up, right, down, left] weights, drawn to the cell edge as a terminal does
+const BOX = {'│': [1,0,1,0], '─': [0,1,0,1], '╭': [0,1,1,0], '╮': [0,0,1,1], '╰': [1,1,0,0], '╯': [1,0,0,1], '├': [1,1,1,0],
+  '━': [0,2,0,2], '┃': [2,0,2,0], '┏': [0,2,2,0], '┓': [0,0,2,2], '┗': [2,2,0,0], '┛': [2,0,0,2], '┢': [1,2,2,0]};
+function flush() {
+  const dpr = window.devicePixelRatio || 1, W = Math.round(C * cw * dpr), H = Math.round(R * ch * dpr);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; cv.style.width = C * cw + 'px'; cv.style.height = R * ch + 'px'; }
+  const x = cv.getContext('2d');
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  x.fillStyle = COL.bg; x.fillRect(0, 0, C * cw, R * ch);
+  x.textBaseline = 'middle'; x.textAlign = 'left';
+  const shade = {'░': 0.25, '▒': 0.45, '▓': 0.72, '█': 1};
+  buf.forEach((row, r) => row.forEach(([, , bg], k) => { if (bg) { x.fillStyle = COL[bg]; x.fillRect(k * cw, r * ch, cw + 0.4, ch + 0.4); } }));
+  buf.forEach((row, r) => row.forEach(([c, f, , bold], k) => {
+    const X = k * cw, Y = r * ch;
+    if (c === ' ' || c === '') return;
+    x.fillStyle = COL[f];
+    const o = c.codePointAt(0);
+    if (o >= 0x2800 && o <= 0x28ff) {
+      const rad = Math.min(cw, ch / 2) * 0.2;
+      for (let a = 0; a < 4; a++) for (let b = 0; b < 2; b++) if ((o - 0x2800) & DOT[a][b]) {
+        x.beginPath(); x.arc(X + cw * (b * 0.5 + 0.25), Y + ch * (a * 0.25 + 0.125), rad, 0, 7); x.fill();
+      }
+    } else if (shade[c]) { x.globalAlpha = shade[c]; x.fillRect(X, Y + 2, cw + 0.4, ch - 4); x.globalAlpha = 1; }
+    else if (BOX[c]) {
+      const [u, rr, d, l] = BOX[c], mx = X + cw / 2, my = Y + ch / 2, th = v => v === 2 ? 2.6 : 1.3;
+      if (u) x.fillRect(mx - th(u) / 2, Y, th(u), ch / 2 + 0.6);
+      if (d) x.fillRect(mx - th(d) / 2, my - 0.6, th(d), ch / 2 + 1);
+      if (rr) x.fillRect(mx - 0.6, my - th(rr) / 2, cw / 2 + 1, th(rr));
+      if (l) x.fillRect(X, my - th(l) / 2, cw / 2 + 0.6, th(l));
+    } else {
+      x.font = `${bold ? 700 : 400} ${cw / 0.6}px "JetBrains Mono","IBM Plex Sans KR","Noto Sans CJK KR",ui-monospace,monospace`;
+      x.fillText(c, X, Y + ch / 2 + 1);
+    }
+  }));
+}
+
+// ── state and script ──
+const EXAMPLES = ['What can you do?', 'Tell me what needs work here', 'Triage the open issues'];
+const CMDS = [['/connect', 'Choose the model Theseus uses'], ['/why', 'Show the reason behind something'], ['/dispatch', 'Start the tasks that are ready'],
+  ['/dream', 'Let Theseus review its work while you are away'], ['/log seal', 'Close the day in the logbook'], ['/help', 'Keys, and what the words mean']];
+const VIEWS = ['Chat', 'Goals', 'Work', 'History', 'Knowledge'];
+const later = (ms, fn) => timers.push(setTimeout(() => { fn(); draw(); }, ms));
+const say = (k, o) => { const it = {k, at: now(), ...o}; S.items.push(it); S.sel = -1; speak(it); return it; };
+const speak = it => { const d = document.createElement('div'); d.textContent = (it.k === 'you' ? 'You: ' : 'Theseus: ') + (it.t || it.q || it.title); $('log').append(d); };
+const fresh = model => ({items: [], view: 0, pick: -1, sel: -1, cmd: 0, row: 0, model, born: now(), left: 0, hint: ''});
+const STEPS = [['Scout', 'read 14 open issues'], ['Navigator', 'group them by cause'], ['Scribe', 'label and assign']];
+const WHY = ['your message: “Triage the open issues”', 'Voyage   Repo hygiene', 'Epoch    Halve the maintenance burden', 'Vision   Turn goals into a world, and run it'];
+const pending = () => S.items.find(i => (i.k === 'ask' || i.k === 'plan') && !i.answer);
+const working = () => S.items.some(i => i.k === 'work' && i.done < STEPS.length && !i.wait);
+
+const plan = () => say('plan', {t: 'That is work, so I would start a task for it:', title: 'Triage the open issues', opts: ['Start it', 'Not yet']});
+function work(done = 0) {
+  const w = say('work', {title: 'Triage the open issues', done, swap: 0});
+  return w;
+}
+const advance = w => { w.done++; w.swap = now(); };
+const ask = w => { if (w) w.wait = true; say('ask', {t: 'Theseus needs your decision', q: 'Three issues ask for the same feature, but it conflicts with your principle “Simplicity”. Close them?', opts: ['Approve', 'Reject', 'Change it…', 'Talk it over'], w}); };
+const finish = () => say('done', {t: 'Done. 14 issues triaged: 9 labelled, 3 closed, 2 need an owner.'});
+function run(w) {
+  later(2200, () => advance(w));
+  later(4400, () => { advance(w); });
+  later(5000, () => ask(w));
+}
+function reply(t) {
+  if (!S.model) return later(500, () => say('th', {t: 'I can’t think yet: no model is connected. Type /connect to choose one. I kept your message.'}));
+  const x = t.toLowerCase();
+  later(motion ? 900 : 200, () => {
+    if (/triage|fix|build|write|make|add |start|create|update/.test(x)) plan();
+    else if (/project|needs work/.test(x)) say('th', {t: 'I read the project. The biggest gap is the open issues: 14 are waiting and none has an owner. Shall I triage them?'});
+    else if (/what can|help|who are|hello|hi\b/.test(x)) say('th', {t: 'Hello. Ask me about this project, or tell me what you want done. I plan the work, send a crew, and ask you only when a decision is yours. You can always ask me why.'});
+    else if (/^(yes|ok|sure|go)/.test(x)) plan();
+    else say('th', {t: 'Tell me a little more. What should be different when this is done?'});
+  });
+}
+function command(t) {
+  const c = t.split(' ')[0];
+  if (c === '/connect') { S.model = true; S.sail = now(); say('th', {t: 'Connected. The sail is up. What shall we work on?'}); }
+  else if (c === '/why') { const d = S.items.findLast(i => i.k === 'done'); if (d) { d.open = now(); } else say('th', {t: 'Nothing has been done yet, so there is nothing to explain.'}); }
+  else if (c === '/dispatch') say('th', {t: 'No task is ready to start.'});
+  else if (c === '/dream') say('th', {t: 'I will review today’s work once you have been away for a while.'});
+  else if (c === '/log') say('th', {t: 'Today is sealed in the logbook.'});
+  else if (c === '/help') say('th', {t: 'Just type to talk. Enter sends, Tab looks around, ↑ goes back through the conversation, Esc returns here. A Vision is why the project exists; an Epoch is a long goal; a Voyage is a short one.'});
+  else say('th', {t: `${c} is not a command. Type / to see them all.`});
+}
+function answer(it, text) {
+  it.answer = text; S.pick = -1;
+  speak({k: 'you', t: text});
+  if (it.k === 'plan') { if (text === 'Start it') { later(250, () => run(work())); } else later(400, () => say('th', {t: 'All right. We can keep talking it through.'})); return; }
+  later(500, () => {
+    if (it.w) it.w.wait = false;
+    if (it.w) { later(1600, () => advance(it.w)); later(2300, finish); }
+  });
+}
+function send() {
+  const t = inp.value.trim(), p = pending();
+  if (t.startsWith('/')) {
+    const m = CMDS.filter(c => c[0].startsWith(t));
+    const c = m.length ? m[Math.min(S.cmd, m.length - 1)][0] : t;
+    leave(); inp.value = ''; S.view = 0; say('you', {t: c}); command(c); return;
+  }
+  if (t) { leave(); inp.value = ''; S.view = 0;
+    if (p && p.k === 'ask' && S.talk) { S.talk = false; say('you', {t}); later(700, () => say('th', {t: 'All three ask for custom colour themes. Each adds a setting to maintain, and your principle prefers fewer. The decision is still yours, and still open.'})); }
+    else if (p && p.k === 'ask') answer(p, t); else { if (p) p.answer = 'Not yet'; say('you', {t}); reply(t); }
+    return; }
+  if (S.view) return;
+  if (p) {
+    if (S.pick < 0) { S.hint = 'Pick with ↑ ↓, or type an answer'; return; }
+    const o = p.opts[S.pick];
+    if (o === 'Change it…' || o === 'Talk it over') { S.talk = o === 'Talk it over'; S.hint = S.talk ? 'Ask away. Nothing is decided yet' : 'Type what to change'; return; }
+    return answer(p, o);
+  }
+  if (!S.left && S.pick >= 0) { const e = EXAMPLES[S.pick]; S.pick = -1; leave(); say('you', {t: e}); return reply(e); }
+  const d = S.items[S.sel];
+  if (d && d.k === 'done') d.open = d.open ? 0 : now();
+}
+const leave = () => { if (!S.left) S.left = now(); S.pick = -1; S.hint = ''; };
+
+// ── drawing ──
+const ease = v => 1 - (1 - Math.min(1, Math.max(0, v))) ** 3;
+const age = at => motion ? now() - at : 1e9;
+const oars = () => motion && working() ? ['╲╲╲', '│││', '╱╱╱', '│││'][Math.floor(now() / 250) % 4] : '│││';
+
+function threadPath(gx, boxY) {
+  const mid = Math.floor(C / 2), out = [];
+  for (let y = 15; y < ART; y++) out.push([mid, y, '│']);
+  out.push([mid, ART, '╯']);
+  for (let x = mid - 1; x > gx; x--) out.push([x, ART, '─']);
+  out.push([gx, ART, '╭']);
+  for (let y = ART + 1; y < boxY; y++) out.push([gx, y, '│']);
+  return out;
+}
+
+// conversation → rows of [text, colour, bold] segments; each row names its item
+function rows(w) {
+  const out = [], add = (it, n, ...seg) => out.push({it, n, seg});
+  S.items.forEach((it, idx) => {
+    const a = age(it.at), mark = a < 1200 ? '█▓▒░'[Math.floor(a / 300)] : '';
+    if (out.length) add(-1, '│');
+    if (it.k === 'you') wrap(it.t, w - 6).forEach((l, i) => add(idx, i ? '│' : '●', [i ? '     ' : 'you  ', 'd'], [l, 'i', 1]));
+    if (it.k === 'th') wrap(it.t, w - 2).forEach((l, i) => add(idx, !i && mark || '│', [l, 'i']));
+    if (it.k === 'plan') {
+      wrap(it.t, w).forEach(l => add(idx, '│', [l, 'i']));
+      add(idx, '│', ['▒ ', 'i'], [it.title, 'i', 1], ['  for Repo hygiene', 'd']);
+      options(it, idx, add, 'i');
+    }
+    if (it.k === 'work') {
+      const row = it.done < STEPS.length && !it.wait;
+      const planks = STEPS.map((_, i) => i < it.done ? (i === it.done - 1 && age(it.swap) < 900 ? '░▒▓'[Math.floor(age(it.swap) / 300)] : '█') : '▒').map(c => c.repeat(4)).join(' ');
+      add(idx, mark || '│', [it.title, 'i', 1]);
+      add(idx, '│', [planks, 'i'], [`  ${it.done} of ${STEPS.length} `, 'd'], [row ? oars() : '', 'i'], [it.wait ? ' waiting for you' : row ? ' working' : ' finished', it.wait ? 'p' : 'd']);
+      STEPS.forEach(([who, what], i) => { const live = i === it.done && !it.wait;
+        add(idx, '│', [i < it.done ? '░ ' : live ? '█ ' : '▒ ', 'i'], [who.padEnd(11), live ? 'i' : 'd'], [what, live ? 'i' : 'd']); });
+    }
+    if (it.k === 'ask') {
+      add(idx, it.answer ? '○' : '⚑', [it.t, it.answer ? 'd' : 'p', 1]);
+      wrap(it.q, w).forEach(l => add(idx, '│', [l, 'i']));
+      options(it, idx, add, 'p');
+    }
+    if (it.k === 'done') {
+      wrap(it.t, w).forEach((l, i) => add(idx, i ? '│' : mark || '○', [l, 'i']));
+      const n = it.open ? Math.min(WHY.length, 1 + Math.floor(age(it.open) / 280)) : 0;
+      add(idx, '│', [it.open ? '▾ why' : '▸ why', 'i', S.sel === idx ? 2 : 0], [S.sel === idx ? '  Enter' : '', 'd']);
+      WHY.slice(0, n).forEach((l, i) => add(idx, '│', ['  ' + '  '.repeat(i) + '╰ ', 'd'], [l, i === n - 1 && age(it.open) < 280 * 5 ? 'i' : 'd', i === 3]));
+    }
+  });
+  if (out.length) add(-1, '│');
+  return out;
+}
+function options(it, idx, add, f) {
+  if (it.answer) return add(idx, '│', ['you  ', 'd'], [it.answer, 'i', 1]);
+  it.opts.forEach((o, i) => add(idx, '│', [S.pick === i ? '› ' : '  ', f], [` ${o} `, 'i', S.pick === i ? 2 : 0]));
+}
+
+function table(gx, y, w, title, note, list) {
+  put(gx, y, title, 'i', 1); put(gx + width(title) + 2, y, note.slice(0, w - width(title) - 2), 'd');
+  S.row = Math.min(S.row, list.length - 1);
+  list.forEach(([g, a, b, f], i) => {
+    const Y = y + 2 + i, on = S.row === i;
+    if (on) wipe(gx, Y, w, 'sf');
+    put(gx + 1, Y, g, f || 'i', 0, on ? 'sf' : '');
+    const x = put(gx + 1 + width(g) + 1, Y, a, 'i', on, on ? 'sf' : '');
+    if (x + width(b) + 2 < gx + w) put(gx + w - width(b) - 1, Y, b, f || 'd', 0, on ? 'sf' : '');
+  });
+}
+const waits = () => pending()?.k === 'ask';
+function views(gx, y, w) {
+  const run = working();
+  if (S.view === 1) table(gx, y, w, 'Goals', 'what the work is for', [['◆', 'Turn goals into a world, and run it', 'Vision'], ['└ ◇', 'Halve the maintenance burden', 'Epoch'], ['  └ ○', 'Repo hygiene', 'Voyage'], ['    └ ' + (run ? '█' : '░'), 'Triage the open issues', run ? 'working' : 'task']]);
+  if (S.view === 2) table(gx, y, w, 'Work', 'who is doing what', [...(waits() ? [['⚑', 'Close three feature requests?', 'needs you', 'p']] : []), [run ? '█' : '░', 'Triage the open issues', run ? 'working' : 'no crew out'], ['░', 'Read the project', 'done']]);
+  if (S.view === 3) table(gx, y, w, 'History', 'the logbook, newest last', [['☾', 'Rehearsed issue triage on 12 practice tasks', '02:10'], ['☀', 'Read the project', '09:41'], ['☀', 'You asked for the open issues to be triaged', '09:44']]);
+  if (S.view === 4) table(gx, y, w, 'Knowledge', 'what Theseus believes about this project', [['●', 'Simplicity over features', 'principle'], ['●', 'User data belongs to the user', 'principle'], ['▒', 'Issues without an owner go stale', 'draft']]);
+}
+
+function draw() {
+  clear();
+  const W = Math.min(88, C - 4), gx = Math.floor((C - W) / 2), tx = gx + 3, tw = W - 4;
+  const home = !S.left, L = S.left ? ease(age(S.left) / 750) : 0;
+  const p = pending(), v = inp.value, cells = [...v];
+  // input, wrapped by cell
+  const inW = W - 6, lines = [[]]; let lw = 0, cur = [0, 0];
+  const caret = [...v.slice(0, inp.selectionStart ?? v.length)].length;
+  cells.forEach((c, i) => { const n = wide(c) ? 2 : 1; if (lw + n > inW) { lines.push([]); lw = 0; } if (i === caret) cur = [lines.length - 1, lw]; lines.at(-1).push(c); lw += n; });
+  if (caret === cells.length) { if (lw >= inW) { lines.push([]); lw = 0; } cur = [lines.length - 1, lw]; }
+  const show = lines.slice(-4); cur[0] -= lines.length - show.length;
+  const bh = show.length + 2, low = R - 2 - bh, high = ART + 5;
+  const by = Math.round(high + (low - high) * (home ? 0 : L));
+
+  if (L < 1) { // the scene: ship, moon, sea
+    const st = S.model ? S.sail && age(S.sail) < 900 ? 5 : 6 : 4, off = Math.round(L * (ART + 6));
+    grid('braille', C, ART, motion ? sea : 1.2, st, 0.5, 0.42, 0.0195).forEach((r, y) => r.forEach(([c, red], x) => { if (c !== '⠀' && y - off >= 0) buf[y - off][x] = [c, red ? 'p' : 'm', '', 0]; }));
+    if (home) {
+      const path = threadPath(gx, by), n = motion ? Math.floor(path.length * Math.min(1, Math.max(0, age(S.born) - 300) / 1100)) : path.length;
+      path.slice(0, n).forEach(([x, y, c]) => put(x, y, c, 'p'));
+      const g = S.model ? ['I’m Theseus. What shall we work on?', 'Ask me anything, or give me work.'] : ['I’m Theseus. I need a model to think.', 'Type /connect to choose one.'];
+      put(tx, ART + 2, g[0], 'i', 1); put(tx, ART + 3, g[1].slice(0, tw), 'd');
+      if (!v && S.model && !S.view) EXAMPLES.forEach((e, i) => { const on = S.pick === i, y = by + bh + 1 + i; put(tx, y, on ? '›' : ' ', 'p'); put(tx + 2, y, e.slice(0, tw - 2), on ? 'i' : 'd', on ? 1 : 0); hits.push([y, () => { S.pick = i; send(); }]); });
+    }
+  }
+  if (!home || S.view) { // header
+    const top = home ? 0 : 0;
+    if (S.view && home) for (let y = 0; y < by; y++) wipe(0, y, C);
+    [0, 1, 2].forEach(y => wipe(0, y, C));
+    put(gx, top, 'Theseus', 'i', 1); put(gx + 8, top, '· My ship', 'd');
+    const s = waits() ? ['⚑ 1 needs you', 'p'] : working() ? ['1 working', 'i'] : S.model ? ['ready', 'd'] : ['no model', 'p'];
+    put(gx + W - width(s[0]), top, s[0], s[1]);
+    let x = gx; VIEWS.forEach((n, i) => { const on = i === S.view, lab = C < 60 ? n : ` ${n} `; put(x, 1, lab, on ? 'i' : 'd', on, on ? 'sf' : ''); hits.push([1, () => { S.view = i; S.row = 0; }, x, x + lab.length]); x += lab.length + 1; });
+    put(0, 2, '─'.repeat(C), 'f');
+  }
+  if (S.view) views(gx, 4, W);
+  else if (!home) { // conversation, resting on the box
+    const all = rows(tw), room = by - 3; let end = all.length;
+    if (S.sel >= 0) end = Math.min(all.length, Math.max(room, all.findLastIndex(r => r.it === S.sel) + 1));
+    const vis = all.slice(Math.max(0, end - room), end), y0 = by - vis.length;
+    vis.forEach((r, i) => {
+      const y = y0 + i; wipe(gx, y, W);
+      put(gx, y, r.n, r.n === '⚑' ? 'p' : r.n === '│' ? 'd' : 'i');
+      let x = tx; r.seg.forEach(([t, f, b]) => { x = b === 2 ? put(x, y, t, 'bg', 1, 'i') : put(x, y, t, f, b); });
+      const it = S.items[r.it]; if (!r.seg.length) return;
+      if (it?.k === 'done' && /why/.test(r.seg[0][0])) hits.push([y, () => { it.open = it.open ? 0 : now(); }]);
+      if (it?.opts && !it.answer) { const o = it.opts.findIndex(o => r.seg[1]?.[0] === ` ${o} `); if (o >= 0) hits.push([y, () => { S.pick = o; send(); }]); }
+    });
+  }
+  // the box: heavy while it has your words, always the end of the thread
+  const hot = waits(), fc = hot ? 'p' : 'i', name = hot ? ' ⚑ Your answer ' : ' Talk to Theseus ';
+  for (let y = by; y < by + bh; y++) wipe(gx, y, W, 'sf');
+  put(gx, by, (S.view || (!home && !S.items.length) ? '┏' : '┢') + '━' + name, fc, 1, 'sf');
+  put(gx + 2 + width(name), by, '━'.repeat(W - 3 - width(name)) + '┓', fc, 0, 'sf');
+  show.forEach((l, i) => { put(gx, by + 1 + i, '┃', fc, 0, 'sf'); put(gx + W - 1, by + 1 + i, '┃', fc, 0, 'sf'); if (!i) put(gx + 2, by + 1, '›', home || hot ? 'p' : 'i', 1, 'sf'); put(gx + 4, by + 1 + i, l.join(''), 'i', 0, 'sf'); });
+  put(gx, by + bh - 1, '┗' + '━'.repeat(W - 2) + '┛', fc, 0, 'sf');
+  if (!v) put(gx + 5, by + 1, (S.hint || (hot ? 'Pick with ↑ ↓, or type an answer' : p ? '↑ ↓ to choose, or keep talking' : home ? 'Type here' : 'Type a message')).slice(0, W - 7), 'd', 0, 'sf');
+  const blink = !motion || Math.floor(now() / 530) % 2 === 0;
+  if (blink) { const cx = gx + 4 + cur[1], cy = by + 1 + cur[0], c = buf[cy][cx]; buf[cy][cx] = [c[0], 'bg', 'i', c[3]]; }
+  // commands open upward from the box
+  if (v.startsWith('/')) {
+    const m = CMDS.filter(c => c[0].startsWith(v)); S.cmd = Math.min(S.cmd, Math.max(0, m.length - 1));
+    const y0 = by - m.length;
+    m.forEach(([c, d], i) => { const on = i === S.cmd, bg = on ? 'i' : 'sf'; wipe(gx, y0 + i, W, bg); put(gx + 2, y0 + i, c, on ? 'bg' : 'i', 1, bg); put(gx + 14, y0 + i, d.slice(0, W - 15), on ? 'bg' : 'd', 0, bg); hits.push([y0 + i, () => { inp.value = c; S.cmd = 0; send(); }]); });
+  }
+  const keys = v.startsWith('/') ? [['↑↓', 'choose'], ['Enter', 'run'], ['Esc', 'close']] : v ? [['Enter', 'send'], ['Esc', 'clear']] : S.view ? [['↑↓', 'move'], ['Tab', 'next'], ['Esc', 'back to chat']] : [['Enter', 'send'], ['/', 'commands'], ['Tab', 'look around'], ...(home || C < 60 ? [] : [['↑', pending() ? 'choose' : 'earlier']])];
+  let x = gx; keys.forEach(([k, d]) => { x = put(x, R - 1, k, 'i', 1) + 1; x = put(x, R - 1, d, 'd') + 3; });
+  if (C > 80) put(gx + W - 17, R - 1, 'today 120k of 1M', 'd');
+  flush();
+  inp.style.bottom = (R - by - bh) * ch + 8 + 'px';
+}
+
+// ── scenes and events ──
+function scene(s) {
+  timers.forEach(clearTimeout); timers = []; $('log').textContent = ''; inp.value = '';
+  S = fresh(s !== 'nomodel');
+  document.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.s === s)));
+  if (s !== 'first' && s !== 'nomodel') {
+    S.left = -1e6;
+    const old = i => { i.at = -1e6; return i; };
+    if (s === 'back') {
+      old(say('you', {t: 'Triage the open issues'})); old(finish());
+      say('th', {t: 'Welcome back. While you were away I finished one task and rehearsed triage on 12 practice issues. One decision is waiting for you.'}); ask();
+    } else {
+      old(say('you', {t: 'Triage the open issues'}));
+      const pl = old(plan()); pl.answer = 'Start it';
+      const w = old(work(s === 'working' ? 1 : s === 'ask' ? 2 : 3));
+      if (s === 'working') { later(2600, () => advance(w)); later(3400, () => ask(w)); }
+      if (s === 'ask') ask(w);
+      if (s === 'done') { const d = finish(); S.sel = S.items.indexOf(d); }
+    }
+  }
+  draw();
+}
+inp.addEventListener('keydown', e => {
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key, v = inp.value, p = pending();
+  if (k === 'Enter') { e.preventDefault(); send(); }
+  else if (k === 'Tab' && !e.shiftKey) { e.preventDefault(); S.view = (S.view + 1) % VIEWS.length; S.row = 0; }
+  else if (k === 'Escape') { if (v) inp.value = ''; else { S.view = 0; S.sel = -1; S.pick = -1; S.hint = ''; } }
+  else if (k === 'ArrowUp' || k === 'ArrowDown') {
+    e.preventDefault(); const d = k === 'ArrowUp' ? -1 : 1, cl = (x, n) => Math.max(0, Math.min(n - 1, x));
+    if (v.startsWith('/')) S.cmd = Math.max(0, S.cmd + d);
+    else if (S.view) S.row = Math.max(0, S.row + d);
+    else if (p) { S.hint = ''; S.talk = false; S.pick = S.pick < 0 ? (d > 0 ? 0 : p.opts.length - 1) : cl(S.pick + d, p.opts.length); }
+    else if (!S.left) S.pick = cl(S.pick + d, EXAMPLES.length);
+    else { const n = S.items.length; S.sel = S.sel < 0 ? (d < 0 ? n - 1 : -1) : S.sel + d >= n ? -1 : Math.max(0, S.sel + d); }
+  }
+  draw();
+});
+inp.addEventListener('input', () => { S.born = Math.min(S.born, now() - 2000); S.cmd = 0; S.hint = ''; if (inp.value) S.view = 0; draw(); });
+term.addEventListener('mousedown', e => {
+  e.preventDefault(); inp.focus({preventScroll: true});
+  const b = cv.getBoundingClientRect(), x = Math.floor((e.clientX - b.left) / cw), y = Math.floor((e.clientY - b.top) / ch);
+  const h = hits.findLast(h => h[0] === y && (h[2] === undefined || (x >= h[2] && x < h[3])));
+  if (h) h[1](); draw();
+});
+document.querySelectorAll('[data-s]').forEach(b => b.addEventListener('click', () => { scene(b.dataset.s); inp.focus({preventScroll: true}); }));
+$('motion').addEventListener('click', () => { motion = !motion; $('motion').setAttribute('aria-pressed', String(motion)); draw(); });
+$('motion').setAttribute('aria-pressed', String(motion));
+function size() {
+  const w = term.clientWidth - 16;
+  C = Math.min(110, Math.floor(w / 8.7)); cw = 8.7;
+  if (C < 46) { C = 46; cw = w / 46; }
+  ch = Math.round(cw * 2.07); draw();
+}
+scene('first');
+const termSize = new ResizeObserver(size); termSize.observe(term);
+document.fonts?.ready.then(draw);
+for (const f of ['400 14px "JetBrains Mono"', '700 14px "JetBrains Mono"', '400 14px "IBM Plex Sans KR"']) document.fonts?.load(f, '가a').then(draw, () => {});
+inp.focus({preventScroll: true});
+setInterval(() => { if (motion && !document.hidden) { sea += 0.1; draw(); } }, 100);
+}
+</script>
+</body>
+</html>
