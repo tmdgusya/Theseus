@@ -42,6 +42,8 @@ pub struct Concept {
     pub superseded_by: Option<ConceptId>,
     /// `theseus.horizon` on a Goal: `vision | epoch | voyage`.
     pub horizon: Option<String>,
+    /// `theseus.vision` on a World, in one sentence.
+    pub vision: Option<String>,
     /// `theseus.due` on a Goal, as written: a date.
     pub due: Option<String>,
     /// `theseus.measures` on a Goal.
@@ -518,7 +520,9 @@ struct TheseusKeys {
     #[serde(default)]
     relations: Vec<RawRelation>,
     horizon: Option<String>,
-    // whatever is written in these two, the concept stays readable
+    // whatever is written in these, the concept stays readable
+    #[serde(default)]
+    vision: Value,
     #[serde(default)]
     due: Value,
     #[serde(default)]
@@ -591,6 +595,7 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         relations,
         superseded_by,
         horizon: front.theseus.horizon,
+        vision: measure::text(&front.theseus.vision),
         due: measure::text(&front.theseus.due),
         measures: measure::measures(&front.theseus.measures),
         text,

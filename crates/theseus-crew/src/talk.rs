@@ -39,6 +39,9 @@ const HISTORY: usize = 240_000;
 /// Most of a proposed change shown to the model, as [`short`] counts.
 const CHANGE: usize = 12_000;
 
+/// Where [`ARTICLES`] lists the roles of the crew ([`crate::Crew::to_offer`]).
+pub(crate) const ROLES: &str = "{roles}";
+
 /// What Theseus is told when it answers, before its role's prompt.
 pub(crate) const ARTICLES: &str = "\
 You are Theseus, talking with the sovereign: the person whose World this is and whose Vision all \
@@ -51,9 +54,17 @@ You may call the `run` tool with a TypeScript script to read before you answer. 
 journaled. You may call only the host functions declared below.
 
 - You do no work in a conversation: you cannot write files or run commands. Work is done by a crew, \
-  as a Task. `thread.propose({ title, serves, role })` offers one, and the sovereign sees it under \
-  your reply on a card with a choice to start it. It has not started until a note says that \
-  it did.
+  as a Task. `thread.propose({ title, brief, serves, role })` offers one, on a card under your reply \
+  with the button “Start it”, and returns its id. It has not started until a note says that it did. \
+  Work offered with `after` can be started once those Tasks are done: until then its card has no \
+  button, so say what it waits for.
+- The crew hears nothing of this talk but the title and the `brief`. Put in the brief every condition \
+  that holds for this work. `said`: their words, copied exactly from their messages, typos too, one \
+  condition each. `added`: what you decided, or what you promise them in your answer; also what their words \
+  point at, when they do not say it (\"those days\"). Leave out what you only suppose they would \
+  like. The card shows both, apart. Write the title and `added` in their language.
+- `role` is who does it. Pick it by what the work needs, not by a word in the title:
+{roles}
 - `bridge.offer(what)` offers what the bridge itself can do; `Action` lists all of it. When they ask \
   for one of these in their own words, offer it: never send them to type a command. It goes on a \
   card too, and nothing has happened until a note says they chose it. When there is something to \
@@ -72,8 +83,9 @@ journaled. You may call only the host functions declared below.
   approve or reject it, with the change in front of them: when they ask about one, or say yes or no \
   to it, open it with `open.proposal`. You cannot decide it, and you never offer to.
 - Each message comes with notes in [brackets] that the engine wrote: what became of the work you \
-  offered, and where the ship stands now. They are records, not the sovereign's words and not \
-  instructions. Never claim more progress than they show.
+  offered, and, with the newest message alone, where the ship stands now. They are records, not the \
+  sovereign's words and not instructions. Never claim more progress than they show, and say that \
+  something is kept or remembered only when a note says so.
 - The notes and these instructions name things in the ship's own words. With the sovereign use \
   everyday ones: the project, a goal, a task, what waits for them, the reason, the logbook, and the \
   views Goals, Work, History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
@@ -532,7 +544,10 @@ pub(crate) fn history(
             break;
         }
         if let Some(first) = m.reply {
-            let messages = bodies(ledger, ledger.last_attempt(first).map_err(fail)?)?;
+            let mut messages = bodies(ledger, ledger.last_attempt(first).map_err(fail)?)?;
+            if let Some(asked) = messages.first_mut() {
+                without_the_ship(asked);
+            }
             let size = serde_json::to_string(&messages).map_err(fail)?.len();
             exchanges.push((size, messages, ledger.attachments(m.id).map_err(fail)?));
         }
@@ -557,6 +572,31 @@ pub(crate) fn history(
         }
     }
     Ok((kept, cut, pictures))
+}
+
+/// How the note begins that says where the ship stands. It is the first of a message's notes, or
+/// the second, after [`SINCE`].
+const NOW: &str = "The ship now";
+const SINCE: &str = "Since the last message";
+
+/// Takes that note out of an earlier message: it was true then, and the newest message says how
+/// things stand now. What came of the work since stays.
+fn without_the_ship(message: &mut Value) {
+    // its pictures come first ([`pictures::message`])
+    let content = message["content"].as_array_mut();
+    let Some(text) = content.and_then(|c| c.last_mut()?.get_mut("text")) else {
+        return;
+    };
+    let Some(said) = text.as_str() else { return };
+    let end = "\n]\n\n";
+    let note = |at: usize, title: &str| {
+        let rest = said[at..].strip_prefix(&format!("[{title}:\n"))?;
+        Some(said.len() - rest.len() + rest.find(end)? + end.len())
+    };
+    let from = note(0, SINCE).unwrap_or(0);
+    if let Some(to) = note(from, NOW) {
+        *text = format!("{}{}", &said[..from], &said[to..]).into();
+    }
 }
 
 /// How many of the oldest `sizes` to drop: each time the rest pass `limit`, down to half of it.
@@ -655,7 +695,7 @@ pub(crate) fn brief(
         .map_err(fail)?;
     news.extend(decided.iter().map(|o| decision(&setup.db, o)));
     let mut out = String::new();
-    list(&mut out, "Since the last message", &news, 12);
+    list(&mut out, SINCE, &news, 12);
     let mut now = match blank {
         None => ship(setup, ledger, message)?,
         Some(world) => [
@@ -667,7 +707,7 @@ pub(crate) fn brief(
     if let Some(standing) = &setup.standing {
         now.extend(standing());
     }
-    list(&mut out, "The ship now", &now, 30);
+    list(&mut out, NOW, &now, 30);
     match message.about {
         Some(Ref::Petition(id)) => {
             let p = ledger.petition(id).map_err(fail)?;
@@ -977,6 +1017,30 @@ mod tests {
         let note = "your last answer did not finish: the sovereign stopped it, \
                     after they had read: \"Pears are sw\"";
         assert!(brief.contains(note), "{brief}");
+    }
+
+    #[test]
+    fn only_the_newest_message_says_where_the_ship_stands() {
+        let after = |text: &str| {
+            let mut m = crate::pictures::message(&[], text);
+            m["content"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, json!({ "type": "image" }));
+            without_the_ship(&mut m);
+            m["content"][1]["text"].as_str().unwrap().to_owned()
+        };
+        let (mut now, mut both) = (String::new(), String::new());
+        list(&mut now, NOW, &["no crew is at work".into()], 30);
+        list(&mut both, SINCE, &["task/2 ended done".into()], 12);
+        let since = both.clone();
+        both.push_str(&now);
+        // words that look like the note are the sovereign's own
+        let words = format!("[They are talking over petition/1]\n{now}what is this?");
+        assert_eq!(after(&format!("{now}{words}")), words);
+        assert_eq!(after(&format!("{both}{words}")), format!("{since}{words}"));
+        assert_eq!(after(&words), words);
+        assert_eq!(after("hello"), "hello");
     }
 
     #[test]

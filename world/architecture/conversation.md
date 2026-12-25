@@ -14,7 +14,7 @@ theseus:
 
 # Conversation
 
-The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code. [`spec/ConversationAnswers.tla`](../../spec/ConversationAnswers.tla) adds the words typed while a question waits, and [`spec/Pictures.tla`](../../spec/Pictures.tla) is about [pictures](#pictures). [`spec/GenesisTalk.tla`](../../spec/GenesisTalk.tla) puts the talk around the [first goal](#before-there-is-a-world).
+The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code. [`spec/ConversationAnswers.tla`](../../spec/ConversationAnswers.tla) adds the words typed while a question waits, [`spec/Briefing.tla`](../../spec/Briefing.tla) is about [what was agreed](#what-was-agreed), and [`spec/Pictures.tla`](../../spec/Pictures.tla) about [pictures](#pictures). [`spec/GenesisTalk.tla`](../../spec/GenesisTalk.tla) puts the talk around the [first goal](#before-there-is-a-world).
 
 ## Rules
 
@@ -81,6 +81,8 @@ A user who says "stop dreaming" or "show me what happened" must not be sent to a
 - **Only what still makes sense.** An option that is so already, or whose Task is over, loses its button and says why. A later answer that offers something else takes the place of the cards before it. "Not now" closes a card; ask again to get a new one.
 - **Looking needs no choice.** Opening a view or the reason behind something changes nothing in the World, the Ledger or the way the ship runs, so there is nothing to decide, and asking twice for it would be a confirmation dialog. It opens when the answer has ended, only if the user is still in the conversation with nothing typed or picked, and `Esc` goes back. Otherwise it waits as a button.
 
+A limit for a day, in dollars, is set the same way. It holds until `[budget]` in `config.toml` changes: whichever changed last holds, and `/budget` says which. A goal the user drops is deprecated in favour of what it served; its page and its history stay, and new work cannot serve it. "Use another model" opens `/models`.
+
 `theseus why offer/N` leads from a card to the answer that offered it and the message that asked, and says what was chosen and what came of it.
 
 An earlier conversation is never lost: `/back`, or asking for it, goes back to it. Work put off there can be started from any conversation.
@@ -99,6 +101,18 @@ A person who opens Theseus in a project asks what it does before they trust it w
 
 Without a model nothing of this is there: the bridge says how to connect one, and the questions of a first goal can be answered.
 
+## What was agreed
+
+A crew does not hear the talk. It gets the title of its work and a brief: `thread.propose({ title, brief: { said, added } })`.
+
+- **`said` is the user's own words.** The host looks each quote up in what the user said in this conversation. Spaces, case and punctuation aside it has to stand there, or the offer is refused. The Ledger keeps the words as they were typed, out to whole words, and the message they are from.
+- **`added` is what Theseus decided or promised.** The card shows the two apart, before Start.
+- **What the card shows is what the crew is told**, in every run: after a crash, on another model, and when the work is tried again. The lines are in `brief_lines`, append-only. Saying more changes no offer; Theseus offers the work again.
+- **Parts inherit it.** Work that a crew splits off has the brief of the whole. The crew may add to it, and that is told as the crew's. It quotes nobody, because it did not hear the talk.
+- **One briefing, in one order**, from `crates/theseus-crew/src/briefing.rs`: the title, what the user said, what Theseus added, what a planning crew added, what the user decided about the project (the Vision, who it is for, the principles), the Thread, the work before this. What nobody has decided yet is left out. A brief holds at most 6,000 characters and is never cut; a longer one is refused when it is offered. The other parts have limits, and say so where they are cut.
+
+Work ordered outright (`/task`, a first goal) and offers from before version 14 of the Ledger have no brief.
+
 ## Pictures
 
 A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
@@ -116,8 +130,9 @@ A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
 
 - The World's articles and the role's instructions, as for any crew.
 - The earlier messages and answers of this conversation. The newest 240,000 bytes are kept, not counting [pictures](#pictures); older ones stay in the Ledger.
-- With each message, a brief: what ended or was decided since the last one, which crews are at work, which work and which Petitions and changes to the World wait, how the ship is set, and the conversations before this one.
-- What the bridge can do, generated from the table.
+- With each message, a brief: what ended or was decided since the last one. With the newest message only, where the ship stands: which crews are at work, which work and which Petitions and changes to the World wait, how the ship is set, and the conversations before this one. Where it stood ten messages ago would only cost tokens and mislead.
+- What the bridge can do, generated from the table. `bridge.offer` answers with the words on the buttons, so an answer can name them.
+- The roles, each by what it may do, generated from what each may call.
 
 ## Where it is used
 

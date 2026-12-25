@@ -11,10 +11,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
-    EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, Ref, TaskId, TaskStatus,
+    Brief, EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, Quoted, Ref, TaskId,
+    TaskStatus,
 };
 use theseus_script::ScriptError;
 
+use crate::quote;
 use crate::registry::Call;
 
 const SH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -602,7 +604,7 @@ fn hit(c: &Concept) -> Value {
 
 /// A concept a Task may serve: a Goal, or the Vision itself (charter article 2).
 pub fn servable(c: &Concept) -> bool {
-    c.is_type("Goal") || c.is_vision()
+    (c.is_type("Goal") || c.is_vision()) && c.status != Some(Status::Deprecated)
 }
 
 /// The thread from a concept up to the Vision, as the script and `theseus why` see it.
@@ -754,9 +756,12 @@ pub fn thread_task(call: &Call<'_>, _: &[Value]) -> Result<Value, ScriptError> {
             .why(&task.serves)
             .map(|why| thread_path(bundle, &why))
     });
+    let agreed = call.ledger.agreed(task.id).map_err(ledger_error)?;
+    let said: Vec<_> = agreed.brief.said.into_iter().map(|q| q.words).collect();
     Ok(json!({
         "id": task.id.to_string(),
         "title": task.title,
+        "brief": { "said": said, "added": agreed.brief.added, "planned": agreed.planned },
         "serves": task.serves,
         "status": task.status.as_str(),
         "parent": task.parent.map(|p| p.to_string()),
@@ -772,6 +777,70 @@ fn task_ref(v: &Value) -> Option<TaskId> {
     v.as_str()?.strip_prefix("task/")?.parse().ok().map(TaskId)
 }
 
+/// Longest brief a Task may be offered with, in characters. Its crew is told all of it, so what
+/// does not fit is refused here and never cut there.
+pub const MAX_BRIEF: usize = 6_000;
+
+/// The `brief` of a Task offered by a run of `parent` (Briefing.tla `Offer` and `Split`).
+fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, ScriptError> {
+    let shape = || type_error("brief must be { said?: string[], added?: string[] }");
+    if given.is_null() {
+        return Ok(Brief::default());
+    }
+    let given = given.as_object().ok_or_else(shape)?;
+    if given.keys().any(|k| k != "said" && k != "added") {
+        return Err(shape());
+    }
+    let list = |key: &str| -> Result<Vec<String>, ScriptError> {
+        let mut out = Vec::new();
+        match given.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(lines)) => {
+                for line in lines {
+                    let line = line.as_str().ok_or_else(shape)?;
+                    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !line.is_empty() && !out.contains(&line) {
+                        out.push(line);
+                    }
+                }
+            }
+            Some(_) => return Err(shape()),
+        }
+        Ok(out)
+    };
+    let (quotes, added) = (list("said")?, list("added")?);
+    let mut said: Vec<Quoted> = Vec::new();
+    if !quotes.is_empty() {
+        if !call.ledger.is_conversation(parent).map_err(ledger_error)? {
+            return Err(type_error(
+                "brief.said: you did not hear the talk, and what the person said goes along with every part by itself; put what you add in brief.added",
+            ));
+        }
+        let spoken = call.ledger.spoken(parent).map_err(ledger_error)?;
+        for words in quotes {
+            let q = quote::find(&spoken, &words).ok_or_else(|| {
+                type_error(format!(
+                    "brief.said: the person did not say {words:?} in this talk. Copy their words exactly, one piece each, or put it in brief.added as yours"
+                ))
+            })?;
+            if !said.iter().any(|s| s.words == q.words) {
+                said.push(Quoted {
+                    words: q.words,
+                    message: q.message,
+                });
+            }
+        }
+    }
+    let lines = said.iter().map(|q| &q.words).chain(&added);
+    let size: usize = lines.map(|l| l.chars().count()).sum();
+    if size > MAX_BRIEF {
+        return Err(type_error(format!(
+            "the brief is {size} characters long, and at most {MAX_BRIEF} fit: keep the conditions and leave the rest out"
+        )));
+    }
+    Ok(Brief { said, added })
+}
+
 pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let new = args.first().cloned().unwrap_or(Value::Null);
     let title = new
@@ -780,7 +849,7 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| {
             type_error(
-                "thread.propose needs { title: string, serves?: ConceptId, role?: string, after?: TaskId[] }",
+                "thread.propose needs { title: string, brief: { said?: string[], added?: string[] }, serves?: ConceptId, role?: string, after?: TaskId[] }",
             )
         })?;
     let role = match new.get("role") {
@@ -824,6 +893,7 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
             ));
         }
     }
+    let brief = brief(call, parent.id, new.get("brief").unwrap_or(&Value::Null))?;
     let id = call
         .ledger
         .create_task_with(
@@ -834,7 +904,7 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
                 parent: Some(parent.id),
                 created_by: Some((call.execution.id, call.seq)),
             },
-            &Orders { role, after },
+            &Orders { role, after, brief },
         )
         .map_err(ledger_error)?;
     Ok(json!(id.to_string()))

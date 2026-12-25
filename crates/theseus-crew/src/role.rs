@@ -84,6 +84,28 @@ impl Role {
             .collect()
     }
 
+    /// What it may do, in words. `person`: how the one it may ask is called.
+    pub fn may(&self, person: &str) -> String {
+        let grant = self.grant.functions();
+        let ask = format!("ask {person}");
+        let all: [(&[&str], &str); 6] = [
+            (&["fs.read", "fs.list"], "read files"),
+            (&["fs.write", "fs.edit"], "change files"),
+            (&["sh"], "run commands"),
+            (&["canon.propose"], "suggest what to remember"),
+            (&["thread.propose"], "offer more work"),
+            (&["petition.ask"], &ask),
+        ];
+        let can = all
+            .iter()
+            .filter(|(any, _)| any.iter().any(|f| grant.contains(f)));
+        let can: Vec<&str> = can.map(|(_, what)| *what).collect();
+        match can.is_empty() {
+            true => "read what Theseus knows, and nothing else".into(),
+            false => can.join(", "),
+        }
+    }
+
     /// The `role-spec` plank: a hash of everything that shapes the role's runs.
     pub fn digest(&self) -> String {
         let text = serde_json::to_string(self).expect("a role serializes");
@@ -395,7 +417,22 @@ impl Crew {
         self.roles.keys().map(String::as_str)
     }
 
-    /// The role for a Task: the one it names, else the first role (by name) one of whose
+    /// The roles that work offered in a conversation may name, by what each may do. A word of a
+    /// title picks none there: who offers the work has the list in front of them.
+    pub fn to_offer(&self) -> String {
+        let named = self.roles.values().filter(|r| r.name != VOICE);
+        let line = |r: &Role| match r.name == DEFAULT_ROLE {
+            true => format!(
+                "  - {} (when you name none): may {}\n",
+                r.name,
+                r.may("them")
+            ),
+            false => format!("  - {}: may {}\n", r.name, r.may("them")),
+        };
+        named.map(line).collect()
+    }
+
+    /// The role for a Task that no conversation offered: the one it names, else the first role (by name) one of whose
     /// keywords is a word of its title, else [`DEFAULT_ROLE`].
     pub fn assign(&self, task: &Task) -> (String, Rule) {
         if let Some(role) = &task.role {

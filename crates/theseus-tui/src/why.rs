@@ -475,6 +475,19 @@ impl Why<'_> {
             }
             self.push(depth, Mark::Field, "offered", format!("{exec}#{seq}{by}"));
         }
+        let agreed = theseus_ledger::agreed(conn, t.id).unwrap_or_default();
+        for q in agreed.brief.said {
+            self.push(
+                depth,
+                Mark::Field,
+                "you said",
+                format!("“{}” · {}", q.words, q.message),
+            );
+        }
+        let added = agreed.brief.added.into_iter().map(|l| ("added", l));
+        for (label, line) in added.chain(agreed.planned.into_iter().map(|l| ("planned", l))) {
+            self.push(depth, Mark::Field, label, line);
+        }
         for d in story::decisions(conn, t.id) {
             let label = if d.started { "started" } else { "not yet" };
             let by = if d.standing {

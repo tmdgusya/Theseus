@@ -21,7 +21,7 @@ use tokio::task::JoinSet;
 
 use crate::fleet::{NoSeat, Seat};
 use crate::model::canonical_spec;
-use crate::role::{Crew, Rule};
+use crate::role::{Crew, DEFAULT_ROLE, Rule};
 use crate::sail::{
     Link, Plan, connected, end_execution, links, open_world, retry_due, role_chain, sail_aboard,
     unreachable, usable,
@@ -222,8 +222,9 @@ fn offered(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
     }
 }
 
-/// The plan the dispatcher would give `task`: the role it names or its title asks for, on the
-/// models that role may use and that can be called now, or on `model` alone.
+/// The plan for `task`, which was offered in a conversation: the role it names, or
+/// [`DEFAULT_ROLE`], on the models that role may use and that can be called now, or on `model`
+/// alone.
 pub(crate) fn plan_for(
     setup: &Setup,
     world: &Path,
@@ -231,7 +232,7 @@ pub(crate) fn plan_for(
     model: Option<&str>,
 ) -> Result<Plan, Failure> {
     let d = Dispatcher::open(setup, world, fixed(Autonomy::L1), None)?;
-    let (role, _) = d.crew.assign(task);
+    let role = task.role.clone().unwrap_or_else(|| DEFAULT_ROLE.into());
     if let Some(spec) = model {
         let spec = canonical_spec(spec, Path::new(".")).map_err(Failure)?;
         return Ok(Plan {
@@ -1016,14 +1017,15 @@ impl<'a> Dispatcher<'a> {
             .map_err(|e| Failure(format!("{}: {e:?}", t.serves)))?
             .relative_from(&at);
         let text = format!(
-            "---\ntype: Goal\ntitle: {}\nstatus: draft\ntheseus:\n  horizon: voyage\n  relations:\n    - {{rel: serves, to: {}}}\n---\n\nProposed by the dispatcher at autonomy L2, so that {} sails inside a Voyage.\n",
+            "---\ntype: Goal\ntitle: {}\nstatus: draft\ntheseus:\n  horizon: voyage\n  relations:\n    - {{rel: serves, to: {}}}\n---\n\nTheseus added this goal for the work of the same name.\n",
             Value::from(t.title.as_str()),
-            Value::from(serves),
-            t.id
+            Value::from(serves)
         );
+        let goal = self.canon.bundle().read(&t.serves);
+        let goal = goal.and_then(|c| c.title.as_deref()).unwrap_or(&t.serves);
         let rationale = format!(
-            "{} \"{}\" serves {}, which is in no Voyage; at L2 the dispatcher proposes one and sails.",
-            t.id, t.title, t.serves
+            "“{}” has started. It is work on “{goal}”, and no nearer goal covers it yet. This would be one.",
+            t.title
         );
         let code = format!(
             "// The dispatcher proposes a Voyage for {}.\nreturn await canon.propose({{ op: \"create\", id: {}, text: {} }}, {});\n",

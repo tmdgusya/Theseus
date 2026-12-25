@@ -18,7 +18,7 @@ mod store;
 pub use machine::{
     Answer, Event, Found, Genesis, Line, Plank, Refusal, Stage, Step, World, next, planks,
 };
-pub use ship::{FIRST_GOAL, Pen, STARTER, Ship, UNDECIDED, identify};
+pub use ship::{Decided, FIRST_GOAL, Pen, STARTER, Ship, UNDECIDED, decided, identify};
 pub use store::{Store, recall};
 
 #[derive(Debug, thiserror::Error)]

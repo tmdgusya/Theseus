@@ -73,6 +73,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "Give a crew a task now, without talking it through",
     ),
     ("/goal ", "Set a goal for the work to serve"),
+    ("/goal drop ", "Drop a goal, such as goals/faster.md"),
     (
         "/approve ",
         "Say yes to a change to the World, such as proposal/3",
@@ -116,6 +117,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/log seal", "Close the newest day of the logbook"),
     ("/budget", "Show what was spent today, and the limits"),
+    ("/budget day ", "Spend at most so many dollars a day"),
     ("/crew", "Show who does the work, and what each may do"),
     ("/crew ", "Show one of them, such as scout"),
     ("/improve", "Show how Theseus may change its own program"),
@@ -238,7 +240,7 @@ struct Context {
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
 /// first two and walks the third itself.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Said<'a> {
     Words(&'a str),
     /// `/task`: straight to a crew.
@@ -247,6 +249,8 @@ enum Said<'a> {
     Short(&'static str),
     /// `/goal`: a Goal in the World, in the sovereign's own words.
     SetGoal(&'a str),
+    /// `/goal drop goals/x.md`.
+    DropGoal(&'a str),
     /// `/approve proposal/N` and `/reject proposal/N why`: the verb, and the words after it.
     Review(ProposalId, &'a str, &'a str),
     /// `/start` and `/later` (`false`).
@@ -286,6 +290,11 @@ impl Said<'_> {
             && !goal.is_empty()
         {
             return Said::Goal(goal);
+        }
+        if let ["goal", "drop", id] = command.split_whitespace().collect::<Vec<_>>()[..]
+            && id.ends_with(".md")
+        {
+            return Said::DropGoal(id);
         }
         if let Some(goal) = command.strip_prefix("goal ").map(str::trim)
             && !goal.is_empty()
@@ -1192,6 +1201,7 @@ impl Bridge for Helm {
                 Ok(self.ctx.carry_out(decided))
             }
             Said::SetGoal(words) => self.set_goal(words),
+            Said::DropGoal(id) => Ok(self.ctx.write(Writing::Drop(id.to_owned()), None)),
             Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(Sender::Word))),
             Said::Seal(date) => {
                 let day = self.ctx.day(date.map(str::to_owned))?;
@@ -2475,7 +2485,7 @@ mod tests {
         assert!(!d.join("world/notes/pears.md").exists());
         helm.decide_proposal(ProposalId(1), "approve").unwrap();
         let said = news(&mut helm).unwrap();
-        assert!(said.contains("commit"), "{said}");
+        assert!(said.ends_with("is in the World"), "{said}");
         assert!(d.join("world/notes/pears.md").exists());
 
         // a goal is set by the pick on its card, and not before, in yolo too
@@ -2914,10 +2924,11 @@ mod tests {
         for a in theseus_host::bridge::ACTIONS {
             // what only shows something is the TUI's own to open
             if !a.look {
-                let with = if a.name == "answer" {
-                    "petition/4 yes"
-                } else {
-                    "task/4"
+                let with = match a.name {
+                    "answer" => "petition/4 yes",
+                    "budget.day" => "2.00",
+                    "goal.drop" => "goals/faster.md",
+                    _ => "task/4",
                 };
                 assert!(!a.line.starts_with("/approve") && !a.line.starts_with("/reject"));
                 let line = a.line.replace("{}", with);
@@ -2928,6 +2939,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A goal is dropped in the sovereign's own name: its page stays, and work no longer serves it.
+    #[test]
+    fn a_goal_is_dropped_and_stays_on_record() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Mode::Pilot);
+        helm.submit("/goal Commit every day").unwrap();
+        news(&mut helm).unwrap();
+        // words that begin alike are a goal like any other
+        assert_eq!(
+            Said::parse("/goal drop smoking"),
+            Said::SetGoal("drop smoking")
+        );
+        let id = "goals/commit-every-day.md";
+        helm.submit(&format!("/goal drop {id}")).unwrap();
+        let said = news(&mut helm).unwrap();
+        assert!(
+            said.starts_with("The goal is dropped") && said.contains(id),
+            "{said}"
+        );
+        let canon = Canon::open(d.join("world")).unwrap();
+        let page = canon.bundle().read(id).unwrap();
+        assert!(!theseus_host::servable(page), "{}", page.text());
+        assert_eq!(page.superseded_by.as_ref().unwrap().as_str(), "world.md");
+        let l = ledger(d);
+        assert!(l.proposals().unwrap().iter().all(|p| !p.waits()));
+        let told: Vec<_> = l
+            .logbook(None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.text)
+            .collect();
+        assert!(
+            told[0].starts_with("The sovereign set a goal: "),
+            "{told:?}"
+        );
+        assert!(
+            told[1].starts_with("The sovereign dropped a goal: "),
+            "{told:?}"
+        );
+        helm.submit(&format!("/goal drop {id}")).unwrap();
+        assert_eq!(news(&mut helm).unwrap_err(), "this goal is dropped already");
+        helm.submit("/goal drop world.md").unwrap();
+        assert!(news(&mut helm).unwrap_err().contains("is not a goal"));
     }
 
     #[test]
@@ -3110,7 +3167,7 @@ mod tests {
         helm.submit("/goal Never lose a note: <again>").unwrap();
         let said = news(&mut helm).unwrap();
         assert!(
-            said.contains("It is in goals/never-lose-a-note-again.md, commit "),
+            said.contains("It is in goals/never-lose-a-note-again.md"),
             "{said}"
         );
         let page = std::fs::read_to_string(d.join("world/goals/never-lose-a-note-again.md"));
@@ -3180,10 +3237,7 @@ mod tests {
         assert!(l.proposal(ProposalId(4)).unwrap().decision.is_none());
         helm.decide_proposal(ProposalId(4), "approve").unwrap();
         let told = news(&mut helm).unwrap();
-        assert!(
-            told.contains("goals/plums.md is in the World: commit"),
-            "{told}"
-        );
+        assert!(told.contains("goals/plums.md is in the World"), "{told}");
         assert!(d.join("world/goals/plums.md").exists());
     }
 

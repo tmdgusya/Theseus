@@ -144,12 +144,12 @@ impl Context {
         Arc::new(move || {
             let mut out = vec![
                 match ctx.orders.autonomy.mode() {
-                    Mode::Ask => "Theseus asks before each task goes to a crew (mode ask)",
+                    Mode::Ask => "work you offer waits for their pick; Theseus asks before any planned task goes to a crew (mode ask)",
                     Mode::Pilot => {
-                        "tasks that serve an agreed goal go to a crew without asking; Theseus asks about any other (mode pilot)"
+                        "work you offer waits for their pick; planned tasks that serve an agreed goal go to a crew without asking, any other after a question (mode pilot)"
                     }
                     Mode::Auto => {
-                        "ready tasks go to a crew without asking, and Theseus sets goals for them itself (mode auto)"
+                        "work you offer waits for their pick; planned tasks go to a crew without asking, and Theseus sets goals for them itself (mode auto)"
                     }
                     Mode::Yolo => {
                         "ready tasks go to a crew without asking, and a task Theseus offers now starts by itself (mode yolo); a card with an action still waits for their pick"
@@ -159,7 +159,7 @@ impl Context {
             ];
             if let Some(on) = ctx.dreams() {
                 out.push(format!(
-                    "looking back over finished work while the sovereign is away (dreaming) is {}",
+                    "looking back over finished work while the user is away (dreaming) is {}",
                     if on { "on" } else { "off" }
                 ));
             }

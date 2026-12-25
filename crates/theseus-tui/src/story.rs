@@ -310,11 +310,13 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
             ));
         }
     }
-    let count = |fns: &str| -> i64 {
-        let sql =
-            format!("SELECT count(*) FROM journal WHERE {of} AND state = 'done' AND fn IN ({fns})");
+    let count = |calls: &str| -> i64 {
+        let sql = format!("SELECT count(*) FROM journal WHERE {of} AND state = 'done' AND {calls}");
         conn.query_row(&sql, [id], |r| r.get(0)).unwrap_or(0)
     };
+    const ERROR: &str = "coalesce(json_extract(result, '$.err.name'), '')";
+    let (writes, runs) = ("fn IN ('fs.write', 'fs.edit')", "fn = 'sh'");
+    let refused = format!("{ERROR} IN ('NotGranted', 'Denied')");
     let times = |n: i64, one: &str, many: &str| match n {
         0 => None,
         1 => Some(one.to_owned()),
@@ -322,17 +324,31 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
     };
     let did: Vec<String> = [
         times(
-            count("'fs.write', 'fs.edit'"),
+            count(&format!("{writes} AND json_type(result, '$.err') IS NULL")),
             "wrote to a file once",
             "wrote to files {} times",
         ),
-        times(count("'sh'"), "ran a command", "ran {} commands"),
+        // a command that failed was run all the same
+        times(
+            count(&format!("{runs} AND NOT {refused}")),
+            "ran a command",
+            "ran {} commands",
+        ),
     ]
     .into_iter()
     .flatten()
     .collect();
     if !did.is_empty() {
         out.push((CHANGED, format!("It {}", did.join(" and "))));
+    }
+    let kept_from: Vec<&str> = [(writes, "write to a file"), (runs, "run a command")]
+        .into_iter()
+        .filter(|(calls, _)| count(&format!("{calls} AND {refused}")) > 0)
+        .map(|(_, what)| what)
+        .collect();
+    if !kept_from.is_empty() {
+        let what = kept_from.join(" and to ");
+        out.push((THESEUS, format!("It tried to {what}, and was refused")));
     }
 }
 

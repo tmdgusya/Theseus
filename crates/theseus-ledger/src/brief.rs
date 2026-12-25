@@ -1,0 +1,113 @@
+//! What was agreed about a piece of work (`spec/Briefing.tla`): what the sovereign said, in their
+//! words, and what was added to it. It is written down with the Task and never changes.
+
+use rusqlite::{Connection, params};
+
+use crate::proposals::has_table;
+use crate::{Ledger, MessageId, Result, TaskId};
+
+/// Words of the sovereign, and the message they are from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quoted {
+    pub words: String,
+    pub message: MessageId,
+}
+
+/// What a Task is offered with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Brief {
+    pub said: Vec<Quoted>,
+    /// By Theseus; for a part, by the crew that split it off.
+    pub added: Vec<String>,
+}
+
+/// What holds for a Task: its own brief, or that of the work it tries again or is part of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Agreed {
+    /// What the card of the work showed.
+    pub brief: Brief,
+    /// What the crews added that split this part off, the first one's first.
+    pub planned: Vec<String>,
+}
+
+/// A message of the sovereign that a brief may quote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spoken {
+    pub message: MessageId,
+    pub text: String,
+}
+
+/// In the transaction that makes `task`.
+pub(crate) fn write_brief(tx: &Connection, task: TaskId, brief: &Brief) -> Result<()> {
+    let said = brief.said.iter().map(|q| (&q.words, Some(q.message.0)));
+    let added = brief.added.iter().map(|words| (words, None));
+    for (n, (words, said_in)) in said.chain(added).enumerate() {
+        tx.execute(
+            "INSERT INTO brief_lines (task_id, number, words, said_in) VALUES (?1, ?2, ?3, ?4)",
+            params![task.0, n as i64 + 1, words, said_in],
+        )?;
+    }
+    Ok(())
+}
+
+/// Briefing.tla `Agreed` and `Planned`. Nothing on a ledger older than briefs.
+pub fn agreed(conn: &Connection, task: TaskId) -> Result<Agreed> {
+    let mut out = Agreed::default();
+    if !has_table(conn, "brief_lines")? {
+        return Ok(out);
+    }
+    // `up` is 1 for a Task that a crew split off: what is written there is the crew's.
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE line (id, depth) AS (
+           SELECT ?1, 0
+           UNION ALL
+           SELECT coalesce((SELECT of FROM tries WHERE task_id = l.id), t.parent), l.depth + 1
+           FROM line l JOIN tasks t ON t.id = l.id
+           WHERE EXISTS (SELECT 1 FROM tries WHERE task_id = l.id)
+              OR (t.parent IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM conversations WHERE task_id = t.parent)))
+         SELECT b.words, b.said_in, t.parent IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM conversations WHERE task_id = t.parent)
+         FROM line l JOIN tasks t ON t.id = l.id JOIN brief_lines b ON b.task_id = l.id
+         ORDER BY l.depth DESC, b.number",
+    )?;
+    let rows = stmt.query_map([task.0], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<i64>>(1)?,
+            r.get::<_, bool>(2)?,
+        ))
+    })?;
+    for row in rows {
+        match row? {
+            (words, Some(m), _) => out.brief.said.push(Quoted {
+                words,
+                message: MessageId(m),
+            }),
+            (words, None, false) => out.brief.added.push(words),
+            (words, None, true) => out.planned.push(words),
+        }
+    }
+    Ok(out)
+}
+
+impl Ledger {
+    /// [`agreed`].
+    pub fn agreed(&self, task: TaskId) -> Result<Agreed> {
+        agreed(&self.conn, task)
+    }
+
+    /// What the sovereign said in `conversation`, oldest first.
+    pub fn spoken(&self, conversation: TaskId) -> Result<Vec<Spoken>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, text FROM talk WHERE conversation = ?1 AND kind = 'said' ORDER BY id",
+        )?;
+        let rows = stmt.query_map([conversation.0], |r| {
+            Ok(Spoken {
+                message: MessageId(r.get(0)?),
+                text: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}

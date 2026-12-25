@@ -4,8 +4,9 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    Attachment, MessageId, ModeChangeId, PetitionId, ProposalId, Ref, RunId, TalkKind, TaskId,
-    TaskStatus, newly_left_out, newly_sent_again, pictures_of, pictures_offered, pictures_shown,
+    Attachment, Brief, MessageId, ModeChangeId, PetitionId, ProposalId, Ref, RunId, TalkKind,
+    TaskId, TaskStatus, agreed, newly_left_out, newly_sent_again, pictures_of, pictures_offered,
+    pictures_shown,
 };
 
 use theseus_pictures::LATER;
@@ -98,6 +99,8 @@ pub struct Offer {
     pub follows: Option<String>,
     /// While it is not done: what its crew said when it came back.
     pub said: Option<String>,
+    /// What was agreed about it. Its crew is told these lines.
+    pub brief: Brief,
     /// The pictures its crew is shown, and those it is not, a line each.
     pub pictures: Vec<String>,
 }
@@ -601,6 +604,7 @@ fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
         by_order: r.get(8)?,
         follows: r.get(9)?,
         said: None,
+        brief: Brief::default(),
         pictures: Vec::new(),
     })
 }
@@ -611,6 +615,7 @@ fn works(conn: &Connection, with: &str, which: &str, of: i64) -> rusqlite::Resul
     let mut works = collect(conn, &sql, params![of], offer_row)?;
     for work in &mut works {
         work.pictures = pictures_with(conn, work.task);
+        work.brief = agreed(conn, work.task).map(|a| a.brief).unwrap_or_default();
         if work.status == TaskStatus::Active {
             work.said = report(conn, work.task.0)?;
         }

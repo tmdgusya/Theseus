@@ -148,7 +148,7 @@ impl Tui {
     fn title_of(&self, key: DeckKey) -> String {
         match key {
             DeckKey::Work(t) => (self.snap.task(t)).map_or_else(String::new, |t| t.title.clone()),
-            DeckKey::Talk => "Talking with you".into(),
+            DeckKey::Talk => reader::TALK.into(),
             DeckKey::Dreams => "☾ Dreams".into(),
             _ => "Outside any work".into(),
         }

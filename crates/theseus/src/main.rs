@@ -5,6 +5,7 @@ mod connect;
 mod fonts;
 mod helm;
 mod keep;
+mod literals;
 mod logbook;
 mod pictures;
 mod print;
@@ -1043,7 +1044,9 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Tui(args) => {
             let connector = connect::Connector::new(args.models.catalog.as_deref());
             let ship = ship(args.models.catalog.clone());
-            let autonomy = autonomy::Standing::open(args.autonomy, &config)?;
+            let limits = budget::Limits::read(&config).map_err(config::mend)?;
+            let autonomy =
+                autonomy::Standing::open(args.autonomy, &config).map_err(config::mend)?;
             autonomy.record(&cli.db)?;
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             // Before there is a World there is nothing to keep; the bridge takes the keeper's
@@ -1066,7 +1069,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 },
                 connector,
             )
-            .limits(budget::Limits::read(&config))
+            .limits(Ok(limits))
             .with_fonts(fonts::Machine::this())
             .keep(ship, keeping)
             .take_up();

@@ -8,6 +8,8 @@ use theseus_host::ledger::{
 };
 
 use super::*;
+use crate::budget;
+use crate::config::Config;
 
 /// A script that sleeps in a grandchild the first time and is done the second. The process it
 /// waits for is in the file `pid`.
@@ -391,6 +393,88 @@ fn budget_and_crew_answer_before_anything_is_started_and_write_nothing() {
     assert!(!d.join("ledger.db").exists(), "looking creates no ledger");
 }
 
+/// Whichever was changed last holds: what was picked here, or the configuration.
+#[test]
+fn the_limit_of_a_day_is_picked_here_and_outlives_the_bridge() {
+    let dir = world(&[("theseus", &plays("voice.json"))]);
+    let d = dir.path();
+    let offer = "return await bridge.offer({ do: 'budget.day', with: 2 });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offer] }, { "text": "Pick it." }]),
+    );
+    let config = Config::alone(d.join("config.toml"));
+    let write = |tokens: u64| {
+        let text = format!("[budget]\ndaily = {{ tokens = {tokens} }}\n");
+        std::fs::write(&config.path, text).unwrap();
+    };
+    write(9_000);
+    let mut helm = helm(d, None, Mode::Yolo).limits(Limits::read(&config));
+    helm.submit("dont spend more than 2 dollars a day").unwrap();
+    quiet(&helm);
+    let l = ledger(d);
+    budget::apply(&l, &config).unwrap();
+    let day = || l.budgets().unwrap().daily;
+    assert_eq!(
+        (day().cost, day().tokens),
+        (None, Some(9_000)),
+        "yolo picks nothing"
+    );
+    let card = card(&l);
+    assert_eq!(card.options[0].says, "Spend at most $2.00 a day");
+    helm.choose(card.id, Some(0)).unwrap();
+    assert_eq!((day().cost, day().tokens), (Some(2.0), Some(9_000)));
+    assert_eq!(helm.moot("/budget day 2").unwrap(), "it is so already");
+    let said = helm.submit("/budget").unwrap();
+    assert!(
+        said.contains("a day: 9,000 tokens or $2.00\n") && said.contains("You set the limit"),
+        "{said}"
+    );
+    // the next start reads the same configuration again
+    budget::apply(&l, &config).unwrap();
+    assert_eq!(day().cost, Some(2.0));
+    write(5_000);
+    budget::apply(&l, &config).unwrap();
+    assert_eq!((day().cost, day().tokens), (None, Some(5_000)));
+    helm.submit("/budget day $3.5").unwrap();
+    assert_eq!(day().cost, Some(3.5));
+    helm.submit("/budget day none").unwrap();
+    assert_eq!((day().cost, day().tokens), (None, Some(5_000)));
+    for line in ["/budget day lots", "/budget day -1", "/budget day 0"] {
+        assert!(helm.submit(line).is_err(), "{line}");
+    }
+}
+
+/// In a talk a word of the title sends nobody: without a role the work goes to the one who builds.
+#[test]
+fn offered_work_goes_to_the_builder_unless_it_names_a_role() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("shipwright", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = "await thread.propose({ title: 'A report of each kind', brief: { said: ['the report'] } });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offer] }, { "text": "Here." }]),
+    );
+    turns(
+        d,
+        "crew.json",
+        json!([{ "run": ["report({ status: 'done', summary: 'x' });"] }]),
+    );
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("the report. and dont ask so much jeez")
+        .unwrap();
+    quiet(&helm);
+    helm.decide(TaskId(2), true).unwrap();
+    quiet(&helm);
+    let l = ledger(d);
+    assert_eq!(l.runs_of(TaskId(2)).unwrap()[0].role, "shipwright");
+}
+
 /// Conversation.tla NoStartAfterStop, Dispatch.tla NoSailAfterStop with a standing order in force:
 /// the sovereign picks "Stop it" on a card, and neither yolo nor a dispatch starts it again.
 #[test]
@@ -599,7 +683,7 @@ fn split(d: &Path, n: usize) {
         };
         let orders = Orders {
             role: Some("crew".into()),
-            after: Vec::new(),
+            ..Orders::default()
         };
         l.create_task_with(&task, &orders).unwrap()
     };
