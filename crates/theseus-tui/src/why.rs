@@ -19,6 +19,7 @@ use theseus_genesis::Rules;
 use crate::acts;
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
 use crate::when::{clock, moment};
+use crate::worlds::{Past, Stood, Worlds, since};
 use crate::{story, talk};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,10 +54,11 @@ pub struct Line {
 
 /// The chain for one citation: its story, when it has one, then the records. Without a ledger
 /// connection only the citation itself is known.
-pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Line> {
+pub(crate) fn chain(conn: Option<&Connection>, worlds: Worlds<'_>, cite: &Cite) -> Vec<Line> {
     let mut w = Why {
         conn,
-        bundle,
+        bundle: worlds.now,
+        worlds: Some(worlds),
         seen: BTreeSet::new(),
         out: Vec::new(),
     };
@@ -68,7 +70,7 @@ pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Lin
             format!("{cite} — the records cannot be read"),
         ),
         Some(conn) => {
-            for (glyph, text) in story::story(conn, bundle, cite) {
+            for (glyph, text) in story::story(conn, worlds, cite) {
                 w.push(0, Mark::Told(glyph), "", text);
             }
             if !w.out.is_empty() {
@@ -86,6 +88,7 @@ pub fn concept(bundle: &Bundle, rules: &Rules, id: &str) -> Vec<Line> {
     let mut w = Why {
         conn: None,
         bundle,
+        worlds: None,
         seen: BTreeSet::new(),
         out: Vec::new(),
     };
@@ -137,6 +140,8 @@ pub(crate) fn called(bundle: &Bundle, c: &Concept) -> String {
 struct Why<'a> {
     conn: Option<&'a Connection>,
     bundle: &'a Bundle,
+    /// The World as it was, for what is told of the past.
+    worlds: Option<Worlds<'a>>,
     /// Records already unfolded, so a shared ancestor appears once.
     seen: BTreeSet<String>,
     out: Vec<Line>,
@@ -531,7 +536,27 @@ impl Why<'_> {
                 self.push(depth, Mark::Field, "started", said);
             }
         }
-        self.thread(&t.serves, Some("serves"), depth);
+        let stood = self.worlds.map(|worlds| worlds.of(self.conn, t.id));
+        match stood {
+            Some(Stood::Then(Past::World(then))) => {
+                self.thread_in(&then, &t.serves, Some("serves"), depth);
+                let title = then.read(&t.serves).map(title);
+                let since = title.and_then(|title| since(self.bundle, &t.serves, title));
+                if let Some(since) = since {
+                    self.push(depth, Mark::Field, "since", since);
+                }
+            }
+            Some(Stood::Then(Past::Reading)) => {
+                let text = format!("serves {}", t.serves);
+                self.push(depth, Mark::Hop, "", text);
+            }
+            Some(Stood::Then(Past::Lost)) => {
+                self.thread(&t.serves, Some("serves"), depth);
+                let by = "by today's names: git no longer has that commit";
+                self.push(depth, Mark::Field, "names", by);
+            }
+            Some(Stood::Now) | None => self.thread(&t.serves, Some("serves"), depth),
+        }
     }
 
     /// Where a Task came from, by its records: the message, the call that offered it, and what
@@ -598,7 +623,10 @@ impl Why<'_> {
     /// The Canon path from `start` to the Vision, or exactly where it fails to get there. With
     /// `rel`, `start` itself is the first knot, reached by `rel`.
     fn thread(&mut self, start: &str, rel: Option<&'static str>, depth: u16) {
-        let bundle = self.bundle;
+        self.thread_in(self.bundle, start, rel, depth);
+    }
+
+    fn thread_in(&mut self, bundle: &Bundle, start: &str, rel: Option<&'static str>, depth: u16) {
         let Some(first) = bundle.read(start) else {
             if crate::model::before_a_world(bundle, start) {
                 return self.push(depth, Mark::Hop, "", "there is no goal yet");

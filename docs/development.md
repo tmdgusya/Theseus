@@ -67,7 +67,7 @@ The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or g
 
 - `spec/check.sh` model-checks 23 models of the protocols, and the 4 `*Trace.tla` modules with their sample traces.
 - The four trace checks run the real `theseus` binary through scenarios with a crash injected at every event, export what happened as traces, and have TLC replay each trace with the spec's own actions. Every check also keeps a list of known gaps that TLC must keep rejecting. All four lists are empty now. The logbook, loop and dispatch checks each found real bugs, and those bugs are fixed. See [`spec/README.md`](../spec/README.md) for what each one catches.
-- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 43,140 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 34,110 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
 - CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
 
 ## Pictures
@@ -103,7 +103,7 @@ The design documents live in [`world/`](../world/index.md). The directory is an 
 
 ## Key decisions
 
-- **Canon = OKF bundle + git.** Markdown that people and agents read together is the source of truth. The git history is the record of the ship's plank replacements.
+- **Canon = OKF bundle + git.** Markdown that people and agents read together is the source of truth. The git history is the record of the ship's plank replacements. What is told of the past takes its names from there too (`History::name` and `History::world` in `theseus-canon`), never from the page as it reads today.
 - **Ledger = SQLite.** Fast-changing Task, run, journal and spend state stays out of the Canon. It also has what the user decided about a page. A rule holds by that record and not by what its page says (`Rules` in `theseus-genesis`), because whoever can write a file can write a signature too.
 - **Index = derived data.** Graph edges, full-text search and embeddings can be rebuilt from the Canon at any time. Not built yet.
 - **The formal spec is the foundation.** Core protocols are written in TLA+ first, checked with TLC, then implemented. Charter articles are invariants of the spec.

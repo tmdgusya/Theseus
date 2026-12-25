@@ -562,6 +562,7 @@ impl Helm {
             None if self.is_blank() => self.first_goal(Event::Begun {
                 goal: goal.into(),
                 offer,
+                project: None,
             }),
             _ => Err("this project has its first goal already; /goal adds another".into()),
         }
@@ -590,16 +591,17 @@ impl Helm {
         if let Some(why) = self.elsewhere() {
             return Err(why);
         }
+        let asks = theseus_genesis::asks(words) == theseus_genesis::Asks::Yes;
         match self.genesis() {
             Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
             None if self.is_blank() && self.talks() => self.say(words, None),
             // a question is not a goal, and must not become one
-            None if self.is_blank() && words.ends_with(['?', '？']) && !self.can_answer() => Ok(
+            None if self.is_blank() && asks && !self.can_answer() => Ok(
                 "I take a goal, ask what I need to know, and send a crew to work on it. \
                     Tell me one thing you want done, and we start there."
                     .into(),
             ),
-            None if self.is_blank() && !words.ends_with(['?', '？']) => self.begin(words, None),
+            None if self.is_blank() && !asks => self.begin(words, None),
             _ => self.say(words, None),
         }
     }
@@ -614,6 +616,7 @@ impl Helm {
             None if self.is_blank() => self.first_goal(Event::Begun {
                 goal: goal.into(),
                 offer: None,
+                project: None,
             }),
             _ => {
                 let order = self.order(goal);
@@ -636,6 +639,7 @@ impl Helm {
             None if self.is_blank() => self.first_goal(Event::Begun {
                 goal: words.into(),
                 offer: None,
+                project: None,
             }),
             _ => {
                 self.moor()?;
@@ -1325,7 +1329,7 @@ impl Bridge for Helm {
         left_out.collect()
     }
 
-    fn first_goal(&mut self, event: Event) -> Reply {
+    fn first_goal(&mut self, mut event: Event) -> Reply {
         self.heard();
         // only the sovereign's own events come from the bridge
         if matches!(event, Event::Launched { .. } | Event::Yielded) {
@@ -1335,7 +1339,8 @@ impl Bridge for Helm {
         if matches!(event, Event::Begun { .. } | Event::Agreed { .. }) {
             place::berth(&self.ctx.world)?;
         }
-        if let Event::Begun { goal, .. } = &event {
+        if let Event::Begun { goal, project, .. } = &mut event {
+            *project = Some(place::name(&self.ctx.world));
             self.fonts_read(goal);
         }
         // The questions need no model. The agreement sends a crew, so it waits for one.
@@ -2074,7 +2079,7 @@ mod tests {
         let run = l.runs_of(talk).unwrap().pop().unwrap();
         let seen = l.session(run.id).unwrap()[0].body.to_string();
         assert!(
-            seen.contains("is being settled") && seen.contains("Who will use it first?"),
+            seen.contains("is being settled") && seen.contains("Who is it for?"),
             "{seen}"
         );
 
@@ -4128,7 +4133,7 @@ mod tests {
         bridge.until("Is this your first goal?");
         bridge.press(KeyCode::Down);
         bridge.press(KeyCode::Enter);
-        for question in ["Who will use it first?", "What gets better", "which wins"] {
+        for question in ["Who is it for?", "What gets better", "What must it keep to"] {
             bridge.until(question);
             bridge.press(KeyCode::Up); // the last choice: Start over
             bridge.press(KeyCode::Up); // Skip

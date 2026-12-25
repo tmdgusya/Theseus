@@ -553,10 +553,17 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         ))?;
     }
     if has_table(&tx, "task_deps")? {
+        // what waited for an offer waits for the one that took its place
+        let waits = match has_table(&tx, "replaced_offers")? {
+            true => "task_waits",
+            false => "task_deps",
+        };
         let after = collect(
             &tx,
-            "SELECT d.task_id, d.after FROM task_deps d JOIN tasks t ON t.id = d.task_id
-             WHERE t.status = 'proposed' ORDER BY d.after",
+            &format!(
+                "SELECT d.task_id, d.after FROM {waits} d JOIN tasks t ON t.id = d.task_id
+             WHERE t.status = 'proposed' ORDER BY d.after"
+            ),
             [],
             |r| Ok((TaskId(r.get(0)?), TaskId(r.get(1)?))),
         )?;

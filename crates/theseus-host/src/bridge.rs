@@ -425,9 +425,16 @@ pub static ANSWER: Wants = Wants {
                 "the answer must be words of theirs, copied from their last message".into(),
             );
         }
+        // unlike a choice of the question's own, what the work makes of these is open
+        let own = |o: &String| o.to_lowercase() == answer.to_lowercase();
+        let note = (!p.options.is_empty() && !p.options.iter().any(own)).then(|| {
+            "These words are none of its choices. The work gets them as they are. An answer stays."
+                .into()
+        });
         Ok(Arg {
             called: format!("“{answer}” to “{}”", p.question),
             typed: line,
+            note,
             ..Arg::default()
         })
     },
@@ -583,7 +590,7 @@ pub static ACTIONS: &[Action] = &[
         name: "answer",
         wants: Some(&ANSWER),
         line: "/answer {}",
-        button: "Send it",
+        button: "Answer with this",
         says: "Answer {}",
         note: "The work that asked goes on with it. An answer stays as it is.",
         look: false,
@@ -1116,7 +1123,7 @@ mod tests {
             assert!(a.line.starts_with('/'), "{n}");
             assert_eq!(a.line.contains("{}"), a.wants.is_some(), "{n}");
             assert!(a.wants.is_some() || !a.says.contains("{}"), "{n}");
-            assert!(a.button.chars().count() <= 15, "{n}: a long button");
+            assert!(a.button.chars().count() <= 16, "{n}: a long button");
             // the words are for people who never read the docs
             let words = format!("{} {} {}", a.button, a.says, a.note).to_lowercase();
             for jargon in [

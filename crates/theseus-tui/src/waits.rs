@@ -54,7 +54,7 @@ impl Tui {
                 Standing::Left => return Some(("▒", self.why_left(task))),
             },
             TaskStatus::Done => ("░", "done"),
-            TaskStatus::Replaced => ("░", "replaced"),
+            TaskStatus::Replaced => return None,
             _ if self.snap.stopped(task) => ("·", "stopped"),
             TaskStatus::Partial => ("░", "done in part"),
             TaskStatus::Blocked => ("✗", "blocked"),

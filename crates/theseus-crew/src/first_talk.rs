@@ -121,13 +121,17 @@ fn being_settled(g: &Genesis) -> String {
     let mut out = format!("their first goal is being settled: \"{}\"", g.goal);
     for q in Line::QUESTIONS {
         if let Some(said) = g.answer(q).text() {
-            out.push_str(&format!(". \"{}\": \"{said}\"", q.question()));
+            let holds = match g.is_wide(q) {
+                true => "for everything done here",
+                false => "for this goal only",
+            };
+            out.push_str(&format!(". \"{}\": \"{said}\" ({holds})", g.question(q)));
         }
     }
     let open = match (g.stage, g.asking()) {
         (_, Some(q)) => format!(
             "on their screen \"{}\" is open; they answer it there, or skip it",
-            q.question()
+            g.question(q)
         ),
         (Stage::Card, _) => {
             "on their screen is a card with these lines, which they agree to or change there".into()

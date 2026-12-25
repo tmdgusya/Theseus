@@ -12,17 +12,21 @@
 //!   the World say now.
 //! - [`Ship`]: the World on disk and the ledger's Tasks, as [`carry_out`] writes them.
 
+mod asks;
 mod decided;
 pub mod machine;
 pub mod place;
 mod ship;
 mod store;
 
+pub use asks::{Asks, asks};
 pub use decided::{Decisions, HeldRule, Loose, Rules, Stands};
 pub use machine::{
     Answer, Event, Found, Genesis, Line, Plank, Refusal, Stage, Step, World, next, planks,
 };
-pub use ship::{Decided, FIRST_GOAL, Pen, STARTER, Ship, UNDECIDED, decided, identify};
+pub use ship::{
+    Decided, FIRST_GOAL, Pen, STARTER, Ship, UNDECIDED, decided, for_goal, identify, pages,
+};
 pub use store::{Store, recall};
 
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +49,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Carries out an agreement from wherever it stands: Genesis.tla's `Write`, `Vouch`,
+/// Carries out an agreement from wherever it stands: Genesis.tla's `Write`,
 /// `CreateTask`, `Launch` and `Yield`, one at a time, until Genesis is over. The caller holds the
 /// pen ([`Ship::pen`]). Stopping between any two steps loses nothing: the next call looks at
 /// what is there and goes on. `before` sees each step first and may stop the work, as a crash
@@ -64,8 +68,8 @@ pub fn carry_out(
         };
         before(step)?;
         match step {
-            Step::Write(p) => world.write(&g, p)?,
-            Step::Vouch(p) => world.vouch(p)?,
+            Step::Write => world.write(&g)?,
+            Step::Vouch(p) => world.vouch(&g, p)?,
             Step::CreateTask => {
                 world.create_task(&g)?;
             }

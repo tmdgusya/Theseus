@@ -868,6 +868,7 @@ impl Tui {
     /// Takes what git's threads have read.
     fn hear_git(&mut self) {
         let (news, pages) = self.git.heard();
+        self.git.ask();
         self.dirty |= news || !pages.is_empty();
         for read in pages {
             self.page_read(read);
@@ -929,7 +930,7 @@ impl Tui {
                     self.console.asides.clear();
                     self.first_goal = self.first_goal.take().filter(|f| !f.g.is_over());
                     if let Some(f) = &mut self.first_goal {
-                        f.since = 0;
+                        f.afresh();
                     }
                     self.chat = ChatScroll::default();
                 }
@@ -1097,7 +1098,8 @@ impl Tui {
         self.opening = None;
         if let Some(wiped) = self.console.wiped.take() {
             match k.code {
-                KeyCode::Up if !self.typing() => {
+                // where ↑ chooses, it does only that
+                KeyCode::Up if !self.typing() && self.goal_choices().is_empty() => {
                     self.console.line = Typed::new(wiped);
                     return true;
                 }
@@ -1757,6 +1759,7 @@ impl Tui {
     fn box_key(&mut self, k: KeyEvent) {
         let listed = self.commands().len();
         let home = self.at_home();
+        let chooses = !self.goal_choices().is_empty();
         if self.tag_key(k.code) {
             return;
         }
@@ -1766,8 +1769,13 @@ impl Tui {
             KeyCode::Esc => {
                 let wiped = std::mem::take(&mut c.line).text;
                 if !wiped.trim().is_empty() {
-                    c.wiped = Some(wiped);
-                    self.notice = Some(("cleared · ↑ brings it back".into(), false));
+                    let way = if chooses {
+                        ""
+                    } else {
+                        " · ↑ brings it back"
+                    };
+                    c.wiped = (!chooses).then_some(wiped);
+                    self.notice = Some((format!("cleared{way}"), false));
                 }
             }
             KeyCode::Enter => self.submit(),

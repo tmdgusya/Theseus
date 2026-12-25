@@ -6,6 +6,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use theseus_crew::briefing::briefing;
+use theseus_genesis::{Event, Line, Store};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::*;
 
@@ -286,4 +287,69 @@ fn a_briefing_has_one_order_and_a_limit() {
     );
     let size = told.chars().count();
     assert!(size < theseus_host::MAX_BRIEF + 5_000, "{size}");
+}
+
+/// What was said about one goal reaches the crews that work for it, by whatever goal under it, and
+/// no other crew.
+#[test]
+fn what_holds_for_one_goal_is_told_to_no_other_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        let path = dir.path().join("world").join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let store = Store::open(&dir.path().join("l.db")).unwrap();
+    let say = |e: Event| store.append(&e).unwrap();
+    say(Event::Begun {
+        goal: "An apology".into(),
+        offer: None,
+        project: Some("cafe".into()),
+    });
+    let said = ["a guest", "She comes back", "no *discount*"];
+    for (question, text) in Line::QUESTIONS.into_iter().zip(said) {
+        let text = Some(text.to_owned());
+        say(Event::Answered { question, text });
+    }
+    for (page, text) in theseus_genesis::pages(&say(Event::Agreed { card: 1 })) {
+        write(page.as_str(), &text);
+    }
+    let goal = |title: &str, up: &str, more: &str| {
+        format!(
+            "---\ntype: Goal\ntitle: {title}\nstatus: stable\ntheseus:\n  relations:\n    - {{rel: serves, to: {up}}}\n---\n\n{title}\n{more}"
+        )
+    };
+    write("goals/part.md", &goal("A draft", "first-goal.md", ""));
+    write("goals/notice.md", &goal("A notice", "../world.md", ""));
+    let l = Ledger::open(&dir.path().join("l.db")).unwrap();
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    let told = |serves: &str| {
+        let work = NewTask {
+            serves: serves.into(),
+            ..task(talk)
+        };
+        let id = l.create_task(&work).unwrap();
+        let world = Bundle::load(dir.path().join("world")).unwrap();
+        briefing(&l, &l.task(id).unwrap(), Some(&world), &[]).unwrap()
+    };
+    let lines = "The person said about the goal this serves:\n- Who it is for: a guest\n- What to keep to: no *discount*\n";
+    for serves in ["goals/first-goal.md", "goals/part.md"] {
+        let told = told(serves);
+        assert!(told.contains(lines), "{told}");
+        assert!(told.contains("What it is for: She comes back"), "{told}");
+    }
+    let other = told("goals/notice.md");
+    assert!(!other.contains("discount"), "{other}");
+    assert!(other.contains("What it is for: She comes back"), "{other}");
+
+    // what a hand wrote on the page since is not told as the person's
+    let more = "\nWho it is for: everybody\n";
+    write(
+        "goals/first-goal.md",
+        &goal("An apology", "../world.md", more),
+    );
+    let told = told("goals/part.md");
+    assert!(!told.contains("The person said about the goal"), "{told}");
+    let lines = "so tell nobody that they did:\n- Who it is for: everybody\n";
+    assert!(told.contains(lines), "{told}");
 }

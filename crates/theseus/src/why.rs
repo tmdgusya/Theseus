@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use theseus_crew::Failure;
 use theseus_host::bridge::OFFER;
-use theseus_host::canon::{ALL_WORK, Canon, ThreadEnd};
+use theseus_host::canon::{ALL_WORK, Canon, History, Status, ThreadEnd};
 use theseus_host::ledger::{
     ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task, TaskId,
     WordId, held,
@@ -652,7 +652,9 @@ impl Why<'_> {
             }
             self.field(depth, "subtasks", lines.join("\n"));
         }
-        self.thread(depth, &task.serves, world);
+        let told_at = self.ledger.held_to(task.id).map_err(err)?;
+        let told_at = told_at.and_then(|held| held.commit);
+        self.thread(depth, &task.serves, world, told_at.as_deref());
         if let Some(parent) = task.parent {
             let p = self.ledger.task(parent).map_err(err)?;
             match task.created_by {
@@ -682,8 +684,9 @@ impl Why<'_> {
         ))
     }
 
-    /// The Canon path from `serves` up to the Vision, or exactly where it fails to get there.
-    fn thread(&mut self, depth: usize, serves: &str, world: &Path) {
+    /// The Canon path from `serves` up to the Vision, or exactly where it fails to get there: as the
+    /// World stood when the crew was told, at `told_at`. What became of `serves` since is said too.
+    fn thread(&mut self, depth: usize, serves: &str, world: &Path, told_at: Option<&str>) {
         if Ship::is_blank(world) {
             let msg = format!("{serves} — there is no goal yet, and no World");
             return self.field(depth, "serves", msg);
@@ -703,7 +706,26 @@ impl Why<'_> {
                 return;
             }
         };
-        let bundle = canon.bundle();
+        let now = canon.bundle();
+        let then = told_at.map(|commit| History::new(world).world(commit));
+        let bundle = match &then {
+            Some(Ok(then)) => then,
+            _ => now,
+        };
+        let since = match (&then, bundle.read(serves), now.read(serves)) {
+            (None, ..) | (_, None, _) => None,
+            (Some(Err(e)), ..) => Some(format!("told by today's names: {e}")),
+            (_, _, None) => Some("it is gone since".into()),
+            (_, _, Some(c)) if c.status == Some(Status::Deprecated) => {
+                Some("it was dropped since".into())
+            }
+            (_, Some(was), Some(c)) => (was.title != c.title).then(|| {
+                format!(
+                    "it is called {:?} now",
+                    c.title.as_deref().unwrap_or(serves)
+                )
+            }),
+        };
         let Some(goal) = bundle.read(serves) else {
             let msg = format!(
                 "{serves} — not a concept in {}: the thread is broken at its first knot",
@@ -747,6 +769,9 @@ impl Why<'_> {
             ),
         };
         self.field(depth, "serves", format!("{serves} {title:?} ({kind})"));
+        if let Some(since) = since {
+            self.field(depth, "since", since);
+        }
         self.field(depth, "thread", format!("{path}\n{verdict}"));
     }
 }

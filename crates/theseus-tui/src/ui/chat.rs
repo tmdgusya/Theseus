@@ -172,6 +172,11 @@ impl Said {
         }
     }
 
+    /// It begins what the sovereign said.
+    fn is_theirs(&self) -> bool {
+        self.knot.content == "●"
+    }
+
     pub(super) fn line(&self) -> Line<'static> {
         match &self.line {
             Words::Line(line) => line.clone(),
@@ -650,7 +655,15 @@ impl Tui {
             self.cast_off = None;
         }
         let mut rows = self.said(usize::from(col.width.saturating_sub(4)), s);
-        let open = self.first_goal_rows(usize::from(col.width.saturating_sub(4)), s);
+        let w = usize::from(col.width.saturating_sub(4));
+        // what was said last and the card under it, if there is room for both
+        let newest = rows.iter().rposition(|r| r.is_theirs()).unwrap_or(0);
+        let was = self.unfold_card();
+        let mut open = self.first_goal_rows(w, s);
+        let room = usize::from(top - body.y);
+        if self.fold_card(was, rows.len() - newest + open.len() <= room) {
+            open = self.first_goal_rows(w, s);
+        }
         let sky = if gone < 1.0 {
             0
         } else {
@@ -831,15 +844,17 @@ impl Tui {
     /// on a bare stretch of thread, which joins it to the box.
     fn said(&self, w: usize, s: Sty) -> Vec<Said> {
         let mut out = Vec::new();
-        let mut goal = self.first_goal.as_ref().map(|f| (f.since, f.after));
+        let told_goal = self.first_goal.as_ref().map_or(&[][..], |f| &f.told);
+        let mut pieces = told_goal.iter().peekable();
         let asides = &self.console.asides;
         let mut told = 0;
         let mut aside = |out: &mut Vec<Said>, before: i64| {
             loop {
                 // the first goal, where it was talked over
-                if goal.is_some_and(|(since, after)| since == told && after < before) {
-                    goal = None;
-                    out.extend(self.first_goal_told(w, s));
+                while let Some((piece, ..)) = pieces.next_if(|(_, since, after)| {
+                    *after < before && (*since <= told || asides.len() <= told)
+                }) {
+                    out.extend(self.first_goal_told(*piece, w, s));
                 }
                 let Some(a) = asides.get(told).filter(|a| a.after < before) else {
                     break;
@@ -1126,10 +1141,7 @@ impl Tui {
             _ => span("◆", s.dim),
         };
         self.block(out, knot, &o.title, s.bold, w, s);
-        let goal = self
-            .bundle
-            .read(&o.serves)
-            .map_or(o.serves.as_str(), why::title);
+        let goal = self.called_at(&o.serves, o.told_at.as_deref());
         let mut about = format!("serves {goal}");
         if let Some(role) = &o.role {
             about.push_str(&format!(" · for the {role}"));
@@ -1372,7 +1384,11 @@ impl Tui {
                 (format!(" Talk it over: {} ", self.change_name(p)), s.bold)
             }
             Prompt::Reject(p) => (format!(" ⚑ Why not: {} ", self.change_name(p)), s.red),
-            Prompt::Change(line) => (format!(" {} ", line.question()), s.bold),
+            Prompt::Change(line) => {
+                let asked = self.first_goal.as_ref().map(|f| f.g.question(line));
+                let asked = asked.unwrap_or_else(|| line.question());
+                (format!(" {asked} "), s.bold)
+            }
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log
