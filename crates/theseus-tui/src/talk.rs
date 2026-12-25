@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use theseus_ledger::{MessageId, PetitionId, TalkKind, TaskId, TaskStatus};
 
-use crate::reader::{collect, has_table, json, parse};
+use crate::reader::{collect, has_table, json, named_in, parse};
 
 /// Lines of the log shown: the newest. Older ones stay in the ledger.
 const LINES: usize = 200;
@@ -37,6 +37,8 @@ pub enum What {
         task: TaskId,
         title: String,
         status: TaskStatus,
+        /// The sovereign stopped it before it was finished.
+        stopped: bool,
         report: Option<String>,
     },
 }
@@ -65,20 +67,24 @@ pub struct Offer {
     pub put_off: bool,
     /// Scripts its crew has run.
     pub steps: usize,
+    /// The sovereign stopped it.
+    pub stopped: bool,
 }
 
 impl Conversation {
     /// Offers the sovereign has not started, newest first.
     pub fn open_offers(&self) -> impl Iterator<Item = &Offer> {
-        self.lines
-            .iter()
+        self.offers()
             .rev()
-            .filter_map(|l| match &l.what {
-                What::Said { offers, .. } => Some(offers.iter().rev()),
-                What::Ended { .. } => None,
-            })
-            .flatten()
             .filter(|o| o.status == TaskStatus::Proposed)
+    }
+
+    /// Every offer, in the order they stand in the conversation.
+    pub fn offers(&self) -> impl DoubleEndedIterator<Item = &Offer> {
+        self.lines.iter().flat_map(|l| match &l.what {
+            What::Said { offers, .. } => offers.as_slice(),
+            What::Ended { .. } => &[],
+        })
     }
 
     pub fn last(&self) -> i64 {
@@ -161,9 +167,14 @@ pub fn message_of(conn: &Connection, run: i64) -> Option<(MessageId, String)> {
 }
 
 fn ended(conn: &Connection, task: i64, status: TaskStatus) -> rusqlite::Result<What> {
-    let title = conn.query_row("SELECT title FROM tasks WHERE id = ?1", [task], |r| {
-        r.get(0)
-    })?;
+    let (title, stopped): (_, bool) = conn.query_row(
+        &format!(
+            "SELECT title, {} FROM tasks WHERE id = ?1",
+            named_in(conn, "stops")?
+        ),
+        [task],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     let stop: Option<Option<String>> = conn
         .query_row(
             "SELECT stop FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
@@ -176,6 +187,7 @@ fn ended(conn: &Connection, task: i64, status: TaskStatus) -> rusqlite::Result<W
         task: TaskId(task),
         title,
         status,
+        stopped: stopped && status == TaskStatus::Failed,
         report: stop.and_then(|s| {
             s.pointer("/value/report/summary")
                 .and_then(Value::as_str)
@@ -267,12 +279,14 @@ fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
     collect(
         conn,
         &format!(
-            "{RUNS} SELECT t.id, t.title, t.serves, t.role, t.status,
-               EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
-               (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id WHERE r.task_id = t.id)
-             FROM tasks t WHERE t.created_by_execution IN (
+            "{RUNS} SELECT id, title, serves, role, status,
+               EXISTS (SELECT 1 FROM talk WHERE offer = tasks.id AND kind = 'not_yet'),
+               (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id WHERE r.task_id = tasks.id),
+               {}
+             FROM tasks WHERE created_by_execution IN (
                SELECT execution_id FROM run_calls WHERE run_id IN (SELECT id FROM line))
-             ORDER BY t.id"
+             ORDER BY id",
+            named_in(conn, "stops")?
         ),
         params![first],
         |r| {
@@ -285,6 +299,7 @@ fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
                 put_off: status == TaskStatus::Proposed && r.get::<_, bool>(5)?,
                 status,
                 steps: r.get::<_, i64>(6)?.max(0) as usize,
+                stopped: r.get(7)?,
             })
         },
     )

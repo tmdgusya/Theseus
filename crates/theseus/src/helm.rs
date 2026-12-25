@@ -9,10 +9,14 @@
 //! connections, as a crew does under the dispatcher. The TUI sees it through the ledger it polls,
 //! and hears how it ended through [`Bridge::news`].
 //!
+//! A stop is written to the ledger and its crew hears of it there. Work a process left in the
+//! middle goes on when a bridge opens, unless it was stopped.
+//!
 //! The bridge keeps the ship when no other process does ([`Keeping`]): the keeper hears that the
 //! sovereign is aboard whenever they say something here, and that they stepped away after
 //! [`AWAY`] of silence; crews ask it before they sail; `/dream now|off|on` is `theseus dream`.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -27,7 +31,9 @@ use theseus_crew::talk::{self, Talker};
 use theseus_crew::{CancellationToken, CrewEvent, DispatchOptions, Observer, Order, Setup, Signal};
 use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store};
-use theseus_host::ledger::{Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId};
+use theseus_host::ledger::{
+    Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId, TaskStatus,
+};
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{Bridge, Heard, Hidden, Job, Reply, Roster, Speaking};
@@ -51,6 +57,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/start ", "Start a task Theseus offered, such as task/4"),
     ("/later ", "Not yet: leave an offered task for later"),
     ("/stop", "Stop the answer Theseus is giving"),
+    ("/stop ", "Stop a task that is at work, such as task/4"),
     ("/new", "Begin a new conversation"),
     ("/dispatch", "Send crews to the tasks that are ready"),
     (
@@ -131,6 +138,8 @@ struct Context {
     /// How background work ended, oldest first, until the Console hears it.
     news: Arc<Mutex<Vec<Reply>>>,
     voice: Arc<Mutex<Voice>>,
+    /// Tasks being stopped from here: the stop says how they ended, not the voyage it cuts short.
+    stopping: Arc<Mutex<BTreeSet<TaskId>>>,
 }
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
@@ -142,7 +151,10 @@ enum Said<'a> {
     Goal(&'a str),
     /// `/start` and `/later` (`false`).
     Decide(TaskId, bool),
-    Stop,
+    /// `/stop`: the answer being given.
+    Hush,
+    /// `/stop task/4`: that Task alone.
+    Stop(TaskId),
     New,
     Dispatch,
     /// `/genesis`: carry out the agreement on the first goal.
@@ -165,13 +177,14 @@ impl Said<'_> {
             return Said::Goal(goal);
         }
         match command.split_whitespace().collect::<Vec<_>>().as_slice() {
-            [verb @ ("start" | "later"), task] => {
+            [verb @ ("start" | "later" | "stop"), task] => {
                 match task.strip_prefix("task/").unwrap_or(task).parse() {
+                    Ok(n) if *verb == "stop" => Said::Stop(TaskId(n)),
                     Ok(n) => Said::Decide(TaskId(n), *verb == "start"),
                     Err(_) => Said::Unknown(line),
                 }
             }
-            ["stop"] => Said::Stop,
+            ["stop"] => Said::Hush,
             ["new"] => Said::New,
             ["dispatch"] => Said::Dispatch,
             ["genesis"] => Said::FirstGoal,
@@ -197,6 +210,8 @@ enum Voyage {
     Sail(TaskId),
     /// An execution outside any run whose petition was answered, run again over its journal.
     Rerun(ExecutionId),
+    /// A Task the sovereign stopped: its crew is waited for, and what it left open ended.
+    Stop(TaskId),
     /// `theseus dispatch`.
     Dispatch,
     /// The agreement on the first goal: the World written, its first Task created and sailed.
@@ -257,6 +272,7 @@ impl Helm {
                 orders,
                 news: Arc::default(),
                 voice: Arc::default(),
+                stopping: Arc::default(),
             },
             flight: Arc::new(Mutex::new(Flight::Ashore)),
             aboard: Arc::default(),
@@ -413,7 +429,7 @@ impl Helm {
     }
 
     /// How many threads are still at work. Quitting stops them where they stand, as a crash
-    /// would; `theseus resume` takes them up.
+    /// would; the next bridge on this ledger goes on with them ([`Helm::go_on`]).
     pub fn aboard(&self) -> Arc<AtomicUsize> {
         self.aboard.clone()
     }
@@ -428,6 +444,7 @@ impl Helm {
             Voyage::Offer(_) => String::new(),
             Voyage::Sail(task) => format!("{task} sails on"),
             Voyage::Rerun(id) => format!("{id} runs on"),
+            Voyage::Stop(task) => format!("stopping {task}"),
             Voyage::FirstGoal => String::new(),
             Voyage::Dispatch => {
                 let mut flight = lock(&self.flight);
@@ -510,11 +527,13 @@ impl Helm {
     }
 
     /// Takes up what an earlier process left: an agreement on the first goal, messages without an
-    /// answer, and work the sovereign started that no crew took up.
+    /// answer, work the sovereign started that no crew took up, and work that was interrupted.
     pub fn take_up(self) -> Helm {
         if !self.ctx.setup.db.exists() {
             return self;
         }
+        // before any crew sets out from here, so that only what was left is found
+        let gone_on = self.go_on();
         if self.ctx.first_goal_waits().unwrap_or(false) {
             self.go(Voyage::FirstGoal);
         }
@@ -535,11 +554,70 @@ impl Helm {
             if waits {
                 self.answer_waiting();
             }
-            for task in ashore {
+            for task in ashore.into_iter().filter(|t| !gone_on.contains(t)) {
                 self.go(Voyage::Offer(task));
             }
         }
         self
+    }
+
+    /// Goes on with the work a process left in the middle, and sees what was stopped there to its
+    /// end. Work a crew is at in another process stays with it. Returns the Tasks it found.
+    fn go_on(&self) -> Vec<TaskId> {
+        let setup = &self.ctx.setup;
+        let left = theseus_crew::put_stopped_ashore(setup)
+            .and_then(|()| theseus_crew::interrupted(setup))
+            .map_err(text)
+            .and_then(|left| Ok((self.ctx.ledger()?, left)));
+        let (ledger, left) = match left {
+            Ok(left) => left,
+            Err(e) => {
+                self.ctx.tell(Err(e));
+                return Vec::new();
+            }
+        };
+        let mut found = Vec::new();
+        let mut dispatch = false;
+        for work in left {
+            let (task, title) = (work.task, work.title);
+            found.push(task);
+            if let Some(why) = work.cannot {
+                let said = format!("{task} {title:?} was interrupted and cannot go on yet: {why}");
+                self.ctx.tell(Err(said));
+                continue;
+            }
+            self.ctx.tell(Ok(format!(
+                "{task} {title:?} was interrupted; it goes on from where it stopped"
+            )));
+            // The dispatcher owns the Tasks it sent out, and goes on with the swarm.
+            match ledger.dispatches(task) {
+                Ok(d) if d.is_empty() => {
+                    self.go(Voyage::Sail(task));
+                }
+                Ok(_) => dispatch = true,
+                Err(e) => self.ctx.tell(Err(text(e))),
+            }
+        }
+        if dispatch {
+            self.go(Voyage::Dispatch);
+        }
+        found
+    }
+
+    /// The Tasks being worked on, as an answer to a `/stop` that names none.
+    fn nothing_to_hush(&self) -> Result<String, String> {
+        let ledger = self.ctx.ledger()?;
+        let mut at_work = Vec::new();
+        for t in ledger.tasks(TaskStatus::Active).map_err(text)? {
+            if theseus_crew::is_manned(&self.ctx.setup, t.id).map_err(text)? {
+                at_work.push(format!("/stop {} stops {:?}", t.id, t.title));
+            }
+        }
+        let quiet = "Theseus is not answering anything now";
+        Ok(match at_work.is_empty() {
+            true => quiet.into(),
+            false => format!("{quiet}. {}", at_work.join("; ")),
+        })
     }
 
     fn order(&self, goal: &str) -> Order {
@@ -633,8 +711,11 @@ impl Context {
         })
     }
 
+    /// `task` never set sail, and may.
     fn unworked(&self, task: TaskId) -> Result<bool, String> {
-        Ok(self.ledger()?.runs_of(task).map_err(text)?.is_empty())
+        let ledger = self.ledger()?;
+        Ok(ledger.runs_of(task).map_err(text)?.is_empty()
+            && !ledger.is_stopped(task).map_err(text)?)
     }
 
     /// Writes what was agreed and sails its Task, from wherever a crash left it. Holding the pen
@@ -676,7 +757,39 @@ impl Context {
             o.model.as_deref(),
         ))?
         .map_err(|e| format!("{task} did not set sail: {e}; /genesis tries again"))?;
-        ended(&self.ledger()?, task, &exit)
+        self.ended(task, &exit)
+    }
+
+    /// How a Task's last run ended, in a line: an error when `theseus run` would exit failing. The
+    /// conversation it was offered in shows the end of it already.
+    fn ended(&self, task: TaskId, exit: &Exit) -> Reply {
+        let ledger = self.ledger()?;
+        if lock(&self.stopping).contains(&task) {
+            return Ok(String::new());
+        }
+        let title = ledger.task(task).map(|t| t.title).unwrap_or_default();
+        if matches!(exit, Exit::Ended(_)) && self.told(&ledger, task)? {
+            return Ok(String::new());
+        }
+        let how = match exit {
+            Exit::Suspended { call } => match print::waiting(&ledger, task, call) {
+                Some(p) => format!("waits for the Captain: {} asks {:?}", p.id, p.question),
+                None => print::ending(exit),
+            },
+            Exit::Ended(_) => print::ending(exit),
+        };
+        let said = format!("{task} {title:?}: {how}");
+        if exit_code(exit) == ExitCode::SUCCESS {
+            Ok(said)
+        } else {
+            Err(said)
+        }
+    }
+
+    /// `task` was offered in the conversation on screen, which shows how it ends.
+    fn told(&self, ledger: &Ledger, task: TaskId) -> Result<bool, String> {
+        let parent = ledger.task(task).map_err(text)?.parent;
+        Ok(parent.is_some() && parent == ledger.conversation().map_err(text)?)
     }
 
     fn ledger(&self) -> Result<Ledger, String> {
@@ -768,13 +881,13 @@ impl Voyage {
                 let goal = order.goal.clone();
                 let (task, exit) = block_on(theseus_crew::start(&ctx.setup, &ctx.world, order))?
                     .map_err(|e| format!("{goal:?} did not set sail: {e}"))?;
-                ended(&ctx.ledger()?, task, &exit)
+                ctx.ended(task, &exit)
             }
             Voyage::Offer(task) => {
                 let model = ctx.orders.model.as_deref();
                 let exit = block_on(talk::sail_offer(&ctx.setup, &ctx.world, task, model))?
                     .map_err(|e| format!("{task} did not set sail: {e}"))?;
-                ended(&ctx.ledger()?, task, &exit)
+                ctx.ended(task, &exit)
             }
             Voyage::Sail(task) => {
                 let exit = block_on(theseus_crew::sail(&ctx.setup, task))?
@@ -782,7 +895,20 @@ impl Voyage {
                 let ledger = ctx.ledger()?;
                 theseus_crew::settle(&ctx.setup, &ledger, task)
                     .map_err(|e| format!("{task}: {e}"))?;
-                ended(&ledger, task, &exit)
+                ctx.ended(task, &exit)
+            }
+            Voyage::Stop(task) => {
+                let ashore = theseus_crew::put_ashore(&ctx.setup, task);
+                let ledger = ctx.ledger()?;
+                let told = ctx.told(&ledger, task)?;
+                let t = ledger.task(task).map_err(text)?;
+                ashore.map_err(|e| format!("{task} is stopped, but not seen to its end: {e}"))?;
+                Ok(match (told, t.status) {
+                    (true, _) => String::new(),
+                    // it was done before the stop reached it
+                    (_, TaskStatus::Done) => format!("{task} {:?} was done already", t.title),
+                    _ => format!("{task} {:?} stopped; what it had done stays", t.title),
+                })
             }
             Voyage::Rerun(id) => match ctx.engine()?.run(id).map_err(|e| format!("{id}: {e}"))? {
                 RunOutcome::Done { .. } => Ok(format!("{id} ran to its end")),
@@ -815,34 +941,6 @@ impl Voyage {
                 Err(said)
             }
         }
-    }
-}
-
-/// How a Task's last run ended, in a line: an error when `theseus run` would exit failing. The
-/// conversation it was offered in shows the end of it already.
-fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
-    let (title, parent) = ledger
-        .task(task)
-        .map(|t| (t.title, t.parent))
-        .unwrap_or_default();
-    if matches!(exit, Exit::Ended(_))
-        && parent.is_some()
-        && parent == ledger.conversation().map_err(text)?
-    {
-        return Ok(String::new());
-    }
-    let how = match exit {
-        Exit::Suspended { call } => match print::waiting(ledger, task, call) {
-            Some(p) => format!("waits for the Captain: {} asks {:?}", p.id, p.question),
-            None => print::ending(exit),
-        },
-        Exit::Ended(_) => print::ending(exit),
-    };
-    let said = format!("{task} {title:?}: {how}");
-    if exit_code(exit) == ExitCode::SUCCESS {
-        Ok(said)
-    } else {
-        Err(said)
     }
 }
 
@@ -879,8 +977,9 @@ impl Bridge for Helm {
             Said::FirstGoal => Ok(self.go(Voyage::FirstGoal)),
             Said::Words(words) => self.words(words),
             Said::Decide(task, start) => self.decide(task, start),
-            Said::Stop if self.hush() => Ok(String::new()),
-            Said::Stop => Err("Theseus is not answering anything now".into()),
+            Said::Hush if self.hush() => Ok(String::new()),
+            Said::Hush => Err(self.nothing_to_hush()?),
+            Said::Stop(task) => self.stop(task),
             Said::New => talk::open(&self.ctx.setup, &self.ctx.world)
                 .map(|_| String::new())
                 .map_err(text),
@@ -953,6 +1052,18 @@ impl Bridge for Helm {
             ctx.ledger()?.decide_offer(offer, false).map_err(text)?;
         }
         Ok(String::new())
+    }
+
+    /// Written down here and now, so that it holds however the bridge is left; the crew, wherever
+    /// it is, is waited for on a thread.
+    fn stop(&mut self, task: TaskId) -> Reply {
+        self.heard();
+        let ctx = &self.ctx;
+        theseus_crew::stop(&ctx.setup, task).map_err(text)?;
+        lock(&ctx.stopping).insert(task);
+        let told = ctx.told(&ctx.ledger()?, task)?;
+        let said = self.go(Voyage::Stop(task));
+        Ok(if told { String::new() } else { said })
     }
 
     fn speaking(&self) -> Option<Speaking> {
@@ -1048,6 +1159,10 @@ impl Bridge for Helm {
 
     fn set_alias(&mut self, alias: &str, model: &str) -> Reply {
         let mut said = self.desk.set_alias(alias, model)?;
+        // what waited for a model to go on
+        if self.ctx.setup.db.exists() {
+            self.go_on();
+        }
         if alias == "deep" && matches!(self.keeper, Some((_, Keeping::Here(_)))) {
             // The keeper chose what it thinks with when it started.
             said.push_str("; dreams use it from the next start");
@@ -1067,7 +1182,7 @@ mod tests {
     use ratatui::crossterm::event::KeyCode;
     use serde_json::json;
     use theseus_ai::Keyring;
-    use theseus_host::ledger::{CAPTAIN, DispatchDecision, Ref, Status, TaskStatus};
+    use theseus_host::ledger::{CAPTAIN, DispatchDecision, NewRun, NewTask, PlankSet, Ref, Status};
 
     use theseus_tui::{Tui, TuiOptions};
 
@@ -1557,6 +1672,134 @@ mod tests {
         let fresh = l.conversation().unwrap().unwrap();
         assert_ne!(fresh, talk);
         assert!(l.talk(fresh).unwrap().is_empty());
+    }
+
+    /// A script line that waits until `file` is there.
+    fn waits_for(file: &Path) -> String {
+        let file = file.display();
+        format!("await sh('while [ ! -e {file} ]; do sleep 0.05; done', {{ timeout: 60000 }});")
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(Instant::now() < deadline, "not in 60s: {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn one_task_is_stopped_and_the_other_comes_home() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let code = format!(
+            "const {{ title }} = await thread.task();\nawait fs.write(`{at}/${{title}}.begun`, '');\n{}\nreport({{ status: 'done', summary: 'home' }});",
+            waits_for(&d.join("go")),
+            at = d.display()
+        );
+        let model = turns(d, "crew.json", json!([{ "run": [code] }]));
+        let mut helm = helm(d, Some(model), Autonomy::L1);
+        assert!(helm.submit("/stop").is_err(), "nothing was started here");
+        assert!(helm.submit("/stop task/1").is_err(), "no such Task");
+        helm.submit("/task one").unwrap();
+        until("one is at work", || d.join("one.begun").exists());
+        helm.submit("/task two").unwrap();
+        until("two is at work", || d.join("two.begun").exists());
+        let which = helm.submit("/stop").unwrap_err();
+        assert!(which.contains("/stop task/1 stops \"one\""), "{which}");
+        assert!(which.contains("/stop task/2 stops \"two\""), "{which}");
+
+        assert_eq!(helm.submit("/stop task/1").unwrap(), "stopping task/1");
+        let l = ledger(d);
+        until("one is stopped", || {
+            l.task(TaskId(1)).unwrap().status == TaskStatus::Failed
+        });
+        until("its crew is back", || helm.at_sea() == 1);
+        // said once, by the stop; the voyage it cut short has nothing to add
+        let said: Vec<Reply> = helm
+            .news()
+            .into_iter()
+            .filter(|n| n != &Ok(String::new()))
+            .collect();
+        assert_eq!(
+            said,
+            [Ok("task/1 \"one\" stopped; what it had done stays".into())]
+        );
+        assert_eq!(l.task(TaskId(2)).unwrap().status, TaskStatus::Active);
+        assert!(helm.submit("/stop task/1").is_err(), "it is stopped");
+        write(d, "go", "");
+        let home = news(&mut helm).unwrap();
+        assert!(
+            home.contains("task/2 \"two\"") && home.contains("reported done"),
+            "{home}"
+        );
+    }
+
+    /// What a process that died left: a Task in the middle of its work, one the sovereign had
+    /// stopped, and one that waits for their answer. Opening the bridge goes on with the first
+    /// alone.
+    #[test]
+    fn opening_the_bridge_goes_on_with_what_was_interrupted_and_not_with_what_was_stopped() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let code = format!(
+            "const {{ title }} = await thread.task();\nif (title === 'asks') await petition.ask({{ question: 'Now?' }});\nawait sh(`echo once >> {}/${{title}}.log`);\nreport({{ status: 'done', summary: 'home' }});",
+            d.display()
+        );
+        let model = turns(d, "crew.json", json!([{ "run": [code] }]));
+        let l = ledger(d);
+        for title in ["left", "stopped"] {
+            // where a crash right after its first run was opened leaves a Task
+            let task = l
+                .create_task(&NewTask {
+                    title: title.into(),
+                    serves: "world.md".into(),
+                    status: TaskStatus::Active,
+                    parent: None,
+                    created_by: None,
+                })
+                .unwrap();
+            let run = NewRun {
+                task,
+                origin: Origin::Waking,
+                role: "crew".into(),
+                model: model.clone(),
+                plank_set: PlankSet::default(),
+                world: Some(d.join("world").display().to_string()),
+            };
+            l.create_run(&run).unwrap();
+        }
+        l.stop_task(TaskId(2)).unwrap();
+        let mut first = helm(d, Some(model.clone()), Autonomy::L1);
+        first.submit("/task asks").unwrap();
+        news(&mut first).unwrap();
+        drop(first);
+
+        let mut helm = helm(d, Some(model), Autonomy::L1).take_up();
+        quiet(&helm);
+        let mut said = helm.news();
+        said.retain(|n| n != &Ok(String::new()));
+        assert_eq!(said.len(), 2, "{said:?}");
+        let begun = said[0].as_ref().unwrap();
+        assert_eq!(
+            begun,
+            "task/1 \"left\" was interrupted; it goes on from where it stopped"
+        );
+        assert!(
+            said[1].as_ref().unwrap().contains("reported done"),
+            "{said:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("left.log")).unwrap(),
+            "once\n"
+        );
+        assert_eq!(l.runs_of(TaskId(1)).unwrap().len(), 1, "the same run");
+        assert!(!d.join("stopped.log").exists());
+        assert_eq!(l.task(TaskId(2)).unwrap().status, TaskStatus::Failed);
+        assert_eq!(l.open_petitions().unwrap().len(), 1, "it still asks");
+        assert!(helm.answer_petition(PetitionId(1), "yes").is_ok());
+        quiet(&helm);
+        assert_eq!(l.task(TaskId(3)).unwrap().status, TaskStatus::Done);
     }
 
     #[test]

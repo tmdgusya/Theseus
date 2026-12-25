@@ -693,3 +693,71 @@ fn concurrent_writers_each_get_their_turn() {
         assert_eq!(l.session(run).unwrap().len(), 40);
     }
 }
+
+#[test]
+fn a_stop_is_final_and_only_work_under_way_can_be_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let l = Ledger::open(&path).unwrap();
+    let new = |status| NewTask {
+        title: "Sort".into(),
+        serves: "world.md".into(),
+        status,
+        parent: None,
+        created_by: None,
+    };
+    let run = |task| NewRun {
+        task,
+        origin: Origin::Waking,
+        role: "crew".into(),
+        model: "deep".into(),
+        plank_set: PlankSet::default(),
+        world: None,
+    };
+    let proposed = l.create_task(&new(TaskStatus::Proposed)).unwrap();
+    assert!(l.stop_task(proposed).is_err(), "it has not started");
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    assert!(l.stop_task(talk).is_err(), "a conversation is no work");
+    assert!(l.stop_task(TaskId(99)).is_err());
+
+    let task = l.create_task(&new(TaskStatus::Active)).unwrap();
+    let r = l.create_run(&run(task)).unwrap();
+    let ask = l
+        .create_call_execution(
+            r,
+            "c1",
+            &NewExecution {
+                run_id: None,
+                code: "1".into(),
+                origin: Origin::Waking,
+                plank_set: PlankSet::default(),
+                role: "crew".into(),
+                model: None,
+            },
+        )
+        .unwrap();
+    let petition = l.park(ask, 1, "Which way?", None).unwrap();
+    assert_eq!(l.open_petitions().unwrap().len(), 1);
+    assert!(!l.is_stopped(task).unwrap());
+    l.stop_task(task).unwrap();
+    l.stop_task(task).unwrap();
+    assert!(l.is_stopped(task).unwrap());
+    let error = l.create_run(&run(task)).unwrap_err().to_string();
+    assert!(error.contains("the sovereign stopped this Task"), "{error}");
+
+    // What it had asked waits for nobody once its script is ended.
+    l.fail_unfinished(r, &serde_json::json!({ "status": "failed" }))
+        .unwrap();
+    assert_eq!(l.execution(ask).unwrap().status, Status::Failed);
+    assert!(l.open_petitions().unwrap().is_empty());
+    assert!(
+        l.answer(petition, "left", &serde_json::Value::Null)
+            .is_err()
+    );
+    assert_eq!(l.petition(petition).unwrap().answer, None);
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for sql in ["DELETE FROM stops", "UPDATE stops SET task_id = 1"] {
+        assert!(conn.execute_batch(sql).is_err(), "{sql}");
+    }
+}

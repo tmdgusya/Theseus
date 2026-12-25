@@ -27,6 +27,7 @@ use theseus_night::Rigging;
 use crate::dispatch::closed_voyage;
 use crate::model::{Resolved, canonical_spec, resolve};
 use crate::role::{Crew, Role, VOICE};
+use crate::stop::{Lookout, Manned, end_stopped};
 use crate::{CrewEvent, Failure, Setup, Signal, Unreachable, fail, talk};
 
 /// What every crew member is told, whatever its role.
@@ -224,7 +225,8 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
             },
         )
         .map_err(fail)?;
-    let exit = sail_planned(setup, task, Some(&plan)).await?;
+    let manned = Manned::take(setup, task)?;
+    let exit = sail_planned(setup, task, Some(&plan), &manned).await?;
     settle(setup, &ledger, task)?;
     Ok((task, exit))
 }
@@ -242,8 +244,9 @@ pub async fn begin(
         std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))?;
     let canon = open_world(&world)?;
     let plan = plan(setup, &canon, world, role, model)?;
+    let manned = Manned::take(setup, task)?;
     let _berth = setup.depart()?;
-    let exit = sail_planned(setup, task, Some(&plan)).await?;
+    let exit = sail_planned(setup, task, Some(&plan), &manned).await?;
     settle(setup, &ledger, task)?;
     Ok(exit)
 }
@@ -272,20 +275,27 @@ fn plan(
 
 /// Works `task` from where its ledger record stands: drives its open run, or retries its last run
 /// on the next model of the chain when that run ended by a provider failure. Returns when an
-/// attempt ends any other way, the chain runs out, or the run waits on the sovereign. The Task's
-/// status is not touched; [`settle`] does that.
+/// attempt ends any other way, the chain runs out, the run waits on the sovereign, or they stop
+/// the Task. Refused while another crew is at it. The Task's status is not touched; [`settle`]
+/// does that.
 pub async fn sail(setup: &Setup, task: TaskId) -> Result<Exit, Failure> {
+    let manned = Manned::take(setup, task)?;
     let _berth = setup.depart()?;
-    sail_planned(setup, task, None).await
+    sail_planned(setup, task, None, &manned).await
 }
 
+/// `_manned`: whoever sails a Task is the only one at it.
 pub(crate) async fn sail_planned(
     setup: &Setup,
     task: TaskId,
     first: Option<&Plan>,
+    _manned: &Manned,
 ) -> Result<Exit, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     loop {
+        if ledger.is_stopped(task).map_err(fail)? {
+            return end_stopped(setup, &ledger, task);
+        }
         let runs = ledger.runs_of(task).map_err(fail)?;
         let run = match runs.last() {
             None => {
@@ -329,9 +339,32 @@ pub(crate) async fn sail_planned(
     }
 }
 
-/// `run` ended by a provider failure and its chain has a model left (`Dispatch.tla` `RetryLeft`).
+/// Why nothing could go on with `run` now: neither its model nor a fallback left to it can be
+/// called. A conversation finds that out before it takes a message up.
+pub(crate) fn unreachable(
+    setup: &Setup,
+    ledger: &Ledger,
+    run: &Run,
+) -> Result<Option<String>, Failure> {
+    if setup.reach.is_none() || ledger.is_conversation(run.task).map_err(fail)? {
+        return Ok(None);
+    }
+    let left = run.chain.iter().skip(retry_line(ledger, run)?.len());
+    let mut why = None;
+    for spec in std::iter::once(&run.model).chain(left) {
+        match reach(setup, spec) {
+            Ok(()) => return Ok(None),
+            Err(e) => why = why.or(Some(e.why)),
+        }
+    }
+    Ok(why)
+}
+
+/// `run` ended by a provider failure, its chain has a model left (`Dispatch.tla` `RetryLeft`), and
+/// the sovereign did not stop its Task.
 pub(crate) fn retry_due(ledger: &Ledger, run: &Run) -> Result<bool, Failure> {
     Ok(run.status != RunStatus::Running
+        && !ledger.is_stopped(run.task).map_err(fail)?
         && matches!(stop_of(run)?, StopReason::Error { .. })
         && run.chain.len() > retry_line(ledger, run)?.len())
 }
@@ -531,6 +564,11 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     };
     let crew = Crew::load(canon.as_ref().map(|c| c.bundle()))?;
     let role = crew.role(&run.role)?.clone();
+    // A run taken up again may find its model gone. It stays open until that is there again, rather
+    // than end by a failure it could have waited out.
+    if let Some(why) = unreachable(setup, &ledger, &run)? {
+        return Err(Failure(why));
+    }
     // Canned turns this run's own model already played; a retry's trunk was another model's.
     // A run that answers a message goes on from the conversation before it.
     let message = ledger.message_of(run_id).map_err(fail)?;
@@ -613,7 +651,13 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         None => run_id.to_string(),
     });
     let mut agent = Agent::new(resolved.client, resolved.model, config);
-    agent.cancel_with(setup.cancel.clone());
+    let cancel = setup.cancel.child_token();
+    agent.cancel_with(cancel.clone());
+    let _lookout = match &message {
+        Some(_) => None,
+        None => Some(Lookout::over(setup, task.id, cancel.clone())?),
+    };
+    engine.stopped = Box::new(move || cancel.is_cancelled());
     let observer = setup.observer.clone();
     agent.subscribe(move |event| observer(Signal::Loop { run: run_id, event }));
     agent.meter(LedgerMeter {
@@ -640,13 +684,14 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
 }
 
 /// The status a Task's own work earned: its last run's report, or `failed` for a run that ended
-/// without one. `None` while it has not earned one: no run ended yet, or the last ended by a
-/// provider failure with a model left to retry on (`Dispatch.tla` `HasOwn`). A Task the night
-/// tends (its runs are dreams, which end in a morning report, not a crew's) and a conversation
-/// earn none: they stand.
-fn own(ledger: &Ledger, task: TaskId) -> Result<Option<TaskStatus>, Failure> {
+/// without one and for a Task the sovereign stopped before it had a run. `None` while it has not
+/// earned one: no run ended yet, or the last ended by a provider failure with a model left to
+/// retry on (`Dispatch.tla` `HasOwn`). A Task the night tends (its runs are dreams, which end in a
+/// morning report, not a crew's) and a conversation earn none: they stand.
+pub(crate) fn own(ledger: &Ledger, task: TaskId) -> Result<Option<TaskStatus>, Failure> {
     let Some(last) = ledger.runs_of(task).map_err(fail)?.pop() else {
-        return Ok(None);
+        let stopped = ledger.is_stopped(task).map_err(fail)?;
+        return Ok(stopped.then_some(TaskStatus::Failed));
     };
     if ledger.is_conversation(task).map_err(fail)? {
         return Ok(None);
@@ -743,9 +788,9 @@ impl Meter for LedgerMeter {
 }
 
 /// A run's transcript, in the ledger's append-only `session_entries`.
-struct LedgerTranscript<'a> {
-    ledger: &'a Ledger,
-    run: RunId,
+pub(crate) struct LedgerTranscript<'a> {
+    pub ledger: &'a Ledger,
+    pub run: RunId,
 }
 
 impl Transcript for LedgerTranscript<'_> {

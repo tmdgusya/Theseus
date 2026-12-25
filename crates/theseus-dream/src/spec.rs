@@ -230,7 +230,7 @@ impl Vars {
                 n.user = false;
             }
             Action::CrewStart => {
-                if self.crew || !(self.pressure < k.pressure || self.off) {
+                if self.crew || !(self.user || self.pressure < k.pressure || self.off) {
                     return None;
                 }
                 n.crew = true;
@@ -350,4 +350,10 @@ pub fn no_swap_while_sailing(before: &Vars, after: &Vars) -> bool {
 pub fn wake_only_after_report(before: &Vars, after: &Vars) -> bool {
     !(before.mode == Mode::Dreaming && after.mode == Mode::Awake && !after.sailing())
         || before.phase == Some(Phase::Report)
+}
+
+/// `SleepBeforeAutonomy`, on one step: with nobody aboard, no Crew sails past a full pile of
+/// experience, unless dreaming is off.
+pub fn sleep_before_autonomy(before: &Vars, after: &Vars, k: &Constants) -> bool {
+    before.crew || !after.crew || before.user || before.pressure < k.pressure || before.off
 }

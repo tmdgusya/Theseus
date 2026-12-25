@@ -154,8 +154,8 @@ impl KeeperHandle {
         let _ = self.act(Utc::now(), Action::UserLeave);
     }
 
-    /// The Dispatcher asks before it launches a Crew. Refused when enough experience has piled
-    /// up: Theseus sleeps first. A dream in progress yields to the Crew.
+    /// Whoever launches a Crew asks first. Refused when enough experience has piled up and
+    /// nobody is aboard: Theseus sleeps first. A dream in progress yields to the Crew.
     pub fn crew_start(&self) -> Result<(), Refused> {
         self.act(Utc::now(), Action::CrewStart)
     }

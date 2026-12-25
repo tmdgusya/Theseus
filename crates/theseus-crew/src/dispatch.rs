@@ -23,7 +23,8 @@ use tokio::task::JoinSet;
 use crate::model::canonical_spec;
 use crate::role::{Crew, Rule};
 use crate::sail::{Link, Plan, links, open_world, retry_due, role_chain, sail_planned, usable};
-use crate::{CrewEvent, Failure, Setup, Signal, fail, settle};
+use crate::stop::{Manned, end_stopped};
+use crate::{CrewEvent, Failure, Setup, Signal, fail, put_stopped_ashore, settle};
 
 pub struct DispatchOptions {
     /// Crews at sea at once.
@@ -61,6 +62,7 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
         ledger: Ledger::open(&setup.db).map_err(fail)?,
         tally: Tally::default(),
     };
+    put_stopped_ashore(setup)?;
     // A process that died between settling a Task and settling its parent left the parent
     // behind; settling is idempotent, so settle every Task still in progress first.
     for t in d.ledger.tasks(TaskStatus::Active).map_err(fail)? {
@@ -74,6 +76,11 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
     let mut back: BTreeSet<TaskId> = BTreeSet::new();
     loop {
         for (task, role, plan) in d.ready(&sailing, &back)? {
+            // another process, or a crew sent out on its own, is at it
+            let Some(manned) = Manned::attempt(setup, task)? else {
+                back.insert(task);
+                continue;
+            };
             let berth = match setup.depart() {
                 Ok(berth) => berth,
                 Err(why) => {
@@ -92,6 +99,11 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
                     .await
                     .expect("the semaphore is never closed");
                 let crew = tokio::task::spawn_blocking(move || {
+                    // stopped while it waited for a permit: no crew sets out
+                    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+                    if ledger.is_stopped(task).map_err(fail)? {
+                        return end_stopped(&setup, &ledger, task);
+                    }
                     let crews = at_sea.fetch_add(1, Ordering::SeqCst) + 1;
                     setup.emit(CrewEvent::CrewStart {
                         task,
@@ -102,7 +114,9 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
                         .enable_all()
                         .build()
                         .map_err(fail)
-                        .and_then(|rt| rt.block_on(sail_planned(&setup, task, plan.as_ref())));
+                        .and_then(|rt| {
+                            rt.block_on(sail_planned(&setup, task, plan.as_ref(), &manned))
+                        });
                     let crews = at_sea.fetch_sub(1, Ordering::SeqCst) - 1;
                     if let Ok(exit) = &result {
                         setup.emit(CrewEvent::CrewEnd {
@@ -114,6 +128,7 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
                     }
                     drop(permit);
                     drop(berth);
+                    drop(manned);
                     result
                 })
                 .await;
@@ -276,7 +291,7 @@ impl Dispatcher<'_> {
             // Dispatched Tasks with work left: no run yet (the process stopped after deciding), an
             // open run, or a provider failure with models left in the chain.
             for t in self.ledger.tasks(TaskStatus::Active).map_err(fail)? {
-                if taken.contains(&t.id) {
+                if taken.contains(&t.id) || self.ledger.is_stopped(t.id).map_err(fail)? {
                     continue;
                 }
                 let Some(d) = self.last_decision(t.id)? else {
@@ -360,11 +375,14 @@ impl Dispatcher<'_> {
         if !deps.iter().all(|d| finished(d.status)) {
             return Ok(None);
         }
-        let undone: Vec<String> = deps
-            .iter()
-            .filter(|d| d.status != TaskStatus::Done)
-            .map(|d| format!("{} \"{}\", which ended {}", d.id, d.title, d.status))
-            .collect();
+        let mut undone = Vec::new();
+        for d in deps.iter().filter(|d| d.status != TaskStatus::Done) {
+            let how = match self.ledger.is_stopped(d.id).map_err(fail)? {
+                true => "was stopped".to_owned(),
+                false => format!("ended {}", d.status),
+            };
+            undone.push(format!("{} \"{}\", which {how}", d.id, d.title));
+        }
         if !undone.is_empty() {
             let reason = format!(
                 "it waits for {}, and will not be done",

@@ -5,4 +5,5 @@
 *.sqlite-shm
 *.sqlite.keeper
 *.sqlite.talk
+*.sqlite.crews/
 spec/states/

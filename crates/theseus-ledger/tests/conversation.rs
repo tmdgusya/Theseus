@@ -36,6 +36,7 @@ struct Spec {
     log: Vec<(TalkKind, usize)>,
     reply: Vec<Reply>,
     offer: [Offer; TASKS],
+    stopped: [bool; TASKS],
 }
 
 impl Spec {
@@ -56,6 +57,7 @@ enum Op {
     Start(usize),
     NotYet(usize),
     Sail(usize),
+    Stop(usize),
     End(usize),
     /// What a dispatcher would do to an offer: no action of the spec.
     Dispatch(usize),
@@ -171,6 +173,11 @@ impl Ship {
                 self.runs[t] = l.create_run(&run(task)).ok();
                 self.runs[t].is_some()
             }
+            Op::Stop(t) => {
+                // stopping twice is no step of the spec, and changes nothing in the ledger
+                self.tasks[t]
+                    .is_some_and(|task| !l.is_stopped(task).unwrap() && l.stop_task(task).is_ok())
+            }
             Op::End(t) => {
                 let (Some(task), Some(r)) = (self.tasks[t], self.runs[t]) else {
                     return self.tasks[t]
@@ -220,6 +227,9 @@ impl Ship {
                 .iter()
                 .map(|e| (e.kind, e.offer.map_or(0, of)))
                 .collect(),
+            stopped: self
+                .tasks
+                .map(|t| t.is_some_and(|task| self.l.is_stopped(task).unwrap())),
             offer: std::array::from_fn(|t| match self.tasks[t] {
                 None => Offer::None,
                 Some(task) => match self.l.task(task).unwrap().status {
@@ -270,13 +280,19 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
             n.log.push((kind, t + 1));
         }
         Op::Sail(t) => {
-            if s.offer[t] != Offer::Started {
+            if s.offer[t] != Offer::Started || s.stopped[t] {
                 return None;
             }
             n.offer[t] = Offer::Sailing;
         }
+        Op::Stop(t) => {
+            if !matches!(s.offer[t], Offer::Started | Offer::Sailing) || s.stopped[t] {
+                return None;
+            }
+            n.stopped[t] = true;
+        }
         Op::End(t) => {
-            if s.offer[t] != Offer::Sailing {
+            if s.offer[t] != Offer::Sailing && !(s.stopped[t] && s.offer[t] == Offer::Started) {
                 return None;
             }
             n.offer[t] = Offer::Ended;
@@ -304,11 +320,12 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
             log: Vec::new(),
             reply: Vec::new(),
             offer: [Offer::None; TASKS],
+            stopped: [false; TASKS],
         };
         for n in 0..STEPS_PER_EPISODE {
             let t = rng.below(TASKS);
             let i = rng.below(spec.reply.len() + 1);
-            let op = match rng.below(12) {
+            let op = match rng.below(13) {
                 0 => Op::Say,
                 // half the time the one the spec takes, or replies would hardly ever start
                 1 => Op::ReplyStart(i),
@@ -320,6 +337,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                 7 | 8 => Op::Sail(t),
                 9 => Op::End(t),
                 10 => Op::Dispatch(t),
+                11 => Op::Stop(t),
                 _ => Op::Crash,
             };
             let next = step(&spec, op);

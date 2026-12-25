@@ -19,12 +19,13 @@ pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
+    include_str!("schema_v6.sql"),
 ];
 
 #[derive(Debug)]
@@ -312,11 +313,13 @@ impl Ledger {
         Ok(answered)
     }
 
-    /// Petitions still waiting for the sovereign, oldest first.
+    /// Petitions still waiting for the sovereign, oldest first. One whose execution was stopped
+    /// waits for nobody.
     pub fn open_petitions(&self) -> Result<Vec<Petition>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
-             WHERE answer IS NULL ORDER BY id",
+            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at
+             FROM petitions p JOIN executions e ON e.id = p.execution_id
+             WHERE p.answer IS NULL AND e.status = 'parked' ORDER BY p.id",
         )?;
         let rows = stmt.query_map([], petition_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -587,6 +590,26 @@ impl Ledger {
         expect_one(n, || format!("no {id}"))
     }
 
+    /// The sovereign stops `id` (Dispatch.tla and Conversation.tla `Stop`): no run of it starts
+    /// any more, and whoever is at it now is to end it. Stopping it again changes nothing.
+    /// Refused for a Task that is not being worked on.
+    pub fn stop_task(&self, id: TaskId) -> Result<()> {
+        if self.is_stopped(id)? {
+            return Ok(());
+        }
+        self.conn
+            .execute("INSERT INTO stops (task_id) VALUES (?1)", [id.0])?;
+        Ok(())
+    }
+
+    pub fn is_stopped(&self, id: TaskId) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM stops WHERE task_id = ?1", [id.0], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
     // ── runs ────────────────────────────────────────────────────────────────────
 
     pub fn create_run(&self, r: &NewRun) -> Result<RunId> {
@@ -683,6 +706,19 @@ impl Ledger {
         )?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Ends the executions `run` left unfinished, running or parked, with `outcome`: the run was
+    /// stopped, so none of them is run again. What their journals hold stays.
+    pub fn fail_unfinished(&self, run: RunId, outcome: &Value) -> Result<()> {
+        self.conn.execute(
+            "UPDATE executions SET status = 'failed', outcome = ?2,
+                    ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE status IN ('running', 'parked')
+               AND id IN (SELECT execution_id FROM run_calls WHERE run_id = ?1)",
+            params![run.0, outcome.to_string()],
+        )?;
+        Ok(())
     }
 
     // ── transcript ──────────────────────────────────────────────────────────────

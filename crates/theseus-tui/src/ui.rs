@@ -735,7 +735,7 @@ impl Tui {
                     }
                     Node::Task(id) => match self.snap.task(*id) {
                         Some(t) => {
-                            let gs = if t.status == TaskStatus::Failed {
+                            let gs = if t.status == TaskStatus::Failed && !t.stopped {
                                 s.red
                             } else {
                                 s.base
@@ -835,7 +835,7 @@ impl Tui {
             .map_or(t.serves.as_str(), why::title);
         let mut out = vec![
             Line::from(span(t.title.clone(), s.bold)),
-            Line::from(span(format!("{} · serves {serves}", t.status), s.dim)),
+            Line::from(span(format!("{} · serves {serves}", t.stands()), s.dim)),
             Line::from(span(id.to_string(), s.dim)),
             Line::default(),
         ];
@@ -1504,6 +1504,9 @@ impl Tui {
                             word => word,
                         };
                         pairs(&[("↑↓", "move"), ("←→", "answer"), ("Enter", enter)])
+                    }
+                    Some(DeckKey::Exec(e)) if self.snap.stoppable(e).is_some() => {
+                        pairs(&[("↑↓", "move"), ("Enter", "stop its task")])
                     }
                     Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move")]),
                     None => Vec::new(),

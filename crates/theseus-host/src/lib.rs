@@ -29,6 +29,10 @@ pub use theseus_script as script;
 
 use registry::{Call, HostFn, Kind, lookup};
 
+/// The name of the error an execution ends with, and a call that was cut short throws, when the run
+/// was stopped. It is the sovereign's doing and no failure of the script's.
+pub const STOPPED: &str = "Stopped";
+
 /// What a journaled call produced. Stored in `journal.result` and replayed verbatim.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -183,6 +187,10 @@ pub struct Engine {
     /// Planks the caller stamps on every execution it starts (binary sha, model, role), beside
     /// the ones the engine stamps itself.
     pub planks: PlankSet,
+    /// Whether to stop the execution being run: it makes no further call, a command or a sleep it
+    /// waits on is cut short, and it ends as failed with [`STOPPED`]. Asked before every call and
+    /// while one waits, so it must be cheap; once it says so it must not take it back.
+    pub stopped: Box<dyn Fn() -> bool>,
     subscribers: Vec<Subscriber>,
 }
 
@@ -196,6 +204,7 @@ impl Engine {
             runtime: Box::new(QuickJs),
             canon: None,
             planks: PlankSet::default(),
+            stopped: Box::new(|| false),
             subscribers: Vec::new(),
         }
     }
@@ -269,6 +278,7 @@ impl Engine {
             canon: self.canon.as_deref(),
             policy: self.policy.as_ref(),
             grant: &self.grant,
+            stopped: self.stopped.as_ref(),
             subscribers: &mut self.subscribers,
             execution,
             seq: 0,
@@ -282,8 +292,13 @@ impl Engine {
             &self.limits,
         );
         let (stop, seq) = (pass.stop.take(), pass.seq);
+        let cut = matches!(stop, Some(Stop::Stopped));
         let finished = match stop {
             Some(Stop::Broken(e)) => return Err(e),
+            Some(Stop::Stopped) => RunOutcome::Failed {
+                error: effects::stopped("the run was stopped before the script ended"),
+                console: run.console,
+            },
             Some(Stop::Parked { petition, question }) => {
                 return Ok(RunOutcome::Parked { petition, question });
             }
@@ -312,8 +327,9 @@ impl Engine {
                 }
             },
         };
-        // Calls the journal holds beyond this pass's last one mean the code took another path.
-        if let Some(extra) = self.ledger.journal_entry(id, seq + 1)? {
+        // Calls the journal holds beyond this pass's last one mean the code took another path,
+        // unless the pass was cut short on its way back to them.
+        if !cut && let Some(extra) = self.ledger.journal_entry(id, seq + 1)? {
             let outcome = RunOutcome::Diverged {
                 seq: seq + 1,
                 expected: Some(extra.key),
@@ -392,6 +408,8 @@ enum Stop {
         question: String,
     },
     Diverged(RunOutcome),
+    /// [`Engine::stopped`] said so.
+    Stopped,
     /// The ledger failed: no effect may follow. The execution stays `running` for a later resume.
     Broken(theseus_ledger::Error),
 }
@@ -402,6 +420,7 @@ struct Pass<'e> {
     canon: Option<&'e Canon>,
     policy: &'e dyn Policy,
     grant: &'e Grant,
+    stopped: &'e dyn Fn() -> bool,
     subscribers: &'e mut Vec<Subscriber>,
     execution: Execution,
     seq: Seq,
@@ -410,6 +429,9 @@ struct Pass<'e> {
 
 impl Host for Pass<'_> {
     fn call(&mut self, name: &str, args: Value) -> Reply {
+        if self.stop.is_none() && (self.stopped)() {
+            self.stop = Some(Stop::Stopped);
+        }
         if self.stop.is_some() {
             return Reply::Halt;
         }
@@ -661,6 +683,7 @@ impl Pass<'_> {
             canon: self.canon,
             execution: &self.execution,
             seq,
+            stopped: self.stopped,
         };
         let result = match handler(&call, args) {
             Ok(v) => CallResult::Ok(v),

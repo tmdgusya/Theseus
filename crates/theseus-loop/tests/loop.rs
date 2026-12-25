@@ -478,3 +478,46 @@ async fn a_token_handed_out_before_aborts_the_loop() {
         .unwrap();
     assert_eq!(out.exit, Exit::Ended(StopReason::Aborted));
 }
+
+#[test]
+fn a_run_no_loop_drives_is_ended_with_a_result_for_every_call() {
+    let user = Entry::Message(Message::user("go"));
+    let mut requesting = vec![user.clone()];
+    assert_eq!(
+        theseus_loop::abort(&mut requesting).unwrap(),
+        StopReason::Aborted
+    );
+    assert_eq!(kinds(&requesting), ["user", "end"]);
+    // ended once: nothing is added to it
+    assert_eq!(
+        theseus_loop::abort(&mut requesting).unwrap(),
+        StopReason::Aborted
+    );
+    assert_eq!(requesting.len(), 2);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_suspended_call_gets_its_result_when_the_run_is_ended_from_outside() {
+    let mock = MockApi::new([run_turn(&[
+        ("c1", json!({"code": "suspend"})),
+        ("c2", json!({"code": "2"})),
+    ])]);
+    let mut transcript = Vec::new();
+    agent(&mock)
+        .run(&mut transcript, &mut Fake::default(), "go")
+        .await
+        .unwrap();
+    assert_eq!(kinds(&transcript), ["user", "assistant"]);
+    theseus_loop::abort(&mut transcript).unwrap();
+    assert_eq!(
+        kinds(&transcript),
+        ["user", "assistant", "result", "result", "end"]
+    );
+    let results = results(&transcript);
+    assert_eq!((results[0].0.as_str(), results[1].0.as_str()), ("c1", "c2"));
+    assert!(
+        results
+            .iter()
+            .all(|(_, e, v)| *e && v["error"]["name"] == "Aborted")
+    );
+}

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 use theseus_canon::{Change, ConceptId};
-use theseus_host::{Completion, ReportStatus, RunOutcome};
+use theseus_host::{Completion, ReportStatus, RunOutcome, STOPPED};
 use theseus_ledger::{ExecutionId, Ref};
 
 use crate::DreamError;
@@ -82,7 +82,11 @@ fn signals(view: &LedgerView, e: &Waking) -> Result<Vec<Signal>, DreamError> {
         serves: e.serves().map(str::to_owned),
     };
     let mut out = Vec::new();
+    // What the sovereign cut short is not a failure to learn from.
     for c in view.failed_calls(e)? {
+        if c.error == STOPPED {
+            continue;
+        }
         out.push(signal(
             Kind::Call {
                 name: c.name.clone(),
@@ -93,7 +97,7 @@ fn signals(view: &LedgerView, e: &Waking) -> Result<Vec<Signal>, DreamError> {
         ));
     }
     match e.outcome() {
-        Some(RunOutcome::Failed { error, .. }) => out.push(signal(
+        Some(RunOutcome::Failed { error, .. }) if error.name != STOPPED => out.push(signal(
             Kind::Threw(error.name.clone()),
             Ref::Exec(e.id()),
             error.message.clone(),
