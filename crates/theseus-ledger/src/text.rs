@@ -3,7 +3,7 @@
 //! bidirectional control can turn a file's name around.
 
 /// Changes how the text around it is shown, and is not seen itself.
-fn disguises(c: char) -> bool {
+pub fn disguises(c: char) -> bool {
     (c.is_control() && !matches!(c, '\n' | '\t'))
         || matches!(
             c,

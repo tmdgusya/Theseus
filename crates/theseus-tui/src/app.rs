@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui_image::picker::Picker;
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
 use theseus_ledger::{
@@ -24,6 +25,7 @@ use crate::genesis::FirstGoal;
 use crate::git::Git;
 use crate::model::{self, Item, Node, WatchGroup, WorldRow};
 use crate::opener::Opener;
+use crate::pictures::{Look, Pictures};
 use crate::proposals::{Pick, ProposalSel};
 use crate::questions::Held;
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
@@ -445,6 +447,7 @@ pub struct Tui {
     pub(crate) connect: Connect,
     /// `/models` opened because no model could take what is in the box: it is sent once one can.
     unsent: bool,
+    pub(crate) pictures: Pictures,
 }
 
 impl Tui {
@@ -455,6 +458,7 @@ impl Tui {
                 format!("the World at {}: {e}", opts.world.display()),
             )
         })?;
+        let pictures = Pictures::new(&opts.world);
         let mut tui = Tui {
             bridge: opts.bridge,
             palette: opts.palette,
@@ -528,9 +532,24 @@ impl Tui {
             searched: Vec::new(),
             connect: Connect::new(),
             unsent: false,
+            pictures,
         };
         tui.refresh();
         Ok(tui)
+    }
+
+    /// Draws pictures with what the terminal said it can do. Without it they are drawn in ink.
+    pub(crate) fn draw_with(&mut self, picker: Picker) {
+        self.pictures.draw_with(picker);
+    }
+
+    /// How a picture is drawn now.
+    pub(crate) fn look(&self) -> Look {
+        Look {
+            renderer: self.renderer,
+            palette: self.palette,
+            mode: self.mode,
+        }
     }
 
     pub fn view(&self) -> View {
@@ -665,6 +684,7 @@ impl Tui {
 
     pub(crate) fn drawn(&mut self) {
         self.dirty = false;
+        self.pictures.next_frame();
         self.drawn_minute = now() / 60;
     }
 
@@ -691,6 +711,7 @@ impl Tui {
             || self.git.busy()
             || self.connect.job().is_some()
             || self.making_pictures()
+            || self.pictures.pending()
         {
             next_poll.min(FRAME)
         } else {
@@ -699,6 +720,7 @@ impl Tui {
     }
 
     pub fn refresh_if_due(&mut self) {
+        self.dirty |= self.pictures.arrived();
         let heard = self.bridge.speaking();
         let mut over = false;
         if heard != self.speaking {

@@ -69,6 +69,27 @@ fn a_dropped_picture_is_seen_before_it_goes_and_goes_as_it_was() {
         "{screen}"
     );
 
+    // under it, the picture as it was sent: the file has another by now
+    std::fs::remove_file(d.join("error one.gif")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let screen = b.screen();
+        let mut rows = screen
+            .lines()
+            .skip_while(|l| !l.contains("What went wrong?"));
+        let under = rows
+            .nth(1)
+            .unwrap()
+            .trim_matches(['"', ' ', '│'])
+            .to_owned();
+        if !under.is_empty() && !under.contains("drawing") {
+            assert_eq!(under.chars().count(), 1, "{screen}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{screen}");
+        thread::sleep(Duration::from_millis(20));
+    }
+
     let hit = lock(&hits).last().unwrap().clone();
     assert!(hit.starts_with("POST /eyes/") && hit.contains(PNG), "{hit}");
     let one = attached(d, 1).remove(0);
