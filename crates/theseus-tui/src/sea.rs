@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use theseus_ledger::{ExecutionId, Origin, Status, TaskId, TaskStatus, answering, held, kept};
 
-use crate::app::{Choice, Tui};
+use crate::app::Tui;
 use crate::reader::{Exec, Snapshot};
 use crate::story;
-use crate::talk::What;
+use crate::talk::{Offer, What};
 
 /// Work changes hands between a click and the crew that takes it up: only what nobody has for
 /// this long has been left.
@@ -140,7 +140,7 @@ impl Tui {
 
     fn asks(&self, task: TaskId) -> bool {
         let mut open = self.snap.open_petitions();
-        open.any(|p| self.snap.exec_task.get(&p.execution) == Some(&task))
+        open.any(|p| self.snap.work_of(p.id).is_some_and(|t| t.id == task))
     }
 
     /// `e` ended because the sovereign stopped its work: no failure to act on.
@@ -152,7 +152,7 @@ impl Tui {
     }
 
     /// Where `task`, which is under way as far as the ledger knows, stands.
-    pub(crate) fn standing(&self, task: TaskId) -> Standing {
+    pub(crate) fn stands(&self, task: TaskId) -> Standing {
         let aboard = self.sea.tasks.contains_key(&task);
         if self.snap.stops.contains(&task) && aboard {
             Standing::Stopping
@@ -176,34 +176,33 @@ impl Tui {
             .open_runs
             .iter()
             .copied()
-            .filter(|t| !shown.contains(t) && self.standing(*t) == Standing::Left)
+            .filter(|t| !shown.contains(t) && self.stands(*t) == Standing::Left)
             .collect()
     }
 
-    /// What can be chosen about work that is not going on: go on with it, or try again.
-    pub(crate) fn sea_choices(&self) -> Vec<Choice> {
-        let talk = &self.snap.talk;
-        let mut out: Vec<Choice> = talk
-            .offers()
-            .filter(|o| o.status == TaskStatus::Active && self.standing(o.task) == Standing::Left)
-            .map(|o| Choice::Continue(o.task))
-            .collect();
-        let undone = talk.lines.iter().rev().filter_map(|l| match &l.what {
-            What::Ended {
-                task,
-                status,
-                again: false,
-                ..
-            } if *status != TaskStatus::Done => Some(*task),
-            _ => None,
-        });
-        let mut undone: Vec<TaskId> = undone.take(UNDONE).collect();
-        undone.reverse();
-        for t in undone {
-            out.extend([Choice::Again(t), Choice::TalkOver(t)]);
-        }
-        out.extend(self.left_elsewhere().into_iter().map(Choice::Continue));
-        out
+    /// Offered work that was cut off: it can be gone on with.
+    pub(crate) fn is_left(&self, o: &Offer) -> bool {
+        o.status == TaskStatus::Active && self.stands(o.task) == Standing::Left
+    }
+
+    /// The newest work that ended undone and was not tried again since.
+    pub(crate) fn undone(&self) -> Vec<TaskId> {
+        let undone = self
+            .snap
+            .talk
+            .lines
+            .iter()
+            .rev()
+            .filter_map(|l| match &l.what {
+                What::Ended {
+                    task,
+                    status,
+                    again: false,
+                    ..
+                } if *status != TaskStatus::Done => Some(*task),
+                _ => None,
+            });
+        undone.take(UNDONE).collect()
     }
 
     /// The first of two steps to stop what the Deck's cursor is on: it says what Enter does now.

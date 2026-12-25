@@ -5,12 +5,12 @@
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::{
-    Attempt, Error, Ledger, MessageId, NewRun, NewTask, Orders, PetitionId, Result, RunId, Talk,
-    TalkKind, Task, TaskId, TaskStatus,
+    Attempt, Error, Ledger, MessageId, ModeChangeId, NewRun, NewTask, Orders, PetitionId, Result,
+    RunId, Talk, TalkKind, Task, TaskId, TaskStatus,
 };
 
 const COLUMNS: &str = "t.id, t.conversation, t.kind, t.text, t.about, t.offer, t.at,
-    (SELECT run_id FROM replies WHERE message = t.id)";
+    (SELECT run_id FROM replies WHERE message = t.id), t.standing";
 
 impl Ledger {
     /// Opens a conversation that serves the concept `serves`: a Task that stands as long as the
@@ -30,14 +30,46 @@ impl Ledger {
         Ok(id)
     }
 
-    /// The conversation opened last.
+    /// The conversation opened last: begun, or gone back to.
     pub fn conversation(&self) -> Result<Option<TaskId>> {
         Ok(self
             .conn
-            .query_row("SELECT max(task_id) FROM conversations", [], |r| {
-                r.get::<_, Option<i64>>(0)
-            })?
-            .map(TaskId))
+            .query_row(
+                "SELECT conversation FROM conversation_opens ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0).map(TaskId),
+            )
+            .optional()?)
+    }
+
+    /// Goes back to an earlier conversation, which goes on where it stopped.
+    pub fn reopen_conversation(&self, conversation: TaskId) -> Result<()> {
+        if !self.is_conversation(conversation)? {
+            return Err(Error::Invalid(format!(
+                "{conversation} is not a conversation"
+            )));
+        }
+        self.conn.execute(
+            "INSERT INTO conversation_opens (conversation) VALUES (?1)",
+            [conversation.0],
+        )?;
+        Ok(())
+    }
+
+    /// The other conversations in which something was said, the one opened last first, each with
+    /// its first message.
+    pub fn earlier_conversations(&self) -> Result<Vec<Talk>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM talk t
+             JOIN (SELECT conversation c, max(id) opened FROM conversation_opens GROUP BY c) o
+               ON o.c = t.conversation
+             WHERE t.id = (SELECT min(id) FROM talk
+                           WHERE conversation = t.conversation AND kind = 'said')
+               AND o.opened < (SELECT max(id) FROM conversation_opens)
+             ORDER BY o.opened DESC"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok(talk_row(r)))?;
+        rows.map(|r| r?).collect()
     }
 
     /// Every conversation, oldest first.
@@ -174,6 +206,16 @@ impl Ledger {
         } else {
             TalkKind::NotYet
         };
+        self.decide(task, kind, None)
+    }
+
+    /// Writes down what became of an open offer; `standing`: the order that decided it.
+    pub(crate) fn decide(
+        &self,
+        task: TaskId,
+        kind: TalkKind,
+        standing: Option<ModeChangeId>,
+    ) -> Result<MessageId> {
         let tx = self.write()?;
         let conversation: Option<i64> = tx
             .query_row(
@@ -189,8 +231,8 @@ impl Ledger {
             ))
         })?;
         tx.execute(
-            "INSERT INTO talk (conversation, kind, offer) VALUES (?1, ?2, ?3)",
-            params![conversation, kind.as_str(), task.0],
+            "INSERT INTO talk (conversation, kind, offer, standing) VALUES (?1, ?2, ?3, ?4)",
+            params![conversation, kind.as_str(), task.0, standing.map(|o| o.0)],
         )?;
         let id = MessageId(tx.last_insert_rowid());
         tx.commit()?;
@@ -237,6 +279,12 @@ impl Ledger {
             .optional()?)
     }
 
+    /// Whether the work of `task` was tried again already.
+    pub fn tried(&self, task: TaskId) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM tries WHERE of = ?1)";
+        Ok(self.conn.query_row(sql, [task.0], |r| r.get(0))?)
+    }
+
     /// Started offers whose work has not ended and that no run works on now.
     pub fn started_idle(&self) -> Result<Vec<TaskId>> {
         let mut stmt = self.conn.prepare(
@@ -261,5 +309,6 @@ fn talk_row(r: &Row) -> Result<Talk> {
         offer: r.get::<_, Option<i64>>(5)?.map(TaskId),
         at: r.get(6)?,
         reply: r.get::<_, Option<i64>>(7)?.map(RunId),
+        standing: r.get::<_, Option<i64>>(8)?.map(ModeChangeId),
     })
 }

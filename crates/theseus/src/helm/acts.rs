@@ -1,0 +1,158 @@
+//! What Theseus offers to do on the bridge, once the sovereign picks it (`spec/ConversationActs.tla`).
+//! A choice goes on record, is carried out as if its command had been typed, and what came of it
+//! goes on record too. This is the only way an offered act takes effect, and only a key press of
+//! the sovereign's comes here.
+
+use std::sync::Arc;
+
+use theseus_crew::Standing;
+use theseus_dream::{Order as DreamOrder, Store};
+use theseus_host::ledger::{Mode, OfferId, TaskId, TaskStatus};
+use theseus_improve::Store as Improvements;
+use theseus_tui::{Bridge, Reply};
+
+use super::crews::Ask;
+use super::{Context, Helm, Said, text};
+
+/// `Bridge::choose`. One that makes no sense any more is refused, and nothing is recorded.
+pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> Reply {
+    let ledger = helm.ctx.ledger()?;
+    let Some(n) = option else {
+        helm.heard();
+        ledger.choose_act(offer, None).map_err(text)?;
+        return Ok(String::new());
+    };
+    let card = ledger.act_offer(offer).map_err(text)?;
+    let line = &card
+        .options
+        .get(n)
+        .ok_or("that is not on the card any more")?
+        .line;
+    if let Some(why) = helm.moot(line) {
+        return Err(why);
+    }
+    ledger.choose_act(offer, Some(n)).map_err(text)?;
+    let mut came = helm.submit(line);
+    let sends = matches!(
+        Said::parse(line),
+        Said::Decide(..) | Said::Crews(Ask::Again(_))
+    );
+    if came.as_ref().is_ok_and(String::is_empty) && sends {
+        came = Ok("a crew is on it".into());
+    }
+    // The card shows what came of it, so it is not said a second time.
+    ledger.act_came(offer, &came).map_err(text)?;
+    Ok(String::new())
+}
+
+impl Context {
+    /// Whether Theseus dreams while the sovereign is away; `None` when that is not known.
+    fn dreams(&self) -> Option<bool> {
+        Store::open(&self.setup.db)
+            .and_then(|s| s.off())
+            .ok()
+            .map(|off| !off)
+    }
+
+    /// Why a command makes no sense now, in words for its card: it is so already, or what it is
+    /// about is over. `None`: it can be done, or only trying tells.
+    pub(super) fn moot(&self, said: &Said<'_>) -> Option<String> {
+        match said {
+            Said::Dream(Some(DreamOrder::Off)) if self.dreams() == Some(false) => {
+                Some("this is off already".into())
+            }
+            Said::Dream(Some(DreamOrder::On)) if self.dreams() == Some(true) => {
+                Some("this is on already".into())
+            }
+            Said::Autonomy(Some(mode)) if self.orders.autonomy.mode() == *mode => {
+                Some("it is so already".into())
+            }
+            Said::Improve(Some(mode)) => {
+                let now = Improvements::open(&self.setup.db).and_then(|s| s.hull_mode());
+                (now.ok() == Some(*mode)).then(|| "it is so already".into())
+            }
+            Said::Dispatch => {
+                let ledger = self.ledger().ok()?;
+                let offered = |t: Option<TaskId>| {
+                    t.is_some_and(|p| ledger.is_conversation(p).unwrap_or(false))
+                };
+                let sent = |t: TaskId| ledger.dispatches(t).is_ok_and(|d| !d.is_empty());
+                let proposed = ledger.tasks(TaskStatus::Proposed).ok()?;
+                let active = ledger.tasks(TaskStatus::Active).ok()?;
+                let some = proposed.iter().any(|t| !offered(t.parent))
+                    // one that was cut off is taken up again
+                    || active.iter().any(|t| sent(t.id));
+                (!some).then(|| "no task is ready for a crew".into())
+            }
+            Said::Decide(task, true) => {
+                let status = self.ledger().ok()?.task(*task).ok()?.status;
+                match status {
+                    TaskStatus::Proposed => None,
+                    TaskStatus::Active => Some("it has started already".into()),
+                    _ => Some("it is over already".into()),
+                }
+            }
+            Said::Crews(ask) => self.crews_moot(ask),
+            Said::Answer(petition, _) => {
+                let asked = self.ledger().ok()?.petition(*petition).ok()?;
+                (asked.answer.is_some()).then(|| "it is answered already".into())
+            }
+            Said::Back(Some(talk)) => (self.ledger().ok()?.conversation().ok()? == Some(*talk))
+                .then(|| "you are in it now".into()),
+            Said::Seal(None) => self
+                .ledger()
+                .ok()?
+                .logbook(None)
+                .ok()?
+                .is_empty()
+                .then(|| "nothing is in the logbook yet".into()),
+            _ => None,
+        }
+    }
+
+    /// How the ship is set, for the brief of an answer.
+    pub(super) fn standing(&self) -> Standing {
+        let ctx = self.clone();
+        Arc::new(move || {
+            let mut out = vec![
+                match ctx.orders.autonomy.mode() {
+                    Mode::Ask => "Theseus asks before each task goes to a crew (mode ask)",
+                    Mode::Pilot => {
+                        "tasks that serve an agreed goal go to a crew without asking; Theseus asks about any other (mode pilot)"
+                    }
+                    Mode::Auto => {
+                        "ready tasks go to a crew without asking, and Theseus sets goals for them itself (mode auto)"
+                    }
+                    Mode::Yolo => {
+                        "ready tasks go to a crew without asking, and a task Theseus offers now starts by itself (mode yolo); a card with an action still waits for their pick"
+                    }
+                }
+                .to_owned(),
+            ];
+            if let Some(on) = ctx.dreams() {
+                out.push(format!(
+                    "looking back over finished work while the sovereign is away (dreaming) is {}",
+                    if on { "on" } else { "off" }
+                ));
+            }
+            out
+        })
+    }
+
+    /// `/back`: the conversation named, or the one before this.
+    pub(super) fn back(&self, to: Option<TaskId>) -> Reply {
+        let ledger = self.ledger()?;
+        let earlier = ledger.earlier_conversations().map_err(text)?;
+        let to = match to {
+            Some(to) => to,
+            None => {
+                earlier
+                    .first()
+                    .ok_or("there is no earlier conversation")?
+                    .conversation
+            }
+        };
+        ledger.reopen_conversation(to).map_err(text)?;
+        Ok(String::new())
+    }
+}

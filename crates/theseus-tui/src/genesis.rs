@@ -8,6 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage};
 
 use crate::app::{CAST_OFF, Prompt, Speaker, Tui};
+use crate::connect::Typed;
 
 /// How long the globe has the screen before the first question, and an answer's stream before
 /// the next one. Enter cuts either short.
@@ -418,9 +419,9 @@ impl Tui {
         true
     }
 
-    fn clear_box(&mut self) {
-        self.console.input.clear();
-        self.console.cursor = 0;
+    pub(crate) fn clear_box(&mut self) {
+        self.console.line = Typed::default();
+        self.command = 0;
     }
 }
 

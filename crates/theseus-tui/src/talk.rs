@@ -3,8 +3,9 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
-use theseus_ledger::{MessageId, PetitionId, TalkKind, TaskId, TaskStatus};
+use theseus_ledger::{MessageId, ModeChangeId, PetitionId, TalkKind, TaskId, TaskStatus};
 
+use crate::acts::{self, Act, State};
 use crate::reader::{collect, has_table, json, parse};
 
 /// Lines of the log shown: the newest. Older ones stay in the ledger.
@@ -31,6 +32,8 @@ pub enum What {
         about: Option<(PetitionId, String)>,
         reply: Reply,
         offers: Vec<Offer>,
+        /// What else Theseus offered in its answer: things the bridge can do.
+        acts: Vec<Act>,
     },
     /// Work offered here ended. `report`: what its crew said about it.
     Ended {
@@ -73,6 +76,10 @@ pub struct Offer {
     pub steps: usize,
     /// One more has begun and not ended.
     pub under_way: bool,
+    /// It started by itself, under the sovereign's standing order.
+    pub by_order: bool,
+    /// The work it follows, while that is not done: it cannot start before.
+    pub follows: Option<String>,
 }
 
 impl Conversation {
@@ -92,6 +99,30 @@ impl Conversation {
             .filter(|o| o.status == TaskStatus::Proposed)
     }
 
+    /// The newest message: its line, whether its answer is settled, and what was offered in it.
+    pub fn newest(&self) -> Option<(i64, bool, &[Act])> {
+        self.lines.iter().rev().find_map(|l| match &l.what {
+            What::Said { reply, acts, .. } => {
+                Some((l.id, matches!(reply, Reply::Given { .. }), acts.as_slice()))
+            }
+            What::Ended { .. } | What::Again(_) => None,
+        })
+    }
+
+    /// Work offered and not decided whose card the talk has moved on from: the newest, which is
+    /// shown again beside the box, so that a "yes" typed there still finds its button. Not while
+    /// a newer answer has something else to choose.
+    pub fn brought_back(&self) -> Option<&Offer> {
+        let newest = self
+            .open_offers()
+            .find(|o| !o.put_off && o.follows.is_none())?;
+        let last = self.lines.last()?;
+        let there = matches!(&last.what, What::Said { offers, .. } if offers.contains(newest));
+        let (_, _, acts) = self.newest()?;
+        let other = acts.iter().any(|a| !a.look && a.state == State::Open);
+        (!there && !other).then_some(newest)
+    }
+
     pub fn last(&self) -> i64 {
         self.lines.last().map_or(0, |l| l.id)
     }
@@ -102,8 +133,14 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     if !has_table(conn, "conversations")? {
         return Ok(Conversation::default());
     }
-    let id: Option<i64> =
-        conn.query_row("SELECT max(task_id) FROM conversations", [], |r| r.get(0))?;
+    // the one opened last: begun, or gone back to
+    let last = if has_table(conn, "conversation_opens")? {
+        "SELECT conversation FROM conversation_opens
+         WHERE id = (SELECT max(id) FROM conversation_opens)"
+    } else {
+        "SELECT max(task_id) FROM conversations"
+    };
+    let id: Option<i64> = conn.query_row(last, [], |r| r.get(0)).optional()?.flatten();
     let Some(id) = id else {
         return Ok(Conversation::default());
     };
@@ -149,6 +186,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                     about: about.map(|(p, q)| (PetitionId(p), q)),
                     reply,
                     offers,
+                    acts: acts::read(conn, id)?,
                 }
             }
         };
@@ -173,6 +211,31 @@ pub fn message_of(conn: &Connection, run: i64) -> Option<(MessageId, String)> {
          WHERE p.run_id IN (SELECT id FROM line)",
         [run],
         |r| Ok((MessageId(r.get(0)?), r.get(1)?)),
+    )
+    .ok()
+}
+
+/// How `task` came to start without a word from the sovereign: the standing order it was started
+/// or sent out under, and how they gave it. `None`: they started it themselves, or nobody did.
+pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
+    if !has_table(conn, "mode_changes").ok()? {
+        return None;
+    }
+    conn.query_row(
+        "SELECT m.id, m.mode, m.how, m.at FROM mode_changes m WHERE m.id IN (
+           SELECT standing FROM talk WHERE offer = ?1
+           UNION ALL SELECT standing FROM dispatches WHERE task_id = ?1)
+         ORDER BY m.id LIMIT 1",
+        [task.0],
+        |r| {
+            Ok(format!(
+                "you set {} at {} UTC with {} ({})",
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(3)?.get(11..16).unwrap_or("?"),
+                r.get::<_, String>(2)?,
+                ModeChangeId(r.get(0)?),
+            ))
+        },
     )
     .ok()
 }
@@ -310,7 +373,10 @@ const OFFER: &str = "t.id, t.title, t.serves, t.role, t.status,
      WHERE r.task_id = t.id AND e.status NOT IN ('running', 'parked')),
     EXISTS (SELECT 1 FROM run_calls c JOIN runs r ON r.id = c.run_id
      JOIN executions e ON e.id = c.execution_id
-     WHERE r.task_id = t.id AND e.status = 'running')";
+     WHERE r.task_id = t.id AND e.status = 'running'),
+    EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND standing IS NOT NULL),
+    (SELECT d.title FROM task_deps e JOIN tasks d ON d.id = e.after
+     WHERE e.task_id = t.id AND d.status <> 'done' ORDER BY d.id LIMIT 1)";
 
 fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
     let status: TaskStatus = parse(4, &r.get::<_, String>(4)?)?;
@@ -323,6 +389,8 @@ fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
         status,
         steps: r.get::<_, i64>(6)?.max(0) as usize,
         under_way: r.get(7)?,
+        by_order: r.get(8)?,
+        follows: r.get(9)?,
     })
 }
 

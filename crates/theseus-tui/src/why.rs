@@ -10,6 +10,7 @@ use serde_json::Value;
 use theseus_canon::{Bundle, Concept, ThreadEnd};
 use theseus_ledger::{Cap, ExecutionId, Measure, Origin, Overrun, Ref, RunId, Seq, Spend, SpendOf};
 
+use crate::acts;
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
 use crate::{story, talk};
 
@@ -327,6 +328,9 @@ impl Why<'_> {
                 n => format!("{n} calls · {}{more}", shown.join(" · ")),
             },
         );
+        for card in acts::told(conn, id) {
+            self.push(depth, Mark::Field, "card", card);
+        }
         match reader::run_of(conn, id) {
             Some((run, task)) => {
                 let state = match (&run.stop, run.ended) {
@@ -383,6 +387,9 @@ impl Why<'_> {
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
             self.origin(conn, t, depth);
+            if let Some(said) = talk::by_order(conn, t.id) {
+                self.push(depth, Mark::Field, "order", said);
+            }
         }
         self.thread(&t.serves, Some("serves"), depth);
     }

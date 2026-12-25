@@ -29,6 +29,7 @@ As of commit `83f8488` (2026-12-19), `theseus-crew` and `theseus dispatch` build
 - Going on: `theseus resume` and `/resume` take up the same work, in the folder it began in. If that folder is gone the work is not run, and the message names it.
 - Commands: `sh` runs in a process group of its own, which ends when the run is stopped, when Theseus quits, and when Theseus is killed. A process that leaves the group (`setsid`), or that a finished command left in the background, is not ended.
 - Built differently: the concurrency limit is the `--max` option, not a Ledger budget. Budgets cap spend per day, per Task and per run (`[budget]` in the configuration). There is no Voyage budget. A crew's briefing holds its Task, the Goal it serves, the Thread up to the Vision, its parent, and its dependencies with their reports. Related Principles and Index search are not in it.
+- The Shipwright may ask the user (`petition.ask`). It meets choices that only the user can make, such as the number of columns in a table. Its instructions tell it to look first and to ask only what it cannot find out.
 - Not built: a failed Task does not record an Observation, the Navigator does not replan, and a repeated failure does not raise a Petition. Proposals stop at the Ledger, because no Captain Inscribe runs yet.
 
 ## Principles

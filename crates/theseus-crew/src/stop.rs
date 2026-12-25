@@ -33,6 +33,18 @@ fn work_left(ledger: &Ledger, t: &Task) -> Result<bool, Failure> {
     })
 }
 
+/// `task` and what it was split into, as far as there is work left on it.
+fn under_way(ledger: &Ledger, task: &Task) -> Result<Vec<TaskId>, Failure> {
+    let (mut under, mut parts) = (Vec::new(), vec![task.clone()]);
+    while let Some(t) = parts.pop() {
+        parts.extend(ledger.children(t.id).map_err(fail)?);
+        if work_left(ledger, &t)? {
+            under.push(t.id);
+        }
+    }
+    Ok(under)
+}
+
 /// Why `t` cannot be stopped, in words for the one who asked.
 fn refusal(ledger: &Ledger, t: &Task) -> Result<Option<String>, Failure> {
     if ledger.is_conversation(t.id).map_err(fail)? {
@@ -71,13 +83,7 @@ pub async fn stop(
     if let Some(why) = refusal(&ledger, &asked)? {
         return Err(Failure(why));
     }
-    let (mut under, mut parts) = (Vec::new(), vec![asked.clone()]);
-    while let Some(t) = parts.pop() {
-        parts.extend(ledger.children(t.id).map_err(fail)?);
-        if work_left(&ledger, &t)? {
-            under.push(t.id);
-        }
-    }
+    let under = under_way(&ledger, &asked)?;
     // Taken before anything is written, so that a refusal changes nothing.
     let mut idle = Vec::new();
     let mut out = Stopped::default();
@@ -109,6 +115,20 @@ pub async fn stop(
                 }
             }
             Err(e) => return Err(fail(e)),
+        }
+    }
+    // A dispatcher that looked before the stop was written may have sent out one more part.
+    for id in under_way(&ledger, &ledger.task(task).map_err(fail)?)? {
+        if under.contains(&id) {
+            continue;
+        }
+        if ledger.stop_task(id).is_ok_and(|new| new) {
+            setup.emit(CrewEvent::TaskStopped { task: id });
+        }
+        match setup.fleet.board(&setup.db, id, &setup.cancel) {
+            Ok(aboard) => idle.push(aboard),
+            // the crew that has it comes back to a Task that is over
+            Err(_) => out.returning.push(id),
         }
     }
     out.returning.retain(|id| setup.fleet.abort(*id));

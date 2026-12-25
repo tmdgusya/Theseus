@@ -9,29 +9,43 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use theseus_host::canon::{Bundle, Canon, ConceptId};
 use theseus_host::ledger::{
-    Autonomy, Dispatch, DispatchDecision, ExecutionId, Hold, Ledger, NewDispatch, Origin,
-    PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus,
+    Autonomy, Dispatch, DispatchDecision, ExecutionId, Hold, Ledger, ModeChangeId, NewDispatch,
+    Origin, PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, Yolo};
+use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, VERDICTS, Yolo};
 use theseus_loop::{Exit, StopReason};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::model::canonical_spec;
 use crate::role::{Crew, Rule};
 use crate::sail::{
-    Link, Plan, end_execution, links, open_world, retry_due, role_chain, sail_aboard,
+    Link, Plan, end_execution, links, open_world, retry_due, role_chain, sail_aboard, usable,
 };
 use crate::{CrewEvent, Failure, Setup, Signal, fail, settle};
 
 pub struct DispatchOptions {
     /// Crews at sea at once.
     pub max: usize,
-    pub autonomy: Autonomy,
+    /// The level in force, asked anew for every decision (Dispatch.tla `SetLevel`): the
+    /// sovereign may change it while crews are at sea.
+    pub autonomy: Level,
+    /// The standing order that sends this dispatcher, when the sovereign did not ask for it.
+    /// Once it is over, nothing more is decided; what sailed under it comes home.
+    pub standing: Option<ModeChangeId>,
     /// The World the Tasks serve and whose `crew/` overrides the roles.
     pub world: PathBuf,
+}
+
+/// Says which autonomy level is in force now.
+pub type Level = Arc<dyn Fn() -> Autonomy + Send + Sync>;
+
+/// A level that stays as it was given.
+pub fn fixed(level: Autonomy) -> Level {
+    Arc::new(move || level)
 }
 
 /// What one `dispatch` did.
@@ -52,7 +66,7 @@ pub struct Tally {
 pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally, Failure> {
     let world = std::fs::canonicalize(&options.world)
         .map_err(|e| Failure(format!("{}: {e}", options.world.display())))?;
-    let mut d = Dispatcher::open(setup, &world, options.autonomy)?;
+    let mut d = Dispatcher::open(setup, &world, options.autonomy.clone(), options.standing)?;
     // A process that died between settling a Task and settling its parent left the parent
     // behind; settling is idempotent, so settle every Task still in progress first.
     for t in d.ledger.tasks(TaskStatus::Active).map_err(fail)? {
@@ -161,7 +175,10 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
 
 struct Dispatcher<'a> {
     setup: &'a Setup,
+    level: Level,
+    /// The level the decision being made is made under.
     autonomy: Autonomy,
+    standing: Option<ModeChangeId>,
     crew: Crew,
     canon: Rc<Canon>,
     world: PathBuf,
@@ -183,11 +200,28 @@ fn offered(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
 }
 
 /// The plan the dispatcher would give `task`: the role it names or its title asks for, on the
-/// models that role may use.
-pub(crate) fn plan_for(setup: &Setup, world: &Path, task: &Task) -> Result<Plan, Failure> {
-    let d = Dispatcher::open(setup, world, Autonomy::L1)?;
+/// models that role may use and that can be called now, or on `model` alone.
+pub(crate) fn plan_for(
+    setup: &Setup,
+    world: &Path,
+    task: &Task,
+    model: Option<&str>,
+) -> Result<Plan, Failure> {
+    let d = Dispatcher::open(setup, world, fixed(Autonomy::L1), None)?;
     let (role, _) = d.crew.assign(task);
-    d.plan(task, &role).map(|(plan, _)| plan).map_err(Failure)
+    if let Some(spec) = model {
+        let spec = canonical_spec(spec, Path::new(".")).map_err(Failure)?;
+        return Ok(Plan {
+            role,
+            chain: usable(setup, &[spec])?,
+            world: world.to_path_buf(),
+        });
+    }
+    // Asked first, because it says what helps where the sovereign is.
+    usable(setup, &role_chain(d.crew.role(&role)?, world)?)?;
+    let (mut plan, _) = d.plan(task, &role).map_err(Failure)?;
+    plan.chain = usable(setup, &plan.chain)?;
+    Ok(plan)
 }
 
 /// The Voyage a concept sails in: itself, or the first voyage-horizon Goal on its thread.
@@ -256,7 +290,7 @@ pub(crate) fn decline_parts(
     autonomy: Autonomy,
     task: TaskId,
 ) -> Result<Vec<TaskId>, Failure> {
-    let mut d = Dispatcher::open(setup, world, autonomy)?;
+    let mut d = Dispatcher::open(setup, world, fixed(autonomy), None)?;
     let mut above = vec![task];
     while let Some(parent) = above.pop() {
         for t in d.ledger.children(parent).map_err(fail)? {
@@ -280,11 +314,18 @@ pub(crate) fn decline_parts(
 }
 
 impl<'a> Dispatcher<'a> {
-    fn open(setup: &'a Setup, world: &Path, autonomy: Autonomy) -> Result<Self, Failure> {
+    fn open(
+        setup: &'a Setup,
+        world: &Path,
+        level: Level,
+        standing: Option<ModeChangeId>,
+    ) -> Result<Self, Failure> {
         let canon = Rc::new(open_world(world)?);
         Ok(Dispatcher {
             setup,
-            autonomy,
+            autonomy: level(),
+            level,
+            standing,
             crew: Crew::load(Some(canon.bundle()))?,
             canon,
             world: world.to_path_buf(),
@@ -386,15 +427,22 @@ impl<'a> Dispatcher<'a> {
                 if taken.contains(&t.id) || offered(&self.ledger, &t)? {
                     continue;
                 }
+                self.autonomy = (self.level)();
                 let sail = match self.last_decision(t.id)? {
                     Some(d) if d.decision == DispatchDecision::Asked => {
                         let gate = d.gate.ok_or_else(|| {
                             Failure(format!("{}: an asked decision without a gate", t.id))
                         })?;
-                        self.answered(&t, &d.role, &d.rule, gate)?
+                        let decided = self.answered(&t, &d.role, &d.rule, gate);
+                        self.unless_stopped(&t, decided)?
                     }
                     Some(_) => None,
-                    None => self.fresh(&t)?,
+                    None if self.lapsed()? => None,
+                    None => match self.fresh(&t) {
+                        // the order ended while this was being decided: the ledger took nothing
+                        Err(_) if self.lapsed()? => None,
+                        decided => self.unless_stopped(&t, decided)?,
+                    },
                 };
                 if let Some((role, plan)) = sail {
                     taken.insert(t.id);
@@ -404,6 +452,38 @@ impl<'a> Dispatcher<'a> {
             if self.tally.decided.len() == decided {
                 return Ok(out);
             }
+        }
+    }
+
+    /// `decided`, unless it failed because what `t` is part of was stopped while it was being
+    /// decided: the ledger took nothing then, and `t` is declined.
+    fn unless_stopped(
+        &mut self,
+        t: &Task,
+        decided: Result<Option<(String, Plan)>, Failure>,
+    ) -> Result<Option<(String, Plan)>, Failure> {
+        if decided.is_ok() {
+            return decided;
+        }
+        let Some(above) = self.stopped_above(t)? else {
+            return decided;
+        };
+        let (role, rule, gate) = match self.last_decision(t.id)? {
+            Some(d) => (d.role, d.rule, d.gate),
+            None => {
+                let (role, rule) = self.crew.assign(t);
+                (role, rule.as_record(), None)
+            }
+        };
+        self.decline_part(t, &role, &rule, above, gate)?;
+        Ok(None)
+    }
+
+    /// This dispatcher was sent under a standing order that is over.
+    fn lapsed(&self) -> Result<bool, Failure> {
+        match self.standing {
+            Some(order) => Ok(!self.ledger.in_force(order).map_err(fail)?),
+            None => Ok(false),
         }
     }
 
@@ -450,12 +530,7 @@ impl<'a> Dispatcher<'a> {
         };
         let autonomy = self.autonomy;
         let voyage = voyage_of(self.canon.bundle(), &t.serves);
-        let ask = |why: String| {
-            format!(
-                "{why} Dispatch {} \"{}\" to the {role}? Answer `approve` to send it.",
-                t.id, t.title
-            )
-        };
+        let ask = |why: String| format!("Shall the {role} start on “{}”? {why}", t.title);
         match (autonomy, voyage) {
             (Autonomy::L1 | Autonomy::L2, Some(voyage)) => {
                 let reason = format!(
@@ -466,13 +541,14 @@ impl<'a> Dispatcher<'a> {
                 Ok(Some((role, plan)))
             }
             (Autonomy::L0, _) => {
-                let question = ask("Autonomy L0 asks before every dispatch.".into());
+                let question = ask("You asked me to check with you before any work starts.".into());
                 self.ask(t, &role, &rule, &question)
             }
             (Autonomy::L1, None) => {
+                let goal = self.canon.bundle().read(&t.serves);
+                let goal = goal.and_then(|c| c.title.as_deref()).unwrap_or(&t.serves);
                 let question = ask(format!(
-                    "It serves {}, which is in no Voyage, and L1 asks before sailing outside one.",
-                    t.serves
+                    "It serves “{goal}”, which is not part of a plan you agreed to, so I ask first."
                 ));
                 self.ask(t, &role, &rule, &question)
             }
@@ -553,6 +629,10 @@ impl<'a> Dispatcher<'a> {
             decision,
             reason,
             gate,
+            // an answered gate is the sovereign's own word
+            standing: self
+                .standing
+                .filter(|_| decision == DispatchDecision::Dispatched && gate.is_none()),
         }
     }
 
@@ -685,9 +765,10 @@ impl<'a> Dispatcher<'a> {
         question: &str,
     ) -> Result<Option<(String, Plan)>, Failure> {
         let code = format!(
-            "// The dispatcher asks before it sends {} to the {role}.\nreturn await petition.ask({{ question: {} }});\n",
+            "// The dispatcher asks before it sends {} to the {role}.\nreturn await petition.ask({{ question: {}, options: {} }});\n",
             t.id,
-            Value::from(question)
+            Value::from(question),
+            json!(VERDICTS)
         );
         let reason = format!("its gate asks the sovereign: {question}");
         let d = self.decision(t, role, rule, DispatchDecision::Asked, reason, None);

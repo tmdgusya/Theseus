@@ -121,6 +121,77 @@ pub fn report(
     Ok(out)
 }
 
+/// `/budget` on the bridge: today in short lines and plain words. It writes nothing.
+pub fn today(ledger: Option<&Ledger>, limits: &Limits) -> Result<String, String> {
+    let e = |e: theseus_host::ledger::Error| e.to_string();
+    let budgets = match ledger {
+        Some(l) => l.budgets().map_err(e)?,
+        None => limits.budgets,
+    };
+    let mut out = match ledger {
+        None => vec!["Spent today: nothing".to_owned()],
+        Some(l) => vec![
+            format!(
+                "Spent today: {}",
+                brief(&l.spend(SpendOf::Day(None)).map_err(e)?)
+            ),
+            match l.remaining(None).map_err(e)? {
+                left if left.tokens.is_none() && left.cost.is_none() => {
+                    "Left today: no limit is set".to_owned()
+                }
+                left => format!("Left today: {}", remaining(&left)),
+            },
+        ],
+    };
+    let rows = match ledger {
+        Some(l) => l.spend_by(None, SpendGroup::Role).map_err(e)?,
+        None => Vec::new(),
+    };
+    if !rows.is_empty() {
+        out.extend([String::new(), "Who spent it".to_owned()]);
+        out.extend(rows.iter().map(|(who, s)| format!("  {who}: {}", brief(s))));
+    }
+    if let Some(l) = ledger {
+        let a = Allowance::today(l, &limits.dream).map_err(|e| e.to_string())?;
+        if a.spent.requests > 0 {
+            out.push(format!(
+                "  of it dreams: {} of the {} tokens they may use",
+                grouped(a.spent.tokens.total()),
+                grouped(a.tokens)
+            ));
+        }
+    }
+    out.extend([String::new(), "Limits".to_owned()]);
+    for (of, c) in [
+        ("a day", &budgets.daily),
+        ("a task", &budgets.task),
+        ("a run", &budgets.run),
+    ] {
+        out.push(format!("  {of}: {}", cap(c)));
+    }
+    out.push(String::new());
+    out.push("A day begins at 00:00 UTC.".to_owned());
+    let (how, file) = match limits.source.strip_suffix(" does not exist") {
+        Some(file) => ("To set a limit, write it under [budget] in", file),
+        None => ("The limits are under [budget] in", limits.source.as_str()),
+    };
+    out.extend([how.to_owned(), file.to_owned()]);
+    Ok(out.join("\n"))
+}
+
+/// A spend in a few words.
+fn brief(s: &Spend) -> String {
+    if s.requests == 0 {
+        return "nothing".into();
+    }
+    let tokens = grouped(s.tokens.total());
+    match (s.cost, s.unpriced) {
+        (c, 0) => format!("{tokens} tokens, ${c:.2}"),
+        (c, _) if c > 0.0 => format!("{tokens} tokens, at least ${c:.2}"),
+        _ => format!("{tokens} tokens, price not known"),
+    }
+}
+
 /// The day's dreams against their share of the day's budget (`dreaming.budget_share`).
 pub fn dreams(a: &Allowance, share: f64) -> String {
     let mut line = format!(

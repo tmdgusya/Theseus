@@ -200,18 +200,24 @@ impl KeeperHandle {
         match order {
             Order::Now => self
                 .dream_now()
-                .map(|()| "Theseus falls asleep; the morning report goes to the night watch".into())
+                .map(|()| {
+                    "I look back over the finished work now. What I learn goes into the logbook."
+                        .into()
+                })
                 .map_err(|e| e.to_string()),
             Order::Off => {
                 let was = self.clock().vars;
                 self.dream_off();
                 self.switch(true)?;
                 Ok(match (was.off, was.mode) {
-                    (true, _) => "dreaming was already off".into(),
+                    (true, _) => "Dreaming was off already.".into(),
                     (false, Mode::Dreaming) => {
-                        "dreaming is off; the dream in progress goes to its report".into()
+                        "Dreaming is off. The dream under way only writes its report.".into()
                     }
-                    (false, Mode::Awake) => "dreaming is off".into(),
+                    (false, Mode::Awake) => {
+                        "Dreaming is off. I do not look back over finished work while you are away."
+                            .into()
+                    }
                 })
             }
             Order::On => {
@@ -219,9 +225,9 @@ impl KeeperHandle {
                 self.dream_on();
                 self.switch(false)?;
                 Ok(if was {
-                    "dreaming is on".into()
+                    "Dreaming is on. While you are away I look back over finished work.".into()
                 } else {
-                    "dreaming was already on".into()
+                    "Dreaming was on already.".into()
                 })
             }
         }

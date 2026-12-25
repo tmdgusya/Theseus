@@ -40,7 +40,7 @@ fn work_is_stopped_with_everything_it_started_and_not_taken_up_again() {
     let dir = world(&[]);
     let d = dir.path();
     let model = turns(d, "crew.json", json!([{ "run": [long(d)] }]));
-    let mut helm = helm(d, Some(model), Autonomy::L1);
+    let mut helm = helm(d, Some(model), Mode::Pilot);
     assert!(helm.submit("/stop task/1").is_err(), "nothing yet");
     helm.submit("/task Sort the notes").unwrap();
     until("the command runs", || d.join("pid").exists());
@@ -77,7 +77,7 @@ fn work_is_stopped_with_everything_it_started_and_not_taken_up_again() {
             .contains("has ended")
     );
     helm.submit("/dispatch").unwrap();
-    assert!(news(&mut helm).unwrap().contains("nothing to dispatch"));
+    assert!(news(&mut helm).unwrap().contains("No work is ready"));
     assert_eq!(ledger(d).runs_of(TaskId(1)).unwrap().len(), 1);
 }
 
@@ -90,7 +90,7 @@ fn work_that_waits_for_an_answer_is_stopped_and_its_question_closed() {
         "crew.json",
         json!([{ "run": ["await petition.ask({ question: 'Sort them?' });\nawait fs.write('never', 'x');"] }]),
     );
-    let mut helm = helm(d, Some(model), Autonomy::L1);
+    let mut helm = helm(d, Some(model), Mode::Pilot);
     helm.submit("/task Sort the notes").unwrap();
     news(&mut helm).unwrap();
     quiet(&helm);
@@ -115,9 +115,9 @@ fn stopping_a_task_stops_the_parts_nobody_was_sent_to_yet() {
         "crew.json",
         json!([{ "run": ["await thread.propose({ title: 'Sort the east shelf', role: 'crew' });\nreport({ status: 'done', summary: 'split' });"] }]),
     );
-    let mut helm = helm(d, Some(model), Autonomy::L1);
+    let mut helm = helm(d, Some(model), Mode::Pilot);
     helm.submit("/task Sort the notes").unwrap();
-    assert!(news(&mut helm).unwrap().contains("reported done"));
+    assert!(news(&mut helm).unwrap().contains("is done: split"));
     quiet(&helm);
     assert_eq!(status(d, 1), TaskStatus::Active, "it waits for its part");
     let said = helm.submit("/stop task/1").unwrap();
@@ -128,7 +128,7 @@ fn stopping_a_task_stops_the_parts_nobody_was_sent_to_yet() {
     assert_eq!(status(d, 2), TaskStatus::Blocked);
     assert_eq!(status(d, 1), TaskStatus::Blocked);
     helm.submit("/dispatch").unwrap();
-    assert!(news(&mut helm).unwrap().contains("nothing to dispatch"));
+    assert!(news(&mut helm).unwrap().contains("No work is ready"));
     assert!(ledger(d).runs_of(TaskId(2)).unwrap().is_empty());
 }
 
@@ -148,7 +148,7 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_those_still_in_line() {
         "parent.json",
         json!([{ "run": ["for (const t of ['one', 'two', 'three']) await thread.propose({ title: `Shelf ${t}`, role: 'crew' });\nreport({ status: 'done', summary: 'split' });"] }]),
     );
-    let mut helm = helm(d, Some(parent), Autonomy::L2);
+    let mut helm = helm(d, Some(parent), Mode::Auto);
     assert_eq!(
         helm.submit("/stop all").unwrap_err(),
         "nothing has been started here yet; tell me what you want done"
@@ -217,7 +217,7 @@ fn what_was_cut_off_is_said_once_and_goes_on_when_told_to() {
         json!([{ "run": ["report({ status: 'done', summary: 'sorted' });"] }]),
     );
     wreck(d, &model);
-    let mut helm = helm(d, None, Autonomy::L1).take_up();
+    let mut helm = helm(d, None, Mode::Pilot).take_up();
     assert_eq!(
         news(&mut helm).unwrap(),
         "“Sort the notes” was cut off when Theseus last closed. /resume goes on with it."
@@ -254,7 +254,7 @@ fn what_was_cut_off_is_said_once_and_goes_on_when_told_to() {
         "Going on with “Sort the notes”."
     );
     let home = news(&mut helm).unwrap();
-    assert!(home.contains("reported done — sorted"), "{home}");
+    assert!(home.contains("is done: sorted"), "{home}");
     assert_eq!(status(d, 1), TaskStatus::Done);
 }
 
@@ -274,7 +274,7 @@ fn stopped_work_is_told_in_the_conversation_and_can_be_tried_again_once() {
         ]),
     );
     turns(d, "crew.json", json!([{ "run": [long(d)] }]));
-    let mut helm = helm(d, None, Autonomy::L1);
+    let mut helm = helm(d, None, Mode::Pilot);
     helm.submit("Sort my notes").unwrap();
     quiet(&helm);
     let offered = TaskId(2);
@@ -312,16 +312,17 @@ fn stopped_work_is_told_in_the_conversation_and_can_be_tried_again_once() {
 fn budget_and_crew_answer_before_anything_is_started_and_write_nothing() {
     let dir = world(&[("crew", &plays("crew.json"))]);
     let d = dir.path();
-    let mut helm = helm(d, None, Autonomy::L1).limits(Ok(Limits {
+    let mut helm = helm(d, None, Mode::Pilot).limits(Ok(Limits {
         budgets: Default::default(),
         source: "config.toml".into(),
         dream: Default::default(),
     }));
     let said = helm.submit("/budget").unwrap();
     assert!(
-        said.contains("daily none") && said.contains("nothing has been started here yet"),
+        said.starts_with("Spent today: nothing\n") && said.contains("  a day: none\n"),
         "{said}"
     );
+    assert!(said.lines().all(|l| l.chars().count() <= 60), "{said}");
     let all = helm.submit("/crew").unwrap();
     assert!(
         all.contains("scout · ") && all.contains("mock:crew.json"),
@@ -339,4 +340,110 @@ fn budget_and_crew_answer_before_anything_is_started_and_write_nothing() {
     );
     assert!(helm.submit("/crew nobody").is_err());
     assert!(!d.join("ledger.db").exists(), "looking creates no ledger");
+}
+
+/// Conversation.tla NoStartAfterStop, Dispatch.tla NoSailAfterStop with a standing order in force:
+/// the sovereign picks "Stop it" on a card, and neither yolo nor a dispatch starts it again.
+#[test]
+fn what_is_stopped_from_a_card_stays_stopped_in_yolo() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = |act: &str| json!({ "run": [format!("return await bridge.offer({act});")] });
+    let said = json!({ "text": "Pick it if you want it." });
+    turns(
+        d,
+        "voice.json",
+        json!([
+            { "run": ["await thread.propose({ title: 'Sort the notes', role: 'crew' });"] },
+            { "text": "On it." },
+            offer("{ do: 'stop', with: 'task/2' }"),
+            said,
+            offer("{ do: 'again', with: 'task/2' }"),
+            said,
+            offer("{ do: 'stop.all' }"),
+            said
+        ]),
+    );
+    turns(d, "crew.json", json!([{ "run": [long(d)] }]));
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/autonomy yolo").unwrap();
+    helm.submit("Sort my notes").unwrap();
+    until("yolo started it", || d.join("pid").exists());
+    let answered = |helm: &Helm| until("answered", || !lock(&helm.ctx.voice).answering);
+    answered(&helm);
+    helm.submit("Stop that work").unwrap();
+    answered(&helm);
+    let l = ledger(d);
+    let stop = card(&l);
+    assert_eq!(stop.options[0].says, "Stop “Sort the notes”");
+    assert_eq!(status(d, 2), TaskStatus::Active, "yolo picks nothing");
+    assert!(!gone(&d.join("pid")));
+    assert_eq!(helm.moot("/stop task/2"), None);
+
+    helm.choose(stop.id, Some(0)).unwrap();
+    quiet(&helm);
+    assert!(gone(&d.join("pid")));
+    assert_eq!(status(d, 2), TaskStatus::Blocked);
+    assert_eq!(helm.moot("/stop task/2").unwrap(), "it is stopped already");
+    assert_eq!(helm.moot("/stop all").unwrap(), "no work is under way");
+    assert_eq!(helm.moot("/resume").unwrap(), "nothing was cut off");
+
+    // whatever wakes yolo or a dispatcher now finds nothing to start
+    helm.ctx.yolo(true);
+    helm.submit("/dispatch").unwrap();
+    quiet(&helm);
+    helm.set_mode(Mode::Ask, "Shift+Tab").unwrap();
+    helm.set_mode(Mode::Yolo, "Shift+Tab").unwrap();
+    thread::sleep(Duration::from_millis(2500));
+    quiet(&helm);
+    assert_eq!(l.runs_of(TaskId(2)).unwrap().len(), 1);
+
+    helm.submit("Try it again after all").unwrap();
+    quiet(&helm);
+    helm.choose(card(&l).id, Some(0)).unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 3), TaskStatus::Done);
+    assert_eq!(
+        helm.moot("/again task/2").unwrap(),
+        "it was tried again already"
+    );
+}
+
+/// "Stop everything" in yolo: the next ready work must not go out as soon as this has stopped.
+#[test]
+fn stopping_all_work_in_yolo_leaves_yolo() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    turns(
+        d,
+        "voice.json",
+        json!([
+            { "run": ["await thread.propose({ title: 'Sort the notes', role: 'crew' });"] },
+            { "text": "On it." }
+        ]),
+    );
+    turns(d, "crew.json", json!([{ "run": [long(d)] }]));
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/autonomy yolo").unwrap();
+    helm.submit("Sort my notes").unwrap();
+    until("yolo started it", || d.join("pid").exists());
+    let l = ledger(d);
+    let order = helm.ctx.orders.autonomy.order().unwrap();
+    let said = helm.submit("/stop all").unwrap();
+    assert_eq!(
+        said,
+        "Stopping “Sort the notes”. What was done so far stays. This is pilot mode now, so that nothing I offer starts by itself."
+    );
+    quiet(&helm);
+    assert!(gone(&d.join("pid")));
+    assert_eq!(helm.mode(), Some(Mode::Pilot));
+    assert!(!l.in_force(order).unwrap());
+    let set = l.mode_changes().unwrap().pop().unwrap();
+    assert_eq!((set.mode, set.how.as_str()), (Mode::Pilot, "/stop all"));
 }

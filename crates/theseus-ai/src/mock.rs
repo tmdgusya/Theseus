@@ -7,10 +7,11 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{Api, Options};
+use crate::auth::Auth;
 use crate::error::AiError;
 use crate::event::{Assembler, BlockKind, EventStream, Finish};
 use crate::http::driven;
-use crate::model::{Auth, Compat, Endpoint, Modality, Model};
+use crate::model::{Compat, Endpoint, Modality, Model};
 use crate::types::{ApiId, Context, Pricing, ProviderId, ToolCallId, Usage};
 
 /// Plays scripted turns in order and records every request it receives.
@@ -65,10 +66,13 @@ impl MockApi {
                 base_url: String::new(),
                 base_url_env: None,
                 auth: Auth::None,
+                login: None,
+                vars: Vec::new(),
                 headers: BTreeMap::new(),
             },
             input: vec![Modality::Text, Modality::Image],
             thinking: Vec::new(),
+            thinking_words: BTreeMap::new(),
             context_window: 1_000_000,
             max_output: 100_000,
             pricing: Pricing::default(),

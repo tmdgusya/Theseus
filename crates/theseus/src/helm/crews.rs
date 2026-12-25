@@ -8,12 +8,12 @@ use std::thread;
 
 use theseus_crew::{Crew, talk};
 use theseus_host::canon::Canon;
-use theseus_host::ledger::{ExecutionId, Hold, Ledger, TaskId, TaskStatus, held};
-use theseus_loop::{Exit, StopReason};
+use theseus_host::ledger::{ExecutionId, Hold, Ledger, Mode, TaskId, TaskStatus, held};
 use theseus_tui::Reply;
 
 use super::{Aboard, Context, Flight, Helm, Voyage, block_on, text};
 use crate::resume::Left;
+use crate::words::named;
 use crate::{budget, lock, print};
 
 /// What a line asks of the crews.
@@ -54,16 +54,9 @@ impl<'a> Ask<'a> {
     }
 }
 
-fn name(ledger: &Ledger, task: TaskId) -> String {
-    match ledger.task(task) {
-        Ok(t) => format!("“{}”", t.title),
-        Err(_) => task.to_string(),
-    }
-}
-
 /// `“A”, “B” and “C”`; past four, how many more there are.
 fn names(ledger: &Ledger, tasks: &[TaskId]) -> String {
-    let mut all: Vec<String> = tasks.iter().take(4).map(|t| name(ledger, *t)).collect();
+    let mut all: Vec<String> = tasks.iter().take(4).map(|t| named(ledger, *t)).collect();
     if tasks.len() > all.len() {
         all.push(format!("{} more", tasks.len() - all.len()));
     }
@@ -76,17 +69,6 @@ fn listed(all: &[String]) -> String {
         [one] => one.clone(),
         [most @ .., last] => format!("{} and {last}", most.join(", ")),
     }
-}
-
-/// How work the sovereign stopped came home, if that is why it did.
-pub(super) fn stopped(ledger: &Ledger, task: TaskId, exit: &Exit) -> Option<String> {
-    let asked = ledger.stopped(task).ok()?.is_some();
-    (asked && *exit == Exit::Ended(StopReason::Aborted)).then(|| {
-        format!(
-            "{} is stopped. What it did until then stays.",
-            name(ledger, task)
-        )
-    })
 }
 
 impl Helm {
@@ -106,12 +88,12 @@ impl Helm {
         let done = block_on(theseus_crew::stop(
             &ctx.setup,
             &ctx.world,
-            ctx.orders.autonomy,
+            ctx.orders.autonomy.level(),
             task,
         ))?
         .map_err(text)?;
         let ledger = ctx.ledger()?;
-        let what = name(&ledger, task);
+        let what = named(&ledger, task);
         let mut said = match done.returning.is_empty() {
             true => format!("{what} is stopped."),
             false => format!("Stopping {what}. What it did so far stays."),
@@ -131,11 +113,18 @@ impl Helm {
     }
 
     fn stop_all(&self) -> Reply {
+        // Yolo would send the next ready work out as soon as this has stopped.
+        let standing = &self.ctx.orders.autonomy;
+        let mut also = "";
+        if standing.mode() == Mode::Yolo {
+            standing.set(&self.ctx.setup.db, Mode::Pilot, "/stop all")?;
+            also = " This is pilot mode now, so that nothing I offer starts by itself.";
+        }
         let fleet = &self.ctx.setup.fleet;
         fleet.halt();
         {
-            let mut flight = lock(&self.flight);
-            if *flight == Flight::Again {
+            let mut flight = lock(&self.ctx.flight);
+            if matches!(*flight, Flight::Again(_)) {
                 *flight = Flight::Out;
             }
         }
@@ -154,10 +143,10 @@ impl Helm {
             return Err(refused.join("; "));
         }
         if stopping.is_empty() {
-            return Ok("No work is under way here.".into());
+            return Ok(format!("No work is under way here.{also}"));
         }
         Ok(format!(
-            "Stopping {}. What was done so far stays.",
+            "Stopping {}. What was done so far stays.{also}",
             names(&self.ctx.ledger()?, &stopping)
         ))
     }
@@ -174,7 +163,7 @@ impl Helm {
             .filter(|t| held(&ctx.setup.db, t).is_none())
             .collect();
         if let Some(task) = only {
-            let what = name(&ledger, task);
+            let what = named(&ledger, task);
             if ashore.contains(&task) {
                 self.send(vec![Voyage::Offer(task)]);
                 return Ok(format!("Going on with {what}."));
@@ -254,12 +243,14 @@ impl Helm {
         let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
         for _ in 0..crews {
             let (ctx, queue) = (self.ctx.clone(), queue.clone());
-            let aboard = Aboard::new(&self.aboard);
+            let aboard = Aboard::new(&self.ctx.aboard);
             thread::spawn(move || {
                 let _aboard = aboard;
                 loop {
                     let next = lock(&queue).pop_front();
-                    let Some(voyage) = next else { return };
+                    let Some(voyage) = next else {
+                        return ctx.yolo(true);
+                    };
                     ctx.tell(voyage.sail(&ctx));
                 }
             });
@@ -270,14 +261,14 @@ impl Helm {
         let ctx = &self.ctx;
         let model = ctx.orders.model.as_deref();
         let new = talk::try_again(&ctx.setup, &ctx.world, task, model).map_err(text)?;
-        self.go(Voyage::Offer(new));
+        self.ctx.go(Voyage::Offer(new));
         Ok(String::new())
     }
 
     fn budget(&self) -> Reply {
         let limits = self.limits.as_ref().map_err(Clone::clone)?;
         let ledger = Ledger::open_existing(&self.ctx.setup.db).map_err(text)?;
-        budget::report(ledger.as_ref(), None, limits).map(|s| s.trim_end().to_owned())
+        budget::today(ledger.as_ref(), limits)
     }
 
     fn crew(&self, role: Option<&str>) -> Reply {
@@ -336,6 +327,40 @@ impl Helm {
 }
 
 impl Context {
+    /// Why what `ask` asks for makes no sense now, for a card that offers it.
+    pub(super) fn crews_moot(&self, ask: &Ask<'_>) -> Option<String> {
+        let ledger = self.ledger().ok()?;
+        let status = |t: &TaskId| ledger.task(*t).ok().map(|t| t.status);
+        let why = match ask {
+            Ask::Stop(t) if ledger.stopped(*t).ok()?.is_some() => "it is stopped already",
+            Ask::Stop(t) => match status(t)? {
+                TaskStatus::Active => return None,
+                TaskStatus::Proposed => "it has not started",
+                _ => "it is over already",
+            },
+            Ask::StopAll if self.setup.fleet.aboard().is_empty() => "no work is under way",
+            Ask::Resume(None) => {
+                let left = Left::read(&self.setup.db, &ledger).ok()?;
+                let ashore = ledger.started_idle().ok()?;
+                let some = |t: &TaskId| held(&self.setup.db, t).is_none();
+                let nothing = left.tasks.is_empty()
+                    && left.talks.is_empty()
+                    && left.scripts.is_empty()
+                    && !ashore.iter().any(some);
+                return nothing.then(|| "nothing was cut off".into());
+            }
+            Ask::Again(t) if ledger.tried(*t).ok()? => "it was tried again already",
+            Ask::Again(t) => match status(t)? {
+                TaskStatus::Active => "it is under way",
+                TaskStatus::Proposed => "it has not started",
+                TaskStatus::Done => "it is done",
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(why.into())
+    }
+
     /// Takes an execution of no run, so that no other process runs it meanwhile.
     pub(super) fn hold(&self, id: ExecutionId) -> Result<Hold, String> {
         Hold::execution(&self.setup.db, id)
