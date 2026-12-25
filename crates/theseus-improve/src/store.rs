@@ -94,6 +94,19 @@ impl Store {
         Ok(store)
     }
 
+    /// The store at `path` for a caller that only reads: nothing is created or migrated. `None`
+    /// when no improvement was ever kept there.
+    pub fn open_read_only(path: &Path) -> Result<Option<Store>> {
+        let conn = theseus_ledger::read_only_with(path, "planks")?;
+        Ok(conn
+            .zip(Ledger::open_existing(path)?)
+            .map(|(conn, ledger)| Store {
+                path: path.to_path_buf(),
+                ledger,
+                conn,
+            }))
+    }
+
     fn migrate(&self) -> Result<()> {
         let tx = self.write()?;
         tx.execute_batch(

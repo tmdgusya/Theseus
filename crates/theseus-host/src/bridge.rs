@@ -170,6 +170,20 @@ pub static RECORD: Wants = Wants {
     },
 };
 
+/// Something the World holds, by its ConceptId.
+pub static CONCEPT: Wants = Wants {
+    ts: "ConceptId",
+    read: |call, v| {
+        let s = text(v)?;
+        let held = call.canon.and_then(|c| c.bundle().read(s));
+        let concept = held.ok_or_else(|| format!("{s} does not exist"))?;
+        Ok(Arg {
+            typed: s.to_owned(),
+            called: format!("“{}”", concept.title.as_deref().unwrap_or(s)),
+        })
+    },
+};
+
 /// Words of the sovereign's, on one line.
 pub static WORDS: Wants = Wants {
     ts: "string",
@@ -300,6 +314,24 @@ pub static ACTIONS: &[Action] = &[
         line: "/open history",
         button: "Open it",
         says: "What happened, and when",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "read",
+        wants: Some(&CONCEPT),
+        line: "/read {}",
+        button: "Open it",
+        says: "{}, in full",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "history",
+        wants: Some(&CONCEPT),
+        line: "/history {}",
+        button: "Open it",
+        says: "How {} changed, and why",
         note: "",
         look: true,
     },

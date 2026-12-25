@@ -960,6 +960,11 @@ impl Bridge for Helm {
         voice.answering
     }
 
+    fn trace(&mut self, target: &str) -> Option<Reply> {
+        let (plank, version) = crate::plank_target(target)?;
+        Some(theseus_night::lineage(&self.ctx.setup.db, plank, version).map_err(text))
+    }
+
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         self.heard();
         let mut engine = self.ctx.engine()?;
@@ -1803,6 +1808,30 @@ mod tests {
             );
         }
         assert!(helm.submit("/launch the boats").is_err());
+    }
+
+    #[test]
+    fn a_plank_is_traced_by_reading_alone() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Autonomy::L1);
+        assert_eq!(helm.trace("philosophy/charter"), None);
+        assert_eq!(helm.trace("exec/4"), None);
+        let refused = helm.trace("procedure/guard@v1").unwrap().unwrap_err();
+        assert!(
+            refused.contains("no plank procedure/guard@v1: no improvement is on record here yet"),
+            "{refused}"
+        );
+        assert!(!d.join("ledger.db").exists(), "asking made no ledger");
+
+        // A seed plank says so; one that never was is refused.
+        theseus_improve::Store::open(&d.join("ledger.db"))
+            .unwrap()
+            .seed(&"procedure/guard".parse().unwrap(), "{}")
+            .unwrap();
+        let said = helm.trace("procedure/guard@v1").unwrap().unwrap();
+        assert!(said.contains("seed plank, as the ship was built"), "{said}");
+        assert!(helm.trace("procedure/guard@v2").unwrap().is_err());
     }
 
     #[test]
