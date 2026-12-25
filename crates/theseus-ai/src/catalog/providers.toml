@@ -64,11 +64,13 @@ name = "Google AI Ultra"
 login = "google-ai-ultra"
 vars = ["GOOGLE_AI_ULTRA_CLIENT_ID", "GOOGLE_AI_ULTRA_CLIENT_SECRET"]
 
+# An API key needs no location, so the adapter puts it in the host when there is no key.
 [providers.google-vertex]
 name = "Google Vertex AI"
+base_url = "https://aiplatform.googleapis.com"
 auth = "gcp"
 key_env = ["GOOGLE_CLOUD_API_KEY"]
-vars = ["GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS"]
+vars = ["GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS"]
 
 [providers.groq]
 name = "Groq"
