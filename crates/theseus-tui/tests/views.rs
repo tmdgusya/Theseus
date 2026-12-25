@@ -1936,7 +1936,7 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
         "│ You were asked: “May I relabel old ones?”",
         "● You answered: “only this year”",
         "░ The work is done: 12 labelled",
-        "◀ It serves “Repo hygiene”, for “Halve the maintenance burden”, for “Theseus”",
+        "◀ It serves “Repo hygiene”, for “Halve the maintenance burden”, for “Theseus”, the Vision",
     ];
     let at: Vec<usize> = parts
         .iter()

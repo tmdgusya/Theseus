@@ -235,9 +235,7 @@ impl Tui {
                 (_, Some(WorldKey::Concept(id))) => Some(id.clone()),
                 _ => None,
             };
-            chosen.ok_or_else(|| {
-                format!("say what, such as {verb} charter, or choose it in the World first")
-            })?
+            chosen.ok_or_else(|| format!("say what, such as {verb} charter, or choose it first"))?
         } else {
             match self.concept_named(arg)? {
                 Some(id) => id,

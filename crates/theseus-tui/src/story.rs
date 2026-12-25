@@ -301,7 +301,7 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
     })
 }
 
-/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”`: the way up to the Vision.
+/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the Vision`: the way up.
 fn serves(bundle: &Bundle, id: &str) -> String {
     let Some(first) = bundle.read(id) else {
         return format!("It serves {id}, which is not in this World");
@@ -315,9 +315,10 @@ fn serves(bundle: &Bundle, id: &str) -> String {
             text.push_str(&format!(", for “{}”", why::title(c)));
         }
     }
-    if up.end != ThreadEnd::Vision {
-        text.push_str(", and nothing says yet what that is for");
-    }
+    text.push_str(match up.end {
+        ThreadEnd::Vision => ", the Vision",
+        _ => ", and nothing says yet what that is for",
+    });
     text
 }
 
