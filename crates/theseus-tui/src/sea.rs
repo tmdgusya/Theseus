@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use theseus_ledger::{
-    ExecutionId, OfferId, Origin, Proposal, ProposalId, Ref, Status, TaskId, TaskStatus, answering,
+    ExecutionId, OfferId, Origin, Proposal, ProposalId, Status, TaskId, TaskStatus, answering,
     held, kept,
 };
 
@@ -150,13 +150,12 @@ impl Tui {
         self.snap.needs_you() - self.sea.changes.len().min(self.snap.proposals.len())
     }
 
-    /// The change the conversation has a card for: the one the newest message is about, else the
+    /// The change the conversation has a card for: one the newest message brought up, else the
     /// first that waits, else one under way.
     pub(crate) fn change_shown(&self) -> Option<&Proposal> {
         let all = &self.snap.proposals;
-        if let Some(Ref::Proposal(talked)) = self.snap.talk.about()
-            && let Some(p) = all.iter().find(|p| p.id == talked)
-        {
+        let find = |id: &ProposalId| all.iter().find(|p| p.id == *id);
+        if let Some(p) = self.snap.talk.changes().iter().find_map(find) {
             return Some(p);
         }
         all.iter().find(|p| !self.writing(p.id)).or(all.first())

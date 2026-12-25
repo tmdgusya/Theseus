@@ -563,6 +563,7 @@ impl Tui {
                     reply,
                     offers,
                     acts,
+                    ..
                 } => {
                     self.block(&mut out, span("●", s.base), text, s.bold, w, s);
                     if let Some((of, words)) = about {

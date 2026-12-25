@@ -36,6 +36,8 @@ pub enum What {
         offers: Vec<Offer>,
         /// What else Theseus offered in its answer: things the bridge can do.
         acts: Vec<Act>,
+        /// The changes to the World it proposed.
+        changes: Vec<ProposalId>,
     },
     /// Work the sovereign ordered outright, without an offer (Conversation.tla `Order`).
     Ordered(Offer),
@@ -140,12 +142,21 @@ impl Conversation {
         })
     }
 
-    /// What the newest message is about.
-    pub fn about(&self) -> Option<Ref> {
-        self.lines.iter().rev().find_map(|l| match &l.what {
-            What::Said { about, .. } => Some(about.as_ref().map(|(of, _)| *of)),
+    /// The changes to the World that the newest message brought up: those its answer proposed,
+    /// the last first, then the one it is about.
+    pub fn changes(&self) -> Vec<ProposalId> {
+        let newest = self.lines.iter().rev().find_map(|l| match &l.what {
+            What::Said { about, changes, .. } => Some((about, changes)),
             _ => None,
-        })?
+        });
+        let Some((about, changes)) = newest else {
+            return Vec::new();
+        };
+        let about = match about {
+            Some((Ref::Proposal(p), _)) => Some(*p),
+            _ => None,
+        };
+        changes.iter().rev().copied().chain(about).collect()
     }
 
     /// Work offered and not decided whose card the talk has moved on from: the newest, which is
@@ -227,9 +238,9 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
             (_, Some(task)) if tries(conn, task)? => What::Again(offer_of(conn, task)?),
             (_, Some(task)) => What::Ordered(offer_of(conn, task)?),
             _ => {
-                let (reply, offers) = match run {
-                    Some(run) => (reply(conn, run)?, offers(conn, run)?),
-                    None => (Reply::Waiting, Vec::new()),
+                let (reply, offers, changes) = match run {
+                    Some(run) => (reply(conn, run)?, offers(conn, run)?, proposed(conn, run)?),
+                    None => (Reply::Waiting, Vec::new(), Vec::new()),
                 };
                 What::Said {
                     text,
@@ -237,6 +248,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                     reply,
                     offers,
                     acts: acts::read(conn, id)?,
+                    changes,
                 }
             }
         };
@@ -474,6 +486,18 @@ fn offer_of(conn: &Connection, task: i64) -> rusqlite::Result<Offer> {
 fn tries(conn: &Connection, task: i64) -> rusqlite::Result<bool> {
     let sql = "SELECT EXISTS (SELECT 1 FROM tries WHERE task_id = ?1)";
     Ok(has_table(conn, "tries")? && conn.query_row(sql, [task], |r| r.get(0))?)
+}
+
+/// The changes to the World proposed in the reply that began with run `first`.
+fn proposed(conn: &Connection, first: i64) -> rusqlite::Result<Vec<ProposalId>> {
+    if !has_table(conn, "proposals")? {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "{RUNS} SELECT id FROM proposals WHERE execution_id IN (
+            SELECT execution_id FROM run_calls WHERE run_id IN (SELECT id FROM line)) ORDER BY id"
+    );
+    collect(conn, &sql, params![first], |r| Ok(ProposalId(r.get(0)?)))
 }
 
 fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {

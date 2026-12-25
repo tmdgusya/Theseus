@@ -116,7 +116,10 @@ fn the_offer_takes_one_row_moves_nothing_and_is_whole_at_every_size() {
 #[test]
 fn it_is_picked_with_the_arrows_and_enter_and_never_by_the_way() {
     let mut s = open(80, 24, Some(offer()));
+    // → goes to the first example, as in every list of choices
     s.press(KeyCode::Right);
+    assert!(s.shows().contains("› What can you do?"));
+    s.press(KeyCode::Esc);
     s.press(KeyCode::Enter);
     assert_eq!(
         *s.engine.picked.borrow(),

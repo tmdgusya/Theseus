@@ -2866,6 +2866,46 @@ fn the_change_that_was_talked_over_is_the_one_on_the_card() {
     assert!(h.screen().contains("⚑  Change “Halve"), "{}", h.screen());
 }
 
+/// An answer that proposed a change has that one on the card, not the first that waits, and the
+/// arrows begin there though work it offered earlier and a question wait too.
+#[test]
+fn the_change_an_answer_proposed_is_on_the_card_and_takes_the_arrows() {
+    let mut h = opened(140, 60);
+    let talk = Talk::new(&h);
+    let propose = |run: RunId, call: &str, id: &str| {
+        let e = talk.l.create_call_execution(run, call, &script()).unwrap();
+        let text = format!("---\ntype: Goal\ntitle: {id}\n---\n\nWhy.\n");
+        let target = format!("goals/{id}.md");
+        talk.l
+            .record_proposal(&NewProposal {
+                execution: e,
+                seq: 1,
+                target: target.clone(),
+                change: serde_json::json!({ "op": "create", "id": target, "text": text }),
+                rationale: "You asked for it".into(),
+                sovereign: false,
+                author: ProposalAuthor::Crew,
+                base: None,
+            })
+            .unwrap();
+    };
+    let run = talk.answer(talk.say("What needs work?"), "The issues.");
+    talk.offer(run, "c1", "Every open issue has a label");
+    propose(run, "c2", "pears");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    let run = talk.answer(talk.say("Plums too"), "Here.");
+    propose(run, "c1", "plums");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("⚑  Add “plums”"), "{s}");
+    assert!(!s.contains("⚑  Add “pears”"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(right_pane(&s).contains("goals/plums.md"), "{s}");
+}
+
 /// All four arrows move in a card once one of them went there; before that ↑ and ↓ scroll the
 /// talk, or go from row to row in Work.
 #[test]

@@ -1207,8 +1207,11 @@ impl Tui {
                     about,
                     offers,
                     acts,
+                    changes,
                     ..
                 } => {
+                    let changes = changes.iter().rev();
+                    cards.extend(changes.map(|p| Choice::Change(*p, Pick::Open)));
                     cards.extend(acts.iter().rev().map(|a| Choice::NotNow(a.id)));
                     cards.extend(offers.iter().rev().map(|o| Choice::Start(o.task)));
                     cards.push(Choice::Resend);
