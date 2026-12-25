@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: a Claude subscription can sign in. `theseus login anthropic` uses Claude Code's client, as pi does, and `--key` still stores an API key. The Decision [Theseus speaks to every chat model pi does](decisions/2026-12-25-every-model-pi-speaks-to.md) now says so.
+
 - Update: pictures go with a message ([Conversation](architecture/conversation.md#pictures)): kept once in the Ledger by hash, sent as the same bytes on a retry or a resume, and traceable with `/why picture/N`. A drawing (SVG) is sent as a picture of it. `spec/Pictures.tla` passes TLC (3,540 states), 7 mutations detected.
 
 - Update: the [TUI](architecture/tui.md#what-is-written) plays pictures that move, a few times, while they are in sight.
