@@ -5,6 +5,7 @@
 //! chosen but not under the cursor sits on the surface colour.
 
 mod chat;
+mod first_goal;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -393,6 +394,7 @@ impl Tui {
             .concepts()
             .find(|c| c.is_type("World"))
             .and_then(|c| c.title.clone())
+            .or_else(|| self.project.clone())
             .unwrap_or_else(|| {
                 self.bundle
                     .root()
@@ -1421,6 +1423,10 @@ impl Tui {
                 Prompt::Say if self.console.input.starts_with('/') => {
                     &[("Enter", "run"), ("Esc", "clear")]
                 }
+                Prompt::Change(_) => &[("Enter", "put it on the card"), ("Esc", "set aside")],
+                Prompt::Say if self.awaits_agreement() => {
+                    &[("Enter", "send · it decides nothing"), ("Esc", "clear")]
+                }
                 Prompt::Say => &[("Enter", "send"), ("Esc", "clear")],
                 Prompt::Discuss(_) => &[("Enter", "send · it stays open"), ("Esc", "set aside")],
                 Prompt::Answer(_) => {
@@ -1435,6 +1441,9 @@ impl Tui {
         match self.view {
             View::Chat if self.at_home() => {
                 pairs(&[("Enter", "send"), ("↑↓", "examples"), ("/", "commands")])
+            }
+            View::Chat if !self.goal_choices().is_empty() => {
+                pairs(&[("↑↓", "choose"), ("Enter", "pick"), ("/", "commands")])
             }
             View::Chat => {
                 let mut out = match self.chat.pick {

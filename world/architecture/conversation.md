@@ -38,7 +38,7 @@ The bridge has four modes. The name of the one in force is always beside the box
 
 - **A mode is the sovereign's act.** Only a key or a command on the bridge changes it. The next decision is made under it, also when crews are at sea. Theseus cannot change it, and no choice it offers can.
 - **Yolo is a standing order.** It covers what is offered while it is in force. Earlier offers, and those put off, keep waiting. Leaving yolo ends the order at once; work already started goes on. Ready Tasks go out once yolo has stood for two seconds, so passing it with `Shift+Tab` sends nobody.
-- **Yolo starts Tasks and nothing else.** It answers no Petition, approves no change to the Philosophy or the keel, and lifts no budget. How the hull changes is a separate setting, `/improve`.
+- **Yolo starts Tasks and nothing else.** It answers no Petition, agrees to no first goal, approves no change to the Philosophy or the keel, and lifts no budget. How the hull changes is a separate setting, `/improve`.
 - **A mode lasts for one session.** The bridge opens as `--autonomy` says, else as `autonomy` under `[bridge]` in the configuration says, else in `pilot`. So yolo comes back only where the user asked for that.
 - **Every change is recorded** in `mode_changes`, append-only: from, to, who, how and when. A start or a dispatch under yolo names its order, the Ledger refuses one whose order is over, and `theseus why` leads from the work to the order. Looking at the mode does not create a Ledger: a change made before there is one is written with the first message.
 

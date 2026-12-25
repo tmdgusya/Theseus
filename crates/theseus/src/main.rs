@@ -1,5 +1,6 @@
 mod autonomy;
 mod budget;
+mod config;
 mod helm;
 mod keep;
 mod logbook;
@@ -31,6 +32,8 @@ use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
 use theseus_tui::{Palette, Renderer, TuiOptions};
 
+use config::Config;
+
 /// Which binary this is: the `binary` plank.
 pub const BINARY: &str = env!("THESEUS_GIT_SHA");
 
@@ -47,19 +50,26 @@ struct Cli {
     /// Append every event (loop, engine and crew) to this file as a JSON line.
     #[arg(long, global = true)]
     events: Option<PathBuf>,
-    /// The ledger (default: `.theseus/ledger.sqlite` beside a `world/` here, else the user's ship).
+    /// The ledger (default: `.theseus/ledger.sqlite` in the project).
     #[arg(long = "db", global = true, value_name = "DB")]
     db_arg: Option<PathBuf>,
     /// The World: the Canon bundle Tasks serve, `canon.*` reads, and `crew/` overrides roles in
-    /// (default: `world/` here if there is one, else the user's ship, laid down on first run in
-    /// `$THESEUS_HOME` or `~/.local/share/theseus`).
+    /// (default: the nearest `world/` from here up to the top of the git repository; in the home
+    /// directory, the user's own in `$THESEUS_HOME` or `~/.local/share/theseus`).
     #[arg(long = "world", global = true, value_name = "WORLD")]
     world_arg: Option<PathBuf>,
     #[arg(skip)]
     db: PathBuf,
     #[arg(skip)]
     world: PathBuf,
-    /// The ship's configuration; its `[budget]` caps spend (default: config.toml beside the ledger).
+    /// The name of the project the ship was found in.
+    #[arg(skip)]
+    project: Option<String>,
+    /// Neither `--world` nor `--db` was given.
+    #[arg(skip)]
+    found: bool,
+    /// The ship's configuration; its `[budget]` caps spend (default: config.toml beside
+    /// the ledger, over the defaults in ~/.config/theseus/config.toml).
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 }
@@ -275,8 +285,11 @@ enum LogAction {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
-    match ship::locate(cli.world_arg.take(), cli.db_arg.take()) {
-        Ok((world, db)) => (cli.world, cli.db) = (world, db),
+    cli.found = cli.world_arg.is_none() && cli.db_arg.is_none();
+    let berth = ship::locate(cli.world_arg.take(), cli.db_arg.take())
+        .and_then(|berth| cli.enter(berth.project.as_deref()).map(|()| berth));
+    match berth {
+        Ok(berth) => (cli.world, cli.db) = (berth.world, berth.db),
         Err(e) => {
             eprintln!("theseus: {e}");
             return ExitCode::FAILURE;
@@ -288,6 +301,88 @@ fn main() -> ExitCode {
             eprintln!("theseus: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+impl Cli {
+    /// Works from the top of `project`, whichever of its folders Theseus was started in. Paths
+    /// given on the command line keep meaning what they meant there.
+    fn enter(&mut self, project: Option<&Path>) -> Result<(), String> {
+        let Some(project) = project else {
+            return Ok(());
+        };
+        self.project = project
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let from = std::env::current_dir().map_err(|e| e.to_string())?;
+        if from == project {
+            return Ok(());
+        }
+        let place = |p: &mut PathBuf| *p = from.join(&*p);
+        let canned = |spec: &mut String| {
+            if let Some(file) = spec.strip_prefix("mock:") {
+                *spec = format!("mock:{}", from.join(file).display());
+            }
+        };
+        self.events.iter_mut().for_each(place);
+        self.config.iter_mut().for_each(place);
+        match &mut self.command {
+            Some(
+                Command::Run { model, models, .. }
+                | Command::Say { model, models, .. }
+                | Command::Start { model, models, .. },
+            ) => {
+                model.iter_mut().for_each(canned);
+                models.catalog.iter_mut().for_each(place);
+            }
+            Some(Command::Tui(TuiArgs { model, models, .. })) => {
+                model.iter_mut().for_each(canned);
+                models.catalog.iter_mut().for_each(place);
+            }
+            Some(
+                Command::Dispatch { models, .. }
+                | Command::Resume { models, .. }
+                | Command::Watch { models, .. },
+            ) => models.catalog.iter_mut().for_each(place),
+            Some(Command::Dream {
+                action: DreamAction::Now { catalog },
+            }) => catalog.iter_mut().for_each(place),
+            Some(Command::Exec { file, .. }) => place(file),
+            _ => {}
+        }
+        std::env::set_current_dir(project).map_err(|e| format!("{}: {e}", project.display()))
+    }
+}
+
+/// What a command comes to in a project where nothing was started: `None` when it can go ahead.
+fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<ExitCode>, String> {
+    let nothing = format!("nothing has been started in {project} yet");
+    match command {
+        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } => Ok(None),
+        Command::Run { .. } | Command::Say { .. } | Command::Watch { .. } => {
+            if theseus_genesis::Ship::is_blank(world) {
+                return Err(format!(
+                    "{nothing}: run `theseus` there and state the first goal"
+                ));
+            }
+            Ok(None)
+        }
+        Command::Petitions
+        | Command::Budget { .. }
+        | Command::Log { action: None, .. }
+        | Command::Resume { .. }
+        | Command::Dispatch { .. }
+        | Command::Dream {
+            action: DreamAction::Status,
+        } => {
+            println!("{nothing}");
+            Ok(Some(ExitCode::SUCCESS))
+        }
+        Command::Start { .. }
+        | Command::Answer { .. }
+        | Command::Why { .. }
+        | Command::Log { .. }
+        | Command::Dream { .. } => Err(nothing),
     }
 }
 
@@ -417,15 +512,21 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             return Ok(ExitCode::from(2));
         }
     };
-    if let Some(dir) = cli.db.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
+    let config = match &cli.config {
+        Some(path) => Config::alone(path),
+        None if cli.found => Config::over_defaults(cli.db.with_file_name("config.toml")),
+        None => Config::alone(cli.db.with_file_name("config.toml")),
+    };
+    // Looking at a project writes nothing to it.
+    if let (Some(project), false) = (&cli.project, cli.db.exists())
+        && let Some(code) = nothing_yet(&command, project, &cli.world)?
+    {
+        return Ok(code);
     }
-    let config = cli
-        .config
-        .clone()
-        .unwrap_or_else(|| cli.db.with_file_name("config.toml"));
-    if !matches!(command, Command::Crew { .. }) {
-        budget::apply(&Ledger::open(&cli.db)?, &config)?;
+    match command {
+        Command::Crew { .. } => {}
+        Command::Tui(_) if !cli.db.exists() => {}
+        _ => ship::moor(&cli.db, &config)?,
     }
     let ship = |catalog: Option<PathBuf>| keep::Ship {
         db: cli.db.clone(),
@@ -769,13 +870,12 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let autonomy = autonomy::Standing::open(args.autonomy, &config)?;
             autonomy.record(&cli.db)?;
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
-            let keeping = match keep::take(&cli.db, "tui")? {
-                Ok(helm) => {
-                    let kept = keep::start(&ship, helm)?;
-                    setup.harbor = Some(Arc::new(keep::Port::new(kept.handle.clone())));
-                    helm::Keeping::Here(kept)
-                }
-                Err(holder) => helm::Keeping::Elsewhere(holder),
+            // Before there is a World there is nothing to keep; the bridge takes the keeper's
+            // place once there is.
+            let ready = cli.db.exists() && !theseus_genesis::Ship::is_blank(&cli.world);
+            let keeping = match ready {
+                true => Some(helm::Keeping::take(&ship, &mut setup)?),
+                false => None,
             };
             let helm = helm::Helm::new(
                 setup,
@@ -795,6 +895,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let mut opts = TuiOptions::new(&cli.db, &cli.world, Box::new(helm));
             opts.palette = args.palette.unwrap_or(opts.palette);
             opts.renderer = args.renderer.unwrap_or(opts.renderer);
+            opts.project = cli.project;
             opts.motion = !args.no_motion;
             opts.splash = !args.no_splash;
             theseus_tui::run(opts)?;

@@ -20,13 +20,15 @@ This is how [Daedalus' Blueprint](../philosophy/daedalus-blueprint.md) is implem
 
 ## Status (build)
 
-As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the specs marked passed below and 4 `*Trace.tla` modules. `Conversation.tla`, `StandingOrder.tla` and `DispatchLevels.tla` made it 15 on 2026-12-25. All 15 pass. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
+As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the specs marked passed below and 4 `*Trace.tla` modules. `Conversation.tla`, `StandingOrder.tla`, `DispatchLevels.tla` and `Genesis.tla` made it 16 on 2026-12-25. All 16 pass. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
 
 - Corrected in the catalog: `Dispatch.tla` was planned and is now built and checked, with 9 mutations caught (commit `69e39c5`). Its row now names Charter Articles 1 and 5, as the spec does, in place of Article 6. `AgentLoop.tla` gained `Conclude` and `SpendExhausted`, and `AgentLoop.cfg` now reaches 2,642 states. The extended-model count of 519,282 states predates both actions and was not measured again.
 - Trace validation is built differently from §3. There is no Ledger `events` table. Four scripts drive the real binary through test scenarios with a crash injected at every event, export each run as a trace, and have TLC replay it in a `*Trace.tla` module: `trace-check.sh` (Journal), `logbook-trace-check.sh`, `loop-trace-check.sh` and `dispatch-trace-check.sh`. Each keeps a list of known gaps that TLC must keep rejecting. A gap that starts to pass fails the check until its scenario moves to the passing list. The lists are empty now. The loop, logbook and dispatch checks found four real bugs, and all four are fixed.
 - `Conversation.tla`, `Dreaming.tla`, `Fantasy.tla` and `SelfImprove.tla` are tied to code by model-based tests instead of trace checks.
 - CI runs `spec/check.sh` and all four trace checks on every push.
 - `Thread.tla`, `Petition.tla` and `Ledger.tla` are still planned. The Logician role exists, but no World has used it to attach `verified: process:tlc` yet.
+
+- Added on 2026-12-25: `Genesis.tla`. A model-based test ties it to `theseus-genesis`.
 
 ## 1. Spec catalog
 
@@ -39,6 +41,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 | `Dreaming.tla` | Dreaming: conditions for sleep, user and Crew come first, budget, report, no plank replacement during a voyage | Articles 1·5·6·8 | ✅ TLC passed (1,078 states, 6 mutations caught) |
 | `SelfImprove.tla` | Self-improvement: rigging, hull, keel, gates, hull mode, regression rollback | Articles 1·3·4·7·8 | ✅ TLC passed (104,120 states, 5 mutations caught) |
 | `Canon.tla` | Proposal → approval → Inscribe → verification | Articles 1·3·4 | ✅ TLC passed (113,940 states) |
+| `Genesis.tla` | Creating the World: questions, one card, the agreement, then the writing; hand edits, crashes and branch switches | Articles 1·5·6 | ✅ TLC passed (40,808 states, 14 mutations caught) |
 | `Thread.tla` | Goal graph: no orphans; when a parent is deprecated, children are propagated to review | Article 2 | Planned |
 | `Dispatch.tla` | Swarm: DAG dependencies, concurrency limits, autonomy gates, provider fallback, retries, a crash mid-swarm | Articles 1·5 | ✅ TLC passed (84,742 states, 9 mutations caught); with a level that changes, `DispatchLevels.tla` (48,670 states, 2 caught) |
 | `Conversation.tla` | [Conversation](conversation.md): ordered answers, offers only the sovereign starts, results that come back, a crash | Articles 1·2·3·5 | ✅ TLC passed (105,930 states, 10 mutations caught); with the autonomy modes, `StandingOrder.tla` (575,582 states, 8 caught) |

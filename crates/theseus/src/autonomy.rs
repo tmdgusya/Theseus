@@ -7,13 +7,13 @@
 //! then there is nothing that yolo could start.
 
 use std::collections::BTreeSet;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use theseus_host::ledger::{Autonomy, Ledger, Mode, ModeChangeId, NewModeChange, TaskId};
 
+use crate::config::Config;
 use crate::lock;
 
 /// The mode of this session, shared by everything on the bridge that decides by it.
@@ -52,19 +52,15 @@ impl Standing {
         Standing(Arc::new(Mutex::new(state)))
     }
 
-    /// The mode a session opens in: the option, else the configuration at `config`, else pilot.
-    pub fn open(option: Option<Mode>, config: &Path) -> Result<Standing, String> {
+    /// The mode a session opens in: the option, else the configuration, else pilot.
+    pub fn open(option: Option<Mode>, config: &Config) -> Result<Standing, String> {
         if let Some(mode) = option {
             return Ok(Standing::new(mode, Some(format!("--autonomy {mode}"))));
         }
-        let shown = config.display();
-        let mode = match std::fs::read_to_string(config) {
-            Ok(text) => configured(&text).map_err(|e| format!("{shown}: {e}"))?,
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("{shown}: {e}")),
-        };
+        let (table, from) = config.read("bridge")?;
+        let mode = configured(&table).map_err(|e| format!("{from}: {e}"))?;
         Ok(match mode {
-            Some(mode) => Standing::new(mode, Some(format!("[bridge] autonomy in {shown}"))),
+            Some(mode) => Standing::new(mode, Some(format!("[bridge] autonomy in {from}"))),
             None => Standing::new(Mode::Pilot, None),
         })
     }
@@ -191,24 +187,23 @@ fn means(mode: Mode) -> &'static str {
     }
 }
 
-/// The configuration as far as the bridge goes. Its other tables are other readers'.
-#[derive(Deserialize)]
-struct Config {
-    bridge: Option<Bridge>,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bridge {
     autonomy: Option<String>,
 }
 
-/// `[bridge] autonomy` of a configuration, given as TOML text.
-pub fn configured(text: &str) -> Result<Option<Mode>, String> {
-    let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
-    config
-        .bridge
-        .and_then(|b| b.autonomy)
+/// `[bridge] autonomy` of a configuration. Its other tables are other readers'.
+fn configured(config: &toml::Table) -> Result<Option<Mode>, String> {
+    let Some(bridge) = config.get("bridge") else {
+        return Ok(None);
+    };
+    let bridge: Bridge = bridge
+        .clone()
+        .try_into()
+        .map_err(|e| format!("[bridge]: {e}"))?;
+    bridge
+        .autonomy
         .map(|name| Mode::named(&name).map_err(|e| format!("[bridge] autonomy: {e}")))
         .transpose()
 }
@@ -233,7 +228,12 @@ mod tests {
     fn the_option_beats_the_configuration_and_pilot_is_nobodys_order() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.toml");
-        let open = |option| Standing::open(option, &config);
+        let user = dir.path().join("user.toml");
+        let both = Config {
+            path: config.clone(),
+            user: Some(user.clone()),
+        };
+        let open = |option| Standing::open(option, &both);
         assert_eq!(open(None).unwrap().mode(), Mode::Pilot);
         assert!(
             open(None)
@@ -244,6 +244,11 @@ mod tests {
         std::fs::write(&config, "[budget]\n[bridge]\nautonomy = \"yolo\"\n").unwrap();
         assert_eq!(open(None).unwrap().mode(), Mode::Yolo);
         assert_eq!(open(Some(Mode::Ask)).unwrap().mode(), Mode::Ask);
+        // the ship's own over the user's default
+        std::fs::write(&user, "[bridge]\nautonomy = \"auto\"\n").unwrap();
+        assert_eq!(open(None).unwrap().mode(), Mode::Yolo);
+        std::fs::write(&config, "[budget]\n").unwrap();
+        assert_eq!(open(None).unwrap().mode(), Mode::Auto);
         std::fs::write(&config, "[bridge]\nautonomy = \"L0\"\n").unwrap();
         assert_eq!(open(None).unwrap().mode(), Mode::Ask);
         std::fs::write(&config, "[bridge]\nautonomy = \"wild\"\n").unwrap();

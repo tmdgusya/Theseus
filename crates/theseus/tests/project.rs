@@ -1,0 +1,154 @@
+//! The real binary, started inside a project: it finds the ship from any folder of it, works from
+//! its top, takes the user's defaults, and writes nothing by looking.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::json;
+
+const WORLD: &str = "---\ntype: World\ntitle: Shop\nstatus: stable\ntheseus:\n  vision: Sell pears.\n---\n\n# Shop\n";
+
+/// A home directory with a git project `shop` in it.
+struct Home(tempfile::TempDir);
+
+impl Home {
+    fn new() -> Home {
+        let home = Home(tempfile::tempdir().unwrap());
+        std::fs::create_dir_all(home.at("shop/src/pay")).unwrap();
+        let init = Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(home.at("shop"))
+            .status();
+        assert!(init.unwrap().success());
+        home
+    }
+
+    fn at(&self, rel: &str) -> PathBuf {
+        self.0.path().join(rel)
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        std::fs::create_dir_all(self.at(rel).parent().unwrap()).unwrap();
+        std::fs::write(self.at(rel), text).unwrap();
+    }
+
+    fn theseus(&self, cwd: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_theseus"))
+            .args(args)
+            .current_dir(self.at(cwd))
+            .env("HOME", self.0.path())
+            .env_remove("THESEUS_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap()
+    }
+
+    fn ok(&self, cwd: &str, args: &[&str]) -> String {
+        let out = self.theseus(cwd, args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "theseus {args:?}: {err}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn looking_at_a_project_writes_nothing() {
+    let home = Home::new();
+    for args in [
+        &["budget"][..],
+        &["log"],
+        &["petitions"],
+        &["resume"],
+        &["dispatch"],
+        &["dream", "status"],
+    ] {
+        let said = home.ok("shop/src", args);
+        assert_eq!(said, "nothing has been started in shop yet\n", "{args:?}");
+    }
+    home.ok("shop/src", &["crew"]);
+    for args in [
+        &["run", "Sell"][..],
+        &["say", "Hello"],
+        &["why", "exec/1"],
+        &["answer", "1", "yes"],
+    ] {
+        let out = home.theseus("shop/src", args);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            !out.status.success() && err.contains("nothing has been started in shop"),
+            "{args:?}: {err}"
+        );
+    }
+    assert_eq!(names(&home.at("shop")), [".git", "src"]);
+    assert_eq!(names(&home.at("shop/src")), ["pay"]);
+    assert_eq!(names(home.0.path()), ["shop"]);
+}
+
+#[test]
+fn a_run_from_any_folder_works_from_the_top_under_the_user_s_defaults() {
+    let home = Home::new();
+    home.write("shop/world/world.md", WORLD);
+    home.write("shop/top.txt", "the top");
+    home.write(
+        "shop/src/pay/turns.json",
+        &json!([{ "run": ["const t = await fs.read('top.txt');\nreport({ status: 'done', summary: String(typeof t === 'string' ? t : JSON.stringify(t)) });"] }]).to_string(),
+    );
+    home.write(
+        ".config/theseus/config.toml",
+        "[budget]\ndaily = { tokens = 123456 }\n",
+    );
+    // a folder the user made for the configuration is ignored too
+    home.write("shop/.theseus/config.toml", "");
+    // a mock and an event file named from where the user stands
+    let said = home.ok(
+        "shop/src/pay",
+        &[
+            "run",
+            "Look",
+            "--model",
+            "mock:turns.json",
+            "--events",
+            "events.jsonl",
+        ],
+    );
+    assert!(said.contains("the top"), "{said}");
+    assert_eq!(
+        names(&home.at("shop/src/pay")),
+        ["events.jsonl", "turns.json"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.at("shop/.theseus/.gitignore")).unwrap(),
+        "*\n"
+    );
+    let budget = home.ok("shop/src", &["budget"]);
+    assert!(
+        budget.contains("123456") || budget.contains("123,456") || budget.contains("123k"),
+        "{budget}"
+    );
+
+    home.write(
+        "shop/.theseus/config.toml",
+        "[budget]\ndaily = { tokens = 777 }\n",
+    );
+    let budget = home.ok("shop", &["budget"]);
+    assert!(budget.contains("777"), "{budget}");
+}
+
+#[test]
+fn the_home_directory_keeps_the_user_s_own_world() {
+    let home = Home::new();
+    home.ok("", &["petitions"]);
+    assert!(home.at(".local/share/theseus/world/world.md").is_file());
+    assert!(home.at(".local/share/theseus/ledger.sqlite").is_file());
+    assert!(!home.at(".theseus").exists() && !home.at("world").exists());
+}
