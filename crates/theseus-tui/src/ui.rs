@@ -11,7 +11,7 @@ pub(crate) mod chat;
 mod code;
 mod first_goal;
 mod fonts;
-mod md;
+pub(crate) mod md;
 mod models;
 mod proposals;
 mod question;
@@ -883,7 +883,7 @@ impl Tui {
                         let kind = c.map_or_else(|| "Goal".into(), why::kind);
                         let far = c.is_some_and(|c| c.horizon.as_deref() == Some("epoch"));
                         let lead = match kind.as_str() {
-                            "Vision" => "◆ Vision ",
+                            "Vision" => "◆ Purpose ",
                             _ if far => "◇ ",
                             _ => "○ ",
                         };
@@ -952,7 +952,7 @@ impl Tui {
     fn thread_need(&self, r: &ThreadRow) -> usize {
         let text = match &r.node {
             Node::Goal(id) => self.bundle.read(id).map_or(width(id), |c| {
-                let lead = if c.is_vision() { "Vision " } else { "" };
+                let lead = if c.is_vision() { "Purpose " } else { "" };
                 width(lead) + width(&why::called(&self.bundle, c))
             }),
             Node::Task(id) => {
@@ -979,7 +979,10 @@ impl Tui {
         let mut out = vec![
             Line::from(span(why::called(&self.bundle, c), s.bold)),
             Line::from(span(
-                format!("{} · {}", why::kind(c), concept_status(c)),
+                match c.is_vision() {
+                    true => format!("The purpose of it all · {}", concept_status(c)),
+                    false => format!("{} · {}", why::kind(c), concept_status(c)),
+                },
                 s.dim,
             )),
             Line::from(span(c.id.to_string(), s.dim)),
@@ -1276,6 +1279,7 @@ impl Tui {
             let on = when::day(match item {
                 Item::Entry(i) => &self.snap.log[i].at,
                 Item::Change(k) => &self.git.changes[k].at,
+                Item::Ended(k) => &self.snap.ended[k].at,
             });
             if on != date {
                 rows.push((
@@ -1292,10 +1296,18 @@ impl Tui {
                     rows.extend(change.into_iter().map(|l| (l, Some(item))));
                     continue;
                 }
+                Item::Ended(k) => {
+                    let at = selected.then_some(cursor);
+                    let ended = &self.snap.ended[k];
+                    let told = (self.snap.task(ended.task))
+                        .map_or_else(Vec::new, |t| sheet::ended_rows(t, ended, at, w, s));
+                    rows.extend(told.into_iter().map(|l| (l, Some(item))));
+                    continue;
+                }
             };
             let e = &self.snap.log[i];
             let captain = e.signer == Signer::Captain;
-            let plain = record::plainly(e, &self.snap);
+            let plain = record::plainly(e, &self.snap, &self.bundle);
             let gutter = if captain {
                 span("▌", s.bold)
             } else {
@@ -1394,6 +1406,11 @@ impl Tui {
                 if selected && k == self.log.cite.min(e.cites.len() - 1) {
                     style = style.patch(cursor);
                 }
+                // what is told in plain words names its record behind why
+                let c = match plain {
+                    Some(_) => "why".to_owned(),
+                    None => c.to_string(),
+                };
                 let text = if open {
                     format!("[{c} ▾]")
                 } else {
@@ -1678,6 +1695,7 @@ impl Tui {
                         ]));
                     }
                     Item::Change(_) => out.extend(pairs(&[("Enter", "what changed")])),
+                    Item::Ended(_) => out.extend(pairs(&[("Enter", "why")])),
                 }
                 if watches.len() > 1 {
                     out.extend(pairs(&[("PgUp PgDn", "watch")]));

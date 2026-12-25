@@ -82,6 +82,7 @@ pub use entry::is_command;
 pub use fonts::Fonts;
 pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 pub use svg::child as draw_svg;
+pub use ui::md::flat;
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.

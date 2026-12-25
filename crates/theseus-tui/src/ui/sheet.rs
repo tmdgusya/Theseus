@@ -5,6 +5,7 @@
 use super::*;
 use crate::changed::{Part, Seen};
 use crate::git::Change;
+use crate::reader::Ended;
 use crate::sheet::{Loaded, Page};
 use crate::story;
 use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
@@ -245,6 +246,41 @@ pub(super) fn change_rows(
         span(format!("[{}]", abbrev(&c.hash)), hash),
         span(format!(" {}", fit(&files, room)), s.dim),
         span(by, s.dim),
+    ]));
+    out
+}
+
+/// Work that ended, as the Log shows it among the logbook's entries: how, by its title, and its
+/// result in one line. The whole of it is behind why, which takes `cursor`.
+pub(super) fn ended_rows(
+    t: &Task,
+    ended: &Ended,
+    cursor: Option<Style>,
+    w: usize,
+    s: Sty,
+) -> Vec<Line<'static>> {
+    let how = match t.status {
+        _ if t.was_stopped() => "You stopped",
+        TaskStatus::Partial => "Finished in part:",
+        TaskStatus::Blocked => "Could not go on with",
+        TaskStatus::Failed => "Could not finish",
+        _ => "Finished",
+    };
+    let time = format!("{}  ", when::clock(&ended.at));
+    let time = span(time, if cursor.is_some() { s.bold } else { s.dim });
+    let pad = || span(" ".repeat(8), s.base);
+    let title = format!("{how} “{}”", clean(&t.title));
+    let lead = [span(task_glyph(t), s.base), time];
+    let mut out = flow(&[(title, s.base)], &lead, &[pad()], w);
+    let said = match &ended.said {
+        Some(said) => md::flat(said),
+        None if t.was_stopped() => "What it did until then stays".into(),
+        None => String::new(),
+    };
+    out.push(Line::from(vec![
+        pad(),
+        span("[why]", cursor.map_or(s.dim, |c| s.dim.patch(c))),
+        span(format!(" {}", fit(&said, w.saturating_sub(14))), s.dim),
     ]));
     out
 }

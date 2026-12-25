@@ -487,7 +487,7 @@ fn day_watch_shows_the_captain_and_the_correction() {
     // what the user decided is told as theirs and set off by a bar
     let cap = row_of(&s, "You answered “");
     assert!(s.lines().nth(cap).unwrap().contains("│ ▌"), "{s}");
-    assert!(s.contains("[petition/1]  — you"), "{s}");
+    assert!(s.contains("[why]  — you"), "{s}");
     assert!(!s.contains("Captain"), "{s}");
     // the correction points back, and the wrong line is struck through and linked forward
     assert!(s.contains("correction ↑"), "{s}");
@@ -1027,7 +1027,7 @@ fn thread_hangs_tasks_under_goals_and_marks_the_broken_thread() {
     let mut h = harness(120, 40);
     h.go(View::Thread);
     let s = h.screen();
-    let vision = row_of(&s, "◆ Vision Theseus");
+    let vision = row_of(&s, "◆ Purpose Theseus");
     let epoch = row_of(&s, "◇ Halve the maintenance burden");
     let voyage = row_of(&s, "○ Repo hygiene");
     let task = row_of(&s, "█ Triage issues");
@@ -1466,11 +1466,11 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
     // An answered petition: the user's decision in the Log, the petition unfolded.
     let s = why(&mut h, &ids.answered.to_string());
     assert_eq!(h.tui.view(), View::Log);
+    assert!(s.contains("You answered “") && s.contains("[why ▾]"), "{s}");
     assert!(
-        s.contains("You answered “") && s.contains(&format!("[{} ▾]", ids.answered)),
+        right_pane(&s).contains(&format!("{} · answered", ids.answered)),
         "{s}"
     );
-    assert!(right_pane(&s).contains("answered"), "{s}");
 
     let _ = why(&mut h, &ids.triage.to_string());
     assert_eq!(h.tui.view(), View::Thread);
@@ -2504,7 +2504,7 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     assert!(s.contains("●  What needs work?"), "{s}");
     assert!(s.contains("│  The issues pile up."), "{s}");
     assert!(s.contains("◇  Every open issue has a label"), "{s}");
-    assert!(s.contains(&format!("{task} · serves Repo hygiene")), "{s}");
+    assert!(s.contains("│  serves Repo hygiene"), "{s}");
     // a stray Enter starts nothing
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty());
@@ -2672,8 +2672,8 @@ fn history_tells_a_decided_change_as_the_users_own() {
     h.press(KeyCode::Enter);
     let s = h.screen();
     for told in [
-        "You approved a change: to update goals/a.md. It is in the World.",
-        "You said no to a change: to update goals/b.md: too long",
+        "You agreed to change goals/a.md. It is in the World.",
+        "You said no to changing goals/b.md: too long",
         "You set a goal: goals/c.md. It is in the World.",
         crew.as_str(),
     ] {
@@ -2682,6 +2682,143 @@ fn history_tells_a_decided_change_as_the_users_own() {
     assert!(!s.contains("commit 0123"), "{s}");
     assert!(s.contains("— you") && s.contains("— scout"), "{s}");
     assert_eq!(l.log_entry(entry).unwrap().unwrap().text, stored);
+}
+
+/// Nothing writes the end of work in the logbook; the ledger knows it, and History tells it.
+#[test]
+fn history_tells_what_work_ended_and_how() {
+    let mut h = at_ease(100, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("Four things"), "I can do them.");
+    let report = |status: &str, summary: &str| {
+        let report = serde_json::json!({ "status": status, "summary": summary });
+        serde_json::json!({ "reason": "finish", "value": { "report": report } })
+    };
+    let work = [
+        (
+            TaskStatus::Done,
+            "답장 두 통",
+            "Two replies are in `replies/`,\n**not sent**.",
+        ),
+        (TaskStatus::Partial, "The notice", "It has no date yet."),
+        (TaskStatus::Failed, "The sign", "No printer answers."),
+    ];
+    for (i, (status, title, said)) in work.iter().enumerate() {
+        let task = talk.offer(run, &format!("c{i}"), title);
+        talk.l.decide_offer(task, true).unwrap();
+        let crew = talk.l.create_run(&talk.run(task)).unwrap();
+        talk.end(crew, report(status.as_str(), said));
+        talk.l.set_task_status(task, *status).unwrap();
+    }
+    let stopped = talk.offer(run, "c8", "The flyer");
+    talk.l.decide_offer(stopped, true).unwrap();
+    talk.l.stop_task(stopped).unwrap();
+    talk.l.set_task_status(stopped, TaskStatus::Failed).unwrap();
+    let waits = talk.offer(run, "c9", "Not begun");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    h.go(View::Log);
+    h.press(KeyCode::PageUp);
+    let s = h.screen();
+    let mut last = 0;
+    for (told, said) in [
+        (
+            "Finished “답장 두 통”",
+            "[why] Two replies are in replies/, not sent.",
+        ),
+        (
+            "Finished in part: “The notice”",
+            "[why] It has no date yet.",
+        ),
+        ("Could not finish “The sign”", "[why] No printer answers."),
+        (
+            "You stopped “The flyer”",
+            "[why] What it did until then stays",
+        ),
+    ] {
+        let row = row_of(&s, told);
+        assert!(row > last, "{told}:\n{s}");
+        assert_eq!(row_of(&s, said), row + 1, "{said}:\n{s}");
+        last = row;
+    }
+    assert!(!s.contains("Not begun"), "{waits}\n{s}");
+    // the cursor goes over them as over the rest, and leads to why
+    h.press(KeyCode::End);
+    let s = h.screen();
+    assert!(s.contains("Enter why"), "{s}");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Why · ") && s.contains("The flyer"), "{s}");
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("You stopped “The flyer”"));
+    h.ctrl('e');
+    assert!(
+        h.screen().contains("this is work that ended"),
+        "{}",
+        h.screen()
+    );
+}
+
+/// A page asked for in the talk is the talk's: another view is not found covered by it.
+#[test]
+fn a_page_of_the_talk_does_not_cover_the_view_it_lay_on() {
+    let mut h = at_ease(100, 40);
+    let (talk, task, crew) = under_way(&h);
+    let report = serde_json::json!({ "status": "done", "summary": "It is in `notes.md`." });
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "finish", "value": { "report": report } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
+    h.tui.refresh();
+    h.say(&format!("/why {task}"));
+    let s = h.screen();
+    assert!(s.contains("Why · "), "{s}");
+    assert!(s.contains("The work is done: It is in notes.md."), "{s}");
+    let on = h.tui.view();
+    assert_ne!(on, View::Chat);
+    h.go(View::Log);
+    h.go(on);
+    assert!(!h.screen().contains("Why · "), "{}", h.screen());
+    // one opened on the view itself stays there
+    h.go(View::Log);
+    h.press(KeyCode::PageUp);
+    h.press(KeyCode::End);
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("Why · "), "{}", h.screen());
+    h.go(View::Chat);
+    h.go(View::Log);
+    assert!(h.screen().contains("Why · "), "{}", h.screen());
+}
+
+#[test]
+fn the_box_says_what_it_thinks_with_in_plain_words() {
+    let of = |deep: &str, fast: &str| {
+        let mut r = roster();
+        r.blocked = None;
+        for (a, model) in r.aliases.iter_mut().zip([deep, fast]) {
+            a.model = Some(model.into());
+            a.trouble = None;
+        }
+        r
+    };
+    let says = |w: u16, r: Roster| knows(w, 24, r).screen();
+    let s = says(80, of("gone/voice", "gone/voice"));
+    assert!(
+        s.contains(" thinks with voice ") && !s.contains("deep"),
+        "{s}"
+    );
+    let s = says(120, of("gone/voice", "gone/swift"));
+    assert!(
+        s.contains("thinks with voice · swift for short jobs"),
+        "{s}"
+    );
+    // no room for both: what answers comes first
+    let s = says(40, of("gone/voice", "gone/swift"));
+    assert!(
+        s.contains("thinks with voice") && !s.contains("swift"),
+        "{s}"
+    );
 }
 
 #[test]
@@ -3127,11 +3264,12 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     assert!(h.screen().contains("About “Sort the notes”:"));
     h.press(KeyCode::Esc);
     // the next try shows where it was asked for, and the first offers no other
-    let next = talk.l.try_again(task).unwrap();
+    talk.l.try_again(task).unwrap();
     h.tui.refresh();
     let s = h.screen();
     assert!(!s.contains("Try again"), "{s}");
-    assert!(s.contains(&format!("{next} · serves")), "{s}");
+    let (next, failed) = (s.rfind("│  serves "), s.find("Sort the notes · failed"));
+    assert!(next > failed && failed.is_some(), "{s}");
 }
 
 /// A crew's call that wrote `became` to a file which held `was`, as the journal has it.
@@ -4554,7 +4692,7 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
         "│ You were asked: “May I relabel old ones?”",
         "● You answered: “only this year”",
         "░ The work is done: 12 labelled",
-        "◀ It serves “Repo hygiene”, for “Halve the maintenance burden”, for “Theseus”, the Vision",
+        "◀ It serves “Repo hygiene”, for “Halve the maintenance burden”, for “Theseus”, the purpose of this project",
     ];
     let at: Vec<usize> = parts
         .iter()

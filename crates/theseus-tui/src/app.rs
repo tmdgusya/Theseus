@@ -355,11 +355,13 @@ pub(crate) struct ChatScroll {
     pub home_sky: u16,
 }
 
-/// What the Log's cursor is on: a logbook entry, or a change of the World by its commit.
+/// What the Log's cursor is on: a logbook entry, a change of the World by its commit, or work
+/// that ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LogKey {
     Entry(EntryId),
     Change(String),
+    Ended(TaskId),
 }
 
 #[derive(Default)]
@@ -1148,6 +1150,10 @@ impl Tui {
         if view != self.view && self.console.prompt != Prompt::Say {
             self.set_aside();
         }
+        // what was opened from the talk is over with it: the view shows itself
+        if view != self.view {
+            self.close_passing_pages();
+        }
         self.view = view;
         // the Deck opens on what waits for an answer, wherever its cursor was
         let first = self.snap.open_petitions().next().map(|p| p.id);
@@ -1910,9 +1916,19 @@ impl Tui {
         self.console.asides.push(Aside { after, who, text });
     }
 
+    /// Does what a typed `line` says. A page it opens from the talk does not stay on the view it
+    /// lies on.
+    fn say(&mut self, line: &str, from: View) -> Reply {
+        let reply = self.obey(line, from);
+        if from == View::Chat && self.view != from && reply.is_ok() {
+            self.passing_pages();
+        }
+        reply
+    }
+
     /// `/why`, `/open`, `/read`, `/history`, `/proposals` and `/help` the TUI answers itself, by
     /// going there; every other line goes to the bridge. `from` is the view it was typed on.
-    fn say(&mut self, line: &str, from: View) -> Reply {
+    fn obey(&mut self, line: &str, from: View) -> Reply {
         if line == "/stop" && self.speaking.is_some() {
             self.hush();
             return Ok(String::new());
@@ -2531,7 +2547,8 @@ impl Tui {
     // ── Log ─────────────────────────────────────────────────────────────────────
 
     pub(crate) fn watches(&self) -> Vec<WatchGroup> {
-        model::watches(&self.snap.log, &self.git.changes, &self.snap.nights)
+        let s = &self.snap;
+        model::watches(&s.log, &self.git.changes, &s.ended, &s.nights)
     }
 
     /// The watch on screen: the chosen one, else the last night watch (the morning report), else
@@ -2563,6 +2580,7 @@ impl Tui {
         match item {
             Item::Entry(i) => LogKey::Entry(self.snap.log[i].id),
             Item::Change(k) => LogKey::Change(self.git.changes[k].commit.hash.clone()),
+            Item::Ended(k) => LogKey::Ended(self.snap.ended[k].task),
         }
     }
 
@@ -2576,6 +2594,10 @@ impl Tui {
             Some(Item::Entry(i)) => self.ask(Prompt::Correct(self.snap.log[i].id), None),
             Some(Item::Change(_)) => {
                 let said = "this is a change of the World, not an entry of the logbook";
+                self.notice = Some((said.into(), false));
+            }
+            Some(Item::Ended(_)) => {
+                let said = "this is work that ended, not an entry of the logbook";
                 self.notice = Some((said.into(), false));
             }
             None => {}
@@ -2613,7 +2635,12 @@ impl Tui {
                     self.log.entry = Some(LogKey::Change(commit.hash.clone()));
                     self.read_diff(commit, None);
                 }
-                Item::Change(_) => {}
+                Item::Ended(e) if k.code == KeyCode::Enter => {
+                    let task = self.snap.ended[e].task;
+                    self.log.entry = Some(LogKey::Ended(task));
+                    self.read_why(Cite::Task(task));
+                }
+                Item::Change(_) | Item::Ended(_) => {}
             },
             KeyCode::Esc => {
                 self.log.open = None;
@@ -2676,9 +2703,9 @@ impl Tui {
     }
 }
 
-/// The last logbook entry of a watch.
+/// The last of a watch that the ledger tells.
 fn last_entry(g: &WatchGroup) -> Option<Item> {
-    let entry = |i: &&Item| matches!(i, Item::Entry(_));
+    let entry = |i: &&Item| !matches!(i, Item::Change(_));
     g.items.iter().rev().find(entry).copied()
 }
 

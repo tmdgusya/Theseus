@@ -3796,7 +3796,7 @@ mod tests {
         // The message goes out by itself, and its answer shows under it.
         let screen = bridge.until("│  By date, I would say.");
         assert!(screen.contains("●  How do I sort the notes?"), "{screen}");
-        assert!(screen.contains("deep mini · fast mini"), "{screen}");
+        assert!(screen.contains("thinks with mini"), "{screen}");
         let written = std::fs::read_to_string(config().join("models.toml")).unwrap();
         assert_eq!(
             written,
