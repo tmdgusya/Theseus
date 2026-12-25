@@ -2189,15 +2189,19 @@ fn what_yolo_started_says_so_on_its_card_and_in_its_why_chain() {
     let talk = Talk::new(&h);
     let order = talk
         .l
-        .record_mode(&NewModeChange {
-            session: None,
-            was: Some(Mode::Pilot),
-            mode: Mode::Yolo,
-            how: "Shift+Tab".into(),
-            at: "2026-12-25T10:30:00.000Z".into(),
-        })
+        .record_mode_in(
+            Some("this bridge"),
+            &NewModeChange {
+                session: None,
+                was: Some(Mode::Pilot),
+                mode: Mode::Yolo,
+                how: "Shift+Tab".into(),
+                at: "2026-12-25T10:30:00.000Z".into(),
+            },
+        )
         .unwrap();
     let run = talk.answer(talk.say("What needs work?"), "The issues.");
+    talk.l.record_answerer(run, Some("this bridge")).unwrap();
     let task = talk.offer(run, "c1", "Every open issue has a label");
     talk.end(run, serde_json::json!({ "reason": "stop" }));
     talk.l.start_by_order(task, order).unwrap();

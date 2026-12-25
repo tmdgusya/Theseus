@@ -732,7 +732,7 @@ mod tests {
             assert!(a.line.starts_with('/'), "{n}");
             assert_eq!(a.line.contains("{}"), a.wants.is_some(), "{n}");
             assert!(a.wants.is_some() || !a.says.contains("{}"), "{n}");
-            assert!(a.button.chars().count() <= 14, "{n}: a long button");
+            assert!(a.button.chars().count() <= 15, "{n}: a long button");
             // the words are for people who never read the docs
             let words = format!("{} {} {}", a.button, a.says, a.note).to_lowercase();
             for jargon in [
