@@ -30,16 +30,9 @@ impl Store {
     /// brings the fantasy tables and their triggers up to date. Safe to run any number of times.
     pub fn open(path: &Path) -> Result<Store> {
         drop(Ledger::open(path)?);
-        let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        let store = Store { conn };
-        let tx = store.write()?;
-        tx.execute_batch(SCHEMA)?;
-        tx.commit()?;
-        Ok(store)
+        let conn = theseus_ledger::connect(path)?;
+        theseus_ledger::bring_up_tables(&conn, SCHEMA)?;
+        Ok(Store { conn })
     }
 
     /// The tables at `path` for a caller that only reads: nothing is created or migrated. `None`

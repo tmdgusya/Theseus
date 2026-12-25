@@ -227,11 +227,11 @@ impl Keyring {
             Some(Found::Token(token)) => {
                 let base_url = self.base_url(endpoint, &none)?;
                 flow(endpoint)?.check(&base_url, &token)?;
-                let account = flow(endpoint)?.account_header(&token);
+                let headers = flow(endpoint)?.request_headers(&token);
                 let base_url = token.base_url.unwrap_or(base_url);
                 let credential = Credential::Bearer(token.access);
                 let mut access = self.open(endpoint, base_url, credential, &none, SIGNED_IN);
-                access.headers.extend(account);
+                access.headers.extend(headers);
                 Ok(access)
             }
             Some(Found::Ambient) => {

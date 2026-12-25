@@ -8,6 +8,7 @@ mod acts;
 mod hold;
 mod images;
 mod mode;
+mod opening;
 mod proposals;
 mod spend;
 mod stop;
@@ -15,6 +16,7 @@ mod talk;
 mod text;
 mod types;
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +32,7 @@ pub use images::{
     picture_bytes, picture_sends, pictures_of, pictures_offered, pictures_shown, said_again,
 };
 pub use mode::Start;
+pub use opening::{PATIENCE, Saw, Step, bring_up, bring_up_tables, connect};
 pub use proposals::*;
 pub use talk::CONVERSATION;
 pub use text::{disguises, plain, plain_json, revealed};
@@ -56,6 +59,9 @@ const MIGRATIONS: [&str; 13] = [
 #[derive(Debug)]
 pub enum Error {
     Sqlite(rusqlite::Error),
+    /// Another process was writing for longer than [`PATIENCE`]; nothing was written here. Which
+    /// other process keeps the ship, when one does.
+    Busy(Option<String>),
     /// A row the caller named does not exist, or is in a state that forbids the operation.
     Invalid(String),
 }
@@ -63,7 +69,18 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Error::Sqlite(e) if opening::is_busy(e) => Error::Busy(None).fmt(f),
             Error::Sqlite(e) => write!(f, "ledger: {e}"),
+            Error::Busy(keeper) => {
+                write!(f, "ledger: another process is still writing it")?;
+                if let Some(keeper) = keeper {
+                    write!(f, " ({keeper} has it open)")?;
+                }
+                write!(
+                    f,
+                    ". The disk may be very busy. Nothing was changed; try again in a moment"
+                )
+            }
             Error::Invalid(m) => write!(f, "ledger: {m}"),
         }
     }
@@ -98,7 +115,7 @@ pub fn content_hash(bytes: &[u8]) -> String {
 pub fn read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.busy_timeout(PATIENCE)?;
     Ok(conn)
 }
 
@@ -155,35 +172,37 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// Opens the ledger at `path`, new or not, and migrates it when it is an older one. One that
+    /// is up to date opens without the write lock, whatever other processes do meanwhile.
     pub fn open(path: &Path) -> Result<Ledger> {
-        let conn = Connection::open(path)?;
-        let found = version(&conn)?;
-        if found > MIGRATIONS.len() as i64 {
-            return Err(foreign(found));
-        }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        let ledger = Ledger {
-            conn,
-            supposed: None,
+        let ours = MIGRATIONS.len();
+        let conn = connect(path)?;
+        let look = |conn: &Connection| {
+            Ok(match version(conn)?.cmp(&(ours as i64)) {
+                Ordering::Less => Saw::Behind,
+                Ordering::Equal => Saw::Settled,
+                Ordering::Greater => Saw::Ahead,
+            })
         };
-        // Under the write lock, so two processes opening one old ledger migrate it once.
-        let tx = ledger.write()?;
-        let found = version(&tx)?;
-        let applied = usize::try_from(found)
-            .ok()
-            .filter(|&v| v <= MIGRATIONS.len())
-            .ok_or_else(|| foreign(found))?;
-        if applied < MIGRATIONS.len() {
+        // A newer ledger is left as it is, its journal mode too.
+        if look(&conn)? != Saw::Ahead {
+            opening::use_wal(&conn)?;
+        }
+        let saw = bring_up(&conn, look, |tx| {
+            let found = version(tx)?;
+            let applied = usize::try_from(found).map_err(|_| foreign(found))?;
             for sql in &MIGRATIONS[applied..] {
                 tx.execute_batch(sql)?;
             }
-            tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
+            Ok(tx.pragma_update(None, "user_version", ours as i64)?)
+        })?;
+        if saw == Saw::Ahead {
+            return Err(foreign(version(&conn)?));
         }
-        tx.commit()?;
-        Ok(ledger)
+        Ok(Ledger {
+            conn,
+            supposed: None,
+        })
     }
 
     /// The ledger at `path` for a caller that only reads: nothing is created or migrated. `None`
@@ -214,10 +233,12 @@ impl Ledger {
     /// ledger from several threads and processes; a deferred transaction that reads before it
     /// writes could fail to upgrade its lock, where this one waits its turn (`busy_timeout`).
     fn write(&self) -> Result<Transaction<'_>> {
-        Ok(Transaction::new_unchecked(
-            &self.conn,
-            TransactionBehavior::Immediate,
-        )?)
+        Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(|e| {
+            match opening::is_busy(&e) {
+                true => opening::busy(&self.conn),
+                false => e.into(),
+            }
+        })
     }
 
     // ── executions ──────────────────────────────────────────────────────────────

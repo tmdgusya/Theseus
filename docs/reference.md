@@ -36,14 +36,15 @@ On the command line:
 
 ```bash
 theseus login                                       # lists the providers
-theseus login anthropic                             # asks for a key, typed hidden
+theseus login anthropic                             # signs in to a Claude subscription
+theseus login anthropic --key                       # or stores an API key, typed hidden
 theseus models opus --provider anthropic            # finds a model
 theseus model deep anthropic/claude-opus-5-5        # and gives it to an alias
 ```
 
 - **Keys.** A provider's usual variable works too (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, an AWS profile, Google's default credentials, ...). A credential stored by `theseus login` wins over the environment. It is kept in `~/.config/theseus/auth.json`, readable by you alone.
-- **Sign-ins.** `theseus login` signs in to `openai-codex` (a ChatGPT plan), `github-copilot`, `kimi-coding`, `meta`, `xai`, `openrouter`, `radius` and `google-ai-ultra` (which needs an OAuth client of your own). The first five present Theseus with an OAuth client made for the vendor's own app, as pi does. Check the vendor's terms before you use one.
-- **Not supported.** Claude subscriptions (Anthropic takes an API key here), AWS SSO and assumed roles, and pi's image and classifier models.
+- **Sign-ins.** `theseus login` signs in to `anthropic` (a Claude Pro/Max subscription), `openai-codex` (a ChatGPT plan), `github-copilot`, `kimi-coding`, `meta`, `xai`, `openrouter`, `radius` and `google-ai-ultra` (which needs an OAuth client of your own). Anthropic, OpenAI, GitHub, Kimi, Meta and xAI are reached with a client made for the vendor's own app, as pi does. Check the vendor's terms before you use one.
+- **Not supported.** AWS SSO and assumed roles, and pi's image and classifier models.
 
 `~/.config/theseus/models.toml` holds the aliases, and can add providers and models or change any field of a bundled one:
 
