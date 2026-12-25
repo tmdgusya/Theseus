@@ -97,6 +97,7 @@ Theseus and its crew write Markdown, and the bridge draws it. What the user type
 - **A page of the World is laid out for reading.** Its paragraphs fill the width whatever lines they were broken into, and a link to another page is its words alone.
 - **A link says where it goes**, beside its words, and terminals that can (OSC 8) open it. An address, a mail address and a file that exists are linked; nothing else is.
 - **A picture is the picture where the terminal can draw one** (kitty graphics, iTerm2, sixel). Anywhere else it is a brightness field like the opening scene, drawn in ink by the renderer in use. `![what it shows](path)` shows a file of the project, at most 20 rows high, its description dim below it, and it scrolls with the text. It never lies under a card, the box or the list of commands. A file outside the project's folder and its World is named, not drawn, also when a link in the project points to it.
+- **What is typed is never lost to it.** The terminal is asked once what it can draw, when the bridge opens. One that does not answer (a tmux nobody looks at) holds the pictures up for two seconds at most; the first screen is there by then, and what was typed meanwhile is in the box.
 - **The bridge calls on nobody.** A picture on the web is named and linked, not fetched: an answer must not make the user's machine reach out. One that is missing or cannot be drawn says why in its place.
 - **Asking is enough.** "Show me the logo" works: the role `theseus` knows that it can show pictures.
 

@@ -12,10 +12,14 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 /// Longest rest of a key: `[24~`.
 const REST: usize = 4;
 
-#[derive(Default)]
 pub(crate) struct Keys(VecDeque<Event>);
 
 impl Keys {
+    /// Begins with what was typed before anyone listened.
+    pub fn after(typed: &[u8]) -> Keys {
+        Keys(typed_keys(&String::from_utf8_lossy(typed)))
+    }
+
     /// What happens next, if anything does within `wait`.
     pub fn next(&mut self, wait: Duration) -> io::Result<Option<Event>> {
         if let Some(event) = self.0.pop_front() {
@@ -34,6 +38,32 @@ impl Keys {
         }
         Ok(Some(event))
     }
+}
+
+/// The keys whose codes `text` is.
+fn typed_keys(mut text: &str) -> VecDeque<Event> {
+    let mut keys = VecDeque::new();
+    while let Some(c) = text.chars().next() {
+        text = &text[c.len_utf8()..];
+        let ctrl = |c: u8| KeyEvent::new(KeyCode::Char(c.into()), KeyModifiers::CONTROL);
+        let press = match c {
+            '\x1b' => match key(text) {
+                Some((code, len)) => {
+                    text = &text[len..];
+                    code.into()
+                }
+                None => KeyCode::Esc.into(),
+            },
+            '\r' => KeyCode::Enter.into(),
+            '\t' => KeyCode::Tab.into(),
+            '\x7f' => KeyCode::Backspace.into(),
+            '\x01'..='\x1a' => ctrl(c as u8 - 1 + b'a'),
+            c if c.is_control() => continue,
+            c => KeyCode::Char(c).into(),
+        };
+        keys.push_back(Event::Key(press));
+    }
+    keys
 }
 
 /// Puts the key that `events` begin with, as letters, back in one piece.
@@ -102,6 +132,31 @@ mod tests {
             .iter()
             .filter_map(|e| Some(e.as_key_event()?.code))
             .collect()
+    }
+
+    #[test]
+    fn what_was_typed_early_is_typed() {
+        let codes = |text: &str| -> Vec<KeyCode> {
+            let keys = Keys::after(text.as_bytes()).0;
+            keys.iter()
+                .filter_map(|e| Some(e.as_key_event()?.code))
+                .collect()
+        };
+        assert_eq!(
+            codes("aB\x7f\x1b[A\x1bOQ\x1b\r"),
+            [
+                KeyCode::Char('a'),
+                KeyCode::Char('B'),
+                KeyCode::Backspace,
+                KeyCode::Up,
+                KeyCode::F(2),
+                KeyCode::Esc,
+                KeyCode::Enter
+            ]
+        );
+        let quit = Keys::after(b"\x03").0.pop_front().unwrap();
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(quit, Event::Key(ctrl_c));
     }
 
     #[test]
