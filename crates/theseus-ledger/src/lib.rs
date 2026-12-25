@@ -4,6 +4,7 @@
 //! knows the write is durable (WAL, `synchronous = FULL`). Append-only rules live in the schema
 //! as triggers.
 
+mod mode;
 mod spend;
 mod talk;
 mod types;
@@ -15,16 +16,18 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use mode::Start;
 pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
+    include_str!("schema_v6.sql"),
 ];
 
 #[derive(Debug)]
@@ -954,7 +957,8 @@ fn task_row(row: &Row) -> Result<Task> {
 
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
-const DISPATCH_COLUMNS: &str = "id, task_id, autonomy, role, rule, decision, reason, gate, at";
+const DISPATCH_COLUMNS: &str =
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -967,6 +971,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         reason: row.get(6)?,
         gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
         at: row.get(8)?,
+        standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
     })
 }
 
@@ -1029,8 +1034,8 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             d.task.0,
             d.autonomy.as_str(),
@@ -1038,7 +1043,8 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
             d.rule,
             d.decision.as_str(),
             d.reason,
-            d.gate.map(|g| g.0)
+            d.gate.map(|g| g.0),
+            d.standing.map(|o| o.0)
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());

@@ -24,6 +24,7 @@
 
 mod app;
 pub mod art;
+mod mode;
 mod model;
 mod reader;
 mod talk;
@@ -38,7 +39,7 @@ use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
-use theseus_ledger::{EntryId, PetitionId, TaskId};
+use theseus_ledger::{EntryId, Mode, PetitionId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
@@ -97,6 +98,16 @@ pub trait Bridge {
     /// before writing anything shows only here.
     fn news(&mut self) -> Vec<Reply> {
         Vec::new()
+    }
+    /// How much Theseus may do by itself now, shown beside the box. Asked for every frame, so it
+    /// must not touch the ledger. `None`: this engine has no such modes.
+    fn mode(&self) -> Option<Mode> {
+        None
+    }
+    /// The sovereign sets the mode; `how` says what they did, for the record. Ok: what it means,
+    /// in a line.
+    fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
+        Err("nothing to set here".into())
     }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.

@@ -6,9 +6,10 @@
 use std::time::Instant;
 
 use super::*;
-use theseus_ledger::TaskStatus;
+use theseus_ledger::{Mode, TaskStatus};
 
 use crate::app::{CAST_OFF, EXAMPLES, OPENING};
+use crate::mode;
 use crate::talk::{Offer, Reply, What};
 
 /// Widest the conversation gets: longer lines are hard to read.
@@ -151,10 +152,12 @@ impl Tui {
                 span(" · F4 opens the Deck, where you answer", s.dim),
             ])
         } else {
-            Line::from(span(
-                "Ask me anything, or say what you want done. Work starts when you say so.",
-                s.dim,
-            ))
+            let text = if self.yolo() {
+                "Ask me anything, or say what you want done. Work I offer starts by itself."
+            } else {
+                "Ask me anything, or say what you want done. Work starts when you say so."
+            };
+            Line::from(span(text, s.dim))
         };
         put(buf, text, 1, &second);
         if let Some(wrong) = self.trouble(s) {
@@ -464,6 +467,9 @@ impl Tui {
         if o.put_off {
             about.push_str(" · you said not yet");
         }
+        if o.by_order {
+            about.push_str(" · started by yolo");
+        }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
         match o.status {
             TaskStatus::Proposed => {
@@ -542,6 +548,15 @@ impl Tui {
                 (format!(" Correct the entry of {when} "), s.red)
             }
         };
+        let mode = self.bridge.mode();
+        let look = |m| mode::style(self.palette, self.mode, m);
+        // in yolo the whole box says so, unless it waits for the user's own decision
+        let frame = match mode {
+            Some(Mode::Yolo) if matches!(c.prompt, Prompt::Say | Prompt::Discuss(_)) => {
+                look(Mode::Yolo)
+            }
+            _ => frame,
+        };
         let panel = |st: Style| st.bg(self.ink().surface);
         let (frame, base, dim) = (panel(frame), panel(s.base), panel(s.dim));
         buf.set_style(area, base);
@@ -555,6 +570,23 @@ impl Tui {
         let end = area.y + area.height - 1;
         let foot = "━".repeat(w.saturating_sub(2));
         buf.set_string(area.x, end, format!("┗{foot}┛"), frame);
+        if let Some(m) = mode {
+            // the name always; what it means and the key that changes it where there is room
+            let room = w.saturating_sub(4);
+            let name = format!(" {m} ");
+            buf.set_stringn(area.x + 2, end, &name, room, look(m));
+            let means = format!("· {} ", mode::word(m));
+            let key = " Shift+Tab ";
+            let mut used = width(&name);
+            if used + width(&means) <= room {
+                buf.set_string(area.x + 2 + used as u16, end, &means, dim);
+                used += width(&means);
+            }
+            if used + width(key) < room {
+                let x = area.x + area.width - 2 - width(key) as u16;
+                buf.set_string(x, end, key, dim);
+            }
+        }
         for y in area.y + 1..end {
             buf.set_string(area.x, y, "┃", frame);
             buf.set_string(area.x + area.width - 1, y, "┃", frame);

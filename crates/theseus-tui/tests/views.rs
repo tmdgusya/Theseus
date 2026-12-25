@@ -13,8 +13,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_ledger::{
-    Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution, NewLogEntry,
-    NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
+    Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, Mode, NewExecution, NewLogEntry,
+    NewModeChange, NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
 };
 use theseus_tui::{Bridge, ColorMode, Reply, Speaking, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
@@ -38,6 +38,7 @@ struct Recorder {
     at_sea: Rc<Cell<usize>>,
     ledger: Rc<RefCell<Option<PathBuf>>>,
     speaking: Rc<RefCell<Option<Speaking>>>,
+    mode: Rc<Cell<Option<Mode>>>,
 }
 
 impl Bridge for Recorder {
@@ -90,6 +91,13 @@ impl Bridge for Recorder {
     }
     fn at_sea(&self) -> usize {
         self.at_sea.get()
+    }
+    fn mode(&self) -> Option<Mode> {
+        self.mode.get()
+    }
+    fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
+        self.mode.set(Some(mode));
+        Ok(format!("{mode} by {how}"))
     }
 }
 
@@ -1310,6 +1318,78 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     let s = h.screen();
     assert!(s.contains("░  Every open issue has a label · done"), "{s}");
     assert!(s.contains("│  12 labelled"), "{s}");
+}
+
+/// The mode is beside the box on every view, by name and in its own colour; Shift+Tab goes round
+/// them; in yolo the whole box takes the colour, but not while it takes the user's own decision.
+#[test]
+fn the_mode_is_always_beside_the_box_and_shift_tab_goes_round() {
+    for (w, ht) in [(40, 12), (80, 24), (120, 40)] {
+        let mut h = opened(w, ht);
+        h.sent.mode.set(Some(Mode::Ask));
+        let mut colours = Vec::new();
+        for name in ["ask", "pilot", "auto", "yolo"] {
+            for n in 1..=5 {
+                h.press(KeyCode::F(n));
+                let buf = h.draw();
+                let s = text(&buf);
+                assert!(s.contains(&format!("┗━ {name} ")), "{w}×{ht} F{n}:\n{s}");
+                let (x, y) = cell_of(&buf, &format!("┗━ {name} "));
+                // pilot is plain ink, as the frame is
+                if name != "pilot" {
+                    let framed = buf[(x, y)].fg == buf[(x + 3, y)].fg;
+                    assert_eq!(framed, name == "yolo", "{name}:\n{s}");
+                }
+                if n == 1 {
+                    colours.push(buf[(x + 3, y)].fg);
+                }
+            }
+            h.press(KeyCode::BackTab);
+        }
+        assert_eq!(h.sent.mode.get(), Some(Mode::Ask), "round again");
+        assert!(!colours.contains(&RED));
+        colours.dedup();
+        assert_eq!(colours.len(), 4);
+    }
+
+    let mut h = harness(120, 40);
+    h.sent.mode.set(Some(Mode::Auto));
+    h.press(KeyCode::BackTab);
+    let s = h.screen();
+    assert!(s.contains("yolo by Shift+Tab · /autonomy explains"), "{s}");
+}
+
+#[test]
+fn what_yolo_started_says_so_on_its_card_and_in_its_why_chain() {
+    let mut h = opened(120, 50);
+    h.sent.mode.set(Some(Mode::Yolo));
+    let talk = Talk::new(&h);
+    let order = talk
+        .l
+        .record_mode(&NewModeChange {
+            session: None,
+            was: Some(Mode::Pilot),
+            mode: Mode::Yolo,
+            how: "Shift+Tab".into(),
+            at: "2026-12-25T10:30:00.000Z".into(),
+        })
+        .unwrap();
+    let run = talk.answer(talk.say("What needs work?"), "The issues.");
+    let task = talk.offer(run, "c1", "Every open issue has a label");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talk.l.start_by_order(task, order).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("started by yolo"), "{s}");
+    assert!(!s.contains("Start it"), "{s}");
+    h.keys(&format!("/why {task}"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("you set yolo at 10:30 UTC with Shift+Tab"),
+        "{s}"
+    );
+    assert!(s.contains(&format!("({order})")), "{s}");
 }
 
 #[test]

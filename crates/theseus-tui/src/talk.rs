@@ -3,7 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use theseus_ledger::{MessageId, PetitionId, TalkKind, TaskId, TaskStatus};
+use theseus_ledger::{MessageId, ModeChangeId, PetitionId, TalkKind, TaskId, TaskStatus};
 
 use crate::reader::{collect, has_table, json, parse};
 
@@ -65,6 +65,8 @@ pub struct Offer {
     pub put_off: bool,
     /// Scripts its crew has run.
     pub steps: usize,
+    /// It started by itself, under the sovereign's standing order.
+    pub by_order: bool,
 }
 
 impl Conversation {
@@ -156,6 +158,31 @@ pub fn message_of(conn: &Connection, run: i64) -> Option<(MessageId, String)> {
          WHERE p.run_id IN (SELECT id FROM line)",
         [run],
         |r| Ok((MessageId(r.get(0)?), r.get(1)?)),
+    )
+    .ok()
+}
+
+/// How `task` came to start without a word from the sovereign: the standing order it was started
+/// or sent out under, and how they gave it. `None`: they started it themselves, or nobody did.
+pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
+    if !has_table(conn, "mode_changes").ok()? {
+        return None;
+    }
+    conn.query_row(
+        "SELECT m.id, m.mode, m.how, m.at FROM mode_changes m WHERE m.id IN (
+           SELECT standing FROM talk WHERE offer = ?1
+           UNION ALL SELECT standing FROM dispatches WHERE task_id = ?1)
+         ORDER BY m.id LIMIT 1",
+        [task.0],
+        |r| {
+            Ok(format!(
+                "by itself: you set {} at {} UTC with {} ({})",
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(3)?.get(11..16).unwrap_or("?"),
+                r.get::<_, String>(2)?,
+                ModeChangeId(r.get(0)?),
+            ))
+        },
     )
     .ok()
 }
@@ -269,7 +296,8 @@ fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
         &format!(
             "{RUNS} SELECT t.id, t.title, t.serves, t.role, t.status,
                EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
-               (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id WHERE r.task_id = t.id)
+               (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id WHERE r.task_id = t.id),
+               EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND standing IS NOT NULL)
              FROM tasks t WHERE t.created_by_execution IN (
                SELECT execution_id FROM run_calls WHERE run_id IN (SELECT id FROM line))
              ORDER BY t.id"
@@ -285,6 +313,7 @@ fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
                 put_off: status == TaskStatus::Proposed && r.get::<_, bool>(5)?,
                 status,
                 steps: r.get::<_, i64>(6)?.max(0) as usize,
+                by_order: r.get(7)?,
             })
         },
     )

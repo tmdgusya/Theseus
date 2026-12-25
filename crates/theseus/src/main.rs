@@ -1,3 +1,4 @@
+mod autonomy;
 mod budget;
 mod helm;
 mod keep;
@@ -23,8 +24,8 @@ use theseus_crew::{CancellationToken, Crew, DispatchOptions, Observer, Order, Se
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq, Status,
-    TaskId,
+    Autonomy, EntryId, ExecutionId, Ledger, Mode, Origin, PetitionId, PlankSet, Ref, RunId, Seq,
+    Status, TaskId,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
@@ -136,8 +137,9 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         max: usize,
         /// L0 asks the sovereign before every dispatch; L1 dispatches Tasks inside a Voyage and
-        /// asks for the rest; L2 proposes a Voyage for those and dispatches them too.
-        #[arg(long, default_value = "L1")]
+        /// asks for the rest; L2 proposes a Voyage for those and dispatches them too. `ask`, `pilot`
+        /// and `auto` name the same levels.
+        #[arg(long, default_value = "L1", value_parser = autonomy::level)]
         autonomy: Autonomy,
         #[command(flatten)]
         models: Models,
@@ -199,7 +201,7 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         max: usize,
         /// The autonomy level (see `theseus dispatch`).
-        #[arg(long, default_value = "L1")]
+        #[arg(long, default_value = "L1", value_parser = autonomy::level)]
         autonomy: Autonomy,
         #[command(flatten)]
         models: Models,
@@ -243,9 +245,11 @@ struct TuiArgs {
     /// `/dispatch`: crews at sea at once.
     #[arg(long, default_value_t = 4)]
     max: usize,
-    /// `/dispatch`: the autonomy level (see `theseus dispatch`).
-    #[arg(long, default_value = "L1")]
-    autonomy: Autonomy,
+    /// How much Theseus may do by itself when the bridge opens: ask, pilot, auto or yolo (or L0,
+    /// L1, L2). Shift+Tab changes it. Default: `autonomy` under `[bridge]` in the configuration,
+    /// else pilot.
+    #[arg(long, value_parser = Mode::named)]
+    autonomy: Option<Mode>,
     /// aegean, labyrinth, minotaur, ariadne or athena.
     #[arg(long)]
     palette: Option<Palette>,
@@ -538,7 +542,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let setup = setup(&cli.db, models, observer(&sink, show));
             let options = DispatchOptions {
                 max,
-                autonomy,
+                autonomy: theseus_crew::fixed(autonomy),
+                standing: None,
                 world: cli.world.clone(),
             };
             let tally = runtime.block_on(theseus_crew::dispatch(&setup, &options))?;
@@ -728,7 +733,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             setup.harbor = Some(Arc::new(keep::Port::new(kept.handle.clone())));
             let options = DispatchOptions {
                 max,
-                autonomy,
+                autonomy: theseus_crew::fixed(autonomy),
+                standing: None,
                 world: cli.world.clone(),
             };
             println!(
@@ -760,6 +766,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Tui(args) => {
             let ship = ship(args.models.catalog.clone());
+            let autonomy = autonomy::Standing::open(args.autonomy, &config)?;
+            autonomy.record(&cli.db)?;
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             let keeping = match keep::take(&cli.db, "tui")? {
                 Ok(helm) => {
@@ -778,7 +786,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     serves: args.serves,
                     model: args.model,
                     max: args.max,
-                    autonomy: args.autonomy,
+                    autonomy,
                 },
             )
             .keep(ship, keeping)

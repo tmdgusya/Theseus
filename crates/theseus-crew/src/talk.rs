@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use theseus_ai::Message;
 use theseus_host::ledger::{
-    EntryKind, Ledger, MessageId, Origin, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
-    TaskStatus,
+    EntryKind, Ledger, MessageId, ModeChangeId, Origin, RunId, RunStatus, Talk, TalkKind, Task,
+    TaskId, TaskStatus,
 };
 use theseus_loop::Exit;
 
@@ -44,7 +44,7 @@ journaled. You may call only the host functions declared below.
 
 - You do no work in a conversation: you cannot write files or run commands. Work is done by a crew, \
   as a Task. `thread.propose({ title, serves, role })` offers one, and the sovereign sees it under \
-  your reply with a choice to start it. It has not started until a note says they started it.
+  your reply with a choice to start it. It has not started until a note says that it did.
 - A petition is answered only by the sovereign, on the Deck. When they talk one over with you, \
   help them decide; you cannot decide it, and you cannot answer it for them.
 - Each message comes with notes in [brackets] that the engine wrote: what became of the work you \
@@ -251,12 +251,39 @@ pub fn start_offer(
     task: TaskId,
     model: Option<&str>,
 ) -> Result<MessageId, Failure> {
+    sailable(setup, world, task, model)?
+        .decide_offer(task, true)
+        .map_err(fail)
+}
+
+/// Theseus starts an offered Task under the sovereign's standing `order` (Conversation.tla
+/// `StartByOrder`): refused unless the order is in force and covers the offer, and, like
+/// [`start_offer`], unless a crew can take it up.
+pub fn start_by_order(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    model: Option<&str>,
+    order: ModeChangeId,
+) -> Result<MessageId, Failure> {
+    sailable(setup, world, task, model)?
+        .start_by_order(task, order)
+        .map_err(fail)
+}
+
+/// The ledger, once it is sure that a crew can take up `task` if it is still an offer.
+fn sailable(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    model: Option<&str>,
+) -> Result<Ledger, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let t = ledger.task(task).map_err(fail)?;
     if t.status == TaskStatus::Proposed {
         offer_plan(setup, &ledger, world, &t, model)?;
     }
-    ledger.decide_offer(task, true).map_err(fail)
+    Ok(ledger)
 }
 
 /// Takes up what a process that died left of started offers. One whose last run had ended is
@@ -382,6 +409,10 @@ pub(crate) fn brief(ledger: &Ledger, message: &Talk) -> Result<String, Failure> 
         let Some(offer) = e.offer else { continue };
         let task = ledger.task(offer).map_err(fail)?;
         news.push(match e.kind {
+            TalkKind::Started if e.standing.is_some() => format!(
+                "{offer} \"{}\" started by itself: the sovereign's mode is yolo, which starts what you offer",
+                task.title
+            ),
             TalkKind::Started => format!("the sovereign started {offer} \"{}\"", task.title),
             TalkKind::NotYet => format!("the sovereign said not yet to {offer} \"{}\"", task.title),
             _ => outcome(ledger, &task, e.text.as_deref().unwrap_or("?"))?,

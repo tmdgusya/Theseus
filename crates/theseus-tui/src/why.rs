@@ -368,6 +368,9 @@ impl Why<'_> {
         );
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
+            if let Some(said) = talk::by_order(conn, t.id) {
+                self.push(depth, Mark::Field, "started", said);
+            }
         }
         self.thread(&t.serves, Some("serves"), depth);
     }

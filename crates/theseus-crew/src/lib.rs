@@ -37,7 +37,7 @@ use theseus_host::ledger::{
 };
 use theseus_loop::{Exit, LoopEvent};
 
-pub use dispatch::{DispatchOptions, Tally, dispatch};
+pub use dispatch::{DispatchOptions, Level, Tally, dispatch, fixed};
 pub use model::{Resolved, canonical_spec, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
 pub use sail::{Order, model_alias, rollup, sail, settle, start};

@@ -625,6 +625,7 @@ fn a_dispatch_decision_moves_its_task_and_stays_written() {
         decision,
         reason: "because".into(),
         gate,
+        standing: None,
     };
     l.record_dispatch(&decide(sent, DispatchDecision::Asked, Some(gate)))
         .unwrap();

@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value;
 use theseus_host::canon::{Bundle, Canon, ConceptId};
 use theseus_host::ledger::{
-    Autonomy, Dispatch, DispatchDecision, ExecutionId, Ledger, NewDispatch, Origin, PetitionId,
-    Run, RunStatus, Status, Task, TaskId, TaskStatus,
+    Autonomy, Dispatch, DispatchDecision, ExecutionId, Ledger, ModeChangeId, NewDispatch, Origin,
+    PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, Yolo};
 use theseus_loop::Exit;
@@ -27,9 +27,22 @@ use crate::{CrewEvent, Failure, Setup, Signal, fail, settle};
 pub struct DispatchOptions {
     /// Crews at sea at once.
     pub max: usize,
-    pub autonomy: Autonomy,
+    /// The level in force, asked anew for every decision (Dispatch.tla `SetLevel`): the
+    /// sovereign may change it while crews are at sea.
+    pub autonomy: Level,
+    /// The standing order that sends this dispatcher, when the sovereign did not ask for it.
+    /// Once it is over, nothing more is decided; what sailed under it comes home.
+    pub standing: Option<ModeChangeId>,
     /// The World the Tasks serve and whose `crew/` overrides the roles.
     pub world: PathBuf,
+}
+
+/// Says which autonomy level is in force now.
+pub type Level = Arc<dyn Fn() -> Autonomy + Send + Sync>;
+
+/// A level that stays as it was given.
+pub fn fixed(level: Autonomy) -> Level {
+    Arc::new(move || level)
 }
 
 /// What one `dispatch` did.
@@ -53,7 +66,9 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
     let canon = Rc::new(open_world(&world)?);
     let mut d = Dispatcher {
         setup,
-        autonomy: options.autonomy,
+        level: options.autonomy.clone(),
+        autonomy: (options.autonomy)(),
+        standing: options.standing,
         crew: Crew::load(Some(canon.bundle()))?,
         canon,
         world,
@@ -146,7 +161,10 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
 
 struct Dispatcher<'a> {
     setup: &'a Setup,
+    level: Level,
+    /// The level the decision being made is made under.
     autonomy: Autonomy,
+    standing: Option<ModeChangeId>,
     crew: Crew,
     canon: Rc<Canon>,
     world: PathBuf,
@@ -173,7 +191,9 @@ pub(crate) fn plan_for(setup: &Setup, world: &Path, task: &Task) -> Result<Plan,
     let canon = Rc::new(open_world(world)?);
     let d = Dispatcher {
         setup,
+        level: fixed(Autonomy::L1),
         autonomy: Autonomy::L1,
+        standing: None,
         crew: Crew::load(Some(canon.bundle()))?,
         canon,
         world: world.to_path_buf(),
@@ -304,6 +324,7 @@ impl Dispatcher<'_> {
                 if taken.contains(&t.id) || offered(&self.ledger, &t)? {
                     continue;
                 }
+                self.autonomy = (self.level)();
                 let sail = match self.last_decision(t.id)? {
                     Some(d) if d.decision == DispatchDecision::Asked => {
                         let gate = d.gate.ok_or_else(|| {
@@ -312,7 +333,12 @@ impl Dispatcher<'_> {
                         self.answered(&t, &d.role, &d.rule, gate)?
                     }
                     Some(_) => None,
-                    None => self.fresh(&t)?,
+                    None if self.lapsed()? => None,
+                    None => match self.fresh(&t) {
+                        // the order ended while this was being decided: the ledger took nothing
+                        Err(_) if self.lapsed()? => None,
+                        decided => decided?,
+                    },
                 };
                 if let Some((role, plan)) = sail {
                     taken.insert(t.id);
@@ -322,6 +348,14 @@ impl Dispatcher<'_> {
             if self.tally.decided.len() == decided {
                 return Ok(out);
             }
+        }
+    }
+
+    /// This dispatcher was sent under a standing order that is over.
+    fn lapsed(&self) -> Result<bool, Failure> {
+        match self.standing {
+            Some(order) => Ok(!self.ledger.in_force(order).map_err(fail)?),
+            None => Ok(false),
         }
     }
 
@@ -467,6 +501,10 @@ impl Dispatcher<'_> {
             decision,
             reason,
             gate,
+            // an answered gate is the sovereign's own word
+            standing: self
+                .standing
+                .filter(|_| decision == DispatchDecision::Dispatched && gate.is_none()),
         }
     }
 

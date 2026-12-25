@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
-use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
+use theseus_ledger::{EntryId, ExecutionId, Mode, PetitionId, Ref, TaskId};
 
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::model::{self, Node, WatchGroup, WorldRow};
@@ -573,7 +573,7 @@ impl Tui {
             KeyCode::F(n @ 1..=5) => self.go(VIEWS[usize::from(n - 1)].0),
             KeyCode::Tab if !self.commands().is_empty() => self.complete(),
             KeyCode::Tab => self.turn(1),
-            KeyCode::BackTab => self.turn(VIEWS.len() - 1),
+            KeyCode::BackTab => self.next_mode(),
             KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::ALT) => {
                 self.insert(ch.encode_utf8(&mut [0; 4]));
             }
@@ -620,6 +620,22 @@ impl Tui {
     fn turn(&mut self, by: usize) {
         let at = VIEWS.iter().position(|(v, _)| *v == self.view).unwrap_or(0);
         self.go(VIEWS[(at + by) % VIEWS.len()].0);
+    }
+
+    /// Shift+Tab: the next autonomy mode, and on the footer what it means.
+    fn next_mode(&mut self) {
+        let Some(mode) = self.bridge.mode() else {
+            return;
+        };
+        self.notice = Some(match self.bridge.set_mode(mode.next(), "Shift+Tab") {
+            Ok(said) => (format!("{said} · /autonomy explains"), false),
+            Err(why) => (format!("✗ {why}"), true),
+        });
+    }
+
+    /// Theseus starts by itself what it offers.
+    pub(crate) fn yolo(&self) -> bool {
+        self.bridge.mode() == Some(Mode::Yolo)
     }
 
     /// Puts the command under the cursor in the box.
@@ -948,10 +964,15 @@ impl Tui {
     }
 
     fn help(&self) -> String {
-        let mut out = String::from(
+        let starts = if self.yolo() {
+            "and in yolo mode it starts by itself"
+        } else {
+            "and nothing starts until you choose Start it with ← → and Enter"
+        };
+        let mut out = format!(
             "Type and press Enter: ask something, or say what you want done. Theseus answers here. \
-             When it sees work to do it offers a task, and nothing starts until you choose Start it \
-             with ← → and Enter. How the work ended comes back here.\n\nCommands\n",
+             When it sees work to do it offers a task, {starts}. How the work ended comes back \
+             here.\n\nCommands\n",
         );
         for (name, what) in self.all_commands() {
             out.push_str(&format!("{name:<11} {what}\n"));
@@ -962,6 +983,7 @@ impl Tui {
              Thread      the goals, and the work that serves each\n\
              Deck        what needs you, and what the crews are doing\n\
              Log         what happened, and why\n\n\
+             Shift+Tab changes how much Theseus does without asking: ask, pilot, auto, yolo.\n\
              Ctrl+T changes the theme. Ctrl+C quits.",
         );
         out

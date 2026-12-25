@@ -13,6 +13,9 @@
 //! sovereign is aboard whenever they say something here, and that they stepped away after
 //! [`AWAY`] of silence; crews ask it before they sail; `/dream now|off|on` is `theseus dream`.
 
+mod improve;
+mod yolo;
+
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -26,11 +29,15 @@ use theseus_ai::StreamEvent;
 use theseus_crew::talk::{self, Talker};
 use theseus_crew::{CancellationToken, CrewEvent, DispatchOptions, Observer, Order, Setup, Signal};
 use theseus_dream::Order as DreamOrder;
-use theseus_host::ledger::{Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId};
+use theseus_host::ledger::{
+    EntryId, ExecutionId, Ledger, Mode, ModeChangeId, Origin, PetitionId, TaskId,
+};
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
+use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{Bridge, Reply, Speaking};
 
+use crate::autonomy::Standing;
 use crate::keep::{self, Kept, Ship};
 use crate::{Shared, exit_code, lock, logbook, print};
 
@@ -50,6 +57,11 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/stop", "Stop the answer Theseus is giving"),
     ("/new", "Begin a new conversation"),
     ("/dispatch", "Send crews to the tasks that are ready"),
+    ("/autonomy", "Show how much Theseus may do by itself"),
+    ("/autonomy ask", "Ask me before each piece of work"),
+    ("/autonomy pilot", "Ask me only about work outside a goal"),
+    ("/autonomy auto", "Send out all ready work without asking"),
+    ("/autonomy yolo", "Also start whatever Theseus offers"),
     (
         "/dream",
         "Show whether Theseus is dreaming, and what it may spend",
@@ -58,6 +70,15 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/dream off", "Stop dreaming"),
     ("/dream on", "Dream again"),
     ("/log seal", "Close the newest day of the logbook"),
+    ("/improve", "Show how Theseus may change its own program"),
+    (
+        "/improve hull auto",
+        "Apply tested program changes by themselves",
+    ),
+    (
+        "/improve hull sovereign",
+        "Approve every program change myself",
+    ),
 ];
 
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
@@ -96,13 +117,11 @@ pub struct Orders {
     pub serves: Option<String>,
     pub model: Option<String>,
     pub max: usize,
-    pub autonomy: Autonomy,
+    pub autonomy: Standing,
 }
 
 pub struct Helm {
     ctx: Context,
-    flight: Arc<Mutex<Flight>>,
-    aboard: Arc<AtomicUsize>,
     /// The ship's keeper and where it is kept; `None`: no keeper is asked.
     keeper: Option<(Ship, Keeping)>,
     presence: Presence,
@@ -118,6 +137,8 @@ struct Context {
     /// How background work ended, oldest first, until the Console hears it.
     news: Arc<Mutex<Vec<Reply>>>,
     voice: Arc<Mutex<Voice>>,
+    flight: Arc<Mutex<Flight>>,
+    aboard: Arc<AtomicUsize>,
 }
 
 /// A line typed in the box. `/why` and `/help` never come here: the TUI answers them.
@@ -135,6 +156,10 @@ enum Said<'a> {
     Seal(Option<&'a str>),
     /// `/dream now|off|on`; `None`: `/dream`, where the keeper stands.
     Dream(Option<DreamOrder>),
+    /// `/autonomy <mode>`; `None`: `/autonomy`, the mode in force and what each one does.
+    Autonomy(Option<Mode>),
+    /// `/improve hull <mode>`; `None`: `/improve`, how Theseus may change itself.
+    Improve(Option<HullMode>),
     Unknown(&'a str),
 }
 
@@ -165,6 +190,16 @@ impl Said<'_> {
                 Ok(order) => Said::Dream(Some(order)),
                 Err(_) => Said::Unknown(line),
             },
+            ["autonomy"] => Said::Autonomy(None),
+            ["autonomy", mode] => match Mode::named(mode) {
+                Ok(mode) => Said::Autonomy(Some(mode)),
+                Err(_) => Said::Unknown(line),
+            },
+            ["improve"] | ["improve", "hull"] => Said::Improve(None),
+            ["improve", "hull", mode] => match mode.parse() {
+                Ok(mode) => Said::Improve(Some(mode)),
+                Err(_) => Said::Unknown(line),
+            },
             _ => Said::Unknown(line),
         }
     }
@@ -180,8 +215,8 @@ enum Voyage {
     Sail(TaskId),
     /// An execution outside any run whose petition was answered, run again over its journal.
     Rerun(ExecutionId),
-    /// `theseus dispatch`.
-    Dispatch,
+    /// `theseus dispatch`. Under the standing order named, if the sovereign did not ask for it.
+    Dispatch(Option<ModeChangeId>),
 }
 
 /// The dispatcher of this process. One at a time: it owns the Tasks it dispatched, and two
@@ -190,8 +225,9 @@ enum Voyage {
 enum Flight {
     Ashore,
     Out,
-    /// Out, and asked for again meanwhile: it goes again as soon as its crews are back.
-    Again,
+    /// Out, and asked for again meanwhile: it goes again as soon as its crews are back, under
+    /// that standing order unless the sovereign asked.
+    Again(Option<ModeChangeId>),
 }
 
 /// One thread at work, counted while it lives.
@@ -224,9 +260,9 @@ impl Helm {
                 orders,
                 news: Arc::default(),
                 voice: Arc::default(),
+                flight: Arc::new(Mutex::new(Flight::Ashore)),
+                aboard: Arc::default(),
             },
-            flight: Arc::new(Mutex::new(Flight::Ashore)),
-            aboard: Arc::default(),
             keeper: None,
             presence: Presence {
                 last: Instant::now(),
@@ -290,9 +326,11 @@ impl Helm {
     /// How many threads are still at work. Quitting stops them where they stand, as a crash
     /// would; `theseus resume` takes them up.
     pub fn aboard(&self) -> Arc<AtomicUsize> {
-        self.aboard.clone()
+        self.ctx.aboard.clone()
     }
+}
 
+impl Context {
     /// Sends a voyage out on a thread of its own; says what went.
     fn go(&self, voyage: Voyage) -> String {
         let said = match &voyage {
@@ -303,43 +341,52 @@ impl Helm {
             Voyage::Offer(_) => String::new(),
             Voyage::Sail(task) => format!("{task} sails on"),
             Voyage::Rerun(id) => format!("{id} runs on"),
-            Voyage::Dispatch => {
+            Voyage::Dispatch(order) => {
                 let mut flight = lock(&self.flight);
                 if *flight != Flight::Ashore {
-                    *flight = Flight::Again;
+                    // the sovereign's word outweighs a standing order
+                    if *flight != Flight::Again(None) {
+                        *flight = Flight::Again(*order);
+                    }
                     return "a dispatch is under way; another follows when its crews are back"
                         .into();
                 }
                 *flight = Flight::Out;
-                let o = &self.ctx.orders;
+                let o = &self.orders;
                 format!(
                     "dispatching at {}, at most {} crews at sea; the Deck shows them",
-                    o.autonomy, o.max
+                    o.autonomy.level(),
+                    o.max
                 )
             }
         };
-        let ctx = self.ctx.clone();
+        let ctx = self.clone();
         let flight = self.flight.clone();
         let aboard = Aboard::new(&self.aboard);
         thread::spawn(move || {
             let _aboard = aboard;
-            if !matches!(voyage, Voyage::Dispatch) {
+            let Voyage::Dispatch(mut order) = voyage else {
                 ctx.tell(voyage.sail(&ctx));
-                return;
-            }
+                return ctx.yolo(true);
+            };
             loop {
-                ctx.tell(Voyage::Dispatch.sail(&ctx));
+                ctx.tell(Voyage::Dispatch(order).sail(&ctx));
                 let mut flight = lock(&flight);
-                if *flight != Flight::Again {
+                let Flight::Again(next) = *flight else {
                     *flight = Flight::Ashore;
-                    return;
-                }
+                    break;
+                };
+                order = next;
                 *flight = Flight::Out;
             }
+            // an offer may have waited for a Task that is done now
+            ctx.yolo(false);
         });
         said
     }
+}
 
+impl Helm {
     /// Records what the sovereign said and sees that it is answered. Nothing is recorded when no
     /// model could answer it.
     fn say(&self, words: &str, about: Option<PetitionId>) -> Reply {
@@ -347,6 +394,7 @@ impl Helm {
         talk::ready(setup, world, self.ctx.orders.model.as_deref())
             .map_err(|e| format!("I cannot answer yet: {e}"))?;
         let conversation = talk::conversation(setup, world).map_err(text)?;
+        self.ctx.orders.autonomy.record(&setup.db)?;
         self.ctx
             .ledger()?
             .say(conversation, words, about)
@@ -366,7 +414,7 @@ impl Helm {
             voice.answering = true;
         }
         let ctx = self.ctx.clone();
-        let aboard = Aboard::new(&self.aboard);
+        let aboard = Aboard::new(&ctx.aboard);
         thread::spawn(move || {
             let _aboard = aboard;
             loop {
@@ -403,9 +451,10 @@ impl Helm {
                 self.answer_waiting();
             }
             for task in ashore {
-                self.go(Voyage::Offer(task));
+                self.ctx.go(Voyage::Offer(task));
             }
         }
+        self.ctx.yolo_begins();
         self
     }
 
@@ -503,6 +552,7 @@ impl Context {
                 {
                     break;
                 }
+                self.yolo(false);
             }
         }
         Ok(())
@@ -589,10 +639,12 @@ impl Voyage {
                     Err(format!("{id} diverged from its journal at call #{seq}"))
                 }
             },
-            Voyage::Dispatch => {
+            Voyage::Dispatch(standing) => {
+                let mode = ctx.orders.autonomy.clone();
                 let options = DispatchOptions {
                     max: ctx.orders.max,
-                    autonomy: ctx.orders.autonomy,
+                    autonomy: Arc::new(move || mode.level()),
+                    standing,
                     world: ctx.world.clone(),
                 };
                 let tally =
@@ -646,13 +698,13 @@ fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
         let task = ledger.run(run).map_err(text)?.task;
         let dispatched = !ledger.dispatches(task).map_err(text)?.is_empty();
         return Ok(if dispatched {
-            Voyage::Dispatch
+            Voyage::Dispatch(None)
         } else {
             Voyage::Sail(task)
         });
     }
     if ledger.dispatch_by_gate(asked).map_err(text)?.is_some() {
-        return Ok(Voyage::Dispatch);
+        return Ok(Voyage::Dispatch(None));
     }
     Ok(Voyage::Rerun(asked))
 }
@@ -671,11 +723,15 @@ impl Bridge for Helm {
             Said::New => talk::open(&self.ctx.setup, &self.ctx.world)
                 .map(|_| String::new())
                 .map_err(text),
-            Said::Goal(goal) => Ok(self.go(Voyage::Start(self.order(goal)))),
-            Said::Dispatch => Ok(self.go(Voyage::Dispatch)),
+            Said::Goal(goal) => Ok(self.ctx.go(Voyage::Start(self.order(goal)))),
+            Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(None))),
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
             Said::Dream(None) => self.dream_status(),
+            Said::Autonomy(Some(mode)) => self.set_mode(mode, &format!("/autonomy {mode}")),
+            Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
+            Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
+            Said::Improve(None) => improve::status(&self.ctx.setup.db),
             Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
         }
     }
@@ -695,7 +751,7 @@ impl Bridge for Helm {
         if start {
             let model = ctx.orders.model.as_deref();
             talk::start_offer(&ctx.setup, &ctx.world, offer, model).map_err(text)?;
-            self.go(Voyage::Offer(offer));
+            self.ctx.go(Voyage::Offer(offer));
         } else {
             ctx.ledger()?.decide_offer(offer, false).map_err(text)?;
         }
@@ -720,7 +776,7 @@ impl Bridge for Helm {
         let decision = crate::answer(&mut engine, petition, answer).map_err(text)?;
         let next = resumption(&engine.ledger, asked)?;
         drop(engine);
-        let then = self.go(next);
+        let then = self.ctx.go(next);
         Ok(match decision {
             Some(entry) => {
                 format!("{petition} answered; the Captain's decision is {entry}; {then}")
@@ -747,8 +803,20 @@ impl Bridge for Helm {
         heard
     }
 
+    fn mode(&self) -> Option<Mode> {
+        Some(self.ctx.orders.autonomy.mode())
+    }
+
+    fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
+        self.heard();
+        let orders = &self.ctx.orders;
+        let said = orders.autonomy.set(&self.ctx.setup.db, mode, how)?;
+        self.ctx.yolo_begins();
+        Ok(said)
+    }
+
     fn at_sea(&self) -> usize {
-        self.aboard.load(Ordering::SeqCst)
+        self.ctx.aboard.load(Ordering::SeqCst)
     }
 }
 
@@ -815,7 +883,7 @@ mod tests {
         format!("mock:{}", path.display())
     }
 
-    fn helm(dir: &Path, model: Option<String>, autonomy: Autonomy) -> Helm {
+    fn helm(dir: &Path, model: Option<String>, mode: Mode) -> Helm {
         let sink: Shared = Arc::new(Mutex::new(Sink {
             file: None,
             stdout: false,
@@ -836,7 +904,7 @@ mod tests {
             serves: None,
             model,
             max: 2,
-            autonomy,
+            autonomy: Standing::new(mode, None),
         };
         Helm::new(setup, &dir.join("world"), sink, orders)
     }
@@ -868,7 +936,7 @@ mod tests {
             "crew.json",
             json!([{ "run": ["await log.write({ kind: 'event', text: 'Looked at the notes.', cites: ['exec/1'] });\nconst a = await petition.ask({ question: 'Sort them?' });\nreport({ status: 'done', summary: `the sovereign said ${a}` });"] }]),
         );
-        let mut helm = helm(d, Some(model), Autonomy::L1);
+        let mut helm = helm(d, Some(model), Mode::Pilot);
 
         let said = helm.submit("/task Sort the notes").unwrap();
         assert!(said.contains("a new Task for the crew"), "{said}");
@@ -937,7 +1005,7 @@ mod tests {
             "scout.json",
             json!([{ "run": ["report({ status: 'done', summary: 'three notes, all pears' });"] }]),
         );
-        let mut helm = helm(d, None, Autonomy::L2);
+        let mut helm = helm(d, None, Mode::Auto);
         assert_eq!(helm.submit("hello").unwrap(), "");
         quiet(&helm);
         let l = ledger(d);
@@ -1025,11 +1093,152 @@ mod tests {
         assert!(l.talk(fresh).unwrap().is_empty());
     }
 
+    /// Conversation.tla `StartByOrder`, `SetMode`: what yolo starts, what it leaves alone, and that
+    /// leaving it stops it.
+    #[test]
+    fn yolo_starts_what_is_offered_under_it_and_answers_nothing() {
+        let dir = world(&[
+            ("theseus", &plays("voice.json")),
+            (
+                "scout",
+                &format!(
+                    "{}    grant: all\n---\n",
+                    plays("scout.json").trim_end_matches("---\n")
+                ),
+            ),
+        ]);
+        let d = dir.path();
+        let offers = |title: &str| json!({ "text": "On it.", "run": [format!("return await thread.propose({{ title: '{title}', role: 'scout' }});")] });
+        let done = json!({ "text": "There it is." });
+        turns(
+            d,
+            "voice.json",
+            json!([
+                offers("First"),
+                done,
+                offers("Second"),
+                done,
+                offers("Third"),
+                done
+            ]),
+        );
+        turns(
+            d,
+            "scout.json",
+            json!([{ "run": ["const a = await petition.ask({ question: 'Throw the old ones away?' });\nreport({ status: 'done', summary: a });"] }]),
+        );
+        let mut helm = helm(d, None, Mode::Pilot);
+        assert_eq!(helm.mode(), Some(Mode::Pilot));
+
+        // Offered in pilot: it waits, and switching to yolo afterwards does not reach back.
+        helm.submit("one").unwrap();
+        quiet(&helm);
+        let l = ledger(d);
+        let talk = l.conversation().unwrap().unwrap();
+        let offered = |n: usize| l.children(talk).unwrap()[n].clone();
+        assert_eq!(offered(0).status, TaskStatus::Proposed);
+        let said = helm.submit("/autonomy yolo").unwrap();
+        assert!(said.starts_with("yolo · "), "{said}");
+        assert_eq!(helm.mode(), Some(Mode::Yolo));
+        let order = helm.ctx.orders.autonomy.order().unwrap();
+
+        // Offered in yolo: it starts, under that order, and its question still waits.
+        helm.submit("two").unwrap();
+        quiet(&helm);
+        let second = offered(1);
+        assert_eq!(l.started(second.id).unwrap().unwrap().standing, Some(order));
+        assert_eq!(l.runs_of(second.id).unwrap().len(), 1);
+        let open = l.open_petitions().unwrap();
+        assert_eq!(open.len(), 1, "yolo answers no question");
+        thread::sleep(Duration::from_millis(2500));
+        quiet(&helm);
+        assert_eq!(l.open_petitions().unwrap(), open);
+        assert_eq!(l.started(offered(0).id).unwrap(), None);
+        assert_eq!(offered(0).status, TaskStatus::Proposed);
+
+        // The record says who set it, from what, and how.
+        let c = l.mode_change(order).unwrap();
+        assert_eq!(
+            (c.was, c.mode, c.who.as_str(), c.how.as_str()),
+            (Some(Mode::Pilot), Mode::Yolo, "sovereign", "/autonomy yolo")
+        );
+
+        // Left: the next offer is a card again.
+        helm.set_mode(Mode::Ask, "Shift+Tab").unwrap();
+        helm.submit("three").unwrap();
+        quiet(&helm);
+        assert_eq!(l.started(offered(2).id).unwrap(), None);
+        assert!(!l.in_force(order).unwrap());
+    }
+
+    /// Ready work goes out by itself in yolo, once it has stood for a moment; passing through
+    /// yolo on the way to the next mode sends nobody.
+    #[test]
+    fn yolo_sends_ready_work_out_and_passing_through_it_does_not() {
+        let dir = world(&[("crew", &plays("worker.json"))]);
+        let d = dir.path();
+        turns(
+            d,
+            "worker.json",
+            json!([{ "run": ["report({ status: 'done', summary: 'surveyed' });"] }]),
+        );
+        let parent = turns(
+            d,
+            "parent.json",
+            json!([{ "run": ["await thread.propose({ title: 'Survey the notes', role: 'crew' });\nreport({ status: 'done', summary: 'proposed a survey' });"] }]),
+        );
+        let mut helm = helm(d, Some(parent), Mode::Auto);
+        helm.submit("/task Plan the survey").unwrap();
+        news(&mut helm).unwrap();
+        let l = ledger(d);
+        let survey = TaskId(2);
+        helm.set_mode(Mode::Yolo, "Shift+Tab").unwrap();
+        helm.set_mode(Mode::Ask, "Shift+Tab").unwrap();
+        thread::sleep(Duration::from_millis(2500));
+        quiet(&helm);
+        assert_eq!(l.dispatches(survey).unwrap(), []);
+
+        helm.set_mode(Mode::Yolo, "Shift+Tab").unwrap();
+        let sent = news(&mut helm).unwrap();
+        assert!(sent.starts_with("yolo: dispatching at L2"), "{sent}");
+        quiet(&helm);
+        assert_eq!(l.task(survey).unwrap().status, TaskStatus::Done);
+        let decided = l.dispatches(survey).unwrap().pop().unwrap();
+        assert_eq!(decided.standing, helm.ctx.orders.autonomy.order());
+        assert!(decided.standing.is_some());
+    }
+
+    #[test]
+    fn improve_shows_and_sets_how_the_hull_changes_and_showing_writes_nothing() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Mode::Yolo);
+        let db = d.join("ledger.db");
+        let shown = helm.submit("/improve").unwrap();
+        assert!(
+            shown.contains("wait for your approval once they pass"),
+            "{shown}"
+        );
+        assert!(helm.submit("/autonomy").unwrap().contains("in yolo mode"));
+        assert!(!db.exists(), "looking creates no ledger");
+        helm.submit("/improve hull auto").unwrap();
+        let shown = helm.submit("/improve").unwrap();
+        assert!(
+            shown.contains("apply by themselves once they pass. /improve hull"),
+            "{shown}"
+        );
+        helm.submit("/improve hull sovereign").unwrap();
+        let store = theseus_improve::Store::open(&db).unwrap();
+        assert_eq!(store.hull_mode().unwrap(), HullMode::Sovereign);
+        assert!(helm.submit("/improve hull always").is_err());
+        assert!(helm.submit("/autonomy wild").is_err());
+    }
+
     #[test]
     fn without_a_model_nothing_is_recorded_and_the_reason_is_said() {
         let doc = "---\ntype: Crew Role\ntheseus:\n  role:\n    model: mock:world.md\n    fallback: []\n---\n";
         let dir = world(&[("theseus", doc)]);
-        let mut helm = helm(dir.path(), None, Autonomy::L1);
+        let mut helm = helm(dir.path(), None, Mode::Pilot);
         let refused = helm.submit("hello").unwrap_err();
         assert!(
             refused.starts_with("I cannot answer yet: no model is connected."),
@@ -1048,13 +1257,13 @@ mod tests {
             "voice.json",
             json!([{ "text": "one" }, { "text": "two" }]),
         );
-        let first = helm(d, None, Autonomy::L1);
+        let first = helm(d, None, Mode::Pilot);
         let talk = talk::conversation(&first.ctx.setup, &first.ctx.world).unwrap();
         let l = ledger(d);
         l.say(talk, "first", None).unwrap();
         l.say(talk, "second", None).unwrap();
         drop(first);
-        let helm = helm(d, None, Autonomy::L1).take_up();
+        let helm = helm(d, None, Mode::Pilot).take_up();
         quiet(&helm);
         let answers: Vec<String> = l
             .talk(talk)
@@ -1074,7 +1283,7 @@ mod tests {
             "crew.json",
             json!([{ "run": ["await log.write({ kind: 'event', text: 'Read three notes.', cites: ['exec/1'] });\nconst a = await petition.ask({ question: 'Sort them?' });\nreport({ status: 'done', summary: a });"] }]),
         );
-        let mut helm = helm(d, Some(model), Autonomy::L1);
+        let mut helm = helm(d, Some(model), Mode::Pilot);
         helm.submit("/task Sort the notes").unwrap();
         news(&mut helm).unwrap();
         helm.answer_petition(PetitionId(1), "yes").unwrap();
@@ -1119,7 +1328,7 @@ mod tests {
             "crew.json",
             json!([{ "run": ["await log.write({ kind: 'event', text: 'Tidied.', cites: ['exec/1'] });\nreport({ status: 'done', summary: 'tidied' });"] }]),
         );
-        let mut helm = helm(d, Some(model), Autonomy::L1);
+        let mut helm = helm(d, Some(model), Mode::Pilot);
         assert!(helm.submit("/log seal").is_err(), "nothing to seal yet");
         helm.submit("/task Tidy").unwrap();
         assert!(news(&mut helm).unwrap().contains("reported done"));
@@ -1160,7 +1369,7 @@ mod tests {
         };
         let held = keep::take(&ship.db, "tui").unwrap().unwrap();
         let kept = keep::start(&ship, held).unwrap();
-        let mut helm = helm(d, None, Autonomy::L1).keep(ship.clone(), Keeping::Here(kept));
+        let mut helm = helm(d, None, Mode::Pilot).keep(ship.clone(), Keeping::Here(kept));
         // What the keeper goes without, `/dream` says, not the first screen: this World's
         // repository has no exam set.
         assert!(helm.news().is_empty());
@@ -1180,7 +1389,7 @@ mod tests {
         assert!(helm.submit("/dream sideways").is_err());
 
         // A second bridge on the same ledger: the first keeps the ship, and orders go to it.
-        let mut visitor = self::helm(d, None, Autonomy::L1)
+        let mut visitor = self::helm(d, None, Mode::Pilot)
             .keep(ship.clone(), Keeping::Elsewhere("theseus tui".into()));
         assert!(visitor.news().is_empty());
         assert_eq!(
@@ -1210,7 +1419,7 @@ mod tests {
             "parent.json",
             json!([{ "run": ["await thread.propose({ title: 'Survey the notes', role: 'crew' });\nreport({ status: 'done', summary: 'proposed a survey' });"] }]),
         );
-        let mut helm = helm(d, Some(parent), Autonomy::L0);
+        let mut helm = helm(d, Some(parent), Mode::Ask);
         helm.submit("/task Plan the survey").unwrap();
         assert!(news(&mut helm).unwrap().contains("reported done"));
 
