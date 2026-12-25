@@ -27,7 +27,9 @@ impl Tui {
             return;
         };
         let waits = self.snap.waits(h.petition);
-        let head = if waits {
+        let head = if waits && self.snap.options(h.petition) == theseus_ledger::VERDICTS {
+            format!("Is “{}” a yes or a no?", h.words)
+        } else if waits {
             format!("Answer “{}”?", h.words)
         } else {
             format!("“{}” was not sent", h.words)

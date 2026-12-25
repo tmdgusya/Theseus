@@ -251,6 +251,11 @@ pub static ANSWER: Wants = Wants {
         if p.answer.is_some() {
             return Err(format!("{id} is answered already"));
         }
+        if p.asks_verdict() {
+            return Err(format!(
+                "{id} takes a yes or a no, which they pick on its own card: say where it is, and offer nothing"
+            ));
+        }
         let run = call.ledger.run_of(call.execution.id).map_err(e)?;
         let run = run.ok_or("only in a conversation")?;
         let message = call.ledger.message_of(run).map_err(e)?;

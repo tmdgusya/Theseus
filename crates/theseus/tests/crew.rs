@@ -782,7 +782,14 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert!(why.contains("✓ reaches the Vision"), "{why}");
 
     ok(d, &["answer", &open[0].id.0.to_string(), "approve"]);
-    ok(d, &["answer", &open[1].id.0.to_string(), "not now"]);
+    let other = open[1].id.0.to_string();
+    let unclear = theseus(d, &["answer", &other, "not now"]);
+    let said = String::from_utf8_lossy(&unclear.stderr).into_owned();
+    assert!(
+        !unclear.status.success() && said.contains("`approve` or `reject`"),
+        "{said}"
+    );
+    ok(d, &["answer", &other, "reject: not now"]);
     ok(d, &["dispatch", "--autonomy", "L0"]);
     let last = |t: TaskId| l.dispatches(t).unwrap().pop().unwrap();
     assert_eq!(last(a).decision, DispatchDecision::Dispatched);

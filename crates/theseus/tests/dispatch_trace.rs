@@ -674,7 +674,7 @@ fn scenarios() -> Vec<Scenario> {
             max: 2,
             autonomy: "L0",
             chain: 1,
-            answers: vec![("A", "approve"), ("B", "not now"), ("C", "approve")],
+            answers: vec![("A", "approve"), ("B", "reject: not now"), ("C", "approve")],
             stops: None,
         },
         Scenario {

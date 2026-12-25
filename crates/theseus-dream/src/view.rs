@@ -197,7 +197,8 @@ impl LedgerView {
     pub fn declined(&self, execution: &Waking) -> Result<Vec<Declined>, DreamError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, question, answer FROM petitions
-             WHERE execution_id = ?1 AND answer IS NOT NULL AND answer <> 'approve' ORDER BY id",
+             WHERE execution_id = ?1 AND answer IS NOT NULL AND answer <> 'approve'
+               AND answer NOT LIKE 'approve:%' ORDER BY id",
         )?;
         let rows = stmt.query_map([execution.id.0], |r| {
             Ok(Declined {

@@ -13,6 +13,7 @@ use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     Attempt, EntryKind, ExecutionId, Grade, Ledger, MessageId, NewRun, NewSpend, NewTask, Orders,
     Origin, PlankSet, Run, RunId, RunStatus, Spender, Status, Task, TaskId, TaskStatus, Tokens,
+    Verdict,
 };
 use theseus_host::{
     Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
@@ -597,6 +598,15 @@ fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<Strin
                 format!("It tries again {of}, which ended {ended}\n")
             }
         });
+    }
+    // what the sovereign said along with their yes to it
+    let sent = ledger.dispatches(task.id).map_err(fail)?;
+    if let Some(gate) = sent.iter().rev().find_map(|d| d.gate) {
+        for (_, verdict, words) in ledger.verdicts_with_words(gate).map_err(fail)? {
+            if verdict == Verdict::Approved {
+                out.push_str(&format!("The sovereign approved it and said: {words:?}\n"));
+            }
+        }
     }
     for &dep in &task.after {
         let d = ledger.task(dep).map_err(fail)?;
