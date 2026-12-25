@@ -42,6 +42,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checks 12 models: the 8 spe
 | `Thread.tla` | Goal graph: no orphans; when a parent is deprecated, children are propagated to review | Article 2 | Planned |
 | `Dispatch.tla` | Swarm: DAG dependencies, concurrency limits, autonomy gates, provider fallback, retries, a crash mid-swarm | Articles 1·5 | ✅ TLC passed (84,742 states, 9 mutations caught) |
 | `Connection.tla` | A request's credential: one stored sign-in shared by crews in several processes, rotation, crash, logout | Articles 1·6 | ✅ TLC passed (26,447 states, 7 mutations caught) |
+| `Connect.tla` | `/models` on the bridge: provider, key or sign-in, model; leaving ends a sign-in, late outcomes change nothing | Articles 1·5 | ✅ TLC passed (80,912 states, 13 mutations caught) |
 | `Petition.tla` | Pause and resume while awaiting approval, crash recovery, no lost responses | Article 1 | Planned |
 | `Ledger.tla` | Event persistence barrier, no re-execution after a crash (especially important under YOLO) | Articles 3·5 | Planned |
 

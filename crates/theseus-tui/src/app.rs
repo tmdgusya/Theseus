@@ -814,9 +814,11 @@ impl Tui {
             Step::Ways(_) => vec![Choice::Way(Way::SignIn), Choice::Way(Way::Key)],
             Step::Models(who) => {
                 let all = roster.iter().flat_map(|r| &r.models).zip(&self.searched);
-                all.filter(|(m, text)| m.provider == who.provider.id && filter.keeps(text))
-                    .map(|(m, _)| Choice::Model(m))
-                    .collect()
+                let (exact, scattered): (Vec<_>, Vec<_>) = all
+                    .filter(|(m, text)| m.provider == who.provider.id && filter.keeps(text))
+                    .partition(|(_, text)| filter.exact(text));
+                let rows = exact.into_iter().chain(scattered);
+                rows.map(|(m, _)| Choice::Model(m)).collect()
             }
             Step::SigningIn { shown, .. } => {
                 let options = shown.question.iter().flat_map(|q| &q.options);

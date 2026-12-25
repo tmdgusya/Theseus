@@ -87,6 +87,14 @@ impl Filter {
     pub fn keeps(&self, text: &str) -> bool {
         self.0.iter().all(|word| text.contains(word.as_str()))
     }
+
+    /// Whether the words stand in `text` side by side, as typed: "opus 5" is in `claude-opus-5-5`,
+    /// and only scattered over `claude-opus-4-5`. Such rows belong first.
+    pub fn exact(&self, text: &str) -> bool {
+        ["-", " "]
+            .iter()
+            .any(|gap| text.contains(&self.0.join(gap)))
+    }
 }
 
 /// One text, with a break no word can span.
@@ -103,5 +111,24 @@ impl Provider {
 impl Model {
     pub fn searched(&self) -> String {
         searched(&self.id, &self.name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_side_by_side_are_told_from_scattered_ones() {
+        let filter = Filter::new("Opus 5");
+        for (id, exact) in [
+            ("claude-opus-5-5", true),
+            ("claude-opus-4-5", false),
+            ("anthropic/claude opus 5", true),
+        ] {
+            assert!(filter.keeps(id), "{id}");
+            assert_eq!(filter.exact(id), exact, "{id}");
+        }
+        assert!(Filter::new("").exact("anything"));
     }
 }

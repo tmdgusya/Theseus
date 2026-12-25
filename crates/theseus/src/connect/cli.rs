@@ -178,6 +178,7 @@ fn models(
                 .map(|model| (model, standing.clone())),
         );
     }
+    rows.sort_by_key(|(model, _)| !filter.exact(&super::desk::row(model).searched()));
     if as_json {
         let rows: Vec<_> = rows
             .iter()

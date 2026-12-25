@@ -2,7 +2,7 @@
 
 ## 2026-12-25
 
-- Creation: the Decision [Theseus speaks to every chat model pi does](decisions/2026-12-25-every-model-pi-speaks-to.md) (draft, awaiting the owner). `spec/Connection.tla` passes TLC, 7 mutations detected. The [Harness Engine](architecture/harness-engine.md) now describes the imported catalog, the eleven Apis and the keyring.
+- Creation: the Decision [Theseus speaks to every chat model pi does](decisions/2026-12-25-every-model-pi-speaks-to.md) (draft, awaiting the owner). `spec/Connection.tla` and `spec/Connect.tla` pass TLC, 7 and 13 mutations detected. `/models` on the [bridge](architecture/tui.md) connects a model. The [Harness Engine](architecture/harness-engine.md) now describes the imported catalog, the eleven Apis and the keyring.
 
 ## 2026-12-19
 
