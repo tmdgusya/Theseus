@@ -38,6 +38,8 @@
 (* A reply's own steps (turns, scripts) are AgentLoop's and Journal's. An   *)
 (* attempt at it may fail and be made again with another model; until then  *)
 (* the reply is neither answered nor failed.                                *)
+(*                                                                         *)
+(* Work may split into parts; what a pick covers of them is Parts.tla's.    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 

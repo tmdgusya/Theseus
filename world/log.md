@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: started work starts [its parts](architecture/conversation.md#parts-of-started-work) as far as the user picked them. A card says so before it counts, and one card names every part that waits. `spec/Parts.tla` and `spec/DispatchParts.tla` pass TLC (17,174 and 79,419 states), 17 mutations detected.
+
 - Update: pictures go with a message ([Conversation](architecture/conversation.md#pictures)): kept once in the Ledger by hash, sent as the same bytes on a retry or a resume, and traceable with `/why picture/N`. A drawing (SVG) is sent as a picture of it. `spec/Pictures.tla` passes TLC (3,540 states), 7 mutations detected.
 
 - Update: the [TUI](architecture/tui.md#what-is-written) plays pictures that move, a few times, while they are in sight.

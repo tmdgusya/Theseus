@@ -1,4 +1,4 @@
--- Version 17: what the sovereign's pick covers of work that its crew splits into parts
+-- Version 18: what the sovereign's pick covers of work that its crew splits into parts
 -- (spec/Parts.tla; `plans` and `named` in spec/Dispatch.tla).
 
 -- `part`: a part that a card named when they picked it. NULL: the work itself, started from a card
