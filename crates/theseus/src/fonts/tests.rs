@@ -96,8 +96,8 @@ fn every_character_theseus_prints_has_a_font() {
             seen.insert(c);
             let dots = ('\u{2800}'..='\u{28ff}').contains(&c);
             let korean = ('가'..='힣').contains(&c);
-            // a question mark people type, which is never drawn, and a blank that does not break
-            let bare = matches!(c, '？' | '\u{a0}');
+            // a question mark and a colon people type, which are never drawn, and a blank that does not break
+            let bare = matches!(c, '？' | '：' | '\u{a0}');
             let known = SIGNS.contains(c) || LINES.contains(c) || dots || korean || bare;
             if !known {
                 without.push(format!(
