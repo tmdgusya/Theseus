@@ -481,7 +481,8 @@ impl Tui {
     /// The sovereign's answer. `false`: it was refused, and the question still waits.
     fn answer_with(&mut self, p: PetitionId, answer: &str) -> bool {
         let question = self.snap.petition(p).map(|p| p.question.clone());
-        let reply: Reply = self.bridge.answer_petition(p, answer);
+        let says = answer.to_owned();
+        let reply: Reply = self.has_engine(move |b| b.answer_petition(p, &says));
         let given = reply.is_ok();
         if self.view != View::Chat {
             self.notice = match &reply {

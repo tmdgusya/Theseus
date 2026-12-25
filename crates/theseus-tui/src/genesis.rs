@@ -682,7 +682,7 @@ impl Tui {
             }
             (AGAIN, _) => {
                 f.pick = None;
-                let reply = self.bridge.submit("/genesis");
+                let reply = self.submits("/genesis");
                 return self.hear(reply);
             }
             (SKIP, Some(question)) => Event::Answered {
@@ -724,7 +724,7 @@ impl Tui {
     }
 
     fn tell(&mut self, event: Event) {
-        let reply = self.bridge.first_goal(event);
+        let reply = self.has_engine(move |b| b.first_goal(event));
         self.hear(reply);
         self.chat.top = None;
         self.refresh();

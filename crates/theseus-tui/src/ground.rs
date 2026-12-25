@@ -34,11 +34,6 @@ impl Trouble {
         !matches!(self, Trouble::GitGone(_) | Trouble::GitHeld(_))
     }
 
-    /// What the World's files say now is not what the project holds.
-    pub(crate) fn is_away(&self) -> bool {
-        matches!(self, Trouble::Folder(_))
-    }
-
     /// What happened here before cannot be read.
     pub(crate) fn hides_the_past(&self) -> bool {
         matches!(
@@ -128,12 +123,22 @@ pub(crate) struct Ground {
 }
 
 impl Tui {
-    /// Asks the engine how the ground stands.
+    /// Hears from the engine how the ground stands.
     pub(crate) fn feel_ground(&mut self) {
         let doubt = std::mem::take(&mut self.ground.doubt);
         let now = self.bridge.ground(doubt);
         self.dirty |= now != self.ground.now;
         self.ground.now = now;
+    }
+
+    /// The same, and waits for the answer: something was refused.
+    pub(crate) fn feel_ground_now(&mut self) {
+        self.ground.doubt = false;
+        if let Some(now) = self.ask_engine(|b| b.ground(true)) {
+            self.bridge.felt(now.clone());
+            self.dirty |= now != self.ground.now;
+            self.ground.now = now;
+        }
     }
 
     pub(crate) fn keeps_nothing(&self) -> bool {

@@ -48,7 +48,7 @@ use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOu
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{
-    Bridge, Eyes, Heard, Hidden, Job, Reply, Roster, Speaking, WithPictures, is_command,
+    Bridge, Eyes, Heard, Hidden, Job, Live, Reply, Roster, Speaking, Wake, WithPictures, is_command,
 };
 
 use crate::budget::Limits;
@@ -189,6 +189,16 @@ struct Voice {
     again: bool,
     said: Speaking,
     cancel: CancellationToken,
+    /// Tells the bridge that there is more to hear.
+    wake: Option<Wake>,
+}
+
+/// The bridge is told that what is said is another now.
+fn more_to_hear(voice: &Mutex<Voice>) {
+    let wake = lock(voice).wake.clone();
+    if let Some(wake) = wake {
+        wake();
+    }
 }
 
 /// This process gives the answers while it lives.
@@ -204,6 +214,7 @@ impl Speaks {
 impl Drop for Speaks {
     fn drop(&mut self) {
         lock(&self.0).mine = false;
+        more_to_hear(&self.0);
     }
 }
 
@@ -1063,6 +1074,7 @@ impl Context {
                 },
                 _ => {}
             }
+            more_to_hear(&voice);
             then(signal);
         })
     }
@@ -1207,6 +1219,30 @@ fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
         return back(gate);
     }
     Ok(Voyage::Rerun(asked))
+}
+
+impl Live for Context {
+    fn speaking(&self) -> Option<Speaking> {
+        let voice = lock(&self.voice);
+        (voice.answering && voice.mine).then(|| voice.said.clone())
+    }
+
+    fn hush(&self) -> bool {
+        let voice = lock(&self.voice);
+        let mine = voice.answering && voice.mine;
+        if mine {
+            voice.cancel.cancel();
+        }
+        mine
+    }
+
+    fn mode(&self) -> Option<Mode> {
+        Some(self.orders.autonomy.mode())
+    }
+
+    fn at_sea(&self) -> usize {
+        self.aboard.load(Ordering::SeqCst)
+    }
 }
 
 impl Bridge for Helm {
@@ -1451,17 +1487,16 @@ impl Bridge for Helm {
     }
 
     fn speaking(&self) -> Option<Speaking> {
-        let voice = lock(&self.ctx.voice);
-        (voice.answering && voice.mine).then(|| voice.said.clone())
+        self.ctx.speaking()
+    }
+
+    fn live(&mut self, wake: Wake) -> Option<Arc<dyn Live>> {
+        lock(&self.ctx.voice).wake = Some(wake);
+        Some(Arc::new(self.ctx.clone()))
     }
 
     fn hush(&mut self) -> bool {
-        let voice = lock(&self.ctx.voice);
-        let mine = voice.answering && voice.mine;
-        if mine {
-            voice.cancel.cancel();
-        }
-        mine
+        self.ctx.hush()
     }
 
     fn trace(&mut self, target: &str) -> Option<Reply> {
@@ -1596,7 +1631,7 @@ impl Bridge for Helm {
     }
 
     fn mode(&self) -> Option<Mode> {
-        Some(self.ctx.orders.autonomy.mode())
+        Live::mode(&self.ctx)
     }
 
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
@@ -1624,7 +1659,7 @@ impl Bridge for Helm {
     }
 
     fn at_sea(&self) -> usize {
-        self.ctx.aboard.load(Ordering::SeqCst)
+        self.ctx.at_sea()
     }
 
     fn fonts(&mut self) -> Option<theseus_tui::Fonts> {

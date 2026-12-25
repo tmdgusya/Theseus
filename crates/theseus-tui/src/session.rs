@@ -416,6 +416,17 @@ fn turned(conn: &Connection, task: TaskId, run: i64) -> rusqlite::Result<String>
     })
 }
 
+/// What each piece of work is at now, and since when.
+pub(crate) fn doing(conn: &Connection, snap: &reader::Snapshot) -> BTreeMap<TaskId, (String, i64)> {
+    let runs = |e: &&reader::Exec| e.status == Status::Running;
+    (snap.execs.iter().filter(runs))
+        .filter_map(|e| {
+            let task = snap.exec_task.get(&e.id)?;
+            Some((*task, steps::read(conn, e.id).ok()?.now?))
+        })
+        .collect()
+}
+
 impl Tui {
     /// Opens `task` over the view, at its newest row.
     pub(crate) fn open_work(&mut self, id: TaskId) {
@@ -448,13 +459,6 @@ impl Tui {
         let Some(conn) = self.reader.conn() else {
             return;
         };
-        let runs = |e: &&reader::Exec| e.status == Status::Running;
-        self.doing = (self.snap.execs.iter().filter(runs))
-            .filter_map(|e| {
-                let task = self.snap.exec_task.get(&e.id)?;
-                Some((*task, steps::read(conn, e.id).ok()?.now?))
-            })
-            .collect();
         for session in self.sessions.values_mut() {
             if let Err(e) = session.update(conn) {
                 self.notice = Some((format!("it cannot be read: {e}"), true));
@@ -721,18 +725,18 @@ impl Tui {
             Choice::Start(task) | Choice::Later(task) => {
                 let start = matches!(choice, Choice::Start(_));
                 let plans = start && self.promises(task);
-                self.bridge.decide(task, start, plans)
+                self.has_engine(move |b| b.decide(task, start, plans))
             }
             Choice::Parts(task) => match self.start_parts(task) {
-                Some(line) => self.bridge.submit(&line),
+                Some(line) => self.submits(&line),
                 None => return,
             },
-            Choice::Do(card, n) => self.bridge.choose(card, Some(n)),
-            Choice::NotNow(card) => self.bridge.choose(card, None),
+            Choice::Do(card, n) => self.has_engine(move |b| b.choose(card, Some(n))),
+            Choice::NotNow(card) => self.has_engine(move |b| b.choose(card, None)),
             Choice::Look(_) => return self.pick(choice),
-            Choice::Stop(task) => self.bridge.submit(&format!("/stop {task}")),
-            Choice::Continue(task) => self.bridge.submit(&format!("/resume {task}")),
-            Choice::Again(task) => self.bridge.submit(&format!("/again {task}")),
+            Choice::Stop(task) => self.submits(&format!("/stop {task}")),
+            Choice::Continue(task) => self.submits(&format!("/resume {task}")),
+            Choice::Again(task) => self.submits(&format!("/again {task}")),
             _ => return self.choose_answer(choice),
         };
         self.notice = match reply {

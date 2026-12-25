@@ -6,10 +6,35 @@ use theseus_genesis::{HeldRule, Loose, Rules, Stands};
 use theseus_ledger::{ProposalId, RulePick, RuleWords, Seen};
 
 use crate::app::{Choice, Tui};
+use rusqlite::Connection;
+use theseus_canon::Bundle;
+
+/// How the pages stand to the ledger.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Weighed {
+    pub rules: Rules,
+    /// Those they were not asked about yet, or not since the page changed ([`Rules::unasked`]).
+    loose: Vec<Loose>,
+    otherwise: Vec<HeldRule>,
+}
+
+impl Weighed {
+    /// Compares the pages with the ledger. `None`: it cannot be read now.
+    pub fn read(conn: &Connection, world: &Bundle) -> Option<Weighed> {
+        let rules = Rules::read(conn, world).ok()?;
+        let (loose, otherwise) = rules.unasked(conn).ok()?;
+        let (loose, otherwise) = (loose.into_iter().cloned(), otherwise.into_iter().cloned());
+        Some(Weighed {
+            loose: loose.collect(),
+            otherwise: otherwise.collect(),
+            rules,
+        })
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Kept {
-    pub rules: Rules,
+    pub weighed: Weighed,
     /// The rules nobody picked here that they were not asked about yet.
     pub loose: Vec<Loose>,
     /// Those whose page reads otherwise than they decided, and that they were not asked about.
@@ -18,6 +43,8 @@ pub(crate) struct Kept {
     pub branch: Option<String>,
     /// Picked on this screen, and being carried out.
     sent: Vec<Seen>,
+    /// The look that shows what became of those.
+    told: Option<u64>,
 }
 
 /// What can be picked on such a card.
@@ -56,25 +83,27 @@ pub(crate) const LOOSE: [(Choice, &str); 2] = [
 ];
 
 impl Tui {
-    /// Compares the pages with the ledger again: one of them has changed.
-    pub(crate) fn weigh_rules(&mut self) {
-        let Some(conn) = self.reader.conn() else {
-            return;
-        };
-        let Ok(rules) = Rules::read(conn, &self.bundle) else {
-            return;
-        };
-        let Ok((loose, otherwise)) = rules.unasked(conn) else {
-            return;
-        };
+    /// The pages were compared with the ledger again, or what was picked came to its end.
+    pub(crate) fn weigh_rules(&mut self, weighed: Option<Weighed>) {
+        if self.kept.told.is_some_and(|look| look <= self.came) {
+            self.kept.told = None;
+            self.kept.sent.clear();
+        }
+        if let Some(weighed) = weighed {
+            self.dirty |= weighed != self.kept.weighed;
+            self.kept.weighed = weighed;
+        }
         let new = |seen: Seen| !self.kept.sent.contains(&seen);
-        let loose = loose.into_iter().filter(|l| new(l.seen())).cloned();
-        let otherwise = otherwise.into_iter().filter(|h| new(h.seen())).cloned();
+        let all = &self.kept.weighed;
+        let loose = all.loose.iter().filter(|l| new(l.seen())).cloned();
+        let otherwise = all.otherwise.iter().filter(|h| new(h.seen())).cloned();
         let (loose, otherwise): (Vec<_>, Vec<_>) = (loose.collect(), otherwise.collect());
-        self.dirty |= loose != self.kept.loose || otherwise != self.kept.otherwise;
+        let branch = self.git.branch();
+        self.dirty |= loose != self.kept.loose
+            || otherwise != self.kept.otherwise
+            || branch != self.kept.branch;
         (self.kept.loose, self.kept.otherwise) = (loose, otherwise);
-        self.kept.rules = rules;
-        self.kept.branch = self.git.branch();
+        self.kept.branch = branch;
     }
 
     pub(crate) fn rule_choices(&self) -> Vec<Choice> {
@@ -113,22 +142,26 @@ impl Tui {
                 })
                 .collect(),
         };
-        let reply = self.bridge.settle_rules(&picks);
+        let sent: Vec<Seen> = picks.iter().map(|(seen, _)| seen.clone()).collect();
+        let reply = self.has_engine(move |b| b.settle_rules(&picks));
         if reply.is_ok() {
-            self.kept
-                .sent
-                .extend(picks.into_iter().map(|(seen, _)| seen));
+            self.kept.sent.extend(sent);
         }
         self.hear(reply);
-        self.weigh_rules();
+        self.weigh_rules(None);
         self.refresh();
     }
 
     /// The engine said something: what was sent has come to its end, or will not, and then the card
     /// is there again.
     pub(crate) fn rules_heard(&mut self) {
-        if !std::mem::take(&mut self.kept.sent).is_empty() {
-            self.weigh_rules();
+        if self.kept.sent.is_empty() {
+            return;
+        }
+        let look = self.look_again();
+        self.kept.told = Some(look);
+        if look <= self.came {
+            self.weigh_rules(None);
         }
     }
 }

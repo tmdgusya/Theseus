@@ -267,9 +267,14 @@ pub struct Snapshot {
     pub asking: BTreeSet<TaskId>,
     /// What else is known about each: its options, the work it is about.
     pub asked: BTreeMap<PetitionId, Asked>,
+    /// Those answered since the first line of the talk that is shown: the line each was answered
+    /// after, in that order.
+    pub answered: Vec<(i64, PetitionId)>,
     /// Every logbook entry, in the order written.
     pub log: Vec<Entry>,
     pub tasks: Table<Task>,
+    /// The work under way, oldest first.
+    pub active: Vec<TaskId>,
     /// The Tasks that are conversations: what they offered hangs under what it serves.
     pub talks: BTreeSet<TaskId>,
     /// The Task each execution of a run served, by execution.
@@ -403,8 +408,9 @@ impl Reader {
         }
     }
 
-    fn try_poll(&mut self) -> rusqlite::Result<Option<Snapshot>> {
-        // while there is none, what was read last stays on the screen
+    /// Opens the ledger to be asked, unless it is open. While there is none, what was read last
+    /// stays on the screen.
+    pub fn open(&mut self) -> rusqlite::Result<()> {
         let there = identity(&self.path);
         if there.is_some() && there != self.file {
             self.conn = None;
@@ -422,8 +428,35 @@ impl Reader {
             self.conn = Some(conn);
             self.seen = None;
         }
+        Ok(())
+    }
+
+    /// Takes over what another reader of the same ledger found.
+    pub fn as_found(&mut self, health: Health) {
+        self.health = match health {
+            Health::Ok => match self.open() {
+                Ok(()) => health,
+                Err(e) => Health::Error(e.to_string()),
+            },
+            _ => {
+                self.conn = None;
+                health
+            }
+        };
+    }
+
+    /// Something was committed since the last poll. This takes no longer the more there is.
+    pub fn changed(&self) -> bool {
+        let (Some(conn), Some((seen, _))) = (&self.conn, &self.seen) else {
+            return false;
+        };
+        version(conn) != Ok(*seen)
+    }
+
+    fn try_poll(&mut self) -> rusqlite::Result<Option<Snapshot>> {
+        self.open()?;
         let conn = self.conn.as_ref().expect("opened above");
-        let version: i64 = conn.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let version = version(conn)?;
         let day: String = conn.query_row("SELECT date('now')", [], |r| r.get(0))?;
         let seen = Some((version, day));
         if self.seen == seen {
@@ -442,6 +475,11 @@ impl Reader {
     pub fn conn(&self) -> Option<&Connection> {
         self.conn.as_ref()
     }
+}
+
+/// Another number after every commit of another connection.
+fn version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "data_version", |r| r.get(0))
 }
 
 pub(crate) fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -625,6 +663,15 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     snap.ended = ended(&tx, &snap)?;
     snap.talk = talk::read(&tx)?;
     snap.asked = questions::read(&tx, snap.talk.id)?;
+    let first = snap.talk.lines.first().map_or(i64::MAX, |l| l.id);
+    let answered = snap.petitions.iter().filter_map(|p| {
+        let after = snap.asked.get(&p.id)?.after?;
+        (after >= first).then_some((after, p.id))
+    });
+    snap.answered = answered.collect();
+    snap.answered.sort_by_key(|(after, _)| *after);
+    let active = |t: &&Task| t.status == TaskStatus::Active && !snap.talks.contains(&t.id);
+    snap.active = snap.tasks.iter().filter(active).map(|t| t.id).collect();
     let open = snap.petitions.iter().filter(|p| p.open);
     snap.open = open.map(|p| p.id).collect();
     let about = snap.open.iter().filter_map(|p| snap.asked.get(p)?.work);

@@ -565,7 +565,7 @@ impl Tui {
         if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
             rows.push(Line::from(span("What it is for", s.dim)));
             rows.extend(why_rows(
-                &why::concept(&self.bundle, &self.kept.rules, id),
+                &why::concept(&self.bundle, &self.kept.weighed.rules, id),
                 "  ",
                 w,
                 s,

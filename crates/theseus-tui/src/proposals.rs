@@ -178,7 +178,8 @@ impl Tui {
     /// Sends the sovereign's decision.
     fn decide_change(&mut self, id: ProposalId, words: &str) {
         let stood = self.decision_of(id);
-        let reply = self.bridge.decide_proposal(id, words);
+        let words = words.to_owned();
+        let reply = self.has_engine(move |b| b.decide_proposal(id, &words));
         self.notice = match &reply {
             Ok(said) if said.is_empty() => None,
             Ok(said) => Some((said.clone(), false)),
@@ -231,8 +232,9 @@ impl Tui {
     }
 
     /// Where `id` stands, to tell whether an answer the engine complained about changed that.
+    /// Asked of the ledger itself: what the screen shows may be a moment old.
     pub(crate) fn decision_of(&self, id: ProposalId) -> Option<(bool, Option<Inscription>)> {
-        let p = self.proposal(id)?;
+        let p = theseus_ledger::proposal(self.reader.conn()?, id).ok()??;
         let on_its_way = p.inscription.as_ref().map(|(i, _)| i.clone());
         Some((p.decision.is_some(), on_its_way))
     }

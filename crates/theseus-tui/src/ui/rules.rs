@@ -52,7 +52,7 @@ impl Tui {
     pub(super) fn rule_note(&self, page: &Concept) -> Option<String> {
         let said = page.way.as_ref()?;
         let dropped = page.status == Some(theseus_canon::Status::Deprecated);
-        Some(match self.kept.rules.get(page.id.as_str()) {
+        Some(match self.kept.weighed.rules.get(page.id.as_str()) {
             Some(rule) if rule.page == Stands::AsDecided => "Work is held to this rule.".into(),
             Some(rule) => format!(
                 "Somebody changed this page. Work is held to what you picked: {}",
@@ -61,6 +61,7 @@ impl Tui {
             None if dropped => return None,
             None if self
                 .kept
+                .weighed
                 .rules
                 .held
                 .iter()

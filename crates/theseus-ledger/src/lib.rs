@@ -917,6 +917,21 @@ impl Ledger {
         rows.map(|r| r?).collect()
     }
 
+    /// The last of [`Ledger::runs_of`], without reading those before it: a conversation has a run
+    /// for each answer.
+    pub fn last_run_of(&self, task: TaskId) -> Result<Option<Run>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLUMNS} FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1"
+                ),
+                [task.0],
+                |row| Ok(run_row(row)),
+            )
+            .optional()?
+            .transpose()
+    }
+
     /// Runs whose transcript has not ended, oldest first.
     pub fn open_runs(&self) -> Result<Vec<RunId>> {
         let mut stmt = self

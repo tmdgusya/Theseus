@@ -94,7 +94,10 @@ impl Tui {
         let offers = self.snap.offered.iter().map(|o| o.task);
         let new: Vec<TaskId> = offers.filter(|t| !self.planners.contains_key(t)).collect();
         for task in new {
-            self.planners.insert(task, self.bridge.plans(task));
+            let Some(plans) = self.bridge.plans(task) else {
+                continue;
+            };
+            self.planners.insert(task, plans);
             self.dirty = true;
         }
     }

@@ -23,7 +23,7 @@ const BETWEEN: Duration = Duration::from_secs(1);
 /// Work that ended undone and can be tried again from the conversation: the newest.
 const UNDONE: usize = 2;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Sea {
     /// Work with somebody on it, and who that is.
     tasks: BTreeMap<TaskId, String>,
@@ -65,9 +65,9 @@ impl Sea {
     /// Looks at the locks beside the ledger at `db` for what `snap` says was begun.
     pub(crate) fn look(db: &Path, snap: &Snapshot) -> Sea {
         let mut sea = Sea::default();
-        for t in snap.tasks.iter().filter(|t| t.status == TaskStatus::Active) {
-            if let Some(who) = held(db, &t.id).filter(|_| !snap.talks.contains(&t.id)) {
-                sea.tasks.insert(t.id, who);
+        for t in &snap.active {
+            if let Some(who) = held(db, t) {
+                sea.tasks.insert(*t, who);
             }
         }
         for e in snap.execs.iter().filter(|e| working(e)) {
@@ -98,9 +98,9 @@ impl Sea {
 }
 
 impl Tui {
-    /// Looks who works; whether the screen shows it differently now.
+    /// Takes in who works; whether the screen shows it differently now.
     pub(crate) fn look_out(&mut self) -> bool {
-        let mut sea = Sea::look(self.reader.path(), &self.snap);
+        let mut sea = self.locks.clone();
         sea.refused = self.bridge.refused();
         sea.dreaming &= self.bridge.dreaming().unwrap_or(true);
         if let Some(DeckKey::Proposal(p)) = self.deck
@@ -110,13 +110,13 @@ impl Tui {
             self.answer = None;
         }
         let mut idle = BTreeMap::new();
-        for t in self.snap.tasks.iter() {
+        for t in &self.snap.active {
             // one that waits for an answer has not been left: its crew comes back for it
-            if t.status != TaskStatus::Active || sea.tasks.contains_key(&t.id) || self.asks(t.id) {
+            if sea.tasks.contains_key(t) || self.asks(*t) {
                 continue;
             }
-            let since = self.idle.get(&t.id).copied();
-            idle.insert(t.id, since.unwrap_or_else(Instant::now));
+            let since = self.idle.get(t).copied();
+            idle.insert(*t, since.unwrap_or_else(Instant::now));
         }
         let left = |idle: &BTreeMap<TaskId, Instant>| -> BTreeSet<TaskId> {
             let past = |(_, since): &(&TaskId, &Instant)| since.elapsed() >= BETWEEN;

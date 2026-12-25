@@ -70,6 +70,24 @@ The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or g
 - Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 95,248 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
 - CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
 
+## How smooth the bridge is
+
+One thread of the bridge takes in what comes and draws, and waits for nothing else. Keys, the ledger, the engine and the writing of frames have a thread each (`crates/theseus-tui/src/`: `keys.rs`, `look.rs`, `engine.rs`, `screen.rs`), and all of them wake the loop in `lib.rs`. A key that needs the engine is waited for where it was pressed, while the screen goes on and later keys keep their order (`stage.rs`). A key counts for the screen it was pressed on (`aim.rs`).
+
+`examples/smooth.rs` measures it. It plays the real binary in a terminal of its own, on a project, a talk and a ledger made up for it, with a model that it serves itself:
+
+```bash
+cargo build --release
+cargo run --release -p theseus-tui --example smooth -- target/release/theseus                 # every situation
+cargo run --release -p theseus-tui --example smooth -- target/release/theseus talk-3000 crews-typing --size 240x70 --secs 5
+```
+
+For each situation it prints the time from a key to the frame that shows it, the whole turn of the drawing thread and what of it went into reading, laying out, comparing and writing, how far frames lie apart, their size, and the CPU used. Say the load with the numbers, and compare two binaries one right after the other. `--room <folder>` puts the ledger on a disk of your choice, and `--slow <bytes>` plays a terminal that takes only so many bytes a second.
+
+What to hold, in a release build at 120x40 with 3,000 messages: a whole turn 4 ms at most in 99 of 100, a key on screen within 8 ms, and nothing drawn at rest. The tests count work and not time, so that they hold on a busy computer: a frame of a long talk may be no more work than one of a short talk, and a look at the ledger may cost only so many steps of SQLite for each message (`table.rs`).
+
+`THESEUS_FRAMES=<file>` has any bridge write what each turn took; `meter.rs` says what the columns are.
+
 ## Pictures
 
 `scripts/pictures.py target/release/theseus` makes the pictures of the README again from a binary, in a real terminal. Its first lines say what it needs.
