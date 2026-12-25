@@ -173,7 +173,7 @@ fn it_does_not_get_in_the_way_of_the_first_message() {
     assert!(s.shows().contains("Is this your first goal?"));
     s.press(KeyCode::Down);
     s.press(KeyCode::Enter);
-    assert_eq!(*s.engine.sent.borrow(), ["hi"]);
+    assert_eq!(*s.engine.sent.borrow(), ["/genesis hi"]);
     assert_eq!(*s.engine.picked.borrow(), [false; 0]);
 
     // what comes of it is told in the talk, once

@@ -40,7 +40,7 @@ use theseus_genesis::{Event, Genesis, Stage, Store};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, ModeChangeId, OfferId, Origin, PetitionId, ProposalId, Ref,
-    TaskId, Verdict, answered_elsewhere,
+    TalkKind, TaskId, Verdict, answered_elsewhere,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
@@ -260,6 +260,8 @@ enum Said<'a> {
     Answer(PetitionId, &'a str),
     /// `/genesis`: carry out the agreement on the first goal.
     FirstGoal,
+    /// `/genesis <goal>`: these words are the first goal.
+    Begin(&'a str),
     /// `None`: the newest day in the logbook.
     Seal(Option<&'a str>),
     /// `/dream now|off|on`; `None`: `/dream`, where the keeper stands.
@@ -289,6 +291,11 @@ impl Said<'_> {
             && !goal.is_empty()
         {
             return Said::SetGoal(goal);
+        }
+        if let Some(goal) = command.strip_prefix("genesis ").map(str::trim)
+            && !goal.is_empty()
+        {
+            return Said::Begin(goal);
         }
         if let Some((proposal, verb, words)) = proposals::typed(command) {
             return Said::Review(proposal, verb, words);
@@ -508,20 +515,54 @@ impl Helm {
         Ok(self.genesis.as_ref().expect("just opened"))
     }
 
-    /// A plain line: the first goal of a World nobody has written yet, or talk.
+    /// The first goal, in words typed or picked on the card `offer`.
+    fn begin(&mut self, goal: &str, offer: Option<i64>) -> Reply {
+        if let Some(why) = self.elsewhere() {
+            return Err(why);
+        }
+        match self.genesis() {
+            Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
+            None if self.is_blank() => self.first_goal(Event::Begun {
+                goal: goal.into(),
+                offer,
+            }),
+            _ => Err("this project has its first goal already; /goal adds another".into()),
+        }
+    }
+
+    /// Something was said in the conversation, so what follows is talk too, also where there is no
+    /// World yet.
+    fn talks(&self) -> bool {
+        self.ctx.setup.db.exists()
+            && self.ctx.ledger().is_ok_and(|l| {
+                let talk = l.conversation().ok().flatten();
+                let said = talk.and_then(|t| l.talk(t).ok()).unwrap_or_default();
+                said.iter().any(|m| m.kind == TalkKind::Said)
+            })
+    }
+
+    /// A model could answer now.
+    fn can_answer(&self) -> bool {
+        let model = self.ctx.orders.model.as_deref();
+        talk::ready(&self.ctx.setup, &self.ctx.world, model).is_ok()
+    }
+
+    /// A plain line: the first goal of a World nobody has written yet, or talk. There a question
+    /// is talk, and so is all that follows one (GenesisTalk.tla `SayTalk`).
     fn words(&mut self, words: &str) -> Reply {
         if let Some(why) = self.elsewhere() {
             return Err(why);
         }
         match self.genesis() {
             Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
+            None if self.is_blank() && self.talks() => self.say(words, None),
             // a question is not a goal, and must not become one
-            None if self.is_blank() && words.ends_with(['?', '？']) => Ok(
+            None if self.is_blank() && words.ends_with(['?', '？']) && !self.can_answer() => Ok(
                 "I take a goal, ask what I need to know, and send a crew to work on it. \
                     Tell me one thing you want done, and we start there."
                     .into(),
             ),
-            None if self.is_blank() => self.first_goal(Event::Begun { goal: words.into() }),
+            None if self.is_blank() && !words.ends_with(['?', '？']) => self.begin(words, None),
             _ => self.say(words, None),
         }
     }
@@ -533,7 +574,10 @@ impl Helm {
         }
         match self.genesis() {
             Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
-            None if self.is_blank() => self.first_goal(Event::Begun { goal: goal.into() }),
+            None if self.is_blank() => self.first_goal(Event::Begun {
+                goal: goal.into(),
+                offer: None,
+            }),
             _ => {
                 let order = self.order(goal);
                 theseus_crew::can_start(&self.ctx.setup, &self.ctx.world, &order).map_err(text)?;
@@ -552,7 +596,10 @@ impl Helm {
         }
         match self.genesis() {
             Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
-            None if self.is_blank() => self.first_goal(Event::Begun { goal: words.into() }),
+            None if self.is_blank() => self.first_goal(Event::Begun {
+                goal: words.into(),
+                offer: None,
+            }),
             _ => {
                 self.moor()?;
                 Ok(self.ctx.write(Writing::Goal(words.to_owned()), None))
@@ -1108,7 +1155,7 @@ impl Bridge for Helm {
         }
         let starts = matches!(
             said,
-            Said::Words(_) | Said::Goal(_) | Said::SetGoal(_) | Said::Unknown(_)
+            Said::Words(_) | Said::Goal(_) | Said::SetGoal(_) | Said::Begin(_) | Said::Unknown(_)
         );
         // the mode is kept aboard until there is a ledger, and looking needs none
         let ready = starts
@@ -1125,6 +1172,7 @@ impl Bridge for Helm {
         }
         match said {
             Said::FirstGoal => Ok(self.ctx.go(Voyage::FirstGoal)),
+            Said::Begin(goal) => self.begin(goal, None),
             Said::Words(words) => self.words(words),
             Said::Decide(task, start) => self.decide(task, start),
             Said::Stop if self.hush() => Ok(String::new()),
@@ -1135,11 +1183,17 @@ impl Bridge for Helm {
             Said::Short(what) => Err(what.into()),
             Said::New => match self.genesis() {
                 // the talk so far is about a goal that is not agreed on: it goes with the talk
-                Some(g) if g.is_open() => self.first_goal(Event::StartedOver),
+                Some(g) if g.is_open() => {
+                    let said = self.first_goal(Event::StartedOver)?;
+                    if self.talks() {
+                        talk::open(&self.ctx.setup, &self.ctx.world).map_err(text)?;
+                    }
+                    Ok(said)
+                }
                 Some(g) if !g.is_over() => {
                     Err("I am starting what we agreed on. Try again in a moment.".into())
                 }
-                None if self.is_blank() => {
+                None if self.is_blank() && !self.talks() => {
                     Ok("This is a new conversation. Tell me your first goal.".into())
                 }
                 _ => talk::open(&self.ctx.setup, &self.ctx.world)
@@ -1218,7 +1272,7 @@ impl Bridge for Helm {
         if matches!(event, Event::Launched { .. } | Event::Yielded) {
             return Err("that is not for the bridge to say".into());
         }
-        if let Event::Begun { goal } = &event {
+        if let Event::Begun { goal, .. } = &event {
             self.fonts_read(goal);
         }
         // The questions need no model. The agreement sends a crew, so it waits for one.
@@ -1238,11 +1292,8 @@ impl Bridge for Helm {
     fn say_with(&mut self, said: WithPictures) -> Reply {
         self.fonts_read(&said.words);
         self.heard();
-        if self.is_blank() || self.genesis().is_some_and(|g| !g.is_over()) {
-            return Err(
-                "let us settle the first goal first; pictures can go with what you say after"
-                    .into(),
-            );
+        if self.genesis().is_some_and(|g| g.stage == Stage::Agreed) {
+            return Err("I am writing down what we agreed on. Tell me again in a moment.".into());
         }
         if let Some(why) = self.elsewhere() {
             return Err(why);
@@ -1488,9 +1539,7 @@ mod tests {
     use ratatui::crossterm::event::KeyCode;
     use serde_json::json;
     use theseus_ai::Keyring;
-    use theseus_host::ledger::{
-        CAPTAIN, DispatchDecision, Ref, Status, TalkKind, TaskStatus, VERDICTS,
-    };
+    use theseus_host::ledger::{CAPTAIN, DispatchDecision, Ref, Status, TaskStatus, VERDICTS};
 
     use theseus_tui::{Tui, TuiOptions};
 
@@ -1762,7 +1811,6 @@ mod tests {
         let untouched = status(d);
         assert!(helm.genesis().is_none() && helm.adrift().is_none());
         assert!(helm.news().is_empty());
-        assert!(helm.submit("What can you do?").unwrap().contains("Tell me"));
         for command in [
             "/dispatch",
             "/genesis",
@@ -1813,6 +1861,128 @@ mod tests {
             [("Build a booking app".into(), TaskStatus::Done)]
         );
         assert!(d.join("world/world.md").exists());
+    }
+
+    /// GenesisTalk.tla on the bridge: a real answer before there is a World, a goal that comes
+    /// from the talk by a pick, and one conversation before and after.
+    #[test]
+    fn a_project_without_a_world_is_talked_about_and_the_talk_goes_on() {
+        // the crew of the agreed goal is served the same turns from the top, and may write: what is
+        // tried here has to do nothing there
+        let (dir, mut helm) = project(json!([
+            { "run": ["const no = [];\nfor (const f of [() => thread.propose({}), () => fs.write('/dev/null/x', 'y'), () => sh('true')]) { try { await f(); } catch (e) { no.push(e.name); } }\nreturn no.join();"] },
+            { "text": "By the ending." },
+            { "text": "I can.", "run": ["return await bridge.offer({ do: 'goal.first', with: 'It has a dry run' });"] },
+            { "text": "Pick it below." },
+            { "text": "Whoever it has to please first." },
+            { "text": "We added a dry run." },
+        ]));
+        let d = dir.path();
+        let untouched = status(d);
+        // without a model it is as it was, and nothing is written
+        let model = helm.ctx.orders.model.take();
+        assert!(helm.submit("Where is it?").unwrap().contains("Tell me"));
+        assert!(!d.join(".theseus").exists());
+        helm.ctx.orders.model = model;
+
+        assert_eq!(helm.submit("Where is it decided?").unwrap(), "");
+        quiet(&helm);
+        assert_eq!(helm.news(), []);
+        let l = Ledger::open(&helm.ctx.setup.db).unwrap();
+        let talk = l.conversation().unwrap().unwrap();
+        let answers = || -> Vec<String> {
+            let said = l.talk(talk).unwrap().into_iter();
+            let said = said.filter(|m| m.kind == TalkKind::Said);
+            said.map(|m| talk::answer(&l, &m).unwrap()).collect()
+        };
+        assert_eq!(answers(), ["By the ending."]);
+        // the script had what reads, and nothing that proposes work
+        let first = l.runs_of(talk).unwrap()[0].clone();
+        let seen = serde_json::to_string(
+            &l.session(first.id)
+                .unwrap()
+                .iter()
+                .map(|e| &e.body)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(seen.contains("NotGranted,NotGranted,NotGranted"), "{seen}");
+        assert!(seen.contains("there is no goal yet"), "{seen}");
+        // git sees nothing of it, and there is still no World and no goal
+        let seen = status(d).replace("!! .theseus/\n", "");
+        assert_eq!(seen, untouched);
+        assert!(!d.join("world").exists() && helm.genesis().is_none());
+
+        // "do that" is talk, and the answer puts the goal on a card
+        assert_eq!(helm.submit("Do that").unwrap(), "");
+        quiet(&helm);
+        assert!(helm.genesis().is_none(), "words begin nothing");
+        let card = l.act_offers(talk).unwrap().pop().unwrap();
+        assert_eq!(card.options[0].line, "/genesis It has a dry run");
+        assert_eq!(helm.moot(&card.options[0].line), None);
+        helm.choose(card.id, Some(0)).unwrap();
+        let g = helm.genesis().unwrap();
+        assert_eq!((&*g.goal, g.offer), ("It has a dry run", Some(card.id.0)));
+        assert!(helm.moot(&card.options[0].line).is_some());
+
+        // a question back is answered, and knows what is open
+        let asks = |words: &str| WithPictures {
+            words: words.into(),
+            ..WithPictures::default()
+        };
+        helm.say_with(asks("What do you mean, who?")).unwrap();
+        quiet(&helm);
+        assert_eq!(
+            helm.genesis().unwrap().asking(),
+            Some(theseus_genesis::Line::Who)
+        );
+        let run = l.runs_of(talk).unwrap().pop().unwrap();
+        let seen = l.session(run.id).unwrap()[0].body.to_string();
+        assert!(
+            seen.contains("is being settled") && seen.contains("Who will use it first?"),
+            "{seen}"
+        );
+
+        for question in theseus_genesis::Line::QUESTIONS {
+            helm.first_goal(Event::Answered {
+                question,
+                text: None,
+            })
+            .unwrap();
+        }
+        assert!(!d.join("world").exists());
+        helm.first_goal(Event::Agreed { card: 1 }).unwrap();
+        quiet(&helm);
+        // the work belongs to the talk it came from, which goes on with all that was said
+        let task = helm.genesis().unwrap().task.unwrap();
+        assert_eq!(l.task(TaskId(task)).unwrap().parent, Some(talk));
+        assert_eq!(helm.submit("What did we do").unwrap(), "");
+        quiet(&helm);
+        assert_eq!(l.conversation().unwrap(), Some(talk));
+        assert_eq!(answers().last().unwrap(), "We added a dry run.");
+        assert!(!helm.is_blank());
+    }
+
+    /// Talk that is closed before there is a goal gives way to a new one, and stays on record.
+    #[test]
+    fn a_new_talk_is_opened_before_there_is_a_goal() {
+        let (_dir, mut helm) = project(json!([{ "text": "Hello." }, { "text": "Again." }]));
+        helm.submit("Anyone there?").unwrap();
+        quiet(&helm);
+        let l = Ledger::open(&helm.ctx.setup.db).unwrap();
+        let first = l.conversation().unwrap().unwrap();
+        assert_eq!(helm.submit("/new").unwrap(), "");
+        let second = l.conversation().unwrap().unwrap();
+        assert_ne!(first, second);
+        // a goal that is not agreed on goes with its talk
+        helm.submit("And now?").unwrap();
+        quiet(&helm);
+        helm.submit("/genesis Tidy up").unwrap();
+        helm.submit("/new").unwrap();
+        assert!(helm.genesis().is_none());
+        assert_ne!(l.conversation().unwrap(), Some(second));
+        assert_eq!(helm.submit("/back").unwrap(), "");
+        assert_eq!(l.conversation().unwrap(), Some(second));
     }
 
     #[test]
@@ -1883,7 +2053,6 @@ mod tests {
             json!([{ "run": ["const w = await canon.why('goals/first-goal.md');\nreport({ status: 'done', summary: 'built' });"] }]),
         );
         let mut helm = helm(d, Some(model.clone()), Mode::Pilot);
-        assert!(helm.submit("What can you do?").unwrap().contains("Tell me"));
         assert!(helm.genesis().is_none() && helm.adrift().is_none());
         talk_over(&mut helm);
         // nothing is written and nothing sails before the agreement, whatever else is said

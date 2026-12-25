@@ -20,6 +20,7 @@ use theseus_host::ledger::{
 use crate::budget;
 use crate::print::short_model;
 use crate::proposals;
+use theseus_genesis::Ship;
 
 pub fn why(ledger: &Ledger, db: &Path, world: &Path, target: Ref) -> Result<String, Failure> {
     let mut w = Why {
@@ -551,6 +552,10 @@ impl Why<'_> {
 
     /// The Canon path from `serves` up to the Vision, or exactly where it fails to get there.
     fn thread(&mut self, depth: usize, serves: &str, world: &Path) {
+        if Ship::is_blank(world) {
+            let msg = format!("{serves} — there is no goal yet, and no World");
+            return self.field(depth, "serves", msg);
+        }
         let canon = self
             .canons
             .entry(world.to_path_buf())

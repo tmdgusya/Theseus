@@ -14,7 +14,7 @@ theseus:
 
 # Conversation
 
-The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code. [`spec/ConversationAnswers.tla`](../../spec/ConversationAnswers.tla) adds the words typed while a question waits, and [`spec/Pictures.tla`](../../spec/Pictures.tla) is about [pictures](#pictures).
+The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code. [`spec/ConversationAnswers.tla`](../../spec/ConversationAnswers.tla) adds the words typed while a question waits, and [`spec/Pictures.tla`](../../spec/Pictures.tla) is about [pictures](#pictures). [`spec/GenesisTalk.tla`](../../spec/GenesisTalk.tla) puts the talk around the [first goal](#before-there-is-a-world).
 
 ## Rules
 
@@ -85,6 +85,20 @@ A user who says "stop dreaming" or "show me what happened" must not be sent to a
 
 An earlier conversation is never lost: `/back`, or asking for it, goes back to it. Work put off there can be started from any conversation.
 
+## Before there is a World
+
+A person who opens Theseus in a project asks what it does before they trust it with a goal. With a model connected, that gets a real answer.
+
+- **Theseus reads, and that is all.** It has `fs.read`, `fs.list` and `budget.remaining`. It writes nothing, runs no command and offers no Task, since a Task serves a World. No page lying in the project gives it more; a `crew/theseus.md` there may still choose the model.
+- **Opening writes nothing. The first message makes the Ledger.** Every model call is recorded and counts against the budget, so there must be a Ledger before there is a call. It is `.theseus/ledger.sqlite`, in a folder with a `.gitignore` of its own, so `git status` stays clean. The bridge says so above the talk. When no model can answer, nothing is made.
+- **What is a goal is asked, not guessed.** A line that ends in a question mark, or has a picture, goes to Theseus. Any other first line comes back with "Is this your first goal?". "No, just talking" sends it to Theseus, and from then on every line is talk.
+- **A goal may come out of the talk.** To "do that", Theseus puts the goal on a card in one line (`goal.first`, which stands for `/genesis <goal>`). Only the pick begins it, and then come the questions. `/why` on the first work leads back to that card and to the message before it.
+- **A question may be asked at any point.** Asked while a question of the first goal or its card is open, it is answered above it. Theseus is told where the goal stands, and nothing is decided.
+- **It is one talk.** The conversation from before is the one the first Task belongs to. After the agreement the talk goes on in it with all that was said, now with the World.
+- **The card says what an agreement writes**: how many pages, in which folder, and where they are committed.
+
+Without a model nothing of this is there: the bridge says how to connect one, and the questions of a first goal can be answered.
+
 ## Pictures
 
 A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
@@ -120,8 +134,8 @@ Every answer sends the conversation so far again, so all answers go to the provi
 
 ## Not built
 
-- Pictures with `theseus say`, with a command, or with the talk about a first goal.
+- Pictures with `theseus say`, with a command, or with an answer to a question of a first goal.
 - Cards on the command line. `theseus say` prints them and says to pick on the bridge.
 - A summary of what no longer fits in the window.
 - Amending an offer in place. Say what should change, and Theseus offers it again.
-- The Genesis conversation, which builds a World rather than working in one.
+- A Genesis that asks questions of its own. The three it asks are fixed. The crew of the first goal gets what was agreed on, not the talk before it.

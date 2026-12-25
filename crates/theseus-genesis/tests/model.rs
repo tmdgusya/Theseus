@@ -112,6 +112,7 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
             "Begin",
             Event::Begun {
                 goal: "goal".into(),
+                offer: None,
             },
         );
     }

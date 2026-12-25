@@ -298,16 +298,17 @@ interface ShResult { code: number | null; stdout: string; stderr: string; timedO
 interface Budget { tokens: number | null; cost: number | null; wallTimeMs: number | null; turns: number | null; hostCalls: number | null }
 ";
 
-/// The host-api plank: a hash of the declarations `grant` shows the model.
-pub fn host_api_hash(grant: &Grant) -> String {
-    theseus_ledger::content_hash(declarations(grant).as_bytes())[..16].into()
+/// The host-api plank: a hash of the declarations `grant` shows the model. `world`: there is one.
+pub fn host_api_hash(grant: &Grant, world: bool) -> String {
+    theseus_ledger::content_hash(declarations(grant, world).as_bytes())[..16].into()
 }
 
-/// The declarations shown to the model: only what `grant` binds.
-pub fn declarations(grant: &Grant) -> String {
+/// The declarations shown to the model: only what `grant` binds, and makes sense with or without
+/// a `world`.
+pub fn declarations(grant: &Grant, world: bool) -> String {
     let mut out = String::from(PREAMBLE);
     if matches!(grant, Grant::Only(names) if names.contains(bridge::OFFER)) {
-        out.push_str(&bridge::declarations());
+        out.push_str(&bridge::declarations(world));
     }
     let mut namespace: Option<&str> = None;
     for f in REGISTRY.iter().filter(|f| !f.is_shim() && grant.allows(f)) {

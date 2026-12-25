@@ -230,7 +230,7 @@ impl Engine {
     }
 
     pub fn declarations(&self) -> String {
-        declarations(&self.grant)
+        declarations(&self.grant, self.canon.is_some())
     }
 
     /// Records a new execution. The engine stamps the plank set; `origin` comes from the caller,
@@ -258,9 +258,10 @@ impl Engine {
         planks
             .0
             .insert("theseus-host".into(), env!("CARGO_PKG_VERSION").into());
-        planks
-            .0
-            .insert("host-api".into(), host_api_hash(&self.grant));
+        planks.0.insert(
+            "host-api".into(),
+            host_api_hash(&self.grant, self.canon.is_some()),
+        );
         NewExecution {
             run_id: launch.run_id,
             code: launch.code,

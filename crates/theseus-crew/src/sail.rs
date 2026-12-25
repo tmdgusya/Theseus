@@ -26,6 +26,7 @@ use theseus_loop::{
 use theseus_night::Rigging;
 
 use crate::dispatch::{closed_voyage, dispatched_plan};
+use crate::first_talk::{self, company};
 use crate::fleet::Aboard;
 use crate::model::{Resolved, canonical_spec, resolve};
 use crate::pictures::Sight;
@@ -162,7 +163,7 @@ pub(crate) fn open_world(world: &Path) -> Result<Canon, Failure> {
 }
 
 /// The page a World states its Vision on, unless it says otherwise.
-const WORLD: &str = "world.md";
+pub(crate) const WORLD: &str = "world.md";
 
 /// The concept that holds the World's Vision.
 pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
@@ -460,8 +461,14 @@ pub(crate) fn attempt(
     let spec = chain
         .get(n)
         .ok_or_else(|| Failure(format!("{task}: the chain has no model #{}", n + 1)))?;
-    let canon = open_world(Path::new(world))?;
-    let crew = Crew::load(Some(canon.bundle()));
+    let (canon, crew) = match ledger.is_conversation(task).map_err(fail)? {
+        true => company(Path::new(world))?,
+        false => {
+            let canon = open_world(Path::new(world))?;
+            let crew = Crew::load(Some(canon.bundle()));
+            (Some(canon), crew)
+        }
+    };
     let role = crew.role(role)?;
     let resolved = resolve(spec, setup.catalog.as_deref(), 0).map_err(Failure)?;
     let new = NewRun {
@@ -469,7 +476,13 @@ pub(crate) fn attempt(
         origin: Origin::Waking,
         role: role.name.clone(),
         model: spec.clone(),
-        plank_set: planks(setup, role, &resolved, &rigging(setup, &role.name)?),
+        plank_set: planks(
+            setup,
+            role,
+            &resolved,
+            &rigging(setup, &role.name)?,
+            canon.is_some(),
+        ),
         world: Some(world.to_owned()),
     };
     let at = Attempt {
@@ -499,8 +512,8 @@ fn rigging(setup: &Setup, role: &str) -> Result<Rigging, Failure> {
 }
 
 /// The planks every execution of a run carries, beside the engine's own: the binary's, the
-/// role's and the model's, and the rigging it runs with.
-fn planks(setup: &Setup, role: &Role, model: &Resolved, rig: &Rigging) -> PlankSet {
+/// role's and the model's, and the rigging it runs with. `world`: there is one.
+fn planks(setup: &Setup, role: &Role, model: &Resolved, rig: &Rigging, world: bool) -> PlankSet {
     let mut planks = setup.planks.clone();
     planks.0.extend(rig.planks.0.clone());
     planks
@@ -510,7 +523,7 @@ fn planks(setup: &Setup, role: &Role, model: &Resolved, rig: &Rigging) -> PlankS
     planks.0.insert("role-spec".into(), role.digest());
     planks
         .0
-        .insert("host-api".into(), host_api_hash(&role.grant));
+        .insert("host-api".into(), host_api_hash(&role.grant, world));
     planks.0.insert("model".into(), model.reference.clone());
     if let Some(hash) = &model.turns_hash {
         planks.0.insert("mock-turns".into(), hash.clone());
@@ -718,11 +731,17 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     if run.origin == Origin::Waking && !ledger.is_conversation(task.id).map_err(fail)? {
         elsewhere(ledger.run_dir(run_id).map_err(fail)?).map_err(Failure)?;
     }
-    let canon = match &run.world {
-        Some(world) => Some(Rc::new(open_world(Path::new(world))?)),
-        None => None,
+    let talks = ledger.is_conversation(task.id).map_err(fail)?;
+    let (canon, crew) = match &run.world {
+        Some(world) if talks => company(Path::new(world))?,
+        Some(world) => {
+            let canon = open_world(Path::new(world))?;
+            let crew = Crew::load(Some(canon.bundle()));
+            (Some(canon), crew)
+        }
+        None => (None, Crew::load(None)),
     };
-    let crew = Crew::load(canon.as_ref().map(|c| c.bundle()));
+    let canon = canon.map(Rc::new);
     let role = crew.role(&run.role)?.clone();
     // A run taken up again may find its model gone. It stays open until that is there again, rather
     // than end by a failure it could have waited out.
@@ -745,10 +764,14 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     };
     let resolved = resolve(&run.model, setup.catalog.as_deref(), answered).map_err(Failure)?;
 
-    let rig = rigging(setup, &role.name)?;
+    let mut rig = rigging(setup, &role.name)?;
+    if talks && canon.is_none() {
+        // what was learned to say is about offering work
+        rig.prompt = None;
+    }
     let mut engine = Engine::new(Ledger::open(&setup.db).map_err(fail)?);
     engine.grant = role.grant.clone();
-    engine.planks = planks(setup, &role, &resolved, &rig);
+    engine.planks = planks(setup, &role, &resolved, &rig, canon.is_some());
     let cancel = setup.cancel.clone();
     engine.stopped = Box::new(move || cancel.is_cancelled());
     let then: Box<dyn Policy> = match &canon {
@@ -792,13 +815,16 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                 return blind(setup, &ledger, run_id, &resolved.model.name);
             }
             let (before, cut, pictures) = talk::history(&ledger, m, &own)?;
-            let mut articles = talk::ARTICLES.to_owned();
+            let mut articles = match canon {
+                Some(_) => talk::ARTICLES.to_owned(),
+                None => first_talk::ARTICLES.to_owned(),
+            };
             if cut > 0 {
                 articles.push_str(&format!(
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."
                 ));
             }
-            let brief = talk::brief(setup, &ledger, m)?;
+            let brief = talk::brief(setup, &ledger, m, canon.is_some())?;
             (articles, before, brief, own, pictures)
         }
         None => {

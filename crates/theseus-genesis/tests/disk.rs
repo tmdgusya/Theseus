@@ -53,7 +53,11 @@ impl Sea {
     }
     fn agree(&self, goal: &str, answers: [Option<&str>; 3]) -> Genesis {
         let st = self.store();
-        st.append(&Event::Begun { goal: goal.into() }).unwrap();
+        st.append(&Event::Begun {
+            goal: goal.into(),
+            offer: None,
+        })
+        .unwrap();
         for (question, text) in Line::QUESTIONS.into_iter().zip(answers) {
             let text = text.map(str::to_owned);
             st.append(&Event::Answered { question, text }).unwrap();
@@ -253,15 +257,22 @@ fn the_store_takes_only_what_follows_and_forgets_nothing() {
     };
     refused(here.append(&Event::Agreed { card: 0 }), Refusal::NotBegun);
     refused(
-        here.append(&Event::Begun { goal: " \n".into() }),
+        here.append(&Event::Begun {
+            goal: " \n".into(),
+            offer: None,
+        }),
         Refusal::Empty,
     );
     here.append(&Event::Begun {
         goal: "Sail".into(),
+        offer: None,
     })
     .unwrap();
     refused(
-        there.append(&Event::Begun { goal: "Row".into() }),
+        there.append(&Event::Begun {
+            goal: "Row".into(),
+            offer: None,
+        }),
         Refusal::AlreadyBegun,
     );
     refused(
@@ -314,7 +325,10 @@ fn a_goal_is_dropped_and_an_answer_taken_back_until_the_agreement() {
         question,
         text: Some(text.into()),
     };
-    let begin = |goal: &str| Event::Begun { goal: goal.into() };
+    let begin = |goal: &str| Event::Begun {
+        goal: goal.into(),
+        offer: None,
+    };
     assert!(say(Event::StartedOver).is_err() && say(Event::SteppedBack).is_err());
     say(begin("hi")).unwrap();
     assert!(say(Event::SteppedBack).is_err(), "nothing is answered yet");

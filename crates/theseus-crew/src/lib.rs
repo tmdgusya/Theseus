@@ -24,6 +24,7 @@
 //! protocol; event names are its action names.
 
 mod dispatch;
+mod first_talk;
 mod fleet;
 mod model;
 mod pictures;

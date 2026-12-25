@@ -79,7 +79,6 @@ fn looking_at_a_project_writes_nothing() {
     home.ok("shop/src", &["crew"]);
     for args in [
         &["run", "Sell"][..],
-        &["say", "Hello"],
         &["why", "exec/1"],
         &["answer", "1", "yes"],
     ] {
@@ -90,9 +89,39 @@ fn looking_at_a_project_writes_nothing() {
             "{args:?}: {err}"
         );
     }
+    // talk needs no goal, but a model
+    let out = home.theseus("shop/src", &["say", "Hello"]);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && err.contains("no model is connected"),
+        "{err}"
+    );
     assert_eq!(names(&home.at("shop")), [".git", "src"]);
     assert_eq!(names(&home.at("shop/src")), ["pay"]);
     assert_eq!(names(home.0.path()), ["shop"]);
+}
+
+/// Said from a script, before there is a goal: answered, kept in `.theseus/`, and nothing else.
+#[test]
+fn talk_without_a_world_is_answered_and_kept_out_of_git() {
+    let home = Home::new();
+    home.write(
+        "shop/turns.json",
+        &json!([{ "text": "It sells." }]).to_string(),
+    );
+    let said = home.ok(
+        "shop",
+        &["say", "What is it?", "--model", "mock:turns.json"],
+    );
+    assert!(said.contains("It sells."), "{said}");
+    assert_eq!(
+        names(&home.at("shop")),
+        [".git", ".theseus", "src", "turns.json"]
+    );
+    let ignore = std::fs::read_to_string(home.at("shop/.theseus/.gitignore")).unwrap();
+    assert_eq!(ignore.trim(), "*");
+    // it is counted like every other call
+    assert!(home.ok("shop", &["budget"]).contains("1 request"));
 }
 
 #[test]

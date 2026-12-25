@@ -473,9 +473,11 @@ impl Tui {
             && !self.before_the_goal()
     }
 
-    /// The project has no goal yet: what is typed goes to that talk, which is all words.
+    /// What is typed goes to the first goal, which is all words. Before one is stated a model that
+    /// is connected answers, pictures too.
     fn before_the_goal(&self) -> bool {
-        self.is_blank() || self.first_goal.as_ref().is_some_and(|f| !f.g.is_over())
+        (self.is_blank() && self.blocked().is_some())
+            || self.first_goal.as_ref().is_some_and(|f| !f.g.is_over())
     }
 
     fn told_of(&mut self, why: Option<String>, what: &str) {

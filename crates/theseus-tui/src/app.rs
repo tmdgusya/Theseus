@@ -380,7 +380,7 @@ pub struct Tui {
     /// How the long texts of the conversation break into rows.
     pub(crate) wrapped: RefCell<crate::ui::chat::Wrapped>,
 
-    world_root: PathBuf,
+    pub(crate) world_root: PathBuf,
     world_print: (usize, u64, Option<SystemTime>),
     pub(crate) bundle: Bundle,
     pub(crate) world_error: Option<String>,

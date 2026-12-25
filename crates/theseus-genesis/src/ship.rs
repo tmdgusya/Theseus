@@ -89,6 +89,18 @@ impl Ship {
         }
     }
 
+    /// Whether git keeps the folder `world` is in, or will be in. If not, an agreement makes a
+    /// repository of the World's own ([`Ship::moor`]).
+    pub fn in_git(world: &Path) -> bool {
+        let at = world.ancestors().find(|d| d.is_dir());
+        Command::new("git")
+            .arg("-C")
+            .arg(at.unwrap_or(Path::new(".")))
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
     /// Where git has this World when the folder does not: `HEAD` when it was only deleted here,
     /// then the branches, local ones first.
     pub fn elsewhere(world: &Path) -> Vec<String> {
