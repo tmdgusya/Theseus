@@ -78,7 +78,9 @@ impl Tui {
     /// it is opened first.
     pub(crate) fn change_choices(&self, p: &Proposal) -> Vec<(Choice, String)> {
         let paged = self.proposals.page.get();
-        let picks: &[Pick] = if paged && self.proposals.read != Some(p.id) {
+        let picks: &[Pick] = if self.writing(p.id) {
+            &[Pick::Why, Pick::Talk]
+        } else if paged && self.proposals.read != Some(p.id) {
             &[Pick::Open, Pick::Why, Pick::Talk]
         } else if p.decision.is_some() {
             &[Pick::Why, Pick::Again, Pick::Talk]
@@ -195,14 +197,16 @@ impl Tui {
         Some((p.decision.is_some(), on_its_way))
     }
 
-    /// After a decision went out: a proposal that has ended leaves a receipt, one that did not
-    /// reach the World stays under the cursor.
+    /// After a decision went out: a proposal that has ended leaves a receipt, one that is not in
+    /// the World yet stays under the cursor.
     pub(crate) fn decided(&mut self, id: ProposalId) {
         self.answer = 0;
         self.proposals.scroll = 0;
         self.proposals.read = None;
+        // one that is being written gets its receipt when it is there
+        self.proposals.decided.retain(|d| *d != id);
+        self.proposals.decided.push(id);
         if self.proposal(id).is_none() {
-            self.proposals.decided.push(id);
             self.deck = None;
         }
     }
@@ -216,7 +220,7 @@ impl Tui {
             _ if !which.is_empty() => {
                 return Err("/proposals opens the first; name another as proposal/3".into());
             }
-            _ => match self.snap.proposals.first() {
+            _ => match self.change_shown() {
                 Some(p) => p.id,
                 None => return Ok("No changes are waiting for you.".into()),
             },

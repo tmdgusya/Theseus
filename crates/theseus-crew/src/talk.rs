@@ -16,7 +16,7 @@ use theseus_ai::Message;
 use theseus_host::canon::{Change, diff_text};
 use theseus_host::ledger::{
     self, ActOffer, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId, Origin,
-    Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus,
+    Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus, held,
 };
 use theseus_loop::Exit;
 
@@ -532,7 +532,7 @@ pub(crate) fn brief(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<St
     let decided = ledger
         .acts_decided(message.conversation, from, message.id)
         .map_err(fail)?;
-    news.extend(decided.iter().map(decision));
+    news.extend(decided.iter().map(|o| decision(&setup.db, o)));
     let mut out = String::new();
     list(&mut out, "Since the last message", &news, 12);
     let mut now = ship(setup, ledger, message)?;
@@ -605,7 +605,7 @@ fn change_note(p: &Proposal) -> String {
 }
 
 /// What the sovereign decided about a card, and what came of it.
-fn decision(offer: &ActOffer) -> String {
+fn decision(db: &Path, offer: &ActOffer) -> String {
     let Some(chosen) = offer.chosen() else {
         let all: Vec<&str> = offer.options.iter().map(|o| o.says.as_str()).collect();
         return format!(
@@ -617,6 +617,7 @@ fn decision(offer: &ActOffer) -> String {
         Some(Ok(said)) if said.is_empty() => "it was done".to_owned(),
         Some(Ok(said)) => format!("the bridge said: {}", short(said, 400)),
         Some(Err(why)) => format!("it was refused or failed: {}", short(why, 400)),
+        None if held(db, &offer.id).is_some() => "it is under way".into(),
         None => "the bridge stopped before it could say what came of it".into(),
     };
     format!("the sovereign chose \"{}\", and {came}", chosen.says)

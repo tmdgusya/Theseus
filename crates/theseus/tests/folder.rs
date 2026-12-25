@@ -21,6 +21,7 @@ fn theseus(at: &Path, cwd: &str, args: &[&str], crash: Option<&str>) -> Output {
         .env_remove("THESEUS_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_CONFIG_HOME")
+        .env_remove("THESEUS_UNDER")
         .env_remove("THESEUS_CRASH_AT");
     if let Some(at) = crash {
         cmd.env("THESEUS_CRASH_AT", at);

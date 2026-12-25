@@ -3,12 +3,13 @@
 //! for what stands in the way.
 
 use theseus_canon::{Change, DiffLine};
-use theseus_ledger::{Base, Inscription, Proposal, ProposalId, Verdict};
+use theseus_ledger::{ALTERED, Base, Inscription, Proposal, ProposalId, Ref, Verdict, revealed};
 
 use super::chat::{Said, bare};
 use super::*;
 use crate::app::Choice;
 use crate::proposals::{Pick, change};
+use crate::reader::Entry;
 
 /// Most rows a card takes: the pane has the whole of it.
 const CARD: usize = 3;
@@ -37,12 +38,16 @@ impl Tui {
     /// be read, not here.
     pub(super) fn change_card(&self, out: &mut Vec<Said>, p: &Proposal, w: usize, s: Sty) {
         let mut known = vec![p.rationale.clone()];
-        if p.decision.is_some() {
+        if self.writing(p.id) {
+            known.push("You approved it. It is being written into the World".into());
+        } else if p.decision.is_some() {
             known.push("You approved it, but it is not in the World yet".into());
         } else if p.sovereign {
             known.push("Only you can change this".into());
         }
-        match self.snap.proposals.len() - 1 {
+        let writing = self.writing(p.id);
+        let all = self.snap.proposals.iter();
+        match all.filter(|o| o.id != p.id && !self.writing(o.id)).count() {
             0 => {}
             1 => known.push("1 more change waits".into()),
             n => known.push(format!("{n} more changes wait")),
@@ -50,7 +55,12 @@ impl Tui {
         let choices = [(Pick::Open, "Read it"), (Pick::Talk, "Talk it over")]
             .map(|(pick, word)| (Choice::Change(p.id, pick), word.to_owned()));
         let head = self.proposal_title(p);
-        self.card(out, span("⚑", s.red), &head, &known, &choices, w, s);
+        let knot = if writing {
+            span("◆", s.dim)
+        } else {
+            span("⚑", s.red)
+        };
+        self.card(out, knot, &head, &known, &choices, w, s);
         out.push(bare(s));
     }
 
@@ -68,8 +78,18 @@ impl Tui {
             let gutter = self
                 .mark(Fresh::Proposal(p.id))
                 .map_or_else(|| " ".to_owned(), String::from);
-            let whose = if p.sovereign { "Sovereign · " } else { "" };
+            let writing = self.writing(p.id);
+            let whose = match p.sovereign {
+                _ if writing => "Being written into the World · ",
+                true => "Sovereign · ",
+                false => "",
+            };
             let text = format!("{whose}{}: {}", self.proposal_title(p), p.rationale);
+            let mark = if writing {
+                span("◆ ", s.dim)
+            } else {
+                span("⚑ ", s.red)
+            };
             let mut lines = wrap(&text, w.saturating_sub(3));
             let most = if self.proposals.page.get() {
                 CARD - 1
@@ -83,7 +103,7 @@ impl Tui {
             }
             for (k, text) in lines.into_iter().enumerate() {
                 let mut line = if k == 0 {
-                    vec![span(gutter.clone(), s.base), span("⚑ ", s.red)]
+                    vec![span(gutter.clone(), s.base), mark.clone()]
                 } else {
                     vec![span("   ", s.base)]
                 };
@@ -97,6 +117,13 @@ impl Tui {
             }
         }
         below
+    }
+
+    /// The logbook tells that git's hooks wrote `p` differently.
+    fn altered(&self, p: &Proposal) -> bool {
+        let told =
+            |e: &Entry| e.cites == [Cite::Ref(Ref::Proposal(p.id))] && e.text.contains(ALTERED);
+        self.snap.log.iter().any(told)
     }
 
     /// What became of the changes decided on this Deck.
@@ -116,7 +143,12 @@ impl Tui {
                 _ if rejected => ("✓", format!("rejected · {title}")),
                 Some((Inscription::Applied { commit }, _)) => {
                     let commit = commit.get(..10).unwrap_or(commit);
-                    ("✓", format!("in the World, commit {commit} · {title}"))
+                    let but = if self.altered(&p) {
+                        " · not word for word: a git hook or filter changed it"
+                    } else {
+                        ""
+                    };
+                    ("✓", format!("in the World, commit {commit}{but} · {title}"))
                 }
                 Some((Inscription::Refused(why), _)) => {
                     ("✗", format!("not applied: {why} · {title}"))
@@ -224,7 +256,7 @@ impl Tui {
             );
         }
         say("", s.base);
-        say(&p.rationale, s.base);
+        say(&revealed(&p.rationale), s.base);
         say("", s.base);
         let role = self.snap.execs.iter().find(|e| e.id == p.execution);
         let role = role.map_or("a crew", |e| e.role.as_str());
@@ -233,7 +265,12 @@ impl Tui {
         if let Some(t) = task.and_then(|t| self.snap.task(*t)) {
             say(&format!("for {} · {}", t.title, t.id), s.dim);
         }
-        if let Some((Inscription::Failed(why), _)) = &p.inscription {
+        if self.writing(p.id) {
+            say(
+                "You approved it, and it is being written into the World. The hooks of its git may take a while.",
+                s.bold,
+            );
+        } else if let Some((Inscription::Failed(why), _)) = &p.inscription {
             say(
                 &format!("✗ Approved, but not in the World yet: {why}"),
                 s.red,
@@ -244,7 +281,7 @@ impl Tui {
                 "It is from before Theseus kept the text a change was made against, so nobody can tell whether the file changed since. It can only be rejected; have it proposed again.",
                 s.bold,
             );
-        } else if self.is_stale(p) {
+        } else if self.is_stale(p) && !self.writing(p.id) {
             say(
                 "The file changed after this was proposed, so approving it will be refused. Reject it, and ask for it again.",
                 s.bold,
@@ -265,6 +302,8 @@ impl Tui {
             Base::Unknown => self.bundle.markdown(&p.target).unwrap_or(""),
         };
         let after = change.after(base);
+        // what is approved is shown whole: a character that cannot be seen is spelled
+        let (base, after) = (&*revealed(base), revealed(&after));
         let lines = theseus_canon::diff(base, &after);
         let count = |f: fn(&DiffLine<'_>) -> bool| lines.iter().filter(|l| f(l)).count();
         let come = count(|l| matches!(l, DiffLine::New(_)));

@@ -183,6 +183,7 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     command
         .arg("-c")
         .arg(cmd)
+        .env(crate::UNDER, call.execution.id.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

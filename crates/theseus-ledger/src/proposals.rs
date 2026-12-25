@@ -11,6 +11,10 @@ use crate::{
     Decider, Error, ExecutionId, Ledger, ProposalAuthor, ProposalId, Result, Seq, Verdict,
 };
 
+/// What the logbook line of a change says, besides where it is, when its commit does not hold the
+/// text that was approved.
+pub const ALTERED: &str = "It is not word for word what was approved";
+
 /// What the target read like when the change was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Base {

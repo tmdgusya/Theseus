@@ -15,6 +15,7 @@
 
 mod crews;
 mod improve;
+mod writing;
 mod yolo;
 
 use std::future::Future;
@@ -51,7 +52,8 @@ mod acts;
 use crate::autonomy::{Standing, YOLO};
 use crate::keep::{self, Kept, Ship};
 use crate::proposals::{self, Scribe};
-use crate::{Shared, lock, logbook, words};
+use crate::{Shared, lock, words};
+use writing::{WRITING, Writing};
 
 /// Who signs what the engine runs at the operator's word outside any run: the scripts of `theseus
 /// exec`, and the corrections asked for on the bridge. Never the Captain: the ledger alone signs
@@ -504,7 +506,7 @@ impl Helm {
             None if self.is_blank() => self.first_goal(Event::Begun { goal: words.into() }),
             _ => {
                 self.moor()?;
-                self.ctx.scribe().goal(words)
+                Ok(self.ctx.write(Writing::Goal(words.to_owned()), None))
             }
         }
     }
@@ -562,7 +564,10 @@ impl Helm {
             .keeper
             .as_ref()
             .ok_or("nothing is known about dreaming from here")?;
-        let status = keep::status(ship)?;
+        let ledger = Ledger::open_existing(&ship.db)
+            .map_err(text)?
+            .ok_or("nothing has been started here yet")?;
+        let status = keep::status(ledger, &ship.db, &ship.config)?;
         let mut lines: Vec<&str> = status.lines().map(str::trim).collect();
         if let Keeping::Here(kept) = keeping {
             lines.extend(kept.notes.iter().map(String::as_str));
@@ -771,21 +776,6 @@ impl Helm {
             other => Err(format!("{id} ended without an entry: {other:?}")),
         }
     }
-
-    fn seal(&self, date: Option<&str>) -> Reply {
-        let ledger = self.ctx.ledger()?;
-        let date = match date {
-            Some(d) => d.to_owned(),
-            None => ledger
-                .logbook(None)
-                .map_err(text)?
-                .last()
-                .and_then(|e| e.at.get(..10))
-                .ok_or("the logbook is empty; nothing to seal")?
-                .to_owned(),
-        };
-        logbook::seal(&ledger, &self.ctx.world, &date).map_err(text)
-    }
 }
 
 impl Keeping {
@@ -808,6 +798,7 @@ impl Context {
             db: &self.setup.db,
             world: &self.world,
             sink: &self.sink,
+            patience: WRITING,
         }
     }
 
@@ -1083,10 +1074,16 @@ impl Bridge for Helm {
                 .map_err(text),
             Said::Back(to) => self.ctx.back(to),
             Said::Goal(goal) => self.task(goal),
-            Said::Review(proposal, verb, words) => self.ctx.scribe().decide(proposal, verb, words),
+            Said::Review(proposal, verb, words) => {
+                let decided = self.ctx.scribe().decide(proposal, verb, words)?;
+                Ok(self.ctx.carry_out(decided))
+            }
             Said::SetGoal(words) => self.set_goal(words),
             Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(None))),
-            Said::Seal(date) => self.seal(date),
+            Said::Seal(date) => {
+                let day = self.ctx.day(date.map(str::to_owned))?;
+                Ok(self.ctx.write(Writing::Seal(Some(day)), None))
+            }
             Said::Dream(Some(order)) => self.dream(order),
             Said::Dream(None) => self.dream_status(),
             Said::Crews(ask) => self.crews(ask),
@@ -1240,7 +1237,8 @@ impl Bridge for Helm {
 
     fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
         self.heard();
-        self.ctx.scribe().answer(proposal, answer)
+        let decided = self.ctx.scribe().answer(proposal, answer)?;
+        Ok(self.ctx.carry_out(decided))
     }
 
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
@@ -1975,6 +1973,7 @@ mod tests {
         let d = dir.path();
         let mut first = helm(d, None, Mode::Pilot);
         first.submit("/goal Keep pears").unwrap();
+        news(&mut first).unwrap();
         let l = ledger(d);
         let done = l.execution(l.proposal(ProposalId(1)).unwrap().execution);
         let engine = first.ctx.engine().unwrap();
@@ -2075,7 +2074,8 @@ mod tests {
             "yolo approves nothing"
         );
         assert!(!d.join("world/notes/pears.md").exists());
-        let said = helm.decide_proposal(ProposalId(1), "approve").unwrap();
+        helm.decide_proposal(ProposalId(1), "approve").unwrap();
+        let said = news(&mut helm).unwrap();
         assert!(said.contains("commit"), "{said}");
         assert!(d.join("world/notes/pears.md").exists());
 
@@ -2090,6 +2090,7 @@ mod tests {
         let page = d.join("world/goals/count-every-pear.md");
         assert!(!page.exists());
         helm.choose(goal.id, Some(0)).unwrap();
+        quiet(&helm);
         assert!(page.exists());
         assert!(card(&l).choice.unwrap().came.unwrap().is_ok());
     }
@@ -2706,7 +2707,8 @@ mod tests {
         let dir = world(&[]);
         let d = dir.path();
         let mut helm = helm(d, None, Mode::Auto);
-        let said = helm.submit("/goal Never lose a note: <again>").unwrap();
+        helm.submit("/goal Never lose a note: <again>").unwrap();
+        let said = news(&mut helm).unwrap();
         assert!(
             said.contains("It is in goals/never-lose-a-note-again.md, commit "),
             "{said}"
@@ -2724,7 +2726,8 @@ mod tests {
             assert!(page.contains(has), "{has} not in {page}");
         }
         // the same goal twice is two files, never one overwritten
-        let twice = helm.submit("/goal Never lose a note: <again>").unwrap();
+        helm.submit("/goal Never lose a note: <again>").unwrap();
+        let twice = news(&mut helm).unwrap();
         assert!(
             twice.contains("goals/never-lose-a-note-again-2.md"),
             "{twice}"
@@ -2763,18 +2766,73 @@ mod tests {
         assert!(!d.join("world/goals/pears.md").exists());
         let kept = l.proposal(ProposalId(3)).unwrap().decision.unwrap();
         assert_eq!(kept.reason.as_deref(), Some("we have no pears"));
+        quiet(&helm);
+        assert!(helm.news().is_empty(), "a rejection is said once");
         let twice = helm.submit("/approve proposal/3").unwrap_err();
         assert_eq!(twice, "proposal/3 is already rejected");
 
         let but = helm.decide_proposal(ProposalId(4), "approve but shorter");
         assert!(but.unwrap_err().contains("reject it and say why"));
         assert!(l.proposal(ProposalId(4)).unwrap().decision.is_none());
-        let told = helm.decide_proposal(ProposalId(4), "approve").unwrap();
+        helm.decide_proposal(ProposalId(4), "approve").unwrap();
+        let told = news(&mut helm).unwrap();
         assert!(
             told.contains("goals/plums.md is in the World: commit"),
             "{told}"
         );
         assert!(d.join("world/goals/plums.md").exists());
+    }
+
+    /// A commit runs the hooks of the user's repository, however long they take: the bridge goes on
+    /// meanwhile, one hand is at the change, and one that is stopped can be tried again.
+    #[test]
+    fn a_change_is_written_beside_the_bridge_and_can_be_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Mode::Pilot);
+        let mut engine = helm.ctx.engine().unwrap();
+        engine.grant = Grant::only(["canon.propose"]);
+        let launch = Launch {
+            code: "return await canon.propose({op: 'create', id: 'notes/pears.md', text: '---\\ntype: Note\\ntitle: Pears\\nstatus: draft\\n---\\n\\nx\\n'}, 'because');".into(),
+            origin: Origin::Waking,
+            role: "scout".into(),
+            model: None,
+            run_id: None,
+        };
+        let id = engine.start(launch).unwrap();
+        engine.run(id).unwrap();
+        drop(engine);
+        let hook = d.join(".git/hooks/pre-commit");
+        let go = d.join("go");
+        let script = format!(
+            "#!/bin/sh\nwhile [ ! -e {} ]; do sleep 0.05; done\necho no good >&2; exit 1\n",
+            go.display()
+        );
+        write(d, ".git/hooks/pre-commit", &script);
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let one = ProposalId(1);
+        let told = helm.decide_proposal(one, "approve").unwrap();
+        assert!(told.contains("I am writing it into the World"), "{told}");
+        assert_eq!(helm.at_sea(), 1, "quitting would leave it");
+        let l = ledger(d);
+        assert!(l.proposal(one).unwrap().unfinished(), "on record at once");
+        let twice = helm.decide_proposal(one, "try again").unwrap_err();
+        assert!(twice.contains("is being written"), "{twice}");
+        std::fs::write(&go, "").unwrap();
+        let why = news(&mut helm).unwrap_err();
+        assert!(
+            why.contains("not in the World yet") && why.contains("no good"),
+            "{why}"
+        );
+        assert!(l.proposal(one).unwrap().unfinished(), "still approved");
+
+        std::fs::remove_file(&hook).unwrap();
+        helm.decide_proposal(one, "try again").unwrap();
+        news(&mut helm).unwrap();
+        assert!(d.join("world/notes/pears.md").exists());
+        assert!(!l.proposal(one).unwrap().unfinished());
     }
 
     #[test]
@@ -2792,14 +2850,13 @@ mod tests {
         quiet(&helm);
 
         let day = ledger(d).logbook(None).unwrap()[0].at[..10].to_owned();
-        let sealed = helm.submit("/log seal").unwrap();
+        helm.submit("/log seal").unwrap();
+        let sealed = news(&mut helm).unwrap();
         assert!(sealed.starts_with("sealed 1 entries at "), "{sealed}");
         let page = std::fs::read_to_string(d.join(format!("world/logbook/{day}.md"))).unwrap();
         assert!(page.contains("Tidied."), "{page}");
-        assert!(
-            helm.submit(&format!("/log seal {day}")).is_err(),
-            "sealed once"
-        );
+        helm.submit(&format!("/log seal {day}")).unwrap();
+        assert!(news(&mut helm).is_err(), "sealed once");
 
         // every command the TUI lists is one the bridge takes
         for (command, _) in helm.commands() {
@@ -2895,7 +2952,12 @@ mod tests {
             answered.contains("looks after this and took it on: Dreaming is off"),
             "{answered}"
         );
-        assert!(keep::status(&ship).unwrap().contains("dreaming  off"));
+        let l = ledger(d);
+        assert!(
+            keep::status(l, &ship.db, &ship.config)
+                .unwrap()
+                .contains("dreaming  off")
+        );
     }
 
     #[test]

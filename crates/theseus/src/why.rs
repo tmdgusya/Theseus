@@ -14,7 +14,7 @@ use theseus_crew::Failure;
 use theseus_host::bridge::OFFER;
 use theseus_host::canon::{Canon, ThreadEnd};
 use theseus_host::ledger::{
-    ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task,
+    ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task, held,
 };
 
 use crate::budget;
@@ -87,6 +87,10 @@ impl Why<'_> {
                 self.line(depth, proposals::headline(&p));
                 for (name, value) in proposals::facts(&p) {
                     self.field(depth, name, value);
+                }
+                let canon = Canon::open(&self.world).ok();
+                if let Some(but) = canon.and_then(|c| proposals::altered(self.ledger, &c, id)) {
+                    self.field(depth, "but", but);
                 }
                 if depth == 0 {
                     let diff = proposals::diff(&p).map_err(Failure)?;
@@ -176,6 +180,7 @@ impl Why<'_> {
                 Some(Ok(said)) if said.is_empty() => "done".to_owned(),
                 Some(Ok(said)) => said.clone(),
                 Some(Err(why)) => format!("refused or failed: {why}"),
+                None if held(&self.db, &card.id).is_some() => "under way".into(),
                 None => {
                     "not known: the process ended before it was told; it is not done again".into()
                 }

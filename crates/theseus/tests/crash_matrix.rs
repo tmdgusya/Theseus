@@ -106,6 +106,7 @@ fn theseus(dir: &Path, args: &[&str], crash: Option<Crash>) -> bool {
     cmd.args(&argv[1..])
         .args(args)
         .current_dir(dir)
+        .env_remove("THESEUS_UNDER")
         .env_remove("THESEUS_CRASH_AT");
     if let Some(c) = crash {
         cmd.env("THESEUS_CRASH_AT", c.env());

@@ -75,6 +75,7 @@ fn resume_discards_a_crashed_practice_run_and_performs_none_of_its_effects() {
     drop(engine);
 
     let out = Command::new(env!("CARGO_BIN_EXE_theseus"))
+        .env_remove("THESEUS_UNDER")
         .args(["resume", "--db"])
         .arg(&db)
         .arg("--world")

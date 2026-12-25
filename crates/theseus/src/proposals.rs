@@ -9,6 +9,7 @@
 //! Captain's own lines cite answered petitions and nothing else (Logbook.tla
 //! `CaptainNotForged`, and the trigger that keeps it), so this is not one.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -19,17 +20,18 @@ use theseus_host::canon::{
     ProposalState,
 };
 use theseus_host::ledger::{
-    Base, Decider, Execution, Hold, Inscription, Ledger, Origin, Proposal, ProposalAuthor,
-    ProposalId, Verdict, content_hash, held, read_only, waiting,
+    ALTERED, Base, Decider, Execution, Hold, Inscription, Ledger, Origin, Proposal, ProposalAuthor,
+    ProposalId, Verdict, content_hash, held, read_older, revealed, waiting,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_tui::Reply;
 
 use crate::helm::OPERATOR;
+use crate::print::{inline, under};
 use crate::{Shared, lock};
 
-/// How long to wait for another process that is writing to the World.
-const PATIENCE: Duration = Duration::from_secs(3);
+/// [`Scribe::patience`] of a command that somebody waits for at a prompt.
+pub const PATIENCE: Duration = Duration::from_secs(3);
 /// How the script that proposes a goal begins.
 const GOAL: &str = "// The sovereign set this goal.";
 /// Longest name of a goal's file, in characters.
@@ -61,6 +63,16 @@ pub struct Scribe<'a> {
     pub db: &'a Path,
     pub world: &'a Path,
     pub sink: &'a Shared,
+    /// How long to wait for another process that is writing to the World.
+    pub patience: Duration,
+}
+
+/// A decision on record, and the hold on its proposal until it is carried out.
+#[must_use = "the decision is recorded and not carried out"]
+pub struct Decided {
+    pub id: ProposalId,
+    pub verdict: Verdict,
+    _hold: Hold,
 }
 
 /// How an approved change fared.
@@ -97,14 +109,15 @@ impl Scribe<'_> {
 
     /// What the sovereign typed for `id` on the bridge: `approve`, `reject`, `reject <why>`, or
     /// `try again` for one that is approved and did not reach the World.
-    pub fn answer(&self, id: ProposalId, said: &str) -> Reply {
+    pub fn answer(&self, id: ProposalId, said: &str) -> Result<Decided, String> {
         let said = said.trim();
         let (verb, words) = said.split_once([' ', ':']).unwrap_or((said, ""));
         self.decide(id, verb, words)
     }
 
-    /// `verb` and what was said after it.
-    pub fn decide(&self, id: ProposalId, verb: &str, words: &str) -> Reply {
+    /// Records the sovereign's decision: `verb` and what was said after it. That is quick;
+    /// [`Scribe::end`] does what follows from it.
+    pub fn decide(&self, id: ProposalId, verb: &str, words: &str) -> Result<Decided, String> {
         if !self.db.exists() {
             return Err("nothing was proposed yet".into());
         }
@@ -119,11 +132,10 @@ impl Scribe<'_> {
         }
     }
 
-    /// Records the approval, then writes the change into the World. One already approved that did
-    /// not get there is tried again.
-    pub fn approve(&self, id: ProposalId) -> Reply {
-        let mut engine = self.engine()?;
-        let p = engine.ledger.proposal(id).map_err(text)?;
+    /// An approval, or another try for an approved one that did not get into the World.
+    pub fn approve(&self, id: ProposalId) -> Result<Decided, String> {
+        let ledger = Ledger::open(self.db).map_err(text)?;
+        let p = ledger.proposal(id).map_err(text)?;
         match &p.decision {
             Some(_) if p.unfinished() => {}
             Some(d) => return Err(format!("{id} is already {}", d.verdict)),
@@ -133,30 +145,58 @@ impl Scribe<'_> {
                     p.target
                 ));
             }
-            None => {
-                let ledger = &engine.ledger;
-                ledger
-                    .decide_proposal(id, Verdict::Approved, Decider::Human, None)
-                    .map_err(text)?;
-                self.emit("Approve", id);
-            }
+            None => {}
         }
-        self.carry_out(&mut engine, id)
+        let hold = self.hold(id)?;
+        if p.decision.is_none() {
+            ledger
+                .decide_proposal(id, Verdict::Approved, Decider::Human, None)
+                .map_err(text)?;
+            self.emit("Approve", id);
+        }
+        Ok(Decided {
+            id,
+            verdict: Verdict::Approved,
+            _hold: hold,
+        })
     }
 
-    pub fn reject(&self, id: ProposalId, reason: Option<&str>) -> Reply {
-        let mut engine = self.engine()?;
-        if let Some(d) = engine.ledger.proposal(id).map_err(text)?.decision {
+    fn reject(&self, id: ProposalId, reason: Option<&str>) -> Result<Decided, String> {
+        let ledger = Ledger::open(self.db).map_err(text)?;
+        if let Some(d) = ledger.proposal(id).map_err(text)?.decision {
             return Err(format!("{id} is already {}", d.verdict));
         }
-        engine
-            .ledger
+        let hold = self.hold(id)?;
+        ledger
             .decide_proposal(id, Verdict::Rejected, Decider::Human, reason)
             .map_err(text)?;
         self.emit("Reject", id);
+        Ok(Decided {
+            id,
+            verdict: Verdict::Rejected,
+            _hold: hold,
+        })
+    }
+
+    /// Takes `id` for as long as it is worked on, so that nobody else does and every bridge can
+    /// tell that somebody is at it.
+    fn hold(&self, id: ProposalId) -> Result<Hold, String> {
+        Hold::take(self.db, &id)
+            .map_err(|e| format!("{id}: {e}"))?
+            .map_err(|who| format!("{id} is being written into the World by {who}"))
+    }
+
+    /// Carries out what was decided: an approved change is written into the World, and the logbook
+    /// is told. This takes as long as the hooks of the World's git do.
+    pub fn end(&self, decided: Decided) -> Reply {
+        let mut engine = self.engine()?;
+        let id = decided.id;
+        if decided.verdict == Verdict::Approved {
+            return self.carry_out(&mut engine, id);
+        }
         // for the logbook line alone; without a git repository there is no pen to take
         let canon = Canon::open(self.world).ok();
-        let _pen = canon.and_then(|c| c.pen(PATIENCE).ok());
+        let _pen = canon.and_then(|c| c.pen(self.patience).ok());
         let told = self.tell(&mut engine, id);
         said(Ok(format!("{id} is rejected. Nothing changed")), told)
     }
@@ -194,6 +234,11 @@ impl Scribe<'_> {
     }
 
     fn finish_one(&self, engine: &mut Engine, id: ProposalId) -> Result<Option<String>, String> {
+        // somebody is at it now, and it is theirs to end
+        if held(self.db, &id).is_some() {
+            return Ok(None);
+        }
+        let _hold = self.hold(id)?;
         let p = engine.ledger.proposal(id).map_err(text)?;
         if p.decision.is_none() {
             self.captain_approves(&engine.ledger, id)?;
@@ -222,6 +267,7 @@ impl Scribe<'_> {
             Value::String(id) => parse_id(&id)?,
             other => return Err(format!("canon.propose returned {other}, not a proposal")),
         };
+        let _hold = self.hold(id)?;
         self.captain_approves(&engine.ledger, id)?;
         self.carry_out(&mut engine, id)
     }
@@ -303,7 +349,7 @@ impl Scribe<'_> {
     /// Inscribes an approved proposal, tells the logbook, and says how it went.
     fn carry_out(&self, engine: &mut Engine, id: ProposalId) -> Reply {
         let mut canon = Canon::open(self.world).map_err(text)?;
-        let (end, _pen) = match canon.pen(PATIENCE) {
+        let (end, _pen) = match canon.pen(self.patience) {
             Ok(pen) => (self.inscribe(&engine.ledger, &mut canon, id)?, Some(pen)),
             Err(e) => (End::Failed(e.to_string()), None),
         };
@@ -321,14 +367,16 @@ impl Scribe<'_> {
         }
         let told = self.tell(engine, id);
         let own = p.author == ProposalAuthor::Human;
+        let but = altered(&engine.ledger, &canon, id).map(|but| format!(". {but}"));
+        let but = but.unwrap_or_default();
         let reply = match end {
             End::Applied(commit) if own => Ok(format!(
-                "Your goal is set, and new work can serve it. It is in {}, commit {}",
+                "Your goal is set, and new work can serve it. It is in {}, commit {}{but}",
                 p.target,
                 short(&commit)
             )),
             End::Applied(commit) => Ok(format!(
-                "{id} is approved, and {} is in the World: commit {}",
+                "{id} is approved, and {} is in the World: commit {}{but}",
                 p.target,
                 short(&commit)
             )),
@@ -457,7 +505,12 @@ impl Scribe<'_> {
         };
         let tail = match (&p.inscription, &decision.reason) {
             (Some((Inscription::Applied { commit }, _)), _) => {
-                format!(". It is in the World: commit {}.", short(commit))
+                let canon = Canon::open(self.world).ok();
+                let but = canon.and_then(|c| altered(&engine.ledger, &c, id));
+                // braces would be read as a place to fill in
+                let but = but.map(|b| format!(" {}.", b.replace(['{', '}'], "?")));
+                let but = but.unwrap_or_default();
+                format!(". It is in the World: commit {}.{but}", short(commit))
             }
             (Some((Inscription::Refused(_), _)), _) => {
                 format!(". It was not applied: {{{id}.error}}.")
@@ -512,6 +565,37 @@ fn mend(ledger: &Ledger, canon: &Canon) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// That the commit of `id` does not hold what was approved, if it does not: a git hook or a filter
+/// may write the files again on their way.
+pub fn altered(ledger: &Ledger, canon: &Canon, id: ProposalId) -> Option<String> {
+    let p = ledger.proposal(id).ok()?;
+    let Some((Inscription::Applied { commit }, _)) = &p.inscription else {
+        return None;
+    };
+    // a commit an earlier attempt left may be the one that was found
+    let mut meant: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (file, hash) in ledger.begun(id).ok()?.into_iter().flatten() {
+        meant.entry(file).or_default().push(hash);
+    }
+    let same = |file: &str, hashes: &[String]| {
+        let id = ConceptId::new(file).map_err(text)?;
+        let has = canon.committed(commit, &id).map_err(text)?;
+        // git may give every line the ending this machine uses
+        let is = |text: &str| hashes.contains(&content_hash(text.as_bytes()));
+        Ok::<_, String>(is(&has) || is(&has.replace("\r\n", "\n")))
+    };
+    let files: Vec<&str> = (meant.iter())
+        .filter(|(file, hashes)| same(file, hashes) != Ok(true))
+        .map(|(file, _)| file.as_str())
+        .collect();
+    (!files.is_empty()).then(|| {
+        format!(
+            "{ALTERED}: a git hook or filter changed {} on the way, so read it as it is now",
+            files.join(" and ")
+        )
+    })
 }
 
 fn change(p: &Proposal) -> Result<Change, String> {
@@ -621,21 +705,17 @@ pub fn diff(p: &Proposal) -> Result<String, String> {
         Base::Unknown if p.op() == "create" => "",
         Base::Unknown => return Ok("the text it was made against was not kept".into()),
     };
+    // what is approved is shown whole: a character that cannot be seen is spelled
     let after = change(p)?.after(base);
-    Ok(canon::diff_text(base, &after))
+    Ok(revealed(&canon::diff_text(base, &after)))
 }
 
-/// `theseus proposals`: what waits for the sovereign. It only reads, and creates no ledger.
+/// `theseus proposals`: what waits for the sovereign. The ledger at `db` may be one that an older
+/// Theseus wrote: it has the proposals, and no decisions.
 pub fn list(db: &Path) -> Result<String, String> {
-    // an older ledger can be read too: it has the proposals, and no decisions
-    let all = match db.exists() {
-        true => read_only(db)
-            .and_then(|conn| waiting(&conn))
-            .map_err(text)?,
-        false => Vec::new(),
-    };
+    let all = read_older(db).and_then(|conn| waiting(&conn));
     let mut out = String::new();
-    for p in &all {
+    for p in &all.map_err(text)? {
         let mark = if p.sovereign {
             " · only you may approve it"
         } else {
@@ -646,14 +726,14 @@ pub fn list(db: &Path) -> Result<String, String> {
             "{} · {} {} · {}#{}{mark}\n    {}",
             p.id,
             p.op(),
-            p.target,
+            inline(&p.target),
             p.execution,
             p.seq,
-            p.rationale
+            under(&p.rationale, "    ")
         );
         match &p.inscription {
             Some((Inscription::Failed(why), _)) => {
-                let _ = writeln!(out, "    approved, not in the World yet: {why}");
+                let _ = writeln!(out, "    approved, not in the World yet: {}", inline(why));
             }
             _ if p.unfinished() => out.push_str("    approved, not in the World yet\n"),
             _ => {}

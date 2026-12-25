@@ -13,6 +13,7 @@ use theseus_host::ledger::{
 
 fn theseus(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_theseus"))
+        .env_remove("THESEUS_UNDER")
         .args(args)
         .args(["--db", "ledger.db"])
         .current_dir(dir)
@@ -81,6 +82,7 @@ fn the_configured_budgets_are_in_force_and_a_days_spend_is_split_three_ways() {
         "[budget]\ndaily = { tokens = 1000, cost = 2.5 }\nrun = { tokens = 600 }\n\n[dreaming]\ntime = \"03:00\"\n",
     )
     .unwrap();
+    let l = ledger(d);
     let out = ok(d, &["budget"]);
     assert!(
         out.contains("budgets  daily 1,000 tokens or $2.50 · task none · run 600 tokens"),
@@ -89,7 +91,6 @@ fn the_configured_budgets_are_in_force_and_a_days_spend_is_split_three_ways() {
     assert!(out.contains("from config.toml"), "{out}");
     assert!(out.contains("left today 1,000 tokens · $2.5000"), "{out}");
 
-    let l = ledger(d);
     let t = task(&l);
     let r = run(&l, t, Origin::Waking, "scout");
     spend(
