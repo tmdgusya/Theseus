@@ -123,8 +123,6 @@ const GREETINGS: &[&str] = &[
     "반갑습니다",
     "여보세요",
     "저기요",
-    "こんにちは",
-    "你好",
 ];
 const ALONG: &[&str] = &[
     "there",
