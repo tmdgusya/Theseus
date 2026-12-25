@@ -301,9 +301,27 @@ fn proposed_principle() -> tempfile::TempDir {
     dir
 }
 
-/// One pick made it theirs: the page reads as they were shown, stable and verified, by one commit
-/// for the change and one for the verification.
+/// The same in a repository with a commit hook, which might change what is committed.
+fn proposed_under_a_hook() -> tempfile::TempDir {
+    let dir = proposed_principle();
+    let hook = ".git/hooks/pre-commit";
+    write(dir.path(), hook, "#!/bin/sh\nexit 0\n");
+    let executable = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(dir.path().join(hook), executable).unwrap();
+    dir
+}
+
 fn vouched_once(d: &Path, when: &str) {
+    vouched_in(d, when, &["human:owner", "", ""]);
+}
+
+fn vouched_after(d: &Path, when: &str) {
+    vouched_in(d, when, &["human:owner", "", "", ""]);
+}
+
+/// One pick made it theirs: the page reads as they were shown, stable and verified. `by`: who each
+/// of its commits says verified it, the newest first.
+fn vouched_in(d: &Path, when: &str, by: &[&str]) {
     let page = read(d, RULE);
     let head = page.strip_suffix("Keep it tidier.\n").expect(when);
     assert!(head.contains("\nstatus: stable\n"), "{when}: {page}");
@@ -318,7 +336,7 @@ fn vouched_once(d: &Path, when: &str) {
         ],
     );
     let commits: Vec<&str> = commits.split('|').map(str::trim).collect();
-    assert_eq!(commits, ["human:owner", "", "", ""], "{when}");
+    assert_eq!(commits, by, "{when}");
     assert!(clean(d), "{when}: {}", git(d, &["status", "--porcelain"]));
     let l = ledger(d);
     assert!(!l.proposal(ProposalId(1)).unwrap().unfinished(), "{when}");
@@ -326,12 +344,18 @@ fn vouched_once(d: &Path, when: &str) {
 }
 
 /// Canon.tla `PickedOnce`: approving a change to what the sovereign wants is all there is to do,
-/// wherever it is killed on the way.
+/// wherever it is killed on the way. It is one commit (`OnePickOneCommit`), and a second one only
+/// where a hook might have changed what they were shown.
 #[test]
 fn one_pick_makes_a_principle_theirs_and_a_crash_does_not_leave_it_a_draft() {
     crash_everywhere(
         proposed_principle,
         vouched_once,
+        &["Approve", "Write", "Inscribe", "Record"],
+    );
+    crash_everywhere(
+        proposed_under_a_hook,
+        vouched_after,
         &[
             "Approve",
             "Write",

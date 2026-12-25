@@ -24,12 +24,14 @@
 (* not heard of by the mark it carries, so no change is inscribed twice.   *)
 (*                                                                         *)
 (* One pick: what the sovereign wants (Philosophy, the World, a Goal) is   *)
-(* true because they want it, so their approval of it also verifies it, by *)
-(* a second commit (Vouch) before the Ledger is told. It vouches for what  *)
-(* they were shown and nothing else: content that a commit hook or another *)
-(* change made different stays draft (VerifiedAsShown). What is only       *)
-(* claimed to be so, such as an Observation, their approval lets in and    *)
-(* does not verify.                                                        *)
+(* true because they want it, so their approval of it also verifies it. It *)
+(* vouches for what they were shown and nothing else. Where nothing can    *)
+(* change the content on its way into git, one commit has both. Where a    *)
+(* commit hook could, the verification waits until the content is seen in  *)
+(* git, and is a second commit (Vouch) before the Ledger is told: content  *)
+(* that the hook made different stays draft (VerifiedAsShown). What is     *)
+(* only claimed to be so, such as an Observation, their approval lets in   *)
+(* and does not verify.                                                    *)
 (*                                                                         *)
 (* Rules: how work is done from now on (a Way) is the sovereign's as the   *)
 (* Philosophy is, and they make one with a single pick. Theseus writes     *)
@@ -68,13 +70,14 @@ CONSTANTS Concepts,     \* concepts in the model
           Strangers,    \* those whose pages somebody writes behind Theseus's back here: it could be
                         \* any of them, and each doubles the states
           Steps,        \* whether inscribing takes the steps below, or is one
+          Hooks,        \* whether the repository has a commit hook, or may have: {TRUE}, {FALSE} or both
           MaxProposals, \* bound on exploration
           MaxCrashes    \* bound on exploration
 
 ASSUME Phil \cup Ways \subseteq Wants /\ Wants \cup Strangers \subseteq Concepts
 ASSUME Authors \subseteq {"crew", "captain", "human"}
 ASSUME Verifiers \subseteq {"auditor", "captain", "human"}
-ASSUME Steps \in BOOLEAN
+ASSUME Steps \in BOOLEAN /\ Hooks \subseteq BOOLEAN
 
 Actors    == Authors \cup Verifiers
 HumanOnly == Phil \cup Ways
@@ -97,12 +100,13 @@ VARIABLES status,     \* [Concepts -> {"absent","draft","stable","deprecated"}]
           torn,       \* the Proposal for which files are written but not committed; 0: none
           git,        \* whether a git process is at work on that commit
           told,       \* [PIds -> {"none","applied","rejected"}] what the Ledger has of the inscription
-          crashes
+          crashes,
+          hooked      \* whether something may change the content on its way into git
 
 canon == <<status, author, verifiedBy, rev, reads, page, place>>
-desk  == <<pen, torn, git, told, crashes>>
+desk  == <<pen, torn, git, told, crashes, hooked>>
 vars  == <<status, author, verifiedBy, rev, reads, page, place, picked, props, nextP, pen, torn, git,
-           told, crashes>>
+           told, crashes, hooked>>
 
 NoProp == [target |-> "none", op |-> "none", by |-> "none",
            state |-> "unused", approver |-> "none", base |-> <<0, {}, "ours">>]
@@ -138,6 +142,7 @@ Room == nextP + Cardinality({c \in Ways : picked[c] # "none"}) \in PIds
 
 ---------------------------------------------------------------------------
 Init ==
+    /\ hooked \in Hooks
     /\ status = [c \in Concepts |-> "absent"]
     /\ author = [c \in Concepts |-> "none"]
     /\ verifiedBy = [c \in Concepts |-> {}]
@@ -222,14 +227,14 @@ TakePen(p) ==
     /\ props[p].state \in {"approved", "applied"} /\ told[p] = "none"
     /\ pen' = p
     /\ torn' = 0
-    /\ UNCHANGED <<canon, picked, props, nextP, git, told, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, git, told, crashes, hooked>>
 
 \* The recheck, then the files. Which files, and what they will hold, is in the Ledger first
 Write(p) ==
     /\ pen = p /\ torn = 0
     /\ props[p].state = "approved" /\ Fits(p)
     /\ torn' = p /\ git' = TRUE
-    /\ UNCHANGED <<canon, picked, props, nextP, pen, told, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, pen, told, crashes, hooked>>
 
 \* The sovereign's approval of p is to verify it too, and has not yet: they want it, somebody else
 \* wrote it, and it still reads as they were shown
@@ -239,20 +244,28 @@ Due(p) == LET c == props[p].target IN
     /\ status[c] \in {"draft", "stable"} /\ "human" \notin verifiedBy[c]
     /\ reads[c] = p /\ page[c] = "ours"
 
+\* The sovereign's approval of p verifies it as well: they want it, and somebody else wrote it,
+\* for nobody approves their own
+Wanted(p) == /\ props[p].approver = "human"
+             /\ props[p].target \in Wants /\ props[p].op # "deprecate"
+
 \* What a commit does to the Canon and to its Proposal: the only thing that writes content. A commit
-\* hook may have changed the content on the way (asShown = FALSE)
+\* hook may have changed the content on the way (asShown = FALSE). Where there is none (hooked
+\* = FALSE), nothing can, and the commit has the verification too
 Commit(p, asShown) ==
     LET c == props[p].target
-        op == props[p].op IN
+        op == props[p].op
+        whole == ~hooked /\ Wanted(p) IN
+    /\ ~hooked => asShown
     /\ reads' = [reads EXCEPT ![c] = IF asShown THEN p ELSE 0]
     /\ page' = [page EXCEPT ![c] = IF asShown THEN "ours" ELSE "theirs"]
     /\ status' = [status EXCEPT ![c] =
-                     IF op = "deprecate" THEN "deprecated" ELSE "draft"]
+                     IF op = "deprecate" THEN "deprecated" ELSE IF whole THEN "stable" ELSE "draft"]
     /\ author' = [author EXCEPT ![c] =
                      IF op = "deprecate" THEN @ ELSE props[p].by]
     \* When content changes, earlier verification becomes history
     /\ verifiedBy' = [verifiedBy EXCEPT ![c] =
-                     IF op = "deprecate" THEN @ ELSE {}]
+                     IF op = "deprecate" THEN @ ELSE IF whole THEN {"human"} ELSE {}]
     /\ rev' = [rev EXCEPT ![c] = @ + 1]
     /\ place' = [place EXCEPT ![p] = rev[c] + 1]
     /\ props' = [props EXCEPT ![p] = Ended(p, "applied")]
@@ -263,13 +276,14 @@ Inscribe(p) ==
     /\ props[p].state = "approved"
     /\ \E asShown \in BOOLEAN : Commit(p, asShown)
     /\ torn' = 0 /\ git' = FALSE
-    /\ UNCHANGED <<picked, nextP, pen, told, crashes>>
+    /\ UNCHANGED <<picked, nextP, pen, told, crashes, hooked>>
 
-\* The verification that goes with the sovereign's pick: its files, then its commit
+\* The verification that goes with the sovereign's pick, when the content went first: its files, then
+\* its commit
 WriteVouch(p) ==
     /\ pen = p /\ torn = 0 /\ Due(p)
     /\ torn' = p /\ git' = TRUE
-    /\ UNCHANGED <<canon, picked, props, nextP, pen, told, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, pen, told, crashes, hooked>>
 
 Vouched(c) ==
     /\ verifiedBy' = [verifiedBy EXCEPT ![c] = @ \cup {"human"}]
@@ -279,14 +293,14 @@ Vouch(p) ==
     /\ torn = p /\ git /\ Due(p)
     /\ Vouched(props[p].target)
     /\ torn' = 0 /\ git' = FALSE
-    /\ UNCHANGED <<author, rev, reads, page, place, picked, props, nextP, pen, told, crashes>>
+    /\ UNCHANGED <<author, rev, reads, page, place, picked, props, nextP, pen, told, crashes, hooked>>
 
 \* TakePen, Write, Inscribe and Record as one, for a model without crashes
 InscribeAtOnce(p) ==
     /\ props[p].state = "approved" /\ Fits(p)
     /\ \E asShown \in BOOLEAN : Commit(p, asShown)
     /\ told' = [told EXCEPT ![p] = "applied"]
-    /\ UNCHANGED <<picked, nextP, pen, torn, git, crashes>>
+    /\ UNCHANGED <<picked, nextP, pen, torn, git, crashes, hooked>>
 
 \* WriteVouch and Vouch as one
 VouchAtOnce(p) ==
@@ -301,7 +315,7 @@ Refuse(p) ==
     /\ props' = [props EXCEPT ![p] = Ended(p, "rejected")]
     /\ told' = [told EXCEPT ![p] = "rejected"]
     /\ pen' = 0
-    /\ UNCHANGED <<canon, picked, nextP, torn, git, crashes>>
+    /\ UNCHANGED <<canon, picked, nextP, torn, git, crashes, hooked>>
 
 \* The Ledger hears of the commit, once nothing more is due on it: until then the Proposal is taken
 \* up again after a crash
@@ -309,7 +323,7 @@ Record(p) ==
     /\ pen = p /\ props[p].state = "applied" /\ torn = 0 /\ ~Due(p)
     /\ told' = [told EXCEPT ![p] = "applied"]
     /\ pen' = 0
-    /\ UNCHANGED <<canon, picked, props, nextP, torn, git, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, torn, git, crashes, hooked>>
 
 \* The holder of the pen dies where it stands, with its git or without, or gives up and puts its
 \* files back (a dirty work tree, a commit hook that says no). The Proposal stays approved, to be
@@ -319,13 +333,13 @@ Crash ==
     /\ pen' = 0 /\ crashes' = crashes + 1
     /\ \/ torn' = torn /\ git' \in {git, FALSE}
        \/ torn' = 0 /\ git' = FALSE
-    /\ UNCHANGED <<canon, picked, props, nextP, told>>
+    /\ UNCHANGED <<canon, picked, props, nextP, told, hooked>>
 
 \* A git that outlived its holder ends without a commit, and nobody is there to put the files back
 Abandon ==
     /\ pen = 0 /\ git
     /\ git' = FALSE
-    /\ UNCHANGED <<canon, picked, props, nextP, pen, torn, told, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, pen, torn, told, crashes, hooked>>
 
 \* Independent verification: an author cannot verify their own content, and only committed content
 \* can be verified. The sovereign verifies by a pick alone (Vouch).
@@ -416,6 +430,9 @@ OnlyAPickMakesAWay ==
                /\ reads[c] = p /\ props[p].target = c
                /\ props[p].by = "captain" /\ props[p].approver = "human"
 
+\* A pick is one commit wherever no hook can change it on the way: nothing is due after it
+OnePickOneCommit == ~hooked => \A p \in PIds : ~Due(p)
+
 \* One pick is enough: when the Ledger says that it is done, nothing is left to ask about
 PickedOnce ==
     Steps => \A p \in PIds : told[p] = "applied" => ~Due(p)
@@ -439,6 +456,7 @@ ToldTruly == \A p \in PIds : told[p] # "none" => props[p].state = told[p]
 
 Invariants == TypeOK /\ StableIsIndependentlyVerified /\ SovereignPhilosophy
               /\ HumanApprovesPhilosophy /\ NoSelfApproval /\ VerifiedAsShown /\ PickedOnce
+              /\ OnePickOneCommit
               /\ OnlyAPickMakesAWay
               /\ InscribedOnce /\ TornFits /\ ToldTruly
 

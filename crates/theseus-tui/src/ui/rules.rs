@@ -15,6 +15,15 @@ fn says(way: &Way) -> String {
 }
 
 impl Tui {
+    /// Some keep the history of their repository themselves.
+    fn commits(&self) -> String {
+        let to = (self.kept.branch.as_ref()).map_or_else(
+            || "what you have checked out".to_owned(),
+            |branch| format!("the branch you are on, {branch}"),
+        );
+        format!("If that changes a page, it is committed to {to}.")
+    }
+
     pub(super) fn rule_cards(&self, out: &mut Vec<Said>, w: usize, s: Sty) {
         let loose = &self.kept.loose;
         if !loose.is_empty() {
@@ -29,6 +38,7 @@ impl Tui {
                 "Somebody else may have written this. No work is held to it unless you pick that."
                     .into(),
             );
+            known.push(self.commits());
             let choices = LOOSE.map(|(c, word)| (c, word.to_owned()));
             self.card(out, span("⚑", s.red), &head, &known, &choices, w, s);
             out.push(bare(s));
@@ -74,6 +84,7 @@ impl Tui {
             _ => None,
         });
         known.push("Work is still held to what you picked.".into());
+        known.push(self.commits());
         let choices = choices_of(rule);
         let choices: Vec<_> = (choices.into_iter())
             .map(|(c, word)| (c, word.to_owned()))

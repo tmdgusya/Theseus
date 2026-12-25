@@ -26,6 +26,21 @@ const TELLING: usize = 8;
 
 /// What the card says below its head, after what is particular to the rule.
 pub const NOTE: &str = "Nothing starts now. Work that starts after your pick is held to it.";
+/// What it says of a rule to be dropped.
+pub const DROPS: &str = "Work under way still follows it.";
+
+/// That a pick writes to the repository, and where: some keep its history themselves.
+fn commits(call: &Call<'_>) -> Option<String> {
+    let canon = call.canon?;
+    let to = canon.branch().map_or_else(
+        || "what you have checked out".to_owned(),
+        |branch| format!("the branch you are on, {branch}"),
+    );
+    let world = canon.bundle().root().file_name()?.to_string_lossy();
+    Some(format!(
+        "Your pick is written to {world}/always/ and committed to {to}."
+    ))
+}
 
 fn line(asked: &Value, field: &str, max: usize) -> Result<Option<String>, String> {
     let text = match &asked[field] {
@@ -95,6 +110,7 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
         }),
     );
     note.push(NOTE.to_owned());
+    note.extend(commits(call));
     Ok(Arg {
         typed: way.said.clone(),
         called: match way.for_all_work() {
@@ -119,6 +135,7 @@ pub(crate) fn rule(call: &Call<'_>, v: &Value) -> Result<Arg, String> {
     Ok(Arg {
         typed: rule.id.to_string(),
         called: format!("“{}”", rule.way.said),
+        note: commits(call).map(|to| format!("{DROPS}\n{to}")),
         ..Arg::default()
     })
 }

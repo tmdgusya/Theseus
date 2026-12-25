@@ -58,6 +58,14 @@ fn came(l: &Ledger) -> Result<String, String> {
     card(l).choice.unwrap().came.unwrap()
 }
 
+/// What each commit says it did, the newest first.
+fn commits_of(d: &Path) -> Vec<String> {
+    let mut git = Command::new("git");
+    let out = git.arg("-C").arg(d).args(["log", "--format=%s"]).output();
+    let out = String::from_utf8(out.unwrap().stdout).unwrap();
+    out.lines().map(str::to_owned).collect()
+}
+
 /// A rule from the first word to the last: only a pick makes it, every crew after that is told all
 /// of it, a newer one takes its place, and it can be dropped. No mode picks, so this one is yolo.
 #[test]
@@ -84,6 +92,10 @@ fn a_rule_is_picked_told_to_every_crew_replaced_and_dropped() {
         "Always, in all work: “앞으로 작업 끝나면 항상 커밋까지 해줘”"
     );
     assert!(option.note.starts_with("Nothing starts now."), "{option:?}");
+    let commits =
+        "Your pick is written to world/always/ and committed to the branch you are on, main.";
+    assert!(option.note.ends_with(commits), "{option:?}");
+    let before = commits_of(d).len();
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(
         (card(&l).choice, rules(d)),
@@ -95,12 +107,15 @@ fn a_rule_is_picked_told_to_every_crew_replaced_and_dropped() {
     quiet(&helm);
     assert_eq!(
         came(&l).unwrap(),
-        "Kept. Work that starts from now on is held to it"
+        "Kept, and committed to main. Work that starts from now on is held to it"
     );
     let [(id, way)] = &rules(d)[..] else {
         panic!("{:?}", rules(d))
     };
     assert_eq!(id, "always/rule-1.md");
+    let now = commits_of(d);
+    assert_eq!(now[0], "canon: creation always/rule-1.md");
+    assert_eq!(now.len(), before + 1, "one commit for one pick");
     assert_eq!(way.said, "앞으로 작업 끝나면 항상 커밋까지 해줘");
     assert_eq!(way.said_in.as_deref(), Some("talk/1"));
     // one pick is all: approved, written and verified, by them, of what Theseus wrote down
@@ -166,7 +181,7 @@ fn a_rule_is_picked_told_to_every_crew_replaced_and_dropped() {
     quiet(&helm);
     assert_eq!(
         came(&l).unwrap(),
-        "Dropped. Work under way still follows it"
+        "Dropped, and committed to main. Work under way still follows it"
     );
     assert_eq!(rules(d).len(), 1);
     assert!(d.join("world/always/rule-2.md").exists(), "its page stays");
@@ -401,7 +416,7 @@ fn a_dictated_sentence_and_a_pasted_command_are_their_words() {
     assert!(screen.contains(&format!("“{spoken}”")), "{screen}");
     b.press(KeyCode::Right);
     b.press(KeyCode::Enter);
-    b.until("Kept. Work that starts from now on is held to it");
+    b.until("Kept, and committed to main. Work that starts from now on is held to it");
     assert_eq!(rules(d)[0].1.said, spoken);
 
     type_in(&mut b, "from now on run `");
@@ -471,7 +486,7 @@ fn a_picked_rule_that_a_crash_cut_off_is_kept_all_the_same() {
     let opening =
         format!("// The sovereign holds work to this from now on, by their pick on {offer}.\n");
     engine.start(script(format!("{opening}{write}"))).unwrap();
-    let kept = "Kept. Work that starts from now on is held to it";
+    let kept = "Kept, and committed to main. Work that starts from now on is held to it";
     assert_eq!(helm.ctx.scribe().finish(), [Ok(kept.to_owned())]);
     assert_eq!(rules(d).len(), 1);
     assert_eq!(came(&l).unwrap(), kept);
@@ -501,7 +516,7 @@ fn a_pick_is_carried_out_though_nothing_was_begun() {
         assert!(finish().is_empty() && rules(d).is_empty());
     }
     assert!(finish().is_empty(), "the card says it");
-    let kept = "Kept. Work that starts from now on is held to it";
+    let kept = "Kept, and committed to main. Work that starts from now on is held to it";
     assert_eq!(came(&l).unwrap(), kept);
     assert_eq!(rules(d).len(), 1);
     assert!(finish().is_empty() && rules(d).len() == 1, "once");
@@ -513,7 +528,7 @@ fn a_pick_is_carried_out_though_nothing_was_begun() {
     assert!(helm.ctx.scribe().finish().is_empty());
     assert_eq!(
         came(&l).unwrap(),
-        "Dropped. Work under way still follows it"
+        "Dropped, and committed to main. Work under way still follows it"
     );
     assert!(rules(d).is_empty());
 
@@ -614,7 +629,7 @@ fn a_page_that_a_crew_signed_is_no_rule() {
     b.press(KeyCode::Right);
     b.press(KeyCode::Right);
     b.press(KeyCode::Enter);
-    b.until("Kept. Work that starts from now on is held to it");
+    b.until("Kept, and committed to main. Work that starts from now on is held to it");
     b.gone("did not pick here");
     let mut now: Vec<_> = rules(d)
         .into_iter()
@@ -697,7 +712,7 @@ fn a_rule_stands_whatever_is_written_over_its_page() {
     b.press(KeyCode::Right);
     b.press(KeyCode::Right);
     b.press(KeyCode::Enter);
-    b.until("Kept. Work that starts from now on is held to it");
+    b.until("Kept, and committed to main. Work that starts from now on is held to it");
     let [(id, way)] = &rules(d)[..] else { panic!() };
     assert_eq!(
         (id.as_str(), way.said.as_str()),
@@ -708,7 +723,7 @@ fn a_rule_stands_whatever_is_written_over_its_page() {
     b.press(KeyCode::Right);
     b.press(KeyCode::Right);
     b.press(KeyCode::Enter);
-    b.until("Dropped. Work under way still follows it");
+    b.until("Dropped, and committed to main. Work under way still follows it");
     assert!(rules(d).is_empty());
 }
 
@@ -755,7 +770,7 @@ fn a_pick_about_a_page_survives_a_crash_and_is_for_that_page_alone() {
     assert_eq!(
         finish(),
         [Ok(
-            "Kept. Work that starts from now on is held to it".to_owned()
+            "Kept, and committed to main. Work that starts from now on is held to it".to_owned()
         )]
     );
     assert_eq!(rules(d).len(), 1);

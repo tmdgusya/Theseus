@@ -504,8 +504,9 @@ impl Canon {
 
     /// [`Canon::inscribe_marked`] for several changes that were approved together: one commit has
     /// all of them or none. A change with a [`Vouch`] is written verified, if it says what the
-    /// sovereign wants ([`Concept::is_wanted`]): Canon.tla `Inscribe` and `Vouch` as one. If a commit
-    /// hook makes it different, a second commit withdraws that ([`Canon::withdraw_altered`]).
+    /// sovereign wants ([`Concept::is_wanted`]): Canon.tla `Commit` where `whole`. That is for pages
+    /// that nothing changes on the way ([`Canon::may_change`]). If something does all the same, a
+    /// second commit withdraws the verification ([`Canon::withdraw_altered`]).
     pub fn inscribe_all<E: From<Error>>(
         &mut self,
         picks: &[(ProposalId, Option<Vouch>)],
@@ -915,6 +916,38 @@ impl Canon {
             let ours = marks.split('\x1e').any(|m| m.trim() == mark);
             ours.then(|| hash.to_owned())
         }))
+    }
+
+    /// Whether something may change `id` on its way into a commit: a hook that runs around one, or a
+    /// filter (Canon.tla `hooked`). Where nothing does, a [`Vouch`] can go in with the content.
+    pub fn may_change(&self, id: &ConceptId) -> Result<bool, Error> {
+        for hook in [
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+        ] {
+            let path = format!("hooks/{hook}");
+            let at = git(self.root(), &["rev-parse", "--git-path", &path])?;
+            if self.root().join(at.trim_end_matches('\n')).exists() {
+                return Ok(true);
+            }
+        }
+        // git ends with 1 when there is none
+        let configured = ["config", "--get-regexp", r"^hook\..*\.command$"];
+        if git(self.root(), &configured).is_ok_and(|hooks| !hooks.trim().is_empty()) {
+            return Ok(true);
+        }
+        let filters = ["check-attr", "filter", "ident", "--", id.as_str()];
+        let filters = git(self.root(), &filters)?;
+        let none = |l: &str| l.ends_with(": unspecified") || l.ends_with(": unset");
+        Ok(!filters.lines().all(none))
+    }
+
+    /// The branch that is checked out, which a commit goes to.
+    pub fn branch(&self) -> Option<String> {
+        let branch = git(self.root(), &["symbolic-ref", "--short", "--quiet", "HEAD"]).ok()?;
+        Some(branch.trim().to_owned()).filter(|b| !b.is_empty())
     }
 
     /// Gives a commit this long, hooks included, instead of ten minutes.

@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use theseus_genesis::{Rules, Stands};
 use theseus_host::canon::{
     self, Approver, Author, Bundle, Canon, Change, ConceptId, Error as CanonError, Kept,
-    ProposalState, Verifier, Way,
+    ProposalState, Verifier, Vouch, Way,
 };
 use theseus_host::keep::room;
 use theseus_host::ledger::{
@@ -49,7 +49,7 @@ const PICKED: &str = "// The sovereign holds work to this from now on, by their 
 /// How the one begins that drops a rule.
 const FORGOTTEN: &str = "// The sovereign dropped this rule.";
 /// What is told when that is done.
-const DROPPED_RULE: &str = "Dropped. Work under way still follows it";
+const STILL_FOLLOWED: &str = "Work under way still follows it";
 /// Longest name of a goal's file, in characters.
 const NAME: usize = 48;
 
@@ -413,7 +413,11 @@ impl Scribe<'_> {
             RulePick::Leave => Ok(String::new()),
             RulePick::Restore => {
                 self.clear(id)?;
-                Ok("The page reads again as you decided it. The rule held all along".into())
+                let canon = Canon::open(self.world).map_err(text)?;
+                Ok(format!(
+                    "The page reads again as you decided it{}. The rule held all along",
+                    committed_to(&canon)
+                ))
             }
             RulePick::Drop => self.forget(id),
             RulePick::Hold(words) => {
@@ -526,7 +530,7 @@ impl Scribe<'_> {
     fn forgotten(&self, id: &str) -> Reply {
         match self.rules()?.get(id) {
             Some(_) => self.forget(id),
-            None => Ok(DROPPED_RULE.into()),
+            None => Ok(format!("Dropped. {STILL_FOLLOWED}")),
         }
     }
 
@@ -689,8 +693,11 @@ impl Scribe<'_> {
         let reply = match end {
             // by what they decided, whatever a hook made of the page
             End::Applied if about_a_rule => Ok(match rules.get(&p.target) {
-                Some(_) => format!("Kept. Work that starts from now on is held to it{but}"),
-                None => DROPPED_RULE.to_owned(),
+                Some(_) => format!(
+                    "Kept{}. Work that starts from now on is held to it{but}",
+                    committed_to(&canon)
+                ),
+                None => format!("Dropped{}. {STILL_FOLLOWED}{but}", committed_to(&canon)),
             }),
             End::Applied if own && p.op() == "deprecate" => Ok(format!(
                 "The goal is dropped, and new work no longer serves it. Its page stays: {}{but}",
@@ -786,7 +793,8 @@ impl Scribe<'_> {
         canon.approve(kept, approver).map_err(text)?;
         // git reads the work tree as it is now; the closure must not borrow the Canon it is given to
         let tree = Canon::open(self.world).map_err(text)?;
-        let written = canon.inscribe_marked(kept, Some(&decision.mark), |files| {
+        let picks = [(kept, whole(&tree, &p)?)];
+        let written = canon.inscribe_all(&picks, Some(&decision.mark), |files| {
             for (file, _) in files {
                 tree.require_clean(file)?;
             }
@@ -817,16 +825,15 @@ impl Scribe<'_> {
     }
 
     /// The sovereign approved `p` as it was shown to them; if it says what they want, that verifies
-    /// it too.
+    /// it too. Nothing is due any more when the commit had the verification in it ([`whole`]).
     fn vouch(
         &self,
         canon: &mut Canon,
         p: &Proposal,
         begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), Stop>,
     ) -> Result<(), Stop> {
-        let theirs = p.decision.as_ref().is_some_and(|d| d.by == Decider::Human);
         let change = change(p).map_err(Stop::Ledger)?;
-        if !theirs || matches!(change, Change::Deprecate { .. }) {
+        if !theirs(p) || matches!(change, Change::Deprecate { .. }) {
             return Ok(());
         }
         let owner = Verifier::Human(OWNER.into());
@@ -985,8 +992,35 @@ pub fn altered(ledger: &Ledger, canon: &Canon, id: ProposalId) -> Option<String>
     })
 }
 
+/// The sovereign approved `p` themselves.
+fn theirs(p: &Proposal) -> bool {
+    p.decision.as_ref().is_some_and(|d| d.by == Decider::Human)
+}
+
+/// Their verification of `p`, to go in with its content: only where nothing can change that on the
+/// way, or their name would stand under what they were not shown (Canon.tla `Commit`).
+fn whole(canon: &Canon, p: &Proposal) -> Result<Option<Vouch>, String> {
+    let Some(decision) = p.decision.as_ref().filter(|_| theirs(p)) else {
+        return Ok(None);
+    };
+    let page = ConceptId::new(&p.target).map_err(text)?;
+    if canon.may_change(&page).map_err(text)? {
+        return Ok(None);
+    }
+    let at = decision.at.get(..19).unwrap_or(&decision.at);
+    Ok(Some(Vouch {
+        by: Verifier::Human(OWNER.into()),
+        at: format!("{at}Z"),
+    }))
+}
+
 fn change(p: &Proposal) -> Result<Change, String> {
     Change::from_fields(|name| p.change[name].as_str())
+}
+
+/// Where a commit went, for whoever keeps their history themselves.
+fn committed_to(canon: &Canon) -> String {
+    (canon.branch()).map_or_else(String::new, |to| format!(", and committed to {to}"))
 }
 
 fn short(commit: &str) -> &str {

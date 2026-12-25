@@ -14,6 +14,8 @@ pub(crate) struct Kept {
     pub loose: Vec<Loose>,
     /// Those whose page reads otherwise than they decided, and that they were not asked about.
     pub otherwise: Vec<HeldRule>,
+    /// The branch that a pick about one is committed to.
+    pub branch: Option<String>,
     /// Picked on this screen, and being carried out.
     sent: Vec<Seen>,
 }
@@ -72,6 +74,7 @@ impl Tui {
         self.dirty |= loose != self.kept.loose || otherwise != self.kept.otherwise;
         (self.kept.loose, self.kept.otherwise) = (loose, otherwise);
         self.kept.rules = rules;
+        self.kept.branch = self.git.branch();
     }
 
     pub(crate) fn rule_choices(&self) -> Vec<Choice> {
