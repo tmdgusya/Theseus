@@ -58,6 +58,11 @@ pub(super) fn present(env: &Env) -> Option<String> {
     load(env).ok().map(|adc| adc.source.to_owned())
 }
 
+/// There are Application Default Credentials, whether or not they work.
+pub(super) fn found(env: &Env) -> bool {
+    load(env).is_ok()
+}
+
 /// The project a token's requests are counted against, where the user or the file names one.
 pub(super) fn quota_project(env: &Env) -> Option<String> {
     set(env, "GOOGLE_CLOUD_QUOTA_PROJECT").or_else(|| load(env).ok()?.quota_project)

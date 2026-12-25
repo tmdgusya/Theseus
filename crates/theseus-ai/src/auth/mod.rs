@@ -18,7 +18,7 @@ mod web;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -131,8 +131,14 @@ pub struct Keyring {
 }
 
 impl Default for Keyring {
+    /// Reads the process's environment. All of these in a process know the sign-ins any of them
+    /// was refused, so what a crew's request learns shows in [`Keyring::standing`] elsewhere.
     fn default() -> Self {
-        Keyring::with_env(|name| std::env::var(name).ok())
+        static REJECTED: LazyLock<Rejected> = LazyLock::new(Rejected::default);
+        Keyring {
+            rejected: REJECTED.clone(),
+            ..Keyring::with_env(|name| std::env::var(name).ok())
+        }
     }
 }
 
@@ -175,8 +181,28 @@ impl Keyring {
             .find_map(|name| Some((Credential::Key(Secret(self.var(name)?)), name.clone())))
     }
 
-    /// Access for one request to `model`.
+    /// Access for one request to `model`. Where a key or a sign-in is missing, the error names the
+    /// command that connects the provider.
     pub async fn access(
+        &self,
+        model: &Model,
+        cancel: &CancellationToken,
+    ) -> Result<Access, AiError> {
+        // A cloud login of the user's own that fails is mended where it was made.
+        let theirs = match &model.endpoint.auth {
+            Auth::Aws(_) => aws::present(&*self.env).is_some(),
+            Auth::Gcp(_) => gcp::found(&*self.env),
+            _ => false,
+        };
+        match self.find_access(model, cancel).await {
+            Err(AiError::Auth { message }) if !theirs => Err(AiError::Auth {
+                message: format!("{message}; `theseus login {}` connects it", model.provider),
+            }),
+            access => access,
+        }
+    }
+
+    async fn find_access(
         &self,
         model: &Model,
         cancel: &CancellationToken,
@@ -221,8 +247,8 @@ impl Keyring {
                 Ok(access)
             }
             None => Err(match &endpoint.auth {
-                Auth::Env(names) => unset(names, endpoint.login.is_some()),
-                _ => unset(&[], endpoint.login.is_some()),
+                Auth::Env(names) => unset(names),
+                _ => unset(&[]),
             }),
         }
     }
@@ -276,7 +302,7 @@ impl Keyring {
                     (Some(found), _) => Ok(found),
                     (None, Auth::Aws(_)) => aws::credentials(&*self.env, &self.http, cancel).await,
                     (None, Auth::Gcp(_)) => gcp::credentials(&*self.env, &self.http, cancel).await,
-                    (None, _) => Err(unset(names, endpoint.login.is_some())),
+                    (None, _) => Err(unset(names)),
                 }
             }
         }
@@ -380,6 +406,15 @@ impl Keyring {
         })
     }
 
+    /// The settings a key stored for `provider` now must bring with it: what its address needs and
+    /// the environment does not say.
+    pub fn settings(&self, provider: &Provider) -> Vec<String> {
+        placeholders(&self.url_template(&provider.endpoint, &BTreeMap::new()))
+            .filter(|name| self.var(name).is_none())
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Signs in to `provider` and stores what comes of it, in place of what was stored. `events`
     /// gets what to show and ask. Cancelling, or closing `events`, stops it and stores nothing;
     /// once the provider has let the user in, the result is stored regardless.
@@ -460,10 +495,7 @@ impl Keyring {
             let Some(value) = var(&name) else {
                 // The whole address would do as well.
                 let whole = endpoint.base_url_env.iter();
-                return Err(unset(
-                    &whole.chain([&name]).cloned().collect::<Vec<_>>(),
-                    false,
-                ));
+                return Err(unset(&whole.chain([&name]).cloned().collect::<Vec<_>>()));
             };
             url = url.replace(&format!("{{{name}}}"), &value);
         }
@@ -509,8 +541,8 @@ fn placeholders(url: &str) -> impl Iterator<Item = &str> {
         .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
 }
 
-fn unset(names: &[String], login: bool) -> AiError {
-    let mut message = match names {
+fn unset(names: &[String]) -> AiError {
+    let message = match names {
         [] => "nothing is stored for this provider".to_owned(),
         [name] => format!("environment variable {name} is not set"),
         names => format!(
@@ -518,9 +550,6 @@ fn unset(names: &[String], login: bool) -> AiError {
             names.join(", ")
         ),
     };
-    if login {
-        message.push_str("; sign in to use it");
-    }
     AiError::Auth { message }
 }
 
@@ -609,6 +638,34 @@ mod tests {
             }),
             "a base URL of the user's own needs no account"
         );
+    }
+
+    #[test]
+    fn a_key_brings_the_settings_its_address_needs() {
+        let provider = Provider {
+            id: ProviderId("p".into()),
+            name: "P".into(),
+            endpoint: endpoint("https://{ACCOUNT}.example", Auth::Env(vec!["KEY".into()])),
+        };
+        assert_eq!(keyring(&[("KEY", "k")]).settings(&provider), ["ACCOUNT"]);
+        for env in [&[("ACCOUNT", "a")][..], &[("BASE", "https://x")]] {
+            assert!(keyring(env).settings(&provider).is_empty(), "{env:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_sign_in_is_known_to_every_keyring_of_the_process() {
+        let token = Token {
+            access: Secret::new("a"),
+            refresh: Secret::new("r"),
+            expires: 0,
+            issuer: "https://issuer.example".into(),
+            base_url: None,
+            extra: BTreeMap::new(),
+        };
+        Keyring::default().rejected.note("nobody", &token);
+        assert!(Keyring::default().rejected.has("nobody", &token));
+        assert!(!keyring(&[]).rejected.has("nobody", &token));
     }
 
     #[tokio::test]

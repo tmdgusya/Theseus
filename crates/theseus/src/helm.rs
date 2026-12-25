@@ -26,8 +26,10 @@ use theseus_dream::Order as DreamOrder;
 use theseus_host::ledger::{Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId};
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_loop::Exit;
-use theseus_tui::{Bridge, Reply};
+use theseus_tui::{Bridge, Heard, Hidden, Job, Reply, Roster};
 
+use crate::connect::Connector;
+use crate::connect::desk::Desk;
 use crate::keep::{self, Kept, Ship};
 use crate::{Shared, exit_code, lock, logbook, print};
 
@@ -36,7 +38,7 @@ use crate::{Shared, exit_code, lock, logbook, print};
 /// that name, on the line that records a petition's answer.
 pub const OPERATOR: &str = "operator";
 
-const HELP: &str = "a line sets a goal for the crew · /dispatch · /why <exec/N | petition/N | log/N | task/N | concept> · /log seal [YYYY-MM-DD] · /dream [now | off | on]";
+const HELP: &str = "a line sets a goal for the crew · /models · /dispatch · /why <exec/N | petition/N | log/N | task/N | concept> · /log seal [YYYY-MM-DD] · /dream [now | off | on]";
 
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
 /// keeper hears so. Its own `dreaming.idle` counts from there.
@@ -73,6 +75,8 @@ pub struct Helm {
     /// The ship's keeper and where it is kept; `None`: no keeper is asked.
     keeper: Option<(Ship, Keeping)>,
     presence: Presence,
+    /// `/models`: how they stand, signing in, storing keys.
+    desk: Desk,
 }
 
 /// What a voyage's thread takes with it. Each thread opens its own ledger and runtime.
@@ -86,7 +90,8 @@ struct Context {
     news: Arc<Mutex<Vec<Reply>>>,
 }
 
-/// A line typed in the Console. `/why` never comes here: the TUI answers it by reading.
+/// A line typed in the Console. `/why` and `/models` never come here: the TUI answers the first by
+/// reading and walks the second itself.
 #[derive(Debug, PartialEq, Eq)]
 enum Said<'a> {
     Goal(&'a str),
@@ -162,8 +167,15 @@ fn text(e: impl std::fmt::Display) -> String {
 }
 
 impl Helm {
-    pub fn new(setup: Setup, world: &Path, sink: Shared, orders: Orders) -> Helm {
+    pub fn new(
+        setup: Setup,
+        world: &Path,
+        sink: Shared,
+        orders: Orders,
+        connector: Connector,
+    ) -> Helm {
         Helm {
+            desk: Desk::new(connector, world.to_path_buf(), orders.clone()),
             ctx: Context {
                 setup,
                 world: world.to_path_buf(),
@@ -471,7 +483,10 @@ impl Bridge for Helm {
             self.heard();
         }
         match said {
-            Said::Goal(goal) => Ok(self.go(Voyage::Start(self.order(goal)))),
+            Said::Goal(goal) => match self.desk.blocked() {
+                Some(why) => Err(why),
+                None => Ok(self.go(Voyage::Start(self.order(goal)))),
+            },
             Said::Dispatch => Ok(self.go(Voyage::Dispatch)),
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
@@ -518,6 +533,45 @@ impl Bridge for Helm {
     fn at_sea(&self) -> usize {
         self.aboard.load(Ordering::SeqCst)
     }
+
+    fn roster(&mut self) -> Option<Arc<Roster>> {
+        self.desk.roster()
+    }
+
+    fn heard(&mut self) -> Vec<(Job, Heard)> {
+        self.desk.heard()
+    }
+
+    fn sign_in(&mut self, job: Job, provider: &str) {
+        self.desk.sign_in(job, provider);
+    }
+
+    fn answer(&mut self, job: Job, answer: Hidden) {
+        self.desk.answer(job, answer);
+    }
+
+    fn store_key(
+        &mut self,
+        job: Job,
+        provider: &str,
+        key: Hidden,
+        settings: Vec<(String, String)>,
+    ) {
+        self.desk.store_key(job, provider, key, settings);
+    }
+
+    fn cancel(&mut self, job: Job) {
+        self.desk.cancel(job);
+    }
+
+    fn set_alias(&mut self, alias: &str, model: &str) -> Reply {
+        let mut said = self.desk.set_alias(alias, model)?;
+        if alias == "deep" && matches!(self.keeper, Some((_, Keeping::Here(_)))) {
+            // The keeper chose what it thinks with when it started.
+            said.push_str("; dreams use it from the next start");
+        }
+        Ok(said)
+    }
 }
 
 #[cfg(test)]
@@ -526,8 +580,14 @@ mod tests {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::KeyCode;
     use serde_json::json;
+    use theseus_ai::Keyring;
     use theseus_host::ledger::{CAPTAIN, DispatchDecision, Ref, Status, TaskStatus};
+
+    use theseus_tui::{Tui, TuiOptions};
 
     use super::*;
     use crate::{Models, Show, Sink, observer, setup};
@@ -590,8 +650,10 @@ mod tests {
             crash: None,
             counts: BTreeMap::new(),
         }));
+        // Nothing here reads this machine's own models or credentials.
+        let catalog = dir.join("models.toml");
         let models = Models {
-            catalog: None,
+            catalog: Some(catalog.clone()),
             max_turns: None,
         };
         let setup = setup(
@@ -606,7 +668,10 @@ mod tests {
             max: 2,
             autonomy,
         };
-        Helm::new(setup, &dir.join("world"), sink, orders)
+        let home = dir.display().to_string();
+        let keyring = Keyring::with_env(move |name| (name == "HOME").then(|| home.clone()));
+        let connector = Connector::with(Some(catalog), keyring);
+        Helm::new(setup, &dir.join("world"), sink, orders, connector)
     }
 
     /// The next thing the engine has to say about work it took up.
@@ -748,7 +813,7 @@ mod tests {
             db: d.join("ledger.db"),
             world: d.join("world"),
             config: d.join("config.toml"),
-            catalog: None,
+            catalog: Some(d.join("models.toml")),
         };
         let held = keep::take(&ship.db, "tui").unwrap().unwrap();
         let kept = keep::start(&ship, held).unwrap();
@@ -866,5 +931,253 @@ mod tests {
         let e = l.execution(lone).unwrap();
         assert_eq!(e.status, Status::Done);
         assert_eq!(e.outcome.unwrap()["completion"]["return"], "ring");
+    }
+
+    /// Runs the test `name` again in a process of its own whose environment holds only `home`,
+    /// for what reads the process's own settings. `true` in that process.
+    fn at_home(name: &str) -> bool {
+        const MARK: &str = "THESEUS_TEST_AT_HOME";
+        if std::env::var_os(MARK).is_some() {
+            return true;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", home.path())
+            .env(MARK, "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        false
+    }
+
+    /// A provider's server on this machine that answers every request with one report. Returns
+    /// its address and the requests it got.
+    fn provider_server() -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let hits: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = hits.clone();
+        thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let (mut text, mut chunk) = (String::new(), [0; 4096]);
+                loop {
+                    let n = socket.read(&mut chunk).unwrap();
+                    text.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                    let length = text.lines().find_map(|l| {
+                        let (name, value) = l.split_once(": ")?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    });
+                    let body = text.split_once("\r\n\r\n").map(|(_, body)| body.len());
+                    if n == 0 || body.is_some_and(|got| got >= length.unwrap_or(0)) {
+                        break;
+                    }
+                }
+                lock(&log).push(text);
+                let code = json!({"code": "report({ status: 'done', summary: 'sorted' });"});
+                let call = json!({"choices": [{"index": 0, "finish_reason": "tool_calls", "delta": {
+                    "tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                        "function": {"name": "run", "arguments": code.to_string()}}]}}]});
+                let body = format!("data: {call}\n\ndata: [DONE]\n\n");
+                let head =
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close";
+                write!(
+                    socket,
+                    "{head}\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        (address, hits)
+    }
+
+    /// The bridge as the operator sees it: keys in, screens out.
+    struct Bridged {
+        tui: Tui,
+        term: Terminal<TestBackend>,
+        seen: String,
+    }
+
+    impl Bridged {
+        fn new(d: &Path, helm: Helm) -> Bridged {
+            let mut opts = TuiOptions::new(d.join("ledger.db"), d.join("world"), Box::new(helm));
+            opts.motion = false;
+            opts.splash = false;
+            opts.poll = Duration::from_millis(20);
+            Bridged {
+                tui: Tui::new(opts).unwrap(),
+                term: Terminal::new(TestBackend::new(100, 30)).unwrap(),
+                seen: String::new(),
+            }
+        }
+
+        fn screen(&mut self) -> String {
+            self.tui.refresh_if_due();
+            self.term.draw(|f| self.tui.render(f)).unwrap();
+            let screen = self.term.backend().to_string();
+            self.seen.push_str(&screen);
+            screen
+        }
+
+        /// Waits until the screen says `what`.
+        fn until(&mut self, what: &str) -> String {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let screen = self.screen();
+                if screen.contains(what) {
+                    return screen;
+                }
+                assert!(Instant::now() < deadline, "no {what:?} in 60s:\n{screen}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn press(&mut self, code: KeyCode) {
+            assert!(self.tui.key(code.into()));
+        }
+
+        /// Types a line and sends it.
+        fn say(&mut self, line: &str) {
+            line.chars().for_each(|c| self.press(KeyCode::Char(c)));
+            self.screen();
+            self.press(KeyCode::Enter);
+        }
+    }
+
+    #[test]
+    fn a_first_model_is_connected_on_the_bridge_and_a_goal_reaches_it() {
+        const KEY: &str = "sk-harbor-secret-1234";
+        if !at_home("helm::tests::a_first_model_is_connected_on_the_bridge_and_a_goal_reaches_it") {
+            return;
+        }
+        let dir = world(&[]);
+        let d = dir.path();
+        let (address, hits) = provider_server();
+        let config = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config/theseus");
+        let models = format!(
+            "# mine\n[providers.harbor]\nname = \"Harbor\"\napi = \"openai-completions\"\nbase_url = \"{address}/{{HARBOR_ACCOUNT}}\"\napi_key_env = \"HARBOR_KEY\"\n\n[providers.harbor.models.mini]\ncontext_window = 32000\nmax_output = 4096\n"
+        );
+        write(&config, "models.toml", &models);
+
+        let sink: Shared = Arc::new(Mutex::new(Sink {
+            file: Some(std::fs::File::create(d.join("events.jsonl")).unwrap()),
+            stdout: false,
+            crash: None,
+            counts: BTreeMap::new(),
+        }));
+        let nothing_given = Models {
+            catalog: None,
+            max_turns: None,
+        };
+        let setup = setup(
+            &d.join("ledger.db"),
+            nothing_given,
+            observer(&sink, Show::Nothing),
+        );
+        let orders = Orders {
+            role: "crew".into(),
+            serves: None,
+            model: None,
+            max: 1,
+            autonomy: Autonomy::L1,
+        };
+        let helm = Helm::new(setup, &d.join("world"), sink, orders, Connector::new(None));
+        let mut bridge = Bridged::new(d, helm);
+
+        // It opens saying so, and a goal is refused with the same words, before any Task.
+        let why = "✗ `deep` names no model yet; /models connects one";
+        let screen = bridge.until(why);
+        assert!(
+            screen.contains("✗ deep no model · ✗ fast no model"),
+            "{screen}"
+        );
+        bridge.press(KeyCode::Char(':'));
+        bridge.say("Sort the notes");
+        let screen = bridge.screen();
+        assert!(screen.contains("you › Sort the notes"), "{screen}");
+        assert!(screen.contains(why), "{screen}");
+        assert!(ledger(d).task(TaskId(1)).is_err());
+        for _ in 0.."Sort the notes".len() {
+            bridge.press(KeyCode::Backspace);
+        }
+
+        bridge.say("/models");
+        bridge.until("Which one gets a model?");
+        bridge.press(KeyCode::Enter);
+        bridge.until("Whose model?");
+        bridge.say("harb");
+        bridge.until("HARBOR_ACCOUNT › ");
+        bridge.say("a1");
+        bridge.until("key › ");
+        bridge.say(KEY);
+        bridge.until("Which model is `deep`?");
+        bridge.press(KeyCode::Enter);
+        let screen = bridge.until("deep is harbor/mini; fast had none and is it too");
+        assert!(screen.contains("deep mini · fast mini"), "{screen}");
+        let written = std::fs::read_to_string(config.join("models.toml")).unwrap();
+        assert_eq!(
+            written,
+            format!("{models}\n[aliases]\ndeep = \"harbor/mini\"\nfast = \"harbor/mini\"\n")
+        );
+
+        // The Console has the keys, and the goal sails.
+        bridge.say("Sort the notes");
+        bridge.until("reported done — sorted");
+        assert_eq!(ledger(d).task(TaskId(1)).unwrap().status, TaskStatus::Done);
+        let hits = lock(&hits).clone();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(
+            hits[0].starts_with("POST /a1/chat/completions "),
+            "{}",
+            hits[0]
+        );
+        assert!(hits[0].contains(&format!("Bearer {KEY}")), "{}", hits[0]);
+
+        // The key is in the credential store and nowhere else.
+        let stored = std::fs::read_to_string(config.join("auth.json")).unwrap();
+        assert!(stored.contains(KEY));
+        assert!(!bridge.seen.contains(KEY));
+        assert!(bridge.seen.contains(&"•".repeat(KEY.len())));
+        for entry in std::fs::read_dir(d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let bytes = std::fs::read(&path).unwrap();
+                let found = bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes());
+                assert!(!found, "the key is in {}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn a_goal_for_a_model_that_cannot_be_called_makes_no_task() {
+        let dir = world(&[]);
+        let d = dir.path();
+        std::fs::write(
+            d.join("models.toml"),
+            "[aliases]\ndeep = \"anthropic/claude-opus-5-5\"\n",
+        )
+        .unwrap();
+        let mut helm = helm(d, None, Autonomy::L1);
+        assert_eq!(
+            helm.submit("Sort the notes").unwrap_err(),
+            "`deep` is anthropic/claude-opus-5-5, and Anthropic has no key; /models connects one"
+        );
+        assert_eq!(helm.at_sea(), 0);
+        assert!(ledger(d).task(TaskId(1)).is_err());
+        assert!(helm.submit("/help").unwrap().contains("/models"));
+        // The bridge refuses to name a model whose provider is not ready, whatever the TUI thinks.
+        let refused = helm.set_alias("fast", "anthropic/claude-opus-5-5");
+        assert_eq!(refused.unwrap_err(), "Anthropic has no key");
     }
 }

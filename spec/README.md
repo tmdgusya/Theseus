@@ -4,7 +4,7 @@ Theseus's core protocols are **spec first** ([Daedalus' Blueprint](../world/phil
 A change lands here before it lands in code, and the implementation follows only after TLC passes.
 
 ```bash
-./spec/check.sh                 # model-check all 12 models (every .cfg). Exit 1 on failure
+./spec/check.sh                 # model-check all 14 models (every .cfg). Exit 1 on failure
 ./spec/trace-check.sh           # replay real runs of the binary against Journal.tla
 ./spec/logbook-trace-check.sh   # ... against Logbook.tla
 ./spec/loop-trace-check.sh      # ... against AgentLoop.tla
@@ -13,9 +13,9 @@ A change lands here before it lands in code, and the implementation follows only
 
 The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
 
-## The 12 models
+## The 14 models
 
-`spec/check.sh` checks one model per `.cfg` file. Eight are protocol specs. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-19.
+`spec/check.sh` checks one model per `.cfg` file. Ten are protocol specs. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-25.
 
 | Module | What it formalizes | Key properties | States |
 |---|---|---|---|
@@ -26,6 +26,7 @@ The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get on
 | [Dreaming.tla](Dreaming.tla) | Dreaming: when Theseus sleeps and wakes, dream phases and budget, when planks are replaced | `SailingMeansAwake`, `NoSwapWhileSailing`, `DreamWithinBudget`, `WakeOnlyAfterReport`, `PressureIsDigested`, `StagedIsApplied` | 1,078 |
 | [SelfImprove.tla](SelfImprove.tla) | Self-improvement: rigging through the gate, hull in sovereign or auto mode, keel by the sovereign only (Charter Article 8) | `KeelOnlyBySovereign`, `HullSovereignWhileGuarded`, `GatesBeforeApply`, `ModeOnlyByHuman`, `ChangesAppendOnly`, `RegressionHealed` | 104,120 |
 | [Connection.tla](Connection.tla) | How a request gets its credential: one refresh at a time across processes, a rotated token is stored, a stored credential owns its provider | `OneRefresh`, `StoredIsValid`, `LogoutSticks`, `StoredOwnsProvider`, `OnlyFreshIsUsed`, `RefreshOnlyStale`, `Settles` | 26,447 |
+| [Connect.tla](Connect.tla) | Connecting a model on the bridge (`/models`): alias, provider, key or sign-in, model; stepping back and leaving; outcomes of background jobs that arrive late | `LeavingIsPossible`, `LeavingEndsSignIn`, `OneSignIn`, `WaitsForItsJob`, `LateChangesNothing`, `AliasByChoice`, `SecretDropped` | 80,912 |
 | [Dispatch.tla](Dispatch.tla) | The crew dispatcher: deciding proposed subtasks under an autonomy level, at most Max crews at sea, attempts down a model chain, statuses rolling up to the parent, a crash mid-swarm (Charter Articles 1, 5) | `AtMostMax`, `DepsFirst`, `SailOnlyDispatched`, `AskedFirst`, `HeldForGood`, `AttemptsBounded`, `SailingIsActive`, `ParentHonest`, `DecidedOnce`, `RetryOnlyOnError`, `Terminates` | 84,742 |
 | [Canon.tla](Canon.tla) | Canon governance: Proposal, approval, Inscribe, verification (Charter Articles 1, 3, 4) | `SovereignPhilosophy`, `StableIsIndependentlyVerified`, `NoDeletion`, `DeprecationIsFinal`, `OnlyInscribeWrites`, `EveryProposalResolved` | 113,940 |
 | [JournalTrace.tla](JournalTrace.tla) | Journal bound to 4 recorded crash scenarios, one per way a call is settled on resume | The Journal invariants, along each trace | 96 |
@@ -52,9 +53,11 @@ The night specs are tied to code by model-based tests instead of trace checks. I
 
 In `theseus-ai`, the steps of a request in `Connection.tla` are a pure state machine (`src/auth/machine.rs`) that the credential store runs. A BFS of that same machine in the spec's world reaches exactly TLC's 26,447 states and 134,822 labelled edges, and four broken variants of it are caught.
 
+In `theseus-tui`, the flow of `Connect.tla` is a pure state machine (`src/connect.rs`) that the TUI feeds with keys and with what the engine reports. A BFS of that same machine in the spec's world reaches exactly TLC's 80,912 states and 720,096 labelled edges, and five broken variants of it are caught.
+
 ## Rules
 
 - **Action name = Rust event name.** `ToolExecutionStart`, `CommitResults` (TurnEnd), and so on. This is what lets a recorded event trace be validated against the spec.
 - **Each property names its Charter article.** Article, then invariant, then code is the Thread (Ariadne's Thread).
 - **Check that each property has teeth.** When you add a property, plant a bug on purpose (a mutation) and confirm that TLC catches it.
-  All of these mutations were caught: AgentLoop (steering injected ahead of results, tool started after an abort, a concluding script's results dropped, concluding while a call runs), Canon (verification kept after an update, Inscribe recheck skipped), Journal (once rerun, effect without intent, rerun during replay, Interrupted thrown at safe), SelfImprove (hull applied without approval in sovereign mode, keel treated like hull, gate skipped, mode switched by Theseus itself, rollback removed), Dreaming (falling asleep while sailing, not yielding when the user arrives, plank replaced while sailing, budget ignored, waking without a report, apply fairness removed), Fantasy (anchor dropped on a fantasy, dream replayed, oracle check skipped, practice used as gate grounds, motivation from fantasy alone, unadmitted task solved, anchor rewritten, applied without a gate), Logbook (writing without a citation, dream mark hidden, Captain's signature forged, entry edited in place, correction pointing to the future, duty to log the Captain's decisions removed), Dispatch (permit check removed, deciding before dependencies finish, dispatching after a dependency ended undone, parent settling without its children, autonomy ignored, retry after a report, settling while a retry is due, crews not resumed after a crash, a held decision redone).
+  All of these mutations were caught: AgentLoop (steering injected ahead of results, tool started after an abort, a concluding script's results dropped, concluding while a call runs), Canon (verification kept after an update, Inscribe recheck skipped), Journal (once rerun, effect without intent, rerun during replay, Interrupted thrown at safe), SelfImprove (hull applied without approval in sovereign mode, keel treated like hull, gate skipped, mode switched by Theseus itself, rollback removed), Dreaming (falling asleep while sailing, not yielding when the user arrives, plank replaced while sailing, budget ignored, waking without a report, apply fairness removed), Fantasy (anchor dropped on a fantasy, dream replayed, oracle check skipped, practice used as gate grounds, motivation from fantasy alone, unadmitted task solved, anchor rewritten, applied without a gate), Logbook (writing without a citation, dream mark hidden, Captain's signature forged, entry edited in place, correction pointing to the future, duty to log the Captain's decisions removed), Dispatch (permit check removed, deciding before dependencies finish, dispatching after a dependency ended undone, parent settling without its children, autonomy ignored, retry after a report, settling while a retry is due, crews not resumed after a crash, a held decision redone), Connect (no step back while a key is stored, no way out during a sign-in, leaving without cancelling the job, keying a provider beside its running sign-in, a second sign-in from the first one's screen, a late question that opens a screen, a late outcome that moves the flow or sets an alias, a model set although its provider is no longer ready, signing in that sets the alias by itself, every choice for `deep` overwriting `fast`, a typed key that survives Esc or stays behind while it is stored).

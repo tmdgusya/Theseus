@@ -5,7 +5,9 @@
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
 //! a command from the Console, an answer to a petition, a logbook correction) goes out through a
 //! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
-//! say about it later through [`Bridge::news`]. `/why` stays in the TUI: it only reads.
+//! say about it later through [`Bridge::news`]. `/why` stays in the TUI: it only reads. `/models`
+//! is a flow of its own (`spec/Connect.tla`): the TUI walks it over the [`Roster`] the bridge hands
+//! it, and the bridge signs in, stores keys and names models.
 //!
 //! ```no_run
 //! # use theseus_tui::{Bridge, Reply, TuiOptions};
@@ -22,20 +24,26 @@
 
 mod app;
 pub mod art;
+mod connect;
 mod model;
 mod reader;
+mod roster;
 mod ui;
 mod why;
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use theseus_ledger::{EntryId, PetitionId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
+pub use connect::{Heard, Job, Question};
+pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 
 /// Ok: what Theseus says back, shown in the Console (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
@@ -46,7 +54,7 @@ pub type Reply = Result<String, String>;
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A line typed in the Console: a goal, or a slash command other than `/why`.
+    /// A line typed in the Console: a goal, or a slash command other than `/why` and `/models`.
     fn submit(&mut self, line: &str) -> Reply;
     /// The sovereign answers an open petition.
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;
@@ -64,6 +72,34 @@ pub trait Bridge {
     /// then asks once more.
     fn at_sea(&self) -> usize {
         0
+    }
+    /// The models as they stand, if that changed since the last call. Asked at every poll.
+    fn roster(&mut self) -> Option<Arc<Roster>> {
+        None
+    }
+    /// What the background jobs below have to say since the last call, oldest first. A job's last
+    /// word is `SignInEnded` or `KeyStored`, and the roster shows its outcome by then.
+    fn heard(&mut self) -> Vec<(Job, Heard)> {
+        Vec::new()
+    }
+    /// Signs in to `provider` in the background.
+    fn sign_in(&mut self, _job: Job, _provider: &str) {}
+    /// Answers what `job` last asked.
+    fn answer(&mut self, _job: Job, _answer: Hidden) {}
+    /// Stores a key for `provider` in the background, with the settings that belong to it.
+    fn store_key(
+        &mut self,
+        _job: Job,
+        _provider: &str,
+        _key: Hidden,
+        _settings: Vec<(String, String)>,
+    ) {
+    }
+    /// Stops `job`. It may still be heard of, and what a provider has already granted is kept.
+    fn cancel(&mut self, _job: Job) {}
+    /// Lets `alias` name `model` (`provider/id`), if its provider can be called right now.
+    fn set_alias(&mut self, _alias: &str, _model: &str) -> Reply {
+        Err("this bridge names no models".into())
     }
 }
 
@@ -135,4 +171,31 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
     })();
     ratatui::try_restore()?;
     result
+}
+
+/// Reads a line from the terminal without showing it. `None`: Ctrl-C, Ctrl-D or Esc.
+pub fn read_hidden() -> io::Result<Option<String>> {
+    enable_raw_mode()?;
+    let mut line = connect::Typed::default();
+    let read = loop {
+        let key = match event::read() {
+            Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => key,
+            Ok(_) => continue,
+            Err(e) => break Err(e),
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Enter => break Ok(Some(line.text)),
+            KeyCode::Esc | KeyCode::Char('c' | 'd') if ctrl || key.code == KeyCode::Esc => {
+                break Ok(None);
+            }
+            KeyCode::Char(_) if ctrl => {}
+            code => {
+                line.edit(code);
+            }
+        }
+    };
+    disable_raw_mode()?;
+    eprintln!();
+    read
 }

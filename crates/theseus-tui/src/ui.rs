@@ -14,11 +14,13 @@ use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
-    self, DeckKey, Focus, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
+    self, Choice, DeckKey, Focus, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
 };
 use crate::art::{self, Ink};
+use crate::connect::{For, Step, Way};
 use crate::model::{self, Node, ThreadRow, WorldRow};
 use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
+use crate::roster;
 use crate::why::{self, Mark};
 
 #[derive(Clone, Copy)]
@@ -371,14 +373,25 @@ impl Tui {
         };
         self.header(buf, header, s);
         rule(buf, area, area.y + hh, s.dim);
-        match self.view {
-            View::World => self.world_view(buf, body, s),
-            View::Thread => self.thread_view(buf, body, s),
-            View::Deck => self.deck_view(buf, body, s),
-            View::Log => self.log_view(buf, body, s),
-        }
+        self.models_line(buf, area, area.y + hh, s);
+        let typing = if self.connect.is_open() {
+            self.connect_view(buf, body, s)
+        } else {
+            match self.view {
+                View::World => self.world_view(buf, body, s),
+                View::Thread => self.thread_view(buf, body, s),
+                View::Deck => self.deck_view(buf, body, s),
+                View::Log => self.log_view(buf, body, s),
+            }
+            None
+        };
         rule(buf, area, console.y - 1, s.dim);
-        let cursor = self.console_view(buf, console, talk, s);
+        let console = self.console_view(buf, console, talk, s);
+        let cursor = if self.connect.is_open() {
+            typing
+        } else {
+            console
+        };
         self.footer(buf, footer, s);
         if let Some(c) = cursor {
             f.set_cursor_position(c);
@@ -473,6 +486,44 @@ impl Tui {
         }
     }
 
+    /// Which models `deep` and `fast` are, at the right end of the header's rule. Red: that one
+    /// cannot be called now, and why.
+    fn models_line(&self, buf: &mut Buffer, area: Rect, y: u16, s: Sty) {
+        let Some(roster) = &self.roster else {
+            return;
+        };
+        let w = usize::from(area.width);
+        // ` ✗ deep … · ✗ fast … ` and the troubles share what the names leave.
+        let room = (w.saturating_sub(24) / 2).clamp(8, 32);
+        let mut spans = vec![span(" ", s.base)];
+        for alias in roster.aliases.iter().take(2) {
+            if spans.len() > 1 {
+                spans.push(span(" · ", s.dim));
+            }
+            let model = alias.model.as_deref().unwrap_or_default();
+            let id = model.split_once('/').map_or(model, |(_, id)| id);
+            match &alias.trouble {
+                None => {
+                    spans.push(span(format!("{} ", alias.name), s.dim));
+                    spans.push(span(fit(id, room), s.base));
+                }
+                Some(trouble) => {
+                    let left = room.saturating_sub(width(trouble) + 1);
+                    let id = if left < 8 || id.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} ", fit(id, left))
+                    };
+                    spans.push(span(format!("✗ {} {id}{trouble}", alias.name), s.red));
+                }
+            }
+        }
+        spans.push(span(" ", s.base));
+        let line = clip(spans, w.saturating_sub(2));
+        let lw = line.width() as u16;
+        buf.set_line(area.x + area.width - lw - 1, y, &line, lw);
+    }
+
     /// The work in hand, from the goal down to the Task: the latest active Task and the goals
     /// its thread climbs through (the Vision is the world itself). Cut from the left, so the
     /// Task always shows.
@@ -530,6 +581,180 @@ impl Tui {
         }
         spans.push(span(task.title.clone(), s.bold));
         clip(spans, max)
+    }
+
+    // ── Models ──────────────────────────────────────────────────────────────────
+
+    /// `/models`, one step at a time: where you are, what the step wants (or why the last one did
+    /// not work), the line to type in, then the rows to pick from.
+    fn connect_view(&self, buf: &mut Buffer, area: Rect, s: Sty) -> Option<Position> {
+        let w = usize::from(area.width);
+        let connect = &self.connect;
+        let of = |who: &For| format!("{} › {}", who.alias, who.provider.name);
+        // where, what it wants, and the line to type in: its label, and whether it hides
+        let (at, wants, line) = match &connect.step {
+            Step::Closed => return None,
+            Step::Aliases => (
+                String::new(),
+                "The crew's roles ask for `deep` or `fast`. Which one gets a model?".to_owned(),
+                None,
+            ),
+            Step::Providers { alias } => (
+                alias.clone(),
+                "Whose model? Those that are ready come first.".into(),
+                Some(("find", false)),
+            ),
+            Step::Ways(who) => (
+                of(who),
+                format!("{} can be reached in two ways.", who.provider.name),
+                None,
+            ),
+            Step::Settings { who, given } => (
+                of(who),
+                format!("{} needs this beside the key.", who.provider.name),
+                Some((who.provider.settings[given.len()].as_str(), false)),
+            ),
+            Step::Key { who, .. } => (
+                of(who),
+                "Type or paste the API key. It stays hidden, and is kept for you alone.".into(),
+                Some(("key", true)),
+            ),
+            Step::Storing { who, .. } => (of(who), "Storing the key…".into(), None),
+            Step::SigningIn { who, shown, .. } => {
+                let typed = shown.question.as_ref().filter(|q| q.options.is_empty());
+                (
+                    of(who),
+                    match (&shown.url, &shown.code) {
+                        (Some(_), Some(_)) => "Open this page on any device and enter the code.",
+                        (Some(_), None) => "Open this page in a browser and sign in there.",
+                        _ if shown.question.is_some() => "",
+                        _ => "Starting the sign-in…",
+                    }
+                    .into(),
+                    typed.map(|q| ("answer", q.secret)),
+                )
+            }
+            Step::Models(who) => (
+                of(who),
+                format!("Which model is `{}`?", who.alias),
+                Some(("find", false)),
+            ),
+        };
+        let mut top = vec![Line::from(if at.is_empty() {
+            vec![span("Models", s.bold)]
+        } else {
+            vec![span("Models › ", s.dim), span(at, s.bold)]
+        })];
+        let (words, style) = match &connect.note {
+            Some(why) => (why.as_str(), s.red),
+            None => (wants.as_str(), s.dim),
+        };
+        if !words.is_empty() {
+            top.extend(
+                wrap(words, w)
+                    .into_iter()
+                    .take(3)
+                    .map(|l| Line::from(span(l, style))),
+            );
+        }
+        if let Step::SigningIn { shown, .. } = &connect.step {
+            top.extend(sign_in_lines(shown, w, s));
+        }
+        let mut cursor = None;
+        if let Some((label, hidden)) = line {
+            let text = if hidden {
+                "•".repeat(connect.typed.text.chars().count())
+            } else {
+                connect.typed.text.clone()
+            };
+            let before: String = text.chars().take(connect.typed.cursor).collect();
+            let label = format!("{label} › ");
+            // a line longer than the row shows the part around the cursor
+            let room = w.saturating_sub(width(&label) + 1);
+            let mut skip = 0;
+            while width(&before) - width(&text.chars().take(skip).collect::<String>()) > room {
+                skip += 1;
+            }
+            let shown: String = text.chars().skip(skip).collect();
+            let to_cursor: String = before.chars().skip(skip).collect();
+            cursor = Some((top.len(), width(&label) + width(&to_cursor)));
+            top.push(Line::from(vec![span(label, s.dim), span(shown, s.base)]));
+        }
+        // What the keys act on is never pushed off a short screen by what is above it.
+        let h = usize::from(area.height);
+        let choices = self.choices();
+        let rows = if choices.is_empty() { 0 } else { 2 };
+        let cut = top.len().saturating_sub(h.saturating_sub(rows));
+        let cut = cut.min(top.len().saturating_sub(2));
+        top.drain(1..1 + cut);
+        cursor = cursor.map(|(y, x)| (y - cut, x));
+        for (y, line) in top.iter().enumerate() {
+            put(buf, area, y as u16, line);
+        }
+        let y = top.len() as u16;
+        let left = Rect {
+            y: area.y + y,
+            height: area.height.saturating_sub(y),
+            ..area
+        };
+        if choices.is_empty() {
+            let words = match &connect.step {
+                Step::Aliases | Step::Providers { .. } | Step::Models(_)
+                    if self.roster.is_none() =>
+                {
+                    "Reading the models…"
+                }
+                Step::Providers { .. } | Step::Models(_) => "Nothing matches",
+                _ => "",
+            };
+            put(buf, left, 0, &Line::from(span(words, s.dim)));
+        } else {
+            let at = connect.pick.min(choices.len() - 1);
+            // Only the rows around the cursor are drawn, however long the list is.
+            let h = usize::from(left.height).max(1);
+            let from = at.saturating_sub(h - 1);
+            let rows: Vec<Row> = choices
+                .iter()
+                .enumerate()
+                .skip(from)
+                .take(h)
+                .map(|(i, choice)| (choice_line(*choice, &connect.step, w, s), i == at))
+                .collect();
+            list(buf, left, &rows, s.sel, s);
+        }
+        cursor.map(|(y, x)| Position {
+            x: area.x + x.min(w.saturating_sub(1)) as u16,
+            y: area.y + y as u16,
+        })
+    }
+
+    /// The keys of `/models` on this step.
+    fn connect_keys(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let choices = self.choices();
+        if choices.len() > 1 {
+            out.extend(pairs(&[("↑↓", "move")]));
+        }
+        let enter = match &self.connect.step {
+            Step::Settings { .. } => Some("next"),
+            Step::Key { .. } => Some("store it"),
+            Step::SigningIn { shown, .. } if shown.question.is_some() => Some("answer"),
+            _ if !choices.is_empty() => Some("choose"),
+            _ => None,
+        };
+        out.extend(enter.map(|what| ("Enter".to_owned(), what.to_owned())));
+        if let Step::Providers { .. } = self.connect.step
+            && !choices.is_empty()
+        {
+            out.extend(pairs(&[("Tab", "new key or sign-in")]));
+        }
+        let esc = match self.connect.step {
+            Step::SigningIn { .. } | Step::Storing { .. } => "cancel",
+            Step::Aliases => "close",
+            _ => "back",
+        };
+        out.extend(pairs(&[("Esc", esc), ("F1-F4", "views")]));
+        out
     }
 
     // ── World ───────────────────────────────────────────────────────────────────
@@ -1452,8 +1677,8 @@ impl Tui {
         let label_w: usize = label.iter().map(|sp| width(&sp.content)).sum();
         let focused = self.focus == Focus::Console;
         let mut line = label;
-        if focused || !c.input.is_empty() {
-            line.push(span(c.input.clone(), s.base));
+        if focused || !c.line.text.is_empty() {
+            line.push(span(c.line.text.clone(), s.base));
         } else {
             let aside = self.drafts.keys().filter(|p| **p != Prompt::Say).count();
             line.push(span("a goal for the crew, or a /command", s.dim));
@@ -1464,7 +1689,7 @@ impl Tui {
         }
         put(buf, area, n, &Line::from(line));
         focused.then(|| {
-            let before: String = c.input.chars().take(c.cursor).collect();
+            let before: String = c.line.text.chars().take(c.line.cursor).collect();
             let x = (label_w + width(&before)).min(w.saturating_sub(1));
             Position {
                 x: area.x + x as u16,
@@ -1475,6 +1700,9 @@ impl Tui {
 
     /// The keys that do something right now, where the cursor is.
     fn keys(&self) -> Vec<(String, String)> {
+        if self.connect.is_open() {
+            return self.connect_keys();
+        }
         if self.focus == Focus::Console {
             return pairs(match self.console.prompt {
                 Prompt::Say => &[("Enter", "send"), ("Esc", "close")],
@@ -1568,7 +1796,7 @@ impl Tui {
             return;
         }
         let left = keys_line(&self.keys(), s);
-        let right = if self.focus == Focus::View {
+        let right = if self.focus == Focus::View && !self.connect.is_open() {
             keys_line(&pairs(&[("1-4", "views"), (":", "talk"), ("q", "quit")]), s)
         } else {
             Vec::new()
@@ -1582,6 +1810,105 @@ impl Tui {
         } else {
             put(buf, area, 0, &clip(left, w));
         }
+    }
+}
+
+/// What a running sign-in has shown. The address starts each of its rows at the left edge, so it
+/// can be selected whole.
+fn sign_in_lines(shown: &crate::connect::Shown, w: usize, s: Sty) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    if let Some(url) = &shown.url {
+        out.extend(
+            wrap(url, w)
+                .into_iter()
+                .map(|l| Line::from(span(l, s.base))),
+        );
+    }
+    if let Some(code) = &shown.code {
+        out.push(Line::from(vec![
+            span("code  ", s.dim),
+            span(code.clone(), s.bold),
+        ]));
+    }
+    for notice in &shown.notices {
+        out.extend(
+            wrap(notice, w)
+                .into_iter()
+                .map(|l| Line::from(span(l, s.dim))),
+        );
+    }
+    match &shown.question {
+        Some(question) => out.extend(
+            wrap(&question.message, w)
+                .into_iter()
+                .map(|l| Line::from(span(l, s.base))),
+        ),
+        None if shown.url.is_some() => {
+            out.push(Line::from(span("Waiting for the sign-in…", s.dim)));
+        }
+        None => {}
+    }
+    out
+}
+
+/// `200k`, `1M`: a context window in a few columns.
+fn context(tokens: u32) -> String {
+    match tokens {
+        t if t >= 1_000_000 && t % 1_000_000 < 100_000 => format!("{}M", t / 1_000_000),
+        t if t >= 1_000_000 => format!("{:.1}M", f64::from(t) / 1e6),
+        t => format!("{}k", t / 1000),
+    }
+}
+
+/// A model's price as people write it: `$4 / $20`, per million tokens in and out.
+fn price(model: &roster::Model) -> String {
+    match model.price {
+        Some((input, output)) => format!("${input} / ${output}"),
+        None => String::new(),
+    }
+}
+
+/// One row to pick from: the name, then what tells it from the others.
+fn choice_line(choice: Choice<'_>, step: &Step, w: usize, s: Sty) -> Line<'static> {
+    let name_w = (w / 2).min(40);
+    match choice {
+        Choice::Alias(alias) => {
+            let mut spans = vec![
+                span(cell(&alias.name, 8), s.bold),
+                span(alias.model.clone().unwrap_or_default(), s.base),
+            ];
+            if let Some(trouble) = &alias.trouble {
+                let gap = if alias.model.is_some() { "  " } else { "" };
+                spans.push(span(format!("{gap}✗ {trouble}"), s.red));
+            }
+            clip(spans, w)
+        }
+        Choice::Provider(p) => Line::from(vec![
+            span(cell(&p.name, name_w), s.base),
+            span(
+                format!("  {}", fit(&p.standing, w.saturating_sub(name_w + 2))),
+                if p.ready { s.base } else { s.dim },
+            ),
+        ]),
+        Choice::Way(way) => {
+            let name = match step {
+                Step::Ways(who) => who.provider.name.as_str(),
+                _ => "",
+            };
+            Line::from(span(
+                match way {
+                    Way::SignIn => format!("Sign in to {name}"),
+                    Way::Key => "Use an API key".into(),
+                },
+                s.base,
+            ))
+        }
+        Choice::Model(m) => Line::from(vec![
+            span(cell(&m.id, w.saturating_sub(26).min(56)), s.base),
+            span(format!("  {:>5}", context(m.context_window)), s.dim),
+            span(format!("  {:<16}", fit(&price(m), 16)), s.dim),
+        ]),
+        Choice::Answer(_, label) => Line::from(span(label.to_owned(), s.base)),
     }
 }
 
