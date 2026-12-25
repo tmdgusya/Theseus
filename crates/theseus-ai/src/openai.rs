@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::adapter::{Adapter, Request};
 use crate::api::Options;
+use crate::azure;
 use crate::error::AiError;
 use crate::event::{Assembler, BlockKind, Finish};
 use crate::http::{HttpCall, SseEvent, Wire, bearer};
@@ -26,7 +27,10 @@ impl Adapter for OpenAiCompletions {
     type Wire = CompletionsWire;
 
     fn call(&self, r: &Request<'_>, warnings: &mut Vec<String>) -> Result<HttpCall, AiError> {
-        let body = request_body(r.model, r.context, r.options, warnings);
+        let mut body = request_body(r.model, r.context, r.options, warnings);
+        if let Some(name) = azure::deployment(r.access, &r.model.id) {
+            body["model"] = json!(name);
+        }
         HttpCall::new(r.access, "/chat/completions", bearer, &[], &body)
     }
 
