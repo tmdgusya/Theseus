@@ -86,7 +86,7 @@ pub(crate) fn links(chain: &[String], catalog: Option<&Path>) -> Result<Vec<Link
 }
 
 /// A role's chain, its mock files read relative to the World that defines the role.
-pub(crate) fn role_chain(role: &Role, world: &Path) -> Result<Vec<String>, Failure> {
+pub fn role_chain(role: &Role, world: &Path) -> Result<Vec<String>, Failure> {
     role.chain()
         .iter()
         .map(|spec| {

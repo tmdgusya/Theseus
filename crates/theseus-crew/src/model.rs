@@ -117,7 +117,7 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
             turns_hash: Some(content_hash(text.as_bytes())[..16].to_owned()),
         });
     }
-    let path = catalog.map(Path::to_path_buf).or_else(default_catalog);
+    let path = catalog_path(catalog);
     let user = match &path {
         Some(p) if p.exists() => {
             std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?
@@ -126,15 +126,9 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
         _ => String::new(),
     };
     let catalog = Catalog::load(&user).map_err(|e| e.to_string())?;
-    let model = catalog.resolve(spec).map_err(|e| {
-        format!(
-            "{e}; define it in {} or pass --model mock:<file>",
-            path.map_or_else(
-                || "a catalog (--catalog)".into(),
-                |p| p.display().to_string()
-            )
-        )
-    })?;
+    let model = catalog
+        .resolve(spec)
+        .map_err(|e| format!("{e}; {}", remedy(spec)))?;
     Ok(Resolved {
         client: Client::new(),
         reference: format!("{}/{}", model.provider, model.id),
@@ -143,11 +137,28 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
     })
 }
 
-/// `$XDG_CONFIG_HOME/theseus/models.toml`, else `~/.config/theseus/models.toml`.
-fn default_catalog() -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+/// What helps when no model goes by `name`.
+fn remedy(name: &str) -> String {
+    if name.contains('/') {
+        return "`theseus models` lists those there are".into();
+    }
+    format!(
+        "`theseus login` connects a provider and `theseus model {name} <provider/id>` names its model (/models on the bridge does both)"
+    )
+}
+
+/// The user's catalog: the one given, else `$XDG_CONFIG_HOME/theseus/models.toml`, else
+/// `~/.config/theseus/models.toml`.
+pub fn catalog_path(given: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = given {
+        return Some(path.to_path_buf());
+    }
+    let dir = |name| {
+        std::env::var_os(name)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+    };
+    let config = dir("XDG_CONFIG_HOME").or_else(|| Some(dir("HOME")?.join(".config")))?;
     Some(config.join("theseus").join("models.toml"))
 }
 

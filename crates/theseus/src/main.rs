@@ -1,4 +1,5 @@
 mod budget;
+mod connect;
 mod helm;
 mod keep;
 mod logbook;
@@ -180,6 +181,8 @@ enum Command {
         #[command(subcommand)]
         action: DreamAction,
     },
+    #[command(flatten)]
+    Connect(connect::cli::Command),
 }
 
 #[derive(Subcommand)]
@@ -242,6 +245,16 @@ enum LogAction {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
+    // Connecting a model needs no ship, and lays none down.
+    if let Some(Command::Connect(command)) = cli.command {
+        return match connect::cli::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("theseus: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match ship::locate(cli.world_arg.take(), cli.db_arg.take()) {
         Ok((world, db)) => (cli.world, cli.db) = (world, db),
         Err(e) => {
@@ -658,7 +671,12 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::Connect(command) => {
+            connect::cli::run(command)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Tui(args) => {
+            let connector = connect::Connector::new(args.models.catalog.as_deref());
             let ship = ship(args.models.catalog.clone());
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             let keeping = match keep::take(&cli.db, "tui")? {
@@ -680,6 +698,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     max: args.max,
                     autonomy: args.autonomy,
                 },
+                connector,
             )
             .keep(ship, keeping);
             let aboard = helm.aboard();

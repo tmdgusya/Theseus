@@ -35,9 +35,9 @@ use theseus_host::ledger::{
 use theseus_loop::{Exit, LoopEvent};
 
 pub use dispatch::{DispatchOptions, Tally, dispatch};
-pub use model::{Resolved, canonical_spec, resolve};
+pub use model::{Resolved, canonical_spec, catalog_path, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL};
-pub use sail::{Order, model_alias, rollup, sail, settle, start};
+pub use sail::{Order, model_alias, role_chain, rollup, sail, settle, start};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure(pub String);
