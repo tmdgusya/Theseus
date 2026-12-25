@@ -340,7 +340,8 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
 }
 
 /// The keeper's side of the harbor: the first crew out asks Dreaming.tla's `CrewStart`, which
-/// is refused while enough experience waits for a sleep; the last one back is its `CrewEnd`.
+/// is refused while enough experience waits for a sleep and nobody is aboard; the last one back is
+/// its `CrewEnd`.
 pub struct Port {
     handle: KeeperHandle,
     at_sea: Mutex<usize>,
@@ -658,6 +659,12 @@ mod tests {
         let handle = keeper.handle();
         let port = Port::new(handle.clone());
 
+        // The user is aboard: what they start sails, however much waits to be digested.
+        port.depart().unwrap();
+        assert!(handle.clock().vars.crew);
+        port.returned();
+
+        handle.user_left();
         let refused = port.depart().unwrap_err();
         assert!(
             refused

@@ -1432,6 +1432,7 @@ impl Bridge for Helm {
 mod tests {
     mod crews;
     mod fonts;
+    mod port;
 
     use std::process::Command;
     use std::time::{Duration, Instant};

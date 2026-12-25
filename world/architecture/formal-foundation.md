@@ -38,7 +38,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 | `Journal.tla` | Code mode durable execution: intent → effect → outcome, replay after a crash, park | Articles 1·3·4·5·6 | ✅ TLC passed (17,821 states, 4 mutations caught) |
 | `Logbook.tla` | Logbook: provenance citations, dream marking, no forged Captain signatures, corrections are appended, Captain decisions recorded | Articles 1·2·3·5 | ✅ TLC passed (1,612,416 states, 6 mutations caught) |
 | `Fantasy.tla` | Fantasy tasks and lineage: real anchors, a dream never becomes knowledge, a gate, or a motive, oracle discrimination, immutable lineage | Articles 2·4·8 | ✅ TLC passed (659,749 states, 8 mutations caught) |
-| `Dreaming.tla` | Dreaming: conditions for sleep, user and Crew come first, budget, report, no plank replacement during a voyage | Articles 1·5·6·8 | ✅ TLC passed (1,078 states, 6 mutations caught) |
+| `Dreaming.tla` | Dreaming: conditions for sleep, user and Crew come first, budget, report, no plank replacement during a voyage | Articles 1·5·6·8 | ✅ TLC passed (1,226 states, 8 mutations caught) |
 | `SelfImprove.tla` | Self-improvement: rigging, hull, keel, gates, hull mode, regression rollback | Articles 1·3·4·7·8 | ✅ TLC passed (104,120 states, 5 mutations caught) |
 | `Canon.tla` | Proposal → approval → Inscribe → verification, and a crash between a decision, its commit and the record of it (`CanonCrash.tla`) | Articles 1·3·4·5 | ✅ TLC passed (69,214 and 54,063 states, 9 mutations caught) |
 | `Genesis.tla` | Creating the World: questions, one card, stepping back and starting over, the agreement, then the writing; hand edits, crashes and branch switches | Articles 1·5·6 | ✅ TLC passed (43,140 states, 17 mutations caught) |
