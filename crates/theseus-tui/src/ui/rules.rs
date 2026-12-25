@@ -1,10 +1,11 @@
 //! The cards about pages that say a rule nobody picked, or not in these words.
 
-use theseus_canon::{Concept, ConceptId, Way};
+use theseus_canon::{Bundle, Concept, ConceptId, Way};
 use theseus_genesis::{HeldRule, Stands};
 
 use super::chat::{Said, bare};
 use super::*;
+use crate::header::beyond_a_rule;
 use crate::rules::{choices_about, choices_of};
 
 fn says(way: &Way) -> String {
@@ -25,6 +26,13 @@ fn besides(page: &ConceptId, says: &str, w: usize) -> Vec<String> {
         return Vec::new();
     }
     let mut out = vec![format!("Besides the rule, {page} says:")];
+    out.extend(cut(page, &says, w));
+    out
+}
+
+/// As many rows of `says` as there is room for, and that there is more on the page.
+fn cut(page: &ConceptId, says: &str, w: usize) -> Vec<String> {
+    let mut out = Vec::new();
     let mut room = BESIDES;
     let lines: Vec<&str> = says.lines().collect();
     for (i, line) in lines.iter().enumerate() {
@@ -46,6 +54,22 @@ fn besides(page: &ConceptId, says: &str, w: usize) -> Vec<String> {
         });
         break;
     }
+    out
+}
+
+/// What the header of `page` says that no rule has to. A pick writes that header anew, so it goes
+/// from there: `goes` says when.
+fn header(world: &Bundle, page: &ConceptId, goes: Option<&str>, w: usize) -> Vec<String> {
+    let Some(concept) = world.read(page.as_str()) else {
+        return Vec::new();
+    };
+    let says = match beyond_a_rule(world, concept) {
+        Some(says) if says.is_empty() => return Vec::new(),
+        Some(says) => format!("The header of {page} holds more: {}.", says.join(" · ")),
+        None => format!("The header of {page} holds more, which I cannot put in words."),
+    };
+    let mut out = cut(page, &says, w);
+    out.extend(goes.map(|when| format!("That goes from the page {when}, and git keeps it.")));
     out
 }
 
@@ -86,14 +110,20 @@ impl Tui {
             };
             // the rules stand last, right above what can be done about them
             let mut known = Vec::new();
+            let room = self.room_for_loose();
+            let fit = room.iter().filter(|r| r.is_ok()).count();
+            let goes = (fit > 0).then_some("if you hold work to it");
+            let headers = loose
+                .iter()
+                .flat_map(|l| header(&self.bundle, &l.id, goes, w));
+            let headers: Vec<String> = headers.collect();
             for l in loose {
                 known.extend(besides(&l.id, &l.besides, w));
             }
-            let room = self.room_for_loose();
-            let fit = room.iter().filter(|r| r.is_ok()).count();
             if !known.is_empty() && fit > 0 {
                 known.push("If you hold work to it, all of that stays on the page.".into());
             }
+            known.extend(headers);
             known.push(
                 "Somebody else may have written this. No work is held to it unless you pick that."
                     .into(),
@@ -146,6 +176,8 @@ impl Tui {
         let mut known = besides(&rule.id, &rule.besides, w);
         let room = self.room_for(rule);
         known.extend(rest(rule, room.is_ok()));
+        let goes = Some("with any pick but “Leave the page”");
+        known.extend(header(&self.bundle, &rule.id, goes, w));
         known.push("Work is still held to what you picked.".into());
         known.push(self.commits());
         // the words of both stand last, right above the picks between them

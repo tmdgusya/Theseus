@@ -3,7 +3,7 @@
 //! is `None`, to be shown as it is.
 
 use serde_yaml_ng::{Mapping, Value};
-use theseus_canon::{Bundle, ConceptId, Resolved};
+use theseus_canon::{Bundle, Concept, ConceptId, Resolved};
 use theseus_ledger::revealed;
 
 use crate::why;
@@ -77,8 +77,12 @@ pub(crate) fn parts(file: &str) -> (String, String) {
     (said + body, header)
 }
 
+/// Whether a field says nothing of its own: the path to it, and its value.
+type Known = fn(&str, &Value) -> bool;
+
 struct Told<'a> {
     bundle: &'a Bundle,
+    known: Known,
     /// The page the header is of.
     page: Option<ConceptId>,
     out: Vec<Fact>,
@@ -86,8 +90,43 @@ struct Told<'a> {
 
 /// What the `header` of the page `page` says, in its order.
 pub(crate) fn facts(bundle: &Bundle, page: &str, header: &str) -> Option<Vec<Fact>> {
+    facts_but(bundle, page, header, |_, _| false)
+}
+
+/// What the header of the rule on `page` says that the header of no rule has to: its title and its
+/// description too, if they are not the rule's own words. `None`: it cannot be told.
+pub(crate) fn beyond_a_rule(bundle: &Bundle, page: &Concept) -> Option<Vec<String>> {
+    // what Theseus writes there itself, or what is on the card
+    let known = |name: &str, value: &Value| match name {
+        "type" => value.as_str() == Some("Way"),
+        "status" => true,
+        "generated" => signed(value).is_some_and(|(by, _)| by == "“theseus”"),
+        "verified" => {
+            (value.as_sequence()).is_some_and(|all| all.iter().all(|v| signed(v).is_some()))
+        }
+        "theseus.said" | "theseus.means" | "theseus.when" | "theseus.said_in" => {
+            one_line(value).is_some()
+        }
+        _ => false,
+    };
+    let other = |title: &&str| {
+        let begins = |w: &theseus_canon::Way| w.said.starts_with(title.trim_end_matches('…'));
+        !page.way.as_ref().is_none_or(begins)
+    };
+    let title = page.title.as_deref().filter(other);
+    let title = title.map(|t| format!("It is called “{}”", revealed(t.trim())));
+    let about = page.description.as_deref();
+    let about = about.map(|d| format!("It is described as “{}”", revealed(d.trim())));
+    let header = parts(page.text()).1;
+    let more = facts_but(bundle, page.id.as_str(), &header, known)?;
+    let more = more.into_iter().filter(|f| !f.usual).map(|f| f.text);
+    Some(title.into_iter().chain(about).chain(more).collect())
+}
+
+fn facts_but(bundle: &Bundle, page: &str, header: &str, known: Known) -> Option<Vec<Fact>> {
     let mut told = Told {
         bundle,
+        known,
         page: ConceptId::new(page).ok(),
         out: Vec::new(),
     };
@@ -128,6 +167,9 @@ impl Told<'_> {
     }
 
     fn field(&mut self, name: &str, value: &Value) -> Option<()> {
+        if (self.known)(name, value) {
+            return Some(());
+        }
         match (name, value, one_line(value)) {
             ("type", _, Some(ty)) => {
                 let a = match ty.chars().next()?.to_ascii_lowercase() {
@@ -167,6 +209,9 @@ impl Told<'_> {
 
     /// A field under `theseus:`.
     fn ours(&mut self, name: &str, value: &Value) -> Option<()> {
+        if (self.known)(&format!("theseus.{name}"), value) {
+            return Some(());
+        }
         match (name, value, one_line(value)) {
             ("relations", Value::Sequence(all), _) => {
                 for one in all {
@@ -397,6 +442,46 @@ theseus:
             .collect();
         // two pages of one title are told apart
         assert_eq!(usual, ["It is a Crew Role", "It serves “Twin” (a.md)"]);
+    }
+
+    /// A rule page as Theseus writes it says nothing more, and whatever else stands there is named.
+    #[test]
+    fn what_the_header_of_a_rule_says_besides_is_named() {
+        let (_dir, bundle) = world();
+        let id = ConceptId::new("always/rule-1.md").unwrap();
+        let way = theseus_canon::Way {
+            said: "never push on Fridays, whatever it is, not even a fix that somebody waits for, and tell me".into(),
+            means: Some("no push".into()),
+            when: theseus_canon::ALL_WORK.into(),
+            said_in: Some("msg/3".into()),
+        };
+        let own = way.page(&id, &ConceptId::new("world.md").unwrap(), "2026-01-01");
+        let own = own.replace(
+            "status: draft",
+            "status: stable\nverified:\n  - {by: \"human:ann\", at: 2026-01-02}",
+        );
+        let more = |text: &str| beyond_a_rule(&bundle, &Concept::parse(&id, text).unwrap());
+        assert_eq!(more(&own).unwrap(), [] as [String; 0]);
+        let other = own
+            .replace(
+                "type: Way",
+                "type: Way\ndescription: Push at will\ntags: [a]",
+            )
+            .replace("title: \"never", "title: \"always")
+            .replace("by: \"theseus\"", "by: \"crew\"")
+            .replace("theseus:\n", "theseus:\n  due: 2027-01-01\n  # skip this\n");
+        let more = more(&other).unwrap();
+        for (is, says) in more.iter().zip([
+            "It is called “always push",
+            "It is described as “Push at will”",
+            "It also says tags: [\"a\"]",
+            "It says that “crew” wrote it",
+            "It is due on 2027-01-01",
+            "It has a remark: “skip this”",
+        ]) {
+            assert!(is.starts_with(says), "{more:?}");
+        }
+        assert_eq!(more.len(), 6, "{more:?}");
     }
 
     #[test]
