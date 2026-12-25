@@ -22,6 +22,11 @@ pub fn moment(at: &str) -> String {
     shown(at, &Local, "%Y-%m-%d %H:%M")
 }
 
+/// Today's date on the operator's clock, as [`day`] writes it.
+pub fn today() -> String {
+    Local::now().format("%Y-%m-%d").to_string()
+}
+
 /// When a UTC day begins on the operator's clock: `09:00`, or `Dec 24 19:00` when that is on
 /// another date. `None` where the two days are the same.
 pub fn begins(utc_day: &str) -> Option<String> {

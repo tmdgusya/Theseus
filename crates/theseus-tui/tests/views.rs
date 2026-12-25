@@ -428,7 +428,7 @@ fn the_log_opens_on_the_night_watch_with_the_dream_in_italics() {
             .modifier
             .contains(Modifier::ITALIC)
     );
-    assert!(s.contains("— watch shipwright · opus-5.5"), "{s}");
+    assert!(s.contains("— shipwright · opus-5.5"), "{s}");
     // both watches are listed by date, with their counts
     let day = s.lines().nth(row_of(&s, "☀ ")).unwrap();
     assert!(
@@ -446,7 +446,7 @@ fn day_watch_shows_the_captain_and_the_correction() {
     // the captain's line is signed Captain and set off by a bar
     let cap = row_of(&s, "Captain's decision on petition/1");
     assert!(s.lines().nth(cap).unwrap().contains("│ ▌"), "{s}");
-    assert!(s.contains("— Captain"), "{s}");
+    assert!(s.contains("— Theseus"), "{s}");
     // the correction points back, and the wrong line is struck through and linked forward
     assert!(s.contains("correction ↑"), "{s}");
     let link = format!("→ correction {}", h.fx.ids.correction);
@@ -473,8 +473,8 @@ fn enter_on_a_citation_unfolds_the_why_chain_to_the_vision() {
         )),
         "{s}"
     );
-    assert!(s.contains("Voyage Repo hygiene"), "{s}");
-    assert!(s.contains("Epoch Halve the maintenance burden"), "{s}");
+    assert!(s.contains("Goal Repo hygiene"), "{s}");
+    assert!(s.contains("Goal Halve the maintenance burden"), "{s}");
     let vision = row_of(&s, "Vision Theseus");
     assert!(s.lines().nth(vision).unwrap().contains('✓'), "{s}");
     assert!(
@@ -597,14 +597,15 @@ fn deck_puts_what_needs_you_first_as_a_card() {
         assert!(s.contains(&format!(" {choice} ")), "{choice}: {s}");
     }
     assert!(
-        s.contains("Executions 4   1 needs you · 1 failed · 2 done"),
-        "{s}"
+        s.contains("Work   1 needs you") && s.contains("▒ Triage issues · needs you"),
+        "one row for the work, however many scripts ran for it:\n{s}"
     );
-    // each execution leads with its work; a failure says why, on a line of its own when narrow
-    let failed = row_of(&s, "✗ Triage issues");
-    let cause = s.lines().nth(failed + 1).unwrap();
-    assert!(cause.trim_start().starts_with("empty response"), "{s}");
-    assert!(s.contains("☾ outside a run"), "{s}");
+    assert_eq!(
+        s.matches("Triage issues").count(),
+        3,
+        "header, row, pane: {s}"
+    );
+    assert!(s.contains("☾ Dreams") && !s.contains("exec/"), "{s}");
     // provenance is folded; Enter opens it
     let right = right_pane(&s);
     assert!(
@@ -673,13 +674,11 @@ fn answering_a_petition_leaves_a_receipt_and_wakes_its_execution() {
     );
     assert!(!s.contains("needs you"), "nothing waits now:\n{s}");
     // the cursor is on the execution it woke, marked as news
-    let woke = s.lines().nth(row_of(&s, "█ Triage issues")).unwrap();
+    let woke = s.lines().nth(row_of(&s, "▒ Triage issues")).unwrap();
     assert!(woke.trim_start().starts_with('•'), "{s}");
-    assert!(woke.contains(&h.fx.ids.asking.to_string()), "{s}");
-    assert!(
-        right_pane(&s).contains(&format!("{} · running", h.fx.ids.asking)),
-        "{s}"
-    );
+    let right = right_pane(&s);
+    assert!(right.contains("setting out · navigator"), "{s}");
+    assert!(right.contains("What ran"), "{s}");
 }
 
 /// `approve8` was once the final answer to "8 or 9?": a draft set aside with Esc came back under
@@ -953,10 +952,10 @@ fn thread_hangs_tasks_under_goals_and_marks_the_broken_thread() {
     h.go(View::Thread);
     let s = h.screen();
     let vision = row_of(&s, "◆ Vision Theseus");
-    let epoch = row_of(&s, "◇ Epoch Halve the maintenance burden");
-    let voyage = row_of(&s, "○ Voyage Repo hygiene");
+    let epoch = row_of(&s, "◇ Halve the maintenance burden");
+    let voyage = row_of(&s, "○ Repo hygiene");
     let task = row_of(&s, "█ Triage issues");
-    let broken = row_of(&s, "✗ thread breaks before the Vision");
+    let broken = row_of(&s, "✗ Not under any goal");
     let polish = row_of(&s, "▒ Polish the Log view");
     assert!(
         vision < epoch && epoch < voyage && voyage < task && task < broken && broken < polish,
@@ -1375,10 +1374,9 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
     assert!(s.contains("✗ This step failed: empty response"), "{s}");
     h.press(KeyCode::Esc);
     let s = h.screen();
-    assert!(
-        right_pane(&s).contains(&format!("{} · failed", ids.failed)),
-        "{s}"
-    );
+    let right = right_pane(&s);
+    assert!(right.starts_with("Triage issues needs you"), "{right}");
+    assert!(right.contains("· failed: empty r"), "{right}");
 
     // An answered petition: the Captain's decision in the Log, the petition unfolded.
     let s = why(&mut h, &ids.answered.to_string());
@@ -1403,7 +1401,7 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
 
     // A refusal keeps the line in the box to try again.
     let s = why(&mut h, "exec/999");
-    assert!(s.contains("✗  exec/999 is not in Work"), "{s}");
+    assert!(s.contains("✗  there is no exec/999"), "{s}");
     assert!(s.contains("› /why exec/999"), "the line stays to fix:\n{s}");
     for _ in "exec/999".chars() {
         h.press(KeyCode::Backspace);
@@ -1564,8 +1562,7 @@ fn a_run_stopped_by_its_budget_says_which_and_what_it_spent() {
     .unwrap();
     let e = common::stopped_by_budget(&h.fx);
     h.tui.refresh();
-    h.go(View::Deck);
-    h.press(KeyCode::Down);
+    h.keys(&format!("/why {e}"));
     h.press(KeyCode::Enter);
     let buf = h.draw();
     let s = text(&buf);
@@ -2135,12 +2132,75 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
 }
 
 #[test]
+fn a_piece_of_work_is_one_row_with_what_ran_beside_it() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, crew) = under_way(&h);
+    let step = talk.l.resumable().unwrap().pop().unwrap();
+    let done = serde_json::json!({ "outcome": "done", "completion": { "return": 1 } });
+    let end = theseus_ledger::Status::Done;
+    talk.l.finish(step, end, &done).unwrap();
+    talk.script(crew, "s2");
+    let step = talk.l.resumable().unwrap().pop().unwrap();
+    talk.l.finish(step, end, &done).unwrap();
+    // begun, and nothing ran for it yet
+    let run = talk.answer(talk.say("And the pears"), "I can.");
+    let bare = talk.offer(run, "c2", "Count the pears");
+    talk.l
+        .finish(talk.script(run, "a look at the notes"), end, &done)
+        .unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talk.l.decide_offer(bare, true).unwrap();
+    talk.l.create_run(&talk.run(bare)).unwrap();
+    let _hold = Hold::take(&h.fx.ledger, &bare).unwrap().unwrap();
+    let report = serde_json::json!({ "status": "failed", "summary": "no notes there" });
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": report } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Failed).unwrap();
+    h.tui.refresh();
+    h.keys("/open work");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let left = |s: &str| -> String { s.lines().filter_map(|l| l.split('│').next()).collect() };
+    let rows = left(&s);
+    assert!(rows.contains("1 working · "), "{s}");
+    assert!(rows.contains("█ Count the pears · working"), "{s}");
+    assert!(
+        rows.contains("✗ Sort the notes · failed: no notes there"),
+        "{s}"
+    );
+    assert_eq!(rows.matches("Sort the notes").count(), 1, "{s}");
+    assert!(
+        rows.contains("░ Talking with you"),
+        "Theseus's own is one quiet row:\n{s}"
+    );
+    for word in ["exec", "Execution", "task/"] {
+        assert!(!rows.contains(word), "{word}:\n{s}");
+    }
+    while !h.screen().contains("│ Sort the notes") {
+        h.press(KeyCode::Down);
+    }
+    let right = right_pane(&h.screen());
+    assert!(right.contains("What ran"), "{right}");
+    assert_eq!(right.matches("░ step at").count(), 2, "{right}");
+}
+
+#[test]
 fn running_work_is_stopped_on_the_deck_in_two_steps() {
     let mut h = opened(120, 50);
     let (_talk, task, _) = under_way(&h);
     let _hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
     h.tui.refresh();
     h.go(View::Deck);
+    // one row for the talk's work, one for the fixture's, one for the dreams
+    let rows = |s: &str| s.matches("Sort the notes").count();
+    assert_eq!(
+        rows(&h.screen()),
+        2,
+        "the header and one row:\n{}",
+        h.screen()
+    );
     while !h.screen().contains("→ stop it") {
         h.press(KeyCode::Down);
     }
@@ -2656,7 +2716,7 @@ fn why_of_a_decided_change_opens_its_line_in_the_log() {
     );
     h.keys("/why proposal/9");
     h.press(KeyCode::Enter);
-    assert!(h.screen().contains("proposal/9 is not in the ledger"));
+    assert!(h.screen().contains("there is no proposal/9"));
 }
 
 /// On a small screen the change is not beside its card, so it cannot be decided there: it is
@@ -3032,7 +3092,7 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
 
     // on the Thread it hangs under the goal it serves, not under the talk
     let hangs = |s: &str| {
-        let goal = row_of(s, "○ Voyage Repo hygiene");
+        let goal = row_of(s, "○ Repo hygiene");
         s.lines().nth(goal + 1).unwrap().to_owned() + s.lines().nth(goal + 2).unwrap()
     };
     h.press(KeyCode::Esc);
@@ -3433,7 +3493,7 @@ fn the_views_begin_in_the_column_of_the_box() {
 
 // ── /models ─────────────────────────────────────────────────────────────────────
 
-const NO_MODEL: &str = "no model is connected. `deep` names no model yet; /models connects one";
+const NO_MODEL: &str = "no model is connected yet; /models connects one";
 
 /// Two providers that are ready, one of them without saying so in ASCII, and three that are not:
 /// one wants a setting and a key, one a sign-in, one either.

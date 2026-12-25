@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
-use theseus_ledger::{EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, TaskId};
+use theseus_ledger::{
+    EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId,
+};
 
 use crate::acts::State;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
@@ -222,10 +224,17 @@ pub(crate) struct WorldSel {
     pub back: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DeckKey {
     Petition(PetitionId),
     Proposal(ProposalId),
+    /// A piece of work, with every run and step of it.
+    Work(TaskId),
+    /// What Theseus ran to answer in the conversation.
+    Talk,
+    /// What ran while it dreamt.
+    Dreams,
+    /// A script that belongs to no work.
     Exec(ExecutionId),
 }
 
@@ -235,6 +244,7 @@ pub(crate) enum DeckKey {
 pub(crate) enum Fresh {
     Entry(EntryId),
     Exec(ExecutionId),
+    Run(RunId),
     Petition(PetitionId),
     Proposal(ProposalId),
 }
@@ -324,7 +334,7 @@ pub struct Tui {
     /// Ctrl+C was pressed with something to lose; a second one quits.
     quitting: bool,
     /// → was pressed on running work on the Deck; Enter now stops it, any other key does not.
-    pub(crate) armed: Option<ExecutionId>,
+    pub(crate) armed: Option<DeckKey>,
     /// The answer being given was told to stop.
     pub(crate) hushed: bool,
     /// Who works, as last seen.
@@ -580,7 +590,7 @@ impl Tui {
     }
 
     pub(crate) fn rowing(&self) -> bool {
-        self.snap.execs.iter().any(|e| self.live(e))
+        self.working() > 0 || self.can_stop(DeckKey::Talk)
     }
 
     /// Something moves on screen: the opening scene, the ship sailing off, the oars while the
@@ -821,6 +831,11 @@ impl Tui {
                 fresh.push(Fresh::Exec(e.id));
             }
         }
+        for r in &snap.runs {
+            if old.runs.iter().find(|o| o.id == r.id).map(|o| &o.ended_at) != Some(&r.ended_at) {
+                fresh.push(Fresh::Run(r.id));
+            }
+        }
         for p in snap.open_petitions().filter(|p| !asked.contains(&p.id)) {
             fresh.push(Fresh::Petition(p.id));
         }
@@ -911,8 +926,8 @@ impl Tui {
             }
             KeyCode::Char(_) => {}
             KeyCode::Enter if armed.is_some() && self.view == View::Deck && !self.typing() => {
-                if let Some(id) = armed.filter(|id| self.deck == Some(DeckKey::Exec(*id))) {
-                    self.stop_exec(id);
+                if let Some(row) = armed.filter(|row| self.deck == Some(*row)) {
+                    self.stop_row(row);
                 }
             }
             _ if self.typing() => self.box_key(k),
@@ -1031,14 +1046,8 @@ impl Tui {
             0 => return None,
             n => n.saturating_sub(answering),
         };
-        let mut works: Vec<&str> = self
-            .snap
-            .execs
-            .iter()
-            .filter(|e| self.live(e))
-            .filter_map(|e| self.snap.exec_task.get(&e.id))
-            .filter(|t| self.snap.talk.id != Some(**t))
-            .filter_map(|t| self.snap.task(*t))
+        let mut works: Vec<&str> = (self.at_work())
+            .filter_map(|t| self.snap.task(t))
             .map(|t| t.title.as_str())
             .collect();
         works.dedup();
@@ -1671,17 +1680,17 @@ impl Tui {
         let cite = Cite::parse(target);
         match cite {
             Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => {
-                if !self.snap.execs.iter().any(|e| e.id == id) {
-                    return Err(format!("{id} is not in Work"));
-                }
+                let Some(e) = self.snap.execs.iter().find(|e| e.id == id) else {
+                    return Err(format!("there is no {id}, or it is too old to show"));
+                };
+                self.deck = Some(self.row_of(e));
                 self.view = View::Deck;
-                self.deck = Some(DeckKey::Exec(id));
                 self.read_why(cite);
             }
             Cite::Ref(Ref::Petition(id)) => {
                 let p = self.snap.petitions.iter().find(|p| p.id == id);
                 let Some(p) = p else {
-                    return Err(format!("{id} is not in the ledger"));
+                    return Err(format!("there is no {id}"));
                 };
                 if p.answer.is_none() {
                     self.view = View::Deck;
@@ -1721,7 +1730,7 @@ impl Tui {
 
     fn show_task(&mut self, id: TaskId) -> Result<(), String> {
         if self.snap.task(id).is_none() {
-            return Err(format!("{id} is not in the ledger"));
+            return Err(format!("there is no {id}"));
         }
         self.view = View::Thread;
         self.thread = Some(Node::Task(id));
@@ -2060,7 +2069,7 @@ impl Tui {
         let petitions = self.snap.open_petitions().map(|p| DeckKey::Petition(p.id));
         petitions
             .chain(self.snap.proposals.iter().map(|p| DeckKey::Proposal(p.id)))
-            .chain(self.snap.execs.iter().map(|e| DeckKey::Exec(e.id)))
+            .chain(self.pieces().iter().map(|p| p.key))
             .collect()
     }
 
@@ -2082,12 +2091,9 @@ impl Tui {
         }
         let choices = match rows[i] {
             DeckKey::Petition(p) => self.deck_choices(p),
-            DeckKey::Proposal(_) | DeckKey::Exec(_) => Vec::new(),
+            _ => Vec::new(),
         };
         match (k.code, rows[i]) {
-            (KeyCode::PageDown | KeyCode::Enter, DeckKey::Exec(e)) => {
-                self.read_why(Cite::Ref(Ref::Exec(e)));
-            }
             (KeyCode::PageDown, DeckKey::Petition(p)) => {
                 self.read_why(Cite::Ref(Ref::Petition(p)));
             }
@@ -2103,7 +2109,12 @@ impl Tui {
                     self.choose_answer(*choice);
                 }
             }
-            (KeyCode::Right, DeckKey::Exec(id)) => self.arm(id),
+            (KeyCode::PageDown | KeyCode::Enter, row) => {
+                if let Some(cite) = self.cite_of(row) {
+                    self.read_why(cite);
+                }
+            }
+            (KeyCode::Right, row) => self.arm(row),
             _ => {}
         }
     }

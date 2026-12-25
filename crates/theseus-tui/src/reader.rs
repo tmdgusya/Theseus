@@ -192,6 +192,19 @@ pub struct Call {
     pub result: Option<Value>,
 }
 
+/// A crew's try at a Task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Try {
+    pub id: RunId,
+    pub task: TaskId,
+    pub role: String,
+    pub started_at: String,
+    pub started: Option<i64>,
+    pub ended_at: Option<String>,
+    /// What it reported at its end, or what ended it.
+    pub said: Option<String>,
+}
+
 /// Everything the views show from the ledger, read in one pass.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
@@ -208,6 +221,10 @@ pub struct Snapshot {
     pub talks: BTreeSet<TaskId>,
     /// The Task each execution of a run served, by execution.
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
+    /// The runs of the waking crew, newest first, at most [`EXEC_LIMIT`].
+    pub runs: Vec<Try>,
+    /// The run each execution belongs to, by execution.
+    pub exec_run: BTreeMap<ExecutionId, RunId>,
     /// The changes to the World that wait for the sovereign, oldest first.
     pub proposals: Vec<Proposal>,
     /// The Tasks the sovereign stopped.
@@ -383,13 +400,38 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         }
     }
     if has_table(&tx, "run_calls")? {
-        let pairs = collect(
+        let steps = collect(
             &tx,
-            "SELECT rc.execution_id, r.task_id FROM run_calls rc JOIN runs r ON r.id = rc.run_id",
+            "SELECT rc.execution_id, r.task_id, r.id
+             FROM run_calls rc JOIN runs r ON r.id = rc.run_id",
             [],
-            |r| Ok((ExecutionId(r.get(0)?), TaskId(r.get(1)?))),
+            |r| {
+                let id = ExecutionId(r.get(0)?);
+                Ok((id, TaskId(r.get(1)?), RunId(r.get(2)?)))
+            },
         )?;
-        snap.exec_task = pairs.into_iter().collect();
+        snap.exec_run = steps.iter().map(|(e, _, run)| (*e, *run)).collect();
+        snap.exec_task = steps.into_iter().map(|(e, task, _)| (e, task)).collect();
+        snap.runs = collect(
+            &tx,
+            &format!(
+                "SELECT id, task_id, role, started_at, CAST(strftime('%s', started_at) AS INTEGER),
+                        ended_at, stop
+                 FROM runs WHERE origin = 'waking' ORDER BY id DESC LIMIT {EXEC_LIMIT}"
+            ),
+            [],
+            |r| {
+                Ok(Try {
+                    id: RunId(r.get(0)?),
+                    task: TaskId(r.get(1)?),
+                    role: r.get(2)?,
+                    started_at: r.get(3)?,
+                    started: r.get(4)?,
+                    ended_at: r.get(5)?,
+                    said: json(6, r.get(6)?)?.as_ref().and_then(talk::told),
+                })
+            },
+        )?;
     }
     let tasks = |sql: &str| -> rusqlite::Result<BTreeSet<TaskId>> {
         Ok(collect(&tx, sql, [], |r| r.get(0).map(TaskId))?

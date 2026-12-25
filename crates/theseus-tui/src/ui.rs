@@ -14,6 +14,7 @@ mod models;
 mod proposals;
 mod question;
 mod sheet;
+mod work;
 
 use std::collections::BTreeSet;
 
@@ -355,22 +356,13 @@ fn task_glyph(st: TaskStatus) -> &'static str {
     }
 }
 
-fn exec_glyph(st: Status) -> &'static str {
-    match st {
-        Status::Running => "█",
-        Status::Parked => "▒",
-        Status::Done => "░",
-        Status::Failed | Status::Diverged => "✗",
-    }
-}
-
 /// `role (model)` → `role · model`, the way the logbook signs.
 fn signature(signer: &Signer) -> String {
     match signer {
-        Signer::Captain => "— Captain".into(),
+        Signer::Captain => "— Theseus".into(),
         Signer::Crew(s) => match s.strip_suffix(')').and_then(|s| s.split_once(" (")) {
-            Some((role, model)) => format!("— watch {role} · {model}"),
-            None => format!("— watch {s}"),
+            Some((role, model)) => format!("— {role} · {model}"),
+            None => format!("— {s}"),
         },
     }
 }
@@ -537,10 +529,12 @@ impl Tui {
             Health::Ok => {}
             // nothing was started yet: the views say so themselves
             Health::Missing => {}
-            Health::Error(e) => out.push(span(format!("ledger error: {e}   "), s.red)),
+            Health::Error(e) => {
+                out.push(span(format!("the records cannot be read: {e}   "), s.red))
+            }
         }
         if let Some(e) = &self.world_error {
-            out.push(span(format!("canon error: {e}"), s.red));
+            out.push(span(format!("the World cannot be read: {e}"), s.red));
         }
         if let Some(first) = self.broken.first() {
             let more = match self.broken.len() - 1 {
@@ -613,15 +607,6 @@ impl Tui {
         if let Some(today) = &self.snap.today {
             put(buf, area, 2, &budget_line(today, w, s));
         }
-    }
-
-    /// How many crews are at work. Theseus looking something up for its answer is not one.
-    fn working(&self) -> usize {
-        let crews = self.snap.execs.iter().filter(|e| {
-            let task = self.snap.exec_task.get(&e.id);
-            self.live(e) && !task.is_some_and(|t| self.snap.talks.contains(t))
-        });
-        crews.count()
     }
 
     /// The work in hand: the latest Task under way, what it is for, and how many more there are.
@@ -845,7 +830,7 @@ impl Tui {
         let reaches = |w: theseus_canon::Why| w.end == theseus_canon::ThreadEnd::Vision;
         if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
             out.push((Line::default(), false));
-            out.push((Line::from(span("Thread", s.dim)), false));
+            out.push((Line::from(span("What it is for", s.dim)), false));
             out.extend(plain(why_rows(&why::concept(&self.bundle, id), "  ", w, s)));
         }
         let text = sheet::concept_text(c, w, s);
@@ -888,13 +873,13 @@ impl Tui {
                     Node::Goal(id) => {
                         let c = self.bundle.read(id);
                         let kind = c.map_or_else(|| "Goal".into(), why::kind);
-                        let glyph = match kind.as_str() {
-                            "Vision" => "◆",
-                            "Epoch" => "◇",
-                            _ => "○",
+                        let far = c.is_some_and(|c| c.horizon.as_deref() == Some("epoch"));
+                        let lead = match kind.as_str() {
+                            "Vision" => "◆ Vision ",
+                            _ if far => "◇ ",
+                            _ => "○ ",
                         };
-                        let lead = format!("{glyph} {kind} ");
-                        let room = room.saturating_sub(width(&lead));
+                        let room = room.saturating_sub(width(lead));
                         spans.push(span(lead, s.dim));
                         spans.push(span(fit(c.map_or(id.as_str(), why::title), room), s.bold));
                     }
@@ -913,7 +898,7 @@ impl Tui {
                         }
                         None => spans.push(span(id.to_string(), s.dim)),
                     },
-                    Node::Broken => spans.push(span("✗ thread breaks before the Vision", s.red)),
+                    Node::Broken => spans.push(span("✗ Not under any goal", s.red)),
                 }
                 (Line::from(spans), i == at)
             })
@@ -924,10 +909,10 @@ impl Tui {
             Node::Goal(id) => self.goal_detail(id, &rows, at, rw, s),
             Node::Task(id) => self.task_detail(*id, rw, s),
             Node::Broken => vec![
-                Line::from(span("Broken thread", s.red)),
+                Line::from(span("Not under any goal", s.red)),
                 Line::default(),
                 Line::from(span(
-                    "The work and goals below never reach the Vision, however far up the Canon they go.",
+                    "Nothing says what the work and goals below are for: no goal above them leads to the Vision.",
                     s.base,
                 )),
                 Line::from(span("Pick one to see where its thread stops.", s.dim)),
@@ -940,7 +925,8 @@ impl Tui {
     fn thread_need(&self, r: &ThreadRow) -> usize {
         let text = match &r.node {
             Node::Goal(id) => self.bundle.read(id).map_or(width(id), |c| {
-                width(&why::kind(c)) + 1 + width(why::title(c))
+                let lead = if c.is_vision() { "Vision " } else { "" };
+                width(lead) + width(why::title(c))
             }),
             Node::Task(id) => {
                 let title = self.snap.task(*id).map_or(0, |t| width(&t.title));
@@ -991,9 +977,9 @@ impl Tui {
             })
             .collect();
         if under.is_empty() {
-            out.push(Line::from(span("No Tasks under this goal yet", s.dim)));
+            out.push(Line::from(span("No work under this goal yet", s.dim)));
         } else {
-            out.push(Line::from(span(format!("Tasks {}", under.len()), s.dim)));
+            out.push(Line::from(span(format!("Work {}", under.len()), s.dim)));
         }
         for t in under {
             out.push(Line::from(vec![
@@ -1004,7 +990,7 @@ impl Tui {
         }
         if !c.is_vision() {
             out.push(Line::default());
-            out.push(Line::from(span("Thread", s.dim)));
+            out.push(Line::from(span("What it is for", s.dim)));
             out.extend(why_rows(&why::concept(&self.bundle, id), "  ", w, s));
         }
         let text = sheet::concept_text(c, w, s);
@@ -1037,41 +1023,14 @@ impl Tui {
             s,
         ));
         out.push(Line::default());
-        let execs: Vec<_> = self
-            .snap
-            .execs
-            .iter()
-            .filter(|e| self.snap.exec_task.get(&e.id) == Some(&id))
-            .collect();
-        if execs.is_empty() {
-            out.push(Line::from(span("No executions yet", s.dim)));
-        } else {
-            out.push(Line::from(span(
-                format!("Executions {}", execs.len()),
-                s.dim,
-            )));
-        }
-        for e in execs.iter().take(8) {
-            out.push(Line::from(vec![
-                span(format!("  {} ", exec_glyph(e.status)), s.base),
-                span(format!("{} · {} · {}", e.id, self.state(e), e.role), s.base),
-            ]));
-        }
+        out.extend(self.ran_for(id, w, s));
         out
     }
 
     // ── Deck ────────────────────────────────────────────────────────────────────
 
-    /// An execution's state in words: "needs you" when it is parked on an open petition.
-    fn state(&self, e: &Exec) -> String {
-        match e.status {
-            Status::Parked if self.snap.asks(e.id).is_some() => "needs you".into(),
-            st => st.to_string(),
-        }
-    }
-
     /// What needs you first, each petition a card: the whole question, then the keys that
-    /// answer it. Then the executions, each led by its work.
+    /// answer it. Then the work.
     fn deck_view(&self, buf: &mut Buffer, area: Rect, s: Sty) {
         let keys = self.deck_rows();
         if keys.is_empty() && self.answered.is_empty() && self.proposals.decided.is_empty() {
@@ -1176,169 +1135,16 @@ impl Tui {
         if needs > 0 || past > 0 {
             rows.push((Line::default(), false));
         }
-        if self.snap.execs.is_empty() {
-            rows.push((Line::from(span("No work yet", s.dim)), false));
-        } else {
-            rows.push((self.exec_summary(w, s), false));
-        }
-        let slots = Slots::new(self, w);
-        for e in &self.snap.execs {
-            let here = sel == Some(DeckKey::Exec(e.id));
-            rows.extend(
-                self.exec_row(e, w, &slots, s)
-                    .into_iter()
-                    .map(|l| (l, here)),
-            );
-        }
+        self.work_rows(&mut rows, sel, w, s);
         list_with(buf, left, &rows, below, self.at(s), s);
         let rw = usize::from(right.width);
         let out = match sel {
             Some(DeckKey::Petition(p)) => self.petition_pane(p, rw, s),
             Some(DeckKey::Proposal(p)) => return self.proposal_pane(buf, right, p, s),
-            Some(DeckKey::Exec(e)) => why_rows(
-                &why::chain(self.reader.conn(), &self.bundle, &Cite::Ref(Ref::Exec(e))),
-                "",
-                rw,
-                s,
-            ),
+            Some(row) => self.work_pane(row, rw, s),
             None => Vec::new(),
         };
         reading(buf, right, out, s);
-    }
-
-    /// `Executions 4   1 needs you · 1 failed · 2 done`: no zeros, and what needs you first, so
-    /// a narrow pane drops the done before the failed.
-    fn exec_summary(&self, w: usize, s: Sty) -> Line<'static> {
-        let execs = &self.snap.execs;
-        let count = |f: &dyn Fn(&Exec) -> bool| execs.iter().filter(|e| f(e)).count();
-        let waiting = |e: &Exec| e.status == Status::Parked && self.snap.asks(e.id).is_some();
-        let waits = count(&waiting);
-        let counts = [
-            (waits, needs(waits)),
-            (count(&|e| self.live(e)), "running"),
-            (count(&|e| self.cut_off(e)), "cut off"),
-            (
-                count(&|e| e.status == Status::Parked && !waiting(e)),
-                "parked",
-            ),
-            (
-                count(&|e| {
-                    !self.was_stopped(e) && matches!(e.status, Status::Failed | Status::Diverged)
-                }),
-                "failed",
-            ),
-            (count(&|e| self.was_stopped(e)), "stopped"),
-            (count(&|e| e.status == Status::Done), "done"),
-        ];
-        let more = if execs.len() == reader::EXEC_LIMIT {
-            "+"
-        } else {
-            ""
-        };
-        let head = format!("{}{more}", execs.len());
-        let mut tail = String::new();
-        for (n, what) in counts.iter().filter(|(n, _)| *n > 0) {
-            let part = format!("{}{n} {what}", if tail.is_empty() { "   " } else { " · " });
-            if width("Executions ") + width(&head) + width(&tail) + width(&part) > w {
-                break;
-            }
-            tail.push_str(&part);
-        }
-        Line::from(vec![
-            span("Executions ", s.bold),
-            span(head, s.dim),
-            span(tail, s.dim),
-        ])
-    }
-
-    /// `▒ Triage issues · needs you      navigator    12m  exec/4`: the work, then what holds
-    /// it, then crew, time and id in fixed slots on the right. A failure's cause that does not
-    /// fit beside the work gets a line of its own.
-    fn exec_row(&self, e: &Exec, w: usize, slots: &Slots, s: Sty) -> Vec<Line<'static>> {
-        let gutter = self
-            .mark(Fresh::Exec(e.id))
-            .map_or_else(|| " ".to_owned(), String::from);
-        let stopped = self.was_stopped(e);
-        let failed = !stopped && matches!(e.status, Status::Failed | Status::Diverged);
-        let task = self
-            .snap
-            .exec_task
-            .get(&e.id)
-            .and_then(|t| self.snap.task(*t));
-        let dream = if e.origin == Origin::Dream {
-            "☾ "
-        } else {
-            ""
-        };
-        let (title, ts) = match task {
-            Some(t) => (format!("{dream}{}", t.title), s.base),
-            None => (format!("{dream}outside a run"), s.dim),
-        };
-        let note = match e.status {
-            Status::Parked => Some(self.state(e)),
-            Status::Failed if stopped => Some("stopped".into()),
-            Status::Failed => Some(e.cause().unwrap_or_else(|| "failed".into())),
-            Status::Diverged => Some("diverged from its journal".into()),
-            Status::Running if self.stopping(e) => Some("stopping…".into()),
-            Status::Running if self.cut_off(e) => Some("cut off".into()),
-            Status::Running | Status::Done => None,
-        };
-        let flex = w.saturating_sub(slots.fixed());
-        let title = fit(&title, flex);
-        let mut used = width(&title);
-        let mut spans = vec![
-            span(gutter, s.base),
-            span(
-                match self.cut_off(e) {
-                    true => "▒ ".to_owned(),
-                    false if stopped => "░ ".to_owned(),
-                    false => format!("{} ", exec_glyph(e.status)),
-                },
-                if failed { s.red } else { s.base },
-            ),
-            span(title, ts),
-        ];
-        let mut cause = None;
-        match note {
-            Some(note) if flex >= used + 3 + width(&note) => {
-                used += 3 + width(&note);
-                spans.push(span(" · ", s.dim));
-                spans.push(span(note, s.dim));
-            }
-            Some(note) if failed => cause = Some(note),
-            _ => {}
-        }
-        spans.push(span(" ".repeat(flex.saturating_sub(used)), s.base));
-        spans.push(span(format!("  {}", cell(&e.role, slots.role)), s.dim));
-        let time = self.when(e);
-        let ts = if self.live(e) { s.base } else { s.dim };
-        spans.push(span(format!(" {time:>0$}", slots.time), ts));
-        if slots.id > 0 {
-            spans.push(span(format!("  {:>1$}", e.id.to_string(), slots.id), s.dim));
-        }
-        let mut lines = vec![Line::from(spans)];
-        if let Some(cause) = cause {
-            lines.push(Line::from(vec![
-                span("   ", s.base),
-                span(fit(&cause, w.saturating_sub(3)), s.dim),
-            ]));
-        }
-        lines
-    }
-
-    /// Elapsed while it lives (`quiet` once its journal has been silent a while), the clock it
-    /// ended at once it is over.
-    fn when(&self, e: &Exec) -> String {
-        if let Some(q) = self.quiet(e) {
-            return format!("quiet {}", elapsed(q));
-        }
-        match e.status {
-            Status::Running if self.cut_off(e) => when::clock(&e.started_at),
-            Status::Running | Status::Parked => e
-                .started
-                .map_or_else(String::new, |t| elapsed(app::now() - t)),
-            _ => when::clock(e.ended_at.as_deref().unwrap_or(&e.started_at)),
-        }
     }
 
     /// Who asked and for what; the why chain folded behind Enter.
@@ -1364,15 +1170,9 @@ impl Tui {
             );
         }
         out.extend(
-            wrap(
-                &format!(
-                    "It waits until you answer · {id} · {}#{}",
-                    p.execution, p.seq
-                ),
-                w,
-            )
-            .into_iter()
-            .map(|l| Line::from(span(l, s.dim))),
+            wrap("It waits until you answer", w)
+                .into_iter()
+                .map(|l| Line::from(span(l, s.dim))),
         );
         out.push(Line::default());
         out.push(Line::from(span("why · how it came to this", s.dim)));
@@ -1782,12 +1582,9 @@ impl Tui {
                         pairs(&[("Enter", enter), ("←→", "answer"), ("↑↓", "move")])
                     }
                     Some(DeckKey::Proposal(p)) => self.proposal_keys(p),
-                    Some(DeckKey::Exec(id)) => {
+                    Some(row) => {
                         let mut out = pairs(&[("↑↓", "move")]);
-                        let e = self.snap.execs.iter().find(|e| e.id == id);
-                        if e.is_some_and(|e| {
-                            (self.live(e) || e.status == Status::Parked) && !self.stopping(e)
-                        }) {
+                        if self.can_stop(row) {
                             out.extend(pairs(&[("→", "stop it")]));
                         }
                         out.extend(pairs(&[("Enter", "read why")]));
@@ -2038,47 +1835,5 @@ fn verified(c: &Concept) -> String {
     match c.verified.last() {
         Some(v) => format!("verified {} {}", v.by, when::day(&v.at)),
         None => "unverified".into(),
-    }
-}
-
-/// Widths of the right-hand slots of an execution row: crew role, time, id. The id is dropped
-/// when the row is too narrow to spare it.
-struct Slots {
-    role: usize,
-    time: usize,
-    id: usize,
-}
-
-impl Slots {
-    fn new(tui: &Tui, w: usize) -> Slots {
-        let execs = &tui.snap.execs;
-        let role = execs
-            .iter()
-            .map(|e| width(&e.role))
-            .max()
-            .unwrap_or(0)
-            .min(12);
-        let time = execs
-            .iter()
-            .map(|e| width(&tui.when(e)))
-            .max()
-            .unwrap_or(0)
-            .max(5);
-        let id = execs
-            .iter()
-            .map(|e| width(&e.id.to_string()))
-            .max()
-            .unwrap_or(0);
-        let mut slots = Slots { role, time, id };
-        if w.saturating_sub(slots.fixed()) < 20 {
-            slots.id = 0;
-        }
-        slots
-    }
-
-    /// Columns taken by the gutter, glyph and slots; the rest is the work's.
-    fn fixed(&self) -> usize {
-        let id = if self.id > 0 { self.id + 2 } else { 0 };
-        3 + self.role + 2 + 1 + self.time + id
     }
 }

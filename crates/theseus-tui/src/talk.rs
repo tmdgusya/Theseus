@@ -320,13 +320,15 @@ pub(crate) fn report(conn: &Connection, task: i64) -> rusqlite::Result<Option<St
             |r| r.get(0),
         )
         .optional()?;
-    let stop = json(0, stop.flatten())?;
-    Ok(stop.and_then(|s| {
-        s.pointer("/value/report/summary")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .or_else(|| failure(&s))
-    }))
+    Ok(json(0, stop.flatten())?.as_ref().and_then(told))
+}
+
+/// What a run said when it ended, or what ended it.
+pub(crate) fn told(stop: &Value) -> Option<String> {
+    stop.pointer("/value/report/summary")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| failure(stop))
 }
 
 /// The runs of a reply: the first, and its retries down the model chain.

@@ -17,7 +17,7 @@ use rusqlite::{Connection, params};
 use theseus_ledger::{PetitionId, Ref, TaskId};
 
 use crate::Reply;
-use crate::app::{Choice, DeckKey, Prompt, Speaker, Tui, View};
+use crate::app::{Choice, Prompt, Speaker, Tui, View};
 use crate::connect::Typed;
 use crate::reader::{Cite, Petition, Snapshot, Task, collect, has_table, json};
 
@@ -338,10 +338,9 @@ impl Tui {
         self.answered.push(p);
         self.refresh();
         let woke = self.snap.petition(p).map(|q| q.execution);
-        if let Some(e) = woke
-            && self.snap.execs.iter().any(|x| x.id == e)
-        {
-            self.deck = Some(DeckKey::Exec(e));
+        let woke = woke.and_then(|e| self.snap.execs.iter().find(|x| x.id == e));
+        if let Some(e) = woke {
+            self.deck = Some(self.row_of(e));
         }
         true
     }

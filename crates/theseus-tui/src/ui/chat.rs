@@ -188,7 +188,7 @@ impl Tui {
             width: col.width.saturating_sub(4),
             ..area
         };
-        let greeting = self.greeting(usize::from(text.width), s);
+        let greeting = self.greeting(usize::from(text.width), area.height >= TALL, s);
         let said = greeting.len() as u16;
         let examples = self.examples();
         let shown = examples.len() as u16;
@@ -252,7 +252,7 @@ impl Tui {
     }
 
     /// What Theseus says first, and what waits or what can be said, wrapped to `w` columns.
-    fn greeting(&self, w: usize, s: Sty) -> Vec<Line<'static>> {
+    fn greeting(&self, w: usize, tall: bool, s: Sty) -> Vec<Line<'static>> {
         let hello = match &self.project {
             Some(name) => format!("I'm Theseus. What shall we work on in {name}?"),
             None => "I'm Theseus. What shall we work on?".to_owned(),
@@ -280,6 +280,10 @@ impl Tui {
         } else if self.no_model() {
             let text = "I need a model to think with. Press Enter to connect one.";
             out.extend(lines(text, s.base));
+            if tall && self.is_blank() {
+                let text = "Or tell me your first goal now: shaping it needs no model.";
+                out.extend(lines(text, s.dim));
+            }
         } else if let Some(why) = self.blocked() {
             out.extend(lines(&format!("✗ {why}"), s.red));
         } else if self.is_blank() {

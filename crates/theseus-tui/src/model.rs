@@ -147,7 +147,7 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
                 }
                 None => (
                     Node::Broken,
-                    Some(format!("{} (not in the Canon)", t.serves)),
+                    Some(format!("{} (not written down)", t.serves)),
                 ),
             },
         };
