@@ -1175,7 +1175,10 @@ impl Tui {
     /// Theseus added (Briefing.tla `AgreedIsTold`).
     fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
         let said = brief.said.iter();
-        let said = said.map(|q| format!("you said: “{}”", q.words));
+        let said = said.map(|q| match q.pasted {
+            true => format!("you said (pasted): “{}”", q.words),
+            false => format!("you said: “{}”", q.words),
+        });
         let added = brief.added.iter().map(|line| format!("I add: {line}"));
         for line in said.chain(added) {
             self.block(out, span("│", s.dim), &line, s.base, w, s);

@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 use theseus_canon::{ALL_WORK, Bundle, Way};
-use theseus_ledger::{KeptRule, Talk, TalkKind, TaskId};
+use theseus_ledger::{KeptRule, Talk, TalkKind, TaskId, is_own};
 
 use crate::bridge::Arg;
 use crate::quote;
@@ -83,6 +83,10 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
     }
     room(&others, &way)?;
     let mut note = Vec::new();
+    note.extend(quote.pasted.map(|p| match p == way.said {
+        true => "You pasted this.".to_owned(),
+        false => format!("You pasted “{p}”."),
+    }));
     note.extend(way.means.as_ref().map(|m| format!("I take it as: {m}")));
     note.extend(
         replaces
@@ -182,7 +186,7 @@ fn heard(call: &Call<'_>, talk: TaskId, words: &str) -> Result<quote::Quote, Str
         .into_iter()
         .filter_map(whole);
     Err(match messages.any(|text| quote::stands_in(&text, words)) {
-        true => "they pasted these words, so they count as read, not said. Ask them to say in words of their own that it is to hold, and quote those; what was pasted can go in `means`".into(),
+        true => "these words are only in a longer text they pasted, so they count as read, not said. Ask them to say by itself, in a sentence, what is to hold, and quote that; what was pasted can go in `means`".into(),
         false => {
             let near = quote::nearest(&spoken, words);
             let near = near.map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
@@ -212,13 +216,8 @@ fn read_in(call: &Call<'_>, talk: TaskId, way: &Way) -> Result<Option<&'static s
         .collect();
     let has = |text: &str| runs.iter().any(|run| quote::stands_in(text, run));
     for m in call.ledger.spoken(talk).map_err(e)? {
-        if call
-            .ledger
-            .pasted(m.message)
-            .map_err(e)?
-            .iter()
-            .any(|t| has(t))
-        {
+        let pasted = call.ledger.pasted(m.message).map_err(e)?;
+        if pasted.iter().any(|t| !is_own(t) && has(t)) {
             return Ok(Some("what you pasted"));
         }
     }

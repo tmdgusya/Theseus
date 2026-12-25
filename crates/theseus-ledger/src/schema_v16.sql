@@ -1,7 +1,8 @@
 -- Version 16: rules the user keeps.
 --
--- What of a message was pasted into the box and not typed. It counts as read, not said: nobody may
--- quote it as the user's own words. A message from before, or one said on the command line, has none.
+-- What of a message was pasted into the box and not typed. A long piece, or one with line breaks, is
+-- likely somebody else's text: it counts as read, and nobody may quote it as the user's own words
+-- (brief.rs, `is_own`). A message from before, or one said on the command line, has none.
 CREATE TABLE pasted (
   id      INTEGER PRIMARY KEY,
   message INTEGER NOT NULL REFERENCES talk (id),

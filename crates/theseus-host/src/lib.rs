@@ -9,15 +9,17 @@ pub mod bridge;
 mod effects;
 mod folder;
 pub mod keep;
+mod listing;
 mod policy;
 pub mod quote;
 mod registry;
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use theseus_canon::Canon;
 use theseus_ledger::{
     CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
@@ -43,12 +45,29 @@ pub const UNDER: &str = "THESEUS_UNDER";
 
 use registry::{Call, HostFn, Kind, lookup};
 
-/// What a journaled call produced. Stored in `journal.result` and replayed verbatim.
+/// What a journaled call produced. Stored in `journal.result` and replayed verbatim. A [`NOTE`] may
+/// be stored beside it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "Map<String, Value>")]
 pub enum CallResult {
     Ok(Value),
     Err(ScriptError),
+}
+
+/// The key in `journal.result` of what a call told the model beside its result.
+const NOTE: &str = "note";
+
+impl TryFrom<Map<String, Value>> for CallResult {
+    type Error = String;
+
+    fn try_from(mut stored: Map<String, Value>) -> Result<CallResult, String> {
+        if let Some(value) = stored.remove("ok") {
+            return Ok(CallResult::Ok(value));
+        }
+        let error = stored.remove("err").ok_or("neither `ok` nor `err`")?;
+        let error = serde_json::from_value(error).map_err(|e| e.to_string())?;
+        Ok(CallResult::Err(error))
+    }
 }
 
 impl CallResult {
@@ -325,7 +344,14 @@ impl Engine {
                 verdict.word()
             )
         });
-        run.console.splice(0..0, along);
+        let mut beside: Vec<String> = along.collect();
+        for call in self.ledger.journal(id)? {
+            let note = call.result.as_ref().and_then(|r| r[NOTE].as_str());
+            if let Some(note) = note.filter(|n| !beside.iter().any(|b| b == n)) {
+                beside.push(note.to_owned());
+            }
+        }
+        run.console.splice(0..0, beside);
         let finished = match stop {
             Some(Stop::Broken(e)) => return Err(e),
             Some(Stop::Parked { petition, question }) => {
@@ -830,17 +856,23 @@ impl Pass<'_> {
             stopped: self.stopped,
             dir: self.dir.as_deref(),
             background: self.background,
+            note: Cell::default(),
         };
         let result = match handler(&call, args) {
             Ok(v) => CallResult::Ok(v),
             Err(e) => CallResult::Err(e),
         };
+        let note = call.note.take();
         self.emit(Event::JournalEffect {
             execution: id,
             seq,
             result: result.clone(),
         });
-        self.ledger.commit_done(id, seq, &result.to_value())?;
+        let mut stored = result.to_value();
+        if let Some(note) = note {
+            stored[NOTE] = Value::String(note);
+        }
+        self.ledger.commit_done(id, seq, &stored)?;
         self.emit(Event::JournalOutcome {
             execution: id,
             seq,

@@ -96,6 +96,7 @@ fn orders(messages: &[Option<MessageId>], brief: &(Vec<usize>, Vec<usize>)) -> O
                 .map(|w| Quoted {
                     words: WORDS[*w].into(),
                     message: messages[*w].unwrap_or(MessageId(9_999)),
+                    pasted: false,
                 })
                 .collect(),
             added: brief.1.iter().map(|n| NOTES[*n].into()).collect(),

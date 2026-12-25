@@ -14,7 +14,8 @@ use theseus_crew::Failure;
 use theseus_host::bridge::OFFER;
 use theseus_host::canon::{ALL_WORK, Canon, ThreadEnd};
 use theseus_host::ledger::{
-    ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task, held,
+    ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task, TaskId,
+    held,
 };
 
 use crate::budget;
@@ -22,15 +23,35 @@ use crate::print::short_model;
 use crate::proposals;
 
 pub fn why(ledger: &Ledger, db: &Path, world: &Path, target: Ref) -> Result<String, Failure> {
-    let mut w = Why {
-        ledger,
-        db: db.to_path_buf(),
-        world: world.to_path_buf(),
-        canons: BTreeMap::new(),
-        seen: BTreeSet::new(),
-        out: String::new(),
-    };
+    let mut w = Why::new(ledger, db, world);
     w.reference(target, 0)?;
+    Ok(w.out)
+}
+
+/// The reason behind `task/N`: what was agreed about it, what it was held to, and its purpose; with
+/// its runs and their executions, to go on from.
+pub fn task(ledger: &Ledger, db: &Path, world: &Path, id: TaskId) -> Result<String, Failure> {
+    let gone = |_| Failure(format!("{id} does not exist in this ledger"));
+    let task = ledger.task(id).map_err(gone)?;
+    let mut w = Why::new(ledger, db, world);
+    let runs = ledger.runs_of(id).map_err(err)?;
+    let read = runs.last().and_then(|r| r.world.as_ref());
+    let world = read.map_or_else(|| world.to_path_buf(), PathBuf::from);
+    w.task(&task, 0, &world)?;
+    for run in &runs {
+        let calls = ledger.calls_of(run.id).map_err(err)?;
+        let calls: Vec<_> = calls.iter().map(ToString::to_string).collect();
+        let calls = match calls.is_empty() {
+            true => "nothing ran".to_owned(),
+            false => calls.join(", "),
+        };
+        w.field(
+            0,
+            "run",
+            format!("{} · {} · {} · {calls}", run.id, ended(run), run.role),
+        );
+    }
+    w.spend(0, SpendOf::Task(id), &id.to_string())?;
     Ok(w.out)
 }
 
@@ -51,6 +72,17 @@ fn err(e: impl std::fmt::Display) -> Failure {
 }
 
 impl Why<'_> {
+    fn new<'a>(ledger: &'a Ledger, db: &Path, world: &Path) -> Why<'a> {
+        Why {
+            ledger,
+            db: db.to_path_buf(),
+            world: world.to_path_buf(),
+            canons: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            out: String::new(),
+        }
+    }
+
     fn line(&mut self, depth: usize, text: impl AsRef<str>) {
         let pad = "  ".repeat(depth);
         for (i, l) in text.as_ref().lines().enumerate() {
@@ -458,6 +490,21 @@ impl Why<'_> {
                     }
                 ),
             );
+        }
+        let agreed = self.ledger.agreed(task.id).map_err(err)?;
+        for q in agreed.brief.said {
+            let by = if q.pasted { " (pasted)" } else { "" };
+            self.field(
+                depth,
+                "you said",
+                format!("“{}”{by} · {}", q.words, q.message),
+            );
+        }
+        for line in agreed.brief.added {
+            self.field(depth, "added", line);
+        }
+        for line in agreed.planned {
+            self.field(depth, "planned", line);
         }
         if !task.after.is_empty() {
             let mut deps = Vec::new();

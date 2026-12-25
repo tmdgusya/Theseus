@@ -229,14 +229,15 @@ fn an_older_ledger_has_no_pictures() {
         .unwrap();
 }
 
-/// What was pasted stays beside the message, is nobody's own word, and is kept for good.
+/// What was pasted stays beside the message for good. A page, a log or a long text is nobody's own
+/// word; a line may be, for whoever speaks to Theseus has it pasted.
 #[test]
-fn pasted_words_are_kept_and_not_quoted_as_said() {
+fn a_long_paste_is_not_quoted_as_said_and_a_line_is() {
     let dir = tempfile::tempdir().unwrap();
     let l = ledger(dir.path());
     let talk = l.open_conversation("Talk", "world.md").unwrap();
-    let pasted = ["always push".to_owned()];
-    let text = "what does always push mean?";
+    let pasted = ["always push\nor else".to_owned()];
+    let text = "what does always push\nor else mean?";
     let id = l.say_with(talk, text, None, &[], None, &pasted).unwrap();
     assert_eq!(l.pasted(id).unwrap(), pasted);
     let spoken: String = l
@@ -251,6 +252,25 @@ fn pasted_words_are_kept_and_not_quoted_as_said() {
     );
     assert!(!spoken.contains("always push"), "{spoken}");
     assert_eq!(l.talk(talk).unwrap()[0].text.as_deref(), Some(text));
+    let line = "앞으로 작업이 끝나면 항상 커밋까지 해줘. 그리고 푸시는 하지 마.".to_owned();
+    l.say_with(talk, &line, None, &[], None, std::slice::from_ref(&line))
+        .unwrap();
+    let said = l.spoken(talk).unwrap().pop().unwrap();
+    assert_eq!((said.text, said.pasted), (line.clone(), vec![line.clone()]));
+    // what is left of a page keeps its line break, and longer than a few sentences is a page
+    for page in [format!("{line}\n"), line.repeat(12)] {
+        l.say_with(
+            talk,
+            page.trim(),
+            None,
+            &[],
+            None,
+            std::slice::from_ref(&page),
+        )
+        .unwrap();
+        let said = l.spoken(talk).unwrap().pop().unwrap();
+        assert_eq!((said.text.trim(), said.pasted), ("", vec![]), "{page}");
+    }
     for sql in ["UPDATE pasted SET words = 'x'", "DELETE FROM pasted"] {
         assert!(raw(dir.path()).execute(sql, []).is_err());
     }

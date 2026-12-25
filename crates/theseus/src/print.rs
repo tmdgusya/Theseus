@@ -216,7 +216,8 @@ pub fn reply(
             .map_err(|e| theseus_crew::Failure(e.to_string()))?;
         out.push_str(&format!("\n◇ {} {:?}\n", task.id, task.title));
         for q in &agreed.brief.said {
-            out.push_str(&format!("  you said: “{}”\n", q.words));
+            let by = if q.pasted { " (pasted)" } else { "" };
+            out.push_str(&format!("  you said{by}: “{}”\n", q.words));
         }
         for line in &agreed.brief.added {
             out.push_str(&format!("  I add: {line}\n"));

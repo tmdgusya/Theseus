@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use theseus_host::ledger::{Ledger, OfferId, Ref};
+use theseus_host::ledger::{Ledger, OfferId, Ref, TaskId};
 
 use crate::config::Config;
 use crate::print::{inline, show, under};
@@ -94,6 +94,9 @@ fn trace(ledger: &Ledger, db: &Path, world: &Path, target: &str) -> Result<Strin
     }
     if let Some(id) = pictures::target(target) {
         return pictures::why(ledger, id).map_err(|e| e.to_string());
+    }
+    if let Some(task) = target.strip_prefix("task/").and_then(|n| n.parse().ok()) {
+        return why::task(ledger, db, world, TaskId(task)).map_err(|e| e.to_string());
     }
     // a card leads to the call that offered it
     let card = target.strip_prefix("offer/").and_then(|n| n.parse().ok());

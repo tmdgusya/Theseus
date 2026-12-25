@@ -16,15 +16,21 @@ pub struct Quote {
     pub words: String,
     /// The whole sentence it stands in.
     pub sentence: String,
+    /// What of that sentence they pasted, the longest piece of it.
+    pub pasted: Option<String>,
 }
 
 /// Where the sovereign said `said`; the latest message with it, for what they said last holds. Words
 /// that only nearly match count when a single passage of theirs does.
 pub fn find(spoken: &[Spoken], said: &str) -> Option<Quote> {
-    let quote = |m: &Spoken, (from, to): (usize, usize)| Quote {
-        message: m.message,
-        words: line(&m.text[from..to]),
-        sentence: line(sentence(&m.text, from, to)),
+    let quote = |m: &Spoken, (from, to): (usize, usize)| {
+        let sentence = sentence(&m.text, from, to);
+        Quote {
+            message: m.message,
+            words: line(&m.text[from..to]),
+            sentence: line(sentence),
+            pasted: pasted(m, sentence),
+        }
     };
     let exact = |m: &Spoken| place(&m.text, said).map(|at| quote(m, at));
     if let Some(found) = spoken.iter().rev().find_map(exact) {
@@ -184,7 +190,16 @@ fn joins(before: Option<char>, mark: char, after: Option<char>) -> bool {
     };
     let both = |is: fn(char) -> bool| is(before) && is(after);
     both(char::is_numeric) && !mark.is_whitespace()
-        || both(char::is_alphanumeric) && "'\u{2019}-_.".contains(mark)
+        || both(char::is_alphanumeric) && ("'-_.".contains(mark) || u32::from(mark) == CURLY)
+}
+
+/// The curly apostrophe. It and the signs of money are looked for by number: they are never printed
+/// from here, so no font has to have them.
+const CURLY: u32 = 0x2019;
+
+/// Signs of money besides the dollar's.
+fn money(c: char) -> bool {
+    matches!(u32::from(c), 0xa2..=0xa5 | 0x20a0..=0x20cf)
 }
 
 /// Scripts written without spaces between words. The passage goes out to the next space there.
@@ -198,7 +213,7 @@ fn numbers(text: &str, from: usize, to: usize) -> Vec<&str> {
     let (mut found, mut at) = (Vec::new(), from);
     while let Some(n) = text[at..to].find(char::is_numeric) {
         let digit = at + n;
-        let sign = |c: char| "-+$\u{20ac}\u{a3}\u{a5}\u{20a9}<>=~^#.".contains(c);
+        let sign = |c: char| "-+$<>=~^#.".contains(c) || money(c);
         let start = text[..digit].trim_end_matches(sign).len();
         let mut end = digit;
         while let Some(c) = text[end..].chars().next() {
@@ -365,6 +380,22 @@ fn sentence(text: &str, from: usize, to: usize) -> &str {
     &text[start..end]
 }
 
+/// What of `sentence`, a part of `m`, was pasted: the longest piece.
+fn pasted(m: &Spoken, sentence: &str) -> Option<String> {
+    let start = sentence.as_ptr() as usize - m.text.as_ptr() as usize;
+    let end = start + sentence.len();
+    let within = |piece: &String| {
+        let places = m.text.match_indices(piece.as_str());
+        let cut = |(at, _): (usize, &str)| (at.max(start), end.min(at + piece.len()));
+        let cuts = places.map(cut).filter(|(from, to)| from < to);
+        cuts.map(|(from, to)| line(&m.text[from..to])).max()
+    };
+    let pieces = m.pasted.iter().filter_map(within);
+    pieces
+        .filter(|p| !p.is_empty())
+        .max_by_key(|p| p.chars().count())
+}
+
 /// On one line.
 fn line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -378,6 +409,7 @@ mod tests {
         let message = |(n, text): (usize, &&str)| Spoken {
             message: MessageId(n as i64 + 1),
             text: (*text).to_owned(),
+            pasted: Vec::new(),
         };
         texts.iter().enumerate().map(message).collect()
     }
@@ -421,6 +453,18 @@ mod tests {
                 .0,
             2
         );
+    }
+
+    #[test]
+    fn a_quote_tells_what_of_its_sentence_was_pasted() {
+        let mut one = said(&["Hi. From now on run cargo fmt first. Bye"]);
+        one[0].pasted = vec!["cargo fmt".into(), "Bye".into()];
+        let pasted = |s: &[Spoken], q| find(s, q).unwrap().pasted;
+        assert_eq!(pasted(&one, "run cargo").as_deref(), Some("cargo fmt"));
+        assert_eq!(pasted(&one, "hi"), None);
+        // of a paste that goes on beyond the sentence, what is in it
+        one[0].pasted = vec!["first. Bye".into()];
+        assert_eq!(pasted(&one, "from now on").as_deref(), Some("first."));
     }
 
     #[test]
