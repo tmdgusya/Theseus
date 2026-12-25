@@ -33,6 +33,8 @@ const WAITS: &str = "It waits for your answer";
 
 /// Longest a quote gets.
 const QUOTE: usize = 160;
+/// The same on the page of a piece of work, which begins with it.
+const WHOLE: usize = 4_000;
 /// Most questions told; the records have the rest.
 const QUESTIONS: usize = 6;
 
@@ -91,13 +93,13 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
     if is_conversation(conn, task.id) {
         // a step of an answer: what was said is its whole beginning
         if let Some(e) = step {
-            asked(conn, e.id, &mut out);
+            asked(conn, e.id, QUOTE, &mut out);
             for title in offered_by(conn, e.id) {
                 out.push((WORK, format!("Theseus offered: “{}”", short(&title, QUOTE))));
             }
         }
     } else {
-        beginning(conn, task, &mut out);
+        beginning(conn, task, QUOTE, &mut out);
         questions(conn, task.id, &mut out);
         if let Some(at) = stopped(conn, task.id) {
             out.push((YOU, format!("You stopped it · {}", moment(&at))));
@@ -127,16 +129,24 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
     out
 }
 
-fn asked(conn: &Connection, exec: ExecutionId, out: &mut Vec<Told>) -> bool {
+fn asked(conn: &Connection, exec: ExecutionId, quote: usize, out: &mut Vec<Told>) -> bool {
     let said = reader::run_of(conn, exec).and_then(|(run, _)| talk::message_of(conn, run.id));
     if let Some((_, text)) = &said {
-        out.push((YOU, format!("You said: “{}”", short(text, QUOTE))));
+        out.push((YOU, format!("You said: “{}”", short(text, quote))));
     }
     said.is_some()
 }
 
-/// How the work came to be: from the words that asked for it down to `task`.
-fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
+/// How `task` came to be, with what was said about it whole.
+pub(crate) fn begun(conn: &Connection, task: &Task) -> Vec<Told> {
+    let mut out = Vec::new();
+    beginning(conn, task, WHOLE, &mut out);
+    out
+}
+
+/// How the work came to be: from the words that asked for it down to `task`. `quote`: the most
+/// characters of what was said.
+fn beginning(conn: &Connection, task: &Task, quote: usize, out: &mut Vec<Told>) {
     let mut line = vec![task.clone()];
     let mut offered = false;
     while let Some(parent) = line.last().and_then(|t| t.parent) {
@@ -153,7 +163,7 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     let first = line.pop().unwrap_or_else(|| task.clone());
     let title = short(&first.title, QUOTE);
     let by = creator(conn, first.id);
-    let said = by.is_some_and(|(exec, _)| asked(conn, exec, out));
+    let said = by.is_some_and(|(exec, _)| asked(conn, exec, quote, out));
     if let Some(of) = tries(conn, first.id) {
         let ended = reader::task(conn, of).map_or_else(String::new, |t| match stopped(conn, of) {
             Some(_) => ", which you had stopped".into(),
@@ -226,7 +236,7 @@ fn first_goal(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
         return;
     };
     if let Some((id, exec)) = picked(conn, task) {
-        asked(conn, exec, out);
+        asked(conn, exec, QUOTE, out);
         let goal = short(&g.goal, QUOTE);
         out.push((
             THESEUS,

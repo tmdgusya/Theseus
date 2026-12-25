@@ -253,6 +253,9 @@ impl Tui {
     /// The keys of the page being read, if one is.
     pub(super) fn sheet_keys(&self) -> Option<Vec<(String, String)>> {
         let sheet = self.sheet()?;
+        if let Page::Work(task) = sheet.page {
+            return Some(self.session_keys(task));
+        }
         let longer = sheet.rows > sheet.height;
         let mut out = pairs(&[("Esc", "back")]);
         out.extend(match &sheet.page {
@@ -284,6 +287,8 @@ impl Tui {
         let mark = self.at(s);
         let Some(sheet) = self.sheet() else { return };
         let (head, rows) = match &sheet.page {
+            // it is drawn in `ui/session.rs`
+            Page::Work(_) => return,
             Page::Concept(id) => self.concept_page(id, w, s),
             Page::History { id, commits, at } => {
                 let c = self.bundle.read(id.as_str());

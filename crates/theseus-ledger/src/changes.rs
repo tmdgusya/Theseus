@@ -286,6 +286,9 @@ const EXECUTIONS: &str = "WITH RECURSIVE part (id) AS (
     done (id) AS (SELECT c.execution_id FROM run_calls c JOIN runs r ON r.id = c.run_id
       WHERE r.task_id IN (SELECT id FROM part))";
 
+/// One execution alone.
+const ALONE: &str = "WITH done (id) AS (SELECT ?1)";
+
 /// One recorded call, as the journal says it went.
 struct Step {
     path: String,
@@ -300,10 +303,19 @@ struct Step {
 /// [`Ledger::changes_of`], for a reader of its own. On an older ledger nothing was kept, and only
 /// how many calls there were is told.
 pub fn changes_of(conn: &Connection, task: TaskId) -> Result<Changes> {
+    changes(conn, EXECUTIONS, task.0)
+}
+
+/// What one execution changed.
+pub fn changes_in(conn: &Connection, id: ExecutionId) -> Result<Changes> {
+    changes(conn, ALONE, id.0)
+}
+
+fn changes(conn: &Connection, those: &str, of: i64) -> Result<Changes> {
     let mut out = Changes::default();
     let kept = has_table(conn, "file_changes")?;
     let count = |sql: &str| -> Result<usize> {
-        let n: i64 = conn.query_row(&format!("{EXECUTIONS} {sql}"), [task.0], |r| r.get(0))?;
+        let n: i64 = conn.query_row(&format!("{those} {sql}"), [of], |r| r.get(0))?;
         Ok(n.max(0) as usize)
     };
     let without = |table: &str| match kept {
@@ -328,13 +340,13 @@ pub fn changes_of(conn: &Connection, task: TaskId) -> Result<Changes> {
         return Ok(out);
     }
     let mut stmt = conn.prepare(&format!(
-        "{EXECUTIONS} SELECT c.path, c.new, a.text, b.text, c.became_hash, c.left_out, j.state = 'done',
+        "{those} SELECT c.path, c.new, a.text, b.text, c.became_hash, c.left_out, j.state = 'done',
            json_extract(j.result, '$.err.name')
          FROM file_changes c JOIN journal j ON j.execution_id = c.execution_id AND j.seq = c.seq
          LEFT JOIN texts a ON a.hash = c.was LEFT JOIN texts b ON b.hash = c.became
          WHERE c.execution_id IN (SELECT id FROM done) ORDER BY c.id"
     ))?;
-    let rows = stmt.query_map([task.0], |r| {
+    let rows = stmt.query_map([of], |r| {
         let left_out: Option<String> = r.get(5)?;
         let step = Step {
             path: r.get(0)?,
@@ -379,10 +391,10 @@ pub fn changes_of(conn: &Connection, task: TaskId) -> Result<Changes> {
     )?;
     let gone = if looks_for_gone { "gone" } else { "NULL" };
     let mut stmt = conn.prepare(&format!(
-        "{EXECUTIONS} SELECT files, {gone}, more, cut FROM command_looks
+        "{those} SELECT files, {gone}, more, cut FROM command_looks
          WHERE execution_id IN (SELECT id FROM done) ORDER BY execution_id, seq"
     ))?;
-    let rows = stmt.query_map([task.0], |r| {
+    let rows = stmt.query_map([of], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, Option<String>>(1)?,

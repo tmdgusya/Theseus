@@ -33,6 +33,7 @@ use crate::questions::Held;
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
 use crate::roster::{Alias, Filter, Model, Provider, Roster};
 use crate::sea::Sea;
+use crate::session::Session;
 use crate::sheet::{self, Sheets};
 use crate::talk::{Offer, What};
 use crate::{Bridge, Reply, Speaking, TuiOptions, entry, is_command, why};
@@ -430,6 +431,8 @@ pub struct Tui {
     pub(crate) git: Git,
     /// The pages open over a view.
     pub(crate) sheets: Sheets,
+    /// The pieces of work among the open pages.
+    pub(crate) sessions: BTreeMap<TaskId, Session>,
 
     /// When the thread began to run from the ship to the box. `None`: it is there.
     pub(crate) opening: Option<(Instant, Duration)>,
@@ -534,6 +537,7 @@ impl Tui {
             world_print: fingerprint(&opts.world),
             git: Git::new(opts.world.clone()),
             sheets: Sheets::default(),
+            sessions: BTreeMap::new(),
             world_root: opts.world,
             bundle,
             world_error: None,
@@ -886,6 +890,7 @@ impl Tui {
             if let Some(conn) = self.reader.conn() {
                 self.changed.read(conn, &self.snap.talk);
             }
+            self.read_on();
             if let Some(group) = tail {
                 self.follow(&group);
             }
@@ -2410,12 +2415,13 @@ impl Tui {
         let j = match k.code {
             KeyCode::Up => i.saturating_sub(1),
             KeyCode::Down => (i + 1).min(rows.len() - 1),
-            KeyCode::PageDown => {
+            KeyCode::PageDown | KeyCode::Enter => {
                 self.thread = Some(rows[i].node.clone());
                 match &rows[i].node {
                     Node::Goal(id) => self.read_concept(id.clone()),
+                    Node::Task(id) if !self.snap.talks.contains(id) => self.open_work(*id),
                     Node::Task(id) => self.read_why(Cite::Task(*id)),
-                    _ => {}
+                    Node::Broken => {}
                 }
                 return;
             }
@@ -2479,6 +2485,7 @@ impl Tui {
             (KeyCode::Up, _) => self.deck_to(rows[i.saturating_sub(1)]),
             (KeyCode::Down, _) => self.deck_to(rows[(i + 1).min(rows.len() - 1)]),
             (code, DeckKey::Proposal(p)) => self.proposal_key(p, code),
+            (KeyCode::PageDown | KeyCode::Enter, DeckKey::Work(task)) => self.open_work(task),
             (KeyCode::PageDown | KeyCode::Enter, row) => {
                 if let Some(cite) = self.cite_of(row) {
                     self.read_why(cite);

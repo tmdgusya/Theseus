@@ -69,6 +69,8 @@ pub(crate) enum Page {
     },
     /// Why a record is there: its story, then the records behind it.
     Why(Cite),
+    /// A piece of work, as it goes (`session.rs`).
+    Work(TaskId),
     /// The files that work changed.
     Changes { task: TaskId, seen: Seen },
     /// Where a plank came from.
@@ -91,6 +93,17 @@ pub(crate) struct Sheets {
     pages: Vec<Sheet>,
     /// They were opened from the talk by a choice there, so closing the last goes back to it.
     from_talk: bool,
+}
+
+impl Sheets {
+    /// The pieces of work among the open pages.
+    pub(crate) fn open_work(&self) -> Vec<TaskId> {
+        let work = |s: &Sheet| match s.page {
+            Page::Work(task) => Some(task),
+            _ => None,
+        };
+        self.pages.iter().filter_map(work).collect()
+    }
 }
 
 impl Tui {
@@ -177,6 +190,12 @@ impl Tui {
     /// The keys of the page being read. `false`: there is none, and the key is the view's.
     pub(crate) fn sheet_key(&mut self, k: KeyEvent) -> bool {
         let view = self.view;
+        if let Some(task) = self.work_open() {
+            if !self.session_key(task, k) {
+                self.back();
+            }
+            return true;
+        }
         let Some(sheet) = self.sheet_mut() else {
             return false;
         };
@@ -210,10 +229,7 @@ impl Tui {
             KeyCode::Home => 0,
             KeyCode::End => last,
             KeyCode::Esc | KeyCode::Left => {
-                self.sheets.pages.pop();
-                if self.sheets.pages.is_empty() && std::mem::take(&mut self.sheets.from_talk) {
-                    self.go(View::Chat);
-                }
+                self.back();
                 return true;
             }
             KeyCode::Enter | KeyCode::Right => {
@@ -231,6 +247,14 @@ impl Tui {
         };
         sheet.top = to.min(last);
         true
+    }
+
+    /// Closes the page on top; from the last one of those the talk opened, back to it.
+    fn back(&mut self) {
+        self.sheets.pages.pop();
+        if self.sheets.pages.is_empty() && std::mem::take(&mut self.sheets.from_talk) {
+            self.go(View::Chat);
+        }
     }
 
     /// `/read`, `/history` and `/changes`, typed on the view `from`; `None` when `line` is none.

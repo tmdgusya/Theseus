@@ -63,8 +63,14 @@ impl Changed {
     }
 }
 
+/// What stands under the result of `task`, read now.
+pub(crate) fn brief(conn: &Connection, task: TaskId) -> Option<Brief> {
+    let changes = changes_of(conn, task).ok()?;
+    (!changes.is_empty()).then(|| in_brief(&changes))
+}
+
 /// Grows with what is on record about the files of `task` and its parts.
-fn mark(conn: &Connection, task: TaskId) -> rusqlite::Result<i64> {
+pub(crate) fn mark(conn: &Connection, task: TaskId) -> rusqlite::Result<i64> {
     if !has_table(conn, "file_changes")? {
         return Ok(0);
     }
@@ -133,6 +139,11 @@ fn note(f: &FileChange) -> String {
         out.push("cut off while writing, so it may not be there".to_owned());
     }
     out.join(" · ")
+}
+
+/// A file, and how much of it changed.
+pub(crate) fn named(f: &FileChange) -> (String, String) {
+    (f.path.clone(), note(f))
 }
 
 /// Every name there is, a deleted file marked.
@@ -289,6 +300,10 @@ fn folder(conn: &Connection, task: TaskId) -> Option<PathBuf> {
     dir.flatten().map(PathBuf::from).filter(|d| d.is_dir())
 }
 
+/// What is said where there is no such page.
+pub(crate) const NOTHING: &str = "No change to a file is on record for it. Files that git is told to \
+                                  leave out are not looked at.";
+
 impl Tui {
     /// `/changes task/N`; alone, of the work that ended last in the talk.
     pub(crate) fn open_changes(&mut self, arg: &str) -> Reply {
@@ -313,17 +328,21 @@ impl Tui {
             }
             task
         };
+        let Some(page) = self.changes_page(task)? else {
+            return Ok(NOTHING.into());
+        };
+        self.close_pages();
+        self.show_task(task)?;
+        self.open_page(page);
+        Ok(String::new())
+    }
+
+    /// The page of what `task` changed. `None`: nothing is on record.
+    pub(crate) fn changes_page(&self, task: TaskId) -> Result<Option<Page>, String> {
         let conn = self.reader.conn().ok_or("nothing is on record yet")?;
         let changes = changes_of(conn, task).map_err(|e| e.to_string())?;
         let seen = page(&changes, folder(conn, task).as_ref());
-        if seen.files.is_empty() && seen.unseen.is_empty() {
-            let line = "No change to a file is on record for it. Files that git is told to leave out \
-                        are not looked at.";
-            return Ok(line.into());
-        }
-        self.close_pages();
-        self.show_task(task)?;
-        self.open_page(Page::Changes { task, seen });
-        Ok(String::new())
+        let empty = seen.files.is_empty() && seen.unseen.is_empty();
+        Ok((!empty).then_some(Page::Changes { task, seen }))
     }
 }

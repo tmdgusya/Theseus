@@ -198,6 +198,19 @@ impl Tui {
         }
     }
 
+    /// How the work `task` stands, in a word or two.
+    pub(super) fn word_of(&self, task: TaskId) -> String {
+        let pieces = self.pieces();
+        let alone = Piece {
+            key: DeckKey::Work(task),
+            runs: Vec::new(),
+            steps: Vec::new(),
+            made: "",
+        };
+        let own = pieces.iter().find(|p| p.key == DeckKey::Work(task));
+        self.stand_of(own.unwrap_or(&alone)).word.to_owned()
+    }
+
     fn step_stand(&self, e: &Exec) -> Shown {
         let failed = !self.was_stopped(e) && matches!(e.status, Status::Failed | Status::Diverged);
         let (stand, glyph, word) = match e.status {
@@ -419,7 +432,7 @@ impl Tui {
 }
 
 /// `14:02` today, `Dec 19` before that.
-fn stamp(at: &str) -> String {
+pub(super) fn stamp(at: &str) -> String {
     let day = when::day(at);
     if day == when::today() {
         when::clock(at)

@@ -4503,7 +4503,7 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
     h.press(KeyCode::Esc);
     let s = h.screen();
     assert!(hangs(&s).contains("Every open issue"), "{s}");
-    h.press(KeyCode::PageDown);
+    h.submit(&format!("/why {task}"));
 
     talk.l.decide_offer(task, false).unwrap();
     talk.l.decide_offer(task, true).unwrap();
@@ -4572,7 +4572,6 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
     assert!(s.contains("asked    talk/1 “What needs work?”"), "{s}");
     assert!(s.contains("started  talk/3 · "), "{s}");
     h.press(KeyCode::Esc);
-    assert!(h.screen().contains("PgDn read why"));
 
     // one step of it tells the same story, and what the step did; planks and calls come last
     h.submit(&format!("/why {step}"));
@@ -4584,10 +4583,6 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
     assert!(row_of(&s, "outcome") < row_of(&s, "planks"), "{s}");
     // and the page scrolls to its end on a small screen, where the pane beside the Deck is cut
     h.term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    h.press(KeyCode::Esc);
-    let s = h.screen();
-    assert!(s.contains("PgDn reads all"), "{s}");
-    h.press(KeyCode::PageDown);
     assert!(!h.screen().contains("Vision Theseus"));
     h.press(KeyCode::End);
     assert!(h.screen().contains("Vision Theseus"), "{}", h.screen());
@@ -6108,4 +6103,190 @@ fn a_world_whose_page_says_nothing_is_no_project_without_a_goal() {
         s.contains("bring it back from git") && !s.contains("first goal"),
         "{s}"
     );
+}
+
+// ── opened work ─────────────────────────────────────────────────────────────────
+
+/// A call as the engine writes it: what it was asked stands in the journal as a hash.
+fn call(l: &Ledger, id: ExecutionId, seq: u32, name: &str, args: &[serde_json::Value]) {
+    let key = CallKey {
+        name: name.into(),
+        args_hash: theseus_ledger::args_hash(args),
+    };
+    l.commit_intent(id, seq, &key, Grade::Safe).unwrap();
+}
+
+fn step(talk: &Talk, crew: RunId, call: &str, code: &str) -> ExecutionId {
+    let new = NewExecution {
+        code: code.into(),
+        ..script()
+    };
+    talk.l.create_call_execution(crew, call, &new).unwrap()
+}
+
+/// Work with a crew whose first steps are done.
+fn worked(h: &Harness) -> (Talk, TaskId, RunId) {
+    use serde_json::json;
+    let (talk, task, crew) = under_way(h);
+    talk.turn(crew, "I read the notes first.");
+    let code = "for (const f of await fs.list('*.md')) await fs.read(f);\n\
+                await sh('make test', { timeout: 9_000 });";
+    let id = step(&talk, crew, "s2", code);
+    call(&talk.l, id, 1, "fs.list", &[json!("*.md")]);
+    let found = json!({ "ok": ["a.md", "b.md"] });
+    talk.l.commit_done(id, 1, &found).unwrap();
+    for (seq, name) in [(2, "a.md"), (3, "b.md")] {
+        call(&talk.l, id, seq, "fs.read", &[json!(name)]);
+        talk.l.commit_done(id, seq, &json!({ "ok": "x" })).unwrap();
+    }
+    let args = [json!("make test"), json!({ "timeout": 9000 })];
+    call(&talk.l, id, 4, "sh", &args);
+    let came = json!({ "ok": { "code": 2, "stdout": "one\ntwo tests failed\n", "stderr": "", "timedOut": false } });
+    talk.l.commit_done(id, 4, &came).unwrap();
+    talk.l
+        .finish(
+            id,
+            theseus_ledger::Status::Done,
+            &json!({ "completion": { "return": 1 } }),
+        )
+        .unwrap();
+    (talk, task, crew)
+}
+
+/// The cursor is on the row of `title`, whatever the header says.
+fn on_row(buf: &Buffer, title: &str) -> bool {
+    let rows = text(buf);
+    let mut rows = rows.lines().enumerate().skip(4);
+    rows.any(|(y, row)| {
+        let raised = |x| buf[(x, y as u16)].bg != buf[(0, 0)].bg;
+        row.contains(title) && (8..20).all(raised)
+    })
+}
+
+/// The row of `title` in Work, opened.
+fn open_row(h: &mut Harness, title: &str) {
+    h.go(View::Deck);
+    for _ in 0..40 {
+        h.press(KeyCode::Up);
+    }
+    for _ in 0..40 {
+        if on_row(&h.draw(), title) {
+            return h.press(KeyCode::Enter);
+        }
+        h.press(KeyCode::Down);
+    }
+    panic!("{title} is not in Work:\n{}", h.screen());
+}
+
+#[test]
+fn work_opens_as_a_session_that_says_what_was_asked_and_done() {
+    let mut h = at_ease(100, 40);
+    let (_talk, task, _) = worked(&h);
+    let _aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    for said in [
+        "You said: “Sort my notes”",
+        "You started it",
+        "I read the notes first.",
+        "▸ looked through the files, read a.md, b.md, ran make test: ended with 2",
+        " Stop it ",
+        " Why ",
+        "working",
+    ] {
+        assert!(s.contains(said), "{said}: {s}");
+    }
+    for id in ["task/", "exec/", "run/"] {
+        assert!(!s.contains(id), "{id}: {s}");
+    }
+    assert!(!s.contains("two tests failed"), "{s}");
+
+    // ↑ goes to the step, Enter shows all of it, and folds it again
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("$ make test") && s.contains("two tests failed"),
+        "{s}"
+    );
+    h.press(KeyCode::Enter);
+    assert!(!h.screen().contains("two tests failed"));
+
+    // Esc goes back to the same row
+    h.press(KeyCode::Esc);
+    let buf = h.draw();
+    assert!(!text(&buf).contains("I read the notes first."));
+    assert!(on_row(&buf, "Sort the notes"), "{}", text(&buf));
+}
+
+#[test]
+fn opened_work_goes_on_live_and_ends_with_its_result() {
+    use serde_json::json;
+    let mut h = at_ease(100, 40);
+    let (talk, task, crew) = worked(&h);
+    let aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let id = step(&talk, crew, "s3", "await sh('make book')");
+    call(&talk.l, id, 1, "sh", &[json!("make book")]);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Running make book"), "{s}");
+
+    let came = json!({ "ok": { "code": 0, "stdout": "", "stderr": "", "timedOut": false } });
+    talk.l.commit_done(id, 1, &came).unwrap();
+    talk.l
+        .finish(
+            id,
+            theseus_ledger::Status::Done,
+            &json!({ "completion": { "return": 1 } }),
+        )
+        .unwrap();
+    talk.turn(crew, "The book is built.");
+    concluded(&talk, task, crew);
+    drop(aboard);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("ran make book") && !s.contains("Running"), "{s}");
+    assert!(
+        s.contains("The book is built.") && s.contains("All sorted"),
+        "{s}"
+    );
+    assert!(s.contains("done ") && !s.contains(" Stop it "), "{s}");
+}
+
+#[test]
+fn a_session_of_thousands_of_steps_reads_older_ones_as_one_scrolls() {
+    let mut h = at_ease(100, 30);
+    let (talk, _, crew) = under_way(&h);
+    for n in 0..3000 {
+        talk.turn(crew, &format!("word number {n}."));
+    }
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    assert!(
+        s.contains("word number 2999.") && !s.contains("word number 1."),
+        "{s}"
+    );
+    let mut seen = 3000;
+    for _ in 0..1000 {
+        let s = h.screen();
+        let on: Vec<u32> = s
+            .split("word number ")
+            .skip(1)
+            .filter_map(|w| w.split('.').next()?.parse().ok())
+            .collect();
+        // nothing is jumped over
+        if let (Some(first), Some(last)) = (on.first(), on.last()) {
+            assert!(*last + 1 >= seen, "{last} after {seen}: {s}");
+            seen = *first;
+        }
+        if s.contains("You said: “Sort my notes”") {
+            return;
+        }
+        h.press(KeyCode::PageUp);
+    }
+    panic!("the beginning never came:\n{}", h.screen());
 }
