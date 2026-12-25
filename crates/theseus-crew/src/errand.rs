@@ -6,16 +6,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use theseus_host::ledger::ModeChangeId;
 use tokio::sync::Notify;
 
-/// Who sends the dispatcher out. The last of these outweighs the others. Whoever it is, what the
+/// What the dispatcher is sent out for. The last of these outweighs the others. Whoever it is, what the
 /// sovereign picked goes out (`Dispatch.tla` `MayDecide`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Sender {
-    /// The sovereign's pick of some parts: those and no others.
+    /// The sovereign's pick of some parts, or their answer about one Task: those and no others.
     Picks,
     /// Yolo, by itself: nothing starts once it is left.
     Order(ModeChangeId),
-    /// The sovereign, with `/dispatch` or by answering what a Task waited for; also in an earlier
-    /// process that did not get to its end.
+    /// The sovereign, who said to send whatever is ready, with `/dispatch`; also in an earlier
+    /// process that did not get to its end. Only the ledger can say that it was so there
+    /// ([`theseus_host::ledger::Ledger::word_holds`]): a crew that was cut off may have been sent
+    /// for a pick, an answer or an order.
     Word,
 }
 
@@ -61,9 +63,11 @@ impl Errand {
         self.0.more.notify_one();
     }
 
-    /// Takes back what was asked for and not looked at yet.
+    /// Takes back what was asked for and not looked at yet, and whoever asked: what is asked for
+    /// from now on is all it is out for.
     pub fn forget(&self) {
         let mut state = self.state();
+        state.sender = Sender::Picks;
         state.seen = state.asked;
     }
 
@@ -110,8 +114,9 @@ mod tests {
         assert_eq!(errand.sender(), Sender::Word);
         errand.saw(errand.asked());
         assert!(!errand.waits());
-        errand.ask(Sender::Picks);
         errand.forget();
         assert!(!errand.waits());
+        errand.ask(Sender::Picks);
+        assert_eq!(errand.sender(), Sender::Picks, "the word is over");
     }
 }

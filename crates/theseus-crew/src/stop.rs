@@ -149,6 +149,63 @@ pub async fn stop(
     Ok(out)
 }
 
+/// Everything that is under way, in whatever process or in none: a crew is at it, or it waits for a
+/// seat, for a model, or for the sovereign's answer (`Dispatch.tla` `UnderWay`). Not conversations,
+/// and not the dreams.
+pub fn everything(ledger: &Ledger) -> Result<Vec<TaskId>, Failure> {
+    let idle = ledger.started_idle().map_err(fail)?;
+    let mut out = Vec::new();
+    for t in ledger.tasks(TaskStatus::Active).map_err(fail)? {
+        if ledger.is_conversation(t.id).map_err(fail)? || ledger.is_stopped(t.id).map_err(fail)? {
+            continue;
+        }
+        let left = match ledger.runs_of(t.id).map_err(fail)?.last() {
+            None => idle.contains(&t.id) || not_begun(ledger, t.id)?,
+            Some(run) => run.origin == Origin::Waking && work_left(ledger, &t)?,
+        };
+        if left {
+            out.push(t.id);
+        }
+    }
+    Ok(out)
+}
+
+/// The sovereign stops everything: nothing goes on until they say so (`Dispatch.tla` `StopAll`).
+/// Returns the Tasks it stopped, without the parts that went with one of them.
+pub async fn stop_all(
+    setup: &Setup,
+    world: &Path,
+    autonomy: Autonomy,
+) -> Result<Vec<TaskId>, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let mut stopped = ledger.stop_all(&everything(&ledger)?).map_err(fail)?;
+    // a dispatcher that looked before that was written may have sent out one more
+    for late in everything(&ledger)? {
+        if ledger.stop_task(late).map_err(fail)? {
+            stopped.push(late);
+        }
+    }
+    for task in &stopped {
+        setup.emit(CrewEvent::Stop { task: *task });
+    }
+    let mut parts = Vec::new();
+    for task in &stopped {
+        // it came home by itself meanwhile, or was seen to its end with the work it is part of
+        let over = || work_left(&ledger, &ledger.task(*task).map_err(fail)?).map(|left| !left);
+        if over()? {
+            continue;
+        }
+        let done = match stop(setup, world, autonomy, *task).await {
+            Err(_) if over()? => continue,
+            done => done?,
+        };
+        let all = done.returning.into_iter().chain(done.ended);
+        parts.extend(all.filter(|t| t != task));
+    }
+    stopped.retain(|t| !parts.contains(t));
+    Ok(stopped)
+}
+
 /// Ends what is left open of a stopped Task, and settles it.
 async fn end(setup: &Setup, ledger: &Ledger, aboard: &Aboard) -> Result<(), Failure> {
     sail_aboard(setup, aboard, None).await?;

@@ -163,10 +163,7 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
     );
     helm.submit("/task Sort the notes").unwrap();
     quiet(&helm);
-    assert_eq!(
-        helm.submit("/stop all").unwrap(),
-        "No work is under way here."
-    );
+    assert_eq!(helm.submit("/stop all").unwrap(), "No work is under way.");
     helm.submit("/dispatch").unwrap();
     let pids = || -> Vec<PathBuf> {
         std::fs::read_dir(d)
@@ -180,7 +177,7 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
     let said = helm.submit("/stop all").unwrap();
     assert_eq!(
         said,
-        "Stopping “Shelf one” and “Shelf two”. What was done so far stays."
+        "Stopping “Shelf one” and “Shelf two”. What was done so far stays. “Shelf three” had not started: it waits until you start it."
     );
     news(&mut helm).unwrap();
     quiet(&helm);
@@ -524,7 +521,11 @@ fn what_is_stopped_from_a_card_stays_stopped_in_yolo() {
     assert!(gone(&d.join("pid")));
     assert_eq!(status(d, 2), TaskStatus::Failed);
     assert_eq!(helm.moot("/stop task/2").unwrap(), "it is stopped already");
-    assert_eq!(helm.moot("/stop all").unwrap(), "no work is under way");
+    assert_eq!(
+        helm.moot("/stop all"),
+        None,
+        "yolo would start what is offered next"
+    );
     assert_eq!(helm.moot("/resume").unwrap(), "nothing was cut off");
 
     // whatever wakes yolo or a dispatcher now finds nothing to start
@@ -759,6 +760,7 @@ fn cut_off_dispatch(d: &Path, by: Option<theseus_host::ledger::ModeChangeId>) {
             gate: None,
             standing: by,
             pick: None,
+            word: by.is_none().then_some(0),
         })
         .unwrap();
         if task.0 < 4 {

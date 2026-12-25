@@ -97,7 +97,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/stop", "Stop the answer Theseus is giving"),
     ("/stop ", "Stop a task that is at work, such as task/4"),
-    ("/stop all", "Stop all work under way here"),
+    (
+        "/stop all",
+        "Stop all work: nothing goes on until you say so",
+    ),
     ("/resume", "Go on with work that was cut off"),
     (
         "/again ",
@@ -1099,6 +1102,7 @@ impl Voyage {
                     Flight::Ashore => Errand::new(sender),
                 };
                 let mode = ctx.orders.autonomy.clone();
+                let halts = ctx.setup.fleet.halts();
                 let options = DispatchOptions {
                     max: ctx.orders.max,
                     autonomy: Arc::new(move || mode.level()),
@@ -1107,7 +1111,8 @@ impl Voyage {
                 };
                 let mut tally =
                     block_on(theseus_crew::dispatch(&ctx.setup, &options))?.map_err(text)?;
-                if !tally.ashore.is_empty() {
+                // unless everything was stopped meanwhile
+                if !tally.ashore.is_empty() && ctx.setup.fleet.halts() == halts {
                     ctx.keep_back(Voyage::Dispatch(errand.sender()));
                 }
                 // said when it was found
@@ -1143,18 +1148,22 @@ fn offered(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
 /// What `theseus resume` would do for `asked`, whose petition was just answered: sail on the
 /// Task of its run, or run it again if it belongs to no run. A Task the dispatcher sent out, and
 /// a gate it asked through, go back to the dispatcher: it owns them, and one owner sails a Task.
+/// An answer speaks for that Task alone, unless the dispatcher was out for whatever is ready.
 fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
+    let back = |d| {
+        let word = ledger.word_holds(&d).map_err(text)?;
+        let sender = if word { Sender::Word } else { Sender::Picks };
+        Ok(Voyage::Dispatch(sender))
+    };
     if let Some(run) = ledger.run_of(asked).map_err(text)? {
         let task = ledger.run(run).map_err(text)?.task;
-        let dispatched = !ledger.dispatches(task).map_err(text)?.is_empty();
-        return Ok(if dispatched {
-            Voyage::Dispatch(Sender::Word)
-        } else {
-            Voyage::Sail(task)
-        });
+        return match ledger.dispatches(task).map_err(text)?.pop() {
+            Some(dispatched) => back(dispatched),
+            None => Ok(Voyage::Sail(task)),
+        };
     }
-    if ledger.dispatch_by_gate(asked).map_err(text)?.is_some() {
-        return Ok(Voyage::Dispatch(Sender::Word));
+    if let Some(gate) = ledger.dispatch_by_gate(asked).map_err(text)? {
+        return back(gate);
     }
     Ok(Voyage::Rerun(asked))
 }

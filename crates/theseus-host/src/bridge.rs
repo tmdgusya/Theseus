@@ -571,8 +571,8 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/stop all",
         button: "Stop all",
-        says: "Stop all work under way",
-        note: "What was done so far stays. It cannot go on later, only start again. If yolo is on, it ends too, or the next work would start by itself.",
+        says: "Stop all work, also what waits for an answer",
+        note: "Nothing goes on until you say so. What was done so far stays. Work that had begun cannot go on later, only start again; the rest waits for you to start it. If yolo is on, it ends too.",
         look: false,
     },
     Action {

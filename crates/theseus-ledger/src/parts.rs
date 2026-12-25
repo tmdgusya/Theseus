@@ -8,15 +8,16 @@ use crate::proposals::has_table;
 use crate::{Autonomy, Error, Ledger, Part, PartPick, PickId, Result, TaskId};
 
 /// Pick `p`, of work `w`, covers Task `t`: by name, or by the promise that the work starts what it
-/// plans. That holds once its crew is back and reported that it is done.
-const COVERS: &str = "(p.part = t.id OR (p.part IS NULL AND t.parent = w.id AND t.serves = w.serves
+/// plans. The promise holds once its crew is back and reported that it is done, and either of them
+/// until the sovereign stops everything.
+const COVERS: &str = "p.after_stop = (SELECT id FROM last_all_stop) AND (p.part = t.id OR (p.part IS NULL AND t.parent = w.id AND t.serves = w.serves
     AND (SELECT status = 'ended' AND stop ->> '$.value.report.status' = 'done' FROM runs
          WHERE task_id = w.id ORDER BY id DESC LIMIT 1)))";
 
 /// The parts of started work that nobody has decided and no card has named, oldest first.
-/// Nothing on a ledger older than such picks.
+/// Nothing on a ledger older than what is asked here.
 pub fn waiting_parts(conn: &Connection) -> Result<Vec<Part>> {
-    if !has_table(conn, "part_picks")? {
+    if !has_table(conn, "all_stops")? {
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(&format!(
@@ -31,7 +32,8 @@ pub fn waiting_parts(conn: &Connection) -> Result<Vec<Part>> {
          FROM below b JOIN tasks t ON t.id = b.id
          WHERE b.id <> b.work AND t.status = 'proposed'
            AND NOT EXISTS (SELECT 1 FROM dispatches WHERE task_id = t.id)
-           AND NOT EXISTS (SELECT 1 FROM part_picks WHERE part = t.id)
+           AND NOT EXISTS (SELECT 1 FROM part_picks WHERE part = t.id
+                           AND after_stop = (SELECT id FROM last_all_stop))
            AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = t.parent AND status = 'running')
          ORDER BY t.id"
     ))?;
@@ -63,7 +65,8 @@ impl Ledger {
                 continue;
             }
             tx.execute(
-                "INSERT INTO part_picks (work, part) VALUES (?1, ?2)",
+                "INSERT INTO part_picks (work, part, after_stop)
+                 SELECT ?1, ?2, id FROM last_all_stop",
                 params![work.0, part.0],
             )?;
             picked.push(*part);
@@ -105,7 +108,8 @@ impl Ledger {
             .ok_or_else(|| Error::Invalid(format!("no {id}")))
     }
 
-    /// `work` was started from a card that said that it starts what it plans.
+    /// `work` was started from a card that said that it starts what it plans. That it holds no more
+    /// once everything was stopped is [`Self::pick_for`]'s to say.
     pub fn starts_what_it_plans(&self, work: TaskId) -> Result<bool> {
         let sql = "SELECT EXISTS (SELECT 1 FROM part_picks WHERE work = ?1 AND part IS NULL)";
         Ok(self.conn.query_row(sql, [work.0], |r| r.get(0))?)

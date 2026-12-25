@@ -14,9 +14,14 @@
 (* crews of the parts that are covered (`plans`, `named` there), and has   *)
 (* the stops, seats and crashes.                                           *)
 (*                                                                         *)
+(* A pick holds until the sovereign stops everything (StopAll). The parts  *)
+(* that had not started then wait on their card again, those that a pick   *)
+(* or the promise covered with the others.                                 *)
+(*                                                                         *)
 (* Safety:                                                                 *)
 (*  - no silent start: a part starts only under words the sovereign had    *)
-(*    before them when they picked (NoSilentStart; Charter Article 1)      *)
+(*    before them when they picked, and none by a pick from before they    *)
+(*    last stopped everything (NoSilentStart; Charter Article 1)           *)
 (*  - in ask mode no card promises parts, and an earlier promise rests     *)
 (*    (AskAsks)                                                            *)
 (*  - another goal, or a part of a part, is always asked about             *)
@@ -40,7 +45,8 @@ VARIABLES planner,  \* the work is a planner's: it proposes work and does none i
           plans,    \* what it said when it was picked, as the ledger holds it
           parts,    \* [Kids -> "none" | "waits" | "started"]
           shown,    \* the parts the card names now, as drawn
-          seen,     \* parts the sovereign had before them, by name, in a pick
+          seen,     \* parts the sovereign had before them, by name, in a pick since they last
+                    \* stopped everything
           named,    \* the parts a pick named, as the ledger holds them
           how       \* [Kids -> "none", or what started it: "plan" | "named" | "order"]
 
@@ -102,6 +108,13 @@ StartParts ==
     /\ named' = named \cup (shown \cap Waiting)
     /\ UNCHANGED <<planner, mode, changes, work, said, plans, parts, shown, how>>
 
+\* `/stop all`. Yolo ends with it, or it would start them all again.
+StopAll ==
+    /\ changes < MaxChanges /\ changes' = changes + 1
+    /\ mode' = IF mode = "yolo" THEN "pilot" ELSE mode
+    /\ plans' = FALSE /\ named' = {} /\ seen' = {}
+    /\ UNCHANGED <<planner, work, said, parts, shown, how>>
+
 \* Dispatch.tla TaskDecided, for a part whose turn it is.
 Send(k) ==
     /\ k \in Waiting /\ (Covered(k) \/ mode = "yolo")
@@ -112,7 +125,7 @@ Send(k) ==
 
 Next ==
     \/ \E m \in Modes : SetMode(m)
-    \/ Draw \/ Start \/ StartByOrder \/ StartParts
+    \/ Draw \/ Start \/ StartByOrder \/ StartParts \/ StopAll
     \/ \E k \in Kids : Propose(k) \/ Send(k)
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Draw) /\ \A k \in Kids : WF_vars(Send(k))
@@ -126,14 +139,15 @@ TypeOK ==
     /\ shown \subseteq Kids /\ seen \subseteq Kids /\ named \subseteq Kids
     /\ how \in [Kids -> {"none", "plan", "named", "order"}]
 
-\* Only what was on the card when they picked is written down as picked.
+\* Only what was on the card when they picked is written down as picked, and starts.
+NamedWereSeen == named \subseteq seen
 NoSilentStart ==
-    /\ named \subseteq seen
-    /\ \A k \in Kids : how[k] = "named" => k \in seen
-    /\ \A k \in Kids : how[k] = "plan" => plans
+    [][\A k \in Kids : how'[k] # how[k] =>
+        /\ how'[k] = "named" => k \in seen
+        /\ how'[k] = "plan" => plans]_vars
 
 \* The words come from the card that was on the screen, and only a planner's has them.
-WordsAsShown == [][plans' # plans => Start /\ said]_vars
+WordsAsShown == [][plans' /\ ~plans => Start /\ said]_vars
 OnlyPlannersPromise == plans \/ said => planner
 
 AskAsks ==
@@ -141,11 +155,12 @@ AskAsks ==
 
 OtherGoalAsks == \A k \in Kids \ Same : how[k] # "plan"
 
-Invariants == TypeOK /\ NoSilentStart /\ OnlyPlannersPromise /\ OtherGoalAsks
+Invariants == TypeOK /\ NamedWereSeen /\ OnlyPlannersPromise /\ OtherGoalAsks
 
-\* Once a part is started it stays so, and a pick is never taken back.
+\* Once a part is started it stays so, and only stopping everything takes a pick back.
 PicksStand ==
-    [][ /\ named \subseteq named'
+    [][ /\ named \subseteq named' \/ StopAll
+        /\ plans => plans' \/ StopAll
         /\ \A k \in Kids : how[k] # "none" => how'[k] = how[k] ]_vars
 
 NothingUnseen == \A k \in Kids : k \in ToAsk ~> (k \in shown \/ k \notin ToAsk)

@@ -259,7 +259,10 @@ impl Ledger {
         )?;
         let id = MessageId(tx.last_insert_rowid());
         if plans {
-            tx.execute("INSERT INTO part_picks (work) VALUES (?1)", [task.0])?;
+            tx.execute(
+                "INSERT INTO part_picks (work, after_stop) SELECT ?1, id FROM last_all_stop",
+                [task.0],
+            )?;
         }
         tx.commit()?;
         Ok(id)

@@ -50,7 +50,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 18] = [
+const MIGRATIONS: [&str; 19] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -69,6 +69,7 @@ const MIGRATIONS: [&str; 18] = [
     include_str!("schema_v16.sql"),
     include_str!("schema_v17.sql"),
     include_str!("schema_v18.sql"),
+    include_str!("schema_v21.sql"),
 ];
 
 #[derive(Debug)]
@@ -203,7 +204,8 @@ impl Ledger {
         }
         write_ahead(&conn)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "foreign_keys", true)?;
+        // off until the migrations are through: one makes a table anew that others refer to
+        conn.pragma_update(None, "foreign_keys", false)?;
         let ledger = Ledger {
             conn,
             supposed: None,
@@ -222,6 +224,7 @@ impl Ledger {
             tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
         }
         tx.commit()?;
+        ledger.conn.pragma_update(None, "foreign_keys", true)?;
         Ok(ledger)
     }
 
@@ -1194,7 +1197,7 @@ fn task_row(row: &Row) -> Result<Task> {
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
 const DISPATCH_COLUMNS: &str =
-    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick";
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick, word";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1209,6 +1212,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         at: row.get(8)?,
         standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
         pick: row.get::<_, Option<i64>>(10)?.map(PickId),
+        word: row.get(11)?,
     })
 }
 
@@ -1271,8 +1275,8 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick, word)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             d.task.0,
             d.autonomy.as_str(),
@@ -1282,7 +1286,8 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
             d.reason,
             d.gate.map(|g| g.0),
             d.standing.map(|o| o.0),
-            d.pick.map(|p| p.0)
+            d.pick.map(|p| p.0),
+            d.word
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());
