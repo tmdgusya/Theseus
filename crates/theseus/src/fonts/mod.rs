@@ -102,9 +102,9 @@ pub static CASCADIA: Font = Font {
 
 /// The signs Theseus shows, all in D2Coding. A new one goes in here once
 /// `the_pinned_fonts_have_what_they_are_for` says that D2Coding has it.
-const SIGNS: &str = "·×±–—“”•…›←↑→↓⋯■▶▸▾◀◆◇○●☀☐☑☾⚑✓✕✗⟨⟩";
+const SIGNS: &str = "·×±–—“”•…›←↑→↓↪⋯■▶▸▾◀◆◇○●☀☐☑☾⚑✓✕✗⟨⟩";
 /// Lines and blocks, in D2Coding too. Many terminals draw these themselves.
-const LINES: &str = "─━│┃┆┏┓└┗┛├┢┼╭╯╱╲▀▄█▉▊▋▌▍▎▏░▒▓";
+const LINES: &str = "─━│┃┄┆┏┓└┗┛├┢┼╭╯╱╲▀▄█▉▊▋▌▍▎▏░▒▓";
 /// Braille, in Cascadia Mono: the first and last pattern and one between stand for all of them.
 const DOTS: &str = "⠁⠿⣿";
 /// The first and last syllable, one that small Korean fonts leave out, and a letter by itself.

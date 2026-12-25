@@ -27,7 +27,7 @@ pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use mode::Start;
 pub use proposals::*;
 pub use talk::CONVERSATION;
-pub use text::{plain, plain_json, revealed};
+pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
