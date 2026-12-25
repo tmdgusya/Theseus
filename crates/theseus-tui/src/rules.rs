@@ -219,6 +219,7 @@ impl Tui {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::HashSet;
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
@@ -359,5 +360,164 @@ mod tests {
             assert_eq!(words.said, "push at any time true");
             assert_eq!(seen.hash, content_hash(words.said.as_bytes()));
         }
+    }
+
+    /// `n` words, each of which is only once in them.
+    fn many(n: usize, of: &str) -> Vec<String> {
+        (0..n).map(|i| format!("{of}{i:05}")).collect()
+    }
+
+    /// Whatever the page says and however little fits: no pick goes out before all the words it
+    /// takes were on the screen, and the buttons stand right under them.
+    #[test]
+    fn no_pick_goes_out_for_words_that_were_never_on_the_screen() {
+        let lines = |n| many(n, "note").join("\n");
+        let besides = [
+            String::new(),
+            lines(12),
+            lines(60),
+            many(2300, "note").join(" "),
+            "x".repeat(20_000),
+        ];
+        let rules = [many(1, "rule"), many(12, "rule"), many(600, "rule")];
+        let sizes = [(100, 24), (80, 24), (100, 30), (41, 13)];
+        let all = (besides.iter()).flat_map(|b| rules.iter().map(move |r| (b, r)));
+        // the longest of both only by themselves
+        let all = all.filter(|(b, r)| b.len() < 200 || r.len() < 200);
+        for ((besides, rule), (w, h)) in all.flat_map(|x| sizes.map(|size| (x, size))) {
+            for (held, several) in [(true, false), (false, false), (false, true)] {
+                let dir = tempfile::tempdir().unwrap();
+                let db = dir.path().join("ledger.sqlite");
+                let l = Ledger::open(&db).unwrap();
+                let talk = l.open_conversation("Talk", "world.md").unwrap();
+                l.say(talk, "Hello", None).unwrap();
+                let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
+                let picks = Picks::default();
+                let mut opts = TuiOptions::new(&db, world, Box::new(picks.clone()));
+                (opts.motion, opts.splash) = (false, false);
+                let mut tui = Tui::new(opts).unwrap();
+                // one rule of many words, or a rule for each
+                let mut now = weighed(&rule.join(" "), held);
+                now.otherwise
+                    .iter_mut()
+                    .for_each(|h| h.besides.clone_from(besides));
+                if several {
+                    let rules = rule.iter().take(60);
+                    now.loose = rules.flat_map(|r| weighed(r, false).loose).collect();
+                }
+                now.loose
+                    .iter_mut()
+                    .for_each(|l| l.besides.clone_from(besides));
+                let takes: Vec<&String> = match several {
+                    true => rule.iter().take(60).collect(),
+                    false => rule.iter().collect(),
+                };
+                tui.weigh_rules(Some(now));
+                let of = format!(
+                    "{w}x{h}, held {held}, {} beside {}",
+                    besides.len(),
+                    takes.len()
+                );
+
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                let mut seen = HashSet::new();
+                let mut show = |tui: &mut Tui| {
+                    term.draw(|f| tui.render(f)).unwrap();
+                    let now = term.backend().to_string();
+                    seen.extend(now.split(|c: char| !c.is_alphanumeric()).map(str::to_owned));
+                    now
+                };
+                let first = show(&mut tui);
+                // the last words of the rule are in sight with what can be done about it
+                assert!(
+                    first.contains(takes[takes.len() - 1].as_str()),
+                    "{of}: {first}"
+                );
+                let hold = |c: &Choice| matches!(c, Choice::Rule(_, OnPage::Hold));
+                tui.chat.pick = tui.rule_choices().into_iter().find(hold);
+                // pressed in one go with the arrow, before a frame
+                for n in 0.. {
+                    assert!(n < 2000, "{of}: it never goes out\n{}", show(&mut tui));
+                    let hidden = tui.chat.hidden;
+                    tui.key(KeyEvent::from(KeyCode::Enter));
+                    if !picks.0.borrow().is_empty() {
+                        assert!(!hidden, "{of}");
+                        break;
+                    }
+                    let now = show(&mut tui);
+                    let done = !tui.chat.hidden;
+                    assert_eq!(now.contains("Enter show it"), !done, "{of}: {now}");
+                }
+                for word in takes {
+                    assert!(seen.contains(word), "{of}: {word} was never drawn");
+                }
+                assert_eq!(picks.0.borrow().len(), tui.kept.weighed.loose.len().max(1));
+            }
+        }
+    }
+
+    /// A card that fits comes whole, a higher one from where it was not read; and words that come
+    /// in place of others are read again.
+    #[test]
+    fn enter_brings_the_words_that_were_scrolled_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.sqlite");
+        let l = Ledger::open(&db).unwrap();
+        let talk = l.open_conversation("Talk", "world.md").unwrap();
+        l.say(talk, &many(60, "talk").join("\n"), None).unwrap();
+        let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
+        let picks = Picks::default();
+        let mut opts = TuiOptions::new(&db, world, Box::new(picks.clone()));
+        (opts.motion, opts.splash) = (false, false);
+        let mut tui = Tui::new(opts).unwrap();
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut show = |tui: &mut Tui| {
+            term.draw(|f| tui.render(f)).unwrap();
+            tui.aim_shown();
+            term.backend().to_string()
+        };
+        tui.chat.top = Some(0);
+        tui.weigh_rules(Some(weighed("ask first", false)));
+        assert!(!show(&mut tui).contains("ask first"));
+        let pick = |tui: &Tui, what| {
+            let is = |c: &Choice| matches!(c, Choice::Rule(_, p) if *p == what);
+            tui.rule_choices().into_iter().find(is)
+        };
+        tui.chat.pick = pick(&tui, OnPage::Hold);
+        assert!(show(&mut tui).contains("Enter show it"));
+        let at = Instant::now();
+        tui.key_at(KeyEvent::from(KeyCode::Enter), at);
+        let now = show(&mut tui);
+        for part in [
+            "This project has a rule",
+            "ask first",
+            "Hold work to it",
+            "Enter do it",
+        ] {
+            assert!(now.contains(part), "{part}: {now}");
+        }
+        // the same key, still held down
+        tui.key_at(
+            KeyEvent::from(KeyCode::Enter),
+            at + Duration::from_millis(30),
+        );
+        assert_eq!(*picks.0.borrow(), []);
+
+        // the page has other words now, below what is in sight
+        tui.chat.top = Some(0);
+        tui.weigh_rules(Some(weighed("never ask", false)));
+        tui.chat.pick = pick(&tui, OnPage::Hold);
+        show(&mut tui);
+        let later = Instant::now() + Duration::from_millis(1000);
+        tui.key_at(KeyEvent::from(KeyCode::Enter), later);
+        assert_eq!(*picks.0.borrow(), []);
+        assert!(show(&mut tui).contains("never ask"));
+        // to leave a page as it is takes none of its words
+        tui.weigh_rules(Some(weighed(&many(900, "rule").join(" "), false)));
+        tui.chat.pick = pick(&tui, OnPage::Leave);
+        tui.chat.reveal = true;
+        assert!(!show(&mut tui).contains("rule00000"));
+        assert!(tui.key(KeyEvent::from(KeyCode::Enter)));
+        assert!(matches!(picks.0.borrow()[..], [(_, RulePick::Leave)]));
     }
 }

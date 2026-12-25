@@ -258,6 +258,20 @@ impl Choice {
         )
     }
 
+    /// It takes the words of its card, so it counts only once they were on the screen.
+    pub(crate) fn takes_words(self) -> bool {
+        match self {
+            Choice::Rule(_, pick) => pick != OnPage::Leave,
+            Choice::Start(_)
+            | Choice::Parts(_)
+            | Choice::Reply(..)
+            | Choice::Send
+            | Choice::Verdict(..)
+            | Choice::Do(..) => true,
+            _ => false,
+        }
+    }
+
     /// It only shows something: nothing waits for it.
     pub(crate) fn reads(self) -> bool {
         matches!(
@@ -409,7 +423,18 @@ pub(crate) struct ChatScroll {
     pub pick: Option<Choice>,
     pub reveal: bool,
     /// The last frame had no room for that choice: it was scrolled past, or lines came.
+    /// Or words it decides about were not on the screen yet ([`WasRead`]).
     pub hidden: bool,
+    /// Enter was pressed for what was hidden, and the next frame goes on to it; and when.
+    pub goes_on: bool,
+    pub went_on: Option<Instant>,
+    pub read: crate::ui::read::WasRead,
+    /// The row that what is asked about the first goal begins at, below the talk, and what tells
+    /// it from what was asked before ([`Tui::goal_card`]).
+    pub goal_at: Option<(usize, (u8, i64))>,
+    /// The rows of the card whose words the pick takes, for a walk to look for on the screen.
+    #[cfg(any(test, feature = "walk"))]
+    pub taken: Vec<ratatui::text::Line<'static>>,
     /// The aside that the next frame shows from its beginning, when what follows it is longer
     /// than the screen.
     pub from: Option<usize>,
@@ -1457,8 +1482,9 @@ impl Tui {
         match k.code {
             // it never does what could not be seen
             KeyCode::Enter if self.small => {}
-            KeyCode::Enter if self.chat.hidden && !self.typing() && !self.connect.is_open() => {
-                self.chat.reveal = true;
+            KeyCode::Enter if self.is_unseen() && !self.typing() && !self.connect.is_open() => {
+                self.chat.goes_on = true;
+                self.chat.went_on = Some(Instant::now());
             }
             KeyCode::Enter
                 if k.modifiers
@@ -1919,6 +1945,17 @@ impl Tui {
         }
         let look = acts.iter().rfind(|a| a.look && a.state == State::Open)?;
         Some(look.options.first()?.line.clone())
+    }
+
+    /// What Enter would decide in the conversation is not on the screen, or its words never were:
+    /// it brings them first. The pick may be of a moment ago, and in no frame yet.
+    fn is_unseen(&self) -> bool {
+        let takes = self.view == View::Chat && self.sheet().is_none() && self.pick_takes_words();
+        let card = match (self.goal_choices().is_empty(), self.chat.pick) {
+            (true, Some(pick)) => pick.card(),
+            _ => self.goal_card(),
+        };
+        self.chat.hidden || takes && !self.chat.read.whole(card)
     }
 
     /// Opens what `line` shows, from the conversation.

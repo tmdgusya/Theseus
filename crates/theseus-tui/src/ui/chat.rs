@@ -144,6 +144,8 @@ pub(crate) struct Said {
     line: Words,
     /// It holds the choice under the cursor.
     pub picked: bool,
+    /// It holds one that takes the words of this card ([`Choice::takes_words`]).
+    pub card: Option<(u8, i64)>,
     /// For each choice of a row of them, a word and the room after it, whether it is that one.
     apart: Vec<bool>,
     /// What is read next begins here (`ChatScroll::from`).
@@ -196,6 +198,7 @@ impl Said {
         }
         let row = |(spans, picked)| Said {
             picked,
+            card: self.card,
             ..Said::new(self.knot.clone(), spans)
         };
         rows.into_iter().map(row).collect()
@@ -207,10 +210,36 @@ impl Said {
             knot,
             line,
             picked: false,
+            card: None,
             apart: Vec::new(),
             begins: false,
             picture: None,
         }
+    }
+
+    /// What it says, however it is drawn now.
+    pub(super) fn says<H: Hasher>(&self, to: &mut H) {
+        match &self.line {
+            Words::Of(rows, i, _) => rows[*i].hash(to),
+            _ => self
+                .line()
+                .spans
+                .iter()
+                .for_each(|s| to.write(s.content.as_bytes())),
+        }
+    }
+
+    pub(super) fn is_bare(&self) -> bool {
+        let nothing = match &self.line {
+            Words::Of(rows, i, _) => rows[*i].is_empty(),
+            _ => self.line().width() == 0,
+        };
+        !self.begins_card() && self.picture.is_none() && nothing
+    }
+
+    /// What it says hangs on a knot of its own, as the head of every card does.
+    pub(super) fn begins_card(&self) -> bool {
+        self.knot.content != "│"
     }
 
     /// It begins what the sovereign said.
@@ -739,6 +768,7 @@ impl Tui {
                 if self.fold_card(was, rows.len() - newest + open.len() <= room) {
                     open = self.first_goal_rows(w, s);
                 }
+                self.chat.goal_at = (!open.is_empty()).then(|| (rows.len(), self.goal_card()));
                 (rows, open)
             }
         };
@@ -766,17 +796,35 @@ impl Tui {
         let mut at = self.chat.top.unwrap_or(last).min(last);
         let picked = rows.iter().position(|r| r.picked);
         let below = |at: usize, row: usize| row + usize::from(at < last) >= at + height;
-        if std::mem::take(&mut self.chat.reveal)
+        let cards = read::cards(&rows, self.chat.goal_at);
+        let takes = self.pick_takes_words();
+        let goes_on = std::mem::take(&mut self.chat.goes_on);
+        if (std::mem::take(&mut self.chat.reveal) || goes_on)
             && let Some(picked) = picked
         {
-            // the choice, with the row or two that say what it is about
-            if picked < at + 2 || below(at, picked) {
-                at = picked.saturating_sub(height / 2).min(last);
+            let new = self.chat.read.unread(&rows, &cards, picked);
+            let new = new.filter(|(_, card)| takes && (card.start < at || below(at, card.end - 1)));
+            // the words it takes, all at once or from where they went on
+            let to = match new.map(|(row, card)| (row, card.start, card.len())) {
+                Some((_, start, n)) if n < height => {
+                    Some(start.saturating_sub((height - 1 - n) / 2))
+                }
+                Some((row, start, _)) if goes_on => {
+                    let again = usize::from(row > start && height > 3);
+                    Some(row - again)
+                }
+                // the choice, with the row or two that say what it is about
+                _ if picked < at + 2 || below(at, picked) => {
+                    Some(picked.saturating_sub(height / 2))
+                }
+                _ => None,
+            };
+            if let Some(to) = to {
+                at = to.min(last);
                 self.chat.top = (at < last).then_some(at);
             }
         }
         let same = self.chat.rows == rows.len() && self.chat.height == height;
-        self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row));
         self.chat.at = at;
         self.chat.rows = rows.len();
         self.chat.height = height;
@@ -785,6 +833,28 @@ impl Tui {
         let glides = self.motion && same && !rows[near].iter().any(|r| r.picture.is_some());
         let seen = self.chat.glide(at, glides);
         let shown = rows.len().min(height);
+        // What is written over a picture would stay on it, so it ends above the list of commands
+        // and above the count of rows below.
+        let list = self.command_rows(usize::from(col.width)).len();
+        let free = shown.saturating_sub(list.max(usize::from(at < last)));
+        // what goes by on the way is not read
+        let in_sight = match self.chat.glides {
+            Some(_) => seen..seen,
+            None => seen..seen + free,
+        };
+        self.chat.read.drawn(&rows, &cards, in_sight);
+        self.chat.hidden = picked.is_some_and(|row| {
+            let new = || self.chat.read.unread(&rows, &cards, row).is_some();
+            row < at || below(at, row) || takes && new()
+        });
+        #[cfg(any(test, feature = "walk"))]
+        {
+            let card = picked
+                .filter(|_| takes)
+                .and_then(|p| read::card_of(&cards, p));
+            self.chat.taken =
+                card.map_or_else(Vec::new, |c| rows[c].iter().map(Said::line).collect());
+        }
         let first = top - shown as u16;
         if sky > 0 {
             for y in body.y..first {
@@ -806,11 +876,6 @@ impl Tui {
                 lead_to(buf, (line.x + from, y), *cols, to);
             }
         }
-        // What is written over a picture would stay on it, so it ends above the list of commands
-        // and above the count of rows below.
-        let list = self.command_rows(usize::from(col.width)).len();
-        let over = list.max(usize::from(at < last));
-        let free = shown.saturating_sub(over);
         self.draw_pictures(buf, &rows[seen..seen + free], (col.x + 3, first));
         // pictures are asked for in every frame, or let go
         let plain = || rows.iter().all(|r| r.picture.is_none());
@@ -1421,8 +1486,10 @@ impl Tui {
             spans.push(span(format!(" {word} "), style));
             spans.push(span("  ", s.base));
         }
+        let takes = |(c, _): &&(Choice, &str)| c.takes_words() && live.contains(c);
         Said {
             picked: apart.contains(&true),
+            card: choices.iter().find(takes).map(|(c, _)| c.card()),
             apart,
             ..Said::new(span("│", s.dim), spans)
         }
@@ -1431,31 +1498,35 @@ impl Tui {
     /// Choices with words of any length, on as many rows as they take.
     pub(super) fn choice_rows(&self, choices: &[(Choice, String)], w: usize, s: Sty) -> Vec<Said> {
         let words: Vec<String> = choices.iter().map(|(_, word)| word.clone()).collect();
-        rows_of(&words, w, 2)
-            .into_iter()
-            .map(|row| {
-                let mut spans = Vec::new();
-                let mut picked = false;
-                for i in row {
-                    let here = self.chat.pick == Some(choices[i].0);
-                    picked |= here;
-                    let style = if here {
-                        self.cursor(s)
-                    } else {
-                        s.base.patch(s.chosen)
+        let takes = choices.iter().find(|(c, _)| c.takes_words());
+        let card = takes.map(|(c, _)| c.card());
+        let mut out = Vec::new();
+        for row in rows_of(&words, w, 2) {
+            let picked = row.iter().any(|i| self.chat.pick == Some(choices[*i].0));
+            let style = |i: usize| match self.chat.pick == Some(choices[i].0) {
+                true => self.cursor(s),
+                false => s.base.patch(s.chosen),
+            };
+            // what is picked is read whole: words that need more than a row get more
+            let rows: Vec<Vec<Span<'static>>> = match row[..] {
+                [i] => (wrap(&words[i], w.saturating_sub(2)).into_iter())
+                    .map(|part| vec![span(format!(" {part} "), style(i))])
+                    .collect(),
+                _ => {
+                    let button = |i: &usize| {
+                        let word = span(format!(" {} ", words[*i]), style(*i));
+                        [word, span("  ", s.base)]
                     };
-                    spans.push(span(
-                        format!(" {} ", fit(&words[i], w.saturating_sub(2))),
-                        style,
-                    ));
-                    spans.push(span("  ", s.base));
+                    vec![row.iter().flat_map(button).collect()]
                 }
-                Said {
-                    picked,
-                    ..Said::new(span("│", s.dim), spans)
-                }
-            })
-            .collect()
+            };
+            out.extend(rows.into_iter().map(|spans| Said {
+                picked,
+                card,
+                ..Said::new(span("│", s.dim), spans)
+            }));
+        }
+        out
     }
 
     /// The box: a heavy frame, a title that says what it is for, and what is typed. `joined`:

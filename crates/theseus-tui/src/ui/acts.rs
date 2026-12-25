@@ -48,7 +48,8 @@ impl Tui {
     pub(super) fn act(&self, out: &mut Vec<Said>, a: &Act, newest: bool, w: usize, s: Sty) {
         let dim = |text: &str| Said::new(span("│", s.dim), span(fit(text, w), s.dim));
         let note = |out: &mut Vec<Said>, text: &str, style: Style| {
-            for row in wrap(text, w) {
+            // a bare row would end the card
+            for row in wrap(text, w).into_iter().filter(|row| !row.is_empty()) {
                 out.push(Said::new(span("│", s.dim), span(row, style)));
             }
         };

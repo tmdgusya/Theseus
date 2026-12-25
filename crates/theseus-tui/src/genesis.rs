@@ -2,6 +2,7 @@
 //! typed does about it, and the globe that shows the World coming to be. The words `Genesis` and
 //! `World` never reach the screen: the owner states a goal, answers, and agrees to a card.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -9,9 +10,9 @@ use theseus_genesis::{
     Answer, Asks, Event, Genesis, Line, STARTER, Ship, Stage, asks, place, planks,
 };
 
-use crate::app::{CAST_OFF, Prompt, Speaker, Tui, View};
+use crate::app::{CAST_OFF, Choice, Prompt, Speaker, Tui, View};
 use crate::connect::Typed;
-use crate::opener::Opener;
+use crate::opener::{EARLIER, Opener, YES};
 use crate::questions::agrees;
 pub(crate) use crate::questions::plain;
 use crate::talk::What;
@@ -495,6 +496,33 @@ impl Tui {
             (Stage::Agreed, _) if self.bridge.at_sea() == 0 => vec![AGAIN],
             _ => Vec::new(),
         }
+    }
+
+    /// What is asked about the first goal now, among the cards of the talk: another once anything
+    /// that was said for it is.
+    pub(crate) fn goal_card(&self) -> (u8, i64) {
+        let opener = self
+            .opener
+            .as_ref()
+            .map(|o| (&o.before, &o.words, o.offered));
+        let goal = self.first_goal.as_ref().map(|f| (&f.g, &f.doubt));
+        let mut of = DefaultHasher::new();
+        format!("{opener:?} {goal:?}").hash(&mut of);
+        (10, of.finish().cast_signed())
+    }
+
+    /// Whether what is picked takes the words above it, so that they must have been on the screen.
+    pub(crate) fn pick_takes_words(&self) -> bool {
+        const TAKE: [&str; 5] = [YES, EARLIER, AGREE, CONNECT_FIRST, MEANT];
+        let choices = self.goal_choices();
+        if choices.is_empty() {
+            return self.chat.pick.is_some_and(Choice::takes_words);
+        }
+        let pick = match &self.opener {
+            Some(o) => o.pick,
+            None => self.first_goal.as_ref().and_then(|f| f.pick),
+        };
+        pick.is_some_and(|i| TAKE.contains(&choices[i.min(choices.len() - 1)]))
     }
 
     pub(crate) fn first_goal_hint(&self) -> Option<&'static str> {
