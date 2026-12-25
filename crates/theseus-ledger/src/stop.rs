@@ -1,5 +1,6 @@
-//! Stops: the sovereign's word that a Task is not to be worked on any more
-//! (`spec/Dispatch.tla` `TaskStopped`). That no run starts after it is the schema's rule.
+//! Stops: the sovereign's word that a Task is not to be worked on any more (`Stop` in
+//! `spec/Dispatch.tla` and `spec/Conversation.tla`). That no run starts after it is the schema's
+//! rule.
 
 use rusqlite::{OptionalExtension, params};
 
@@ -10,7 +11,7 @@ impl Ledger {
     /// Task that is not being worked on, for a conversation, and for the Task dreams run under.
     pub fn stop_task(&self, task: TaskId) -> Result<bool> {
         let tx = self.write()?;
-        if self.stopped(task)?.is_some() {
+        if self.is_stopped(task)? {
             return Ok(false);
         }
         tx.execute("INSERT INTO stops (task_id) VALUES (?1)", params![task.0])?;
@@ -18,14 +19,14 @@ impl Ledger {
         Ok(true)
     }
 
-    /// When the sovereign stopped `task`, if they did.
-    pub fn stopped(&self, task: TaskId) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .query_row("SELECT at FROM stops WHERE task_id = ?1", [task.0], |r| {
-                r.get(0)
-            })
-            .optional()?)
+    pub fn is_stopped(&self, task: TaskId) -> Result<bool> {
+        Ok(self.stopped_at(task)?.is_some())
+    }
+
+    pub fn stopped_at(&self, task: TaskId) -> Result<Option<String>> {
+        let sql = "SELECT at FROM stops WHERE task_id = ?1";
+        let at = self.conn.query_row(sql, [task.0], |r| r.get(0));
+        Ok(at.optional()?)
     }
 
     /// The executions of `run` that have not ended: cut off, or waiting for the sovereign.

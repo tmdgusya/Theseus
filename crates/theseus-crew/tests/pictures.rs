@@ -334,25 +334,52 @@ async fn a_message_with_a_picture_waits_for_a_model_that_sees() {
     assert_eq!(s.sends(run.id), [why]);
 }
 
-/// Seven messages with two pictures each: eight go with a request at most, and the oldest go
-/// several at a time, so that most requests begin like the one before.
+/// A picture goes with the three messages after its own, which the talk says once, and then no
+/// more: each time it goes it is paid for.
 #[tokio::test]
-async fn only_the_latest_pictures_are_sent_again() {
+async fn a_picture_goes_along_for_three_more_messages() {
     let s = ship("eye/m", "eye/m", Box::new(|_, _| Some(text("ok"))));
-    for _ in 0..7 {
-        let two = [picture(1, b"one"), picture(2, b"two")];
-        s.say("[Image 1: error.png] [Image 2: error.png]", &two, None);
+    s.say("[Image 1: error.png]", &[picture(1, b"one")], None);
+    s.answer().await.unwrap();
+    for _ in 0..4 {
+        s.say("and?", &[], None);
         s.answer().await.unwrap();
     }
     let asked = s.kept.to("eye");
     let counts: Vec<_> = asked.iter().map(|r| seen(r).len()).collect();
-    assert_eq!(counts, [2, 4, 6, 8, 4, 6, 8]);
-    assert_eq!(seen(&asked[6])[6..], [ONE, TWO], "its own are always there");
-    let last = s.sends(s.runs()[6].id);
-    assert_eq!(last.iter().filter(|why| why.is_some()).count(), 6);
+    assert_eq!(counts, [1, 1, 1, 1, 0]);
+    let conn = rusqlite::Connection::open(&s.setup.db).unwrap();
+    let runs = s.runs();
+    let again = |i: usize| newly_sent_again(&conn, runs[i].id).unwrap().len();
+    assert_eq!([0, 1, 2, 3, 4].map(again), [0, 1, 0, 0, 0]);
+    let gone = |i: usize| newly_left_out(&conn, runs[i].id).unwrap();
+    assert_eq!([0, 1, 2, 3, 4].map(|i| gone(i).len()), [0, 0, 0, 0, 1]);
+    let why = "a picture goes only with the 3 messages after its own";
+    assert_eq!(gone(4)[0].1, why);
+    assert!(asked[4].to_string().contains(why));
+}
+
+/// Three pictures with each message: eight go with a request at most.
+#[tokio::test]
+async fn only_as_many_pictures_go_along_as_a_request_carries() {
+    let s = ship("eye/m", "eye/m", Box::new(|_, _| Some(text("ok"))));
+    for _ in 0..4 {
+        let three = [picture(1, b"one"), picture(2, b"two"), picture(3, b"one")];
+        s.say("[Image 1: error.png] and two more", &three, None);
+        s.answer().await.unwrap();
+    }
+    let asked = s.kept.to("eye");
+    let counts: Vec<_> = asked.iter().map(|r| seen(r).len()).collect();
+    assert_eq!(counts, [3, 6, 6, 6]);
+    assert_eq!(
+        seen(&asked[3])[3..],
+        [ONE, TWO, ONE],
+        "its own are always there"
+    );
+    let last = s.sends(s.runs()[3].id);
     let why = last[0].as_deref().unwrap();
     assert_eq!(why, "only the latest pictures are sent again");
-    assert!(asked[6].to_string().contains(why));
+    assert!(asked[3].to_string().contains(why));
 }
 
 fn proposes(host: &str, n: usize) -> Option<Value> {

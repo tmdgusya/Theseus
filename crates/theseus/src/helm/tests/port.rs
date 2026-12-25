@@ -213,7 +213,7 @@ fn a_crew_the_port_kept_from_started_work_goes_out_after_the_dream_unless_stoppe
         due.helm.news();
         quiet(&due.helm);
         if stop != "/stop all" {
-            assert_eq!(status(due.d(), 2), TaskStatus::Blocked, "{stop}");
+            assert_eq!(status(due.d(), 2), TaskStatus::Failed, "{stop}");
         }
         assert!(l.runs_of(TaskId(2)).unwrap().is_empty(), "{stop}");
     }

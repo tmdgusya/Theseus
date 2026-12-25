@@ -17,6 +17,7 @@ use crate::{Failure, fail};
 
 /// Why a picture is left out, as the sovereign reads it.
 pub(crate) const OLD: &str = "only the latest pictures are sent again";
+pub(crate) const SPENT: &str = "a picture goes only with the 3 messages after its own";
 pub(crate) const PAST: &str = "that part of the conversation is not sent any more";
 const UNASKED: &str = "it was started by itself, on a provider that was not sent it before";
 
@@ -112,25 +113,16 @@ pub(crate) fn blind_words(name: &str) -> String {
     format!("{name} takes no pictures")
 }
 
-/// How many of the messages in `each`, given as the number and the bytes of their pictures, have
-/// theirs left out: when the rest pass what a request carries, the oldest go until half of that is
-/// free again, so that the start of what is sent stays the same for several messages. The last
-/// keeps its own.
+/// How many of the oldest messages in `each`, given as the number and the bytes of their pictures,
+/// have theirs left out so that a request can carry the rest. The last keeps its own.
 pub(crate) fn aged(each: &[(usize, u64)]) -> usize {
-    let (mut from, mut count, mut size) = (0, 0, 0);
-    let limit = BYTES_PER_REQUEST as u64;
-    for (i, (n, bytes)) in each.iter().enumerate() {
-        count += n;
-        size += bytes;
-        if count > PER_REQUEST || size > limit {
-            while from < i && (count > PER_REQUEST / 2 || size > limit / 2) {
-                count -= each[from].0;
-                size -= each[from].1;
-                from += 1;
-            }
-        }
-    }
-    from
+    let fits = |from: usize| {
+        let of = &each[from..];
+        of.iter().map(|m| m.0).sum::<usize>() <= PER_REQUEST
+            && of.iter().map(|m| m.1).sum::<u64>() <= BYTES_PER_REQUEST as u64
+    };
+    let last = each.len().saturating_sub(1);
+    (0..last).find(|from| fits(*from)).unwrap_or(last)
 }
 
 /// The pictures that go along to the crew of `task`, which runs on `model` (`provider/id`). A
@@ -165,14 +157,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_oldest_pictures_go_several_at_a_time() {
+    fn the_oldest_pictures_make_room() {
         assert_eq!(aged(&[]), 0);
         assert_eq!(aged(&[(4, 1), (0, 0), (4, 1)]), 0);
-        assert_eq!(aged(&[(4, 1), (4, 1), (1, 1)]), 2);
-        // what is left stays the same until the limit is passed again
-        assert_eq!(aged(&[(4, 1), (4, 1), (1, 1), (3, 1)]), 2);
+        assert_eq!(aged(&[(4, 1), (4, 1), (1, 1)]), 1);
         // a message's own stay, as many as they are
-        assert_eq!(aged(&[(1, 1), (8, 1)]), 1);
+        assert_eq!(aged(&[(1, 1), (9, 1)]), 1);
         let heavy = BYTES_PER_REQUEST as u64;
         assert_eq!(aged(&[(1, 1), (1, heavy)]), 1);
         assert_eq!(aged(&[(1, heavy)]), 0);

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use theseus_host::ledger::{CallKey, EntryId, ExecutionId, Grade, Ledger, Origin, Status};
 use theseus_host::script::ScriptError;
-use theseus_host::{Completion, Engine, Event, Grant, Guarded, Launch, RunOutcome};
+use theseus_host::{Completion, Engine, Event, Grant, Guarded, Launch, RunOutcome, STOPPED};
 
 fn engine(dir: &Path) -> Engine {
     Engine::new(Ledger::open(&dir.join("ledger.db")).unwrap())
@@ -455,7 +455,7 @@ fn an_uncaught_error_fails_the_execution_as_data() {
 }
 
 fn abort_when(e: &mut Engine, ready: impl Fn() -> bool + 'static) {
-    e.aborted = Box::new(ready);
+    e.stopped = Box::new(ready);
 }
 
 #[test]
@@ -481,7 +481,7 @@ fn an_abort_kills_the_command_under_way_and_starts_no_other_call() {
     let RunOutcome::Failed { error, .. } = e.run(id).unwrap() else {
         panic!("an aborted script does not report");
     };
-    assert_eq!(error.name, "Aborted");
+    assert_eq!(error.name, STOPPED);
     assert!(started.elapsed().as_secs() < 20);
     assert!(!wrote.exists(), "no call starts after the abort");
     // the outcome of the effect that had begun is in the journal, and nothing after it
@@ -525,7 +525,7 @@ fn an_abort_and_the_time_limit_reach_what_a_command_left_in_the_background() {
     let RunOutcome::Failed { error, .. } = e.run(id).unwrap() else {
         panic!("an aborted script does not return");
     };
-    assert_eq!(error.name, "Aborted");
+    assert_eq!(error.name, STOPPED);
     assert!(started.elapsed().as_secs() < 20);
     soon_gone(&pid);
 
@@ -625,7 +625,7 @@ fn an_abort_reaches_a_script_that_sleeps_or_computes() {
         let RunOutcome::Failed { error, .. } = e.run(id).unwrap() else {
             panic!("{code}: it did not stop");
         };
-        assert_eq!(error.name, "Aborted", "{code}");
+        assert_eq!(error.name, STOPPED, "{code}");
         assert!(from.elapsed().as_secs() < 10, "{code}");
     }
 }
@@ -646,4 +646,108 @@ fn an_execution_aborted_after_a_crash_says_what_may_have_happened() {
     let result = journal[0].result.as_ref().unwrap().to_string();
     assert!(result.contains("Interrupted"), "{result}");
     assert!(e.run(id).is_err(), "it is over");
+}
+
+/// Whether a process whose command line holds `mark` is alive.
+fn alive(mark: &str) -> bool {
+    std::process::Command::new("pgrep")
+        .args(["-f", mark])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[test]
+fn a_stop_kills_the_command_with_its_children_and_the_script_goes_no_further() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let after = dir.path().join("after");
+    // a command that starts another, which would outlive its shell
+    let mark = format!("sleep 61.{}", std::process::id());
+    let id = launch(
+        &e,
+        &format!(
+            "try {{ await sh({cmd}); }} catch (err: any) {{ console.log(err.name); }}\n\
+             await fs.write({after}, 'went on');\nreturn 1;",
+            cmd = json!(format!("{mark} & {mark}")),
+            after = json!(after),
+        ),
+        Origin::Waking,
+    );
+    // once it runs; a stop is final
+    let (stop, waits) = (std::cell::Cell::new(false), mark.clone());
+    e.stopped = Box::new(move || {
+        stop.set(stop.get() || alive(&waits));
+        stop.get()
+    });
+    let outcome = e.run(id).unwrap();
+    let RunOutcome::Failed { error, console } = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(error.name, STOPPED);
+    assert_eq!(console, ["Stopped"], "the script heard why");
+    assert!(!after.exists());
+    let gone = std::time::Instant::now();
+    while alive(&mark) {
+        assert!(gone.elapsed().as_secs() < 5, "a child outlived the stop");
+    }
+    // the cut call has its outcome, and nothing came after it
+    let journal = e.ledger.journal(id).unwrap();
+    assert_eq!(journal.len(), 1);
+    assert_eq!(
+        journal[0].result.as_ref().unwrap()["err"]["name"],
+        "Stopped"
+    );
+    assert_eq!(e.ledger.execution(id).unwrap().status, Status::Failed);
+}
+
+#[test]
+fn a_rerun_stopped_on_its_way_through_the_journal_has_not_diverged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let id = launch(
+        &e,
+        "await memo.set('a', 1);\nawait memo.set('b', 2);\nawait petition.ask({ question: 'Go on?' });\nreturn 1;",
+        Origin::Waking,
+    );
+    let RunOutcome::Parked { petition, .. } = e.run(id).unwrap() else {
+        panic!("it asks")
+    };
+    e.answer(petition, "yes").unwrap();
+    e.stopped = Box::new(|| true);
+    let outcome = e.run(id).unwrap();
+    assert!(
+        matches!(&outcome, RunOutcome::Failed { error, .. } if error.name == STOPPED),
+        "{outcome:?}"
+    );
+    assert_eq!(e.ledger.journal(id).unwrap().len(), 3, "the journal stays");
+}
+
+#[test]
+fn a_sleep_ends_with_a_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let id = launch(&e, "await sleep(60000);\nreturn 1;", Origin::Waking);
+    let started = std::time::Instant::now();
+    e.stopped = Box::new(move || started.elapsed().as_millis() > 300);
+    assert!(matches!(e.run(id).unwrap(), RunOutcome::Failed { .. }));
+    assert!(started.elapsed().as_secs() < 10);
+}
+
+#[test]
+fn a_command_that_takes_too_long_is_killed_with_its_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let mark = format!("sleep 62.{}", std::process::id());
+    let code = format!(
+        "return await sh({}, {{ timeout: 300 }});",
+        json!(format!("{mark} & {mark}"))
+    );
+    let id = launch(&e, &code, Origin::Waking);
+    assert_eq!(returned(e.run(id).unwrap())["timedOut"], true);
+    let gone = std::time::Instant::now();
+    while alive(&mark) {
+        assert!(gone.elapsed().as_secs() < 5, "a child outlived the timeout");
+    }
 }

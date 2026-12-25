@@ -74,7 +74,7 @@ pub fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
         ),
         Exit::Ended(StopReason::Error { error }) => format!("{work} stopped: {error}"),
         // stopping it was the user's own doing, so it is no failure
-        Exit::Ended(StopReason::Aborted) if ledger.stopped(task).is_ok_and(|s| s.is_some()) => {
+        Exit::Ended(StopReason::Aborted) if ledger.is_stopped(task).unwrap_or(false) => {
             return Ok(format!("{work} is stopped. What it did until then stays."));
         }
         Exit::Ended(StopReason::Aborted) => format!("{work} was stopped."),
@@ -107,6 +107,9 @@ pub fn dispatched(ledger: &Ledger, tally: &Tally) -> Reply {
     for (task, why) in &tally.ashore {
         lines.push(format!("{} waits to start: {why}.", named(ledger, *task)));
     }
+    for (task, why) in &tally.stuck {
+        lines.push(stuck(&named(ledger, *task), why));
+    }
     let mut failed = false;
     for (task, exit) in &tally.sailed {
         match ended(ledger, *task, exit) {
@@ -130,6 +133,11 @@ pub fn dispatched(ledger: &Ledger, tally: &Tally) -> Reply {
     }
     let said = lines.join("\n");
     if failed { Err(said) } else { Ok(said) }
+}
+
+/// Work that was cut off and that no model can go on with.
+pub fn stuck(work: &str, why: &str) -> String {
+    format!("{work} was cut off and cannot go on yet: {why}")
 }
 
 fn last_reason(ledger: &Ledger, task: TaskId) -> Option<String> {

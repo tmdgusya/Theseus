@@ -21,7 +21,7 @@ mod port;
 mod writing;
 mod yolo;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -88,7 +88,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "Answer a question that waits, such as petition/2 yes",
     ),
     ("/stop", "Stop the answer Theseus is giving"),
-    ("/stop ", "Stop a piece of work, such as task/4"),
+    ("/stop ", "Stop a task that is at work, such as task/4"),
     ("/stop all", "Stop all work under way here"),
     ("/resume", "Go on with work that was cut off"),
     (
@@ -224,6 +224,8 @@ struct Context {
     held: Arc<Mutex<Vec<Voyage>>>,
     /// Why work that was started has no crew, by what its last voyage said.
     refused: Arc<Mutex<BTreeMap<TaskId, String>>>,
+    /// Work that goes on as soon as there is a seat for its crew.
+    queued: Arc<Mutex<BTreeSet<TaskId>>>,
 }
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
@@ -359,11 +361,10 @@ enum Voyage {
 /// Who sends the dispatcher out. The last of these outweighs the others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Sender {
-    /// Yolo, by itself: nothing that was cut off goes on, and nothing starts once it is left.
+    /// Yolo, by itself: nothing starts once it is left.
     Order(ModeChangeId),
-    /// The sovereign answered what one Task waited for. What else was cut off stays so.
-    Answer,
-    /// The sovereign, with `/dispatch`.
+    /// The sovereign, with `/dispatch` or by answering what a Task waited for; also in an earlier
+    /// process that did not get to its end.
     Word,
 }
 
@@ -428,6 +429,7 @@ impl Helm {
                 offers_wait: Arc::default(),
                 held: Arc::default(),
                 refused: Arc::default(),
+                queued: Arc::default(),
             },
             keeper: None,
             presence: Presence {
@@ -616,7 +618,7 @@ impl Helm {
     }
 
     /// How many threads are still at work. Quitting stops them where they stand, as a crash
-    /// would; `theseus resume` takes them up.
+    /// would; the next bridge on this ledger goes on with them ([`Helm::take_up`]).
     pub fn aboard(&self) -> Arc<AtomicUsize> {
         self.ctx.aboard.clone()
     }
@@ -727,42 +729,20 @@ impl Helm {
     }
 
     /// Takes up what an earlier process left: an agreement on the first goal, messages without an
-    /// answer, and work the sovereign started that no crew took up.
+    /// answer, work the sovereign started that no crew took up, and work that was cut off.
     pub fn take_up(self) -> Helm {
         if !self.ctx.setup.db.exists() {
             return self;
         }
         self.finish_proposals();
-        // Said before anything is taken up again.
-        if let Some(said) = self.cut_off() {
-            self.ctx.tell(Ok(said));
-        }
         let first = self.ctx.first_goal_waits().unwrap_or(false);
         if first {
             self.ctx.go(Voyage::FirstGoal);
         }
-        let ready = || -> Result<(bool, Vec<TaskId>), String> {
-            let ledger = self.ctx.ledger()?;
-            let ashore = talk::left_ashore(&self.ctx.setup).map_err(text)?;
-            talk::ready(
-                &self.ctx.setup,
-                &self.ctx.world,
-                self.ctx.orders.model.as_deref(),
-            )
-            .map_err(text)?;
-            let waits = !talk::unfinished(&ledger).map_err(text)?.is_empty();
-            Ok((waits, ashore))
-        };
-        // Without a model nothing can be taken up; the first message says so.
-        if let Ok((waits, ashore)) = ready() {
-            if waits {
-                self.answer_waiting();
-            }
-            // the first goal's Task is started too, and its own voyage sails it
-            let goal = |task: &TaskId| first && self.ctx.is_first_goal(*task);
-            for task in ashore.into_iter().filter(|t| !goal(t)) {
-                self.ctx.go(Voyage::Offer(task));
-            }
+        // the first goal's Task is started too, and its own voyage sails it
+        let goal = |task: TaskId| first && self.ctx.is_first_goal(task);
+        if let Err(e) = self.go_on(|task| !goal(task)) {
+            self.ctx.tell(Err(e));
         }
         self.ctx.yolo_begins();
         self
@@ -861,8 +841,11 @@ impl Context {
         self.ledger().is_ok_and(|l| l.task(task).is_ok_and(of_it))
     }
 
+    /// `task` was never worked on, and may be.
     fn unworked(&self, task: TaskId) -> Result<bool, String> {
-        Ok(self.ledger()?.runs_of(task).map_err(text)?.is_empty())
+        let ledger = self.ledger()?;
+        let begun = !ledger.runs_of(task).map_err(text)?.is_empty();
+        Ok(!begun && !ledger.is_stopped(task).map_err(text)?)
     }
 
     /// Writes what was agreed and sails its Task, from wherever a crash left it. Holding the pen
@@ -1002,8 +985,8 @@ fn block_on<F: Future>(f: F) -> Result<F::Output, String> {
 impl Voyage {
     /// Works the voyage to its end; says how it ended.
     fn sail(self, ctx: &Context) -> Reply {
-        if let Voyage::Offer(task) | Voyage::Sail(task) = &self {
-            lock(&ctx.refused).remove(task);
+        if let Some(task) = self.task() {
+            lock(&ctx.refused).remove(&task);
         }
         match self {
             Voyage::Offer(task) => {
@@ -1053,17 +1036,17 @@ impl Voyage {
                     },
                     world: ctx.world.clone(),
                 };
-                let tally = match sender {
-                    Sender::Word => block_on(theseus_crew::dispatch(&ctx.setup, &options)),
-                    _ => block_on(theseus_crew::dispatch_ours(&ctx.setup, &options)),
-                }?
-                .map_err(text)?;
+                let mut tally =
+                    block_on(theseus_crew::dispatch(&ctx.setup, &options))?.map_err(text)?;
                 if !tally.ashore.is_empty() {
                     ctx.keep_back(self);
                 }
+                // said when it was found
+                tally.stuck.retain(|(task, why)| ctx.stuck(*task, why));
                 let idle = tally.decided.is_empty()
                     && tally.sailed.is_empty()
                     && tally.ashore.is_empty()
+                    && tally.stuck.is_empty()
                     && tally.failures.is_empty();
                 // nobody asked, so there is nothing to say
                 if idle && matches!(sender, Sender::Order(_)) {
@@ -1096,13 +1079,13 @@ fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
         let task = ledger.run(run).map_err(text)?.task;
         let dispatched = !ledger.dispatches(task).map_err(text)?.is_empty();
         return Ok(if dispatched {
-            Voyage::Dispatch(Sender::Answer)
+            Voyage::Dispatch(Sender::Word)
         } else {
             Voyage::Sail(task)
         });
     }
     if ledger.dispatch_by_gate(asked).map_err(text)?.is_some() {
-        return Ok(Voyage::Dispatch(Sender::Answer));
+        return Ok(Voyage::Dispatch(Sender::Word));
     }
     Ok(Voyage::Rerun(asked))
 }
@@ -1135,7 +1118,7 @@ impl Bridge for Helm {
             Said::Stop if answered_elsewhere(&self.ctx.setup.db) => {
                 Err("another Theseus window is answering; stop it there".into())
             }
-            Said::Stop => Err("Theseus is not answering anything now".into()),
+            Said::Stop => Err(self.nothing_to_hush()?),
             Said::Short(what) => Err(what.into()),
             Said::New => match self.genesis() {
                 // the talk so far is about a goal that is not agreed on: it goes with the talk
@@ -1318,9 +1301,6 @@ impl Bridge for Helm {
             (None, Some(run)) => Some(engine.ledger.run(run).map_err(text)?.task),
             (None, None) => None,
         };
-        if let Some(task) = work {
-            self.ctx.setup.fleet.claim(task);
-        }
         let work = work.map(|task| words::named(&engine.ledger, task));
         drop(engine);
         // what the dispatcher sent out goes on once the crews at sea are back
@@ -1392,7 +1372,11 @@ impl Bridge for Helm {
     }
 
     fn refused(&self) -> BTreeMap<TaskId, String> {
-        lock(&self.ctx.refused).clone()
+        let mut why = lock(&self.ctx.refused).clone();
+        for task in lock(&self.ctx.queued).iter() {
+            why.insert(*task, "it goes on when another crew is back".into());
+        }
+        why
     }
 
     fn dreaming(&self) -> Option<bool> {
@@ -1419,7 +1403,14 @@ impl Bridge for Helm {
     }
 
     fn heard(&mut self) -> Vec<(Job, Heard)> {
-        self.desk.heard()
+        let heard = self.desk.heard();
+        let done = |(_, h): &(Job, Heard)| {
+            matches!(h, Heard::SignInEnded(Ok(())) | Heard::KeyStored(Ok(())))
+        };
+        if heard.iter().any(done) {
+            self.connected();
+        }
+        heard
     }
 
     fn sign_in(&mut self, job: Job, provider: &str) {
@@ -1446,6 +1437,7 @@ impl Bridge for Helm {
 
     fn set_alias(&mut self, alias: &str, model: &str) -> Reply {
         let mut said = self.desk.set_alias(alias, model)?;
+        self.connected();
         if alias == "deep" && matches!(self.keeper, Some((_, Keeping::Here(_)))) {
             // The keeper chose what it thinks with when it started.
             said.push_str("; dreams use it from the next start");
@@ -2138,7 +2130,7 @@ mod tests {
         let id = engine.start(cut).unwrap();
         drop(engine);
         let db = d.join("ledger.db");
-        let left = crate::resume::Left::read(&db, &l).unwrap();
+        let left = crate::resume::Left::read(&first.ctx.setup, &l).unwrap();
         assert!(!left.scripts.contains(&id), "nobody else takes it up");
 
         let page = d.join("world/goals/keep-plums.md");
@@ -3534,6 +3526,44 @@ mod tests {
             let runs = l.runs_of(task).unwrap();
             assert_eq!((runs.len(), runs[0].model.as_str()), (1, "fast"), "{task}");
         }
+    }
+
+    #[test]
+    fn cut_off_work_without_a_model_waits_and_goes_on_once_one_is_connected() {
+        if !at_home(
+            "helm::tests::cut_off_work_without_a_model_waits_and_goes_on_once_one_is_connected",
+        ) {
+            return;
+        }
+        let dir = world(&[]);
+        let d = dir.path();
+        let (address, hits) = provider_server();
+        let models = format!(
+            "[providers.dock]\napi = \"openai-completions\"\nbase_url = \"{address}\"\n[providers.dock.models.mini]\ncontext_window = 32000\nmax_output = 4096\n"
+        );
+        write(&config(), "models.toml", &models);
+        crews::wreck(d, "deep");
+        let mut helm = helm_at_home(d).take_up();
+        let why = news(&mut helm).unwrap_err();
+        assert!(
+            why.starts_with("“Sort the notes” was cut off and cannot go on yet: "),
+            "{why}"
+        );
+        assert_eq!(helm.at_sea(), 0);
+        assert!(helm.refused()[&TaskId(1)].starts_with("it was cut off and cannot go on yet: "));
+        let l = ledger(d);
+        let run = || l.runs_of(TaskId(1)).unwrap().remove(0);
+        assert!(run().stop.is_none(), "it stays as it was left");
+        assert!(helm.submit("/resume task/1").is_err());
+        assert!(run().stop.is_none() && lock(&hits).is_empty());
+
+        helm.set_alias("deep", "dock/mini").unwrap();
+        assert!(news(&mut helm).unwrap().contains("It goes on"));
+        quiet(&helm);
+        assert_eq!(l.runs_of(TaskId(1)).unwrap().len(), 1, "the same run");
+        assert!(run().stop.is_some());
+        assert_eq!(lock(&hits).len(), 1);
+        assert!(helm.refused().is_empty());
     }
 
     #[test]

@@ -151,6 +151,12 @@ enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Stop a Task that is being worked on, in whatever process, and wait until its crew is back.
+    /// What it had done stays, and nothing takes it up again.
+    Stop {
+        /// task/N
+        task: String,
+    },
     /// Send proposed Tasks whose dependencies are done to crews of their roles, several at once.
     Dispatch {
         /// Crews at sea at once.
@@ -372,6 +378,7 @@ fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
             Command::Reject { .. } => "theseus reject",
             Command::Answer { .. } => "theseus answer",
             Command::Start { .. } => "theseus start",
+            Command::Stop { .. } => "theseus stop",
             Command::Run { .. } => "theseus run",
             Command::Say { .. } => "theseus say",
             Command::Dispatch { .. } => "theseus dispatch",
@@ -489,6 +496,7 @@ fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<
             Ok(Some(ExitCode::SUCCESS))
         }
         Command::Start { .. }
+        | Command::Stop { .. }
         | Command::Answer { .. }
         | Command::Approve { .. }
         | Command::Reject { .. }
@@ -745,12 +753,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             models,
             output,
         } => {
-            let id = TaskId(
-                task.strip_prefix("task/")
-                    .unwrap_or(&task)
-                    .parse()
-                    .map_err(|_| format!("not a Task: {task:?}"))?,
-            );
+            let id = task_id(&task)?;
             let show = output.show(false);
             let setup = connected(setup(&cli.db, models, observer(&sink, show)));
             talk::start_offer(&setup, &cli.world, id, model.as_deref())?;
@@ -760,6 +763,34 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 print::run_exit(&Ledger::open(&cli.db)?, id, &exit);
             }
             Ok(exit_code(&exit))
+        }
+        Command::Stop { task } => {
+            let id = task_id(&task)?;
+            let none = Models {
+                catalog: None,
+                max_turns: None,
+            };
+            let setup = setup(&cli.db, none, observer(&sink, Show::Nothing));
+            let done =
+                runtime.block_on(theseus_crew::stop(&setup, &cli.world, Autonomy::L1, id))?;
+            let parts = (done
+                .returning
+                .iter()
+                .chain(&done.ended)
+                .chain(&done.declined))
+            .filter(|t| **t != id)
+            .copied()
+            .collect::<Vec<_>>();
+            for task in done.returning {
+                runtime.block_on(theseus_crew::put_ashore(&setup, task))?;
+            }
+            let ledger = Ledger::open(&cli.db)?;
+            let title = |t: TaskId| Ok::<_, theseus_host::ledger::Error>(ledger.task(t)?.title);
+            say!("{id} {:?} stopped; what it had done stays", title(id)?);
+            for part in parts {
+                say!("  with it: {part} {:?}", title(part)?);
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::Dispatch {
             max,
@@ -842,7 +873,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let show = output.show(false);
             let setup = setup(&cli.db, models, observer(&sink, show));
             let mut code = ExitCode::SUCCESS;
-            for conversation in resume::Left::read(&cli.db, &ledger)?.talks {
+            for conversation in resume::Left::read(&setup, &ledger)?.talks {
                 answer_waiting(&runtime, &setup, &cli.world, conversation, None)?;
             }
             for task in talk::left_ashore(&setup)? {
@@ -851,7 +882,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     print::run_exit(&ledger, task, &exit);
                 }
             }
-            let left = resume::Left::read(&cli.db, &ledger)?;
+            runtime.block_on(theseus_crew::clear_up(&setup))?;
+            let left = resume::Left::read(&setup, &ledger)?;
             for task in left.tasks.into_iter().chain(left.waiting) {
                 let exit = runtime.block_on(theseus_crew::sail(&setup, task))?;
                 theseus_crew::settle(&setup, &ledger, task)?;
@@ -861,6 +893,10 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 if exit_code(&exit) != ExitCode::SUCCESS {
                     code = ExitCode::FAILURE;
                 }
+            }
+            for (task, why) in left.stuck {
+                complain!("theseus: {task} cannot go on yet: {why}");
+                code = ExitCode::FAILURE;
             }
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
             for id in left.scripts {
@@ -1009,12 +1045,17 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let at_sea = aboard.load(std::sync::atomic::Ordering::SeqCst);
             if at_sea > 0 {
                 complain!(
-                    "Work was cut off: Theseus closed before it was done.\nOpen Theseus again and type /resume to go on with it."
+                    "Work was cut off: Theseus closed before it was done.\nIt goes on when you open Theseus here again."
                 );
             }
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn task_id(task: &str) -> Result<TaskId, String> {
+    let n = task.strip_prefix("task/").unwrap_or(task).parse();
+    n.map(TaskId).map_err(|_| format!("not a Task: {task:?}"))
 }
 
 /// `setup`, which records nothing for a model that cannot be called and names the command that
@@ -1063,7 +1104,8 @@ fn watch(
             Ok(tally)
                 if tally.decided.is_empty()
                     && tally.sailed.is_empty()
-                    && tally.ashore.is_empty() => {}
+                    && tally.ashore.is_empty()
+                    && tally.stuck.is_empty() => {}
             Ok(tally) => {
                 for line in print::tally_lines(&Ledger::open(&setup.db)?, &tally) {
                     say(Ok(line));

@@ -103,6 +103,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 | `theseus fonts` | Shows whether every character Theseus prints has a font here, and what to set in your terminal. `theseus fonts install` adds the missing ones. |
 | `theseus say <message>` | One message of the same conversation from the command line, and its answer. `--new` begins a new conversation, `--model` picks the model. |
 | `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |
+| `theseus stop task/N` | Stops one Task that is being worked on, in whatever process, with the commands it runs, and waits until its crew is back. What it had done stays, the other Tasks go on, and nothing takes it up again. |
 | `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
 | `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy ask\|pilot\|auto` (or L0, L1, L2; default pilot). |
 | `theseus crew [role]` | Lists the roles: what each may call, its models, its turn budget, and where it is defined. |
@@ -114,7 +115,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 | `theseus proposals` | Lists the changes to the World that wait for you. |
 | `theseus approve <proposal>` | Writes the change into the World as one git commit. Run it again if it could not be written. |
 | `theseus reject <proposal> [reason]` | Turns the change down. Nothing in the World changes. |
-| `theseus resume` | Continues every run that has not ended, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
+| `theseus resume` | Continues every run that has not ended, that you did not stop and that no other process is working on, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
 | `theseus exec <file>` | Runs a TypeScript file as one execution, outside any run. |
 | `theseus why <ref>` | Follows `exec/N`, `exec/N#SEQ`, `petition/N`, `log/N`, `proposal/N` or `offer/N` back to its purpose; `<plank>@vN` (e.g. `procedure/honestSh@v1`) traces an applied plank back through its improvement, gates and rehearsals to the waking runs that motivated it. |
 | `theseus budget` | Prints the budgets in force and a day's spend (`--date`) by origin, role and model. |
@@ -129,9 +130,10 @@ Just type. Theseus answers, looks things up and offers work, and nothing starts 
 - **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands, which do the same.
 - **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
 - **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.
-- **Stop work** with `/stop task/N` or `/stop all`. `Esc` stops only the answer, and what you have read stays.
-- **If Theseus closes while work is under way, that work stops.** Choose Continue when you are back, or type `/resume`.
+- **Stop work** with "Stop it" under it, `/stop task/N` or `/stop all`. What it had done stays, and nothing takes it up again unless you start it again. `Esc` stops only the answer, and what you have read stays.
+- **If Theseus closes while work is under way, that work waits.** It goes on by itself when you open Theseus there again, and a line says which. Work you stopped does not go on.
 - **Read more.** `/read <thing>` reads something Theseus knows, `/history <thing>` shows how it changed, and `/why` tells how work came to be. `/budget` shows today's spend and the limits, `/crew` who does the work.
+- **To send a picture**, drop its file on the terminal, paste it with `Ctrl+V`, or type its path. Position, camera and other metadata are removed before it is sent. If the model takes no pictures, Theseus says so first and offers another connected model that does. A picture goes along with your next 3 messages too, and Theseus says when that begins and ends.
 - **Longer messages.** `Alt+Enter` starts a new line. Pasted text keeps its lines and is never sent by itself.
 - **A World file that cannot be read** is named at the top and left out; Theseus opens without it.
 
@@ -146,6 +148,7 @@ Just type. Theseus answers, looks things up and offers work, and nothing starts 
 - `theseus-canon`: parses and validates the OKF bundle, follows the Thread up to the Vision, and implements `Canon.tla`'s propose, approve, inscribe and verify.
 - `theseus-crew`: roles as Markdown data with least-privilege grants, crew runs that fall back across models, and the swarm dispatcher (`spec/Dispatch.tla`).
 - `theseus-tui`: the ratatui bridge and the black-sail art (braille, block, ASCII and silhouette renderers, five palettes).
+- `theseus-pictures`: makes a picture ready to leave the machine: known by its content, written anew without metadata, scaled down where it is too large.
 - `theseus-dream`: the sleep scheduler (`spec/Dreaming.tla` transcribed), the dream phases Replay, Abstract and Anticipate, and the morning report.
 - `theseus-genesis`: how a World begins: the first goal, three questions, one card, and the World written once the user agrees (`spec/Genesis.tla`).
 - `theseus-fantasy`: practice tasks made by faulting one host result of a real execution, admitted only when their oracle discriminates (`spec/Fantasy.tla`).
@@ -158,7 +161,7 @@ Just type. Theseus answers, looks things up and offers work, and nothing starts 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-spec/check.sh                 # TLC on all 21 models
+spec/check.sh                 # TLC on all 22 models
 spec/trace-check.sh           # the real binary against Journal.tla
 spec/logbook-trace-check.sh   # the real binary against Logbook.tla
 spec/loop-trace-check.sh      # the real binary against AgentLoop.tla

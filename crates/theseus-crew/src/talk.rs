@@ -20,10 +20,11 @@ use theseus_host::ledger::{
     held,
 };
 use theseus_loop::Exit;
+use theseus_pictures::LATER;
 
 use crate::dispatch::plan_for;
 use crate::model::{canonical_spec, resolve};
-use crate::pictures::{OLD, PAST, Shown, aged, blind_words};
+use crate::pictures::{OLD, PAST, SPENT, Shown, aged, blind_words};
 use crate::role::{Crew, VOICE};
 use crate::sail::{
     Order, Plan, attempt, attempts, chart, connected, open_world, report_of, retry_due, role_chain,
@@ -469,14 +470,17 @@ pub fn try_again(
 
 /// Takes up what a process that died left of started offers. One whose last run had ended is
 /// settled, which tells the conversation; the others, not taken up yet or due a retry, are
-/// returned for [`sail_offer`]. A run still open is `theseus resume`'s, like any other.
+/// returned for [`sail_offer`]. A run still open goes on like any other ([`crate::interrupted`]),
+/// and one the sovereign stopped does not ([`crate::put_stopped_ashore`]).
 pub fn left_ashore(setup: &Setup) -> Result<Vec<TaskId>, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let mut ashore = Vec::new();
     for task in ledger.started_idle().map_err(fail)? {
+        if ledger.is_stopped(task).map_err(fail)? {
+            continue;
+        }
         match ledger.runs_of(task).map_err(fail)?.last() {
             Some(last) if !retry_due(&ledger, last)? => settle(setup, &ledger, task)?,
-            None if ledger.stopped(task).map_err(fail)?.is_some() => settle(setup, &ledger, task)?,
             _ => ashore.push(task),
         }
     }
@@ -512,7 +516,7 @@ fn bodies(ledger: &Ledger, run: RunId) -> Result<Vec<Value>, Failure> {
 /// The conversation before `message`, as its transcripts keep it, and how many of the oldest
 /// exchanges no longer fit. They are dropped whole and several at a time, so the start of what is
 /// sent stays the same from one message to the next. With them the pictures in it, and why one is
-/// left out; `own` are those of `message`.
+/// left out: it goes with the next [`LATER`] messages, as far as a request has room; `own` are those of `message`.
 pub(crate) fn history(
     ledger: &Ledger,
     message: &Talk,
@@ -533,11 +537,13 @@ pub(crate) fn history(
     let cut = window(&sizes, HISTORY);
     let weight = |p: &[Attachment]| (p.len(), p.iter().map(|p| p.size).sum());
     let weights: Vec<_> = exchanges.iter().map(|(.., p)| weight(p)).collect();
-    let aged = aged(&[&weights[..], &[weight(own)]].concat());
+    let spent = exchanges.len().saturating_sub(LATER);
+    let aged = spent + aged(&[&weights[spent..], &[weight(own)]].concat());
     let (mut kept, mut pictures) = (Vec::new(), Vec::new());
     for (i, (_, messages, of_it)) in exchanges.into_iter().enumerate() {
         let why = match () {
             () if i < cut => Some(PAST),
+            () if i < spent => Some(SPENT),
             () if i < aged => Some(OLD),
             () => None,
         };
@@ -578,9 +584,9 @@ pub(crate) fn short(text: &str, max: usize) -> String {
 fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure> {
     let last = ledger.runs_of(task.id).map_err(fail)?.pop();
     let report = last.as_ref().and_then(report_of);
-    if report.is_none() && ledger.stopped(task.id).map_err(fail)?.is_some() {
+    if report.is_none() && ledger.is_stopped(task.id).map_err(fail)? {
         return Ok(format!(
-            "{} \"{}\" was stopped by the sovereign before it finished; it is not taken up again unless they ask for it anew",
+            "the sovereign stopped {} \"{}\" before it was finished; what it had done stays, and nobody takes it up again unless they ask for it anew",
             task.id, task.title
         ));
     }
@@ -799,7 +805,7 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
     for t in active {
         let how = if held.contains(&t.id) {
             "waits for the sovereign's answer"
-        } else if ledger.stopped(t.id).map_err(fail)?.is_some() {
+        } else if ledger.is_stopped(t.id).map_err(fail)? {
             "is being stopped, as the sovereign asked"
         } else if ledger::held(&setup.db, &t.id).is_some() {
             "is being worked on"

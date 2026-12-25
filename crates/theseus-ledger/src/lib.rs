@@ -26,8 +26,8 @@ use sha2::{Digest, Sha256};
 
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
-    Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, picture_bytes,
-    picture_sends, pictures_of, pictures_offered, pictures_shown, said_again,
+    Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, newly_sent_again,
+    picture_bytes, picture_sends, pictures_of, pictures_offered, pictures_shown, said_again,
 };
 pub use mode::Start;
 pub use proposals::*;
@@ -37,7 +37,7 @@ pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 12] = [
+const MIGRATIONS: [&str; 13] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -49,6 +49,7 @@ const MIGRATIONS: [&str; 12] = [
     include_str!("schema_v9.sql"),
     include_str!("schema_v10.sql"),
     include_str!("schema_v11.sql"),
+    include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
 ];
 
@@ -452,11 +453,13 @@ impl Ledger {
         Ok(answered)
     }
 
-    /// Petitions still waiting for the sovereign, oldest first.
+    /// Petitions still waiting for the sovereign, oldest first. One whose execution was stopped
+    /// waits for nobody.
     pub fn open_petitions(&self) -> Result<Vec<Petition>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
-             WHERE answer IS NULL ORDER BY id",
+            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at, p.options
+             FROM petitions p JOIN executions e ON e.id = p.execution_id
+             WHERE p.answer IS NULL AND e.status = 'parked' ORDER BY p.id",
         )?;
         let rows = stmt.query_map([], petition_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -123,6 +123,8 @@ fn a_dropped_picture_is_seen_before_it_goes_and_goes_as_it_was() {
     // the next message shows it again
     b.say("And now?");
     assert!(asked(&mut b, &hits, 2).contains(PNG));
+    // which is paid for again, so it is said
+    b.until("[Image 1: error one.gif], sent earlier, goes along again");
 }
 
 #[test]

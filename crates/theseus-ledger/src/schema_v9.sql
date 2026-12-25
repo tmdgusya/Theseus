@@ -1,90 +1,51 @@
--- Version 9: work can be stopped, tried again, and goes on where it began.
+-- Version 9: standing orders (spec/Conversation.tla SetMode, StartByOrder). The sovereign sets how
+-- much Theseus may do by itself, for one session of the bridge at a time. Under `yolo` the work
+-- Theseus offers starts by itself, and that start names the order it stands on.
 
--- The sovereign stops a Task (spec/Dispatch.tla TaskStopped, spec/Conversation.tla Stop). A stop
--- is written before its crew is aborted, so a process that dies in between leaves the Task
--- stopped, and no later dispatch or resume starts another run of it.
-
-CREATE TABLE stops (
-  task_id  INTEGER PRIMARY KEY REFERENCES tasks (id),
-  by       TEXT NOT NULL DEFAULT 'sovereign' CHECK (by = 'sovereign'),
-  at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+-- Every mode set, in order. `session` is the change that opened the session, itself NULL there.
+-- `was` is NULL where a session opened in a mode it was given. `how`: what the sovereign did, such
+-- as a key, a command, an option or a configuration file. `newest_task`: the newest Task then; an
+-- order covers only offers made after it.
+CREATE TABLE mode_changes (
+  id           INTEGER PRIMARY KEY,
+  session      INTEGER REFERENCES mode_changes (id),
+  was          TEXT CHECK (was IS NULL OR was IN ('ask', 'pilot', 'auto', 'yolo')),
+  mode         TEXT NOT NULL CHECK (mode IN ('ask', 'pilot', 'auto', 'yolo')),
+  who          TEXT NOT NULL CHECK (who = 'sovereign'),
+  how          TEXT NOT NULL CHECK (length(how) > 0),
+  newest_task  INTEGER NOT NULL,
+  at           TEXT NOT NULL
 );
+CREATE INDEX mode_changes_by_session ON mode_changes (session, id);
 
-CREATE TRIGGER stops_no_update BEFORE UPDATE ON stops
-BEGIN SELECT RAISE(ABORT, 'stops: append-only'); END;
+CREATE TRIGGER mode_changes_no_update BEFORE UPDATE ON mode_changes
+BEGIN SELECT RAISE(ABORT, 'mode_changes: append-only'); END;
 
-CREATE TRIGGER stops_no_delete BEFORE DELETE ON stops
-BEGIN SELECT RAISE(ABORT, 'stops: append-only'); END;
+CREATE TRIGGER mode_changes_no_delete BEFORE DELETE ON mode_changes
+BEGIN SELECT RAISE(ABORT, 'mode_changes: append-only'); END;
 
--- Only work that is under way can be stopped: not what never started or has ended, not a
--- conversation, and not the Task dreams run under.
-CREATE TRIGGER stops_work_under_way BEFORE INSERT ON stops
-WHEN NOT EXISTS (SELECT 1 FROM tasks WHERE id = NEW.task_id AND status = 'active')
-  OR EXISTS (SELECT 1 FROM conversations WHERE task_id = NEW.task_id)
-  OR EXISTS (SELECT 1 FROM runs WHERE task_id = NEW.task_id AND origin <> 'waking')
-BEGIN SELECT RAISE(ABORT, 'stops: only a Task being worked on can be stopped'); END;
+-- The orders in force: a session's last change, where that is yolo.
+CREATE VIEW standing_orders AS
+  SELECT o.id, o.newest_task FROM mode_changes o
+  WHERE o.mode = 'yolo' AND NOT EXISTS (
+    SELECT 1 FROM mode_changes later
+    WHERE later.id > o.id AND later.session = coalesce(o.session, o.id));
 
--- Dispatch.tla NoStartAfterStop: whoever tries.
-CREATE TRIGGER stopped_start_no_run BEFORE INSERT ON runs
-WHEN EXISTS (SELECT 1 FROM stops WHERE task_id = NEW.task_id)
-BEGIN SELECT RAISE(ABORT, 'runs: the sovereign stopped this Task'); END;
+-- The order an offer was started under; NULL: the sovereign started it.
+ALTER TABLE talk ADD COLUMN standing INTEGER REFERENCES mode_changes (id);
 
--- Dispatch.tla NoSailAfterStop: nor is what a stopped Task was split into sent out, by a
--- dispatcher that looked before the stop was written either.
-CREATE TRIGGER stopped_parts_stay BEFORE INSERT ON dispatches
-WHEN NEW.decision = 'dispatched' AND EXISTS (
-  WITH RECURSIVE above (id) AS (
-    SELECT parent FROM tasks WHERE id = NEW.task_id
-    UNION SELECT t.parent FROM tasks t JOIN above a ON t.id = a.id)
-  SELECT 1 FROM stops WHERE task_id IN (SELECT id FROM above))
-BEGIN SELECT RAISE(ABORT, 'dispatches: the sovereign stopped what this Task is part of'); END;
+-- Conversation.tla EveryStartCovered, NotYetHolds.
+CREATE TRIGGER talk_standing_covers BEFORE INSERT ON talk
+WHEN NEW.standing IS NOT NULL AND (
+  NEW.kind <> 'started'
+  OR NOT EXISTS (SELECT 1 FROM standing_orders WHERE id = NEW.standing AND newest_task < NEW.offer)
+  OR EXISTS (SELECT 1 FROM talk WHERE offer = NEW.offer AND kind = 'not_yet'))
+BEGIN SELECT RAISE(ABORT, 'talk: no standing order in force covers this offer'); END;
 
--- Conversation.tla End: what the conversation is told of a stopped Task is that it was stopped,
--- unless its crew had reported first.
-DROP TRIGGER offers_ended_are_told;
-CREATE TRIGGER offers_ended_are_told AFTER UPDATE OF status ON tasks
-WHEN NEW.status NOT IN ('proposed', 'active') AND NEW.status <> OLD.status
-  AND EXISTS (SELECT 1 FROM conversations WHERE task_id = NEW.parent)
-BEGIN
-  INSERT INTO talk (conversation, kind, text, offer) VALUES (
-    NEW.parent,
-    'ended',
-    CASE WHEN EXISTS (SELECT 1 FROM stops WHERE task_id = NEW.id)
-           AND NOT EXISTS (
-             SELECT 1 FROM runs WHERE task_id = NEW.id
-               AND json_extract(stop, '$.value.report') IS NOT NULL)
-         THEN 'stopped' ELSE NEW.status END,
-    NEW.id);
-END;
+-- The order a Task was sent under without a word from the sovereign; NULL: they asked for it.
+ALTER TABLE dispatches ADD COLUMN standing INTEGER REFERENCES mode_changes (id);
 
--- Conversation.tla Again: `task_id` tries once more what `of`, offered in the same conversation,
--- ended without. It is started in the commit that makes it.
-CREATE TABLE tries (
-  task_id  INTEGER PRIMARY KEY REFERENCES tasks (id),
-  of       INTEGER NOT NULL UNIQUE REFERENCES tasks (id)
-);
-
-CREATE TRIGGER tries_no_update BEFORE UPDATE ON tries
-BEGIN SELECT RAISE(ABORT, 'tries: append-only'); END;
-
-CREATE TRIGGER tries_no_delete BEFORE DELETE ON tries
-BEGIN SELECT RAISE(ABORT, 'tries: append-only'); END;
-
-CREATE TRIGGER tries_follow_an_end BEFORE INSERT ON tries
-WHEN NOT EXISTS (
-  SELECT 1 FROM tasks n JOIN tasks o ON o.id = NEW.of AND o.parent = n.parent
-    JOIN conversations c ON c.task_id = n.parent
-  WHERE n.id = NEW.task_id AND n.status = 'proposed' AND n.serves = o.serves
-    AND o.status NOT IN ('proposed', 'active'))
-BEGIN SELECT RAISE(ABORT, 'tries: only offered work that has ended is tried again'); END;
-
--- The folder the work began in. A run's scripts name files relative to it, so it goes on there
--- wherever Theseus is opened again. An execution of a run has its run's; NULL: not known.
-ALTER TABLE runs ADD COLUMN dir TEXT;
-ALTER TABLE executions ADD COLUMN dir TEXT;
-
-CREATE TRIGGER runs_dir_frozen BEFORE UPDATE OF dir ON runs
-BEGIN SELECT RAISE(ABORT, 'runs: the folder a run began in stays'); END;
-
-CREATE TRIGGER executions_dir_frozen BEFORE UPDATE OF dir ON executions
-BEGIN SELECT RAISE(ABORT, 'executions: the folder an execution began in stays'); END;
+CREATE TRIGGER dispatches_standing_in_force BEFORE INSERT ON dispatches
+WHEN NEW.standing IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM standing_orders WHERE id = NEW.standing)
+BEGIN SELECT RAISE(ABORT, 'dispatches: that standing order is not in force'); END;

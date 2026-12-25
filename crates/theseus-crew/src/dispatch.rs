@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use theseus_host::canon::{Bundle, Canon, ConceptId};
 use theseus_host::ledger::{
     Autonomy, Dispatch, DispatchDecision, ExecutionId, Hold, Ledger, ModeChangeId, NewDispatch,
-    Origin, PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus,
+    Origin, PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus, held,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, VERDICTS, Yolo};
 use theseus_loop::Exit;
@@ -23,8 +23,10 @@ use crate::fleet::{NoSeat, Seat};
 use crate::model::canonical_spec;
 use crate::role::{Crew, Rule};
 use crate::sail::{
-    Link, Plan, end_execution, links, open_world, retry_due, role_chain, sail_aboard, usable,
+    Link, Plan, connected, end_execution, links, open_world, retry_due, role_chain, sail_aboard,
+    unreachable, usable,
 };
+use crate::stop::clear_up;
 use crate::{Berth, CrewEvent, Failure, Setup, Signal, fail, settle};
 
 pub struct DispatchOptions {
@@ -60,6 +62,9 @@ pub struct Tally {
     /// Tasks whose crew the harbor kept in port, and why. They are left as they were, for the next
     /// dispatch.
     pub ashore: Vec<(TaskId, String)>,
+    /// Tasks cut off in the middle that no model could go on with now, and why. They stay as they
+    /// are too.
+    pub stuck: Vec<(TaskId, String)>,
 }
 
 /// Dispatches until nothing is at sea and nothing more can be decided: every Task left is done
@@ -67,29 +72,14 @@ pub struct Tally {
 ///
 /// A Task is decided only once a crew can take it at once, so nobody is queued behind the crews at
 /// sea: a changed level, a standing order that ends and a process that dies all find the others
-/// undecided. Work that an earlier process was cut off from goes on too, but not under a standing
-/// order: the sovereign has to ask for it.
+/// undecided. Work that a process which died was cut off from goes on, and what the sovereign
+/// stopped there is seen to its end.
 pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally, Failure> {
-    run(setup, options, options.standing.is_none()).await
-}
-
-/// [`dispatch`] that leaves alone what an earlier process was cut off from, except the Tasks this
-/// one claimed ([`Fleet::claim`](crate::Fleet::claim)).
-pub async fn dispatch_ours(setup: &Setup, options: &DispatchOptions) -> Result<Tally, Failure> {
-    run(setup, options, false).await
-}
-
-async fn run(setup: &Setup, options: &DispatchOptions, cut_off: bool) -> Result<Tally, Failure> {
     let world = std::fs::canonicalize(&options.world)
         .map_err(|e| Failure(format!("{}: {e}", options.world.display())))?;
     let mut d = Dispatcher::open(setup, &world, options.autonomy.clone(), options.standing)?;
     d.max = options.max.max(1);
-    d.cut_off = cut_off;
-    // A process that died between settling a Task and settling its parent left the parent
-    // behind; settling is idempotent, so settle every Task still in progress first.
-    for t in d.ledger.tasks(TaskStatus::Active).map_err(fail)? {
-        settle(setup, &d.ledger, t.id)?;
-    }
+    clear_up(setup).await?;
     let at_sea = Arc::new(AtomicUsize::new(0));
     let mut crews: JoinSet<(TaskId, Result<Exit, Failure>)> = JoinSet::new();
     let mut sailing: BTreeMap<TaskId, Seat> = BTreeMap::new();
@@ -108,14 +98,19 @@ async fn run(setup: &Setup, options: &DispatchOptions, cut_off: bool) -> Result<
                 plan,
                 place: Place { seat, port },
             } = sent;
-            let aboard = match setup.fleet.board(&setup.db, task, &setup.cancel) {
-                Ok(aboard) => aboard,
-                Err(why) => {
-                    back.insert(task);
-                    d.tally.ashore.push((task, why.0));
-                    continue;
-                }
+            // another process, or a crew sent out on its own, is at it
+            let Some(aboard) = setup.fleet.board_now(&setup.db, task, &setup.cancel)? else {
+                back.insert(task);
+                continue;
             };
+            // stopped a moment ago: no crew sets out (`Dispatch.tla` `StoppedStaysAshore`)
+            if d.ledger.is_stopped(task).map_err(fail)? {
+                let exit = sail_aboard(setup, &aboard, plan.as_ref()).await?;
+                d.tally.sailed.push((task, exit));
+                drop(aboard);
+                settle(setup, &d.ledger, task)?;
+                continue;
+            }
             sailing.insert(task, seat);
             let setup = setup.clone();
             let at_sea = at_sea.clone();
@@ -208,8 +203,6 @@ struct Dispatcher<'a> {
     tally: Tally,
     /// Crews at sea at once.
     max: usize,
-    /// Also goes on with what an earlier process was cut off from.
-    cut_off: bool,
     /// The place of the crew for the Task being decided.
     place: Option<Place>,
     /// A Task could go now and there was no seat for it.
@@ -262,20 +255,43 @@ pub(crate) fn dispatched_plan(setup: &Setup, task: TaskId) -> Result<Option<Plan
         return Ok(None);
     }
     let t = ledger.task(task).map_err(fail)?;
-    let mut above = t.parent;
+    let Some(world) = world_above(&ledger, &t)? else {
+        return Ok(None);
+    };
+    let mut d = Dispatcher::open(setup, Path::new(&world), fixed(Autonomy::L1), None)?;
+    let Some(decided) = d.last_decision(task)? else {
+        return Ok(None);
+    };
+    d.begun_late(&t, &decided)?.map(Some).map_err(Failure)
+}
+
+/// The World that the work `task` is part of was done in.
+fn world_above(ledger: &Ledger, task: &Task) -> Result<Option<String>, Failure> {
+    let mut above = task.parent;
     while let Some(id) = above {
         let last = ledger.runs_of(id).map_err(fail)?.pop();
-        let Some(world) = last.and_then(|r| r.world) else {
-            above = ledger.task(id).map_err(fail)?.parent;
-            continue;
-        };
-        let mut d = Dispatcher::open(setup, Path::new(&world), fixed(Autonomy::L1), None)?;
-        let Some(decided) = d.last_decision(task)? else {
-            break;
-        };
-        return d.begun_late(&t, &decided)?.map(Some).map_err(Failure);
+        if let Some(world) = last.and_then(|r| r.world) {
+            return Ok(Some(world));
+        }
+        above = ledger.task(id).map_err(fail)?.parent;
     }
     Ok(None)
+}
+
+/// Why no crew could begin `task`, which was dispatched, now: its role has no model that can be
+/// called.
+pub(crate) fn cannot_begin(
+    setup: &Setup,
+    ledger: &Ledger,
+    task: &Task,
+) -> Result<Option<String>, Failure> {
+    let decided = ledger.dispatches(task.id).map_err(fail)?.pop();
+    let (Some(world), Some(decided)) = (world_above(ledger, task)?, decided) else {
+        return Ok(None);
+    };
+    Ok(connected(setup, Path::new(&world), &decided.role, None)
+        .err()
+        .map(|e| e.0))
 }
 
 /// `task` was dispatched, and no crew has begun it.
@@ -284,7 +300,7 @@ pub(crate) fn not_begun(ledger: &Ledger, task: TaskId) -> Result<bool, Failure> 
     Ok(
         last.is_some_and(|d| d.decision == DispatchDecision::Dispatched)
             && ledger.runs_of(task).map_err(fail)?.is_empty()
-            && ledger.stopped(task).map_err(fail)?.is_none(),
+            && !ledger.is_stopped(task).map_err(fail)?,
     )
 }
 
@@ -396,7 +412,6 @@ impl<'a> Dispatcher<'a> {
             ledger: Ledger::open(&setup.db).map_err(fail)?,
             tally: Tally::default(),
             max: 1,
-            cut_off: false,
             place: None,
             waits: false,
         })
@@ -423,7 +438,7 @@ impl<'a> Dispatcher<'a> {
     fn stopped_above(&self, t: &Task) -> Result<Option<TaskId>, Failure> {
         let mut at = t.parent;
         while let Some(id) = at {
-            if self.ledger.stopped(id).map_err(fail)?.is_some() {
+            if self.ledger.is_stopped(id).map_err(fail)? {
                 return Ok(Some(id));
             }
             at = self.ledger.task(id).map_err(fail)?.parent;
@@ -461,14 +476,12 @@ impl<'a> Dispatcher<'a> {
             sailing.contains_key(&t.id)
                 || back.contains(&t.id)
                 || d.tally.ashore.iter().any(|(kept, _)| *kept == t.id)
+                || d.tally.stuck.iter().any(|(kept, _)| *kept == t.id)
         };
         loop {
             let decided = self.tally.decided.len();
             for t in self.ledger.tasks(TaskStatus::Active).map_err(fail)? {
-                if taken(self, &t)
-                    || !(self.cut_off || self.setup.fleet.is_ours(t.id))
-                    || self.lapsed()?
-                {
+                if taken(self, &t) || held(&self.setup.db, &t.id).is_some() || self.lapsed()? {
                     continue;
                 }
                 if let Some((role, plan)) = self.left(&t)? {
@@ -510,7 +523,6 @@ impl<'a> Dispatcher<'a> {
     }
 
     fn sent(&mut self, task: TaskId, role: String, plan: Option<Plan>) -> Option<Sent> {
-        self.setup.fleet.claim(task);
         let place = self.place.take()?;
         Some(Sent {
             task,
@@ -529,12 +541,23 @@ impl<'a> Dispatcher<'a> {
         if d.decision != DispatchDecision::Dispatched {
             return Ok(None);
         }
-        let begun = match self.ledger.runs_of(t.id).map_err(fail)?.last() {
-            None if self.ledger.stopped(t.id).map_err(fail)?.is_some() => return Ok(None),
+        if self.ledger.is_stopped(t.id).map_err(fail)? {
+            return Ok(None);
+        }
+        let last = self.ledger.runs_of(t.id).map_err(fail)?.pop();
+        let begun = match &last {
             None => false,
             Some(r) if r.status == RunStatus::Running || retry_due(&self.ledger, r)? => true,
             Some(_) => return Ok(None),
         };
+        let why = match &last {
+            None => cannot_begin(self.setup, &self.ledger, t)?,
+            Some(r) => unreachable(self.setup, &self.ledger, r)?,
+        };
+        if let Some(why) = why {
+            self.tally.stuck.push((t.id, why));
+            return Ok(None);
+        }
         if !self.takes_place(t.id) {
             return Ok(None);
         }
@@ -614,11 +637,14 @@ impl<'a> Dispatcher<'a> {
         if !deps.iter().all(|d| finished(d.status)) {
             return Ok(None);
         }
-        let undone: Vec<String> = deps
-            .iter()
-            .filter(|d| d.status != TaskStatus::Done)
-            .map(|d| format!("{} \"{}\", which ended {}", d.id, d.title, d.status))
-            .collect();
+        let mut undone = Vec::new();
+        for d in deps.iter().filter(|d| d.status != TaskStatus::Done) {
+            let how = match self.ledger.is_stopped(d.id).map_err(fail)? {
+                true => "was stopped".to_owned(),
+                false => format!("ended {}", d.status),
+            };
+            undone.push(format!("{} \"{}\", which {how}", d.id, d.title));
+        }
         if !undone.is_empty() {
             let reason = format!(
                 "it waits for {}, and will not be done",

@@ -13,7 +13,6 @@ use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     Attempt, EntryKind, ExecutionId, Grade, Ledger, MessageId, NewRun, NewSpend, NewTask, Orders,
     Origin, PlankSet, Run, RunId, RunStatus, Spender, Status, Task, TaskId, TaskStatus, Tokens,
-    held,
 };
 use theseus_host::{
     Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
@@ -25,11 +24,12 @@ use theseus_loop::{
 };
 use theseus_night::Rigging;
 
-use crate::dispatch::{closed_voyage, dispatched_plan, not_begun};
+use crate::dispatch::{closed_voyage, dispatched_plan};
 use crate::fleet::Aboard;
 use crate::model::{Resolved, canonical_spec, resolve};
 use crate::pictures::Sight;
 use crate::role::{Crew, Role, VOICE};
+use crate::stop::Lookout;
 use crate::{CrewEvent, Failure, Setup, Signal, Unreachable, fail, pictures, talk};
 
 /// How a question is answered by stopping the work that asked it.
@@ -319,6 +319,7 @@ pub(crate) async fn sail_aboard(
         cancel: aboard.cancel.clone(),
         ..setup.clone()
     };
+    let _lookout = Lookout::over(&setup, aboard.task, aboard.cancel.clone())?;
     attempts(&setup, aboard.task, first).await
 }
 
@@ -329,10 +330,8 @@ pub(crate) async fn attempts(
     first: Option<&Plan>,
 ) -> Result<Exit, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let stopped = || ledger.stopped(task).map(|s| s.is_some()).map_err(fail);
+    let stopped = || ledger.is_stopped(task).map_err(fail);
     loop {
-        // A stop is written down before the crew it finds is aborted, and this crew could be
-        // found before it looked: whichever came first, it sees the stop here.
         if stopped()? {
             setup.cancel.cancel();
         }
@@ -391,44 +390,31 @@ pub(crate) async fn attempts(
     }
 }
 
-/// The Tasks a process that died left in the middle, oldest first: a run not ended, a model left
-/// to try, or a Task dispatched that no crew began. Not the ones somebody works on, and not
-/// conversations or the dreams, which have their own keepers. `true`: it waits for the sovereign's answer and for nothing else.
-pub fn left_at_sea(db: &Path, ledger: &Ledger) -> Result<Vec<(TaskId, bool)>, Failure> {
-    let mut out = Vec::new();
-    for t in ledger.tasks(TaskStatus::Active).map_err(fail)? {
-        let Some(last) = ledger.runs_of(t.id).map_err(fail)?.pop() else {
-            if not_begun(ledger, t.id)? && held(db, &t.id).is_none() {
-                out.push((t.id, false));
-            }
-            continue;
-        };
-        if last.origin != Origin::Waking
-            || ledger.is_conversation(t.id).map_err(fail)?
-            || held(db, &t.id).is_some()
-        {
-            continue;
-        }
-        if last.status == RunStatus::Running {
-            let mut calls = ledger.unfinished_calls(last.id).map_err(fail)?.into_iter();
-            let waits = calls.any(|id| {
-                ledger
-                    .execution(id)
-                    .is_ok_and(|e| e.status == Status::Parked)
-            });
-            let stopped = ledger.stopped(t.id).map_err(fail)?.is_some();
-            out.push((t.id, waits && !stopped));
-        } else if retry_due(ledger, &last)? {
-            out.push((t.id, false));
+/// Why nothing could go on with `run` now: neither its model nor a fallback left to it can be
+/// called. A conversation finds that out before it takes a message up.
+pub(crate) fn unreachable(
+    setup: &Setup,
+    ledger: &Ledger,
+    run: &Run,
+) -> Result<Option<String>, Failure> {
+    if setup.reach.is_none() || ledger.is_conversation(run.task).map_err(fail)? {
+        return Ok(None);
+    }
+    let left = run.chain.iter().skip(retry_line(ledger, run)?.len());
+    let mut why = None;
+    for spec in std::iter::once(&run.model).chain(left) {
+        match reach(setup, spec) {
+            Ok(()) => return Ok(None),
+            Err(e) => why = why.or(Some(e.why)),
         }
     }
-    Ok(out)
+    Ok(why)
 }
 
 /// `run` ended by a provider failure, its chain has a model left, and nobody stopped its Task
 /// (`Dispatch.tla` `RetryLeft`).
 pub(crate) fn retry_due(ledger: &Ledger, run: &Run) -> Result<bool, Failure> {
-    Ok(ledger.stopped(run.task).map_err(fail)?.is_none()
+    Ok(!ledger.is_stopped(run.task).map_err(fail)?
         && run.status != RunStatus::Running
         && matches!(stop_of(run)?, StopReason::Error { .. })
         && run.chain.len() > retry_line(ledger, run)?.len())
@@ -673,9 +659,19 @@ fn end_stopped(setup: &Setup, ledger: &Ledger, run: RunId) -> Result<(), Failure
         })
     });
     end_calls(&mut engine, run)?;
-    ledger
-        .append_session(run, &[(EntryKind::End, json!(StopReason::Aborted))])
-        .map_err(fail)
+    let mut transcript = LedgerTranscript {
+        ledger,
+        run,
+        // nothing is shown to anyone any more
+        sight: Sight::of(ledger, run, Vec::new(), None)?,
+        opening: None,
+    };
+    let exit = Exit::Ended(theseus_loop::abort(&mut transcript).map_err(fail)?);
+    (setup.observer)(Signal::Loop {
+        run,
+        event: &LoopEvent::AgentEnd { exit },
+    });
+    Ok(())
 }
 
 /// Ends what a stopped `run` left of its calls: one a crash cut off, or one that waits for the
@@ -718,6 +714,11 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     };
     let crew = Crew::load(canon.as_ref().map(|c| c.bundle()));
     let role = crew.role(&run.role)?.clone();
+    // A run taken up again may find its model gone. It stays open until that is there again, rather
+    // than end by a failure it could have waited out.
+    if let Some(why) = unreachable(setup, &ledger, &run)? {
+        return Err(Failure(why));
+    }
     // Canned turns this run's own model already played; a retry's trunk was another model's.
     // A run that answers a message goes on from the conversation before it.
     let message = ledger.message_of(run_id).map_err(fail)?;
@@ -739,7 +740,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     engine.grant = role.grant.clone();
     engine.planks = planks(setup, &role, &resolved, &rig);
     let cancel = setup.cancel.clone();
-    engine.aborted = Box::new(move || cancel.is_cancelled());
+    engine.stopped = Box::new(move || cancel.is_cancelled());
     let then: Box<dyn Policy> = match &canon {
         Some(canon) => {
             engine.canon = Some(canon.clone());
@@ -850,7 +851,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         .await
         .map_err(fail)?;
     if outcome.exit == Exit::Ended(StopReason::Aborted)
-        && ledger.stopped(task.id).map_err(fail)?.is_some()
+        && ledger.is_stopped(task.id).map_err(fail)?
     {
         end_calls(&mut executor.engine, run_id)?;
     }
@@ -875,15 +876,15 @@ fn blind(setup: &Setup, ledger: &Ledger, run: RunId, name: &str) -> Result<Exit,
 }
 
 /// The status a Task's own work earned: its last run's report, or `failed` for a run that ended
-/// without one. `None` while it has not earned one: no run ended yet, or the last ended by a
-/// provider failure with a model left to retry on (`Dispatch.tla` `HasOwn`). One the sovereign
-/// stopped is `blocked` unless its crew had reported, like one they declined. A Task the night
+/// without one and for a Task the sovereign stopped before it had a run. `None` while it has not
+/// earned one: no run ended yet, or the last ended by a provider failure with a model left to
+/// retry on (`Dispatch.tla` `HasOwn`). A Task the night
 /// tends (its runs are dreams, which end in a morning report, not a crew's) and a conversation
 /// earn none: they stand.
 fn own(ledger: &Ledger, task: TaskId) -> Result<Option<TaskStatus>, Failure> {
-    let stopped = ledger.stopped(task).map_err(fail)?.is_some();
+    let stopped = ledger.is_stopped(task).map_err(fail)?;
     let Some(last) = ledger.runs_of(task).map_err(fail)?.pop() else {
-        return Ok(stopped.then_some(TaskStatus::Blocked));
+        return Ok(stopped.then_some(TaskStatus::Failed));
     };
     if ledger.is_conversation(task).map_err(fail)? {
         return Ok(None);
@@ -897,10 +898,7 @@ fn own(ledger: &Ledger, task: TaskId) -> Result<Option<TaskStatus>, Failure> {
     Ok(Some(
         report_of(&last)
             .and_then(|(status, _)| status.parse().ok())
-            .unwrap_or(match stop_of(&last)? {
-                StopReason::Aborted | StopReason::Error { .. } if stopped => TaskStatus::Blocked,
-                _ => TaskStatus::Failed,
-            }),
+            .unwrap_or(TaskStatus::Failed),
     ))
 }
 

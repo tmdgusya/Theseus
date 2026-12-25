@@ -495,7 +495,7 @@ impl Why<'_> {
                 ),
             );
         }
-        if let Some(at) = self.ledger.stopped(task.id).map_err(err)? {
+        if let Some(at) = self.ledger.stopped_at(task.id).map_err(err)? {
             self.field(depth, "stopped", format!("by the sovereign · {at}"));
         }
         if let Some(of) = self.ledger.tries(task.id).map_err(err)? {

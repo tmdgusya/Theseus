@@ -686,8 +686,9 @@ impl Store {
             .transpose()
     }
 
-    /// Finished real executions whose plank set has `key` = `value`, oldest first or newest
-    /// first. Reads the ledger's `executions` table directly: the ledger has no query by plank.
+    /// Finished real executions, but for those the sovereign stopped, whose plank set has `key` =
+    /// `value`, oldest first or newest first. Reads the ledger's `executions` table directly: the
+    /// ledger has no query by plank.
     pub(crate) fn finished_real_runs(
         &self,
         key: &str,
@@ -700,6 +701,7 @@ impl Store {
             "SELECT id FROM executions
              WHERE origin = 'waking' AND status IN ('done', 'failed', 'diverged')
                AND json_extract(plank_set, ?1) = ?2
+               AND json_extract(outcome, '$.error.name') IS NOT 'Stopped'
              ORDER BY id {order} LIMIT ?3"
         ))?;
         let path = format!("$.\"{key}\"");

@@ -2271,7 +2271,7 @@ fn work_shows_as_under_way_only_while_somebody_does_it() {
     let s = h.screen();
     assert!(s.contains("1 working"), "{s}");
     assert!(s.contains("at work · first step ▒"), "{s}");
-    assert!(s.contains(&format!("/stop {task} stops it")), "{s}");
+    assert!(s.contains("Stop it"), "{s}");
     // a step counts once its script has ended
     let done =
         serde_json::json!({ "outcome": "done", "completion": { "return": 1 }, "console": [] });
@@ -2287,9 +2287,10 @@ fn work_shows_as_under_way_only_while_somebody_does_it() {
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("stopping…") && !s.contains("at work"), "{s}");
+    assert!(!s.contains("Stop it"), "{s}");
     drop(hold);
     talk.end(crew, serde_json::json!({ "reason": "aborted" }));
-    talk.l.set_task_status(task, TaskStatus::Blocked).unwrap();
+    talk.l.set_task_status(task, TaskStatus::Failed).unwrap();
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("░  Sort the notes · stopped"), "{s}");
@@ -2313,10 +2314,13 @@ fn work_shows_as_under_way_only_while_somebody_does_it() {
     assert_eq!(sent, [Sent::Submit(format!("/again {task}"))]);
 }
 
+/// The bridge goes on with what was cut off; what could not go on says why and waits for a word.
 #[test]
-fn work_cut_off_when_the_bridge_closed_waits_for_continue() {
+fn cut_off_work_that_cannot_go_on_waits_for_continue() {
     let mut h = at_ease(120, 50);
     let (_talk, task, _) = under_way(&h);
+    let why = "it was cut off and cannot go on yet: no model is connected";
+    h.sent.no_crew.borrow_mut().insert(task, why.into());
     // opened anew: the crew died with the bridge before this one
     let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
     opts.motion = true;
@@ -2324,10 +2328,11 @@ fn work_cut_off_when_the_bridge_closed_waits_for_continue() {
     opts.color = Some(ColorMode::TrueColor);
     h.tui = Tui::new(opts).unwrap();
     let s = h.screen();
-    assert!(
-        s.contains("stopped when Theseus closed; nothing runs now"),
-        "{s}"
-    );
+    assert!(!s.contains("Continue"), "it is given its moment:\n{s}");
+    std::thread::sleep(Duration::from_millis(1100));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains(why) && s.contains("Continue"), "{s}");
     assert!(!s.contains("running") && !s.contains("at work"), "{s}");
     assert!(!h.tui.animating(), "nothing moves where nothing works");
     // a stray Enter takes nothing up
@@ -2340,6 +2345,81 @@ fn work_cut_off_when_the_bridge_closed_waits_for_continue() {
     h.go(View::Deck);
     let s = h.screen();
     assert!(s.contains("cut off") && !s.contains("1 working"), "{s}");
+}
+
+#[test]
+fn work_under_way_can_be_stopped_where_it_was_offered() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("What needs work?"), "Two things.");
+    let first = talk.offer(run, "c1", "Label the issues");
+    let second = talk.offer(run, "c2", "Close the stale ones");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talk.l.decide_offer(first, true).unwrap();
+    talk.l.create_run(&talk.run(first)).unwrap();
+    let _one = Hold::take(&h.fx.ledger, &first).unwrap().unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Stop it") && s.contains("Start it"), "{s}");
+    // the first choice is never the one that ends work, though it stands higher up
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = |h: &Harness| std::mem::take(&mut *h.sent.sent.borrow_mut());
+    assert_eq!(sent(&h), [Sent::Decide(second, true)]);
+    talk.l.create_run(&talk.run(second)).unwrap();
+    let _two = Hold::take(&h.fx.ledger, &second).unwrap().unwrap();
+    h.tui.refresh();
+    assert_eq!(h.screen().matches("Stop it").count(), 2);
+
+    // to the choice that stands highest
+    for _ in 0..12 {
+        h.press(KeyCode::Left);
+    }
+    h.press(KeyCode::Enter);
+    assert_eq!(sent(&h), [Sent::Submit(format!("/stop {first}"))]);
+    talk.l.stop_task(first).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("stopping…"), "{s}");
+    assert_eq!(s.matches("Stop it").count(), 1, "the other goes on:\n{s}");
+}
+
+/// As the version before this one left it: nobody answered, and the script is over.
+#[test]
+fn a_question_whose_work_was_stopped_asks_nobody_any_more() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let task = talk
+        .l
+        .create_task(&NewTask {
+            title: "Pick a colour".into(),
+            serves: "goals/voyage-hygiene.md".into(),
+            status: TaskStatus::Active,
+            parent: None,
+            created_by: None,
+        })
+        .unwrap();
+    let run = talk.l.create_run(&talk.run(task)).unwrap();
+    let exec = talk.script(run, "c1");
+    let asked = talk.l.park(exec, 1, "Which colour?", None, &[]).unwrap();
+    h.tui.refresh();
+    let before = h.screen();
+    assert!(before.contains("Which colour?"), "{before}");
+    talk.l.stop_task(task).unwrap();
+    let raw = rusqlite::Connection::open(&h.fx.ledger).unwrap();
+    raw.execute(
+        "UPDATE executions SET status = 'failed', outcome = '{}' WHERE id = ?1",
+        [exec.0],
+    )
+    .unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("Which colour?"), "{s}");
+    h.keys(&format!("/why {asked}"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Pick a colour"), "{s}");
+    assert!(!s.contains("waits for your answer"), "{s}");
 }
 
 #[test]
@@ -4802,7 +4882,7 @@ fn quitting_with_a_message_half_written_asks_once_more() {
     assert!(h.ctrl('c'));
     let s = h.screen();
     assert!(
-        s.contains("not sent yet. If you quit, 2 pieces of work stop"),
+        s.contains("not sent yet. If you quit, 2 pieces of work pause"),
         "{s}"
     );
     // with nothing to lose it quits at once

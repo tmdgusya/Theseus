@@ -114,7 +114,7 @@ pub fn ending(exit: &Exit) -> String {
             crate::budget::stopped(u64::from(*turns), spend.as_ref())
         }
         Exit::Ended(StopReason::Error { error }) => error.to_string(),
-        Exit::Ended(StopReason::Aborted) => "aborted".into(),
+        Exit::Ended(StopReason::Aborted) => "stopped".into(),
         Exit::Suspended { call } => format!("{call} waits for the sovereign"),
     }
 }
@@ -170,7 +170,7 @@ pub fn crew_event(event: &CrewEvent) {
                 ending(exit)
             );
         }
-        CrewEvent::TaskStopped { task } => say!("✕ {task} is stopped by the sovereign"),
+        CrewEvent::Stop { task } => say!("✕ {task} is stopped by the sovereign"),
         CrewEvent::TaskSettled { task, status } => say!("↑ {task} is now {status}"),
         CrewEvent::VoyageClosed { voyage } => {
             say!("⚑ the Voyage {voyage} closed: every Task in it is finished")
@@ -272,7 +272,11 @@ pub fn tally(ledger: &Ledger, tally: &Tally) {
 /// What one dispatch did, and what waits for the sovereign after it.
 pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
     let count = |d: DispatchDecision| tally.decided.iter().filter(|(_, x)| *x == d).count();
-    if tally.decided.is_empty() && tally.sailed.is_empty() && tally.ashore.is_empty() {
+    if tally.decided.is_empty()
+        && tally.sailed.is_empty()
+        && tally.ashore.is_empty()
+        && tally.stuck.is_empty()
+    {
         return vec![
             "nothing to dispatch: no proposed Task is ready, and no dispatched one has work left"
                 .into(),
@@ -288,6 +292,9 @@ pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
     )];
     for (task, why) in &tally.ashore {
         lines.push(format!("{task} stays in port: {why}"));
+    }
+    for (task, why) in &tally.stuck {
+        lines.push(format!("{task} cannot go on yet: {why}"));
     }
     let waiting: Vec<String> = ledger
         .open_petitions()

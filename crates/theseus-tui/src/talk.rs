@@ -5,11 +5,14 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
     Attachment, MessageId, ModeChangeId, PetitionId, ProposalId, Ref, RunId, TalkKind, TaskId,
-    TaskStatus, newly_left_out, pictures_of, pictures_offered, pictures_shown,
+    TaskStatus, newly_left_out, newly_sent_again, pictures_of, pictures_offered, pictures_shown,
 };
+
+use theseus_pictures::LATER;
 
 use crate::acts::{self, Act, State};
 use crate::reader::{collect, has_table, json, parse, short};
+use crate::story;
 
 /// Lines of the log shown: the newest. Older ones stay in the ledger.
 const LINES: usize = 200;
@@ -41,8 +44,8 @@ pub enum What {
         changes: Vec<ProposalId>,
         /// The pictures that went with it.
         pictures: Vec<Attachment>,
-        /// Which pictures its answer was the first to be given without, and why.
-        left_out: Vec<String>,
+        /// What is news about the pictures sent before it: that they go along, or no longer do.
+        earlier: Vec<String>,
     },
     /// Work the sovereign ordered outright, without an offer (Conversation.tla `Order`).
     Ordered(Offer),
@@ -257,7 +260,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                     acts: acts::read(conn, id)?,
                     changes,
                     pictures: pictures_of(conn, MessageId(id)).unwrap_or_default(),
-                    left_out: run.map_or_else(Vec::new, |run| left_out(conn, run)),
+                    earlier: run.map_or_else(Vec::new, |run| earlier_pictures(conn, run)),
                 }
             }
         };
@@ -269,15 +272,20 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     })
 }
 
-/// What the attempts at an answer, `first` and its retries, left out of the pictures before it.
-fn left_out(conn: &Connection, first: i64) -> Vec<String> {
+/// What is news about the pictures sent before a message, from the attempts at its answer, `first`
+/// and its retries: that they go along, which is paid for again, or that they no longer do.
+fn earlier_pictures(conn: &Connection, first: i64) -> Vec<String> {
     let last = "WITH RECURSIVE line(id) AS (SELECT ?1 UNION ALL
                   SELECT r.id FROM runs r JOIN line l ON r.retry_of = l.id)
                 SELECT id FROM line ORDER BY id";
     let runs = collect(conn, last, [first], |r| r.get(0).map(RunId)).unwrap_or_default();
+    let again = runs
+        .iter()
+        .flat_map(|run| newly_sent_again(conn, *run).unwrap_or_default());
+    let again: Vec<String> = again.map(|picture| picture.tag()).collect();
     let news = runs
-        .into_iter()
-        .flat_map(|run| newly_left_out(conn, run).unwrap_or_default());
+        .iter()
+        .flat_map(|run| newly_left_out(conn, *run).unwrap_or_default());
     // one line for each reason
     let mut by_reason: Vec<(String, Vec<String>)> = Vec::new();
     for (picture, why) in news {
@@ -286,15 +294,20 @@ fn left_out(conn: &Connection, first: i64) -> Vec<String> {
             None => by_reason.push((why, vec![picture.tag()])),
         }
     }
-    let line = |(why, tags): (String, Vec<String>)| {
-        let what = match tags.len() {
-            1 => format!("{}, sent earlier,", tags[0]),
-            n => format!("{n} pictures sent earlier"),
-        };
-        let verb = if tags.len() == 1 { "is" } else { "are" };
-        format!("{what} {verb} not shown again: {why}")
+    let line = |tags: &[String], one: &str, many: &str, why: &str| match tags {
+        [tag] => format!("{tag}, sent earlier, {one}: {why}"),
+        tags => format!("{} pictures sent earlier {many}: {why}", tags.len()),
     };
-    by_reason.into_iter().map(line).collect()
+    let mut out = Vec::new();
+    if !again.is_empty() {
+        let why = format!("a picture goes with the {LATER} messages after its own");
+        out.push(line(&again, "goes along again", "go along again", &why));
+    }
+    let gone = |(why, tags): (String, Vec<String>)| {
+        line(&tags, "is not shown again", "are not shown again", &why)
+    };
+    out.extend(by_reason.into_iter().map(gone));
+    out
 }
 
 /// What the card of `task` says about pictures: those its crew gets, or is given without.
@@ -379,12 +392,15 @@ pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
     .ok()
 }
 
-/// `how`: a Task's status, or `stopped`.
+/// `how`: a Task's status, or `stopped`, which older ledgers call `failed`.
 fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
-    let stopped = how == "stopped";
-    let status = match stopped {
-        true => TaskStatus::Blocked,
-        false => parse(2, how)?,
+    let (status, stopped) = match how {
+        "stopped" => (TaskStatus::Failed, true),
+        "failed" => (
+            TaskStatus::Failed,
+            story::stopped(conn, TaskId(task)).is_some(),
+        ),
+        how => (parse(2, how)?, false),
     };
     let again = has_table(conn, "tries")?
         && conn.query_row(

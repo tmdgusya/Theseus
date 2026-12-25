@@ -11,9 +11,9 @@ use theseus_host::canon::Canon;
 use theseus_host::ledger::{ExecutionId, Hold, Ledger, Mode, TaskId, TaskStatus, held};
 use theseus_tui::Reply;
 
-use super::{Aboard, Context, Flight, Helm, Voyage, block_on, text};
+use super::{Aboard, Context, Flight, Helm, Sender, Voyage, block_on, text};
 use crate::resume::Left;
-use crate::words::named;
+use crate::words::{self, named};
 use crate::{budget, lock, print};
 
 /// What a line asks of the crews.
@@ -71,6 +71,25 @@ fn listed(all: &[String]) -> String {
     }
 }
 
+/// Work that waits for a seat, while it does.
+struct Queued<'a>(&'a Context, TaskId);
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.queued).remove(&self.1);
+    }
+}
+
+impl Voyage {
+    /// The Task it is a crew for.
+    pub(super) fn task(&self) -> Option<TaskId> {
+        match self {
+            Voyage::Offer(task) | Voyage::Sail(task) => Some(*task),
+            Voyage::Rerun(_) | Voyage::Dispatch(_) | Voyage::FirstGoal => None,
+        }
+    }
+}
+
 impl Helm {
     pub(super) fn crews(&mut self, ask: Ask<'_>) -> Reply {
         match ask {
@@ -123,6 +142,7 @@ impl Helm {
         let fleet = &self.ctx.setup.fleet;
         fleet.halt();
         lock(&self.ctx.held).clear();
+        lock(&self.ctx.queued).clear();
         {
             let mut flight = lock(&self.ctx.flight);
             if matches!(*flight, Flight::Again(_)) {
@@ -136,7 +156,7 @@ impl Helm {
                 Ok(_) => stopping.push(task),
                 // it went with the work it is part of, or came home by itself meanwhile
                 Err(_) if !fleet.aboard().contains(&task) => {}
-                Err(_) if self.ctx.ledger()?.stopped(task).map_err(text)?.is_some() => {}
+                Err(_) if self.ctx.ledger()?.is_stopped(task).map_err(text)? => {}
                 Err(e) => refused.push(e),
             }
         }
@@ -156,21 +176,27 @@ impl Helm {
     fn resume(&self, only: Option<TaskId>) -> Reply {
         let ctx = &self.ctx;
         let ledger = ctx.ledger()?;
-        let left = Left::read(&ctx.setup.db, &ledger)?;
+        let left = Left::read(&ctx.setup, &ledger)?;
         // Offers no crew took up, or due a retry, need their plan made anew.
         let ashore: Vec<TaskId> = talk::left_ashore(&ctx.setup)
             .map_err(text)?
             .into_iter()
-            .filter(|t| held(&ctx.setup.db, t).is_none())
+            .filter(|t| !self.seen_to(*t))
             .collect();
         if let Some(task) = only {
             let what = named(&ledger, task);
+            if lock(&ctx.queued).contains(&task) {
+                return Err(format!("{what} goes on when another crew is back"));
+            }
             if ashore.contains(&task) {
                 self.send(vec![Voyage::Offer(task)]);
                 return Ok(format!("Going on with {what}."));
             }
             if left.waiting.contains(&task) {
                 return Err(format!("{what} waits for your answer, not for /resume"));
+            }
+            if let Some((_, why)) = left.stuck.iter().find(|(t, _)| *t == task) {
+                return Err(words::stuck(&what, why));
             }
             if !left.tasks.contains(&task) {
                 return Err(match held(&ctx.setup.db, &task) {
@@ -191,7 +217,7 @@ impl Helm {
             return Ok(format!("Going on with {what}."));
         }
         let mut on = ashore.clone();
-        on.extend(left.tasks.iter().filter(|t| !ashore.contains(t)));
+        on.extend((left.tasks.iter()).filter(|t| !ashore.contains(t) && !self.seen_to(**t)));
         let mut jobs: Vec<Voyage> = ashore.iter().map(|t| Voyage::Offer(*t)).collect();
         jobs.extend(on[ashore.len()..].iter().map(|t| Voyage::Sail(*t)));
         // A question asked before work is sent out is the dispatcher's to end.
@@ -221,6 +247,9 @@ impl Helm {
             self.answer_waiting();
             said.push("Answering what waited.".into());
         }
+        for (task, why) in &left.stuck {
+            said.push(format!("{}.", words::stuck(&named(&ledger, *task), why)));
+        }
         if !left.waiting.is_empty() {
             let verb = if left.waiting.len() == 1 {
                 "waits"
@@ -238,10 +267,16 @@ impl Helm {
         Ok(said.join(" "))
     }
 
+    /// `task` waits for a seat here, or somebody is at it.
+    fn seen_to(&self, task: TaskId) -> bool {
+        lock(&self.ctx.queued).contains(&task) || held(&self.ctx.setup.db, &task).is_some()
+    }
+
     /// Sends `jobs` out, at most as many at once as a dispatch may, until everything is stopped.
     fn send(&self, jobs: Vec<Voyage>) {
         let crews = jobs.len().min(self.ctx.seats());
         let halts = self.ctx.setup.fleet.halts();
+        lock(&self.ctx.queued).extend(jobs.iter().filter_map(Voyage::task));
         let queue = Arc::new(Mutex::new(VecDeque::from(jobs)));
         for _ in 0..crews {
             let (ctx, queue) = (self.ctx.clone(), queue.clone());
@@ -253,11 +288,12 @@ impl Helm {
                     let Some(voyage) = next else {
                         return ctx.yolo(true);
                     };
+                    let waits = voyage.task().map(|task| Queued(&ctx, task));
                     let fleet = &ctx.setup.fleet;
                     let mut seat = None;
-                    if let Voyage::Offer(task) | Voyage::Sail(task) = &voyage {
+                    if let Some(task) = voyage.task() {
                         let found = loop {
-                            match fleet.seat(*task, ctx.seats()) {
+                            match fleet.seat(task, ctx.seats()) {
                                 Err(NoSeat::Full) => {}
                                 found => break found.ok(),
                             }
@@ -274,6 +310,11 @@ impl Helm {
                     if fleet.halts() != halts {
                         return;
                     }
+                    // somebody saw to it, or stopped it, while it waited here
+                    if !ctx.due(&voyage) {
+                        continue;
+                    }
+                    drop(waits);
                     ctx.tell(voyage.sail(&ctx));
                     drop(seat);
                 }
@@ -310,43 +351,82 @@ impl Helm {
         Ok(said.trim_end().to_owned())
     }
 
-    /// What was cut off when Theseus last closed, said once when the bridge opens; nothing of it
-    /// is started. It reads only.
-    pub(super) fn cut_off(&self) -> Option<String> {
-        let db = &self.ctx.setup.db;
-        let ledger = Ledger::open_existing(db).ok()??;
-        let left = Left::read(db, &ledger).ok()?;
-        // offers whose crew only has to be sent again are, without being asked
-        let idle = ledger.started_idle().ok()?;
-        let tasks: Vec<TaskId> = left
-            .tasks
-            .into_iter()
-            .filter(|t| !idle.contains(t))
-            .collect();
-        let scripts: Vec<String> = left
-            .scripts
-            .iter()
-            .filter(|id| matches!(ledger.dispatch_by_gate(**id), Ok(None)))
-            .map(ExecutionId::to_string)
-            .collect();
-        let many = tasks.len() + scripts.len() > 1;
-        let mut what = Vec::new();
-        if !tasks.is_empty() {
-            what.push(names(&ledger, &tasks));
+    /// Goes on with the work a process left in the middle that `mine` holds for, in every mode, and
+    /// says which; what was stopped there is seen to its end and does not go on. Work that somebody
+    /// is at, here or in another window, stays with them.
+    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool) -> Result<(), String> {
+        let ctx = &self.ctx;
+        block_on(theseus_crew::clear_up(&ctx.setup))?.map_err(text)?;
+        let ledger = ctx.ledger()?;
+        let free = |t: &TaskId| mine(*t) && !self.seen_to(*t);
+        let ashore = talk::left_ashore(&ctx.setup).map_err(text)?;
+        let ashore: Vec<TaskId> = ashore.into_iter().filter(free).collect();
+        let left = Left::read(&ctx.setup, &ledger)?;
+        for (task, why) in left.stuck.iter().filter(|(t, _)| mine(*t)) {
+            if ctx.stuck(*task, why) {
+                ctx.tell(Err(words::stuck(&named(&ledger, *task), why)));
+            }
         }
-        what.extend(scripts);
-        if what.is_empty() {
-            return None;
+        let on: Vec<TaskId> = left.tasks.into_iter().filter(|t| free(t)).collect();
+        if !on.is_empty() {
+            let (was, goes) = match on.len() {
+                1 => ("was", "It goes on from where it stopped."),
+                _ => ("were", "They go on from where they stopped."),
+            };
+            ctx.tell(Ok(format!(
+                "{} {was} cut off when Theseus last closed. {goes}",
+                names(&ledger, &on)
+            )));
         }
-        let (was, it) = if many {
-            ("were", "them")
-        } else {
-            ("was", "it")
-        };
-        Some(format!(
-            "{} {was} cut off when Theseus last closed. /resume goes on with {it}.",
-            listed(&what)
-        ))
+        // A dispatch the sovereign asked for goes on as one: with what it sent out, and with what
+        // waited for that.
+        let mut dispatch = false;
+        let mut jobs: Vec<Voyage> = ashore.iter().map(|t| Voyage::Offer(*t)).collect();
+        for task in on {
+            lock(&ctx.refused).remove(&task);
+            match ledger.dispatches(task).map_err(text)?.pop() {
+                Some(d) if d.standing.is_none() => dispatch = true,
+                _ => jobs.push(Voyage::Sail(task)),
+            }
+        }
+        if dispatch {
+            ctx.go(Voyage::Dispatch(Sender::Word));
+        }
+        self.send(jobs);
+        let model = ctx.orders.model.as_deref();
+        if !left.talks.is_empty() && talk::ready(&ctx.setup, &ctx.world, model).is_ok() {
+            self.answer_waiting();
+        }
+        Ok(())
+    }
+
+    /// A model was connected: what waited for one goes on.
+    pub(super) fn connected(&self) {
+        if !self.ctx.setup.db.exists() {
+            return;
+        }
+        let waits: Vec<TaskId> = lock(&self.ctx.refused).keys().copied().collect();
+        if let Err(e) = self.go_on(|task| waits.contains(&task)) {
+            self.ctx.tell(Err(e));
+        }
+    }
+
+    /// Says what is at work, to a `/stop` that names nothing while Theseus gives no answer.
+    pub(super) fn nothing_to_hush(&self) -> Result<String, String> {
+        let ledger = self.ctx.ledger()?;
+        let mut said = "I am not answering anything now.".to_owned();
+        for t in ledger.tasks(TaskStatus::Active).map_err(text)? {
+            if held(&self.ctx.setup.db, &t.id).is_some()
+                && !ledger.is_conversation(t.id).map_err(text)?
+            {
+                said.push_str(&format!(
+                    " /stop {} stops {}.",
+                    t.id,
+                    words::quoted(&t.title)
+                ));
+            }
+        }
+        Ok(said)
     }
 }
 
@@ -356,7 +436,7 @@ impl Context {
         let ledger = self.ledger().ok()?;
         let status = |t: &TaskId| ledger.task(*t).ok().map(|t| t.status);
         let why = match ask {
-            Ask::Stop(t) if ledger.stopped(*t).ok()?.is_some() => "it is stopped already",
+            Ask::Stop(t) if ledger.is_stopped(*t).ok()? => "it is stopped already",
             Ask::Stop(t) => match status(t)? {
                 TaskStatus::Active => return None,
                 TaskStatus::Proposed => "it has not started",
@@ -364,7 +444,7 @@ impl Context {
             },
             Ask::StopAll if self.setup.fleet.aboard().is_empty() => "no work is under way",
             Ask::Resume(None) => {
-                let left = Left::read(&self.setup.db, &ledger).ok()?;
+                let left = Left::read(&self.setup, &ledger).ok()?;
                 let ashore = ledger.started_idle().ok()?;
                 let some = |t: &TaskId| held(&self.setup.db, t).is_none();
                 let nothing = left.tasks.is_empty()
@@ -383,6 +463,24 @@ impl Context {
             _ => return None,
         };
         Some(why.into())
+    }
+
+    /// Nothing can go on with `task`, and why: kept for its card. `false`: that is known already.
+    pub(super) fn stuck(&self, task: TaskId, why: &str) -> bool {
+        let why = format!("it was cut off and cannot go on yet: {why}");
+        lock(&self.refused).insert(task, why.clone()) != Some(why)
+    }
+
+    /// `voyage` is still to be made.
+    fn due(&self, voyage: &Voyage) -> bool {
+        match voyage {
+            Voyage::Offer(task) => self.unmanned(*task),
+            Voyage::Sail(task) => self.ledger().is_ok_and(|l| {
+                l.task(*task).is_ok_and(|t| t.status == TaskStatus::Active)
+                    && !l.is_stopped(*task).unwrap_or(false)
+            }),
+            _ => true,
+        }
     }
 
     /// Takes an execution of no run, so that no other process runs it meanwhile.

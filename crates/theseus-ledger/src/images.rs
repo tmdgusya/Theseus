@@ -152,16 +152,18 @@ fn sends(conn: &Connection, by: &str, id: i64) -> Result<Vec<ImageSend>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// What `run` left out that no earlier run of its Task had left out before, and why: what is news
-/// to the sovereign.
+/// What `run` left out that the last run of its Task which had it to show did not, and why: what is
+/// news to the sovereign.
 pub fn newly_left_out(conn: &Connection, run: RunId) -> Result<Vec<(Attachment, String)>> {
     let mut out = Vec::new();
     for send in pictures_shown(conn, run)? {
         let Some(why) = send.left_out else { continue };
         let known: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM image_sends s JOIN runs r ON r.id = s.run_id
-               WHERE s.attachment = ?1 AND s.left_out IS NOT NULL AND s.run_id < ?2
-                 AND r.task_id = (SELECT task_id FROM runs WHERE id = ?2))",
+            "SELECT COALESCE((SELECT s.left_out IS NOT NULL
+               FROM image_sends s JOIN runs r ON r.id = s.run_id
+               WHERE s.attachment = ?1 AND s.run_id < ?2
+                 AND r.task_id = (SELECT task_id FROM runs WHERE id = ?2)
+               ORDER BY s.run_id DESC LIMIT 1), 0)",
             params![send.attachment.0, run.0],
             |r| r.get(0),
         )?;
@@ -171,6 +173,25 @@ pub fn newly_left_out(conn: &Connection, run: RunId) -> Result<Vec<(Attachment, 
         }
     }
     Ok(out)
+}
+
+/// The pictures of earlier messages that go along with the one `run` answers, and did not with the
+/// last one: from here on they are paid for again, which is news to the sovereign.
+pub fn newly_sent_again(conn: &Connection, run: RunId) -> Result<Vec<Attachment>> {
+    if !has_table(conn, "image_sends")? {
+        return Ok(Vec::new());
+    }
+    read(
+        conn,
+        "a.id IN (SELECT s.attachment FROM image_sends s
+           WHERE s.run_id = ?1 AND s.left_out IS NULL)
+         AND a.message < (SELECT message FROM run_messages WHERE run_id = ?1)
+         AND NOT COALESCE((SELECT s.left_out IS NULL
+           FROM image_sends s JOIN run_messages m USING (run_id)
+           WHERE s.attachment = a.id AND s.run_id < ?1 AND m.message > a.message
+           ORDER BY s.run_id DESC LIMIT 1), 0)",
+        [run.0],
+    )
 }
 
 /// The pictures of an earlier message, to say again with a new one.

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use theseus_host::ledger::{
     Autonomy, DispatchDecision, EntryKind, Hold, NewDispatch, NewRun, NewTask, Orders, PlankSet,
-    RunStatus, TalkKind, held,
+    TalkKind, held,
 };
 
 use super::*;
@@ -63,8 +63,8 @@ fn work_is_stopped_with_everything_it_started_and_not_taken_up_again() {
         (end.kind, end.text.as_deref()),
         (TalkKind::Ended, Some("stopped"))
     );
-    assert!(l.stopped(TaskId(2)).unwrap().is_some());
-    assert_eq!(status(d, 2), TaskStatus::Blocked);
+    assert!(l.is_stopped(TaskId(2)).unwrap());
+    assert_eq!(status(d, 2), TaskStatus::Failed);
     let runs = l.runs_of(TaskId(2)).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].stop.as_ref().unwrap()["reason"], "aborted");
@@ -106,7 +106,7 @@ fn work_that_waits_for_an_answer_is_stopped_and_its_question_closed() {
     assert!(l.open_petitions().unwrap().is_empty());
     let asked = l.petition(PetitionId(1)).unwrap();
     assert_eq!(asked.answer.as_deref(), Some("stopped"));
-    assert_eq!(status(d, 2), TaskStatus::Blocked);
+    assert_eq!(status(d, 2), TaskStatus::Failed);
     assert!(l.open_runs().unwrap().is_empty() && l.resumable().unwrap().is_empty());
 }
 
@@ -128,8 +128,8 @@ fn stopping_a_task_stops_the_parts_nobody_was_sent_to_yet() {
         said,
         "“Sort the notes” is stopped. With it: “Sort the east shelf”."
     );
-    assert_eq!(status(d, 3), TaskStatus::Blocked);
-    assert_eq!(status(d, 2), TaskStatus::Blocked);
+    assert_eq!(status(d, 3), TaskStatus::Blocked, "it never started");
+    assert_eq!(status(d, 2), TaskStatus::Blocked, "its own part was done");
     helm.submit("/dispatch").unwrap();
     assert!(news(&mut helm).unwrap().contains("No work is ready"));
     assert!(ledger(d).runs_of(TaskId(3)).unwrap().is_empty());
@@ -182,7 +182,7 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
     assert_eq!(pids().len(), 2, "the third never set out");
     assert!(pids().iter().all(|p| gone(p)));
     for task in 3..=4 {
-        assert_eq!(status(d, task), TaskStatus::Blocked);
+        assert_eq!(status(d, task), TaskStatus::Failed);
     }
     assert_eq!(status(d, 5), TaskStatus::Proposed, "it waits for a word");
     assert_eq!(ledger(d).dispatches(TaskId(5)).unwrap(), []);
@@ -190,7 +190,7 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
 }
 
 /// A Task whose crew is gone with its run open, as a killed process leaves it.
-fn wreck(d: &Path, model: &str) {
+pub(super) fn wreck(d: &Path, model: &str) {
     let l = ledger(d);
     let task = l
         .create_task(&NewTask {
@@ -212,55 +212,99 @@ fn wreck(d: &Path, model: &str) {
     .unwrap();
 }
 
+/// Dispatch.tla `Crash`: the process is gone, the word that started the work stands.
 #[test]
-fn what_was_cut_off_is_said_once_and_goes_on_when_told_to() {
+fn cut_off_work_goes_on_when_the_bridge_opens_whatever_the_mode() {
+    for mode in [Mode::Ask, Mode::Pilot, Mode::Yolo] {
+        let dir = world(&[]);
+        let d = dir.path();
+        let model = turns(
+            d,
+            "crew.json",
+            json!([{ "run": ["report({ status: 'done', summary: 'sorted' });"] }]),
+        );
+        wreck(d, &model);
+        let db = d.join("ledger.db");
+
+        // another live process has it: hands off, and nothing to say
+        let theirs = Hold::take(&db, &TaskId(1)).unwrap().unwrap();
+        let mut second = helm(d, None, mode).take_up();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!((second.at_sea(), second.news()), (0, vec![]), "{mode}");
+        let nothing = second.submit("/resume").unwrap();
+        assert!(nothing.starts_with("Nothing was cut off"), "{nothing}");
+        let why = second.submit("/resume task/1").unwrap_err();
+        assert!(why.contains("is under way already"), "{why}");
+        drop((theirs, second));
+
+        let mut helm = helm(d, None, mode).take_up();
+        assert_eq!(
+            news(&mut helm).unwrap(),
+            "“Sort the notes” was cut off when Theseus last closed. It goes on from where it stopped."
+        );
+        let home = news(&mut helm).unwrap();
+        assert!(home.contains("is done: sorted"), "{home}");
+        quiet(&helm);
+        assert_eq!(helm.news(), [], "said once");
+        assert_eq!(status(d, 1), TaskStatus::Done);
+        let runs = ledger(d).runs_of(TaskId(1)).unwrap();
+        assert_eq!(runs.len(), 1, "the same run");
+    }
+}
+
+/// The process died after the crew's report and before the Task said so.
+#[test]
+fn work_that_had_ended_when_the_process_died_is_not_stopped_and_says_so_on_opening() {
     let dir = world(&[]);
     let d = dir.path();
-    let model = turns(
-        d,
-        "crew.json",
-        json!([{ "run": ["report({ status: 'done', summary: 'sorted' });"] }]),
-    );
-    wreck(d, &model);
-    let mut helm = helm(d, None, Mode::Pilot).take_up();
-    assert_eq!(
-        news(&mut helm).unwrap(),
-        "“Sort the notes” was cut off when Theseus last closed. /resume goes on with it."
-    );
-    thread::sleep(Duration::from_millis(300));
-    assert!(helm.news().is_empty(), "said once");
-    assert_eq!(helm.at_sea(), 0, "nothing is started by opening");
-    assert_eq!(
-        ledger(d).runs_of(TaskId(1)).unwrap()[0].status,
-        RunStatus::Running
-    );
+    wreck(d, "deep");
+    let l = ledger(d);
+    let run = l.open_runs().unwrap()[0];
+    let report = json!({ "report": { "status": "done", "summary": "sorted" } });
+    let end = json!({ "reason": "concluded", "call": "c", "value": report });
+    l.append_session(run, &[(EntryKind::End, end)]).unwrap();
+    let mut first = helm(d, None, Mode::Pilot);
+    assert_eq!(status(d, 1), TaskStatus::Active);
+    let why = first.submit("/stop task/1").unwrap_err();
+    assert_eq!(why, "“Sort the notes” has ended already");
+    assert!(!l.is_stopped(TaskId(1)).unwrap());
+    let _opened = helm(d, None, Mode::Pilot).take_up();
+    assert_eq!(status(d, 1), TaskStatus::Done);
+}
 
-    // another live process has it: hands off
-    let theirs = Hold::take(&d.join("ledger.db"), &TaskId(1))
+/// `/stop` reaches a crew in another process by the ledger alone, and what that process leaves
+/// open is seen to its end by the next one.
+#[test]
+fn a_stop_reaches_another_process_and_is_seen_to_its_end() {
+    let dir = world(&[]);
+    let d = dir.path();
+    let model = turns(d, "crew.json", json!([{ "run": [long(d)] }]));
+    wreck(d, &model);
+    let mut theirs = helm(d, Some(model), Mode::Pilot).take_up();
+    until("the command runs", || d.join("pid").exists());
+    let mut ours = helm(d, None, Mode::Pilot);
+    let listed = ours.submit("/stop").unwrap_err();
+    assert_eq!(
+        listed,
+        "I am not answering anything now. /stop task/1 stops “Sort the notes”."
+    );
+    let said = ours.submit("/stop task/1").unwrap();
+    assert_eq!(said, "Stopping “Sort the notes”. What it did so far stays.");
+    until("their crew heard it", || status(d, 1) == TaskStatus::Failed);
+    quiet(&theirs);
+    assert!(gone(&d.join("pid")));
+    assert!(theirs.news().iter().all(Result::is_ok));
+
+    wreck(d, "deep");
+    let hold = Hold::take(&d.join("ledger.db"), &TaskId(2))
         .unwrap()
         .unwrap();
-    assert!(
-        helm.submit("/resume")
-            .unwrap()
-            .starts_with("Nothing was cut off")
-    );
-    let why = helm.submit("/resume task/1").unwrap_err();
-    assert!(why.contains("is under way already"), "{why}");
-    let why = helm.submit("/stop task/1").unwrap_err();
-    assert!(
-        why.contains("is being worked on by") && why.ends_with("Stop it there"),
-        "{why}"
-    );
-    assert!(ledger(d).stopped(TaskId(1)).unwrap().is_none());
-    drop(theirs);
-
-    assert_eq!(
-        helm.submit("/resume").unwrap(),
-        "Going on with “Sort the notes”."
-    );
-    let home = news(&mut helm).unwrap();
-    assert!(home.contains("is done: sorted"), "{home}");
-    assert_eq!(status(d, 1), TaskStatus::Done);
+    ours.submit("/stop task/2").unwrap();
+    assert_eq!(status(d, 2), TaskStatus::Active, "their crew is not back");
+    drop(hold); // it died instead
+    let mut next = helm(d, None, Mode::Pilot).take_up();
+    assert_eq!(status(d, 2), TaskStatus::Failed);
+    assert_eq!((next.at_sea(), next.news()), (0, vec![]));
 }
 
 #[test]
@@ -304,7 +348,7 @@ fn stopped_work_is_told_in_the_conversation_and_can_be_tried_again_once() {
     let l = ledger(d);
     assert_eq!(l.tries(TaskId(3)).unwrap(), Some(offered));
     assert_eq!(status(d, 3), TaskStatus::Done);
-    assert_eq!(status(d, 2), TaskStatus::Blocked, "what ended stays so");
+    assert_eq!(status(d, 2), TaskStatus::Failed, "what ended stays so");
     let end = talk(d).pop().unwrap();
     assert_eq!(
         (end.text.as_deref(), end.offer),
@@ -391,7 +435,7 @@ fn what_is_stopped_from_a_card_stays_stopped_in_yolo() {
     helm.choose(stop.id, Some(0)).unwrap();
     quiet(&helm);
     assert!(gone(&d.join("pid")));
-    assert_eq!(status(d, 2), TaskStatus::Blocked);
+    assert_eq!(status(d, 2), TaskStatus::Failed);
     assert_eq!(helm.moot("/stop task/2").unwrap(), "it is stopped already");
     assert_eq!(helm.moot("/stop all").unwrap(), "no work is under way");
     assert_eq!(helm.moot("/resume").unwrap(), "nothing was cut off");
@@ -612,15 +656,11 @@ fn leaving_yolo_sends_nobody_after_the_crews_that_are_out() {
     quiet(&helm);
 }
 
-/// Work that was cut off waits for the sovereign's word: a standing order is none, and neither is
-/// an answer about other work.
-#[test]
-fn yolo_leaves_what_was_cut_off_alone() {
-    let dir = world(&[("crew", &plays("crew.json"))]);
-    let d = dir.path();
-    split(d, 4);
+/// Three crews of a dispatch were at sea when the process was killed, and one part was not decided
+/// yet. `by`: the standing order that had sent them.
+fn cut_off_dispatch(d: &Path, by: Option<ModeChangeId>) {
     let l = ledger(d);
-    // 2 and 3 were being worked on when their process was killed, and 4 had just been decided
+    // 2 and 3 were being worked on, and 4 had just been decided
     for task in [2, 3, 4].map(TaskId) {
         l.record_dispatch(&NewDispatch {
             task,
@@ -630,41 +670,80 @@ fn yolo_leaves_what_was_cut_off_alone() {
             decision: DispatchDecision::Dispatched,
             reason: "because".into(),
             gate: None,
-            standing: None,
+            standing: by,
         })
         .unwrap();
         if task.0 < 4 {
             l.create_run(&run(d, task)).unwrap();
         }
     }
-    std::fs::write(d.join("go"), "").unwrap();
-    let yolo = Standing::new(Mode::Yolo, Some("--autonomy yolo".into()));
-    yolo.record(&d.join("ledger.db")).unwrap();
-    let mut helm = helm_as(d, None, yolo).take_up();
-    until("the new one is done", || status(d, 5) == TaskStatus::Done);
-    thread::sleep(Duration::from_millis(300));
-    quiet(&helm);
-    assert_eq!(out(d), [5]);
-    let heard: Vec<String> = helm.news().into_iter().map(Result::unwrap).collect();
-    assert!(
-        heard.iter().any(|n| n.starts_with(
-            "“Shelf 0”, “Shelf 1” and “Shelf 2” were cut off when Theseus last closed."
-        )),
-        "{heard:?}"
-    );
-
-    // the word for one of them is for that one
-    helm.submit("/resume task/4").unwrap();
-    until("it goes on", || status(d, 4) == TaskStatus::Done);
-    quiet(&helm);
-    assert_eq!(out(d), [4, 5]);
-    helm.submit("/resume").unwrap();
-    until("all are done", || status(d, 1) == TaskStatus::Done);
-    quiet(&helm);
-    assert_eq!(out(d), [2, 3, 4, 5]);
 }
 
-/// What yolo starts of the talk counts against the same `--max` as what it dispatches.
+const THREE_CUT: &str = "“Shelf 0”, “Shelf 1” and “Shelf 2” were cut off when Theseus last closed. They go on from where they stopped.";
+
+/// A dispatch the sovereign asked for goes on as one, under the mode in force now: the part it had
+/// not decided is asked about in ask mode, and sent out in yolo.
+#[test]
+fn a_cut_off_dispatch_goes_on_with_what_waited_for_it() {
+    for mode in [Mode::Ask, Mode::Yolo] {
+        let dir = world(&[("crew", &plays("crew.json"))]);
+        let d = dir.path();
+        split(d, 4);
+        cut_off_dispatch(d, None);
+        let mut helm = helm(d, None, mode).take_up();
+        until("two crews are out, as many as may", || out(d).len() == 2);
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(out(d).len(), 2, "{mode}");
+        std::fs::write(d.join("go"), "").unwrap();
+        until("they are back", || {
+            (2..=4).all(|t| status(d, t) == TaskStatus::Done)
+        });
+        let heard: Vec<String> = helm.news().into_iter().map(Result::unwrap).collect();
+        assert!(heard.iter().any(|n| n == THREE_CUT), "{heard:?}");
+        if mode == Mode::Ask {
+            quiet(&helm);
+            assert_eq!(out(d), [2, 3, 4]);
+            let l = ledger(d);
+            assert_eq!(l.open_petitions().unwrap().len(), 1);
+            helm.answer_petition(PetitionId(1), "approve").unwrap();
+        }
+        until("all are done", || status(d, 1) == TaskStatus::Done);
+        quiet(&helm);
+        assert_eq!(out(d), [2, 3, 4, 5]);
+    }
+}
+
+/// What yolo had sent goes on after it is left, and nobody follows them.
+#[test]
+fn what_a_standing_order_sent_goes_on_without_it_and_no_more() {
+    let dir = world(&[("crew", &plays("crew.json"))]);
+    let d = dir.path();
+    split(d, 4);
+    let yolo = Standing::new(Mode::Yolo, Some("--autonomy yolo".into()));
+    yolo.record(&d.join("ledger.db")).unwrap();
+    cut_off_dispatch(d, yolo.order());
+    let mut helm = helm(d, None, Mode::Pilot).take_up();
+    assert_eq!(news(&mut helm).unwrap(), THREE_CUT);
+    until("two crews are out, as many as may", || out(d).len() == 2);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(out(d).len(), 2);
+    let waits = helm.refused();
+    let why = "it goes on when another crew is back";
+    assert_eq!(waits.into_values().collect::<Vec<_>>(), [why]);
+    let third = TaskId([2, 3, 4].into_iter().find(|t| !out(d).contains(t)).unwrap());
+    let twice = helm.submit(&format!("/resume {third}")).unwrap_err();
+    assert!(
+        twice.ends_with("goes on when another crew is back"),
+        "{twice}"
+    );
+    std::fs::write(d.join("go"), "").unwrap();
+    quiet(&helm);
+    assert_eq!(out(d), [2, 3, 4]);
+    assert_eq!(status(d, 5), TaskStatus::Proposed);
+    assert_eq!(ledger(d).dispatches(TaskId(5)).unwrap(), []);
+}
+
+/// What yolo starts of the talk counts against/// What yolo starts of the talk counts against the same `--max` as what it dispatches.
 #[test]
 fn yolo_starts_no_more_offers_than_may_be_out() {
     let dir = world(&[

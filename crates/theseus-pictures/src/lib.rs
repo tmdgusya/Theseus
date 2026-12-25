@@ -24,6 +24,8 @@ use image::{
 
 /// Most bytes of a picture that is sent. Bedrock takes 3.75 MB, and 5 MB in base64.
 pub const BYTES: usize = 3_000_000;
+/// How many messages after its own a picture goes with. Each time it does, it is paid for.
+pub const LATER: usize = 3;
 /// Most pictures one request carries, and most bytes of them together, those of earlier messages
 /// included. In base64 that stays under the 20 MB a whole request may have at Google and at
 /// several hosts, and under the 20 pictures from which Anthropic takes only smaller ones.

@@ -1,84 +1,88 @@
--- Version 11: what a standing order covers (spec/Conversation.tla Covered): the offers of answers
--- its own bridge gave, once such an answer is over, and not when the sovereign stopped it. They may
--- start any offer themselves at any time.
+-- Version 11: what became of a proposal (spec/Canon.tla). `proposals` stays the record of what was
+-- asked; what the sovereign decided and how the change reached the Canon are rows of their own.
 
--- The bridge a mode was set in: a name of its own for as long as that process lives. NULL: nobody
--- said, and then the order covers nothing.
-ALTER TABLE mode_changes ADD COLUMN bridge TEXT CHECK (bridge IS NULL OR length(bridge) > 0);
+-- Who wrote the change. The engine stamps it; no script can say it is anyone else's.
+ALTER TABLE proposals ADD COLUMN author TEXT NOT NULL DEFAULT 'crew'
+  CHECK (author IN ('crew', 'captain', 'human'));
+-- The target as the change was made against it, a JSON string, or JSON null when there was no such
+-- file. SQL NULL: the proposal is older than this column, and nobody knows.
+ALTER TABLE proposals ADD COLUMN base TEXT
+  CHECK (base IS NULL OR (json_valid(base) AND json_type(base) IN ('text', 'null')));
 
-CREATE TRIGGER mode_changes_one_bridge BEFORE INSERT ON mode_changes
-WHEN NEW.session IS NOT NULL
-  AND NEW.bridge IS NOT (SELECT bridge FROM mode_changes WHERE id = NEW.session)
-BEGIN SELECT RAISE(ABORT, 'mode_changes: a session is one bridge''s'); END;
-
--- Who took up an answer: at its start, and again when it went on in another process. `bridge` is
--- NULL for anything that is not a bridge, such as `theseus say`. `run_id`: the attempt it was at.
--- `newest_task`: the newest Task then, so an offer is of the last one to take the answer up before it.
-CREATE TABLE answerers (
-  id           INTEGER PRIMARY KEY,
-  run_id       INTEGER NOT NULL REFERENCES runs (id),
-  bridge       TEXT CHECK (bridge IS NULL OR length(bridge) > 0),
-  newest_task  INTEGER NOT NULL,
-  at           TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+-- One decision per proposal, for good. `mark` goes into the commit that inscribes the change, so
+-- the commit is known again even in a World that several ledgers share.
+CREATE TABLE proposal_decisions (
+  proposal    INTEGER PRIMARY KEY REFERENCES proposals (id),
+  verdict     TEXT NOT NULL CHECK (verdict IN ('approved', 'rejected')),
+  decided_by  TEXT NOT NULL CHECK (decided_by IN ('captain', 'human')),
+  reason      TEXT CHECK (reason IS NULL OR length(reason) > 0),
+  mark        TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+  at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
-CREATE INDEX answerers_by_run ON answerers (run_id, id);
 
-CREATE TRIGGER answerers_no_update BEFORE UPDATE ON answerers
-BEGIN SELECT RAISE(ABORT, 'answerers: append-only'); END;
+CREATE TRIGGER proposal_decisions_no_update BEFORE UPDATE ON proposal_decisions
+BEGIN SELECT RAISE(ABORT, 'proposal_decisions: a decision is final'); END;
 
-CREATE TRIGGER answerers_no_delete BEFORE DELETE ON answerers
-BEGIN SELECT RAISE(ABORT, 'answerers: append-only'); END;
+CREATE TRIGGER proposal_decisions_no_delete BEFORE DELETE ON proposal_decisions
+BEGIN SELECT RAISE(ABORT, 'proposal_decisions: append-only'); END;
 
--- The bridge whose answer offered a Task (Conversation.tla `giver`). SQLite takes `bridge` from the
--- row that has the greatest id.
-CREATE VIEW offer_givers (task_id, bridge, answerer) AS
-  WITH RECURSIVE line (task_id, run_id) AS (
-    SELECT t.id, c.run_id FROM tasks t JOIN conversations v ON v.task_id = t.parent
-      JOIN run_calls c ON c.execution_id = t.created_by_execution
-    UNION SELECT l.task_id, r.retry_of FROM line l JOIN runs r ON r.id = l.run_id
-      WHERE r.retry_of IS NOT NULL)
-  SELECT l.task_id, a.bridge, max(a.id) FROM line l
-    JOIN answerers a ON a.run_id = l.run_id AND a.newest_task < l.task_id
-  GROUP BY l.task_id;
+-- Canon.tla Approve: HumanApprovesPhilosophy and NoSelfApproval, whoever writes the row.
+CREATE TRIGGER proposal_decisions_sovereign BEFORE INSERT ON proposal_decisions
+WHEN NEW.verdict = 'approved' AND NEW.decided_by <> 'human'
+  AND EXISTS (SELECT 1 FROM proposals WHERE id = NEW.proposal AND sovereign = 1)
+BEGIN SELECT RAISE(ABORT, 'proposal_decisions: Philosophy and the Vision change only with the sovereign''s approval'); END;
 
--- Attempts that failed with a model left to try, and no next attempt yet (Conversation.tla
--- "between"). However long that lasts, the answer is not over.
-CREATE VIEW attempts_due (run_id, task_id) AS
-  SELECT r.id, r.task_id FROM runs r
-  WHERE r.status <> 'running' AND json_extract(r.stop, '$.reason') = 'error'
-    AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.retry_of = r.id)
-    AND json_array_length(r.chain) > (
-      WITH RECURSIVE line (id) AS (
-        SELECT r.id UNION SELECT p.retry_of FROM runs p JOIN line l ON p.id = l.id
-          WHERE p.retry_of IS NOT NULL)
-      SELECT count(*) FROM line);
+CREATE TRIGGER proposal_decisions_not_by_author BEFORE INSERT ON proposal_decisions
+WHEN NEW.verdict = 'approved'
+  AND EXISTS (SELECT 1 FROM proposals WHERE id = NEW.proposal AND author = NEW.decided_by)
+BEGIN SELECT RAISE(ABORT, 'proposal_decisions: nobody approves their own proposal'); END;
 
-CREATE VIEW offers_not_settled (task_id) AS
-  WITH RECURSIVE line (task_id, run_id) AS (
-    SELECT t.id, c.run_id FROM tasks t JOIN conversations v ON v.task_id = t.parent
-      JOIN run_calls c ON c.execution_id = t.created_by_execution
-    UNION SELECT l.task_id, r.id FROM runs r JOIN line l ON r.retry_of = l.run_id)
-  SELECT DISTINCT l.task_id FROM line l JOIN runs r ON r.id = l.run_id
-  WHERE r.status = 'running' OR json_extract(r.stop, '$.reason') = 'aborted'
-    OR r.id IN (SELECT run_id FROM attempts_due);
+-- A creation's base is known without the column: it was only accepted because no such file was there.
+CREATE TRIGGER proposal_decisions_base_known BEFORE INSERT ON proposal_decisions
+WHEN NEW.verdict = 'approved'
+  AND EXISTS (SELECT 1 FROM proposals
+              WHERE id = NEW.proposal AND base IS NULL AND json_extract(change, '$.op') <> 'create')
+BEGIN SELECT RAISE(ABORT, 'proposal_decisions: the text this change was made against was not kept, so it cannot be applied safely'); END;
 
--- Conversation.tla StoppedAnswerWaits.
-CREATE TRIGGER talk_standing_after_the_answer BEFORE INSERT ON talk
-WHEN NEW.standing IS NOT NULL
-  AND NEW.offer IN (SELECT task_id FROM offers_not_settled)
-BEGIN SELECT RAISE(ABORT, 'talk: the answer that offered this is not over, or was stopped'); END;
+-- The road from an approval to the Canon. `begun`: these files (path to SHA-256 of what they will
+-- hold) are about to be written. `applied`: they are in commit `commit_id`. `refused`: the change
+-- no longer fits, for good. `failed`: it could not be written this time.
+CREATE TABLE inscriptions (
+  id         INTEGER PRIMARY KEY,
+  proposal   INTEGER NOT NULL REFERENCES proposals (id),
+  state      TEXT NOT NULL CHECK (state IN ('begun', 'applied', 'refused', 'failed')),
+  files      TEXT CHECK (files IS NULL OR json_valid(files)),
+  commit_id  TEXT,
+  error      TEXT,
+  at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  CHECK ((state = 'begun') = (files IS NOT NULL)),
+  CHECK ((state = 'applied') = (commit_id IS NOT NULL)),
+  CHECK ((state IN ('refused', 'failed')) = (error IS NOT NULL))
+);
+CREATE INDEX inscriptions_by_proposal ON inscriptions (proposal, id);
 
--- Conversation.tla OwnAnswersOnly.
-CREATE TRIGGER talk_standing_of_its_own_bridge BEFORE INSERT ON talk
-WHEN NEW.standing IS NOT NULL AND NOT EXISTS (
-  SELECT 1 FROM offer_givers g JOIN mode_changes m ON m.bridge = g.bridge
-  WHERE g.task_id = NEW.offer AND m.id = NEW.standing)
-BEGIN SELECT RAISE(ABORT, 'talk: this was not offered by an answer of the bridge the order was given in'); END;
+CREATE TRIGGER inscriptions_no_update BEFORE UPDATE ON inscriptions
+BEGIN SELECT RAISE(ABORT, 'inscriptions: append-only'); END;
 
--- Conversation.tla ReplyStart: nor while the reply before is between two attempts.
-CREATE TRIGGER replies_after_every_attempt BEFORE INSERT ON replies
-WHEN EXISTS (
-  SELECT 1 FROM talk m JOIN attempts_due d ON d.task_id = m.conversation
-  WHERE m.id = NEW.message
-    AND d.run_id = (SELECT max(id) FROM runs WHERE task_id = m.conversation AND id < NEW.run_id))
-BEGIN SELECT RAISE(ABORT, 'replies: the reply before has another attempt to come'); END;
+CREATE TRIGGER inscriptions_no_delete BEFORE DELETE ON inscriptions
+BEGIN SELECT RAISE(ABORT, 'inscriptions: append-only'); END;
+
+CREATE TRIGGER inscriptions_of_approved BEFORE INSERT ON inscriptions
+WHEN NOT EXISTS (SELECT 1 FROM proposal_decisions
+                 WHERE proposal = NEW.proposal AND verdict = 'approved')
+BEGIN SELECT RAISE(ABORT, 'inscriptions: only an approved proposal is inscribed'); END;
+
+CREATE TRIGGER inscriptions_end_once BEFORE INSERT ON inscriptions
+WHEN EXISTS (SELECT 1 FROM inscriptions
+             WHERE proposal = NEW.proposal AND state IN ('applied', 'refused'))
+BEGIN SELECT RAISE(ABORT, 'inscriptions: this proposal has ended'); END;
+
+CREATE TRIGGER inscriptions_begin_first BEFORE INSERT ON inscriptions
+WHEN NEW.state = 'applied'
+  AND NOT EXISTS (SELECT 1 FROM inscriptions WHERE proposal = NEW.proposal AND state = 'begun')
+BEGIN SELECT RAISE(ABORT, 'inscriptions: nothing is applied that was not begun'); END;
+
+-- A change may be talked over before it is decided, as a petition may (Conversation.tla `Say`):
+-- talking about it leaves it open. `talk.about` stays the petition a message is about.
+ALTER TABLE talk ADD COLUMN proposal INTEGER REFERENCES proposals (id)
+  CHECK (proposal IS NULL OR (kind = 'said' AND about IS NULL));

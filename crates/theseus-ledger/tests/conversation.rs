@@ -381,9 +381,9 @@ impl Ship {
                 if l.task(task).unwrap().status != TaskStatus::Active {
                     return false;
                 }
-                let status = match l.stopped(task).unwrap() {
-                    Some(_) => TaskStatus::Blocked,
-                    None => TaskStatus::Done,
+                let status = match l.is_stopped(task).unwrap() {
+                    true => TaskStatus::Failed,
+                    false => TaskStatus::Done,
                 };
                 self.runs[t].is_none_or(|r| self.end(r, "stop").is_ok())
                     && l.set_task_status(task, status).is_ok()
@@ -427,7 +427,7 @@ impl Ship {
         let of = |t: TaskId| self.tasks.iter().position(|x| *x == Some(t)).unwrap() + 1;
         Spec {
             stopped: std::array::from_fn(|t| {
-                self.tasks[t].is_some_and(|task| self.l.stopped(task).unwrap().is_some())
+                self.tasks[t].is_some_and(|task| self.l.is_stopped(task).unwrap())
             }),
             again: std::array::from_fn(|t| {
                 let of = |n: &Option<TaskId>| {

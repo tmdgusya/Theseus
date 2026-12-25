@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: pictures go with a message ([Conversation](architecture/conversation.md#pictures)): kept once in the Ledger by hash, sent as the same bytes on a retry or a resume, and traceable with `/why picture/N`. `spec/Pictures.tla` passes TLC (3,540 states), 7 mutations detected.
+
 - Update: the [TUI](architecture/tui.md#what-is-written) draws what Theseus writes. Markdown is laid out in the three colors, with weight in place of syntax colors, and pictures of the project are shown as pictures, or in ink by the scene's renderers where the terminal cannot. Nothing is fetched from the web. The role `theseus` now knows that it can show a picture.
 
 - Update: the [TUI](architecture/tui.md) has one way to choose on every card, reads a rejection back before it is sent, shows a change by its text first, and asks for the first model by its provider.
@@ -9,6 +11,7 @@
 - Update: the first goal is confirmed before the questions, and can be stepped back from or dropped until the agreement ([Genesis](architecture/cultivation-loop.md)). `spec/Genesis.tla` passes TLC (43,140 states), 17 mutations detected. `install.sh` and the opening screen add the fonts a computer lacks ([TUI](architecture/tui.md)).
 
 - Update: the [TUI](architecture/tui.md) can do by talking all that its commands do. Theseus offers it on a card and only a pick does it ([Conversation](architecture/conversation.md)). Questions are answered and changes to the World are decided there; approved ones are inscribed. Work can be stopped, continued and tried again. Four autonomy modes, up to yolo, are set with `Shift+Tab`: in yolo, Theseus starts what an answer offered once the answer is over, and what a stopped answer offered waits for the user. The views are now Goals, Work, History and Knowledge, and Work has one row for each piece of work.
+- Update: the user can stop one Task alone, and work that was cut short goes on when Theseus is opened again. A stop is written in the Ledger, final, and holds across processes and crashes. `spec/Conversation.tla` and `spec/Dispatch.tla` gained `Stop` and pass TLC (542,481 and 609,041 states), 9 new mutations detected. [Conversation](architecture/conversation.md), [TUI](architecture/tui.md), [Crew Swarm](architecture/crew-swarm.md) and [Formal foundation](architecture/formal-foundation.md) updated.
 
 - Update: [Each project folder has its own World](decisions/2026-12-25-world-per-project.md) is built. Theseus finds the project from any folder in it, writes nothing before the first goal, and commits the World to the current branch after the agreement. `spec/Genesis.tla` now has branches and passes TLC (40,808 states), 14 mutations detected.
 

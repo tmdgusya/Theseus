@@ -1,9 +1,8 @@
-//! The crews of this process, and the switch that stops each. Across processes a [`Hold`] says who
-//! works on a Task; the [`Fleet`] takes it for every crew that sets out. It also counts them:
-//! whoever sends crews out by itself takes a [`Seat`] first, and there are only so many
-//! (`spec/Dispatch.tla` `SeatsBounded`).
+//! The crews of this process. Across processes a [`Hold`] says who works on a Task; the [`Fleet`]
+//! takes it for every crew that sets out. It also counts them: whoever sends crews out by itself
+//! takes a [`Seat`] first, and there are only so many (`spec/Dispatch.tla` `SeatsBounded`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -22,9 +21,6 @@ struct Inner {
     crews: Mutex<Crews>,
     /// Told whenever a crew is back or a seat is given up.
     freed: watch::Sender<()>,
-    /// The Tasks a dispatcher of this process takes up again without being asked: those it sent
-    /// out itself, and those the sovereign spoke of.
-    ours: Mutex<BTreeSet<TaskId>>,
     /// How often everything was stopped at once.
     halts: Mutex<u64>,
     settling: Mutex<()>,
@@ -32,13 +28,13 @@ struct Inner {
 
 #[derive(Default)]
 struct Crews {
-    aboard: BTreeMap<TaskId, CancellationToken>,
+    aboard: BTreeSet<TaskId>,
     seats: BTreeSet<TaskId>,
 }
 
 impl Crews {
     fn out(&self) -> usize {
-        let waiting = |t: &&TaskId| !self.aboard.contains_key(t);
+        let waiting = |t: &&TaskId| !self.aboard.contains(t);
         self.aboard.len() + self.seats.iter().filter(waiting).count()
     }
 }
@@ -72,6 +68,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Aboard {
     fleet: Fleet,
     pub task: TaskId,
+    /// Aborts this crew and no other.
     pub cancel: CancellationToken,
     _hold: Hold,
 }
@@ -94,26 +91,41 @@ impl Fleet {
         let hold = Hold::take(db, &task)
             .map_err(fail)?
             .map_err(|who| Failure(format!("{task} is being worked on by {who}")))?;
-        let cancel = cancel.child_token();
-        lock(&self.0.crews).aboard.insert(task, cancel.clone());
-        Ok(Aboard {
+        Ok(self.holding(task, cancel, hold))
+    }
+
+    /// [`Fleet::board`] without waiting; `None`: somebody else works on it.
+    pub(crate) fn board_now(
+        &self,
+        db: &Path,
+        task: TaskId,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Aboard>, Failure> {
+        let hold = Hold::try_take(db, &task).map_err(fail)?.ok();
+        Ok(hold.map(|hold| self.holding(task, cancel, hold)))
+    }
+
+    /// The crew that has `hold` on `task`.
+    pub(crate) fn holding(&self, task: TaskId, cancel: &CancellationToken, hold: Hold) -> Aboard {
+        lock(&self.0.crews).aboard.insert(task);
+        Aboard {
             fleet: self.clone(),
             task,
-            cancel,
+            cancel: cancel.child_token(),
             _hold: hold,
-        })
+        }
     }
 
     /// The Tasks this process has crews on.
     pub fn aboard(&self) -> Vec<TaskId> {
-        lock(&self.0.crews).aboard.keys().copied().collect()
+        lock(&self.0.crews).aboard.iter().copied().collect()
     }
 
     /// A place for a crew on `task`, while fewer than `max` crews are out, whoever sent them. A
     /// crew the sovereign sends needs none, and counts all the same.
     pub fn seat(&self, task: TaskId, max: usize) -> Result<Seat, NoSeat> {
         let mut crews = lock(&self.0.crews);
-        if crews.seats.contains(&task) || crews.aboard.contains_key(&task) {
+        if crews.seats.contains(&task) || crews.aboard.contains(&task) {
             return Err(NoSeat::Taken);
         }
         if crews.out() >= max {
@@ -132,26 +144,6 @@ impl Fleet {
         while lock(&self.0.crews).out() >= max {
             // the sender is as old as the fleet
             let _ = freed.changed().await;
-        }
-    }
-
-    /// From now on a dispatcher of this process may take `task` up again without being asked.
-    pub fn claim(&self, task: TaskId) {
-        lock(&self.0.ours).insert(task);
-    }
-
-    pub(crate) fn is_ours(&self, task: TaskId) -> bool {
-        lock(&self.0.ours).contains(&task)
-    }
-
-    /// Aborts the crew on `task`; `false` if none of this process is on it.
-    pub(crate) fn abort(&self, task: TaskId) -> bool {
-        match lock(&self.0.crews).aboard.get(&task) {
-            Some(cancel) => {
-                cancel.cancel();
-                true
-            }
-            None => false,
         }
     }
 
@@ -189,15 +181,15 @@ mod tests {
         assert_eq!(fleet.aboard(), [TaskId(4)]);
         let second = fleet.board(&db, TaskId(4), &cancel).err().unwrap();
         assert_eq!(second.0, "task/4 is being worked on by this theseus");
-        assert!(fleet.abort(TaskId(4)) && aboard.cancel.is_cancelled());
+        assert!(fleet.board_now(&db, TaskId(4), &cancel).unwrap().is_none());
+        aboard.cancel.cancel();
         assert!(!cancel.is_cancelled(), "only that crew");
-        assert!(!fleet.abort(TaskId(5)));
         drop(aboard);
         assert_eq!(held(&db, &TaskId(4)), None);
         assert_eq!(fleet.aboard(), []);
         drop(fleet.board(&db, TaskId(4), &cancel).unwrap());
         drop(Hold::execution(&db, ExecutionId(4)).unwrap());
-        let left = std::fs::read_dir(dir.path().join("ledger.db.sailing")).unwrap();
+        let left = std::fs::read_dir(dir.path().join("ledger.db.crews")).unwrap();
         assert_eq!(left.count(), 0, "nothing is left lying about");
     }
 
