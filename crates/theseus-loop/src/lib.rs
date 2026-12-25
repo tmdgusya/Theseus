@@ -10,7 +10,8 @@
 //!   "aborted" result;
 //! - what the model had said of an answer that never finished is kept beside the loop's end
 //!   ([`Entry::Cut`]) and is never sent to a model as something it answered;
-//! - steering messages are consumed into the transcript or handed back, never lost;
+//! - what the caller's transcript has waiting for the run ([`Transcript::append_heard`]) goes in
+//!   before the model is asked again, and before an answer or a report may end the loop;
 //! - the loop ends within its turn budget, and at the request step once its [`Meter`] says a
 //!   spend budget has run out (`SpendExhausted`).
 //!
@@ -22,10 +23,8 @@
 
 mod render;
 
-use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -148,8 +147,6 @@ pub enum Exit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub exit: Exit,
-    /// Steering messages queued but never consumed, handed back (AgentLoop.tla `returned`).
-    pub unconsumed: Vec<String>,
 }
 
 /// A `run` call with valid arguments.
@@ -203,6 +200,23 @@ pub trait Transcript {
 
     fn load(&self) -> Result<Vec<Entry>, Self::Error>;
     fn append(&mut self, entries: &[Entry]) -> Result<(), Self::Error>;
+
+    /// Appends `entries` and, in the same commit, what somebody has said to this run and it has not
+    /// heard yet, as user messages. Only when nothing waits, `end` follows instead. Returns all
+    /// that was appended. Here nobody says anything (AgentLoop.tla `Hear`, `RespondFinalFollowUp`,
+    /// `ConcludeFollowUp`).
+    fn append_heard(
+        &mut self,
+        entries: &[Entry],
+        end: Option<StopReason>,
+    ) -> Result<Vec<Entry>, Self::Error> {
+        let mut all = entries.to_vec();
+        all.extend(end.map(Entry::End));
+        if !all.is_empty() {
+            self.append(&all)?;
+        }
+        Ok(all)
+    }
 }
 
 /// An in-memory transcript.
@@ -253,29 +267,6 @@ pub enum LoopError {
     Meter(MeterError),
 }
 
-/// Messages a user sends to a run in progress. Each is injected after the next commit of tool
-/// results, or after a final answer, as a user message.
-#[derive(Clone, Debug, Default)]
-pub struct Steering(Arc<Mutex<VecDeque<String>>>);
-
-impl Steering {
-    pub fn push(&self, text: impl Into<String>) {
-        self.queue().push_back(text.into());
-    }
-
-    fn pop(&self) -> Option<String> {
-        self.queue().pop_front()
-    }
-
-    fn drain(&self) -> Vec<String> {
-        self.queue().drain(..).collect()
-    }
-
-    fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 /// Loop events (AgentLoop.tla action names). `MessageUpdate` carries the provider's stream.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "event")]
@@ -318,7 +309,6 @@ pub struct Agent {
     client: Client,
     model: Model,
     config: Config,
-    steering: Steering,
     cancel: CancellationToken,
     subscribers: Vec<Subscriber>,
     meter: Option<Box<dyn Meter>>,
@@ -369,7 +359,7 @@ fn phase(entries: &[Entry]) -> Phase {
         if !calls.is_empty() {
             return Phase::Executing { calls, turn: turns };
         }
-        // A final answer is committed together with its end entry or a steering message, so
+        // A final answer is committed together with its end entry or what is heard after it, so
         // a transcript ending on one only comes from outside the loop: it ended there.
         if at == messages.len() - 1 && a.tool_calls().next().is_none() {
             return Phase::Ended(StopReason::Stop);
@@ -445,7 +435,6 @@ impl Agent {
             client,
             model,
             config,
-            steering: Steering::default(),
             cancel: CancellationToken::new(),
             subscribers: Vec::new(),
             meter: None,
@@ -455,11 +444,6 @@ impl Agent {
     /// Meters every model request from now on against `meter`'s budgets.
     pub fn meter(&mut self, meter: impl Meter + 'static) {
         self.meter = Some(Box::new(meter));
-    }
-
-    /// A handle to queue steering messages from elsewhere.
-    pub fn steering(&self) -> Steering {
-        self.steering.clone()
     }
 
     /// Cancelling it aborts the loop (AgentLoop.tla `Abort`).
@@ -528,10 +512,7 @@ impl Agent {
             }
         };
         self.emit(LoopEvent::AgentEnd { exit: exit.clone() });
-        Ok(Outcome {
-            exit,
-            unconsumed: self.steering.drain(),
-        })
+        Ok(Outcome { exit })
     }
 
     fn commit<T: Transcript>(
@@ -543,6 +524,26 @@ impl Agent {
         transcript
             .append(&new)
             .map_err(|e| LoopError::Transcript(e.into()))?;
+        self.committed(entries, new);
+        Ok(())
+    }
+
+    /// [`Transcript::append_heard`], and its events.
+    fn commit_heard<T: Transcript>(
+        &mut self,
+        transcript: &mut T,
+        entries: &mut Vec<Entry>,
+        new: &[Entry],
+        end: Option<StopReason>,
+    ) -> Result<(), LoopError> {
+        let new = transcript
+            .append_heard(new, end)
+            .map_err(|e| LoopError::Transcript(e.into()))?;
+        self.committed(entries, new);
+        Ok(())
+    }
+
+    fn committed(&mut self, entries: &mut Vec<Entry>, new: Vec<Entry>) {
         for entry in &new {
             if let Entry::Message(message) = entry {
                 self.emit(LoopEvent::MessageEnd {
@@ -551,13 +552,14 @@ impl Agent {
             }
         }
         entries.extend(new);
-        Ok(())
     }
 
-    fn steer(&self) -> Option<Entry> {
-        self.steering
-            .pop()
-            .map(|text| Entry::Message(Message::user(text)))
+    /// The spend budget that has run out, if one has.
+    fn exhausted(&mut self) -> Result<Option<Value>, LoopError> {
+        match &mut self.meter {
+            Some(meter) => meter.exhausted().map_err(LoopError::Meter),
+            None => Ok(None),
+        }
     }
 
     /// One model request, and the commit of its answer. Returns the turn when it stays open
@@ -573,17 +575,16 @@ impl Agent {
             return Ok(None);
         }
         // The turn budget first: a loop out of turns asks its meter nothing.
-        let spend = match &mut self.meter {
-            Some(meter) if turns < self.config.max_turns => {
-                meter.exhausted().map_err(LoopError::Meter)?
-            }
-            _ => None,
+        let spend = match turns < self.config.max_turns {
+            true => self.exhausted()?,
+            false => None,
         };
         if turns >= self.config.max_turns || spend.is_some() {
             let end = StopReason::Budget { turns, spend };
             self.commit(transcript, entries, vec![Entry::End(end)])?;
             return Ok(None);
         }
+        self.commit_heard(transcript, entries, &[], None)?;
         let turn = turns + 1;
         self.emit(LoopEvent::TurnStart { turn });
         self.emit(LoopEvent::MessageStart { turn });
@@ -636,14 +637,12 @@ impl Agent {
             return Ok(None);
         }
         let has_calls = message.tool_calls().next().is_some();
-        let mut new = vec![Entry::Message(Message::Assistant(message))];
-        if !has_calls {
-            new.push(self.steer().unwrap_or(Entry::End(StopReason::Stop)));
-        }
-        self.commit(transcript, entries, new)?;
+        let answer = Entry::Message(Message::Assistant(message));
         if has_calls {
+            self.commit(transcript, entries, vec![answer])?;
             return Ok(Some(turn));
         }
+        self.commit_heard(transcript, entries, &[answer], Some(StopReason::Stop))?;
         self.emit(LoopEvent::TurnEnd { turn });
         Ok(None)
     }
@@ -750,10 +749,18 @@ impl Agent {
             concluded.map(|(call, value)| StopReason::Concluded { call, value })
         };
         match end {
-            Some(end) => new.push(Entry::End(end)),
-            None => new.extend(self.steer()),
+            // A report ends the run only once it has heard what was said to it. With no turn or
+            // money left to act on that, the report counts and what was said stays unheard.
+            Some(end @ StopReason::Concluded { .. })
+                if turn < self.config.max_turns && self.exhausted()?.is_none() =>
+            {
+                self.commit_heard(transcript, entries, &new, Some(end))?;
+            }
+            end => {
+                new.extend(end.map(Entry::End));
+                self.commit(transcript, entries, new)?;
+            }
         }
-        self.commit(transcript, entries, new)?;
         self.emit(LoopEvent::TurnEnd { turn });
         Ok(None)
     }

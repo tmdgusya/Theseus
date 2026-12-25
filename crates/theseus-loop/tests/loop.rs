@@ -1,15 +1,19 @@
 //! The loop against a scripted model and a fake executor whose code is a tiny command language:
 //! `throw`, `suspend`, `conclude`, `crash` (the executor fails, as a crash would), `abort` (the
-//! user aborts while it runs); anything else returns itself.
+//! user aborts while it runs), `conclude after more` (somebody says "more" while it runs);
+//! anything else returns itself.
 
+use std::cell::RefCell;
+use std::convert::Infallible;
 use std::future::Future;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use theseus_ai::{AiError, CancellationToken, Client, Message, MockApi, MockEnd, MockTurn};
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, RunCall, RunOutput, StopReason,
-    ToolError,
+    ToolError, Transcript,
 };
 
 #[derive(Default)]
@@ -17,6 +21,52 @@ struct Fake {
     /// Call ids in the order they reached the executor.
     seen: Vec<String>,
     abort: Option<CancellationToken>,
+    said: Said,
+}
+
+/// What somebody has said to the run and it has not heard.
+type Said = Rc<RefCell<Vec<&'static str>>>;
+
+/// A transcript that hands over what was said.
+struct Told {
+    entries: Vec<Entry>,
+    said: Said,
+}
+
+impl Told {
+    fn hears(said: &Said) -> Told {
+        Told {
+            entries: Vec::new(),
+            said: said.clone(),
+        }
+    }
+}
+
+impl Transcript for Told {
+    type Error = Infallible;
+
+    fn load(&self) -> Result<Vec<Entry>, Infallible> {
+        Ok(self.entries.clone())
+    }
+
+    fn append(&mut self, entries: &[Entry]) -> Result<(), Infallible> {
+        Transcript::append(&mut self.entries, entries)
+    }
+
+    fn append_heard(
+        &mut self,
+        entries: &[Entry],
+        end: Option<StopReason>,
+    ) -> Result<Vec<Entry>, Infallible> {
+        let said = self.said.take();
+        let mut all = entries.to_vec();
+        match said.is_empty() {
+            true => all.extend(end.map(Entry::End)),
+            false => all.push(Entry::Message(Message::user(said.join(", ")))),
+        }
+        self.append(&all)?;
+        Ok(all)
+    }
 }
 
 impl Executor for Fake {
@@ -48,6 +98,10 @@ impl Executor for Fake {
             )),
             "suspend" => Ok(Executed::Suspended),
             "conclude" => Ok(output(json!({"report": "done"}), None, true)),
+            "conclude after more" => {
+                self.said.borrow_mut().push("more");
+                Ok(output(json!({"report": "done"}), None, true))
+            }
             "crash" => Err(std::io::Error::other("the process died")),
             "abort" => {
                 self.abort.as_ref().unwrap().cancel();
@@ -302,52 +356,69 @@ async fn a_suspended_call_leaves_the_turn_open_until_the_loop_runs_again() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn steering_follows_the_results_and_what_is_left_comes_back() {
-    let mock = MockApi::new([
-        run_turn(&[("c1", json!({"code": "1"}))]),
-        MockTurn::new().text("noted"),
-        MockTurn::new().text("bye"),
-    ]);
-    let mut transcript = Vec::new();
-    let mut fake = Fake::default();
-    let mut agent = agent(&mock);
-    let steering = agent.steering();
-    steering.push("also this");
-    steering.push("and that");
-    let out = agent.run(&mut transcript, &mut fake, "go").await.unwrap();
-    // c1's results, then a steer; the final answer takes the second steer as a follow-up.
-    assert_eq!(
-        kinds(&transcript),
-        [
-            "user",
-            "assistant",
-            "result",
-            "user",
-            "assistant",
-            "user",
-            "assistant",
-            "end"
-        ]
-    );
-    assert_eq!(out.exit, Exit::Ended(StopReason::Stop));
-    assert!(out.unconsumed.is_empty());
+async fn what_is_said_is_heard_before_the_model_is_asked_and_before_the_loop_ends() {
+    let says = |said: &Said| Fake {
+        said: said.clone(),
+        ..Fake::default()
+    };
+    let said = Said::default();
 
-    let mock = MockApi::new([MockTurn::new().text("hi")]);
-    let mut agent = self::agent(&mock);
-    let mut transcript = Vec::new();
-    let out = agent
-        .run(&mut transcript, &mut Fake::default(), "go")
-        .await
-        .unwrap();
-    assert!(out.unconsumed.is_empty());
-    let mock = MockApi::new([run_turn(&[("c1", json!({"code": "conclude"}))])]);
-    let mut agent = self::agent(&mock);
-    agent.steering().push("too late");
-    let out = agent
-        .run(&mut Vec::new(), &mut Fake::default(), "go")
-        .await
-        .unwrap();
-    assert_eq!(out.unconsumed, ["too late"]);
+    // Before the first request, all at once; and after a final answer, when it came meanwhile.
+    let mock = MockApi::new([MockTurn::new().text("hello"), MockTurn::new().text("bye")]);
+    let mut told = Told::hears(&said);
+    said.borrow_mut().extend(["also this", "and that"]);
+    let mut first = agent(&mock);
+    let more = said.clone();
+    first.subscribe(move |e| {
+        if matches!(e, LoopEvent::MessageStart { turn: 1 }) {
+            more.borrow_mut().push("more");
+        }
+    });
+    let out = first.run(&mut told, &mut says(&said), "go").await.unwrap();
+    assert_eq!(out.exit, Exit::Ended(StopReason::Stop));
+    let heard = ["user", "user", "assistant", "user", "assistant", "end"];
+    assert_eq!(kinds(&told.entries), heard);
+    let asked = mock.requests();
+    assert_eq!(asked[0].messages[1], Message::user("also this, and that"));
+    assert_eq!(asked[1].messages[3], Message::user("more"));
+
+    // A report waits for what was said while its script ran, and the calls after it stay unrun.
+    let mock = MockApi::new([
+        run_turn(&[
+            ("c1", json!({"code": "conclude after more"})),
+            ("c2", json!({"code": "2"})),
+        ]),
+        run_turn(&[("c3", json!({"code": "conclude"}))]),
+    ]);
+    let (mut told, mut fake) = (Told::hears(&said), says(&said));
+    let out = agent(&mock).run(&mut told, &mut fake, "go").await.unwrap();
+    assert!(matches!(&out.exit,
+        Exit::Ended(StopReason::Concluded { call, .. }) if call.0 == "c3"));
+    let heard = [
+        "user",
+        "assistant",
+        "result",
+        "result",
+        "user",
+        "assistant",
+        "result",
+        "end",
+    ];
+    assert_eq!(kinds(&told.entries), heard);
+    assert_eq!(fake.seen, ["c1", "c3"]);
+
+    // With no turn left to act on it, the report counts and the message stays where it was.
+    let mock = MockApi::new([run_turn(&[("c1", json!({"code": "conclude after more"}))])]);
+    let mut config = Config::new("You are a test.", "");
+    config.max_turns = 1;
+    let mut last = Agent::new(Client::new().with(mock), MockApi::model(), config);
+    let mut told = Told::hears(&said);
+    let out = last.run(&mut told, &mut says(&said), "go").await.unwrap();
+    assert!(matches!(
+        out.exit,
+        Exit::Ended(StopReason::Concluded { .. })
+    ));
+    assert_eq!(*said.borrow(), ["more"]);
 }
 
 #[tokio::test(flavor = "current_thread")]

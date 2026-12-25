@@ -12,7 +12,9 @@
 (*    beside the loop's end, never in the transcript: nobody can take it   *)
 (*    for an answer, and it is not lost to who was reading it              *)
 (*  - a script can end the loop (Conclude); every call still gets a result *)
-(*  - steering/follow-up messages are never lost (consumed or returned)    *)
+(*  - steering/follow-up messages are never lost (consumed or returned),   *)
+(*    and the loop does not end with an answer or a report while one waits *)
+(*    that it can still act on. Who hears which: Words.tla                 *)
 (*  - within the budget (turn count) the loop always ends                  *)
 (*  - a spend budget (tokens, money; shared with every other run) can run  *)
 (*    out at any request step, and the loop ends there without asking      *)
@@ -96,13 +98,25 @@ RespondFinal ==
     /\ Finish("stop")
     /\ UNCHANGED <<base, k, running, finished, steersUsed, consumed, aborted, nextId, cut>>
 
+\* All that waits is taken in at once, as one message
+Take == steerQ' = 0 /\ consumed' = consumed + steerQ
+
+\* Before the model is asked, the loop takes in what waits. More may come while the model answers
+Hear ==
+    /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
+    /\ steerQ > 0
+    /\ transcript' = Append(transcript, SteerMsg)
+    /\ Take
+    /\ UNCHANGED <<phase, base, k, running, finished, steersUsed, returned,
+                   turns, aborted, nextId, stopReason, cut>>
+
 \* MessageEnd(assistant), no tool calls, follow-up waiting -> next turn
 RespondFinalFollowUp ==
     /\ phase = "requesting" /\ ~aborted /\ turns < MaxTurns
     /\ steerQ > 0
     /\ transcript' = Append(Append(transcript, Msg("assistant", 0, {})), SteerMsg)
     /\ turns' = turns + 1
-    /\ steerQ' = steerQ - 1 /\ consumed' = consumed + 1
+    /\ Take
     /\ UNCHANGED <<phase, base, k, running, finished, steersUsed, returned,
                    aborted, nextId, stopReason, cut>>
 
@@ -147,28 +161,39 @@ ToolExecutionEnd(i) ==
     /\ UNCHANGED <<phase, transcript, base, k, steerQ, steersUsed, consumed,
                    returned, turns, aborted, nextId, stopReason, cut>>
 
-\* TurnEnd: commit all results at once in call order, then inject one steering message
+\* TurnEnd: commit all results at once in call order
 CommitResults ==
     /\ phase = "executing" /\ ~aborted
     /\ finished = Pending
-    /\ transcript' = IF steerQ > 0 THEN Append(transcript \o Results, SteerMsg)
-                                   ELSE transcript \o Results
-    /\ steerQ' = IF steerQ > 0 THEN steerQ - 1 ELSE 0
-    /\ consumed' = IF steerQ > 0 THEN consumed + 1 ELSE consumed
+    /\ transcript' = transcript \o Results
     /\ finished' = {} /\ k' = 0
     /\ phase' = "requesting"
-    /\ UNCHANGED <<base, running, steersUsed, returned, turns, aborted, nextId,
-                   stopReason, cut>>
+    /\ UNCHANGED <<base, running, steerQ, steersUsed, consumed, returned, turns, aborted,
+                   nextId, stopReason, cut>>
 
 \* TurnEnd that ends the loop: a script ended it (StopReason::Concluded). The calls up to it have
 \* ended, the calls after it never started; every call still gets its result, in call order.
-Conclude ==
+Concludes ==
     /\ phase = "executing" /\ ~aborted /\ running = {}
     /\ \E j \in 1..k : finished = base..(base + j - 1)
-    /\ transcript' = transcript \o Results
     /\ finished' = {} /\ k' = 0
+Ends ==
+    /\ transcript' = transcript \o Results
     /\ Finish("concluded")
     /\ UNCHANGED <<base, running, steersUsed, consumed, turns, aborted, nextId, cut>>
+Conclude == Concludes /\ (steerQ = 0 \/ turns = MaxTurns) /\ Ends
+
+\* A message waits and there is a turn left to act on it: the loop hears it instead of ending
+ConcludeFollowUp ==
+    /\ Concludes /\ steerQ > 0 /\ turns < MaxTurns
+    /\ transcript' = Append(transcript \o Results, SteerMsg)
+    /\ Take
+    /\ phase' = "requesting"
+    /\ UNCHANGED <<base, running, steersUsed, returned, turns, aborted, nextId, stopReason, cut>>
+
+\* Environment: a spend budget has run out, so no model could be asked about what waits. The report
+\* counts, and the message goes back
+ConcludeSpent == Concludes /\ Ends
 
 \* Environment: the user speaks to a run in progress
 Steer ==
@@ -198,14 +223,14 @@ AbortSettle ==
 System ==
     \/ AgentStart
     \/ \E n \in 1..MaxCalls : RespondWithTools(n)
-    \/ RespondFinal \/ RespondFinalFollowUp
+    \/ Hear \/ RespondFinal \/ RespondFinalFollowUp
     \/ BudgetExhausted
     \/ \E i \in Pending : ToolExecutionStart(i)
     \/ \E i \in running : ToolExecutionEnd(i)
-    \/ CommitResults \/ Conclude
+    \/ CommitResults \/ Conclude \/ ConcludeFollowUp
     \/ AbortSettle
 
-Environment == Steer \/ Abort \/ ProviderError \/ SpendExhausted
+Environment == Steer \/ Abort \/ ProviderError \/ SpendExhausted \/ ConcludeSpent
 
 \* Terminal states are intended stopping points (any other stop is caught as a deadlock)
 Terminated == phase = "done" /\ UNCHANGED vars
