@@ -1,0 +1,526 @@
+//! The pages of `sheet.rs` as they are drawn: a head that stays, and rows that scroll under it.
+//! A diff keeps to the three colours: what was added is ink, what was removed is dim and struck
+//! out, what stayed is dim, and red still means only "act now".
+
+use super::markdown::{chop, clean, flow, render};
+use super::*;
+use crate::git::Change;
+use crate::sheet::{Loaded, Page};
+use crate::story;
+use theseus_canon::{Commit, Commits, ConceptId, Measure};
+
+/// A number as a person writes it: `1,200`, `3.5`.
+fn number(n: f64) -> String {
+    let text = format!("{:.2}", n.abs());
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    let (whole, part) = text.split_at(text.find('.').unwrap_or(text.len()));
+    let mut out = String::new();
+    for (i, d) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    format!("{}{out}{part}", if n < 0.0 { "-" } else { "" })
+}
+
+/// When a goal is due and how far its measures are, `label  value` like the why chain's fields;
+/// nothing for a concept that has neither.
+pub(super) fn standing(c: &Concept, w: usize, s: Sty) -> Vec<Line<'static>> {
+    const BAR: usize = 10;
+    let mut out = Vec::new();
+    let label = |text: &str| span(format!("{text:<10}"), s.dim);
+    if let Some(due) = &c.due {
+        out.push(Line::from(vec![label("due"), span(clean(due), s.base)]));
+    }
+    let names = c.measures.iter().filter_map(|m| match m {
+        Measure::Gauge { name, .. } => Some(width(name)),
+        Measure::Text(_) => None,
+    });
+    let name_w = names.max().unwrap_or(0).min(w / 3);
+    for (i, m) in c.measures.iter().enumerate() {
+        let lead = label(if i == 0 { "measures" } else { "" });
+        match m {
+            Measure::Gauge {
+                name,
+                current,
+                target,
+                unit,
+            } => {
+                let unit = unit.as_ref().map_or_else(String::new, |u| format!(" {u}"));
+                let mut line = vec![lead, span(format!("{}  ", cell(name, name_w)), s.base)];
+                let mut value = vec![span(
+                    format!("{} / {}{unit}", number(*current), number(*target)),
+                    s.bold,
+                )];
+                if let Some(share) = m.share() {
+                    // full only once the target is reached
+                    let full = (share * BAR as f64) as usize;
+                    value.push(span(format!("  {}", "▓".repeat(full)), s.base));
+                    value.push(span("░".repeat(BAR - full), s.dim));
+                }
+                let used =
+                    |spans: &[Span]| spans.iter().map(|sp| width(&sp.content)).sum::<usize>();
+                if used(&line) + used(&value) > w {
+                    out.push(Line::from(line));
+                    line = vec![span(" ".repeat(12), s.base)];
+                }
+                line.extend(value);
+                out.push(Line::from(line));
+            }
+            Measure::Text(text) => {
+                out.extend(flow(&[(clean(text), s.base)], &[lead], &[label("")], w));
+            }
+        }
+    }
+    out
+}
+
+/// `2026-12-19 14:03`, UTC as every time on the bridge.
+fn when(c: &Commit) -> String {
+    let at = c.utc().unwrap_or_else(|| c.date.clone());
+    at.get(..16).unwrap_or(&at).replace('T', " ")
+}
+
+pub(super) fn abbrev(hash: &str) -> &str {
+    hash.get(..7).unwrap_or(hash)
+}
+
+/// A change of the World as the Log shows it among the logbook's entries: set off by `±` and its
+/// name, and led to by its commit, which takes `cursor` as an entry's citation would.
+pub(super) fn change_rows(
+    change: &Change,
+    cursor: Option<Style>,
+    w: usize,
+    s: Sty,
+) -> Vec<Line<'static>> {
+    let c = &change.commit;
+    let subject = clean(c.subject.strip_prefix("canon: ").unwrap_or(&c.subject));
+    let time = span(
+        format!("{}  ", change.time()),
+        if cursor.is_some() { s.bold } else { s.dim },
+    );
+    let lead = [span("±", s.bold), time];
+    let text = [("World ".to_owned(), s.bold), (subject, s.base)];
+    let mut out = flow(&text, &lead, &[span(" ".repeat(8), s.base)], w);
+    // the page and the index follow every change; what they follow says more
+    let kept = |p: &&String| !p.ends_with("log.md") && !p.ends_with("index.md");
+    let mut names: Vec<&String> = c.paths.iter().filter(kept).collect();
+    if names.is_empty() {
+        names = c.paths.iter().collect();
+    }
+    let by = format!("  — {}", clean(&c.author));
+    let room = w.saturating_sub(8 + 10 + width(&by));
+    let mut files = String::new();
+    for (i, name) in names.iter().enumerate() {
+        let rest = names.len() - i;
+        let next = if i == 0 {
+            clean(name)
+        } else {
+            format!("{files}, {}", clean(name))
+        };
+        let more = if rest > 1 { 10 } else { 0 };
+        if i > 0 && width(&next) + more > room {
+            files.push_str(&format!(" +{rest} more"));
+            break;
+        }
+        files = next;
+    }
+    let mut hash = s.dim;
+    if let Some(cursor) = cursor {
+        hash = hash.patch(cursor);
+    }
+    out.push(Line::from(vec![
+        span(" ".repeat(8), s.base),
+        span(format!("[{}]", abbrev(&c.hash)), hash),
+        span(format!(" {}", fit(&files, room)), s.dim),
+        span(by, s.dim),
+    ]));
+    out
+}
+
+impl Tui {
+    /// The keys of the page being read, if one is.
+    pub(super) fn sheet_keys(&self) -> Option<Vec<(String, String)>> {
+        let sheet = self.sheet()?;
+        let longer = sheet.rows > sheet.height;
+        let mut out = pairs(&[("Esc", "back")]);
+        out.extend(match &sheet.page {
+            Page::History {
+                commits: Loaded::Ready(c),
+                ..
+            } if !c.list.is_empty() => pairs(&[("↑↓", "choose"), ("Enter", "what changed")]),
+            _ if longer => pairs(&[("↑↓ PgUp PgDn", "scroll")]),
+            _ => Vec::new(),
+        });
+        if let Page::Concept(id) = &sheet.page
+            && self.view == View::World
+            && !self.relations(id).is_empty()
+        {
+            out.extend(pairs(&[("Enter", "relations")]));
+        }
+        Some(out)
+    }
+
+    /// The page being read, over the whole view.
+    pub(super) fn sheet_view(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
+        let col = chat::column(area);
+        let w = usize::from(col.width);
+        let mark = self.cursor(s);
+        let Some(sheet) = self.sheet() else { return };
+        let (head, rows) = match &sheet.page {
+            Page::Concept(id) => self.concept_page(id, w, s),
+            Page::History { id, commits, at } => {
+                let c = self.bundle.read(id.as_str());
+                let title = c.map_or(id.as_str(), why::title);
+                let head = vec![
+                    Line::from(span(format!("History of {title}"), s.bold)),
+                    Line::from(span(id.to_string(), s.dim)),
+                ];
+                (head, self.commit_rows(id, commits, *at, w, s))
+            }
+            Page::Diff { commit, of, text } => {
+                let about = match of {
+                    Some(id) => format!("what it changed in {id}"),
+                    None => "what it changed in the World".into(),
+                };
+                let about = format!(
+                    "{} · {} · {} · {about}",
+                    abbrev(&commit.hash),
+                    when(commit),
+                    clean(&commit.author)
+                );
+                let mut head = flow(&[(clean(&commit.subject), s.bold)], &[], &[], w);
+                head.truncate(3);
+                head.push(Line::from(span(about, s.dim)));
+                let rows = match text {
+                    Loaded::Reading => waits("Reading the change…", s),
+                    Loaded::Failed(e) => fails(e, w, s),
+                    Loaded::Ready(d) => {
+                        let mut rows = diff_rows(&d.text, w, s);
+                        if d.cut {
+                            let whole = format!("git show {}", abbrev(&commit.hash));
+                            let said = format!("Cut here: it is long. {whole} shows all of it.");
+                            rows.push(Line::default());
+                            rows.push(Line::from(span(said, s.dim)));
+                        }
+                        plain(rows)
+                    }
+                };
+                (head, rows)
+            }
+            Page::Why(cite) => {
+                let conn = self.reader.conn();
+                let about = story::subject(conn, cite);
+                let mut head = flow(&[(clean(&about), s.bold)], &[], &[], w);
+                head.truncate(3);
+                head.push(Line::from(span(format!("Why · {cite}"), s.dim)));
+                let rows = why_rows(&why::chain(conn, &self.bundle, cite), "", w, s);
+                (head, plain(rows))
+            }
+            Page::Lineage { plank, text } => {
+                let head = vec![Line::from(span(format!("Why {plank}"), s.bold))];
+                let rows = text.lines().flat_map(|l| {
+                    let l = clean(l);
+                    let (lead, text) = l.split_at(l.len() - l.trim_start().len());
+                    let hang = " ".repeat((lead.len() + 2).min(w / 3));
+                    let style = if text.starts_with('◀') {
+                        s.bold
+                    } else {
+                        s.base
+                    };
+                    let lead = span(lead.to_owned(), s.base);
+                    flow(
+                        &[(text.to_owned(), style)],
+                        &[lead],
+                        &[span(hang, s.base)],
+                        w,
+                    )
+                });
+                (head, plain(rows.collect()))
+            }
+        };
+        for (i, line) in head.iter().enumerate() {
+            put(buf, col, i as u16, line);
+        }
+        let top = (head.len() as u16 + 1).min(col.height);
+        let under = Rect {
+            y: col.y + top,
+            height: col.height - top,
+            ..col
+        };
+        let Some(sheet) = self.sheet_mut() else {
+            return;
+        };
+        sheet.rows = rows.len();
+        sheet.height = usize::from(under.height);
+        let last = sheet.rows.saturating_sub(sheet.height);
+        // a list keeps its cursor on screen; a text stays where it was scrolled to
+        if let Some(at) = rows.iter().position(|(_, m)| *m) {
+            let low = (at + 1).saturating_sub(sheet.height);
+            sheet.top = sheet.top.clamp(low, at.max(low));
+        }
+        sheet.top = sheet.top.min(last);
+        let from = sheet.top;
+        for (i, (line, marked)) in rows.iter().skip(from).take(sheet.height).enumerate() {
+            put(buf, under, i as u16, line);
+            if *marked {
+                let row = Rect {
+                    y: under.y + i as u16,
+                    height: 1,
+                    ..under
+                };
+                buf.set_style(row, mark);
+            }
+        }
+        if from < last {
+            let more = Line::from(span(format!(" ↓ {} more ", last - from), s.dim));
+            let mw = more.width() as u16;
+            let x = area.x + area.width.saturating_sub(mw + 1);
+            buf.set_line(x, area.y + area.height - 1, &more, mw);
+        }
+    }
+
+    /// A concept, whole: what it is, how far it is when it is a goal, and its text.
+    fn concept_page(&self, id: &str, w: usize, s: Sty) -> (Vec<Line<'static>>, Vec<Row>) {
+        let Some(c) = self.bundle.read(id) else {
+            let said = format!("{id} is not in this World any more");
+            return (vec![Line::from(span(said, s.base))], Vec::new());
+        };
+        let about = format!(
+            "{} · {} · {} · {}",
+            why::kind(c),
+            concept_status(c),
+            verified(c),
+            c.id
+        );
+        let head = vec![
+            Line::from(span(why::title(c).to_owned(), s.bold)),
+            Line::from(span(about, s.dim)),
+        ];
+        let mut rows = Vec::new();
+        if let Some(d) = &c.description {
+            rows.extend(flow(&[(clean(d), s.base)], &[], &[], w));
+            rows.push(Line::default());
+        }
+        let standing = standing(c, w, s);
+        if !standing.is_empty() {
+            rows.extend(standing);
+            rows.push(Line::default());
+        }
+        let text = concept_text(c, w, s);
+        if text.is_empty() {
+            rows.push(Line::from(span("Nothing more is written here.", s.dim)));
+        }
+        rows.extend(text);
+        (head, plain(rows))
+    }
+
+    fn commit_rows(
+        &self,
+        id: &ConceptId,
+        commits: &Loaded<Commits>,
+        at: usize,
+        w: usize,
+        s: Sty,
+    ) -> Vec<Row> {
+        let commits = match commits {
+            Loaded::Reading => return waits("Reading its history…", s),
+            Loaded::Failed(e) => return fails(e, w, s),
+            Loaded::Ready(c) => c,
+        };
+        if commits.list.is_empty() {
+            let said = if commits.more {
+                "git took too long to read this history, and was stopped.".to_owned()
+            } else if self.bundle.contains_file(id.as_str()) {
+                format!("No commit has changed {id} yet: git does not have it.")
+            } else {
+                format!("{id} is not in this World, and no commit ever changed it.")
+            };
+            return plain(flow(&[(said, s.base)], &[], &[], w));
+        }
+        let by = commits.list.iter().map(|c| width(&c.author)).max();
+        let by = by.unwrap_or(0).min(18);
+        let mut rows: Vec<Row> = commits
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut line = vec![
+                    span(format!("{}  ", when(c)), s.dim),
+                    span(format!("{}  ", cell(&clean(&c.author), by)), s.dim),
+                    span(clean(&c.subject), s.base),
+                ];
+                if let Some(was) = c.paths.last().filter(|p| *p != id.as_str()) {
+                    line.push(span(format!("  as {was}"), s.dim));
+                }
+                (Line::from(line), i == at)
+            })
+            .collect();
+        if commits.more {
+            let said = Line::from(span("Older changes are not shown.", s.dim));
+            rows.push((said, false));
+        }
+        rows
+    }
+}
+
+/// A concept's text, without a first heading that only repeats its title.
+pub(super) fn concept_text(c: &Concept, w: usize, s: Sty) -> Vec<Line<'static>> {
+    let body = c.body().trim_start();
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    let repeats = first.strip_prefix("# ").map(str::trim) == Some(why::title(c));
+    render(if repeats { rest } else { body }.trim_start(), w, s)
+}
+
+fn waits(text: &'static str, s: Sty) -> Vec<Row> {
+    plain(vec![Line::from(span(text, s.dim))])
+}
+
+fn fails(why: &str, w: usize, s: Sty) -> Vec<Row> {
+    plain(flow(&[(clean(why), s.red)], &[], &[], w))
+}
+
+/// A file a diff is about to show: its name, and what happened to it as a whole.
+struct File {
+    name: String,
+    note: String,
+}
+
+impl File {
+    fn draw(self, w: usize, s: Sty, out: &mut Vec<Line<'static>>) {
+        if !out.is_empty() {
+            out.push(Line::default());
+        }
+        let note = if self.note.is_empty() {
+            self.note
+        } else {
+            format!(" · {}", self.note)
+        };
+        let used = width(&self.name) + width(&note) + 1;
+        out.push(Line::from(vec![
+            span(self.name, s.bold),
+            span(note, s.dim),
+            span(format!(" {}", "─".repeat(w.saturating_sub(used))), s.dim),
+        ]));
+    }
+}
+
+/// `git show`'s output for reading: each file under its name, git's own bookkeeping left out.
+fn diff_rows(text: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
+    let mut out: Vec<Line<'static>> = Vec::new();
+    // set between a file's `diff` line and its first hunk
+    let mut file: Option<File> = None;
+    for line in text.lines() {
+        let names = line
+            .strip_prefix("diff --git ")
+            .or_else(|| line.strip_prefix("diff --cc "));
+        if let Some(names) = names {
+            if let Some(f) = file.take() {
+                f.draw(w, s, &mut out);
+            }
+            let name = names.rsplit_once(" b/").map_or(names, |(_, new)| new);
+            file = Some(File {
+                name: clean(name),
+                note: String::new(),
+            });
+            continue;
+        }
+        let hunk = line.strip_prefix("@@");
+        if hunk.is_none()
+            && let Some(f) = &mut file
+        {
+            if line.starts_with("new file") {
+                f.note = "new".into();
+            } else if line.starts_with("deleted file") {
+                f.note = "removed".into();
+            } else if let Some(old) = line.strip_prefix("rename from ") {
+                f.note = format!("was {}", clean(old));
+            } else if line.starts_with("Binary files") {
+                f.note = format!("{} binary", f.note).trim().to_owned();
+            }
+            continue;
+        }
+        if let Some(hunk) = hunk {
+            match file.take() {
+                Some(f) => f.draw(w, s, &mut out),
+                None => out.push(Line::from(span("⋯", s.dim))),
+            }
+            // the section the hunk is in, when git found one
+            let section = hunk.trim_start_matches('@').split_once("@@");
+            let section = section.map_or("", |(_, text)| text.trim());
+            if !section.is_empty() {
+                let section = fit(&clean(section), w.saturating_sub(2));
+                out.push(Line::from(span(format!("  {section}"), s.dim)));
+            }
+            continue;
+        }
+        let (sign, style) = match line.chars().next() {
+            Some('+') => ("+ ", s.base),
+            Some('-') => ("- ", s.dim.add_modifier(Modifier::CROSSED_OUT)),
+            Some('\\') => continue,
+            _ => ("  ", s.dim),
+        };
+        let lead = if sign == "+ " { s.bold } else { style };
+        let body = clean(line.get(1..).unwrap_or(""));
+        if body.starts_with(' ') {
+            // indented: code, or a list whose shape matters
+            for (i, part) in chop(&body, w.saturating_sub(2).max(2))
+                .into_iter()
+                .enumerate()
+            {
+                let sign = if i == 0 { sign } else { "  " };
+                out.push(Line::from(vec![span(sign, lead), span(part, style)]));
+            }
+        } else {
+            let rest = [span("  ", style)];
+            out.extend(flow(&[(body, style)], &[span(sign, lead)], &rest, w));
+        }
+    }
+    if let Some(f) = file {
+        f.draw(w, s, &mut out);
+    }
+    if out.is_empty() {
+        out.push(Line::from(span("It changed nothing here.", s.dim)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::{ColorMode, Palette};
+
+    #[test]
+    fn numbers_read_as_people_write_them() {
+        let read = [3.0, 1200.0, 1_234_567.5, 0.25, -4.0].map(number);
+        assert_eq!(read, ["3", "1,200", "1,234,567.5", "0.25", "-4"]);
+    }
+
+    #[test]
+    fn a_diff_shows_files_and_lines_without_gits_bookkeeping() {
+        let s = Sty::new(Ink::new(Palette::default(), ColorMode::TrueColor));
+        let text = "diff --git a/old.md b/new.md\nsimilarity index 90%\nrename from old.md\nrename to new.md\nindex 1..2 100644\n--- a/old.md\n+++ b/new.md\n@@ -1,3 +1,3 @@ Section\n same\n-gone\n+come\n@@ -9 +9 @@\n--- a rule\n+    indented\n\\ No newline at end of file\ndiff --git a/x.png b/x.png\nnew file mode 100644\nBinary files /dev/null and b/x.png differ\n";
+        let rows = diff_rows(text, 24, s);
+        let said: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            said,
+            [
+                "new.md · was old.md ────",
+                "  Section",
+                "  same",
+                "- gone",
+                "+ come",
+                "⋯",
+                "- -- a rule",
+                "+     indented",
+                "",
+                "x.png · new binary ─────",
+            ]
+        );
+        assert_eq!(rows[4].spans[0].style, s.bold);
+        assert_eq!(rows[4].spans[1].style, s.base);
+        let gone = rows[3].spans[1].style;
+        assert_eq!(gone, s.dim.add_modifier(Modifier::CROSSED_OUT));
+    }
+}

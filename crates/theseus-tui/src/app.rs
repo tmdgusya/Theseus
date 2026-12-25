@@ -12,8 +12,10 @@ use theseus_canon::Bundle;
 use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
 
 use crate::art::{ColorMode, Ink, Palette, Renderer};
-use crate::model::{self, Node, WatchGroup, WorldRow};
+use crate::git::Git;
+use crate::model::{self, Item, Node, WatchGroup, WorldRow};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
+use crate::sheet::{self, Sheets};
 use crate::why;
 use crate::{Bridge, Reply, Speaking, TuiOptions};
 
@@ -158,11 +160,18 @@ pub(crate) struct ChatScroll {
     pub home_box: u16,
 }
 
+/// What the Log's cursor is on: a logbook entry, or a change of the World by its commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LogKey {
+    Entry(EntryId),
+    Change(String),
+}
+
 #[derive(Default)]
 pub(crate) struct LogSel {
     /// `None`: the default watch (the last night watch, the morning report).
     pub watch: Option<(String, Watch)>,
-    pub entry: Option<EntryId>,
+    pub entry: Option<LogKey>,
     pub cite: usize,
     /// The citation whose why chain is unfolded, and the chain.
     pub open: Option<(EntryId, usize)>,
@@ -204,6 +213,10 @@ pub struct Tui {
     pub(crate) world_error: Option<String>,
     pub(crate) reader: Reader,
     pub(crate) snap: Snapshot,
+    /// The World's history.
+    pub(crate) git: Git,
+    /// The pages open over a view.
+    pub(crate) sheets: Sheets,
 
     /// When the thread began to run from the ship to the box. `None`: it is there.
     pub(crate) opening: Option<Instant>,
@@ -259,6 +272,8 @@ impl Tui {
             notice: None,
             quitting: false,
             world_print: fingerprint(&opts.world),
+            git: Git::new(opts.world.clone()),
+            sheets: Sheets::default(),
             world_root: opts.world,
             bundle,
             world_error: None,
@@ -342,6 +357,7 @@ impl Tui {
 
     fn all_commands(&self) -> Vec<(&'static str, &'static str)> {
         let mut all = vec![("/why ", "Show the reason behind something, such as exec/4")];
+        all.extend(sheet::COMMANDS);
         all.extend(self.bridge.commands());
         all.push(("/help", "Say what you can do here"));
         all
@@ -418,7 +434,7 @@ impl Tui {
         let next_poll = self
             .last_poll
             .map_or(Duration::ZERO, |at| self.poll.saturating_sub(at.elapsed()));
-        if self.animating() || self.speaking.is_some() {
+        if self.animating() || self.speaking.is_some() || self.git.busy() {
             next_poll.min(FRAME)
         } else {
             next_poll
@@ -435,8 +451,18 @@ impl Tui {
             self.speaking = heard;
             self.dirty = true;
         }
+        self.hear_git();
         if over || self.last_poll.is_none_or(|at| at.elapsed() >= self.poll) {
             self.refresh();
+        }
+    }
+
+    /// Takes what git's threads have read.
+    fn hear_git(&mut self) {
+        let (news, pages) = self.git.heard();
+        self.dirty |= news || !pages.is_empty();
+        for read in pages {
+            self.page_read(read);
         }
     }
 
@@ -454,6 +480,10 @@ impl Tui {
                 }
                 Err(e) => self.world_error = Some(e.to_string()),
             }
+        }
+        self.hear_git();
+        if self.view == View::Log {
+            self.git.look();
         }
         let health = self.reader.health.clone();
         if let Some(snap) = self.reader.poll()
@@ -526,7 +556,9 @@ impl Tui {
     fn log_tail(&self) -> Option<(String, Watch)> {
         let watches = self.watches();
         let g = &watches[self.watch_index(&watches)?];
-        (self.entry_index(g)? == *g.entries.last()?).then(|| (g.day.clone(), g.watch))
+        let at = Some(self.item_at(g)?);
+        let tail = at == last_entry(g) || at == g.items.last().copied();
+        tail.then(|| (g.day.clone(), g.watch))
     }
 
     fn follow(&mut self, (day, watch): &(String, Watch)) {
@@ -534,9 +566,9 @@ impl Tui {
             .watches()
             .into_iter()
             .find(|g| &g.day == day && g.watch == *watch)
-            .and_then(|g| g.entries.last().copied());
+            .and_then(|g| last_entry(&g));
         if let Some(i) = last {
-            self.select_entry(i);
+            self.select_item(i);
         }
     }
 
@@ -564,7 +596,11 @@ impl Tui {
                         false,
                     ));
                 }
-                KeyCode::Char('e') if self.view == View::Log && !self.typing() => self.correct(),
+                KeyCode::Char('e')
+                    if self.view == View::Log && !self.typing() && self.sheet().is_none() =>
+                {
+                    self.correct();
+                }
                 _ => {}
             }
             return true;
@@ -652,6 +688,9 @@ impl Tui {
     }
 
     fn view_key(&mut self, k: KeyEvent) {
+        if self.sheet_key(k) {
+            return;
+        }
         match self.view {
             View::Chat => self.chat_key(k),
             View::World => self.world_key(k),
@@ -860,9 +899,10 @@ impl Tui {
         let reply = match prompt {
             Prompt::Say => {
                 let home = self.at_home();
+                let from = self.view;
                 self.chat.top = None;
                 self.go(View::Chat);
-                let reply = self.say(&text);
+                let reply = self.say(&text, from);
                 // what the engine took without a word shows through the ledger
                 if reply.as_ref().map_or(true, |said| !said.is_empty()) {
                     self.aside(Speaker::You, text.clone());
@@ -910,7 +950,7 @@ impl Tui {
                 let fix = self.snap.log.iter().rev().find(|x| x.corrects == Some(e));
                 if let Some(fix) = fix {
                     self.log.watch = Some((fix.day().to_owned(), fix.watch));
-                    self.log.entry = Some(fix.id);
+                    self.log.entry = Some(LogKey::Entry(fix.id));
                     self.log.cite = 0;
                 }
             }
@@ -935,11 +975,14 @@ impl Tui {
         self.console.asides.push(Aside { after, who, text });
     }
 
-    /// `/why` the TUI answers itself, by going to the record, and `/help` too; every other line
-    /// goes to the bridge.
-    fn say(&mut self, line: &str) -> Reply {
+    /// `/why` the TUI answers itself, by going to the record, and `/read`, `/history` and `/help`
+    /// too; every other line goes to the bridge. `from` is the view it was typed on.
+    fn say(&mut self, line: &str, from: View) -> Reply {
         if line == "/help" {
             return Ok(self.help());
+        }
+        if let Some(reply) = self.page_command(line, from) {
+            return reply;
         }
         match line.strip_prefix("/why") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => self.why(rest.trim()),
@@ -969,20 +1012,27 @@ impl Tui {
 
     /// Shows where `target` came from: an execution or an open petition on the Deck with its why
     /// chain, a logbook entry (or the Captain's decision on an answered petition) in the Log with
-    /// its first citation unfolded, a Task on the Thread, a concept in the World.
+    /// its first citation unfolded, a Task on the Thread, a concept in the World, a plank's lineage
+    /// on a page over the Log. Why work was done, or a step of it, opens whole, as a page.
     fn why(&mut self, target: &str) -> Reply {
-        let usage = "/why <exec/N | petition/N | log/N | task/N | concept>";
+        let usage = "/why <exec/N | petition/N | log/N | task/N | plank@vN | concept>";
         if target.is_empty() {
             return Err(usage.into());
         }
         self.refresh();
-        match Cite::parse(target) {
+        if let Some(reply) = self.lineage(target) {
+            return reply;
+        }
+        self.close_pages();
+        let cite = Cite::parse(target);
+        match cite {
             Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => {
                 if !self.snap.execs.iter().any(|e| e.id == id) {
                     return Err(format!("{id} is not on the Deck"));
                 }
                 self.view = View::Deck;
                 self.deck = Some(DeckKey::Exec(id));
+                self.read_why(cite);
             }
             Cite::Ref(Ref::Petition(id)) => {
                 let p = self.snap.petitions.iter().find(|p| p.id == id);
@@ -1009,11 +1059,14 @@ impl Tui {
                 }
                 self.show_entry(id, 0);
             }
-            Cite::Task(id) => self.show_task(id)?,
-            Cite::Other(id) => {
-                if self.bundle.read(&id).is_none() {
-                    return Err(format!("{id}: no such record or concept; {usage}"));
-                }
+            Cite::Task(id) => {
+                self.show_task(id)?;
+                self.read_why(cite);
+            }
+            Cite::Other(name) => {
+                let id = self
+                    .concept_named(&name)?
+                    .ok_or_else(|| format!("{name}: no such record or concept; {usage}"))?;
                 self.view = View::World;
                 self.go_to_concept(&id);
             }
@@ -1037,7 +1090,7 @@ impl Tui {
         };
         self.view = View::Log;
         self.log.watch = Some((e.day().to_owned(), e.watch));
-        self.log.entry = Some(id);
+        self.log.entry = Some(LogKey::Entry(id));
         self.log.cite = cite;
         self.log.open = Some((id, cite));
         self.log.scroll = 0;
@@ -1086,6 +1139,11 @@ impl Tui {
             return;
         }
         let i = self.world_index(&rows);
+        if k.code == KeyCode::PageDown
+            && let WorldRow::Concept { id } = &rows[i]
+        {
+            return self.read_concept(id.clone());
+        }
         if let Some(r) = self.world.rel {
             let rels = self
                 .selected_concept()
@@ -1127,18 +1185,21 @@ impl Tui {
                         self.world.closed.insert(ty.clone());
                     }
                 }
-                WorldRow::Concept { id } => {
-                    if self.relations(id).is_empty() {
-                        let title = self.bundle.read(id).map_or(id.as_str(), why::title);
-                        self.notice = Some((format!("{title} has no relations to follow"), false));
-                    } else {
-                        self.world.rel = Some(0);
-                    }
-                }
+                WorldRow::Concept { id } => self.enter_relations(id),
             },
             KeyCode::Backspace => self.world_back(),
             KeyCode::Esc => self.go(View::Chat),
             _ => {}
+        }
+    }
+
+    /// Puts the cursor in the relations of the concept `id`, the one selected.
+    pub(crate) fn enter_relations(&mut self, id: &str) {
+        if self.relations(id).is_empty() {
+            let title = self.bundle.read(id).map_or(id, why::title);
+            self.notice = Some((format!("{title} has no relations to follow"), false));
+        } else {
+            self.world.rel = Some(0);
         }
     }
 
@@ -1149,7 +1210,7 @@ impl Tui {
         }
     }
 
-    fn go_to_concept(&mut self, id: &str) {
+    pub(crate) fn go_to_concept(&mut self, id: &str) {
         if let Some(c) = self.bundle.read(id) {
             self.world
                 .closed
@@ -1176,6 +1237,15 @@ impl Tui {
         let j = match k.code {
             KeyCode::Up => i.saturating_sub(1),
             KeyCode::Down => (i + 1).min(rows.len() - 1),
+            KeyCode::PageDown => {
+                self.thread = Some(rows[i].node.clone());
+                match &rows[i].node {
+                    Node::Goal(id) => self.read_concept(id.clone()),
+                    Node::Task(id) => self.read_why(Cite::Task(*id)),
+                    _ => {}
+                }
+                return;
+            }
             _ => return,
         };
         self.thread = Some(rows[j].node.clone());
@@ -1205,6 +1275,12 @@ impl Tui {
             self.answer = 0;
         }
         match (k.code, rows[i]) {
+            (KeyCode::PageDown | KeyCode::Enter, DeckKey::Exec(e)) => {
+                self.read_why(Cite::Ref(Ref::Exec(e)));
+            }
+            (KeyCode::PageDown, DeckKey::Petition(p)) => {
+                self.read_why(Cite::Ref(Ref::Petition(p)));
+            }
             (KeyCode::Up, _) => self.deck_to(rows[i.saturating_sub(1)]),
             (KeyCode::Down, _) => self.deck_to(rows[(i + 1).min(rows.len() - 1)]),
             (KeyCode::Left, DeckKey::Petition(_)) => self.answer = self.answer.saturating_sub(1),
@@ -1242,7 +1318,7 @@ impl Tui {
     // ── Log ─────────────────────────────────────────────────────────────────────
 
     pub(crate) fn watches(&self) -> Vec<WatchGroup> {
-        model::watches(&self.snap.log)
+        model::watches(&self.snap.log, &self.git.changes, &self.snap.nights)
     }
 
     /// The watch on screen: the chosen one, else the last night watch (the morning report), else
@@ -1258,26 +1334,38 @@ impl Tui {
             .or_else(|| watches.len().checked_sub(1))
     }
 
-    /// Index into the snapshot log of the selected entry within `group`.
-    pub(crate) fn entry_index(&self, group: &WatchGroup) -> Option<usize> {
-        let chosen = self.log.entry.and_then(|id| {
-            group
-                .entries
-                .iter()
-                .copied()
-                .find(|&i| self.snap.log[i].id == id)
-        });
-        chosen.or_else(|| group.entries.first().copied())
+    /// What the cursor is on within `group`: the chosen one, else the first entry of the logbook,
+    /// else the first change.
+    pub(crate) fn item_at(&self, group: &WatchGroup) -> Option<Item> {
+        let mut items = group.items.iter().copied();
+        let chosen = |item: &Item| Some(self.log_key_of(*item)) == self.log.entry;
+        items
+            .clone()
+            .find(chosen)
+            .or_else(|| items.clone().find(|i| matches!(i, Item::Entry(_))))
+            .or_else(|| items.next())
+    }
+
+    fn log_key_of(&self, item: Item) -> LogKey {
+        match item {
+            Item::Entry(i) => LogKey::Entry(self.snap.log[i].id),
+            Item::Change(k) => LogKey::Change(self.git.changes[k].commit.hash.clone()),
+        }
     }
 
     /// Asks for a correction of the entry under the cursor.
     fn correct(&mut self) {
         let watches = self.watches();
-        let entry = self
+        let item = self
             .watch_index(&watches)
-            .and_then(|w| self.entry_index(&watches[w]));
-        if let Some(i) = entry {
-            self.ask(Prompt::Correct(self.snap.log[i].id), None);
+            .and_then(|w| self.item_at(&watches[w]));
+        match item {
+            Some(Item::Entry(i)) => self.ask(Prompt::Correct(self.snap.log[i].id), None),
+            Some(Item::Change(_)) => {
+                let said = "this is a change of the World, not an entry of the logbook";
+                self.notice = Some((said.into(), false));
+            }
+            None => {}
         }
     }
 
@@ -1290,40 +1378,30 @@ impl Tui {
             return;
         };
         let group = &watches[w];
-        let Some(e) = self.entry_index(group) else {
+        let Some(item) = self.item_at(group) else {
             return;
         };
-        let pos = group.entries.iter().position(|&i| i == e).unwrap_or(0);
-        let entry = &self.snap.log[e];
+        let pos = group.items.iter().position(|&i| i == item).unwrap_or(0);
         let shift_watch = |to: usize| (watches[to].day.clone(), watches[to].watch);
         match k.code {
-            KeyCode::Up => self.select_entry(group.entries[pos.saturating_sub(1)]),
+            KeyCode::Up => self.select_item(group.items[pos.saturating_sub(1)]),
             KeyCode::Down => {
-                self.select_entry(group.entries[(pos + 1).min(group.entries.len() - 1)]);
+                self.select_item(group.items[(pos + 1).min(group.items.len() - 1)]);
             }
             KeyCode::End => {
-                if let Some(&last) = group.entries.last() {
-                    self.select_entry(last);
+                if let Some(&last) = group.items.last() {
+                    self.select_item(last);
                 }
             }
-            KeyCode::Left => self.log.cite = self.log.cite.saturating_sub(1),
-            KeyCode::Right => {
-                self.log.cite = (self.log.cite + 1).min(entry.cites.len().saturating_sub(1));
-            }
-            KeyCode::Enter => {
-                let here = (
-                    entry.id,
-                    self.log.cite.min(entry.cites.len().saturating_sub(1)),
-                );
-                if self.log.open == Some(here) {
-                    self.log.open = None;
-                    self.log.why.clear();
-                } else {
-                    self.log.entry = Some(entry.id);
-                    self.log.open = Some(here);
-                    self.reopen_why();
+            KeyCode::Left | KeyCode::Right | KeyCode::Enter => match item {
+                Item::Entry(e) => self.entry_key(k, e),
+                Item::Change(c) if k.code == KeyCode::Enter => {
+                    let commit = self.git.changes[c].commit.clone();
+                    self.log.entry = Some(LogKey::Change(commit.hash.clone()));
+                    self.read_diff(commit, None);
                 }
-            }
+                Item::Change(_) => {}
+            },
             KeyCode::Esc => {
                 self.log.open = None;
                 self.log.why.clear();
@@ -1342,8 +1420,30 @@ impl Tui {
         }
     }
 
-    fn select_entry(&mut self, i: usize) {
-        self.log.entry = Some(self.snap.log[i].id);
+    /// A key for the logbook entry under the cursor: its citations, and why.
+    fn entry_key(&mut self, k: KeyEvent, i: usize) {
+        let entry = &self.snap.log[i];
+        let last = entry.cites.len().saturating_sub(1);
+        match k.code {
+            KeyCode::Left => self.log.cite = self.log.cite.saturating_sub(1),
+            KeyCode::Right => self.log.cite = (self.log.cite + 1).min(last),
+            KeyCode::Enter => {
+                let here = (entry.id, self.log.cite.min(last));
+                if self.log.open == Some(here) {
+                    self.log.open = None;
+                    self.log.why.clear();
+                } else {
+                    self.log.entry = Some(LogKey::Entry(entry.id));
+                    self.log.open = Some(here);
+                    self.reopen_why();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn select_item(&mut self, item: Item) {
+        self.log.entry = Some(self.log_key_of(item));
         self.log.cite = 0;
     }
 
@@ -1361,6 +1461,12 @@ impl Tui {
             None => Vec::new(),
         };
     }
+}
+
+/// The last logbook entry of a watch.
+fn last_entry(g: &WatchGroup) -> Option<Item> {
+    let entry = |i: &&Item| matches!(i, Item::Entry(_));
+    g.items.iter().rev().find(entry).copied()
 }
 
 /// The byte where char `n` of `s` starts.

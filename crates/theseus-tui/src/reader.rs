@@ -205,6 +205,8 @@ pub struct Snapshot {
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
     pub today: Option<Today>,
+    /// When Theseus slept: from, and until, `None` while it still does.
+    pub nights: Vec<(String, Option<String>)>,
 }
 
 impl Snapshot {
@@ -355,6 +357,16 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             spent: sum(&tx, SpendOf::Day(None), "")?,
             dream: sum(&tx, SpendOf::Day(None), " AND origin = 'dream'")?,
         });
+    }
+    if has_table(&tx, "dream_records")? {
+        snap.nights = collect(
+            &tx,
+            "SELECT record ->> '$.fell_asleep_at', woke_at FROM dream_records
+             UNION ALL
+             SELECT current ->> '$.fell_asleep_at', NULL FROM dream_state WHERE current IS NOT NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
     }
     snap.talk = talk::read(&tx)?;
     tx.finish()?;
