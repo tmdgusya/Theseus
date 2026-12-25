@@ -5,6 +5,7 @@
 //! scratch; calls the journal already holds are answered from it, and an intent left without an
 //! outcome is settled by its grade. Event names are the spec's action names.
 
+pub mod bridge;
 mod effects;
 mod policy;
 mod registry;

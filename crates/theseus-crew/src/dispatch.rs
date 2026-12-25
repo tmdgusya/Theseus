@@ -20,8 +20,9 @@ use theseus_loop::Exit;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::model::canonical_spec;
 use crate::role::{Crew, Rule};
-use crate::sail::{Link, Plan, links, open_world, retry_due, role_chain, sail_planned};
+use crate::sail::{Link, Plan, links, open_world, retry_due, role_chain, sail_planned, usable};
 use crate::{CrewEvent, Failure, Setup, Signal, fail, settle};
 
 pub struct DispatchOptions {
@@ -168,8 +169,13 @@ fn offered(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
 }
 
 /// The plan the dispatcher would give `task`: the role it names or its title asks for, on the
-/// models that role may use.
-pub(crate) fn plan_for(setup: &Setup, world: &Path, task: &Task) -> Result<Plan, Failure> {
+/// models that role may use and that can be called now, or on `model` alone.
+pub(crate) fn plan_for(
+    setup: &Setup,
+    world: &Path,
+    task: &Task,
+    model: Option<&str>,
+) -> Result<Plan, Failure> {
     let canon = Rc::new(open_world(world)?);
     let d = Dispatcher {
         setup,
@@ -181,7 +187,19 @@ pub(crate) fn plan_for(setup: &Setup, world: &Path, task: &Task) -> Result<Plan,
         tally: Tally::default(),
     };
     let (role, _) = d.crew.assign(task);
-    d.plan(task, &role).map(|(plan, _)| plan).map_err(Failure)
+    if let Some(spec) = model {
+        let spec = canonical_spec(spec, Path::new(".")).map_err(Failure)?;
+        return Ok(Plan {
+            role,
+            chain: usable(setup, &[spec])?,
+            world: world.to_path_buf(),
+        });
+    }
+    // Asked first, because it says what helps where the sovereign is.
+    usable(setup, &role_chain(d.crew.role(&role)?, world)?)?;
+    let (mut plan, _) = d.plan(task, &role).map_err(Failure)?;
+    plan.chain = usable(setup, &plan.chain)?;
+    Ok(plan)
 }
 
 /// The Voyage a concept sails in: itself, or the first voyage-horizon Goal on its thread.

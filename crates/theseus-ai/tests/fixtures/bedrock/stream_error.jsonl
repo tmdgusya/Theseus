@@ -1,0 +1,3 @@
+{"event": "messageStart", "data": {"role": "assistant", "p": "abcd"}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 0, "delta": {"text": "Partial"}}}
+{"event": "serviceUnavailableException", "data": {"message": "Overloaded"}}

@@ -1,0 +1,9 @@
+{"event": "messageStart", "data": {"role": "assistant", "p": "abcd"}}
+{"event": "contentBlockStart", "data": {"contentBlockIndex": 0, "start": {"toolUse": {"toolUseId": "tooluse_a", "name": "run"}}}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 0, "delta": {"toolUse": {"input": "{\"code\": \"1\"}"}}}}
+{"event": "contentBlockStop", "data": {"contentBlockIndex": 0}}
+{"event": "contentBlockStart", "data": {"contentBlockIndex": 1, "start": {"toolUse": {"toolUseId": "tooluse_b", "name": "run"}}}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 1, "delta": {"toolUse": {"input": "{\"code\": \"2\"}"}}}}
+{"event": "contentBlockStop", "data": {"contentBlockIndex": 1}}
+{"event": "messageStop", "data": {"stopReason": "tool_use"}}
+{"event": "metadata", "data": {"usage": {"inputTokens": 8, "outputTokens": 5, "totalTokens": 17, "cacheReadInputTokens": 4, "cacheWriteInputTokens": 2}, "metrics": {"latencyMs": 321}}}

@@ -5,20 +5,25 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
-use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
+use theseus_ledger::{EntryId, ExecutionId, OfferId, PetitionId, Ref, TaskId};
 
+use crate::acts::State;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
+use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
 use crate::genesis::FirstGoal;
 use crate::git::Git;
 use crate::model::{self, Item, Node, WatchGroup, WorldRow};
 use crate::questions::Held;
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
+use crate::roster::{Alias, Filter, Model, Provider, Roster};
 use crate::sheet::{self, Sheets};
+use crate::talk::{Offer, What};
 use crate::why;
 use crate::{Bridge, Reply, Speaking, TuiOptions};
 
@@ -43,10 +48,14 @@ pub(crate) const VIEWS: [(View, &str); 5] = [
 
 /// What a first message can be, offered on the opening screen.
 pub(crate) const EXAMPLES: [&str; 3] = [
+    "What can you do?",
     "Read this project and tell me what needs work",
     "Explain what this project is for, in plain words",
-    "/help",
 ];
+
+/// The command that connects a model.
+const MODELS: &str = "/models";
+const MODELS_COMMAND: (&str, &str) = (MODELS, "Connect a model, or choose another");
 
 /// What Enter in the box sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,17 +101,45 @@ pub(crate) enum Choice {
     Send,
     Reword,
     JustTalk,
+    /// An option of a card, by its place there.
+    Do(OfferId, usize),
+    NotNow(OfferId),
+    /// What a card only shows.
+    Look(OfferId),
+}
+
+impl Choice {
+    /// The card it is on: the choices of one card stand together.
+    fn card(self) -> (u8, i64) {
+        match self {
+            Choice::Start(t) | Choice::Later(t) => (0, t.0),
+            Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) => (1, o.0),
+            Choice::Reply(p, _) | Choice::Other(p) | Choice::Discuss(p) | Choice::Why(p) => {
+                (2, p.0)
+            }
+            Choice::Send | Choice::Reword | Choice::JustTalk => (3, 0),
+        }
+    }
 }
 
 /// Offers with a choice in the conversation: the newest. `/start` takes any.
-const OFFERS: usize = 3;
+const OFFERS: usize = 6;
 
 pub(crate) struct Console {
-    pub input: String,
-    /// Cursor position in chars.
-    pub cursor: usize,
+    pub line: Typed,
     pub prompt: Prompt,
     pub asides: Vec<Aside>,
+}
+
+/// A row `/models` lists.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Listed<'a> {
+    Alias(&'a Alias),
+    Provider(&'a Provider),
+    Way(Way),
+    Model(&'a Model),
+    /// An answer to a sign-in's question, and its label.
+    Answer(&'a str, &'a str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,8 +203,10 @@ pub(crate) struct ChatScroll {
     /// The choice under the cursor, and whether the next frame must bring it into sight.
     pub pick: Option<Choice>,
     pub reveal: bool,
-    /// The row of the box on the opening screen: where it starts from when the ship sails off.
+    /// The row of the box on the opening screen: where it starts from when the ship sails off,
+    /// and how many rows the ship has above.
     pub home_box: u16,
+    pub home_sky: u16,
 }
 
 /// What the Log's cursor is on: a logbook entry, or a change of the World by its commit.
@@ -241,6 +280,8 @@ pub struct Tui {
     pub(crate) chat: ChatScroll,
     /// The answer being given, as last heard.
     pub(crate) speaking: Option<Speaking>,
+    /// Why options of open cards make no sense now, by card and place.
+    pub(crate) moot: BTreeMap<(OfferId, usize), String>,
     /// The engine said something while another view was open.
     pub(crate) unread: bool,
     pub(crate) world: WorldSel,
@@ -268,6 +309,12 @@ pub struct Tui {
     /// Why nothing can start on this branch, and the World's files when that was asked.
     pub(crate) adrift: Option<String>,
     world_asked: (usize, u64, Option<SystemTime>),
+    /// The models as the engine last said they stand; `None`: it has not said yet.
+    pub(crate) roster: Option<Arc<Roster>>,
+    /// What a filter looks at in each of its models, made once: there are many.
+    searched: Vec<String>,
+    /// `/models`. While it is open the box and the keys are its own.
+    pub(crate) connect: Connect,
 }
 
 impl Tui {
@@ -306,8 +353,7 @@ impl Tui {
             cast_off: None,
             view: View::Chat,
             console: Console {
-                input: String::new(),
-                cursor: 0,
+                line: Typed::default(),
                 prompt: Prompt::Say,
                 asides: Vec::new(),
             },
@@ -315,6 +361,7 @@ impl Tui {
             command: 0,
             chat: ChatScroll::default(),
             speaking: None,
+            moot: BTreeMap::new(),
             unread: false,
             world: WorldSel::default(),
             thread: None,
@@ -331,6 +378,9 @@ impl Tui {
             project: opts.project,
             adrift: None,
             world_asked: Default::default(),
+            roster: None,
+            searched: Vec::new(),
+            connect: Connect::new(),
         };
         tui.refresh();
         Ok(tui)
@@ -374,25 +424,32 @@ impl Tui {
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
     /// not, letters still go to it, and the other keys move the view.
     pub(crate) fn typing(&self) -> bool {
-        !self.console.input.is_empty() || self.console.prompt != Prompt::Say
+        !self.console.line.text.is_empty() || self.console.prompt != Prompt::Say
     }
 
     /// The commands that match what is typed, while a command is being typed.
     pub(crate) fn commands(&self) -> Vec<(&'static str, &'static str)> {
         let c = &self.console;
-        if c.prompt != Prompt::Say || !c.input.starts_with('/') {
+        if self.before_models().is_some() {
+            return vec![MODELS_COMMAND];
+        }
+        if c.prompt != Prompt::Say || !c.line.text.starts_with('/') {
             return Vec::new();
         }
         self.all_commands()
             .into_iter()
-            .filter(|(name, _)| name.starts_with(&c.input))
+            .filter(|(name, _)| name.starts_with(&c.line.text))
             .collect()
     }
 
     fn all_commands(&self) -> Vec<(&'static str, &'static str)> {
-        let mut all = vec![("/why ", "Show the reason behind something, such as exec/4")];
+        let mut all = vec![
+            ("/why ", "Show the reason behind something, such as exec/4"),
+            MODELS_COMMAND,
+        ];
         all.extend(sheet::COMMANDS);
         all.extend(self.bridge.commands());
+        all.push(("/open ", "Open goals, work, history or knowledge"));
         all.push(("/help", "Say what you can do here"));
         all
     }
@@ -418,8 +475,8 @@ impl Tui {
     /// crew rows, an arrival settling (and the one frame after, which clears its last step).
     pub fn animating(&self) -> bool {
         self.motion
-            && (self.at_home()
-                || self.first_goal.as_ref().is_some_and(FirstGoal::moves)
+            && ((!self.connect.is_open()
+                && (self.at_home() || self.first_goal.as_ref().is_some_and(FirstGoal::moves)))
                 || self
                     .cast_off
                     .is_some_and(|at| at.elapsed() < CAST_OFF + FRAME)
@@ -469,7 +526,11 @@ impl Tui {
         let next_poll = self
             .last_poll
             .map_or(Duration::ZERO, |at| self.poll.saturating_sub(at.elapsed()));
-        if self.animating() || self.speaking.is_some() || self.git.busy() {
+        if self.animating()
+            || self.speaking.is_some()
+            || self.git.busy()
+            || self.connect.job().is_some()
+        {
             next_poll.min(FRAME)
         } else {
             next_poll
@@ -489,6 +550,21 @@ impl Tui {
         self.hear_git();
         if over || self.last_poll.is_none_or(|at| at.elapsed() >= self.poll) {
             self.refresh();
+        } else if self.connect.job().is_some() {
+            self.listen();
+        }
+    }
+
+    /// Hears how the models stand and what the background jobs of `/models` say.
+    fn listen(&mut self) {
+        if let Some(roster) = self.bridge.roster() {
+            self.searched = roster.models.iter().map(Model::searched).collect();
+            self.roster = Some(roster);
+            self.dirty = true;
+        }
+        for (job, heard) in self.bridge.heard() {
+            self.drive(Did::Heard(job, heard));
+            self.dirty = true;
         }
     }
 
@@ -535,6 +611,7 @@ impl Tui {
                 self.arrivals(&snap);
             }
             let tail = self.log_tail();
+            let shows = self.asked_to_see(&snap);
             if self.loaded && snap.talk != self.snap.talk {
                 self.unread |= self.view != View::Chat && !snap.talk.lines.is_empty();
                 if snap.talk.id != self.snap.talk.id && self.snap.talk.id.is_some() {
@@ -553,7 +630,11 @@ impl Tui {
             }
             self.reopen_why();
             self.dirty = true;
+            if let Some(line) = shows {
+                self.show(&line);
+            }
         }
+        self.weigh_cards();
         self.loaded |= self.reader.health == Health::Ok;
         if self.reader.health != health {
             self.dirty = true;
@@ -569,6 +650,7 @@ impl Tui {
             self.unread |= self.view != View::Chat;
             self.dirty = true;
         }
+        self.listen();
         if self.motion {
             let before = self.fresh.len();
             self.fresh.retain(|_, at| at.elapsed() < SETTLE);
@@ -656,7 +738,11 @@ impl Tui {
             return true;
         }
         match k.code {
-            KeyCode::F(n @ 1..=5) => self.go(VIEWS[usize::from(n - 1)].0),
+            KeyCode::F(n @ 1..=5) => {
+                self.drive(Did::Cancel);
+                self.go(VIEWS[usize::from(n - 1)].0);
+            }
+            _ if self.connect.is_open() => self.connect_key(k),
             KeyCode::Tab if !self.commands().is_empty() => self.complete(),
             KeyCode::Tab => self.turn(1),
             KeyCode::BackTab => self.turn(VIEWS.len() - 1),
@@ -671,19 +757,23 @@ impl Tui {
     }
 
     /// Text pasted into the terminal goes into the box as one piece: a line break in it is a
-    /// space, never an Enter.
+    /// space, never an Enter. While `/models` is open it goes into the line that asks for it, or
+    /// nowhere: it may be a key.
     pub fn paste(&mut self, text: &str) {
         self.dirty = true;
         self.opening = None;
         let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.insert(&line);
+        if self.connect.is_open() {
+            for ch in line.chars() {
+                self.drive(Did::Typed(KeyCode::Char(ch)));
+            }
+        } else {
+            self.insert(&line);
+        }
     }
 
     fn insert(&mut self, text: &str) {
-        let c = &mut self.console;
-        let i = byte_at(&c.input, c.cursor);
-        c.input.insert_str(i, text);
-        c.cursor += text.chars().count();
+        self.console.line.insert(text);
         self.command = 0;
         self.example = None;
     }
@@ -718,10 +808,12 @@ impl Tui {
 
     /// Puts the command under the cursor in the box.
     fn complete(&mut self) {
+        if self.before_models().is_some() {
+            return; // it is whole, and a message may stand before it
+        }
         let list = self.commands();
         if let Some((name, _)) = list.get(self.command.min(list.len().saturating_sub(1))) {
-            self.console.input = (*name).to_owned();
-            self.console.cursor = name.chars().count();
+            self.console.line = Typed::new((*name).to_owned());
             self.command = 0;
         }
     }
@@ -741,7 +833,7 @@ impl Tui {
         if let Some(h) = &self.held {
             return Some(format!("“{}” is not sent yet", short(&h.words, 24)));
         }
-        if !self.console.input.trim().is_empty() {
+        if !self.console.line.text.trim().is_empty() {
             return Some("What you typed is not sent yet".into());
         }
         let answering = usize::from(self.speaking.is_some());
@@ -809,8 +901,13 @@ impl Tui {
             .and_then(|p| choices.iter().position(|c| *c == p));
         match k.code {
             KeyCode::Left | KeyCode::Right if !choices.is_empty() => {
+                // the card nearest the box first
+                let nearest = choices.last().map(|c| c.card());
                 let to = match (at, k.code) {
-                    (None, _) => crate::questions::nearest(&choices),
+                    (None, _) => choices
+                        .iter()
+                        .position(|c| Some(c.card()) == nearest)
+                        .unwrap_or(0),
                     (Some(i), KeyCode::Left) => i.saturating_sub(1),
                     (Some(i), _) => (i + 1).min(choices.len() - 1),
                 };
@@ -855,17 +952,53 @@ impl Tui {
         c.at = c.top.unwrap_or(last);
     }
 
-    /// What the conversation lets the sovereign choose now: the offers not started, then the
-    /// questions that wait, then the words that came back: nearest the box last.
+    /// What the conversation lets the sovereign choose now, in the order it stands on the screen:
+    /// the work offered and the open cards, then the questions that wait, then the words that came
+    /// back: nearest the box last.
     pub(crate) fn choices(&self) -> Vec<Choice> {
-        let mut offers: Vec<_> = self.snap.talk.open_offers().take(OFFERS).collect();
-        offers.reverse();
-        let mut out = Vec::new();
-        for o in offers {
+        let talk = &self.snap.talk;
+        let offers: Vec<TaskId> = talk
+            .open_offers()
+            .filter(|o| o.follows.is_none())
+            .take(OFFERS)
+            .map(|o| o.task)
+            .collect();
+        let back = talk.brought_back();
+        let newest = talk.newest().map(|(id, ..)| id);
+        let start = |out: &mut Vec<Choice>, o: &Offer| {
             out.push(Choice::Start(o.task));
             if !o.put_off {
                 out.push(Choice::Later(o.task));
             }
+        };
+        let mut out = Vec::new();
+        for line in &talk.lines {
+            let What::Said {
+                offers: here, acts, ..
+            } = &line.what
+            else {
+                continue;
+            };
+            for o in here {
+                if offers.contains(&o.task) && back != Some(o) {
+                    start(&mut out, o);
+                }
+            }
+            for a in acts.iter().filter(|a| a.state == State::Open) {
+                if a.look {
+                    out.extend((newest == Some(line.id)).then_some(Choice::Look(a.id)));
+                    continue;
+                }
+                let can = (0..a.options.len()).filter(|n| !self.moot.contains_key(&(a.id, *n)));
+                let before = out.len();
+                out.extend(can.map(|n| Choice::Do(a.id, n)));
+                if out.len() > before {
+                    out.push(Choice::NotNow(a.id));
+                }
+            }
+        }
+        if let Some(o) = back {
+            start(&mut out, o);
         }
         for p in self.snap.open_petitions() {
             out.extend(self.question_choices(p.id).into_iter().map(|(c, _)| c));
@@ -874,10 +1007,56 @@ impl Tui {
         out
     }
 
+    /// Asks the bridge which options of the open cards make no sense any more.
+    fn weigh_cards(&mut self) {
+        let mut moot = BTreeMap::new();
+        for line in &self.snap.talk.lines {
+            let What::Said { acts, .. } = &line.what else {
+                continue;
+            };
+            for a in acts.iter().filter(|a| !a.look && a.state == State::Open) {
+                for (n, o) in a.options.iter().enumerate() {
+                    if let Some(why) = self.bridge.moot(&o.line) {
+                        moot.insert((a.id, n), why);
+                    }
+                }
+            }
+        }
+        if moot != self.moot {
+            self.moot = moot;
+            self.dirty = true;
+        }
+    }
+
+    /// What Theseus was just asked to show: its answer ended while this screen was open, and the
+    /// sovereign is still here with nothing typed or picked. It opens at once, because looking
+    /// changes nothing; otherwise it waits in the conversation as a choice.
+    fn asked_to_see(&self, snap: &Snapshot) -> Option<String> {
+        let (id, settled, acts) = snap.talk.newest()?;
+        let watched = self.snap.talk.id == snap.talk.id
+            && self.snap.talk.newest().map(|(id, done, _)| (id, done)) == Some((id, false));
+        let idle = self.view == View::Chat && !self.typing() && self.chat.pick.is_none();
+        if !(self.loaded && settled && watched && idle) {
+            return None;
+        }
+        let look = acts.iter().rfind(|a| a.look && a.state == State::Open)?;
+        Some(look.options.first()?.line.clone())
+    }
+
+    /// Opens what `line` shows, from the conversation.
+    fn show(&mut self, line: &str) {
+        let reply = self.say(line, View::Chat);
+        if reply.is_ok() && self.view != View::Chat {
+            self.notice = Some(("opened for you · Esc goes back to the talk".into(), false));
+        }
+        self.hear(reply);
+    }
+
     fn choose(&mut self, choice: Choice) {
         self.chat.pick = None;
         self.chat.top = None;
         let (task, start) = match choice {
+            Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
             _ => return self.choose_answer(choice),
@@ -887,23 +1066,39 @@ impl Tui {
         self.refresh();
     }
 
+    /// Does what was picked on a card.
+    fn pick(&mut self, choice: Choice) {
+        let reply = match choice {
+            Choice::Do(o, n) => self.bridge.choose(o, Some(n)),
+            Choice::NotNow(o) => self.bridge.choose(o, None),
+            Choice::Look(o) => {
+                let acts = self.snap.talk.newest().map_or(&[][..], |(_, _, a)| a);
+                let line = acts.iter().find(|a| a.id == o).map(|a| &a.options[0].line);
+                if let Some(line) = line.cloned() {
+                    self.show(&line);
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.hear(reply);
+        self.refresh();
+    }
+
     /// Opens the box on `prompt`: with `prefill`, else with what was set aside for it.
     pub(crate) fn ask(&mut self, prompt: Prompt, prefill: Option<&str>) {
         self.stash();
-        let c = &mut self.console;
-        c.prompt = prompt;
-        c.input = match prefill {
+        self.console.prompt = prompt;
+        self.console.line = Typed::new(match prefill {
             Some(p) => p.to_owned(),
             None => self.drafts.remove(&prompt).unwrap_or_default(),
-        };
-        c.cursor = c.input.chars().count();
+        });
     }
 
     /// Keeps what is typed under its prompt, so a later `ask` brings it back.
     fn stash(&mut self) {
         let c = &mut self.console;
-        let text = std::mem::take(&mut c.input);
-        c.cursor = 0;
+        let text = std::mem::take(&mut c.line).text;
         if text.trim().is_empty() {
             self.drafts.remove(&c.prompt);
         } else {
@@ -918,10 +1113,8 @@ impl Tui {
     }
 
     pub(crate) fn talk_again(&mut self) {
-        let c = &mut self.console;
-        c.prompt = Prompt::Say;
-        c.input = self.drafts.remove(&Prompt::Say).unwrap_or_default();
-        c.cursor = c.input.chars().count();
+        self.console.prompt = Prompt::Say;
+        self.console.line = Typed::new(self.drafts.remove(&Prompt::Say).unwrap_or_default());
     }
 
     fn box_key(&mut self, k: KeyEvent) {
@@ -930,26 +1123,13 @@ impl Tui {
         let c = &mut self.console;
         match k.code {
             KeyCode::Esc if c.prompt != Prompt::Say => self.set_aside(),
-            KeyCode::Esc => {
-                c.input.clear();
-                c.cursor = 0;
-            }
+            KeyCode::Esc => c.line = Typed::default(),
             KeyCode::Enter => self.submit(),
-            KeyCode::Backspace if c.cursor > 0 => {
-                c.cursor -= 1;
-                let i = byte_at(&c.input, c.cursor);
-                c.input.remove(i);
-                self.command = 0;
+            KeyCode::Backspace | KeyCode::Delete => {
+                if c.line.edit(k.code) {
+                    self.command = 0;
+                }
             }
-            KeyCode::Delete if c.cursor < c.input.chars().count() => {
-                let i = byte_at(&c.input, c.cursor);
-                c.input.remove(i);
-                self.command = 0;
-            }
-            KeyCode::Left => c.cursor = c.cursor.saturating_sub(1),
-            KeyCode::Right => c.cursor = (c.cursor + 1).min(c.input.chars().count()),
-            KeyCode::Home => c.cursor = 0,
-            KeyCode::End => c.cursor = c.input.chars().count(),
             KeyCode::Up if listed > 0 => self.command = self.command.saturating_sub(1),
             KeyCode::Down if listed > 0 => self.command = (self.command + 1).min(listed - 1),
             // reading on while a message is half written
@@ -958,7 +1138,9 @@ impl Tui {
             {
                 self.view_key(k);
             }
-            _ => {}
+            code => {
+                c.line.edit(code);
+            }
         }
     }
 
@@ -966,16 +1148,22 @@ impl Tui {
     /// message goes to the conversation; an answer or a correction stays with the row it was
     /// about, and what came of it shows on the footer.
     fn submit(&mut self) {
+        if self.open_models() {
+            return;
+        }
         // a command chosen from the list; one that wants more is only filled in
         if let Some((name, _)) = self.commands().get(self.command)
-            && *name != self.console.input
+            && *name != self.console.line.text
         {
             self.complete();
             if name.ends_with(' ') {
                 return;
             }
+            if self.open_models() {
+                return;
+            }
         }
-        let text = self.console.input.trim().to_owned();
+        let text = self.console.line.text.trim().to_owned();
         if text.is_empty() {
             self.notice = Some(("nothing to send yet".into(), false));
             return;
@@ -1023,7 +1211,7 @@ impl Tui {
         }
         self.drafts.remove(&prompt);
         if prompt == Prompt::Say {
-            self.console.input.clear();
+            self.console.line = Typed::default();
         }
         self.talk_again();
         // The engine may have written already; show it now rather than at the next poll.
@@ -1051,7 +1239,9 @@ impl Tui {
     /// through the ledger; the rest is kept on this screen.
     pub(crate) fn converse(&mut self, line: &str, from: View) -> Reply {
         let reply = self.say(line, from);
-        if reply.as_ref().map_or(true, |said| !said.is_empty()) {
+        // an answer given as a command shows as one, from the ledger
+        let told = line.starts_with("/answer ") && reply.is_ok();
+        if !told && reply.as_ref().map_or(true, |said| !said.is_empty()) {
             self.aside(Speaker::You, line.to_owned());
         }
         reply
@@ -1070,14 +1260,25 @@ impl Tui {
         self.console.asides.push(Aside { after, who, text });
     }
 
-    /// `/why` the TUI answers itself, by going to the record, and `/read`, `/history` and `/help`
-    /// too; every other line goes to the bridge. `from` is the view it was typed on.
+    /// `/why`, `/open`, `/read`, `/history` and `/help` the TUI answers itself, by going there;
+    /// every other line goes to the bridge. `from` is the view it was typed on.
     fn say(&mut self, line: &str, from: View) -> Reply {
         if line == "/help" {
             return Ok(self.help());
         }
         if let Some(reply) = self.page_command(line, from) {
             return reply;
+        }
+        if let Some(name) = line.strip_prefix("/open").map(str::trim) {
+            self.go(match name {
+                "chat" => View::Chat,
+                "goals" | "thread" => View::Thread,
+                "work" | "deck" => View::Deck,
+                "history" | "log" => View::Log,
+                "knowledge" | "world" => View::World,
+                _ => return Err("/open goals, work, history or knowledge".into()),
+            });
+            return Ok(String::new());
         }
         match line.strip_prefix("/why") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => self.why(rest.trim()),
@@ -1087,9 +1288,9 @@ impl Tui {
 
     fn help(&self) -> String {
         let mut out = String::from(
-            "Type and press Enter: ask something, or say what you want done. Theseus answers here. \
-             When it sees work to do it offers a task, and nothing starts until you choose Start it \
-             with ← → and Enter. How the work ended comes back here.\n\nCommands\n",
+            "Say it in your own words, such as “show me what happened” or “stop dreaming”. What \
+             Theseus would do comes on a card, and nothing happens until you pick a button with ← → \
+             and Enter. Typing never decides.\n\nCommands\n",
         );
         for (name, what) in self.all_commands() {
             out.push_str(&format!("{name:<11} {what}\n"));
@@ -1115,6 +1316,13 @@ impl Tui {
             return Err(usage.into());
         }
         self.refresh();
+        // a card leads where it was offered
+        let from = target.strip_prefix("offer/").and_then(|n| {
+            let id = OfferId(n.parse().ok()?);
+            let exec = crate::acts::offered_by(self.reader.conn()?, id)?;
+            Some(exec.to_string())
+        });
+        let target = from.as_deref().unwrap_or(target);
         if let Some(reply) = self.lineage(target) {
             return reply;
         }
@@ -1190,6 +1398,140 @@ impl Tui {
         self.log.open = Some((id, cite));
         self.log.scroll = 0;
         self.reopen_why();
+    }
+
+    // ── Models ──────────────────────────────────────────────────────────────────
+
+    /// Feeds `/models` one event and has the bridge do what it asks for.
+    fn drive(&mut self, event: Did) {
+        let mut next = Some(event);
+        while let Some(event) = next.take() {
+            match self.connect.on(event) {
+                None => {}
+                Some(Effect::SignIn { job, provider }) => self.bridge.sign_in(job, &provider),
+                Some(Effect::StoreKey {
+                    job,
+                    provider,
+                    key,
+                    settings,
+                }) => self.bridge.store_key(job, &provider, key, settings),
+                Some(Effect::Answer { job, text }) => self.bridge.answer(job, text),
+                Some(Effect::Cancel(job)) => self.bridge.cancel(job),
+                Some(Effect::SetAlias { alias, model }) => {
+                    next = Some(match self.bridge.set_alias(&alias, &model) {
+                        Ok(said) => {
+                            self.notice = Some((said, false));
+                            Did::AliasSet
+                        }
+                        Err(why) => Did::AliasRefused(why),
+                    });
+                }
+            }
+        }
+    }
+
+    /// The rows of the list on screen, those the typed filter leaves.
+    pub(crate) fn listed(&self) -> Vec<Listed<'_>> {
+        let filter = Filter::new(&self.connect.typed.text);
+        let roster = self.roster.as_deref();
+        match &self.connect.step {
+            Step::Aliases => {
+                let all = roster.iter().flat_map(|r| &r.aliases);
+                all.map(Listed::Alias).collect()
+            }
+            Step::Providers { .. } => {
+                let all = roster.iter().flat_map(|r| &r.providers);
+                all.filter(|p| filter.keeps(&p.searched()))
+                    .map(Listed::Provider)
+                    .collect()
+            }
+            Step::Ways(_) => vec![Listed::Way(Way::SignIn), Listed::Way(Way::Key)],
+            Step::Models(who) => {
+                let all = roster.iter().flat_map(|r| &r.models).zip(&self.searched);
+                let (exact, scattered): (Vec<_>, Vec<_>) = all
+                    .filter(|(m, text)| m.provider == who.provider.id && filter.keeps(text))
+                    .partition(|(_, text)| filter.exact(text));
+                let rows = exact.into_iter().chain(scattered);
+                rows.map(|(m, _)| Listed::Model(m)).collect()
+            }
+            Step::SigningIn { shown, .. } => {
+                let options = shown.question.iter().flat_map(|q| &q.options);
+                options
+                    .map(|(answer, label)| Listed::Answer(answer, label))
+                    .collect()
+            }
+            Step::Closed | Step::Settings { .. } | Step::Key { .. } | Step::Storing { .. } => {
+                Vec::new()
+            }
+        }
+    }
+
+    /// The message in the box, when `/models` stands behind it (or alone). Right behind a word it
+    /// may be the end of a path, so then it counts only while Theseus cannot answer, when the line
+    /// could not be sent anyway.
+    fn before_models(&self) -> Option<&str> {
+        let c = &self.console;
+        let message = c.line.text.trim_end().strip_suffix(MODELS)?;
+        let apart = message.is_empty() || message.ends_with(char::is_whitespace);
+        (c.prompt == Prompt::Say && (apart || self.blocked().is_some())).then(|| message.trim_end())
+    }
+
+    /// Opens `/models` if the box asks for it. The message before it is there again afterwards.
+    fn open_models(&mut self) -> bool {
+        let Some(message) = self.before_models().map(str::to_owned) else {
+            return false;
+        };
+        self.console.line = Typed::new(message);
+        self.command = 0;
+        self.go(View::Chat);
+        self.drive(Did::Open);
+        true
+    }
+
+    /// Why Theseus cannot answer now, as far as the engine has said.
+    pub(crate) fn blocked(&self) -> Option<&str> {
+        self.roster.as_ref()?.blocked.as_deref()
+    }
+
+    /// Keys while `/models` is open. The box is its own then: what was typed to Theseus waits.
+    fn connect_key(&mut self, k: KeyEvent) {
+        let listed = self.listed();
+        let last = listed.len().saturating_sub(1);
+        let at = self.connect.pick.min(last);
+        let event = match k.code {
+            KeyCode::Esc => Did::Back,
+            KeyCode::Up => Did::Moved(at.saturating_sub(1)),
+            KeyCode::Down => Did::Moved((at + 1).min(last)),
+            KeyCode::PageUp => Did::Moved(at.saturating_sub(10)),
+            KeyCode::PageDown => Did::Moved((at + 10).min(last)),
+            KeyCode::Enter | KeyCode::Tab => {
+                let again = k.code == KeyCode::Tab;
+                match (listed.get(at), &self.connect.step) {
+                    (Some(Listed::Provider(p)), _) => Did::ProviderChosen {
+                        provider: (*p).clone(),
+                        again,
+                    },
+                    _ if again => return,
+                    (Some(Listed::Alias(a)), _) => Did::AliasChosen(a.name.clone()),
+                    (Some(Listed::Way(way)), _) => Did::WayChosen(*way),
+                    (Some(Listed::Model(m)), _) => {
+                        Did::ModelChosen(format!("{}/{}", m.provider, m.id))
+                    }
+                    (Some(Listed::Answer(answer, _)), _) => {
+                        Did::Answered(Some((*answer).to_owned()))
+                    }
+                    (None, Step::Settings { .. }) => Did::SettingGiven,
+                    (None, Step::Key { .. }) => Did::KeyGiven,
+                    (None, Step::SigningIn { .. }) => Did::Answered(None),
+                    (None, _) => return,
+                }
+            }
+            KeyCode::Char(_) if k.modifiers.contains(KeyModifiers::ALT) => return,
+            code => Did::Typed(code),
+        };
+        self.drive(event);
+        // What the engine did at once shows now rather than at the next poll.
+        self.listen();
     }
 
     // ── World ───────────────────────────────────────────────────────────────────
@@ -1554,11 +1896,6 @@ impl Tui {
 fn last_entry(g: &WatchGroup) -> Option<Item> {
     let entry = |i: &&Item| matches!(i, Item::Entry(_));
     g.items.iter().rev().find(entry).copied()
-}
-
-/// The byte where char `n` of `s` starts.
-fn byte_at(s: &str, n: usize) -> usize {
-    s.char_indices().nth(n).map_or(s.len(), |(i, _)| i)
 }
 
 pub(crate) fn world_key(r: &WorldRow) -> WorldKey {

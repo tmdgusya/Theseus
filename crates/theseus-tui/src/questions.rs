@@ -8,7 +8,8 @@
 //! - words that are one of the options always come back: they are hardly anything else;
 //! - other words come back once for each question. After "Just talking", or when the sovereign
 //!   simply types on, they are talk, and the footer says that the question still waits;
-//! - a line that ends in a question mark, and a command, never do: neither is an answer.
+//! - a line that ends in a question mark, and a command, never do: neither is an answer. Nor does
+//!   a bare "yes" while another card is open: it may be meant for that one.
 
 use std::collections::BTreeMap;
 
@@ -17,6 +18,7 @@ use theseus_ledger::{PetitionId, Ref, TaskId};
 
 use crate::Reply;
 use crate::app::{Choice, DeckKey, Prompt, Speaker, Tui, View};
+use crate::connect::Typed;
 use crate::reader::{Cite, Petition, Snapshot, Task, collect, has_table, json};
 
 /// What the ledger knows about a petition beside its question and its answer.
@@ -118,26 +120,18 @@ fn plain(text: &str) -> String {
 fn agrees(text: &str) -> bool {
     matches!(
         plain(text).as_str(),
-        "yes" | "y" | "ok" | "okay" | "sure" | "yes please" | "send" | "send it" | "yes, send it"
+        "yes"
+            | "y"
+            | "ok"
+            | "okay"
+            | "sure"
+            | "yes please"
+            | "do it"
+            | "yes, do it"
+            | "send"
+            | "send it"
+            | "yes, send it"
     )
-}
-
-/// Where the cursor starts among `choices`: on the first one of the card nearest the box.
-pub(crate) fn nearest(choices: &[Choice]) -> usize {
-    let same_card = |a: &Choice, b: &Choice| match (a, b) {
-        (Choice::Start(x) | Choice::Later(x), Choice::Start(y) | Choice::Later(y)) => x == y,
-        (
-            Choice::Reply(x, _) | Choice::Other(x) | Choice::Discuss(x),
-            Choice::Reply(y, _) | Choice::Other(y) | Choice::Discuss(y),
-        ) => x == y,
-        (Choice::Send | Choice::JustTalk | Choice::Reword, other) => {
-            matches!(other, Choice::Send | Choice::JustTalk | Choice::Reword)
-        }
-        _ => false,
-    };
-    let Some(last) = choices.last() else { return 0 };
-    let card = choices.iter().rev().take_while(|c| same_card(last, c));
-    choices.len() - card.count().max(1)
 }
 
 impl Tui {
@@ -198,6 +192,12 @@ impl Tui {
         if text.ends_with(['?', '？']) {
             return None;
         }
+        // agreement with something else on offer: Theseus says how to pick it
+        let is_question =
+            |c: &Choice| matches!(c, Choice::Reply(..) | Choice::Other(_) | Choice::Discuss(_));
+        if agrees(text) && !self.choices().iter().all(is_question) {
+            return None;
+        }
         open.into_iter().rev().find(|p| !self.talked.contains(p))
     }
 
@@ -235,7 +235,7 @@ impl Tui {
         if self.console.prompt == Prompt::Say {
             self.clear_box();
         } else {
-            self.console.input.clear();
+            self.console.line = Typed::default();
             self.talk_again();
         }
         self.chat.top = None;
@@ -262,8 +262,7 @@ impl Tui {
         let reply = self.converse(words, View::Chat);
         // refused, such as for want of a model: they go back where a refused line stays
         if reply.is_err() && !self.typing() {
-            self.console.input = words.to_owned();
-            self.console.cursor = words.chars().count();
+            self.console.line = Typed::new(words.to_owned());
         }
         self.hear(reply);
     }
@@ -356,8 +355,7 @@ impl Tui {
         if !self.typing()
             && let Some(h) = self.held.take_if(over)
         {
-            self.console.cursor = h.words.chars().count();
-            self.console.input = h.words;
+            self.console.line = Typed::new(h.words);
             self.notice = Some((
                 "That question has its answer · your words are back in the box".into(),
                 false,
@@ -369,17 +367,6 @@ impl Tui {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_cursor_starts_on_the_card_nearest_the_box() {
-        let (t, p) = (TaskId(1), PetitionId(1));
-        let mut all = vec![Choice::Start(t), Choice::Later(t)];
-        assert_eq!(nearest(&all), 0);
-        all.extend([Choice::Reply(p, 0), Choice::Other(p), Choice::Discuss(p)]);
-        assert_eq!(nearest(&all), 2);
-        all.extend([Choice::Send, Choice::JustTalk]);
-        assert_eq!(nearest(&all), 5);
-    }
 
     #[test]
     fn an_option_is_known_however_it_is_typed_and_agreement_is_no_answer() {

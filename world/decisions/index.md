@@ -9,3 +9,4 @@
 - [2026-12-19-self-improvement.md](2026-12-19-self-improvement.md) — Theseus improves itself, except for the keel
 - [2026-12-25-world-per-project.md](2026-12-25-world-per-project.md) — Each project folder has its own World (draft)
 - [2026-12-19-tla-foundation.md](2026-12-19-tla-foundation.md) — TLA+ formal specs are the foundation
+- [2026-12-25-every-model-pi-speaks-to.md](2026-12-25-every-model-pi-speaks-to.md) — Theseus speaks to every chat model pi does (draft)

@@ -3,16 +3,19 @@
 
 use super::chat::Said;
 use super::*;
+use crate::acts::State;
+use crate::talk::What;
 
 impl Tui {
     /// A question that waits: what is asked, the work that waits for it, and what can be picked.
     pub(super) fn question(&self, out: &mut Vec<Said>, p: &reader::Petition, w: usize, s: Sty) {
-        super::chat::block(out, span("⚑", s.red), &p.question, s.bold, w, s);
-        if let Some(t) = self.snap.work_of(p.id) {
-            let line = format!("“{}” waits for your answer", t.title);
-            super::chat::block(out, span("│", s.dim), &line, s.dim, w, s);
-        }
-        out.extend(self.choice_rows(&self.question_choices(p.id), w, s));
+        let work = self.snap.work_of(p.id);
+        let known: Vec<String> = work
+            .map(|t| format!("“{}” waits for your answer", t.title))
+            .into_iter()
+            .collect();
+        let choices = self.question_choices(p.id);
+        self.card(out, span("⚑", s.red), &p.question, &known, &choices, w, s);
         out.push(super::chat::bare(s));
     }
 
@@ -27,7 +30,6 @@ impl Tui {
         } else {
             format!("“{}” was not sent", h.words)
         };
-        super::chat::block(out, span("◇", s.red), &head, s.bold, w, s);
         let question = self
             .snap
             .petition(h.petition)
@@ -38,8 +40,8 @@ impl Tui {
             "This question has its answer: "
         };
         let about = fit(&format!("{about}{question}"), w);
-        out.push(Said::new(span("│", s.dim), span(about, s.dim)));
-        out.extend(self.choice_rows(&self.held_choices(), w, s));
+        let choices = self.held_choices();
+        self.card(out, span("◇", s.red), &head, &[about], &choices, w, s);
         out.push(super::chat::bare(s));
     }
 
@@ -58,10 +60,19 @@ impl Tui {
             let (Some(answer), Some(after)) = (&p.answer, after) else {
                 continue;
             };
-            if after < from || after >= before || self.given.contains(&p.id) {
+            // a card that offered to send it says so itself
+            let on_card = format!("/answer {} ", p.id);
+            let sent = self.snap.talk.lines.iter().any(|l| {
+                matches!(&l.what, What::Said { acts, .. } if acts.iter().any(|a| {
+                    matches!(&a.state, State::Chosen(n, Some(Ok(_)))
+                        if a.options.get(*n).is_some_and(|o| o.line.starts_with(&on_card)))
+                }))
+            });
+            if sent || after < from || after >= before || self.given.contains(&p.id) {
                 continue;
             }
             super::chat::block(out, span("│", s.dim), &p.question, s.base, w, s);
+            out.push(super::chat::bare(s));
             super::chat::block(out, span("●", s.base), answer, s.bold, w, s);
             out.push(super::chat::bare(s));
         }
