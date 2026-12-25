@@ -83,9 +83,12 @@ UserLeave ==
   /\ user /\ user' = FALSE
   /\ UNCHANGED <<mode, crew, idle, pressure, alarm, since, phase, spent, staged, plank, arrivals>>
 
-(* A Crew's voyage also comes before the dream *)
+(* A Crew's voyage also comes before the dream. Once enough experience has piled up, a Crew
+   that sails with nobody aboard waits until Theseus has slept, so that Crews running nonstop
+   cannot keep it awake. Work the user is there for never waits: they leave sooner or later,
+   and Theseus sleeps then *)
 CrewStart ==
-  /\ ~crew /\ pressure < Pressure
+  /\ ~crew /\ (user \/ pressure < Pressure)
   /\ crew' = TRUE /\ idle' = 0 /\ mode' = "awake"
   /\ UNCHANGED <<user, pressure, alarm, since, phase, spent, staged, plank, arrivals>>
 
@@ -159,6 +162,12 @@ NoSwapWhileSailing == [][plank' /= plank => ~Sailing /\ mode = "awake"]_vars
 
 \* Sleep always ends with a report (Article 5)
 WakeOnlyAfterReport == [][mode = "dreaming" /\ mode' = "awake" /\ ~Sailing' => phase = "report"]_vars
+
+\* While the user is aboard, no pile of experience keeps a Crew in port (Article 1)
+UserNeverWaits == (user /\ ~crew) => ENABLED CrewStart
+
+\* With nobody aboard, no Crew sails past a full pile of experience
+SleepBeforeAutonomy == [][~crew /\ crew' => user \/ pressure < Pressure]_vars
 
 \* When experience piles up and things eventually go idle, Theseus sleeps and applies the dream
 PressureIsDigested == (pressure = Pressure) ~> (pressure = 0)

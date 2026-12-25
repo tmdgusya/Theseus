@@ -8,14 +8,14 @@
 //!    refinement's parameters and the extensions, check every property after every step.
 //! 3. Liveness: bounded schedules, random then weakly fair (round robin over the spec's `WF`
 //!    actions), must digest full pressure and apply what a dream staged.
-//! 4. Mutants: the spec's six seeded bugs, each caught by its property.
+//! 4. Mutants: the spec's eight seeded bugs, each caught by its property.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use theseus_dream::spec::{
     Action, Constants, Mode, Phase, Vars, dream_within_budget, no_swap_while_sailing,
-    sailing_means_awake, type_ok, wake_only_after_report,
+    sailing_means_awake, sleep_before_autonomy, type_ok, wake_only_after_report,
 };
 use theseus_dream::{Clock, should_sleep};
 use theseus_ledger::content_hash;
@@ -29,13 +29,13 @@ const TLC: Constants = Constants {
 };
 const MAX_ARRIVALS: u32 = 2;
 
-/// What `tlc2.TLC -dump dot,actionlabels` reports for Dreaming.cfg: 1078 distinct states, 2962
+/// What `tlc2.TLC -dump dot,actionlabels` reports for Dreaming.cfg: 1226 distinct states, 3402
 /// distinct labelled edges (TLC writes a Tick twice when both of its disjuncts hold), depth 33.
-const TLC_STATES: usize = 1078;
-const TLC_EDGES: usize = 2962;
+const TLC_STATES: usize = 1226;
+const TLC_EDGES: usize = 3402;
 const TLC_DEPTH: usize = 33;
-const TLC_STATE_DIGEST: &str = "526cce7270e651e98b3e087b0eb94d52b6fcc55fc3428fb1614e5ae460f22dcc";
-const TLC_EDGE_DIGEST: &str = "63ac808293b5081c3c3889491457c38eb48a9b8d7942c1922b6a0e7b9d7bb389";
+const TLC_STATE_DIGEST: &str = "55c4305ac771f1d461576c7c4e89538b551e8755119e416d3644a7baba3b883e";
+const TLC_EDGE_DIGEST: &str = "6a51b3b25002064fb1c7fced00e949d2ec70d083cac5f82ff7d744ce35a9a4b4";
 
 type Next = dyn Fn(&Vars, &Constants, Action) -> Option<Vars>;
 
@@ -115,6 +115,9 @@ fn check_step(k: &Constants, before: Option<&Vars>, after: &Vars) -> Result<(), 
         if !wake_only_after_report(before, after) {
             return fail("WakeOnlyAfterReport");
         }
+        if !sleep_before_autonomy(before, after, k) {
+            return fail("SleepBeforeAutonomy");
+        }
     }
     Ok(())
 }
@@ -152,6 +155,12 @@ fn explore(next: &Next) -> Result<Graph, Violation> {
     let mut depth = 0;
     while let Some(((v, arrivals), d)) = queue.pop_front() {
         depth = depth.max(d);
+        if v.user && !v.crew && next(&v, &k, Action::CrewStart).is_none() {
+            return Err(Violation {
+                property: "UserNeverWaits",
+                state: tla(&v, arrivals),
+            });
+        }
         for a in SPEC_ACTIONS {
             if a == Action::UserArrive && arrivals >= MAX_ARRIVALS {
                 continue;
@@ -422,7 +431,7 @@ fn the_clock_keeps_every_property_over_ten_thousand_random_steps() {
     );
 }
 
-// ── mutants: the spec's six seeded bugs ────────────────────────────────────────────────────────
+// ── mutants: the spec's eight seeded bugs ──────────────────────────────────────────────────────
 
 fn ashore(v: &Vars) -> Vars {
     Vars {
@@ -500,15 +509,40 @@ fn never_applies(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
     v.next(k, a)
 }
 
+/// Keeps the user's own crews in port until Theseus has slept.
+fn makes_the_user_wait(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
+    if a == Action::CrewStart && v.pressure == k.pressure {
+        return None;
+    }
+    v.next(k, a)
+}
+
+/// Lets crews sail past a full pile of experience with nobody aboard.
+fn never_makes_a_crew_wait(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
+    if a == Action::CrewStart {
+        let empty = Vars {
+            pressure: 0,
+            ..v.clone()
+        };
+        return empty.next(k, a).map(|n| Vars {
+            pressure: v.pressure,
+            ..n
+        });
+    }
+    v.next(k, a)
+}
+
 #[test]
 fn each_seeded_bug_is_caught_by_its_property() {
-    let mutants: [(&str, &Next); 6] = [
+    let mutants: [(&str, &Next); 8] = [
         ("SailingMeansAwake", &sleeps_while_sailing),
         ("DreamWithinBudget", &ignores_the_budget),
         ("NoSwapWhileSailing", &swaps_while_sailing),
         ("WakeOnlyAfterReport", &wakes_without_a_report),
         ("PressureIsDigested", &forgets_to_digest),
         ("StagedIsApplied", &never_applies),
+        ("UserNeverWaits", &makes_the_user_wait),
+        ("SleepBeforeAutonomy", &never_makes_a_crew_wait),
     ];
     for (property, mutant) in mutants {
         let caught = check(mutant).expect_err(property);
