@@ -174,10 +174,7 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
         .or_else(|| bundle.concepts().find(|c| c.is_vision()))
         .map(|c| c.id.to_string())
         // the page is there and cannot be read now: what serves it still does
-        .or_else(|| {
-            let broken = bundle.unreadable().any(|(id, _)| id.as_str() == WORLD);
-            broken.then(|| WORLD.to_owned())
-        })
+        .or_else(|| bundle.broken_page().map(|_| WORLD.to_owned()))
         .ok_or_else(|| {
             Failure(format!(
                 "{} has no Vision; pass --serves <goal>",
@@ -524,6 +521,10 @@ fn planks(setup: &Setup, role: &Role, model: &Resolved, rig: &Rigging, world: bo
     planks
         .0
         .insert("host-api".into(), host_api_hash(&role.grant, world));
+    if !world {
+        // by this the ledger knows later that no World was read ([`theseus_genesis::place::kept`])
+        planks.0.insert("world".into(), "none".into());
+    }
     planks.0.insert("model".into(), model.reference.clone());
     if let Some(hash) = &model.turns_hash {
         planks.0.insert("mock-turns".into(), hash.clone());
@@ -824,7 +825,8 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."
                 ));
             }
-            let brief = talk::brief(setup, &ledger, m, canon.is_some())?;
+            let blank = run.world.as_deref().filter(|_| canon.is_none());
+            let brief = talk::brief(setup, &ledger, m, blank)?;
             (articles, before, brief, own, pictures)
         }
         None => {

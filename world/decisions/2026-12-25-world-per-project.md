@@ -27,7 +27,7 @@ The user decided on 2026-12-25 that each project folder has one World. This is w
 The first rule that matches wins.
 
 1. `--world` or `--db` is given: use it, as today.
-2. The folder, or one above it, holds a World: use the nearest. The search stops at the top of the git repository, or below the home directory when there is no repository. A World is a `world/world.md` whose type is `World`. A folder that is only named `world/` is not one.
+2. The folder, or one above it, holds a World: use the nearest. The search stops at the top of the git repository, or below the home directory when there is no repository. A World is a `world/world.md` whose type is `World`. A folder that is only named `world/` is not one, nor is one with a `world.md` that says something else. A page that lost its type is a damaged World only where there was one: the Ledger has a run that read it or an agreement to it, or git has it on a branch. That Theseus was spoken to here says nothing.
 3. The folder is in a git repository: the project is the top of the repository, and its World is blank.
 4. The folder is the home directory or `/`: use the personal World in `~/.local/share/theseus`, as today.
 5. Otherwise the folder itself is the project, and its World is blank.
@@ -43,8 +43,9 @@ The opening screen names the project, so a wrong guess shows before anything is 
 | The user agrees to the card | `world/`, committed to the project's current branch. A commit holds only World files; whatever the user has staged stays staged |
 
 - Outside git, `world/` becomes a repository of its own. The project folder does not.
-- If `world/` is taken by something else, the World goes to `theseus-world/`, and rule 2 looks there too.
-- If git ignores that path, or a commit hook refuses, Theseus says so and `/genesis` tries again. It does not bypass the project's hooks.
+- If `world/` holds other files, or git ignores it, the World goes to `theseus-world/`, and rule 2 looks there too. The card says so.
+- If neither can take it, no goal begins: Theseus says why before it asks a question, and again before it writes if the folder was filled meanwhile. `--world` names a folder of the user's choice, which the Ledger remembers.
+- If a commit hook refuses, Theseus says so and `/genesis` tries again. It does not bypass the project's hooks.
 
 ## Blank, absent or present
 

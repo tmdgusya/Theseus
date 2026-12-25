@@ -33,7 +33,7 @@ const PRINCIPLE: &str = "philosophy/what-wins.md";
 pub const FIRST_GOAL: &str = "goals/first-goal.md";
 
 impl Plank {
-    fn path(self) -> &'static str {
+    pub(crate) fn path(self) -> &'static str {
         match self {
             Plank::Principle => PRINCIPLE,
             Plank::World => WORLD,
@@ -200,26 +200,8 @@ pub fn identify(repository: &Path) {
 }
 
 fn elsewhere(at: &Path, world: &Path) -> Vec<String> {
-    let git = |args: &[&str]| {
-        let out = Command::new("git").arg("-C").arg(at).args(args).output();
-        out.ok().filter(|o| o.status.success())
-    };
-    let Some(refs) = git(&[
-        "for-each-ref",
-        "--format=%(refname:short)",
-        "refs/heads",
-        "refs/remotes",
-    ]) else {
-        return Vec::new();
-    };
-    let page = world.join(WORLD);
-    let refs = String::from_utf8_lossy(&refs.stdout);
-    ["HEAD"]
-        .into_iter()
-        .chain(refs.lines())
-        .filter(|name| git(&["cat-file", "-e", &format!("{name}:./{}", page.display())]).is_some())
-        .map(str::to_owned)
-        .collect()
+    let found = crate::place::in_git(at, &[world]);
+    found.into_iter().map(|(name, _)| name).collect()
 }
 
 impl World for Ship {

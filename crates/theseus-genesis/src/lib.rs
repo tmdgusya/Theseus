@@ -11,6 +11,7 @@
 //! - [`Ship`]: the World on disk and the ledger's Tasks, as [`carry_out`] writes them.
 
 pub mod machine;
+pub mod place;
 mod ship;
 mod store;
 

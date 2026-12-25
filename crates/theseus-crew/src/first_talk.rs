@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use theseus_genesis::{Genesis, Line, Ship, Stage, Store};
+use theseus_genesis::{Genesis, Line, Ship, Stage, Store, place};
 use theseus_host::Grant;
 use theseus_host::canon::{Bundle, Canon};
 
@@ -97,12 +97,21 @@ pub(crate) fn company(world: &Path) -> Result<(Option<Canon>, Crew), Failure> {
 }
 
 /// Where the first goal stands, for the notes, until it is under way.
-pub(crate) fn goal_note(setup: &Setup) -> Result<Option<String>, Failure> {
+pub(crate) fn goal_note(setup: &Setup, world: &Path) -> Result<Option<String>, Failure> {
     let g = Store::open(&setup.db)
         .and_then(|s| s.load())
         .map_err(fail)?;
     Ok(match g {
-        None => Some("there is no goal yet, and nothing is written into the project".into()),
+        None => {
+            let mut note =
+                "there is no goal yet, and nothing is written into the project".to_owned();
+            if let Err(why) = place::berth(world) {
+                note.push_str(&format!(
+                    ". None can begin now, so offer none; when they want work done, tell them: {why}"
+                ));
+            }
+            Some(note)
+        }
         Some(g) if g.is_over() => None,
         Some(g) => Some(being_settled(&g)),
     })

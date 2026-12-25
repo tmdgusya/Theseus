@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use theseus_genesis::{Event, Genesis, Line, STARTER, Ship, Stage, planks};
+use theseus_genesis::{Event, Genesis, Line, STARTER, Ship, Stage, place, planks};
 
 use crate::app::{CAST_OFF, Prompt, Speaker, Tui};
 use crate::connect::Typed;
@@ -230,8 +230,14 @@ impl Tui {
             true => "commit them on the branch you are on",
             false => "commit them to a git repository of their own there",
         };
+        let [first, second] = place::WORLDS;
+        let beside = self.world_root.with_file_name(first);
+        let why = (self.world_root.ends_with(second))
+            .then(|| place::room(&beside).err())
+            .flatten();
+        let why = why.map_or_else(String::new, |why| format!(" ({first}/ {why})"));
         format!(
-            "Once you agree, I write this as {} short pages in {}/ and {kept}. Then the work starts.",
+            "Once you agree, I write this as {} short pages in {}/{why} and {kept}. Then the work starts.",
             planks(g).count(),
             world.trim_end_matches('/'),
         )

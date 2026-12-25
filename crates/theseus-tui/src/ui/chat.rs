@@ -556,6 +556,8 @@ impl Tui {
             }
         } else if let Some(why) = &self.adrift {
             out.extend(lines(why, s.red));
+        } else if let Some(why) = self.bundle.broken_page() {
+            out.extend(lines(&format!("✗ world.md is left out: {why}."), s.red));
         } else if self.no_model() {
             let text = "I need a model to think with. Press Enter to connect one.";
             out.extend(lines(text, s.base));

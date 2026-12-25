@@ -222,6 +222,18 @@ impl Bundle {
         })
     }
 
+    /// What is wrong with the World's own page, `world.md`, when it is there and nothing in the
+    /// bundle says what the World is for.
+    pub fn broken_page(&self) -> Option<&str> {
+        let page = |id: &ConceptId| id.as_str() == "world.md";
+        if let Some((_, why)) = self.unreadable().find(|(id, _)| page(id)) {
+            return Some(why);
+        }
+        let said = |c: &Concept| c.is_type("World") || c.is_vision();
+        (self.files.iter().any(page) && !self.concepts().any(said))
+            .then_some("it no longer says what this project is for. Bring it back from git")
+    }
+
     /// The bundle of a World nobody has written yet: `root` need not exist.
     pub fn empty(root: impl Into<PathBuf>) -> Self {
         Self::build(root.into(), BTreeSet::new(), BTreeMap::new())
@@ -675,5 +687,22 @@ mod tests {
             checked_links(body),
             ["a.md", "../b.html#x", "d e.md", "f.tla"]
         );
+    }
+
+    #[test]
+    fn a_world_page_that_says_nothing_is_broken_and_an_absent_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("world.md");
+        let broken = || {
+            let bundle = Bundle::load(dir.path()).unwrap();
+            bundle.broken_page().map(str::to_owned)
+        };
+        assert_eq!(broken(), None);
+        fs::write(&page, "nothing of the kind\n").unwrap();
+        assert!(broken().unwrap().contains("no longer says"));
+        fs::write(&page, b"---\ntype: World\n\xff").unwrap();
+        assert!(broken().unwrap().contains("UTF-8"));
+        fs::write(&page, "---\ntype: World\ntitle: Shop\n---\n").unwrap();
+        assert_eq!(broken(), None);
     }
 }

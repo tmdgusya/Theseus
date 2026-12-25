@@ -607,12 +607,12 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
 
 /// The user message of a reply: what became of offers since the message before, where the ship
 /// stands, and the sovereign's words. Built once, when the reply starts; the transcript keeps it.
-/// `world`: there is one.
+/// `blank`: where the World will be, while there is none.
 pub(crate) fn brief(
     setup: &Setup,
     ledger: &Ledger,
     message: &Talk,
-    world: bool,
+    blank: Option<&str>,
 ) -> Result<String, Failure> {
     let log = ledger.talk(message.conversation).map_err(fail)?;
     let earlier: Vec<&Talk> = log.iter().take_while(|e| e.id < message.id).collect();
@@ -656,10 +656,10 @@ pub(crate) fn brief(
     news.extend(decided.iter().map(|o| decision(&setup.db, o)));
     let mut out = String::new();
     list(&mut out, "Since the last message", &news, 12);
-    let mut now = match world {
-        true => ship(setup, ledger, message)?,
-        false => [
-            goal_note(setup)?.into_iter().collect(),
+    let mut now = match blank {
+        None => ship(setup, ledger, message)?,
+        Some(world) => [
+            goal_note(setup, Path::new(world))?.into_iter().collect(),
             before(ledger, message)?,
         ]
         .concat(),
@@ -973,7 +973,7 @@ mod tests {
             cancel: Default::default(),
             fleet: Default::default(),
         };
-        let brief = brief(&setup, &ledger, &message(second), true).unwrap();
+        let brief = brief(&setup, &ledger, &message(second), None).unwrap();
         let note = "your last answer did not finish: the sovereign stopped it, \
                     after they had read: \"Pears are sw\"";
         assert!(brief.contains(note), "{brief}");

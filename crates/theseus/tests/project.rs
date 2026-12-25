@@ -186,3 +186,49 @@ fn the_home_directory_keeps_the_user_s_own_world() {
     assert!(ledger.is_file());
     assert!(!home.at(".theseus").exists() && !home.at("world").exists());
 }
+
+/// `world/` is a name a project may have used long before Theseus came. What the folder is, its
+/// page, the ledger and git say; that Theseus was spoken to there says nothing.
+#[test]
+fn a_folder_that_is_only_named_world_stays_the_project_s_own() {
+    let home = Home::new();
+    let turns = json!([{ "text": "One." }, { "text": "Two." }, { "text": "Three." }]);
+    home.write("turns.json", &turns.to_string());
+    let mock = format!("mock:{}", home.at("turns.json").display());
+    let say = |at: &str| home.ok(at, &["say", "What is it?", "--model", &mock]);
+    let worlds = |at: &str| {
+        let db = home.at(at).join(".theseus/ledger.sqlite");
+        let l = theseus_host::ledger::Ledger::open(&db).unwrap();
+        let talk = l.conversation().unwrap().unwrap();
+        let runs = l.runs_of(talk).unwrap().into_iter();
+        let names = runs.map(|r| {
+            let world = PathBuf::from(r.world.unwrap());
+            world.file_name().unwrap().to_str().unwrap().to_owned()
+        });
+        names.collect::<Vec<_>>()
+    };
+
+    // a game's own page is not our World, however often we talk
+    let page = "---\ntitle: The realm\n---\n# The realm of Zed\n";
+    home.write("shop/world/world.md", page);
+    say("shop");
+    say("shop");
+    assert_eq!(worlds("shop"), ["theseus-world", "theseus-world"]);
+    assert!(!home.at("shop/theseus-world").exists());
+
+    // a World that is there without a ledger opens, and is still ours once its page is broken
+    home.write("farm/world/world.md", WORLD);
+    say("farm");
+    home.write("farm/world/world.md", "broken");
+    say("farm");
+    std::fs::remove_file(home.at("farm/world/world.md")).unwrap();
+    home.write("farm/world/map.txt", "x");
+    let out = home.theseus("farm", &["say", "And now?", "--model", &mock]);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains("gone from world"), "{err}");
+    assert!(
+        worlds("farm").iter().all(|w| w == "world"),
+        "{:?}",
+        worlds("farm")
+    );
+}

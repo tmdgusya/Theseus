@@ -121,7 +121,7 @@ fn goal_above(bundle: &Bundle, id: &str) -> Option<String> {
 /// hangs under nothing, and that is no broken thread.
 pub(crate) fn before_a_world(bundle: &Bundle, serves: &str) -> bool {
     serves == "world.md"
-        && !bundle.unreadable().any(|(id, _)| id.as_str() == serves)
+        && bundle.broken_page().is_none()
         && !bundle.concepts().any(|c| c.is_type("World") || is_goal(c))
 }
 

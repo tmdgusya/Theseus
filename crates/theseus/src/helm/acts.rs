@@ -119,6 +119,7 @@ impl Context {
                 let begun = goal.is_ok_and(|g| g.is_some());
                 (begun || !theseus_genesis::Ship::is_blank(&self.world))
                     .then(|| "you have a first goal already".into())
+                    .or_else(|| theseus_genesis::place::berth(&self.world).err())
             }
             Said::Answer(petition, _) => {
                 let asked = self.ledger().ok()?.petition(*petition).ok()?;

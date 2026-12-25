@@ -862,8 +862,7 @@ impl Tui {
 
     /// The World's own page is there and cannot be read.
     pub(crate) fn world_page_broken(&self) -> bool {
-        let mut broken = self.bundle.unreadable();
-        broken.any(|(id, _)| id.as_str() == "world.md")
+        self.bundle.broken_page().is_some()
     }
 
     /// Notes what the World is called and which of its files are left out.
@@ -873,10 +872,10 @@ impl Tui {
             self.titled = Some(title);
         }
         // the page that says what the project is for comes first
-        let mut files: Vec<_> = self.bundle.unreadable().collect();
-        files.sort_by_key(|(id, _)| id.as_str() != "world.md");
-        let mut broken: Vec<String> = files
-            .into_iter()
+        let page = self.bundle.broken_page().map(|why| ("world.md", why));
+        let files = self.bundle.unreadable().map(|(id, why)| (id.as_str(), why));
+        let files = files.filter(|(id, _)| *id != "world.md");
+        let mut broken: Vec<String> = (page.into_iter().chain(files))
             .map(|(id, why)| format!("{id} is left out: {why}"))
             .collect();
         let told = |line: &String| {

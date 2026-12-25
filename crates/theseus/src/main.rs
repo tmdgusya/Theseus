@@ -747,6 +747,13 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let show = output.show(false);
             let setup = connected(setup(&cli.db, models, observer(&sink, Show::Nothing)));
             let model = model.as_deref();
+            let blank = theseus_genesis::Ship::is_blank(&cli.world);
+            if blank
+                && !cli.world.join("world.md").exists()
+                && let Some(why) = ship::gone(&cli.world, &cli.db, false)
+            {
+                return Err(why.into());
+            }
             talk::ready(&setup, &cli.world, model)?;
             if !cli.db.exists() {
                 ship::moor(&cli.db, &config)?;

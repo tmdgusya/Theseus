@@ -36,7 +36,7 @@ use theseus_crew::{
     CancellationToken, Crew, CrewEvent, DispatchOptions, Observer, Order, Seat, Setup, Signal,
 };
 use theseus_dream::Order as DreamOrder;
-use theseus_genesis::{Event, Genesis, Stage, Store};
+use theseus_genesis::{Event, Genesis, Stage, Store, place};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, ModeChangeId, OfferId, Origin, PetitionId, ProposalId, Ref,
@@ -490,22 +490,7 @@ impl Helm {
         if g.as_ref().is_some_and(|g| !g.is_over()) {
             return None;
         }
-        let branches = theseus_genesis::Ship::elsewhere(&self.ctx.world);
-        match branches.first() {
-            Some(head) if head == "HEAD" => Some(format!(
-                "What this project is for was deleted from {}. Restore it from git.",
-                self.ctx.world.display()
-            )),
-            // one line of an 80-column screen, for a short name
-            Some(branch) => Some(format!(
-                "What this project is for is on branch {branch}. Switch to it or merge it."
-            )),
-            None if g.is_some() => Some(format!(
-                "What we agreed on is gone from {}, and no branch has it. Bring it back.",
-                self.ctx.world.display()
-            )),
-            None => None,
-        }
+        crate::ship::gone(&self.ctx.world, &self.ctx.setup.db, g.is_some())
     }
 
     fn store(&mut self) -> Result<&Store, String> {
@@ -1272,6 +1257,10 @@ impl Bridge for Helm {
         if matches!(event, Event::Launched { .. } | Event::Yielded) {
             return Err("that is not for the bridge to say".into());
         }
+        // before a question is asked, and again before anything is written
+        if matches!(event, Event::Begun { .. } | Event::Agreed { .. }) {
+            place::berth(&self.ctx.world)?;
+        }
         if let Event::Begun { goal, .. } = &event {
             self.fonts_read(goal);
         }
@@ -1961,6 +1950,79 @@ mod tests {
         assert_eq!(l.conversation().unwrap(), Some(talk));
         assert_eq!(answers().last().unwrap(), "We added a dry run.");
         assert!(!helm.is_blank());
+    }
+
+    /// Somebody else's `world/`: a goal is refused before its questions, or its pages go beside.
+    #[test]
+    fn a_goal_never_goes_among_somebody_else_s_files() {
+        let (dir, mut helm) =
+            project(json!([{ "run": ["report({ status: 'done', summary: 'built' });"] }]));
+        let d = dir.path();
+        write(d, "world/map.txt", "x");
+        git(d, &["add", "world/map.txt"]);
+        let filled = helm.submit("/genesis Tidy up").unwrap_err();
+        assert!(filled.contains("goes into theseus-world/"), "{filled}");
+        assert!(helm.genesis().is_none());
+
+        write(d, "world/world.md", "# The realm of Zed\n");
+        // both names are taken: no question is asked, and an offered goal has no button
+        write(d, "theseus-world/a.txt", "x");
+        helm.ctx.world = d.join("theseus-world");
+        let taken = helm.submit("/genesis Tidy up").unwrap_err();
+        assert!(taken.contains("each holds other files"), "{taken}");
+        assert!(helm.genesis().is_none());
+        assert_eq!(helm.moot("/genesis Tidy up"), Some(taken));
+
+        // the second name is free: the pages go there, and nobody's files into their commits
+        std::fs::remove_dir_all(d.join("theseus-world")).unwrap();
+        helm.submit("/genesis Tidy up").unwrap();
+        for question in theseus_genesis::Line::QUESTIONS {
+            helm.first_goal(Event::Answered {
+                question,
+                text: None,
+            })
+            .unwrap();
+        }
+        // taken after all, while the questions were open: nothing is written, the card stays
+        write(d, "theseus-world/a.txt", "x");
+        assert!(helm.first_goal(Event::Agreed { card: 1 }).is_err());
+        assert_eq!(helm.genesis().unwrap().stage, Stage::Card);
+        std::fs::remove_dir_all(d.join("theseus-world")).unwrap();
+        helm.first_goal(Event::Agreed { card: 1 }).unwrap();
+        quiet(&helm);
+        assert_eq!(helm.genesis().unwrap().stage, Stage::Launched);
+        assert!(d.join("theseus-world/world.md").is_file());
+        assert_eq!(
+            std::fs::read_to_string(d.join("world/world.md")).unwrap(),
+            "# The realm of Zed\n"
+        );
+        let left = status(d);
+        assert!(
+            left.contains("A  world/map.txt") && left.contains("?? world/world.md"),
+            "{left}"
+        );
+        // the ledger knows where it is from now on, whatever happens to the page
+        let kept = |at: &str| place::kept(&helm.ctx.setup.db, &d.join(at));
+        assert_eq!(kept("").as_deref(), Some("theseus-world"));
+    }
+
+    /// What a process that died left unanswered is answered once, also before there is a World.
+    #[test]
+    fn talk_that_was_cut_off_before_there_is_a_world_goes_on_once() {
+        let (_dir, helm) = project(json!([{ "text": "By the ending." }, { "text": "Twice." }]));
+        helm.moor().unwrap();
+        let l = Ledger::open(&helm.ctx.setup.db).unwrap();
+        let talk = talk::conversation(&helm.ctx.setup, &helm.ctx.world).unwrap();
+        l.say(talk, "Where is it decided?", None).unwrap();
+        // the bridge opens again, and once more
+        let helm = helm.take_up();
+        quiet(&helm);
+        let helm = helm.take_up();
+        quiet(&helm);
+        assert_eq!(l.runs_of(talk).unwrap().len(), 1);
+        let said = l.talk(talk).unwrap()[0].clone();
+        assert_eq!(talk::answer(&l, &said).unwrap(), "By the ending.");
+        assert!(helm.is_blank());
     }
 
     /// Talk that is closed before there is a goal gives way to a new one, and stays on record.

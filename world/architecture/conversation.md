@@ -95,7 +95,7 @@ A person who opens Theseus in a project asks what it does before they trust it w
 - **A goal may come out of the talk.** To "do that", Theseus puts the goal on a card in one line (`goal.first`, which stands for `/genesis <goal>`). Only the pick begins it, and then come the questions. `/why` on the first work leads back to that card and to the message before it.
 - **A question may be asked at any point.** Asked while a question of the first goal or its card is open, it is answered above it. Theseus is told where the goal stands, and nothing is decided.
 - **It is one talk.** The conversation from before is the one the first Task belongs to. After the agreement the talk goes on in it with all that was said, now with the World.
-- **The card says what an agreement writes**: how many pages, in which folder, and where they are committed.
+- **The card says what an agreement writes**: how many pages, in which folder, and where they are committed. Files that are somebody else's are never written over or committed: a project with its own `world/` gets `theseus-world/`, and where neither can be used the goal is refused before its questions.
 
 Without a model nothing of this is there: the bridge says how to connect one, and the questions of a first goal can be answered.
 
