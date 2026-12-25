@@ -105,4 +105,15 @@ mod tests {
         other.execute_batch("ROLLBACK").unwrap();
         try_write(&path).unwrap();
     }
+
+    #[test]
+    fn a_ledger_opened_without_a_turn_at_writing_still_minds_its_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.db");
+        for _ in 0..2 {
+            let l = Ledger::open(&path).unwrap();
+            let on = |r: &rusqlite::Row<'_>| r.get::<_, bool>(0);
+            assert!(l.conn.query_row("PRAGMA foreign_keys", [], on).unwrap());
+        }
+    }
 }

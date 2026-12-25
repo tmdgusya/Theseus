@@ -3,7 +3,8 @@
 //! their words, is checked here or shown on the card, for their pick is all that makes a rule.
 
 use serde_json::Value;
-use theseus_canon::{ALL_WORK, Bundle, Way};
+use theseus_canon::{ALL_WORK, Way};
+use theseus_genesis::{HeldRule, Rules};
 use theseus_ledger::{KeptRule, Talk, TalkKind, TaskId, is_own};
 
 use crate::bridge::Arg;
@@ -25,6 +26,21 @@ const TELLING: usize = 8;
 
 /// What the card says below its head, after what is particular to the rule.
 pub const NOTE: &str = "Nothing starts now. Work that starts after your pick is held to it.";
+/// What it says of a rule to be dropped.
+pub const DROPS: &str = "Work under way still follows it.";
+
+/// That a pick writes to the repository, and where: some keep its history themselves.
+fn commits(call: &Call<'_>) -> Option<String> {
+    let canon = call.canon?;
+    let to = canon.branch().map_or_else(
+        || "what you have checked out".to_owned(),
+        |branch| format!("the branch you are on, {branch}"),
+    );
+    let world = canon.bundle().root().file_name()?.to_string_lossy();
+    Some(format!(
+        "Your pick is written to {world}/always/ and committed to {to}."
+    ))
+}
 
 fn line(asked: &Value, field: &str, max: usize) -> Result<Option<String>, String> {
     let text = match &asked[field] {
@@ -43,10 +59,7 @@ fn line(asked: &Value, field: &str, max: usize) -> Result<Option<String>, String
 
 /// The rule `asked` puts on a card, in the words of the person it answers.
 pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
-    let bundle = call
-        .canon
-        .ok_or("there is no World to keep it in")?
-        .bundle();
+    let rules = rules(call)?.ok_or("there is no World to keep it in")?;
     let said = line(asked, "said", SENTENCE)?.ok_or("needs `said`, the words they said it in")?;
     let talk = conversation(call)?;
     let quote = heard(call, talk, &said)?;
@@ -69,17 +82,15 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
         said_in: Some(quote.message.to_string()),
     };
     let replaces = match line(asked, "replaces", usize::MAX)? {
-        Some(id) => Some(in_force(bundle, &id)?),
+        Some(id) => Some(held(&rules, &id)?),
         None => None,
     };
-    let others: Vec<_> = bundle
-        .ways()
-        .into_iter()
-        .filter(|(c, _)| Some(&c.id) != replaces.as_ref().map(|(c, _)| &c.id))
-        .collect();
+    let others = rules.held.iter();
+    let others = others.filter(|h| replaces.is_none_or(|r| r.id != h.id));
+    let others: Vec<_> = others.map(|h| &h.way).collect();
     let same = |w: &Way| (&w.said, &w.means, &w.when) == (&way.said, &way.means, &way.when);
-    if let Some((c, _)) = bundle.ways().into_iter().find(|(_, w)| same(w)) {
-        return Err(format!("they keep this rule already: {}", c.id));
+    if let Some(h) = rules.held.iter().find(|h| same(&h.way)) {
+        return Err(format!("they keep this rule already: {}", h.id));
     }
     room(&others, &way)?;
     let mut note = Vec::new();
@@ -91,7 +102,7 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
     note.extend(
         replaces
             .as_ref()
-            .map(|(_, old)| format!("It takes the place of: {}", old.line())),
+            .map(|old| format!("It takes the place of: {}", old.way.line())),
     );
     note.extend(
         read_in(call, talk, &way)?.map(|from| {
@@ -99,6 +110,7 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
         }),
     );
     note.push(NOTE.to_owned());
+    note.extend(commits(call));
     Ok(Arg {
         typed: way.said.clone(),
         called: match way.for_all_work() {
@@ -111,33 +123,32 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
             said_in: quote.message,
             means: way.means,
             when: way.when,
-            replaces: replaces.map(|(c, _)| (c.id.to_string(), c.text().to_owned())),
+            replaces: replaces.map(|h| (h.id.to_string(), h.text.clone())),
         }),
     })
 }
 
-/// A rule in force, by its id.
+/// A rule they keep, by its id.
 pub(crate) fn rule(call: &Call<'_>, v: &Value) -> Result<Arg, String> {
-    let bundle = call.canon.ok_or("there is no World")?.bundle();
-    let (page, way) = in_force(bundle, v.as_str().unwrap_or_default().trim())?;
+    let rules = rules(call)?.ok_or("there is no World")?;
+    let rule = held(&rules, v.as_str().unwrap_or_default().trim())?;
     Ok(Arg {
-        typed: page.id.to_string(),
-        called: format!("“{}”", way.said),
+        typed: rule.id.to_string(),
+        called: format!("“{}”", rule.way.said),
+        note: commits(call).map(|to| format!("{DROPS}\n{to}")),
         ..Arg::default()
     })
 }
 
-fn in_force<'b>(
-    bundle: &'b Bundle,
-    id: &str,
-) -> Result<(&'b theseus_canon::Concept, &'b Way), String> {
-    let found = bundle.ways().into_iter().find(|(c, _)| c.id.as_str() == id);
-    found.ok_or_else(|| {
-        let ids: Vec<_> = bundle
-            .ways()
-            .iter()
-            .map(|(c, _)| c.id.to_string())
-            .collect();
+/// The rules they picked, by the ledger; `None` without a World.
+pub(crate) fn rules(call: &Call<'_>) -> Result<Option<Rules>, String> {
+    let read = |c: &theseus_canon::Canon| Rules::read(call.ledger.reading(), c.bundle());
+    call.canon.map(read).transpose().map_err(|e| e.to_string())
+}
+
+fn held<'r>(rules: &'r Rules, id: &str) -> Result<&'r HeldRule, String> {
+    rules.get(id).ok_or_else(|| {
+        let ids: Vec<_> = rules.held.iter().map(|h| h.id.to_string()).collect();
         let now = match ids.as_slice() {
             [] => "they keep none".to_owned(),
             some => format!("they keep {}", some.join(", ")),
@@ -147,9 +158,9 @@ fn in_force<'b>(
 }
 
 /// Whether `way` fits beside `others`.
-pub fn room(others: &[(&theseus_canon::Concept, &Way)], way: &Way) -> Result<(), String> {
+pub fn room(others: &[&Way], way: &Way) -> Result<(), String> {
     let size = |w: &Way| w.line().chars().count() + w.when.chars().count();
-    let all = others.iter().map(|(_, w)| size(w)).sum::<usize>() + size(way);
+    let all = others.iter().map(|w| size(w)).sum::<usize>() + size(way);
     if others.len() < RULES && all <= ALL_RULES {
         return Ok(());
     }

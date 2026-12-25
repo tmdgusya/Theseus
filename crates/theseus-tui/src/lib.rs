@@ -49,13 +49,17 @@ mod questions;
 mod reader;
 mod record;
 mod roster;
+mod rules;
 mod sea;
+mod session;
 mod sheet;
+mod steps;
 mod story;
 mod svg;
 mod table;
 mod talk;
 mod ui;
+mod waits;
 pub mod when;
 mod why;
 
@@ -73,7 +77,7 @@ use ratatui::crossterm::terminal::{
     BeginSynchronizedUpdate, EndSynchronizedUpdate, disable_raw_mode, enable_raw_mode,
 };
 use theseus_genesis::{Event as GenesisEvent, Genesis};
-use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, TaskId};
+use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, RulePick, Seen, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
@@ -179,6 +183,11 @@ pub trait Bridge {
     /// `try again` for one that is approved and did not reach the World.
     fn decide_proposal(&mut self, _proposal: ProposalId, _answer: &str) -> Reply {
         Err("nothing decides proposals here".into())
+    }
+    /// The sovereign picked, on one card, what is to become of pages that say a rule they did not
+    /// decide (Canon.tla `HeldTo`). What comes of it is news.
+    fn settle_rules(&mut self, _picks: &[(Seen, RulePick)]) -> Reply {
+        Err("no rule is kept here".into())
     }
     /// The sovereign talks a proposed change over with Theseus. It stays open.
     fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {

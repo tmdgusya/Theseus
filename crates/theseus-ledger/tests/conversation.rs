@@ -405,6 +405,7 @@ impl Ship {
                     gate: None,
                     standing: None,
                     pick: None,
+                    word: None,
                 })
                 .is_ok()
             }
@@ -757,6 +758,7 @@ fn a_standing_order_is_the_sovereigns_and_a_dispatch_under_it_ends_with_it() {
         gate: None,
         standing: Some(order),
         pick: None,
+        word: None,
     };
     let first = ship.l.create_task(&new("first")).unwrap();
     let second = ship.l.create_task(&new("second")).unwrap();

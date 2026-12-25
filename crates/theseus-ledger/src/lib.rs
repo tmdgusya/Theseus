@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub use brief::{Agreed, Brief, Quoted, Spoken, agreed, is_own, pasted};
-pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_of};
+pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_in, changes_of};
 pub use ground::{Refusal, be_brief, patience, try_write};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
@@ -44,7 +44,7 @@ pub use images::{
 pub use mode::Start;
 pub use parts::waiting_parts;
 pub use proposals::*;
-pub use rules::{Held, Rule, held_to};
+pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
 pub use talk::CONVERSATION;
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
@@ -52,7 +52,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 18] = [
+const MIGRATIONS: [&str; 21] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -71,6 +71,9 @@ const MIGRATIONS: [&str; 18] = [
     include_str!("schema_v16.sql"),
     include_str!("schema_v17.sql"),
     include_str!("schema_v18.sql"),
+    include_str!("schema_v19.sql"),
+    include_str!("schema_v20.sql"),
+    include_str!("schema_v21.sql"),
 ];
 
 #[derive(Debug)]
@@ -114,6 +117,26 @@ pub fn content_hash(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Hash of a call's arguments, independent of object key order.
+pub fn args_hash(args: &[Value]) -> String {
+    fn canonical(v: &Value) -> Value {
+        match v {
+            Value::Object(m) => {
+                let sorted: std::collections::BTreeMap<_, _> =
+                    m.iter().map(|(k, v)| (k.clone(), canonical(v))).collect();
+                Value::Object(sorted.into_iter().collect())
+            }
+            Value::Array(a) => Value::Array(a.iter().map(canonical).collect()),
+            v => v.clone(),
+        }
+    }
+    content_hash(
+        canonical(&Value::Array(args.to_vec()))
+            .to_string()
+            .as_bytes(),
+    )
 }
 
 /// A connection to the ledger file at `path` that cannot write it, for a crate whose own tables
@@ -205,13 +228,15 @@ impl Ledger {
         }
         write_ahead(&conn)?;
         conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "foreign_keys", true)?;
+        // off until the migrations are through: one makes a table anew that others refer to
+        conn.pragma_update(None, "foreign_keys", false)?;
         let ledger = Ledger {
             conn,
             supposed: None,
         };
         // the usual case, which has nothing to write and so waits for nobody
         if found == MIGRATIONS.len() as i64 {
+            ledger.conn.pragma_update(None, "foreign_keys", true)?;
             return Ok(ledger);
         }
         // Under the write lock, so two processes opening one old ledger migrate it once.
@@ -228,6 +253,7 @@ impl Ledger {
             tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
         }
         tx.commit()?;
+        ledger.conn.pragma_update(None, "foreign_keys", true)?;
         Ok(ledger)
     }
 
@@ -246,6 +272,11 @@ impl Ledger {
             })),
             v => Err(foreign(v)),
         }
+    }
+
+    /// Its connection, for a function elsewhere that only reads.
+    pub fn reading(&self) -> &Connection {
+        &self.conn
     }
 
     /// Reads as if `budgets` were in force: those of a configuration that no work has put on
@@ -333,6 +364,14 @@ impl Ledger {
             .query_map([], |r| r.get(0).map(ExecutionId))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(ids)
+    }
+
+    /// The last execution of `role` whose script begins with `opening`.
+    pub fn begun_with(&self, role: &str, opening: &str) -> Result<Option<ExecutionId>> {
+        let sql = "SELECT max(id) FROM executions
+                   WHERE role = ?1 AND substr(code, 1, length(?2)) = ?2";
+        let id: Option<i64> = (self.conn).query_row(sql, [role, opening], |r| r.get(0))?;
+        Ok(id.map(ExecutionId))
     }
 
     /// Ends an execution. `status` must be terminal.
@@ -1200,7 +1239,7 @@ fn task_row(row: &Row) -> Result<Task> {
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
 const DISPATCH_COLUMNS: &str =
-    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick";
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick, word";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1215,6 +1254,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         at: row.get(8)?,
         standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
         pick: row.get::<_, Option<i64>>(10)?.map(PickId),
+        word: row.get(11)?,
     })
 }
 
@@ -1277,8 +1317,8 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick, word)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             d.task.0,
             d.autonomy.as_str(),
@@ -1288,7 +1328,8 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
             d.reason,
             d.gate.map(|g| g.0),
             d.standing.map(|o| o.0),
-            d.pick.map(|p| p.0)
+            d.pick.map(|p| p.0),
+            d.word
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());

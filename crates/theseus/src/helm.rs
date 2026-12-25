@@ -41,8 +41,8 @@ use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store, place};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, TalkKind,
-    TaskId, Verdict, answered_elsewhere,
+    EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, RulePick,
+    Seen, TalkKind, TaskId, Verdict, answered_elsewhere,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
@@ -98,7 +98,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/stop", "Stop the answer Theseus is giving"),
     ("/stop ", "Stop a task that is at work, such as task/4"),
-    ("/stop all", "Stop all work under way here"),
+    (
+        "/stop all",
+        "Stop all work: nothing goes on until you say so",
+    ),
     ("/resume", "Go on with work that was cut off"),
     (
         "/again ",
@@ -108,10 +111,16 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/back", "Go back to the conversation before this one"),
     ("/dispatch", "Send crews to the tasks that are ready"),
     ("/autonomy", "Show how much Theseus may do by itself"),
-    ("/autonomy ask", "Ask me before each piece of work"),
-    ("/autonomy pilot", "Ask me only about work outside a goal"),
-    ("/autonomy auto", "Send out all ready work without asking"),
-    ("/autonomy yolo", "Also start whatever Theseus offers"),
+    (
+        "/autonomy ask",
+        "You start each piece of work, parts of a plan too",
+    ),
+    (
+        "/autonomy pilot",
+        "You start work, and the parts of its plan follow",
+    ),
+    ("/autonomy auto", "As pilot, and /dispatch never asks"),
+    ("/autonomy yolo", "What Theseus offers starts by itself"),
     (
         "/dream",
         "Show whether Theseus is dreaming, and what it may spend",
@@ -1128,6 +1137,7 @@ impl Voyage {
                     Flight::Ashore => Errand::new(sender),
                 };
                 let mode = ctx.orders.autonomy.clone();
+                let halts = ctx.setup.fleet.halts();
                 let options = DispatchOptions {
                     max: ctx.orders.max,
                     autonomy: Arc::new(move || mode.level()),
@@ -1136,7 +1146,8 @@ impl Voyage {
                 };
                 let mut tally =
                     block_on(theseus_crew::dispatch(&ctx.setup, &options))?.map_err(text)?;
-                if !tally.ashore.is_empty() {
+                // unless everything was stopped meanwhile
+                if !tally.ashore.is_empty() && ctx.setup.fleet.halts() == halts {
                     ctx.keep_back(Voyage::Dispatch(errand.sender()));
                 }
                 // said when it was found
@@ -1172,18 +1183,22 @@ fn offered(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
 /// What `theseus resume` would do for `asked`, whose petition was just answered: sail on the
 /// Task of its run, or run it again if it belongs to no run. A Task the dispatcher sent out, and
 /// a gate it asked through, go back to the dispatcher: it owns them, and one owner sails a Task.
+/// An answer speaks for that Task alone, unless the dispatcher was out for whatever is ready.
 fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
+    let back = |d| {
+        let word = ledger.word_holds(&d).map_err(text)?;
+        let sender = if word { Sender::Word } else { Sender::Picks };
+        Ok(Voyage::Dispatch(sender))
+    };
     if let Some(run) = ledger.run_of(asked).map_err(text)? {
         let task = ledger.run(run).map_err(text)?.task;
-        let dispatched = !ledger.dispatches(task).map_err(text)?.is_empty();
-        return Ok(if dispatched {
-            Voyage::Dispatch(Sender::Word)
-        } else {
-            Voyage::Sail(task)
-        });
+        return match ledger.dispatches(task).map_err(text)?.pop() {
+            Some(dispatched) => back(dispatched),
+            None => Ok(Voyage::Sail(task)),
+        };
     }
-    if ledger.dispatch_by_gate(asked).map_err(text)?.is_some() {
-        return Ok(Voyage::Dispatch(Sender::Word));
+    if let Some(gate) = ledger.dispatch_by_gate(asked).map_err(text)? {
+        return back(gate);
     }
     Ok(Voyage::Rerun(asked))
 }
@@ -1500,6 +1515,18 @@ impl Bridge for Helm {
         self.heard();
         let decided = self.ctx.scribe().answer(proposal, answer)?;
         Ok(self.ctx.carry_out(decided))
+    }
+
+    fn settle_rules(&mut self, picks: &[(Seen, RulePick)]) -> Reply {
+        self.heard();
+        let ledger = self.ctx.ledger()?;
+        let ids = ledger.pick_rules(picks).map_err(text)?;
+        let mut all = ledger.rule_picks().map_err(text)?;
+        all.retain(|p| ids.contains(&p.id) && p.pick != RulePick::Leave);
+        if !all.is_empty() {
+            self.ctx.write(Writing::Pages(all), None);
+        }
+        Ok(String::new())
     }
 
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
@@ -3764,6 +3791,15 @@ mod tests {
                     return screen;
                 }
                 assert!(Instant::now() < deadline, "no {what:?} in 60s:\n{screen}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// Waits until it does not say it any more.
+        fn gone(&mut self, what: &str) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while self.screen().contains(what) {
+                assert!(Instant::now() < deadline, "{what:?} is still there");
                 thread::sleep(Duration::from_millis(20));
             }
         }

@@ -3,6 +3,7 @@
 //! the opening screen it comes from the ship. The thread is red there, where the first message
 //! is what to do next, and dim once the talk is under way.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU16;
@@ -28,6 +29,8 @@ use crate::pictures::Shown;
 use crate::sea::Standing;
 use crate::talk::{Offer, Reply, What};
 
+/// The parts a card gives a row each.
+const LISTED: usize = 5;
 /// Widest the conversation gets: longer lines are hard to read.
 const COLUMN: u16 = 88;
 /// Most rows of a long message the box shows at once.
@@ -134,7 +137,7 @@ pub(super) struct Field<'a> {
 }
 
 /// One row of the conversation: what hangs on the thread, and what was said.
-pub(super) struct Said {
+pub(crate) struct Said {
     pub knot: Span<'static>,
     line: Words,
     /// It holds the choice under the cursor.
@@ -170,7 +173,7 @@ impl Said {
         }
     }
 
-    fn line(&self) -> Line<'static> {
+    pub(super) fn line(&self) -> Line<'static> {
         match &self.line {
             Words::Line(line) => line.clone(),
             Words::Of(rows, i, style) => Line::from(span(rows[*i].clone(), *style)),
@@ -182,7 +185,7 @@ impl Said {
         }
     }
 
-    fn links(&self) -> &[Link] {
+    pub(super) fn links(&self) -> &[Link] {
         match &self.line {
             Words::Md(rows, i) => match &rows[*i] {
                 md::Row::Text(_, links) => links,
@@ -279,7 +282,7 @@ impl Wrapped {
     }
 
     /// Lets go of what the last frame did not show.
-    fn sweep(&mut self) {
+    pub(super) fn sweep(&mut self) {
         self.0.retain(|_, kept| {
             kept.retain_mut(|k| std::mem::take(&mut k.used));
             !kept.is_empty()
@@ -294,7 +297,7 @@ fn name_columns(list: &[(&str, &str)]) -> usize {
 
 /// Lets the terminal open what the `cols` cells from `(x, y)` lead to. Each cell carries the
 /// whole address, because only the cells that change are sent.
-fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
+pub(super) fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
     let mut at = x;
     while at < (x + cols).min(buf.area.right()) {
         let Some(cell) = buf.cell_mut((at, y)) else {
@@ -767,10 +770,15 @@ impl Tui {
 
     /// Draws the pictures among `rows`, the first of which is at `(x, y)`: of each, the part
     /// that is in sight.
-    fn draw_pictures(&self, buf: &mut Buffer, rows: &[Said], (x, y): (u16, u16)) {
+    pub(super) fn draw_pictures<R: Borrow<Said>>(
+        &self,
+        buf: &mut Buffer,
+        rows: &[R],
+        (x, y): (u16, u16),
+    ) {
         let mut i = 0;
         while i < rows.len() {
-            let Some((picture, skip, from)) = &rows[i].picture else {
+            let Some((picture, skip, from)) = &rows[i].borrow().picture else {
                 i += 1;
                 continue;
             };
@@ -1048,17 +1056,7 @@ impl Tui {
                     }
                     if let Some(changed) = self.changed.of(*task) {
                         out.push(bare(s));
-                        for (name, note) in &changed.files {
-                            let room = w.saturating_sub(width(note) + 2);
-                            let name = fit(name, room.max(8));
-                            let spans = vec![span(name, s.base), span(format!("  {note}"), s.dim)];
-                            out.push(Said::new(span("│", s.dim), spans));
-                        }
-                        for text in &changed.more {
-                            for row in wrap(text, w) {
-                                out.push(Said::new(span("│", s.dim), span(row, s.dim)));
-                            }
-                        }
+                        super::session::changed_brief(&mut out, changed, w, s);
                     }
                     let again = if *stopped {
                         "Start it again"
@@ -1094,6 +1092,7 @@ impl Tui {
         if let Some(p) = self.change_shown() {
             self.change_card(&mut out, p, w, s);
         }
+        self.rule_cards(&mut out, w, s);
         for t in self.left_elsewhere() {
             if let Some(task) = self.snap.task(t) {
                 self.block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
@@ -1221,7 +1220,7 @@ impl Tui {
 
     /// What its crew is told besides the title: the sovereign's words, and apart from them what
     /// Theseus added (Briefing.tla `AgreedIsTold`).
-    fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
+    pub(super) fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
         let said = brief.said.iter();
         let said = said.map(|q| match q.pasted {
             true => format!("you said (pasted): “{}”", q.words),
@@ -1245,14 +1244,23 @@ impl Tui {
             n => format!("“{}” was split up, and {n} parts wait for you", task.title),
         };
         self.block(out, span("◇", s.red), &head, s.bold, w, s);
-        for part in parts {
-            let mut line = format!("• {}", part.title);
+        let mut names = parts.iter().map(|part| {
+            let mut line = part.title.clone();
             let goal = self.snap.task(part.task).map(|t| t.serves.as_str());
             if let Some(goal) = goal.filter(|g| *g != task.serves) {
                 let goal = self.bundle.read(goal).map_or(goal, why::title);
                 line.push_str(&format!(" · for another goal: {goal}"));
             }
-            self.block(out, span("│", s.dim), &line, s.base, w, s);
+            line
+        });
+        for name in names.by_ref().take(LISTED) {
+            self.block(out, span("│", s.dim), &format!("• {name}"), s.base, w, s);
+        }
+        // its button starts them too, so they are named as well, on fewer rows
+        let more: Vec<String> = names.collect();
+        if !more.is_empty() {
+            let more = format!("• {}", more.join("; "));
+            self.block(out, span("│", s.dim), &more, s.base, w, s);
         }
         let start = match parts.len() {
             1 => "Start this part".to_owned(),
@@ -1260,6 +1268,7 @@ impl Tui {
         };
         let choices = [
             (Choice::Parts(work), start.as_str()),
+            (Choice::ShowParts(work), "Show its parts"),
             (Choice::Stop(work), "Stop it"),
         ];
         out.push(self.choice_row(&choices, s));
@@ -1275,6 +1284,7 @@ impl Tui {
     fn under_way_row(&self, task: TaskId, s: Sty) -> Said {
         let word = |c: Choice| match c {
             Choice::Continue(_) => (c, "Continue"),
+            Choice::ShowParts(_) => (c, "Show its parts"),
             _ => (c, "Stop it"),
         };
         let choices: Vec<_> = self.under_way(task).into_iter().map(word).collect();

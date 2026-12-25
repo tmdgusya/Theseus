@@ -265,7 +265,7 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let began = SystemTime::now();
+    let before = folder::Before::of(&home(call));
     let mut child = command.spawn().map_err(|e| io_error("sh", e))?;
     #[cfg(unix)]
     let guard = match Guard::over(child.id()) {
@@ -310,8 +310,8 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         #[cfg(unix)]
         call.background.left.borrow_mut().extend(guard.dismiss());
     }
-    // nobody saw what it changed: the files that changed meanwhile are named (CommandBack)
-    let look = folder::look(call.ledger, &home(call), began);
+    // nobody saw what it changed: the files that changed or went meanwhile are named (CommandBack)
+    let look = before.look(call.ledger, &home(call));
     call.ledger
         .record_look(call.execution.id, call.seq, &look)
         .map_err(ledger_error)?;
@@ -712,7 +712,10 @@ pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErr
     let checked = canon
         .check(&change)
         .map_err(|e| ScriptError::new("Rejected", e.to_string()))?;
-    if checked.way && call.author != ProposalAuthor::Captain {
+    // by the record too: a page that no longer reads as a rule is still the page of one
+    let rules = crate::keep::rules(call).map_err(|e| ScriptError::new("Rejected", e))?;
+    let way = checked.way || rules.is_some_and(|r| r.get(change.target().as_str()).is_some());
+    if way && call.author != ProposalAuthor::Captain {
         return Err(ScriptError::new(
             "Rejected",
             "how work is to be done from now on is for the person to say: only their own pick in a talk makes or drops a rule. Say in your report what you would keep",

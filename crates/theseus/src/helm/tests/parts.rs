@@ -1,7 +1,7 @@
 //! Work that its crew splits into parts, on the bridge (`spec/Parts.tla`): what one pick starts,
 //! and what is asked about, in every mode.
 
-use theseus_host::ledger::DispatchDecision;
+use theseus_host::ledger::{DispatchDecision, held};
 
 use super::crews::{status, until, until_go};
 use super::*;
@@ -184,6 +184,219 @@ fn a_pick_survives_the_process() {
     }
 }
 
+/// `parts`, each at work until the file `go` is there.
+fn long_parts(parts: &str) -> tempfile::TempDir {
+    let dir = planned(parts);
+    let reports = "report({ status: 'done', summary: 'done' });";
+    // the second turn: what a crew does that was cut off in the first
+    let crew = json!([{ "run": [until_go(dir.path())] }, { "run": [reports] }]);
+    turns(dir.path(), "crew.json", crew);
+    dir
+}
+
+fn never_sent(d: &Path, task: i64) {
+    assert_eq!(status(d, task), TaskStatus::Proposed, "task/{task}");
+    let l = ledger(d);
+    assert!(l.dispatches(TaskId(task)).unwrap().is_empty());
+    assert!(l.runs_of(TaskId(task)).unwrap().is_empty());
+}
+
+const KILL: &str = "THESEUS_BRIDGE_TO_KILL";
+
+/// A bridge in a process of its own: it plans, one of two parts is picked, and the crew of that
+/// one works until the process is killed.
+#[test]
+#[ignore = "run by the test that kills it"]
+fn a_bridge_to_kill() {
+    let Ok(at) = std::env::var(KILL) else { return };
+    let (mode, d) = at.split_once(' ').unwrap();
+    let d = Path::new(d);
+    let mut helm = offered(d, Mode::named(mode).unwrap());
+    helm.decide(TaskId(2), true, false).unwrap();
+    quiet(&helm);
+    helm.submit("/start task/3").unwrap();
+    thread::sleep(Duration::from_secs(120));
+}
+
+/// Dispatch.tla `NothingUnsaid`, `Crash`: that a crew was cut off is no word to send the others.
+#[test]
+fn a_killed_bridge_leaves_the_parts_nobody_picked() {
+    for mode in [Mode::Ask, Mode::Pilot, Mode::Auto] {
+        let dir = long_parts("{ title: 'Ask ten readers' }, { title: 'Send it to all customers' }");
+        let d = dir.path();
+        let mut bridge = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "helm::tests::parts::a_bridge_to_kill",
+            ])
+            .env(KILL, format!("{mode} {}", d.display()))
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        until("the picked part is under way", || d.join("out/3").exists());
+        bridge.kill().unwrap();
+        bridge.wait().unwrap();
+        assert!(held(&d.join("ledger.db"), &TaskId(3)).is_none());
+
+        let next = helm(d, None, mode).take_up();
+        std::fs::write(d.join("go"), "").unwrap();
+        until("the picked part is done", || {
+            status(d, 3) == TaskStatus::Done
+        });
+        quiet(&next);
+        never_sent(d, 4);
+        assert_eq!(waiting(d), [4], "{mode}");
+        assert!(ledger(d).open_petitions().unwrap().is_empty(), "{mode}");
+    }
+}
+
+/// An answer about one Task is no word to send the others, unless they had given one.
+#[test]
+fn an_answer_sends_what_it_is_about() {
+    for word in [false, true] {
+        let dir = planned(TWO);
+        let d = dir.path();
+        let ask = "await petition.ask({ question: 'Which ten?' });\nreport({ status: 'done', summary: 'done' });";
+        turns(d, "crew.json", json!([{ "run": [ask] }]));
+        let mut helm = offered(d, Mode::Pilot);
+        helm.decide(TaskId(2), true, false).unwrap();
+        quiet(&helm);
+        helm.submit("/start task/3").unwrap();
+        quiet(&helm);
+        if word {
+            helm.set_mode(Mode::Ask, "Shift+Tab").unwrap();
+            helm.submit("/dispatch").unwrap();
+            quiet(&helm);
+            assert_eq!(ledger(d).open_petitions().unwrap().len(), 2, "it asks");
+            helm.submit("/answer petition/2 approve").unwrap();
+            until("it asks which ten", || {
+                ledger(d).petition(PetitionId(3)).is_ok()
+            });
+            quiet(&helm);
+            continue;
+        }
+        helm.submit("/answer petition/1 the first ten").unwrap();
+        until("the part is done", || status(d, 3) == TaskStatus::Done);
+        quiet(&helm);
+        never_sent(d, 4);
+    }
+}
+
+/// Dispatch.tla `StopAll`, Parts.tla `StopAll`: nothing goes on until the sovereign says so, in
+/// this process, in every mode, and in the next one.
+#[test]
+fn stop_all_leaves_what_had_not_started_to_the_sovereign() {
+    let parts = "{ title: 'Ask ten readers' }, { title: 'Ask ten more' }, { title: 'Count the answers' }, { title: 'Send it' }";
+    for (promised, mode) in [(true, Mode::Pilot), (false, Mode::Ask), (false, Mode::Auto)] {
+        let dir = long_parts(parts);
+        let d = dir.path();
+        let mut helm = offered(d, mode);
+        helm.decide(TaskId(2), true, promised).unwrap();
+        if !promised {
+            quiet(&helm);
+            helm.submit("/start task/3 task/4 task/5").unwrap();
+        }
+        until("two are out", || {
+            [3, 4].iter().all(|t| d.join(format!("out/{t}")).exists())
+        });
+        assert_eq!(helm.moot("/stop all"), None);
+        let said = helm.submit("/stop all").unwrap();
+        let next = match promised {
+            true => {
+                "“Count the answers” and “Send it” had not started: they wait until you start them."
+            }
+            false => "“Count the answers” had not started: it waits until you start it.",
+        };
+        assert_eq!(
+            said,
+            format!(
+                "Stopping “Ask ten readers” and “Ask ten more”. What was done so far stays. {next}"
+            )
+        );
+        quiet(&helm);
+        assert_eq!([3, 4].map(|t| status(d, t)), [TaskStatus::Failed; 2]);
+        assert_eq!(waiting(d), [5, 6], "on their card again");
+        assert_eq!(helm.moot("/stop all").unwrap(), "no work is under way");
+
+        helm.set_mode(Mode::Ask, "Shift+Tab").unwrap();
+        helm.set_mode(Mode::Pilot, "Shift+Tab").unwrap();
+        thread::sleep(super::super::yolo::PASSING + Duration::from_millis(500));
+        quiet(&helm);
+        drop(helm);
+        let mut next = helm_as(d, None, Standing::new(Mode::Auto, None)).take_up();
+        quiet(&next);
+        for task in [5, 6] {
+            never_sent(d, task);
+        }
+
+        next.submit("/start task/5").unwrap();
+        std::fs::write(d.join("go"), "").unwrap();
+        until("it goes when they say so", || {
+            status(d, 5) == TaskStatus::Done
+        });
+        quiet(&next);
+        never_sent(d, 6);
+        assert_eq!(picked(d, 5), Some(true));
+    }
+}
+
+/// Developer finding D2: work that waits for an answer is under way too.
+#[test]
+fn stop_all_stops_the_work_that_waits_for_an_answer() {
+    let dir = planned(TWO);
+    let d = dir.path();
+    let ask = "await petition.ask({ question: 'Which ten?' });\nreport({ status: 'done', summary: 'done' });";
+    turns(d, "crew.json", json!([{ "run": [ask] }]));
+    let mut helm = offered(d, Mode::Pilot);
+    helm.decide(TaskId(2), true, false).unwrap();
+    quiet(&helm);
+    helm.submit("/start task/3").unwrap();
+    quiet(&helm);
+    assert_eq!(helm.moot("/stop all"), None);
+    let said = helm.submit("/stop all").unwrap();
+    assert_eq!(
+        said,
+        "Stopping “Ask ten readers”. What was done so far stays."
+    );
+    assert_eq!(status(d, 3), TaskStatus::Failed);
+    assert!(ledger(d).open_petitions().unwrap().is_empty());
+    let late = helm.submit("/answer petition/1 the first ten");
+    assert!(late.is_err(), "{late:?}");
+    quiet(&helm);
+    assert_eq!(ledger(d).runs_of(TaskId(3)).unwrap().len(), 1);
+    never_sent(d, 4);
+}
+
+/// The word given with `/dispatch` ends with it, also for what it had asked about.
+#[test]
+fn stop_all_ends_the_word_to_send_what_is_ready() {
+    for stop in [false, true] {
+        let dir = planned("{ title: 'Ask ten readers' }, { title: 'Count the answers' }");
+        let d = dir.path();
+        let split = "const a = await thread.propose({ title: 'Ask ten readers', role: 'crew' });\nawait thread.propose({ title: 'Count the answers', role: 'crew', after: [a] });\nreport({ status: 'done', summary: 'planned' });";
+        turns(d, "plan.json", json!([{ "run": [split] }]));
+        let mut helm = offered(d, Mode::Ask);
+        helm.decide(TaskId(2), true, false).unwrap();
+        quiet(&helm);
+        helm.submit("/dispatch").unwrap();
+        quiet(&helm);
+        assert_eq!(ledger(d).open_petitions().unwrap().len(), 1);
+        if stop {
+            helm.submit("/stop all").unwrap();
+        }
+        // a yes is their word for the one it is about
+        helm.submit("/answer petition/1 approve").unwrap();
+        until("the first is done", || status(d, 3) == TaskStatus::Done);
+        quiet(&helm);
+        let asked = ledger(d).petition(PetitionId(2)).is_ok();
+        assert_eq!(asked, !stop, "the second is asked about only by the word");
+        if stop {
+            never_sent(d, 4);
+        }
+    }
+}
+
 /// Dispatch.tla `NoStartAfterStop`.
 #[test]
 fn stopping_the_work_ends_the_parts_that_wait() {
@@ -268,4 +481,50 @@ fn starting_what_is_not_there_says_so_and_creates_no_ledger() {
     let mut helm = offered(d, Mode::Pilot);
     let none = helm.submit("/start task/9").unwrap_err();
     assert!(none.contains("task/9"), "{none}");
+}
+
+/// Asked in the talk what a part waits for, an answer has what the screen says.
+#[test]
+fn an_answer_is_told_what_each_part_waits_for() {
+    let dir = planned(TWO);
+    let d = dir.path();
+    turns(
+        d,
+        "voice.json",
+        json!([
+            { "run": ["await thread.propose({ title: 'Plan the survey', role: 'navigator' });"] },
+            { "text": "I would plan it first." },
+            { "text": "One is under way." }
+        ]),
+    );
+    let split = "const part = (p: any) => thread.propose({ role: 'crew', ...p });
+const read = await part({ title: 'Read the messages' });
+await part({ title: 'Sort them', after: [read] });
+await part({ title: 'Send it', serves: 'goals/epoch.md' });
+report({ status: 'done', summary: 'planned' });";
+    turns(d, "plan.json", json!([{ "run": [split] }]));
+    turns(d, "crew.json", json!([{ "run": [until_go(d)] }]));
+    let mut helm = offered(d, Mode::Pilot);
+    helm.decide(TaskId(2), true, true).unwrap();
+    until("the first is under way", || {
+        held(&d.join("ledger.db"), &TaskId(3)).is_some()
+    });
+    helm.submit("what are they waiting for?").unwrap();
+    let l = ledger(d);
+    until("the answer began", || {
+        l.runs_of(TaskId(1)).unwrap().len() == 2
+    });
+    until("it is given", || helm.speaking().is_none());
+    let run = l.runs_of(TaskId(1)).unwrap().pop().unwrap().id;
+    let told = l.session(run).unwrap()[0].body.to_string();
+    for line in [
+        r#"task/3 \"Read the messages\" is being worked on"#,
+        r#"task/4 \"Sort them\" is a part of task/2, which starts what it plans, unless the mode is ask, after \"Read the messages\""#,
+        r#"task/5 \"Send it\" is a part of task/2 and waits for the sovereign"#,
+    ] {
+        assert!(told.contains(line), "{line}\n{told}");
+    }
+    std::fs::write(d.join("go"), "").unwrap();
+    until("both are done", || status(d, 4) == TaskStatus::Done);
+    quiet(&helm);
 }

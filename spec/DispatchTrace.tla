@@ -15,7 +15,8 @@
 (*                                                                         *)
 (* Each event is the Dispatch action of its name: TaskDecided (Answer when *)
 (* the Task was asked), CrewStart, RunStart, RunEnd (the loop's AgentEnd), *)
-(* CrewEnd, TaskSettled, Stop (`theseus stop`), Crash. It must find the    *)
+(* CrewEnd, TaskSettled, Stop (`theseus stop`), Crash, Word (`theseus      *)
+(* dispatch` typed again after one). It must find the                      *)
 (* action enabled and leave what it reports: the decision, how the run     *)
 (* ended, the status. A retry must retry the Task's latest run. A crew's   *)
 (* count of crews at sea must be within the cap; it is taken before its    *)
@@ -80,6 +81,7 @@ Traces == <<
     [ev |-> "RunStart", task |-> 2, s |-> "", n |-> 2, r |-> 0],
     [ev |-> "RunStart", task |-> 3, s |-> "", n |-> 3, r |-> 0],
     [ev |-> "Crash", task |-> 0, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "Word", task |-> 0, s |-> "", n |-> 0, r |-> 0],
     [ev |-> "CrewStart", task |-> 2, s |-> "", n |-> 1, r |-> 0],
     [ev |-> "CrewStart", task |-> 3, s |-> "", n |-> 2, r |-> 0],
     [ev |-> "RunEnd", task |-> 2, s |-> "done", n |-> 2, r |-> 0],
@@ -92,43 +94,45 @@ Traces == <<
     [ev |-> "CrewEnd", task |-> 3, s |-> "", n |-> 1, r |-> 0],
     [ev |-> "TaskSettled", task |-> 3, s |-> "done", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 4, s |-> "dispatched", n |-> 0, r |-> 0],
-    [ev |-> "RunEnd", task |-> 5, s |-> "done", n |-> 4, r |-> 0],
     [ev |-> "CrewStart", task |-> 4, s |-> "", n |-> 2, r |-> 0],
-    [ev |-> "CrewEnd", task |-> 5, s |-> "", n |-> 1, r |-> 0],
-    [ev |-> "TaskSettled", task |-> 5, s |-> "done", n |-> 0, r |-> 0],
     [ev |-> "RunStart", task |-> 4, s |-> "", n |-> 5, r |-> 0],
     [ev |-> "RunEnd", task |-> 4, s |-> "done", n |-> 5, r |-> 0],
-    [ev |-> "CrewEnd", task |-> 4, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "CrewEnd", task |-> 4, s |-> "", n |-> 1, r |-> 0],
     [ev |-> "TaskSettled", task |-> 4, s |-> "done", n |-> 0, r |-> 0],
+    [ev |-> "RunEnd", task |-> 5, s |-> "done", n |-> 4, r |-> 0],
+    [ev |-> "CrewEnd", task |-> 5, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "TaskSettled", task |-> 5, s |-> "done", n |-> 0, r |-> 0],
     [ev |-> "TaskSettled", task |-> 1, s |-> "done", n |-> 0, r |-> 0],
     [ev |-> "Exit", task |-> 0, s |-> "", n |-> 0, r |-> 0]
   >>,
   <<
     [ev |-> "TaskDecided", task |-> 2, s |-> "dispatched", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 3, s |-> "dispatched", n |-> 0, r |-> 0],
-    [ev |-> "CrewStart", task |-> 3, s |-> "", n |-> 1, r |-> 0],
-    [ev |-> "CrewStart", task |-> 2, s |-> "", n |-> 2, r |-> 0],
+    [ev |-> "CrewStart", task |-> 2, s |-> "", n |-> 1, r |-> 0],
+    [ev |-> "CrewStart", task |-> 3, s |-> "", n |-> 2, r |-> 0],
     [ev |-> "RunStart", task |-> 2, s |-> "", n |-> 2, r |-> 0],
     [ev |-> "RunStart", task |-> 3, s |-> "", n |-> 3, r |-> 0],
-    [ev |-> "RunEnd", task |-> 2, s |-> "error", n |-> 2, r |-> 0],
     [ev |-> "RunEnd", task |-> 3, s |-> "error", n |-> 3, r |-> 0],
-    [ev |-> "RunStart", task |-> 2, s |-> "", n |-> 4, r |-> 2],
-    [ev |-> "RunStart", task |-> 3, s |-> "", n |-> 5, r |-> 3],
-    [ev |-> "RunEnd", task |-> 3, s |-> "error", n |-> 5, r |-> 0],
-    [ev |-> "RunEnd", task |-> 2, s |-> "done", n |-> 4, r |-> 0],
-    [ev |-> "CrewEnd", task |-> 2, s |-> "", n |-> 1, r |-> 0],
-    [ev |-> "TaskSettled", task |-> 2, s |-> "done", n |-> 0, r |-> 0],
-    [ev |-> "CrewEnd", task |-> 3, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "RunEnd", task |-> 2, s |-> "error", n |-> 2, r |-> 0],
+    [ev |-> "RunStart", task |-> 3, s |-> "", n |-> 4, r |-> 3],
+    [ev |-> "RunStart", task |-> 2, s |-> "", n |-> 5, r |-> 2],
+    [ev |-> "RunEnd", task |-> 3, s |-> "error", n |-> 4, r |-> 0],
+    [ev |-> "CrewEnd", task |-> 3, s |-> "", n |-> 1, r |-> 0],
     [ev |-> "TaskSettled", task |-> 3, s |-> "failed", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 4, s |-> "held", n |-> 0, r |-> 0],
+    [ev |-> "RunEnd", task |-> 2, s |-> "done", n |-> 5, r |-> 0],
+    [ev |-> "CrewEnd", task |-> 2, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "TaskSettled", task |-> 2, s |-> "done", n |-> 0, r |-> 0],
     [ev |-> "TaskSettled", task |-> 1, s |-> "blocked", n |-> 0, r |-> 0],
     [ev |-> "Exit", task |-> 0, s |-> "", n |-> 0, r |-> 0]
   >>,
   <<
     [ev |-> "TaskDecided", task |-> 2, s |-> "asked", n |-> 0, r |-> 0],
     [ev |-> "Crash", task |-> 0, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "Word", task |-> 0, s |-> "", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 3, s |-> "asked", n |-> 0, r |-> 0],
     [ev |-> "Exit", task |-> 0, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "Word", task |-> 0, s |-> "", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 2, s |-> "dispatched", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 3, s |-> "declined", n |-> 0, r |-> 0],
     [ev |-> "CrewStart", task |-> 2, s |-> "", n |-> 1, r |-> 0],
@@ -138,6 +142,7 @@ Traces == <<
     [ev |-> "TaskSettled", task |-> 2, s |-> "done", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 4, s |-> "asked", n |-> 0, r |-> 0],
     [ev |-> "Exit", task |-> 0, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "Word", task |-> 0, s |-> "", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 4, s |-> "dispatched", n |-> 0, r |-> 0],
     [ev |-> "CrewStart", task |-> 4, s |-> "", n |-> 1, r |-> 0],
     [ev |-> "RunStart", task |-> 4, s |-> "", n |-> 3, r |-> 0],
@@ -151,14 +156,15 @@ Traces == <<
     [ev |-> "TaskDecided", task |-> 2, s |-> "dispatched", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 3, s |-> "dispatched", n |-> 0, r |-> 0],
     [ev |-> "Crash", task |-> 0, s |-> "", n |-> 0, r |-> 0],
+    [ev |-> "Word", task |-> 0, s |-> "", n |-> 0, r |-> 0],
     [ev |-> "CrewStart", task |-> 2, s |-> "", n |-> 1, r |-> 0],
     [ev |-> "CrewStart", task |-> 3, s |-> "", n |-> 2, r |-> 0],
     [ev |-> "RunStart", task |-> 3, s |-> "", n |-> 2, r |-> 0],
     [ev |-> "RunStart", task |-> 2, s |-> "", n |-> 3, r |-> 0],
     [ev |-> "RunEnd", task |-> 2, s |-> "done", n |-> 3, r |-> 0],
+    [ev |-> "RunEnd", task |-> 3, s |-> "done", n |-> 2, r |-> 0],
     [ev |-> "CrewEnd", task |-> 2, s |-> "", n |-> 1, r |-> 0],
     [ev |-> "TaskSettled", task |-> 2, s |-> "done", n |-> 0, r |-> 0],
-    [ev |-> "RunEnd", task |-> 3, s |-> "done", n |-> 2, r |-> 0],
     [ev |-> "CrewEnd", task |-> 3, s |-> "", n |-> 0, r |-> 0],
     [ev |-> "TaskSettled", task |-> 3, s |-> "done", n |-> 0, r |-> 0],
     [ev |-> "TaskSettled", task |-> 1, s |-> "done", n |-> 0, r |-> 0],
@@ -200,6 +206,7 @@ Traces == <<
     [ev |-> "Stop", task |-> 2, s |-> "", n |-> 0, r |-> 0],
     [ev |-> "RunEnd", task |-> 2, s |-> "stopped", n |-> 2, r |-> 0],
     [ev |-> "TaskSettled", task |-> 2, s |-> "failed", n |-> 0, r |-> 0],
+    [ev |-> "Word", task |-> 0, s |-> "", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 3, s |-> "dispatched", n |-> 0, r |-> 0],
     [ev |-> "TaskDecided", task |-> 4, s |-> "held", n |-> 0, r |-> 0],
     [ev |-> "CrewStart", task |-> 3, s |-> "", n |-> 1, r |-> 0],
@@ -214,20 +221,21 @@ Traces == <<
 \* END TRACES
 
 VARIABLES status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level, under,
-          changes, word, plans, named,
+          changes, word, order, heard, plans, named, picked, halts, said,
           t,     \* which trace
           l,     \* the position of its next event
           last   \* [Children -> the latest run of each Task, 0 before its first]
 
 dvars == <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level, under,
-           changes, word, plans, named>>
+           changes, word, order, heard, plans, named, picked, halts, said>>
 
 \* Dispatch with one trace's constants. `theseus dispatch` keeps the level it was
-\* given. Whoever types it gives the word. It picks no parts: that is the bridge's.
+\* given. Whoever types it gives the word (Word, where a crash took the last one away). It picks no
+\* parts and stops not everything at once: that is the bridge's.
 D(p) == INSTANCE Dispatch WITH P <- p.parent, Children <- p.children, Deps <- p.deps,
           Max <- p.max, Chain <- p.chain, Autonomy <- p.autonomy, InVoyage <- p.voyage,
           MaxCrashes <- p.crashes, MaxChanges <- 0, MaxStops <- Cardinality(p.children),
-          Orders <- FALSE, Plans <- {FALSE}, SameGoal <- {}, Cards <- FALSE
+          Orders <- FALSE, Plans <- {FALSE}, SameGoal <- {}, Cards <- FALSE, MaxHalts <- 0
 
 \* A dispatch process returns with every crew back, every Task decided that can be, every
 \* dispatched one worked through and every status settled: what is left waits on the sovereign.
@@ -257,6 +265,9 @@ Step(p, e) ==
          D(p)!CrewEnd(e.task) /\ e.n \in 0..(p.max - 1) /\ UNCHANGED last
     [] e.ev = "TaskSettled" ->
          D(p)!TaskSettled(e.task) /\ status'[e.task] = e.s /\ UNCHANGED last
+    [] e.ev = "Word" ->
+         /\ IF word THEN UNCHANGED dvars ELSE D(p)!Word
+         /\ UNCHANGED last
     [] e.ev = "Crash" ->
          /\ IF sent = {} THEN UNCHANGED dvars ELSE D(p)!Crash
          /\ UNCHANGED last

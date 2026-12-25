@@ -75,6 +75,11 @@ impl Git {
         }
     }
 
+    /// The branch that a commit goes to now.
+    pub fn branch(&self) -> Option<String> {
+        self.history.head()?.branch().map(str::to_owned)
+    }
+
     /// The World is in a git repository.
     pub fn kept(&self) -> bool {
         self.history.head().is_some()

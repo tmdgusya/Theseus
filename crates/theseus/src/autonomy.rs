@@ -225,10 +225,12 @@ fn name() -> String {
 /// What a mode does, in a line.
 fn means(mode: Mode) -> &'static str {
     match mode {
-        Mode::Ask => "I ask you before each piece of work goes to a crew",
-        Mode::Pilot => "work under a goal you set goes out, and I ask about the rest",
-        Mode::Auto => "all ready work goes out without asking",
-        Mode::Yolo => "as in auto all ready work goes out, and what I offer starts by itself",
+        Mode::Ask => "every piece of work waits until you start it, the parts of a plan too",
+        Mode::Pilot => {
+            "you start what I offer; the parts of its plan for the same goal follow by themselves"
+        }
+        Mode::Auto => "as in pilot, and /dispatch sends out all ready work without a question",
+        Mode::Yolo => "what I offer starts by itself, and so does all other ready work",
     }
 }
 

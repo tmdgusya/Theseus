@@ -229,6 +229,9 @@ struct Dispatcher<'a> {
     /// The level the decision being made is made under.
     autonomy: Autonomy,
     errand: Errand,
+    /// How often everything had been stopped when this dispatcher set out: a word from before the
+    /// last time sends nobody.
+    stops: i64,
     crew: Crew,
     canon: Rc<Canon>,
     world: PathBuf,
@@ -266,7 +269,12 @@ pub(crate) fn plan_for(
     task: &Task,
     model: Option<&str>,
 ) -> Result<Plan, Failure> {
-    let d = Dispatcher::open(setup, world, fixed(Autonomy::L1), Errand::new(Sender::Word))?;
+    let d = Dispatcher::open(
+        setup,
+        world,
+        fixed(Autonomy::L1),
+        Errand::new(Sender::Picks),
+    )?;
     let role = task.role.clone().unwrap_or_else(|| DEFAULT_ROLE.into());
     if let Some(spec) = model {
         let spec = canonical_spec(spec, Path::new(".")).map_err(Failure)?;
@@ -298,7 +306,7 @@ pub(crate) fn dispatched_plan(setup: &Setup, task: TaskId) -> Result<Option<Plan
         setup,
         Path::new(&world),
         fixed(Autonomy::L1),
-        Errand::new(Sender::Word),
+        Errand::new(Sender::Picks),
     )?;
     let Some(decided) = d.last_decision(task)? else {
         return Ok(None);
@@ -411,7 +419,7 @@ pub(crate) fn decline_parts(
     autonomy: Autonomy,
     task: TaskId,
 ) -> Result<Vec<TaskId>, Failure> {
-    let mut d = Dispatcher::open(setup, world, fixed(autonomy), Errand::new(Sender::Word))?;
+    let mut d = Dispatcher::open(setup, world, fixed(autonomy), Errand::new(Sender::Picks))?;
     let mut above = vec![task];
     while let Some(parent) = above.pop() {
         for t in d.ledger.children(parent).map_err(fail)? {
@@ -437,15 +445,17 @@ pub(crate) fn decline_parts(
 impl<'a> Dispatcher<'a> {
     fn open(setup: &'a Setup, world: &Path, level: Level, errand: Errand) -> Result<Self, Failure> {
         let canon = Rc::new(open_world(world)?);
+        let ledger = Ledger::open(&setup.db).map_err(fail)?;
         Ok(Dispatcher {
             setup,
             autonomy: level(),
             level,
             errand,
+            stops: ledger.last_all_stop().map_err(fail)?,
             crew: Crew::load(Some(canon.bundle())),
             canon,
             world: world.to_path_buf(),
-            ledger: Ledger::open(&setup.db).map_err(fail)?,
+            ledger,
             tally: Tally::default(),
             left_be: BTreeSet::new(),
             max: 1,
@@ -538,8 +548,11 @@ impl<'a> Dispatcher<'a> {
                         let gate = d.gate.ok_or_else(|| {
                             Failure(format!("{}: an asked decision without a gate", t.id))
                         })?;
-                        let decided = self.answered(&t, &d.role, &d.rule, gate);
-                        self.unless_stopped(&t, decided)?
+                        match self.answered(&t, &d.role, &d.rule, gate) {
+                            // everything was stopped while this was being decided
+                            Err(_) if self.lapsed()? => None,
+                            decided => self.unless_stopped(&t, decided)?,
+                        }
                     }
                     Some(_) => None,
                     None if !self.may_decide(&t)? => None,
@@ -648,11 +661,13 @@ impl<'a> Dispatcher<'a> {
         Ok(None)
     }
 
-    /// This dispatcher was sent under a standing order that is over.
+    /// This dispatcher was sent under a standing order that is over, or by a word from before the
+    /// sovereign stopped everything, in whatever process.
     fn lapsed(&self) -> Result<bool, Failure> {
         match self.errand.sender() {
             Sender::Order(order) => Ok(!self.ledger.in_force(order).map_err(fail)?),
-            Sender::Word | Sender::Picks => Ok(false),
+            Sender::Word => Ok(self.ledger.last_all_stop().map_err(fail)? != self.stops),
+            Sender::Picks => Ok(false),
         }
     }
 
@@ -664,8 +679,7 @@ impl<'a> Dispatcher<'a> {
     /// `Dispatch.tla` `MayDecide`.
     fn may_decide(&self, t: &Task) -> Result<bool, Failure> {
         let sent = match self.errand.sender() {
-            Sender::Word => true,
-            Sender::Order(_) => !self.lapsed()?,
+            Sender::Word | Sender::Order(_) => !self.lapsed()?,
             Sender::Picks => false,
         };
         Ok(sent || self.picked(t)?.is_some())
@@ -857,6 +871,7 @@ impl<'a> Dispatcher<'a> {
                 _ => None,
             },
             pick: None,
+            word: (self.errand.sender() == Sender::Word).then_some(self.stops),
         }
     }
 

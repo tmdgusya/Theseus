@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use theseus_ai::AssistantMessage;
-use theseus_host::canon::{ALL_WORK, Bundle, Change, Concept, Way, diff, diff_text, tally};
+use theseus_genesis::{Rules, Stands};
+use theseus_host::canon::{ALL_WORK, Bundle, Change, Way, diff, diff_text, tally};
 use theseus_host::ledger::{
-    self, ActOffer, Attachment, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId,
-    Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus,
-    held,
+    self, ActOffer, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger, MessageId,
+    ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
+    TaskStatus, held,
 };
 use theseus_loop::Exit;
 use theseus_pictures::LATER;
@@ -104,7 +105,7 @@ journaled. You may call only the host functions declared below.
   something is kept or remembered only when a note says so.
 - The notes and these instructions name things in the ship's own words. With the sovereign use \
   everyday ones: the project, a goal, a task, what waits for them, the reason, the logbook, and the \
-  views Goals, Work, History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
+  views Work (the goals, and the work on each), History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
   or an id like task/4, unless they said it first.
 - A picture they send stands in their message after its tag, like [Image 1: error.png]. The crew \
   of a Task you offer is given the latest pictures you were shown; still put in the Task what \
@@ -739,9 +740,16 @@ fn changed(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
         out.push_str(&format!("; files it wrote: {named}"));
     }
     let look = &changes.meanwhile;
-    if !look.files.is_empty() {
-        let named = look.files.iter().take(FILES).map(|n| short(n, 80));
-        let named = list(named.collect(), look.files.len() + look.more);
+    if !look.is_empty() {
+        let named = look.named().take(FILES).map(|(name, gone)| {
+            let name = short(name, 80);
+            if gone {
+                format!("{name} (deleted)")
+            } else {
+                name
+            }
+        });
+        let named = list(named.collect(), look.count());
         out.push_str(&format!(
             "; changed while its commands ran, by whom nobody saw: {named}"
         ));
@@ -801,7 +809,10 @@ pub(crate) fn brief(
     news.extend(decided.iter().map(|o| decision(&setup.db, o)));
     let mut out = String::new();
     list(&mut out, SINCE, &news, 12);
-    let mut now: Vec<String> = world.map(rules).unwrap_or_default();
+    let mut now = match world {
+        Some(world) => rules(ledger, world)?,
+        None => Vec::new(),
+    };
     let most = 30 + now.len();
     match (world, place) {
         (None, Some(place)) => {
@@ -919,16 +930,37 @@ fn offers(p: &Petition) -> String {
     }
 }
 
-/// The rules they keep, whole, a line each.
-fn rules(world: &Bundle) -> Vec<String> {
-    let line = |(page, way): (&Concept, &Way)| {
-        let when = match way.for_all_work() {
-            true => format!("for {ALL_WORK}"),
-            false => format!("when {}", way.when),
-        };
-        format!("rule {}, {when}: {}", page.id, way.line())
+/// The rules they keep, whole, a line each, and what the pages say otherwise. A card of the bridge
+/// asks them about that.
+fn rules(ledger: &Ledger, world: &Bundle) -> Result<Vec<String>, Failure> {
+    let when = |way: &Way| match way.for_all_work() {
+        true => format!("for {ALL_WORK}"),
+        false => format!("when {}", way.when),
     };
-    world.ways().into_iter().map(line).collect()
+    let rules = Rules::read(ledger.reading(), world).map_err(fail)?;
+    let mut lines = Vec::new();
+    for h in &rules.held {
+        lines.push(format!("rule {}, {}: {}", h.id, when(&h.way), h.way.line()));
+        let page = match &h.page {
+            Stands::AsDecided => continue,
+            Stands::Gone => "is gone".to_owned(),
+            Stands::Otherwise(None) => "was changed by somebody".to_owned(),
+            Stands::Otherwise(Some(w)) => format!("was changed by somebody to say {}", w.line()),
+        };
+        lines.push(format!(
+            "the page {} {page}. The rule holds as they picked it, and a card on the bridge asks them what to do",
+            h.id
+        ));
+    }
+    lines.extend(rules.loose.iter().map(|l| {
+        format!(
+            "the page {} has a rule that they did not pick here, so no work is held to it: {}, {}. A card on the bridge asks them whether it is to hold",
+            l.id,
+            when(&l.way),
+            l.way.line()
+        )
+    }));
+    Ok(lines)
 }
 
 /// Where the ship stands: what waits for the sovereign, what is at sea, what lately ended, the
@@ -998,7 +1030,25 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
             None => false,
         };
         let part = parts.iter().find(|p| p.task == t.id);
+        let mut after = Vec::new();
+        for before in &t.after {
+            let before = ledger.task(*before).map_err(fail)?;
+            if !finished(before.status) {
+                after.push(format!("\"{}\"", before.title));
+            }
+        }
+        let after = match after.is_empty() {
+            true => String::new(),
+            false => format!(", after {}", after.join(" and ")),
+        };
+        let picked = || ledger.pick_for(t.id, Autonomy::L0).map_err(fail);
+        let planned = || -> Result<bool, Failure> {
+            let runs = t.parent.map(|p| ledger.runs_of(p)).transpose();
+            let runs = runs.map_err(fail)?.unwrap_or_default();
+            Ok(runs.last().is_some_and(|r| r.status == RunStatus::Running))
+        };
         let how = match part {
+            _ if held.contains(&t.id) => "waits for the sovereign's answer".to_owned(),
             _ if offered => {
                 "was offered in a conversation and waits for the sovereign to start it".to_owned()
             }
@@ -1010,9 +1060,13 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
                 "is a part of {} and waits for the sovereign, on the card of that work's parts just above their box",
                 p.work
             ),
+            None if picked()?.is_some() => {
+                "was started by the sovereign, and goes when a crew is free".into()
+            }
+            None if planned()? => "is a part of work that is still being planned".into(),
             None => "is ready; it goes when crews are sent".into(),
         };
-        out.push(format!("{} \"{}\" {how}", t.id, t.title));
+        out.push(format!("{} \"{}\" {how}{after}", t.id, t.title));
     }
     let mut ended = Vec::new();
     for status in [

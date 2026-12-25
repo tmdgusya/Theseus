@@ -89,7 +89,7 @@ pub struct Offer {
     pub status: TaskStatus,
     /// The sovereign said not yet, and has not started it since.
     pub put_off: bool,
-    /// Scripts its crew has run to their end.
+    /// Scripts of its crew that did what they were to do; not those that failed or were cut off.
     pub steps: usize,
     /// One more has begun and not ended.
     pub under_way: bool,
@@ -565,7 +565,7 @@ fn reply(conn: &Connection, first: i64) -> rusqlite::Result<Reply> {
     })
 }
 
-fn assistant_text(message: &Value) -> String {
+pub(crate) fn assistant_text(message: &Value) -> String {
     if message["role"] != "assistant" {
         return String::new();
     }
@@ -579,7 +579,7 @@ fn assistant_text(message: &Value) -> String {
 }
 
 /// Why a run ended without what was asked of it, in words.
-fn failure(stop: &Value) -> Option<String> {
+pub(crate) fn failure(stop: &Value) -> Option<String> {
     match stop["reason"].as_str()? {
         "error" => {
             let e = &stop["error"];
@@ -602,7 +602,7 @@ const OFFER: &str = "t.id, t.title, t.serves, t.role, t.status,
     EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
     (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id
      JOIN executions e ON e.id = c.execution_id
-     WHERE r.task_id = t.id AND e.status NOT IN ('running', 'parked')),
+     WHERE r.task_id = t.id AND e.status = 'done'),
     EXISTS (SELECT 1 FROM run_calls c JOIN runs r ON r.id = c.run_id
      JOIN executions e ON e.id = c.execution_id
      WHERE r.task_id = t.id AND e.status = 'running'),
