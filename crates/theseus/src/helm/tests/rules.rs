@@ -44,6 +44,8 @@ fn a_world_in_a_repository_of_its_own_says_that_a_pick_can_be_undone() {
     let d = dir.path();
     let own = d.join("world");
     git(&own, &["init", "--quiet", "--initial-branch=main"]);
+    git(&own, &["config", "user.name", "Tester"]);
+    git(&own, &["config", "user.email", "tester@example.invalid"]);
     git(&own, &["add", "."]);
     git(&own, &["commit", "--quiet", "-m", "the World"]);
     let mut helm = helm(d, None, Mode::Ask);
