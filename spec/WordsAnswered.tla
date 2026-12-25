@@ -2,14 +2,15 @@
 (***************************************************************************)
 (* Words.tla over time: whoever says something to work under way gets an   *)
 (* answer in the end, from its crew or from Theseus. It holds as long as   *)
-(* crews go on and the sovereign answers what they are asked. One Task, as *)
-(* parts and new tries change nothing about it.                            *)
+(* crews go on, no step asks one question after the other for ever, and    *)
+(* the sovereign answers what they are asked. One Task, as parts and new   *)
+(* tries change nothing about it.                                          *)
 (***************************************************************************)
 EXTENDS Words
 
 Fairness ==
     /\ \A t \in Tasks : WF_vars(Write(t)) /\ WF_vars(Begin(t)) /\ WF_vars(Settle(t))
-    /\ \A r \in 1..MaxRuns : WF_vars(r \in R /\ (Works(r) \/ Pick(r)))
+    /\ \A r \in 1..MaxRuns : WF_vars(r \in R /\ Pick(r)) /\ SF_vars(r \in R /\ Works(r))
 
 FairSpec == Spec /\ Fairness
 
