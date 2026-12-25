@@ -368,8 +368,8 @@ impl Scribe<'_> {
 
     /// Makes room on the page `id` for what the sovereign picked about it: what somebody wrote there
     /// and did not commit goes, and the page of a rule they keep reads again as they decided it. The
-    /// change that follows is then made to a page that git has.
-    fn clear(&self, id: &str) -> Result<(), String> {
+    /// change that follows is then made to a page that git has. `true`: that took a commit.
+    fn clear(&self, id: &str) -> Result<bool, String> {
         let mut canon = Canon::open(self.world).map_err(text)?;
         let _pen = canon.pen(self.patience).map_err(text)?;
         let page = ConceptId::new(id).map_err(text)?;
@@ -385,11 +385,11 @@ impl Scribe<'_> {
         }
         let rules = self.rules()?;
         let Some(rule) = rules.get(id).filter(|r| r.page != Stands::AsDecided) else {
-            return Ok(());
+            return Ok(false);
         };
         let record = rule.decided.to_string();
         let done = canon.put_right(&page, &rule.text, &rule.at, &record);
-        done.map(|_| ()).map_err(text)
+        done.map(|_| true).map_err(text)
     }
 
     /// Carries out what the sovereign picked about a page that says something else than they decided,
@@ -412,11 +412,13 @@ impl Scribe<'_> {
         match &picked.pick {
             RulePick::Leave => Ok(String::new()),
             RulePick::Restore => {
-                self.clear(id)?;
-                let canon = Canon::open(self.world).map_err(text)?;
+                // what nobody had committed only goes away
+                let to = match self.clear(id)? {
+                    true => committed_to(&Canon::open(self.world).map_err(text)?),
+                    false => String::new(),
+                };
                 Ok(format!(
-                    "The page reads again as you decided it{}. The rule held all along",
-                    committed_to(&canon)
+                    "The page reads as you decided it again{to}. The rule held all along"
                 ))
             }
             RulePick::Drop => self.forget(id),

@@ -858,6 +858,7 @@ impl Tui {
     /// Takes what git's threads have read.
     fn hear_git(&mut self) {
         let (news, pages) = self.git.heard();
+        self.git.ask();
         self.dirty |= news || !pages.is_empty();
         for read in pages {
             self.page_read(read);

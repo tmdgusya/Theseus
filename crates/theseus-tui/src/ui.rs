@@ -953,7 +953,7 @@ impl Tui {
                 Item::Entry(i) => i,
                 Item::Change(k) => {
                     let at = selected.then_some(cursor);
-                    let change = sheet::change_rows(&self.bundle, &self.git.changes[k], at, w, s);
+                    let change = sheet::change_rows(&self.git.changes[k], at, w, s);
                     rows.extend(change.into_iter().map(|l| (l, Some(item))));
                     continue;
                 }

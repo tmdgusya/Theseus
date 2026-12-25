@@ -106,6 +106,8 @@ pub struct Offer {
     pub brief: Brief,
     /// The pictures its crew is shown, and those it is not, a line each.
     pub pictures: Vec<String>,
+    /// Where the World stood when its crew was last told what it is for.
+    pub told_at: Option<String>,
 }
 
 impl Conversation {
@@ -656,6 +658,7 @@ fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
         said: None,
         brief: Brief::default(),
         pictures: Vec::new(),
+        told_at: None,
     })
 }
 
@@ -675,6 +678,8 @@ fn works(conn: &Connection, with: &str, which: &str, of: i64) -> rusqlite::Resul
             work.replaced = replaced(conn, work.task)?;
         }
         work.pictures = pictures_with(conn, work.task);
+        let held = theseus_ledger::held_to(conn, work.task).ok().flatten();
+        work.told_at = held.and_then(|h| h.commit);
         work.brief = agreed(conn, work.task).map(|a| a.brief).unwrap_or_default();
         if work.status == TaskStatus::Active {
             work.said = report(conn, work.task.0)?;

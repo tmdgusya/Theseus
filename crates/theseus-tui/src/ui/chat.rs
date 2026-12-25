@@ -1118,10 +1118,7 @@ impl Tui {
             _ => span("◆", s.dim),
         };
         self.block(out, knot, &o.title, s.bold, w, s);
-        let goal = self
-            .bundle
-            .read(&o.serves)
-            .map_or(o.serves.as_str(), why::title);
+        let goal = self.called_at(&o.serves, o.told_at.as_deref());
         let mut about = format!("serves {goal}");
         if let Some(role) = &o.role {
             about.push_str(&format!(" · for the {role}"));

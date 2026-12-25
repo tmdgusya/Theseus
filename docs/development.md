@@ -103,7 +103,7 @@ The design documents live in [`world/`](../world/index.md). The directory is an 
 
 ## Key decisions
 
-- **Canon = OKF bundle + git.** Markdown that people and agents read together is the source of truth. The git history is the record of the ship's plank replacements.
+- **Canon = OKF bundle + git.** Markdown that people and agents read together is the source of truth. The git history is the record of the ship's plank replacements. What is told of the past takes its names from there too (`History::name` and `History::world` in `theseus-canon`), never from the page as it reads today.
 - **Ledger = SQLite.** Fast-changing Task, run, journal and spend state stays out of the Canon. It also has what the user decided about a page. A rule holds by that record and not by what its page says (`Rules` in `theseus-genesis`), because whoever can write a file can write a signature too.
 - **Index = derived data.** Graph edges, full-text search and embeddings can be rebuilt from the Canon at any time. Not built yet.
 - **The formal spec is the foundation.** Core protocols are written in TLA+ first, checked with TLC, then implemented. Charter articles are invariants of the spec.

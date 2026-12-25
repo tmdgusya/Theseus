@@ -15,6 +15,7 @@ use theseus_ledger::{
 use crate::genesis::{CARD, label, line};
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
 use crate::when::moment;
+use crate::worlds::{Past, Stood, Worlds, since};
 use crate::{flat, talk, why};
 
 /// One thing that happened: the mark the conversation gives it, and the sentence.
@@ -50,17 +51,17 @@ pub(crate) struct Decided {
 }
 
 /// The story of `cite`; empty when it is not about work, or not on record.
-pub(crate) fn story(conn: &Connection, bundle: &Bundle, cite: &Cite) -> Vec<Told> {
+pub(crate) fn story(conn: &Connection, worlds: Worlds<'_>, cite: &Cite) -> Vec<Told> {
     match cite {
-        Cite::Task(id) => reader::task(conn, *id).map(|t| of_task(conn, bundle, &t, None)),
-        Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => of_execution(conn, bundle, *id),
+        Cite::Task(id) => reader::task(conn, *id).map(|t| of_task(conn, worlds, &t, None)),
+        Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => of_execution(conn, worlds, *id),
         Cite::Ref(Ref::Petition(id)) => {
-            reader::petition(conn, *id).and_then(|p| of_execution(conn, bundle, p.execution))
+            reader::petition(conn, *id).and_then(|p| of_execution(conn, worlds, p.execution))
         }
         Cite::Ref(Ref::Proposal(id)) => theseus_ledger::proposal(conn, *id)
             .ok()
             .flatten()
-            .and_then(|p| of_execution(conn, bundle, p.execution)),
+            .and_then(|p| of_execution(conn, worlds, p.execution)),
         _ => None,
     }
     .unwrap_or_default()
@@ -83,14 +84,14 @@ pub(crate) fn subject(conn: Option<&Connection>, cite: &Cite) -> String {
     named.unwrap_or_else(|| cite.to_string())
 }
 
-fn of_execution(conn: &Connection, bundle: &Bundle, id: ExecutionId) -> Option<Vec<Told>> {
+fn of_execution(conn: &Connection, worlds: Worlds<'_>, id: ExecutionId) -> Option<Vec<Told>> {
     let (_, task) = reader::run_of(conn, id)?;
     let exec = reader::execution(conn, id)?;
-    Some(of_task(conn, bundle, &task, Some(&exec)))
+    Some(of_task(conn, worlds, &task, Some(&exec)))
 }
 
 /// The story of `task`, or of one step of it.
-fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>) -> Vec<Told> {
+fn of_task(conn: &Connection, worlds: Worlds<'_>, task: &Task, step: Option<&Exec>) -> Vec<Told> {
     let mut out = Vec::new();
     if is_conversation(conn, task.id) {
         // a step of an answer: what was said is its whole beginning
@@ -127,7 +128,7 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
         out.push((glyph, text));
     }
     out.extend(end);
-    out.push((SERVES, serves(bundle, task)));
+    out.push((SERVES, serves(conn, worlds, task)));
     out
 }
 
@@ -444,8 +445,34 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
     })
 }
 
-/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the purpose of this project`: the way up.
-fn serves(bundle: &Bundle, task: &Task) -> String {
+/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the purpose of this
+/// project`: the way up, by the names of then. What became of the goal since is said after it.
+fn serves(conn: &Connection, worlds: Worlds<'_>, task: &Task) -> String {
+    let id = task.serves.as_str();
+    match worlds.of(Some(conn), task.id) {
+        Stood::Then(Past::World(then)) => {
+            let title = then.read(id).map(why::title);
+            let since = title.and_then(|title| since(worlds.now, id, title));
+            let since = since.map_or_else(String::new, |s| format!(". {}", capital(&s)));
+            format!("{}{since}", way_up(&then, task))
+        }
+        Stood::Then(Past::Reading) => format!("It serves {id}"),
+        Stood::Then(Past::Lost) => {
+            let up = way_up(worlds.now, task);
+            format!("{up}. That is by today's names: git no longer has those of then")
+        }
+        Stood::Now => way_up(worlds.now, task),
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+fn way_up(bundle: &Bundle, task: &Task) -> String {
     let id = task.serves.as_str();
     let Some(first) = bundle.read(id) else {
         if crate::model::before_a_world(bundle, id) {
@@ -547,7 +574,11 @@ mod tests {
     use super::*;
 
     fn told(conn: &Connection, bundle: &Bundle, task: TaskId) -> Vec<String> {
-        let story = story(conn, bundle, &Cite::Task(task)).into_iter();
+        let worlds = Worlds {
+            now: bundle,
+            then: &|_| Past::Lost,
+        };
+        let story = story(conn, worlds, &Cite::Task(task)).into_iter();
         story.map(|(_, text)| text).collect()
     }
 

@@ -21,7 +21,7 @@ impl Tui {
             || "what you have checked out".to_owned(),
             |branch| format!("the branch you are on, {branch}"),
         );
-        format!("If that changes a page, it is committed to {to}.")
+        format!("A change to its page is committed to {to}.")
     }
 
     pub(super) fn rule_cards(&self, out: &mut Vec<Said>, w: usize, s: Sty) {

@@ -92,15 +92,19 @@ fn title_in(page: &str) -> Option<&str> {
     Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
 }
 
-/// The page every proposal is about, and its title as the change writes it: `None` where it
-/// writes none.
+/// The page every proposal is about, and its title at that time: as the change writes it, or as the
+/// page had it when the change writes none.
 pub fn titles(conn: &Connection) -> Result<BTreeMap<ProposalId, (String, Option<String>)>> {
     if !has_table(conn, "proposals")? {
         return Ok(BTreeMap::new());
     }
     // a title stands at the head of a page: the rest of a long one is not read
-    let mut stmt =
-        conn.prepare("SELECT id, target, substr(change ->> '$.text', 1, 4000) FROM proposals")?;
+    let text = match has_table(conn, "inscriptions")? {
+        true => "coalesce(change ->> '$.text', base ->> '$')",
+        false => "change ->> '$.text'", // from before the page of then was kept
+    };
+    let sql = format!("SELECT id, target, substr({text}, 1, 4000) FROM proposals");
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         let text: Option<String> = r.get(2)?;
         let title = text.as_deref().and_then(title_in).map(str::to_owned);

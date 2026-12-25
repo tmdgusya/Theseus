@@ -61,6 +61,7 @@ mod ui;
 mod waits;
 pub mod when;
 mod why;
+mod worlds;
 
 use std::collections::BTreeMap;
 use std::io;
