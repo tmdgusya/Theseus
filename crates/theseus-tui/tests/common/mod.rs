@@ -215,6 +215,7 @@ pub fn build(dir: &Path) -> Fixture {
             3,
             "Retry?",
             Some((&key("petition.ask"), Grade::Park)),
+            &[],
         )
         .unwrap();
     l.answer(answered, "Approve", &json!("Approve")).unwrap();
@@ -297,6 +298,7 @@ pub fn build(dir: &Path) -> Fixture {
             1,
             "The pricing experiment conflicts with the 'simplicity' principle. Proceed?",
             None,
+            &["Go ahead".into(), "Stop the experiment".into()],
         )
         .unwrap();
 

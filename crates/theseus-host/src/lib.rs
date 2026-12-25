@@ -10,6 +10,7 @@ mod effects;
 mod policy;
 mod registry;
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
@@ -17,12 +18,12 @@ use serde_json::Value;
 use theseus_canon::Canon;
 use theseus_ledger::{
     CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
-    PlankSet, Ref, RunId, Seq, Status, content_hash,
+    PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, content_hash,
 };
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
 
 pub use effects::{servable, thread_path};
-pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, Yolo};
+pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, VERDICTS, Yolo};
 pub use registry::{Grant, declarations, host_api_hash, host_functions};
 pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
@@ -184,8 +185,16 @@ pub struct Engine {
     /// Planks the caller stamps on every execution it starts (binary sha, model, role), beside
     /// the ones the engine stamps itself.
     pub planks: PlankSet,
+    /// Whose words a `canon.propose` carries: a crew's, unless the caller runs a script that only
+    /// passes on what the sovereign said.
+    pub author: ProposalAuthor,
+    /// Whether the run this engine works for was aborted (AgentLoop.tla `Abort`). Asked before
+    /// every call and during long ones: from then on no call starts.
+    pub aborted: Aborted,
     subscribers: Vec<Subscriber>,
 }
+
+pub type Aborted = Box<dyn Fn() -> bool>;
 
 impl Engine {
     pub fn new(ledger: Ledger) -> Engine {
@@ -197,6 +206,8 @@ impl Engine {
             runtime: Box::new(QuickJs),
             canon: None,
             planks: PlankSet::default(),
+            author: ProposalAuthor::Crew,
+            aborted: Box::new(|| false),
             subscribers: Vec::new(),
         }
     }
@@ -257,6 +268,11 @@ impl Engine {
                 execution.status
             )));
         }
+        if (self.aborted)() {
+            return self.abort(id, Vec::new());
+        }
+        let dir = elsewhere(self.ledger.execution_dir(id)?)
+            .map_err(|e| theseus_ledger::Error::Invalid(format!("{id}: {e}")))?;
         emit(
             &mut self.subscribers,
             Event::ExecutionStart { execution: id },
@@ -270,6 +286,9 @@ impl Engine {
             canon: self.canon.as_deref(),
             policy: self.policy.as_ref(),
             grant: &self.grant,
+            author: self.author,
+            aborted: self.aborted.as_ref(),
+            dir,
             subscribers: &mut self.subscribers,
             execution,
             seq: 0,
@@ -289,6 +308,7 @@ impl Engine {
                 return Ok(RunOutcome::Parked { petition, question });
             }
             Some(Stop::Diverged(outcome)) => return Ok(outcome),
+            Some(Stop::Aborted) => return self.abort(id, run.console),
             Some(Stop::Report(report)) => RunOutcome::Done {
                 completion: Completion::Report(report),
                 console: run.console,
@@ -306,6 +326,7 @@ impl Engine {
                     error,
                     console: run.console,
                 },
+                Ending::Halted if (self.aborted)() => return self.abort(id, run.console),
                 Ending::Halted => {
                     return Err(theseus_ledger::Error::Invalid(format!(
                         "{id}: script halted without a reason"
@@ -341,6 +362,45 @@ impl Engine {
         Ok(finished)
     }
 
+    /// Ends a `running` execution whose run was aborted, without running its code
+    /// (`ExecutionAborted`): a `once` call a crash cut off is settled as interrupted first.
+    pub fn abort(
+        &mut self,
+        id: ExecutionId,
+        console: Vec<String>,
+    ) -> theseus_ledger::Result<RunOutcome> {
+        for call in self.ledger.journal(id)? {
+            if call.state == JournalState::Intent && call.grade == Grade::Once {
+                let result = CallResult::Err(interrupted(&call.key.name, call.seq));
+                self.ledger.commit_done(id, call.seq, &result.to_value())?;
+                emit(
+                    &mut self.subscribers,
+                    Event::JournalInterrupted {
+                        execution: id,
+                        seq: call.seq,
+                    },
+                );
+            }
+        }
+        let outcome = RunOutcome::Failed {
+            error: ScriptError::new("Aborted", "its run was aborted before the script ended"),
+            console,
+        };
+        self.ledger.finish(
+            id,
+            Status::Failed,
+            &serde_json::to_value(&outcome).expect("outcome serializes"),
+        )?;
+        emit(
+            &mut self.subscribers,
+            Event::ExecutionEnd {
+                execution: id,
+                outcome: outcome.clone(),
+            },
+        );
+        Ok(outcome)
+    }
+
     /// The sovereign answers a petition; its execution becomes resumable.
     pub fn answer(&mut self, petition: PetitionId, text: &str) -> theseus_ledger::Result<()> {
         let result = CallResult::Ok(Value::String(text.to_owned()));
@@ -356,6 +416,20 @@ impl Engine {
         );
         Ok(())
     }
+}
+
+/// Where work that began in `dir` goes on: `None` in this process's own folder. `Err`: it is gone,
+/// and the work would touch other files than it means to anywhere else.
+pub fn elsewhere(dir: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    let Some(dir) = dir else { return Ok(None) };
+    if !dir.is_dir() {
+        return Err(format!(
+            "it began in the folder {}, which is not there any more; it goes on only there",
+            dir.display()
+        ));
+    }
+    let same = std::env::current_dir().is_ok_and(|here| here == dir);
+    Ok((!same).then_some(dir))
 }
 
 fn diverge(
@@ -393,8 +467,59 @@ enum Stop {
         question: String,
     },
     Diverged(RunOutcome),
+    Aborted,
     /// The ledger failed: no effect may follow. The execution stays `running` for a later resume.
     Broken(theseus_ledger::Error),
+}
+
+/// What `petition.ask` was given.
+struct Asked {
+    question: String,
+    options: Vec<String>,
+}
+
+impl Asked {
+    /// Most answers a question offers, and the longest of them in characters: each is a button.
+    const OPTIONS: usize = 6;
+    const OPTION: usize = 60;
+
+    fn read(arg: Option<&Value>) -> Result<Asked, String> {
+        let needs = "needs { question: string, options?: string[] }";
+        let given = arg.ok_or(needs)?;
+        let question = given["question"].as_str().ok_or(needs)?.to_owned();
+        let options = match &given["options"] {
+            Value::Null => Vec::new(),
+            Value::Array(all) => all
+                .iter()
+                .map(|o| o.as_str().map(|o| o.trim().to_owned()).ok_or(needs))
+                .collect::<Result<_, _>>()?,
+            _ => return Err(needs.into()),
+        };
+        if options.is_empty() {
+            return Ok(Asked { question, options });
+        }
+        if !(2..=Self::OPTIONS).contains(&options.len()) {
+            return Err(format!(
+                "takes 2 to {} options; leave them out when any answer will do",
+                Self::OPTIONS
+            ));
+        }
+        for (i, o) in options.iter().enumerate() {
+            if o.is_empty() || o.chars().count() > Self::OPTION || o.contains(char::is_control) {
+                return Err(format!(
+                    "takes options of 1 to {} characters on one line, not {o:?}",
+                    Self::OPTION
+                ));
+            }
+            if options[..i]
+                .iter()
+                .any(|p| p.to_lowercase() == o.to_lowercase())
+            {
+                return Err(format!("was given the option {o:?} twice"));
+            }
+        }
+        Ok(Asked { question, options })
+    }
 }
 
 /// One run of an execution's code: the host the script calls into.
@@ -403,6 +528,9 @@ struct Pass<'e> {
     canon: Option<&'e Canon>,
     policy: &'e dyn Policy,
     grant: &'e Grant,
+    author: ProposalAuthor,
+    aborted: &'e dyn Fn() -> bool,
+    dir: Option<PathBuf>,
     subscribers: &'e mut Vec<Subscriber>,
     execution: Execution,
     seq: Seq,
@@ -414,6 +542,12 @@ impl Host for Pass<'_> {
         if self.stop.is_some() {
             return Reply::Halt;
         }
+        // Not even a report: a script that goes on after its effect was cut short would report
+        // on what did not happen.
+        if (self.aborted)() {
+            self.stop = Some(Stop::Aborted);
+            return Reply::Halt;
+        }
         match self.step(name, args) {
             Ok(reply) => reply,
             Err(e) => {
@@ -421,6 +555,10 @@ impl Host for Pass<'_> {
                 Reply::Halt
             }
         }
+    }
+
+    fn halted(&self) -> bool {
+        (self.aborted)()
     }
 }
 
@@ -469,7 +607,7 @@ impl Pass<'_> {
         };
         let granted = self.grant.allows(f);
         // Argument shapes the engine itself relies on are checked before a seq is spent.
-        let (grade, question) = match f.kind {
+        let (grade, asked) = match f.kind {
             // `report` never returns, so a malformed one ends the execution as failed.
             Kind::Report => {
                 self.stop = Some(match self.parse_report(&args) {
@@ -480,16 +618,12 @@ impl Pass<'_> {
             }
             // Refused whatever its arguments: a call the role may not make is not read.
             Kind::Park if !granted => (Grade::Park, None),
-            Kind::Park => match args
-                .first()
-                .and_then(|p| p.get("question"))
-                .and_then(Value::as_str)
-            {
-                Some(q) => (Grade::Park, Some(q.to_owned())),
-                None => {
+            Kind::Park => match Asked::read(args.first()) {
+                Ok(asked) => (Grade::Park, Some(asked)),
+                Err(why) => {
                     return Ok(Reply::Throw(ScriptError::new(
                         "TypeError",
-                        "petition.ask needs { question: string }",
+                        format!("petition.ask {why}"),
                     )));
                 }
             },
@@ -515,7 +649,7 @@ impl Pass<'_> {
                 );
                 return self.settle(seq, &key, grade, refusal);
             }
-            return self.fresh(f, &args, seq, key, grade, question);
+            return self.fresh(f, &args, seq, key, grade, asked);
         };
         if entry.key != key {
             let outcome = RunOutcome::Diverged {
@@ -568,7 +702,7 @@ impl Pass<'_> {
         seq: Seq,
         key: CallKey,
         grade: Grade,
-        question: Option<String>,
+        asked: Option<Asked>,
     ) -> theseus_ledger::Result<Reply> {
         let id = self.execution.id;
         let earlier = self.ledger.petition_at(id, seq)?;
@@ -589,7 +723,8 @@ impl Pass<'_> {
                 self.settle(seq, &key, grade, ScriptError::new("Denied", reason))
             }
             Decision::Park { question } => {
-                let petition = self.ledger.park(id, seq, &question, None)?;
+                let options = VERDICTS.map(str::to_owned);
+                let petition = self.ledger.park(id, seq, &question, None, &options)?;
                 self.emit(Event::ExecutionParked {
                     execution: id,
                     seq,
@@ -598,11 +733,10 @@ impl Pass<'_> {
                 self.stop = Some(Stop::Parked { petition, question });
                 Ok(Reply::Halt)
             }
-            Decision::Allow => match question {
-                Some(question) => {
-                    let petition =
-                        self.ledger
-                            .park(id, seq, &question, Some((&key, Grade::Park)))?;
+            Decision::Allow => match asked {
+                Some(Asked { question, options }) => {
+                    let intent = Some((&key, Grade::Park));
+                    let petition = self.ledger.park(id, seq, &question, intent, &options)?;
                     self.emit(Event::JournalIntent {
                         execution: id,
                         seq,
@@ -662,6 +796,9 @@ impl Pass<'_> {
             canon: self.canon,
             execution: &self.execution,
             seq,
+            author: self.author,
+            aborted: self.aborted,
+            dir: self.dir.as_deref(),
         };
         let result = match handler(&call, args) {
             Ok(v) => CallResult::Ok(v),

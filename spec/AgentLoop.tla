@@ -8,6 +8,9 @@
 (*  - the transcript is append-only (plank principle)                      *)
 (*  - an LLM request goes out only when no tool call is unresolved         *)
 (*  - after an abort no answer is taken and no new tool starts             *)
+(*  - what the model had said of an answer that never finished is kept     *)
+(*    beside the loop's end, never in the transcript: nobody can take it   *)
+(*    for an answer, and it is not lost to who was reading it              *)
 (*  - a script can end the loop (Conclude); every call still gets a result *)
 (*  - steering/follow-up messages are never lost (consumed or returned)    *)
 (*  - within the budget (turn count) the loop always ends                  *)
@@ -34,10 +37,11 @@ VARIABLES phase,       \* "idle" | "requesting" | "executing" | "done"
           turns,       \* LLM requests so far
           aborted,     \* abort signal
           nextId,      \* next tool call id
-          stopReason   \* "none" | "stop" | "concluded" | "budget" | "error" | "aborted"
+          stopReason,  \* "none" | "stop" | "concluded" | "budget" | "error" | "aborted"
+          cut          \* the end keeps the words of an answer that never finished
 
 vars == <<phase, transcript, base, k, running, finished, steerQ, steersUsed,
-          consumed, returned, turns, aborted, nextId, stopReason>>
+          consumed, returned, turns, aborted, nextId, stopReason, cut>>
 
 Msg(kind, id, calls) == [kind |-> kind, id |-> id, calls |-> calls]
 SteerMsg == Msg("steer", 0, {})
@@ -63,6 +67,7 @@ Init ==
     /\ aborted = FALSE
     /\ nextId = 1
     /\ stopReason = "none"
+    /\ cut = FALSE
 
 \* AgentStart: start the loop with the user prompt
 AgentStart ==
@@ -70,7 +75,7 @@ AgentStart ==
     /\ phase' = "requesting"
     /\ transcript' = Append(transcript, Msg("user", 0, {}))
     /\ UNCHANGED <<base, k, running, finished, steerQ, steersUsed, consumed,
-                   returned, turns, aborted, nextId, stopReason>>
+                   returned, turns, aborted, nextId, stopReason, cut>>
 
 \* MessageEnd(assistant) + n tool calls
 RespondWithTools(n) ==
@@ -80,7 +85,7 @@ RespondWithTools(n) ==
     /\ phase' = "executing"
     /\ base' = nextId /\ k' = n /\ nextId' = nextId + n
     /\ UNCHANGED <<running, finished, steerQ, steersUsed, consumed, returned,
-                   aborted, stopReason>>
+                   aborted, stopReason, cut>>
 
 \* MessageEnd(assistant), no tool calls, no follow-up waiting -> AgentEnd
 RespondFinal ==
@@ -89,7 +94,7 @@ RespondFinal ==
     /\ transcript' = Append(transcript, Msg("assistant", 0, {}))
     /\ turns' = turns + 1
     /\ Finish("stop")
-    /\ UNCHANGED <<base, k, running, finished, steersUsed, consumed, aborted, nextId>>
+    /\ UNCHANGED <<base, k, running, finished, steersUsed, consumed, aborted, nextId, cut>>
 
 \* MessageEnd(assistant), no tool calls, follow-up waiting -> next turn
 RespondFinalFollowUp ==
@@ -99,12 +104,14 @@ RespondFinalFollowUp ==
     /\ turns' = turns + 1
     /\ steerQ' = steerQ - 1 /\ consumed' = consumed + 1
     /\ UNCHANGED <<phase, base, k, running, finished, steersUsed, returned,
-                   aborted, nextId, stopReason>>
+                   aborted, nextId, stopReason, cut>>
 
-\* A provider error is a value, not an exception: the loop ends at the request step
+\* A provider error is a value, not an exception: the loop ends at the request step. The provider
+\* may have sent part of an answer before it failed; that part is kept with the end
 ProviderError ==
     /\ phase = "requesting" /\ ~aborted
     /\ Finish("error")
+    /\ cut' \in BOOLEAN
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
                    turns, aborted, nextId>>
 
@@ -113,7 +120,7 @@ BudgetExhausted ==
     /\ phase = "requesting" /\ ~aborted /\ turns = MaxTurns
     /\ Finish("budget")
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
-                   turns, aborted, nextId>>
+                   turns, aborted, nextId, cut>>
 
 \* A spend budget ran out (a day's, a Task's or a run's tokens or money). What other runs spend
 \* counts too, so for the loop it is the environment's, like a provider error: the meter says so
@@ -122,7 +129,7 @@ SpendExhausted ==
     /\ phase = "requesting" /\ ~aborted
     /\ Finish("budget")
     /\ UNCHANGED <<transcript, base, k, running, finished, steersUsed, consumed,
-                   turns, aborted, nextId>>
+                   turns, aborted, nextId, cut>>
 
 \* ToolExecutionStart(i): parallel execution, in any order
 ToolExecutionStart(i) ==
@@ -130,7 +137,7 @@ ToolExecutionStart(i) ==
     /\ i \in Pending \ (running \cup finished)
     /\ running' = running \cup {i}
     /\ UNCHANGED <<phase, transcript, base, k, finished, steerQ, steersUsed,
-                   consumed, returned, turns, aborted, nextId, stopReason>>
+                   consumed, returned, turns, aborted, nextId, stopReason, cut>>
 
 \* ToolExecutionEnd(i): completes in any order (after an abort it still ends, by cooperative cancellation)
 ToolExecutionEnd(i) ==
@@ -138,7 +145,7 @@ ToolExecutionEnd(i) ==
     /\ running' = running \ {i}
     /\ finished' = finished \cup {i}
     /\ UNCHANGED <<phase, transcript, base, k, steerQ, steersUsed, consumed,
-                   returned, turns, aborted, nextId, stopReason>>
+                   returned, turns, aborted, nextId, stopReason, cut>>
 
 \* TurnEnd: commit all results at once in call order, then inject one steering message
 CommitResults ==
@@ -151,7 +158,7 @@ CommitResults ==
     /\ finished' = {} /\ k' = 0
     /\ phase' = "requesting"
     /\ UNCHANGED <<base, running, steersUsed, returned, turns, aborted, nextId,
-                   stopReason>>
+                   stopReason, cut>>
 
 \* TurnEnd that ends the loop: a script ended it (StopReason::Concluded). The calls up to it have
 \* ended, the calls after it never started; every call still gets its result, in call order.
@@ -161,7 +168,7 @@ Conclude ==
     /\ transcript' = transcript \o Results
     /\ finished' = {} /\ k' = 0
     /\ Finish("concluded")
-    /\ UNCHANGED <<base, running, steersUsed, consumed, turns, aborted, nextId>>
+    /\ UNCHANGED <<base, running, steersUsed, consumed, turns, aborted, nextId, cut>>
 
 \* Environment: the user speaks to a run in progress
 Steer ==
@@ -169,21 +176,23 @@ Steer ==
     /\ steersUsed < MaxSteers
     /\ steerQ' = steerQ + 1 /\ steersUsed' = steersUsed + 1
     /\ UNCHANGED <<phase, transcript, base, k, running, finished, consumed,
-                   returned, turns, aborted, nextId, stopReason>>
+                   returned, turns, aborted, nextId, stopReason, cut>>
 
 \* Environment: abort signal (CancellationToken)
 Abort ==
     /\ phase \in {"requesting", "executing"} /\ ~aborted
     /\ aborted' = TRUE
     /\ UNCHANGED <<phase, transcript, base, k, running, finished, steerQ,
-                   steersUsed, consumed, returned, turns, nextId, stopReason>>
+                   steersUsed, consumed, returned, turns, nextId, stopReason, cut>>
 
-\* Abort cleanup: once every running tool has ended, fill every unresolved call with a result (real or aborted)
+\* Abort cleanup: once every running tool has ended, fill every unresolved call with a result (real or aborted).
+\* An answer the abort cut short is not taken, even one sent in full; its words are kept with the end
 AbortSettle ==
     /\ aborted /\ phase # "done" /\ running = {}
     /\ transcript' = IF phase = "executing" THEN transcript \o Results ELSE transcript
     /\ finished' = {} /\ k' = 0
     /\ Finish("aborted")
+    /\ cut' \in IF phase = "requesting" THEN BOOLEAN ELSE {FALSE}
     /\ UNCHANGED <<base, running, steersUsed, consumed, turns, aborted, nextId>>
 
 System ==
@@ -214,6 +223,7 @@ TypeOK ==
     /\ running \subseteq Pending /\ finished \subseteq Pending
     /\ running \cap finished = {}
     /\ turns \in 0..MaxTurns
+    /\ cut \in BOOLEAN
 
 CallIds == UNION {transcript[i].calls : i \in 1..Len(transcript)}
 ResultIdx(id) == {i \in 1..Len(transcript) :
@@ -243,8 +253,11 @@ NoLostMessages == steersUsed = consumed + returned + steerQ
 
 DoneIsClean == phase = "done" => (running = {} /\ steerQ = 0 /\ stopReason # "none")
 
+\* Words of an unfinished answer are kept only by an end that says there was no answer
+CutIsNoAnswer == cut => (phase = "done" /\ stopReason \in {"error", "aborted"})
+
 Invariants == TypeOK /\ AtMostOnce /\ PairedBeforeRequest /\ AdjacentOrdered
-              /\ NoLostMessages /\ DoneIsClean
+              /\ NoLostMessages /\ DoneIsClean /\ CutIsNoAnswer
 
 \* The transcript is append-only (plank principle)
 AppendOnly ==
@@ -253,6 +266,14 @@ AppendOnly ==
 
 \* No new tool starts after an abort
 NoStartAfterAbort == [][aborted => running' \subseteq running]_vars
+
+\* After an abort no answer is taken
+NoAnswerAfterAbort ==
+    [][aborted => \A i \in (Len(transcript) + 1)..Len(transcript') :
+                    transcript'[i].kind # "assistant"]_vars
+
+\* Keeping the words of an unfinished answer puts nothing in the transcript
+CutStaysOut == [][cut' # cut => transcript' = transcript]_vars
 
 \* Within the budget the loop always ends (once started)
 Terminates == (phase # "idle") ~> (phase = "done")

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use theseus_canon::{Approver, Author, Bundle, Canon, Change, ConceptId, Verifier};
-use theseus_ledger::{Ledger, NewTask, Orders, TaskId, TaskStatus};
+use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus};
 
 use crate::machine::{Found, Genesis, Plank, World};
 use crate::{Error, Result};
@@ -288,19 +288,15 @@ impl World for Ship {
     }
 
     fn create_task(&mut self, g: &Genesis) -> Result<i64> {
-        let TaskId(id) = self.ledger.create_task_with(
-            &NewTask {
-                title: g.goal.clone(),
-                serves: FIRST_GOAL.into(),
-                status: TaskStatus::Active,
-                parent: None,
-                created_by: None,
-            },
-            &Orders {
-                role: Some(self.role.clone()),
-                after: Vec::new(),
-            },
-        )?;
+        // Ordered in the conversation (Conversation.tla `Order`), so that what came of it is told
+        // there, also when Theseus is opened again.
+        let conversation = match self.ledger.conversation()? {
+            Some(id) => id,
+            None => self.ledger.open_conversation(CONVERSATION, WORLD)?,
+        };
+        let TaskId(id) = self
+            .ledger
+            .order_task(conversation, &g.goal, FIRST_GOAL, &self.role)?;
         Ok(id)
     }
 }

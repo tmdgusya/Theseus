@@ -1,13 +1,13 @@
 //! Host function handlers. Each runs after its intent is committed and before its outcome is.
 
-use std::io::Read;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{Read, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use theseus_canon::{Bundle, Canon, Change, Concept, ConceptId, Status, ThreadEnd, Why};
+use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
     EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, Ref, TaskId, TaskStatus,
 };
@@ -38,9 +38,17 @@ fn str_arg<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a str, Scrip
         .ok_or_else(|| type_error(format!("{what} must be a string")))
 }
 
+/// A path a script named: relative ones are in the folder its work began in.
+fn at(call: &Call<'_>, path: &str) -> PathBuf {
+    match call.dir {
+        Some(dir) => dir.join(path),
+        None => path.into(),
+    }
+}
+
 /// Write to a sibling temp file, then rename: a crash leaves the old file or the new one.
 fn write_atomically(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptError> {
-    let target = Path::new(path);
+    let target = &at(call, path);
     let name = target
         .file_name()
         .ok_or_else(|| type_error(format!("{path} is not a file path")))?;
@@ -54,20 +62,33 @@ fn write_atomically(path: &str, text: &str, call: &Call<'_>) -> Result<(), Scrip
     std::fs::rename(&tmp, target).map_err(|e| io_error(path, e))
 }
 
-pub fn fs_read(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+pub fn fs_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let path = str_arg(args, 0, "fs.read(path)")?;
-    std::fs::read_to_string(path)
+    std::fs::read_to_string(at(call, path))
         .map(Value::String)
         .map_err(|e| io_error(path, e))
 }
 
-pub fn fs_list(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+pub fn fs_list(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let pattern = str_arg(args, 0, "fs.list(glob)")?;
-    let paths =
-        glob::glob(pattern).map_err(|e| type_error(format!("bad glob {pattern:?}: {e}")))?;
+    let whole = match call.dir {
+        Some(dir) if !Path::new(pattern).is_absolute() => {
+            format!(
+                "{}/{pattern}",
+                glob::Pattern::escape(&dir.to_string_lossy())
+            )
+        }
+        _ => pattern.to_owned(),
+    };
+    let paths = glob::glob(&whole).map_err(|e| type_error(format!("bad glob {pattern:?}: {e}")))?;
     let mut found: Vec<String> = paths
         .filter_map(Result::ok)
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| {
+            // named as they would be there
+            let near = call.dir.filter(|_| whole != pattern);
+            let shown = near.and_then(|dir| p.strip_prefix(dir).ok()).unwrap_or(&p);
+            shown.to_string_lossy().into_owned()
+        })
         .collect();
     found.sort();
     Ok(json!(found))
@@ -86,7 +107,7 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .get(1)
         .and_then(Value::as_array)
         .ok_or_else(|| type_error("fs.edit(_, edits) must be an array"))?;
-    let mut text = std::fs::read_to_string(path).map_err(|e| io_error(path, e))?;
+    let mut text = std::fs::read_to_string(at(call, path)).map_err(|e| io_error(path, e))?;
     for (i, edit) in edits.iter().enumerate() {
         let old = edit
             .get("old")
@@ -110,7 +131,48 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     Ok(Value::Null)
 }
 
-pub fn sh(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+/// Kills a command and what it started, as far as that stayed in its process group.
+fn end_group(child: &mut Child) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .arg("-KILL")
+        .arg(format!("-{}", child.id()))
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Ends a command whose Theseus is gone. Its process group is its own, so neither quitting nor a
+/// closed terminal reaches it, and it would work on while a resume begins the same work again. The
+/// guard waits on a pipe from this process; the system closes it however this process ends.
+#[cfg(unix)]
+struct Guard(Child);
+
+#[cfg(unix)]
+impl Guard {
+    fn over(group: u32) -> std::io::Result<Guard> {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "read -r _ || kill -KILL \"-$1\"", "sh"])
+            .arg(group.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // A signal to this process's group is not for the guard.
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        command.spawn().map(Guard)
+    }
+
+    /// The command has ended here.
+    fn dismiss(mut self) {
+        if let Some(mut pipe) = self.0.stdin.take() {
+            let _ = pipe.write_all(b"\n");
+        }
+        let _ = self.0.wait();
+    }
+}
+
+pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let cmd = str_arg(args, 0, "sh(cmd)")?;
     let opts = args.get(1).cloned().unwrap_or(Value::Null);
     let timeout = opts
@@ -124,12 +186,27 @@ pub fn sh(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cwd) = opts.get("cwd").and_then(Value::as_str) {
-        command.current_dir(cwd);
+    match opts.get("cwd").and_then(Value::as_str) {
+        Some(cwd) => {
+            command.current_dir(at(call, cwd));
+        }
+        None => {
+            if let Some(dir) = call.dir {
+                command.current_dir(dir);
+            }
+        }
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().map_err(|e| io_error("sh", e))?;
+    #[cfg(unix)]
+    let guard = match Guard::over(child.id()) {
+        Ok(guard) => guard,
+        Err(e) => {
+            end_group(&mut child);
+            return Err(io_error("sh", e));
+        }
+    };
     let drain = |pipe: Option<Box<dyn Read + Send>>| {
         thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -153,29 +230,45 @@ pub fn sh(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     );
     let deadline = Instant::now() + timeout;
     let mut pause = Duration::from_millis(1);
-    let (code, timed_out) = loop {
+    let (code, timed_out, aborted) = loop {
         if let Some(status) = child.try_wait().map_err(|e| io_error("sh", e))? {
-            break (status.code(), false);
+            break (status.code(), false, false);
         }
-        if Instant::now() >= deadline {
-            #[cfg(unix)]
-            let _ = Command::new("kill")
-                .arg("-KILL")
-                .arg(format!("-{}", child.id()))
-                .status();
-            let _ = child.kill();
-            let _ = child.wait();
-            break (None, true);
+        let aborted = (call.aborted)();
+        if aborted || Instant::now() >= deadline {
+            end_group(&mut child);
+            break (None, !aborted, aborted);
         }
         thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(20));
     };
-    Ok(json!({
-        "code": code,
-        "stdout": stdout.join().unwrap_or_default(),
-        "stderr": stderr.join().unwrap_or_default(),
-        "timedOut": timed_out,
-    }))
+    #[cfg(unix)]
+    guard.dismiss();
+    // A process that left the group may still hold the pipes; an abort does not wait for it.
+    let grace = Instant::now() + Duration::from_millis(500);
+    let read = |pipe: thread::JoinHandle<String>| {
+        while aborted && !pipe.is_finished() {
+            if Instant::now() >= grace {
+                return String::new();
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        pipe.join().unwrap_or_default()
+    };
+    let (stdout, stderr) = (read(stdout), read(stderr));
+    if aborted {
+        // The script never reads this: it is the journal's word on what the command came to.
+        let mut said =
+            "the command was killed when its run was aborted; what it did until then stands"
+                .to_owned();
+        for (pipe, text) in [("stdout", stdout), ("stderr", stderr)] {
+            if !text.trim().is_empty() {
+                said.push_str(&format!("; {pipe}: {}", text.trim_end()));
+            }
+        }
+        return Err(ScriptError::new("Aborted", said));
+    }
+    Ok(json!({ "code": code, "stdout": stdout, "stderr": stderr, "timedOut": timed_out }))
 }
 
 pub fn memo_get(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
@@ -364,15 +457,26 @@ pub fn budget_remaining(call: &Call<'_>, _: &[Value]) -> Result<Value, ScriptErr
     )
 }
 
-pub fn sleep(_: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+pub fn sleep(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let ms = args
         .first()
         .and_then(Value::as_f64)
         .ok_or_else(|| type_error("sleep(ms) must be a number"))?;
-    thread::sleep(Duration::from_secs_f64(
-        (ms.max(0.0) / 1000.0).min(SLEEP_CAP.as_secs_f64()),
-    ));
-    Ok(Value::Null)
+    let until = Instant::now()
+        + Duration::from_secs_f64((ms.max(0.0) / 1000.0).min(SLEEP_CAP.as_secs_f64()));
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(Value::Null);
+        }
+        if (call.aborted)() {
+            return Err(ScriptError::new(
+                "Aborted",
+                "woken when the run was aborted",
+            ));
+        }
+        thread::sleep(left.min(Duration::from_millis(20)));
+    }
 }
 
 pub fn date_now(_: &Call<'_>, _: &[Value]) -> Result<Value, ScriptError> {
@@ -537,37 +641,14 @@ pub fn canon_why(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> 
 /// Parses the `Change` a script passes to `canon.propose`.
 pub(crate) fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
     let v = v.ok_or_else(|| type_error("canon.propose(change) needs a change"))?;
-    let field = |name: &str| {
-        v.get(name)
-            .and_then(Value::as_str)
-            .ok_or_else(|| type_error(format!("change.{name} must be a string")))
-    };
-    let id = |name: &str| {
-        ConceptId::new(field(name)?).map_err(|e| type_error(format!("change.{name}: {e}")))
-    };
-    match field("op")? {
-        "create" => Ok(Change::Create {
-            id: id("id")?,
-            text: field("text")?.to_owned(),
-        }),
-        "update" => Ok(Change::Update {
-            id: id("id")?,
-            text: field("text")?.to_owned(),
-        }),
-        "deprecate" => Ok(Change::Deprecate {
-            id: id("id")?,
-            superseded_by: id("supersededBy")?,
-        }),
-        op => Err(type_error(format!(
-            "change.op must be create, update or deprecate, not {op:?}"
-        ))),
-    }
+    Change::from_fields(|name| v.get(name).and_then(Value::as_str)).map_err(type_error)
 }
 
 pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let change = parse_change(args.first())?;
     let rationale = str_arg(args, 1, "canon.propose(_, rationale)")?;
-    let checked = canon(call)?
+    let canon = canon(call)?;
+    let checked = canon
         .check(&change)
         .map_err(|e| ScriptError::new("Rejected", e.to_string()))?;
     let id = call
@@ -579,6 +660,12 @@ pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErr
             change: args[0].clone(),
             rationale: rationale.to_owned(),
             sovereign: checked.sovereign,
+            author: call.author,
+            // what this execution's `canon.*` reads, and so what the change was made against
+            base: canon
+                .bundle()
+                .markdown(change.target().as_str())
+                .map(str::to_owned),
         })
         .map_err(ledger_error)?;
     Ok(json!(id.to_string()))

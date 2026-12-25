@@ -10,6 +10,9 @@ mod acts;
 mod chat;
 mod first_goal;
 mod markdown;
+mod models;
+mod proposals;
+mod question;
 mod sheet;
 
 use std::collections::BTreeSet;
@@ -24,9 +27,10 @@ use theseus_ledger::{EntryId, Origin, PetitionId, Ref, Status, TaskStatus};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
-    self, ANSWERS, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
+    self, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
 };
 use crate::art::{self, Ink};
+use crate::entry::TAB;
 use crate::model::{self, Item, Node, ThreadRow, WorldRow};
 use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
 use crate::when;
@@ -159,11 +163,28 @@ fn clip(spans: Vec<Span<'static>>, max: usize) -> Line<'static> {
     Line::from(out)
 }
 
+/// `line` with its tabs as spaces up to the next tab stop.
+fn untab(line: &str) -> String {
+    let (mut out, mut w) = (String::with_capacity(line.len()), 0);
+    for ch in line.chars() {
+        if ch == '\t' {
+            let n = TAB - w % TAB;
+            out.extend(std::iter::repeat_n(' ', n));
+            w += n;
+        } else {
+            out.push(ch);
+            w += ch.width().unwrap_or(0);
+        }
+    }
+    out
+}
+
 /// Greedy wrap by columns, breaking at spaces when it can and anywhere when it must.
 fn wrap(text: &str, max: usize) -> Vec<String> {
     let max = max.max(4);
     let mut lines = Vec::new();
     for para in text.split('\n') {
+        let para = untab(para);
         let mut line = String::new();
         let mut w = 0;
         for word in para.split_inclusive(' ') {
@@ -229,9 +250,14 @@ fn divider(buf: &mut Buffer, area: Rect, x: u16, s: Sty) {
 /// they do not fit, since what can be pressed comes last. Marked rows take `mark`, and a red
 /// glyph keeps its red under it. What has a background of its own, a button, keeps it.
 fn list(buf: &mut Buffer, area: Rect, rows: &[Row], mark: Style, s: Sty) {
+    list_with(buf, area, rows, 0, mark, s);
+}
+
+/// The same, with the `below` rows under the marked ones in sight too.
+fn list_with(buf: &mut Buffer, area: Rect, rows: &[Row], below: usize, mark: Style, s: Sty) {
     let h = usize::from(area.height);
     let at = rows.iter().position(|(_, m)| *m).unwrap_or(0);
-    let end = rows.iter().rposition(|(_, m)| *m).unwrap_or(at);
+    let end = rows.iter().rposition(|(_, m)| *m).unwrap_or(at) + below;
     let mut top = at.saturating_sub(h.saturating_sub(1).min(h * 2 / 3));
     if end >= top + h {
         top = (end + 1).saturating_sub(h);
@@ -422,26 +448,18 @@ impl Tui {
             height: area.height - (low - 1),
             ..area
         };
-        let cursor = if self.at_home() {
+        let cursor = if self.connect.is_open() {
+            self.models(buf, area, s)
+        } else if self.at_home() {
             self.home(buf, area, s)
         } else {
             let bh = self.box_height(area);
-            let header = Rect {
-                height: if area.height < TALL || self.snap.today.is_none() {
-                    2
-                } else {
-                    3
-                },
-                ..chat::column(area)
-            };
-            let top = header.height + 1;
+            let top = self.top(buf, area, s);
             let body = Rect {
-                y: area.y + top,
-                height: area.height - top - 1 - bh,
+                y: top,
+                height: area.height - (top - area.y) - 1 - bh,
                 ..stage(area)
             };
-            self.header(buf, header, s);
-            rule(buf, area, area.y + top - 1, s.dim);
             match self.view {
                 View::Chat => {}
                 _ if self.sheet().is_some() => self.sheet_view(buf, body, s),
@@ -471,6 +489,20 @@ impl Tui {
         f.set_cursor_position(cursor);
     }
 
+    /// What stands on top of every screen but the opening one: the header and a rule. Returns the
+    /// row under them.
+    fn top(&mut self, buf: &mut Buffer, area: Rect, s: Sty) -> u16 {
+        let short = area.height < TALL || self.snap.today.is_none();
+        let header = Rect {
+            height: if short { 2 } else { 3 },
+            ..chat::column(area)
+        };
+        self.header(buf, header, s);
+        let under = area.y + header.height;
+        rule(buf, area, under, s.dim);
+        under + 1
+    }
+
     /// The look of the button or citation under the cursor: reversed while the keys move it,
     /// chosen while something is being typed.
     fn cursor(&self, s: Sty) -> Style {
@@ -487,6 +519,8 @@ impl Tui {
             .concepts()
             .find(|c| c.is_type("World"))
             .and_then(|c| c.title.clone())
+            // the page cannot be read now: it is still the same World
+            .or_else(|| self.titled.clone().filter(|_| self.world_page_broken()))
             .or_else(|| self.project.clone())
             .unwrap_or_else(|| {
                 self.bundle
@@ -508,6 +542,13 @@ impl Tui {
         if let Some(e) = &self.world_error {
             out.push(span(format!("canon error: {e}"), s.red));
         }
+        if let Some(first) = self.broken.first() {
+            let more = match self.broken.len() - 1 {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            out.push(span(format!("⚑ {first}{more}"), s.red));
+        }
         (!out.is_empty()).then(|| Line::from(out))
     }
 
@@ -521,12 +562,11 @@ impl Tui {
         if working > 0 {
             state.push(span(format!("{} {working} working", self.oars()), s.dim));
         }
-        let open = self.snap.open_petitions().count();
+        let open = self.snap.needs_you();
         if open > 0 {
-            let new = self
-                .snap
-                .open_petitions()
-                .any(|p| self.mark(Fresh::Petition(p.id)).is_some());
+            let asked = self.snap.open_petitions().map(|p| Fresh::Petition(p.id));
+            let proposed = self.snap.proposals.iter().map(|p| Fresh::Proposal(p.id));
+            let new = asked.chain(proposed).any(|f| self.mark(f).is_some());
             if working > 0 {
                 state.push(span("   ", s.base));
             }
@@ -1034,10 +1074,23 @@ impl Tui {
     /// answer it. Then the executions, each led by its work.
     fn deck_view(&self, buf: &mut Buffer, area: Rect, s: Sty) {
         let keys = self.deck_rows();
-        if keys.is_empty() && self.answered.is_empty() {
+        if keys.is_empty() && self.answered.is_empty() && self.proposals.decided.is_empty() {
             return self.empty(buf, area, View::Deck, s);
         }
-        let lw = (area.width * 3 / 5).max(40).min(area.width);
+        let sel = self
+            .deck
+            .filter(|k| keys.contains(k))
+            .or_else(|| keys.first().copied());
+        if self.proposal_page(buf, area, sel, s) {
+            return;
+        }
+        // a change to the World is read in the right pane, so it gets the room
+        let lw = match sel {
+            Some(DeckKey::Proposal(_)) if self.proposals.page.get() => area.width,
+            Some(DeckKey::Proposal(_)) => (area.width * 2 / 5).min(60),
+            _ => (area.width * 3 / 5).max(40),
+        }
+        .min(area.width);
         let left = Rect { width: lw, ..area };
         let right = Rect {
             x: area.x + lw + 3,
@@ -1045,10 +1098,6 @@ impl Tui {
             ..area
         };
         divider(buf, area, area.x + lw + 1, s);
-        let sel = self
-            .deck
-            .filter(|k| keys.contains(k))
-            .or_else(|| keys.first().copied());
         let w = usize::from(lw);
         let mut rows: Vec<Row> = Vec::new();
         let open: Vec<_> = self.snap.open_petitions().collect();
@@ -1062,24 +1111,40 @@ impl Tui {
                     .find(|p| p.id == *id && p.answer.is_some())
             })
             .collect();
-        if !open.is_empty() {
+        let needs = self.snap.needs_you();
+        if needs > 0 {
             rows.push((
                 Line::from(vec![
                     span("Needs you ", s.bold),
-                    span(open.len().to_string(), s.dim),
+                    span(needs.to_string(), s.dim),
                 ]),
                 false,
             ));
         }
+        let mut below = 0;
         for p in &open {
             let here = sel == Some(DeckKey::Petition(p.id));
+            let choices = if here {
+                self.deck_choice_rows(self.deck_choices(p.id), w, s)
+            } else {
+                Vec::new()
+            };
+            below = below.max(choices.len());
             let gutter = self
                 .mark(Fresh::Petition(p.id))
                 .map_or_else(|| " ".to_owned(), String::from);
-            for (k, text) in wrap(&p.question, w.saturating_sub(3))
-                .into_iter()
-                .enumerate()
-            {
+            let mut question = wrap(&p.question, w.saturating_sub(3));
+            // on a small screen the choices stay in sight, and the end of a long question gives way
+            let room = usize::from(area.height)
+                .saturating_sub(choices.len())
+                .max(1);
+            if here && question.len() > room {
+                question.truncate(room);
+                if let Some(last) = question.last_mut() {
+                    *last = format!("{} … F1 shows all", fit(last, w.saturating_sub(18)));
+                }
+            }
+            for (k, text) in question.into_iter().enumerate() {
                 let mut line = if k == 0 {
                     vec![span(gutter.clone(), s.base), span("⚑ ", s.red)]
                 } else {
@@ -1088,19 +1153,9 @@ impl Tui {
                 line.push(span(text, s.base));
                 rows.push((Line::from(line), here));
             }
-            if here {
-                let mut line = vec![span("  ", s.base)];
-                for (i, word) in ANSWERS.iter().enumerate() {
-                    let style = match i == self.answer {
-                        true => self.cursor(s),
-                        false if self.typing() => s.dim,
-                        false => s.button,
-                    };
-                    line.push(span(format!(" {word} "), style));
-                }
-                rows.push((Line::from(line), true));
-            }
+            rows.extend(choices.into_iter().map(|line| (line, false)));
         }
+        below = below.max(self.proposal_cards(&mut rows, sel, w, s));
         for p in &receipts {
             let text = format!(
                 "answered “{}” · {}",
@@ -1115,7 +1170,10 @@ impl Tui {
                 false,
             ));
         }
-        if !open.is_empty() || !receipts.is_empty() {
+        let decided = self.proposal_receipts(w, s);
+        let past = receipts.len() + decided.len();
+        rows.extend(decided);
+        if needs > 0 || past > 0 {
             rows.push((Line::default(), false));
         }
         if self.snap.execs.is_empty() {
@@ -1132,10 +1190,11 @@ impl Tui {
                     .map(|l| (l, here)),
             );
         }
-        list(buf, left, &rows, self.at(s), s);
+        list_with(buf, left, &rows, below, self.at(s), s);
         let rw = usize::from(right.width);
         let out = match sel {
             Some(DeckKey::Petition(p)) => self.petition_pane(p, rw, s),
+            Some(DeckKey::Proposal(p)) => return self.proposal_pane(buf, right, p, s),
             Some(DeckKey::Exec(e)) => why_rows(
                 &why::chain(self.reader.conn(), &self.bundle, &Cite::Ref(Ref::Exec(e))),
                 "",
@@ -1156,15 +1215,19 @@ impl Tui {
         let waits = count(&waiting);
         let counts = [
             (waits, needs(waits)),
-            (count(&|e| e.status == Status::Running), "running"),
+            (count(&|e| self.live(e)), "running"),
+            (count(&|e| self.cut_off(e)), "cut off"),
             (
                 count(&|e| e.status == Status::Parked && !waiting(e)),
                 "parked",
             ),
             (
-                count(&|e| matches!(e.status, Status::Failed | Status::Diverged)),
+                count(&|e| {
+                    !self.was_stopped(e) && matches!(e.status, Status::Failed | Status::Diverged)
+                }),
                 "failed",
             ),
+            (count(&|e| self.was_stopped(e)), "stopped"),
             (count(&|e| e.status == Status::Done), "done"),
         ];
         let more = if execs.len() == reader::EXEC_LIMIT {
@@ -1195,7 +1258,8 @@ impl Tui {
         let gutter = self
             .mark(Fresh::Exec(e.id))
             .map_or_else(|| " ".to_owned(), String::from);
-        let failed = matches!(e.status, Status::Failed | Status::Diverged);
+        let stopped = self.was_stopped(e);
+        let failed = !stopped && matches!(e.status, Status::Failed | Status::Diverged);
         let task = self
             .snap
             .exec_task
@@ -1212,8 +1276,11 @@ impl Tui {
         };
         let note = match e.status {
             Status::Parked => Some(self.state(e)),
+            Status::Failed if stopped => Some("stopped".into()),
             Status::Failed => Some(e.cause().unwrap_or_else(|| "failed".into())),
             Status::Diverged => Some("diverged from its journal".into()),
+            Status::Running if self.stopping(e) => Some("stopping…".into()),
+            Status::Running if self.cut_off(e) => Some("cut off".into()),
             Status::Running | Status::Done => None,
         };
         let flex = w.saturating_sub(slots.fixed());
@@ -1222,7 +1289,11 @@ impl Tui {
         let mut spans = vec![
             span(gutter, s.base),
             span(
-                format!("{} ", exec_glyph(e.status)),
+                match self.cut_off(e) {
+                    true => "▒ ".to_owned(),
+                    false if stopped => "░ ".to_owned(),
+                    false => format!("{} ", exec_glyph(e.status)),
+                },
                 if failed { s.red } else { s.base },
             ),
             span(title, ts),
@@ -1262,6 +1333,7 @@ impl Tui {
             return format!("quiet {}", elapsed(q));
         }
         match e.status {
+            Status::Running if self.cut_off(e) => when::clock(&e.started_at),
             Status::Running | Status::Parked => e
                 .started
                 .map_or_else(String::new, |t| elapsed(app::now() - t)),
@@ -1279,17 +1351,12 @@ impl Tui {
             .execs
             .iter()
             .find(|e| e.id == p.execution)
-            .map_or_else(|| p.execution.to_string(), |e| e.role.clone());
-        let mut out: Vec<Line<'static>> = wrap(&format!("{id} · asked by {asker}"), w)
+            .map_or_else(|| "crew".to_owned(), |e| e.role.clone());
+        let mut out: Vec<Line<'static>> = wrap(&format!("The {asker} asks"), w)
             .into_iter()
             .map(|l| Line::from(span(l, s.dim)))
             .collect();
-        let task = self
-            .snap
-            .exec_task
-            .get(&p.execution)
-            .and_then(|t| self.snap.task(*t));
-        if let Some(t) = task {
+        if let Some(t) = self.snap.work_of(id) {
             out.extend(
                 wrap(&format!("for {}", t.title), w)
                     .into_iter()
@@ -1298,7 +1365,10 @@ impl Tui {
         }
         out.extend(
             wrap(
-                &format!("{}#{} waits until you answer", p.execution, p.seq),
+                &format!(
+                    "It waits until you answer · {id} · {}#{}",
+                    p.execution, p.seq
+                ),
                 w,
             )
             .into_iter()
@@ -1572,23 +1642,42 @@ impl Tui {
 
     /// The keys that do something right now, where the cursor is.
     fn keys(&self) -> Vec<(String, String)> {
+        if self.connect.is_open() {
+            return self.models_keys();
+        }
+        let esc = match self.console.prompt {
+            Prompt::Say => "clear",
+            _ => "set aside",
+        };
         if !self.commands().is_empty() {
-            return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", "clear")]);
+            return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", esc)]);
         }
         if self.typing() {
             return pairs(match self.console.prompt {
-                Prompt::Say if self.console.input.starts_with('/') => {
-                    &[("Enter", "run"), ("Esc", "clear")]
+                p if p.talks() && self.console.line.text.starts_with('/') => {
+                    return pairs(&[("Enter", "run"), ("Esc", esc)]);
                 }
                 Prompt::Change(_) => &[("Enter", "put it on the card"), ("Esc", "set aside")],
                 Prompt::Say if self.awaits_agreement() => {
                     &[("Enter", "send · it decides nothing"), ("Esc", "clear")]
                 }
-                Prompt::Say => &[("Enter", "send"), ("Esc", "clear")],
-                Prompt::Discuss(_) => &[("Enter", "send · it stays open"), ("Esc", "set aside")],
-                Prompt::Answer(_) => {
-                    &[("Enter", "send · an answer is final"), ("Esc", "set aside")]
+                Prompt::Say => &[
+                    ("Enter", "send"),
+                    ("Alt+Enter", "new line"),
+                    ("Esc", "clear"),
+                ],
+                Prompt::Discuss(_) | Prompt::DiscussChange(_) => {
+                    &[("Enter", "send · it stays open"), ("Esc", "set aside")]
                 }
+                Prompt::Reject(_) => &[
+                    ("Enter", "reject · it is final"),
+                    ("PgUp PgDn", "read"),
+                    ("Esc", "set aside"),
+                ],
+                Prompt::Answer(_) => &[
+                    ("Enter", "read it once more, then send"),
+                    ("Esc", "set aside"),
+                ],
                 Prompt::Correct(_) => &[
                     ("Enter", "append a correction · the entry stays as written"),
                     ("Esc", "set aside"),
@@ -1600,15 +1689,25 @@ impl Tui {
         }
         match self.view {
             View::Chat if self.at_home() => {
-                pairs(&[("Enter", "send"), ("↑↓", "examples"), ("/", "commands")])
+                let enter = match self.blocked() {
+                    Some(_) if self.example.is_none() => "connect a model",
+                    _ => "send",
+                };
+                pairs(&[("Enter", enter), ("↑↓", "examples"), ("/", "commands")])
             }
             View::Chat if !self.goal_choices().is_empty() => {
                 pairs(&[("↑↓", "choose"), ("Enter", "pick"), ("/", "commands")])
             }
             View::Chat => {
                 let mut out = match self.chat.pick {
+                    Some(Choice::Reply(..) | Choice::Send) => pairs(&[
+                        ("←→", "choose"),
+                        ("Enter", "answer · it is final"),
+                        ("Esc", "leave it"),
+                    ]),
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
                     None if self.speaking.is_some() => pairs(&[("Esc", "stop")]),
+                    None if self.blocked().is_some() => pairs(&[("Enter", "connect a model")]),
                     None => pairs(&[("Enter", "send")]),
                 };
                 // the most useful first: a narrow footer drops the last
@@ -1674,11 +1773,26 @@ impl Tui {
                     .filter(|k| keys.contains(k))
                     .or_else(|| keys.first().copied());
                 match sel {
-                    Some(DeckKey::Petition(_)) => {
-                        let enter = ANSWERS[self.answer];
+                    Some(DeckKey::Petition(p)) => {
+                        let enter = match self.deck_choices(p).get(self.answer) {
+                            Some((Choice::Why(_), _)) => "why",
+                            Some((Choice::Reply(..), _)) => "answer · it is final",
+                            _ => "write",
+                        };
                         pairs(&[("Enter", enter), ("←→", "answer"), ("↑↓", "move")])
                     }
-                    Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move"), ("Enter", "read why")]),
+                    Some(DeckKey::Proposal(p)) => self.proposal_keys(p),
+                    Some(DeckKey::Exec(id)) => {
+                        let mut out = pairs(&[("↑↓", "move")]);
+                        let e = self.snap.execs.iter().find(|e| e.id == id);
+                        if e.is_some_and(|e| {
+                            (self.live(e) || e.status == Status::Parked) && !self.stopping(e)
+                        }) {
+                            out.extend(pairs(&[("→", "stop it")]));
+                        }
+                        out.extend(pairs(&[("Enter", "read why")]));
+                        out
+                    }
                     None => Vec::new(),
                 }
             }
@@ -1740,9 +1854,15 @@ impl Tui {
         }
         let keys = self.keys();
         let wide = |p: &[(String, String)]| Line::from(keys_line(p, s)).width();
+        // while a model is connected, Tab is the list's
+        let views = if self.connect.is_open() {
+            "F1-F5"
+        } else {
+            "Tab"
+        };
         let ends = [
-            pairs(&[("Tab", "views"), ("Ctrl+C", "quit")]),
-            pairs(&[("Tab", "views")]),
+            pairs(&[(views, "views"), ("Ctrl+C", "quit")]),
+            pairs(&[(views, "views")]),
         ];
         let fits = |n: usize, end: &[(String, String)]| {
             let gap = if n > 0 && !end.is_empty() { 2 } else { 0 };

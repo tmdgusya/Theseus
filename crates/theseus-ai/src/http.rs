@@ -1,4 +1,4 @@
-//! What both HTTP adapters share: the event stream wrapper, SSE framing, the retrying POST,
+//! What the HTTP adapters share: the event stream wrapper, framing, the retrying POST,
 //! and the read loop that feeds wire events to an adapter's parser.
 
 use std::future::Future;
@@ -13,9 +13,11 @@ use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_util::sync::CancellationToken;
 
+use crate::auth::{Access, Credential};
+use crate::aws_event_stream::AwsEventStream;
 use crate::error::AiError;
 use crate::event::{Assembler, EventStream, Finish, StreamEvent};
-use crate::model::{Model, ResolvedEndpoint};
+use crate::model::Model;
 
 /// An event stream that runs its producer inside `poll_next`: no spawned task, and
 /// dropping the stream drops the request.
@@ -117,6 +119,34 @@ impl SseDecoder {
     }
 }
 
+/// How a reply's bytes are cut into events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Framing {
+    Sse,
+    AwsEventStream,
+}
+
+enum Decoder {
+    Sse(SseDecoder),
+    AwsEventStream(AwsEventStream),
+}
+
+impl Decoder {
+    fn new(framing: Framing) -> Decoder {
+        match framing {
+            Framing::Sse => Decoder::Sse(SseDecoder::default()),
+            Framing::AwsEventStream => Decoder::AwsEventStream(AwsEventStream::default()),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, AiError> {
+        match self {
+            Decoder::Sse(sse) => Ok(sse.push(chunk)),
+            Decoder::AwsEventStream(aws) => aws.push(chunk),
+        }
+    }
+}
+
 /// An adapter's reading of its wire format.
 pub(crate) trait Wire: Send + 'static {
     fn on_event(&mut self, event: SseEvent, asm: &mut Assembler)
@@ -132,12 +162,14 @@ pub(crate) struct HttpCall {
 }
 
 impl HttpCall {
-    /// A JSON POST. `auth` is marked sensitive so it never shows in `Debug` output.
+    /// A JSON POST to `path` under the base URL. An API key goes out as `key` puts it, an OAuth
+    /// token always as a bearer; both are marked sensitive so they never show in `Debug` output.
+    /// AWS keys sign the finished call, so that adapter does it itself.
     pub(crate) fn new(
-        endpoint: &ResolvedEndpoint,
+        access: &Access,
         path: &str,
-        auth: Option<(&'static str, String)>,
-        defaults: &[(&'static str, &str)],
+        key: fn(&str) -> (&'static str, String),
+        defaults: &[(&'static str, String)],
         body: &Value,
     ) -> Result<Self, AiError> {
         let mut headers = HeaderMap::new();
@@ -149,17 +181,23 @@ impl HttpCall {
             reqwest::header::ACCEPT,
             HeaderValue::from_static("text/event-stream"),
         );
-        let configured = endpoint
+        let configured = access
             .headers
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()));
-        for (name, value) in defaults.iter().copied().chain(configured) {
+            .map(|(name, value)| (name.as_str(), value));
+        let defaults = defaults.iter().map(|(name, value)| (*name, value));
+        for (name, value) in defaults.chain(configured) {
             let name = HeaderName::try_from(name)
                 .map_err(|_| AiError::config(format!("invalid header name {name}")))?;
             let value = HeaderValue::try_from(value)
                 .map_err(|_| AiError::config(format!("invalid value for header {name}")))?;
             headers.insert(name, value);
         }
+        let auth = match &access.credential {
+            Credential::Key(secret) => Some(key(secret.expose())),
+            Credential::Bearer(secret) => Some(bearer(secret.expose())),
+            Credential::None | Credential::Aws { .. } => None,
+        };
         if let Some((name, value)) = auth {
             let mut value = HeaderValue::try_from(value)
                 .map_err(|_| AiError::config("api key is not a valid header value"))?;
@@ -167,12 +205,17 @@ impl HttpCall {
             headers.insert(name, value);
         }
         Ok(HttpCall {
-            url: format!("{}{path}", endpoint.base_url.trim_end_matches('/')),
+            url: format!("{}{path}", access.base_url.trim_end_matches('/')),
             headers,
             body: serde_json::to_vec(body)
                 .map_err(|e| AiError::config(format!("request body: {e}")))?,
         })
     }
+}
+
+/// An API key sent as a bearer token.
+pub(crate) fn bearer(key: &str) -> (&'static str, String) {
+    ("authorization", format!("Bearer {key}"))
 }
 
 pub(crate) const DEFAULT_MAX_RETRIES: u32 = 2;
@@ -209,6 +252,7 @@ async fn send(
                     _ = cancel.cancelled() => return Err(AiError::Aborted),
                     body = response.text() => body.unwrap_or_default(),
                 };
+                let body = redacted(body, &call.headers);
                 (status_error(status, &body, retry_after), retry_after)
             }
             Err(error) => (
@@ -231,6 +275,20 @@ async fn send(
         }
         attempt += 1;
     }
+}
+
+/// An error body without the credentials the request carried. Providers do echo them: OpenAI names
+/// the wrong key, and AWS spells out the string it expected to be signed, session token included.
+fn redacted(mut body: String, sent: &HeaderMap) -> String {
+    for value in sent.values().filter(|value| value.is_sensitive()) {
+        let text = value.to_str().unwrap_or_default();
+        let secret = text.strip_prefix("Bearer ").unwrap_or(text);
+        // Shorter than any real key: replacing it would only garble the message.
+        if secret.len() >= 8 {
+            body = body.replace(secret, "***");
+        }
+    }
+    body
 }
 
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -260,26 +318,11 @@ fn status_error(status: u16, body: &str, retry_after: Option<Duration>) -> AiErr
     }
 }
 
-/// Sends the request and streams the response through `wire`.
-pub(crate) fn stream_sse(
+/// Sends the request and feeds the response through `wire` into `asm`, to its end.
+pub(crate) async fn read(
     http: reqwest::Client,
     call: HttpCall,
-    wire: impl Wire,
-    model: &Model,
-    warnings: Vec<String>,
-    max_retries: u32,
-    cancel: CancellationToken,
-) -> EventStream {
-    let model = model.clone();
-    driven(move |tx| async move {
-        let asm = Assembler::new(&model, tx, warnings);
-        read(http, call, wire, asm, max_retries, cancel).await;
-    })
-}
-
-async fn read(
-    http: reqwest::Client,
-    call: HttpCall,
+    framing: Framing,
     mut wire: impl Wire,
     mut asm: Assembler,
     max_retries: u32,
@@ -291,7 +334,7 @@ async fn read(
     };
     asm.start();
     let mut body = response.bytes_stream();
-    let mut decoder = SseDecoder::default();
+    let mut decoder = Decoder::new(framing);
     loop {
         let chunk = tokio::select! {
             biased;
@@ -312,7 +355,11 @@ async fn read(
                 };
             }
         };
-        for event in decoder.push(&bytes) {
+        let events = match decoder.push(&bytes) {
+            Ok(events) => events,
+            Err(error) => return asm.fail(error),
+        };
+        for event in events {
             match wire.on_event(event, &mut asm) {
                 Ok(None) => {}
                 Ok(Some(finish)) => return asm.finish(finish),
@@ -349,6 +396,24 @@ mod tests {
             events.extend(decoder.push(&wire[split..]));
             assert_eq!(events, expected, "split at {split}");
         }
+    }
+
+    #[test]
+    fn an_echoed_credential_is_cut_from_the_error() {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("authorization", "Bearer sk-secret-1"),
+            ("x-token", "tok/en+2="),
+        ] {
+            let mut value = HeaderValue::from_static(value);
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+        assert_eq!(
+            redacted("sk-secret-1, tok/en+2=, text/event-stream".into(), &headers),
+            "***, ***, text/event-stream"
+        );
     }
 
     #[test]

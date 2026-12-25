@@ -19,11 +19,14 @@ pub struct RunCtx<'a> {
     pub answer: Option<&'a str>,
 }
 
+/// The answers a question of the engine's own offers. Only the first lets the thing happen.
+pub const VERDICTS: [&str; 2] = ["approve", "reject"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Allow,
     /// Ask the sovereign first. The call is not journaled; after the answer the execution resumes
-    /// and the policy decides again with [`RunCtx::answer`] set.
+    /// and the policy decides again with [`RunCtx::answer`] set. It offers [`VERDICTS`].
     Park {
         question: String,
     },
@@ -89,7 +92,7 @@ impl Policy for Sovereign {
         match ctx.answer {
             None => Decision::Park {
                 question: format!(
-                    "Charter article 1: a script proposes to change {}, which is Philosophy or the Vision. Rationale: {}. Answer `approve` to record the proposal.",
+                    "A crew asks to put forward a change to {}, which says what this project is for or what it holds to. Its reason: {}",
                     change.target(),
                     call.args.get(1).and_then(Value::as_str).unwrap_or("(none)")
                 ),

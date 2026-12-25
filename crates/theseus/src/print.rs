@@ -145,6 +145,7 @@ pub fn crew_event(event: &CrewEvent) {
                 ending(exit)
             );
         }
+        CrewEvent::TaskStopped { task } => println!("✕ {task} is stopped by the sovereign"),
         CrewEvent::TaskSettled { task, status } => println!("↑ {task} is now {status}"),
         CrewEvent::VoyageClosed { voyage } => {
             println!("⚑ the Voyage {voyage} closed: every Task in it is finished")
@@ -160,7 +161,6 @@ pub fn waiting(ledger: &Ledger, task: TaskId, call: &ToolCallId) -> Option<Petit
     open.into_iter().find(|p| Some(p.execution) == execution)
 }
 
-/// The end of `theseus run` or of one run resumed: how the Task's last run ended.
 /// Theseus's answer to a message, and the Tasks it offered in it.
 pub fn reply(
     ledger: &Ledger,
@@ -175,7 +175,12 @@ pub fn reply(
         exit,
         Exit::Ended(StopReason::Stop | StopReason::Concluded { .. })
     ) {
-        out.push_str(&format!("✗ no answer: {}\n", ending(exit)));
+        let what = if out.is_empty() {
+            "no answer"
+        } else {
+            "not finished"
+        };
+        out.push_str(&format!("✗ {what}: {}\n", ending(exit)));
     }
     for task in ledger
         .offers(message.id)
@@ -205,6 +210,7 @@ pub fn reply(
     Ok(out)
 }
 
+/// The end of `theseus run` or of one run resumed: how the Task's last run ended.
 pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     let Some(run) = ledger.runs_of(task).ok().and_then(|mut r| r.pop()) else {
         return;
@@ -282,12 +288,58 @@ pub fn crew_role(role: &Role) -> String {
     out
 }
 
+/// `/crew <role>`: the role as [`crew`] lists it.
+pub fn crew_member(role: &Role) -> String {
+    let mut out = String::new();
+    role_block(&mut out, role);
+    out
+}
+
+/// `/crew`: each role in three lines.
+pub fn crew_brief(crew: &Crew) -> String {
+    let mut out = String::new();
+    for role in crew.roles() {
+        let _ = writeln!(out, "{} · {}", role.name, role.summary);
+        let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
+        let _ = writeln!(out, "  may {}", may(role));
+        let _ = writeln!(out, "  on {}\n", models.join(", or else "));
+    }
+    out.push_str("/crew scout shows one of them in full.");
+    out
+}
+
+/// What a role is allowed to do, in words. The exact calls are its grant.
+fn may(role: &Role) -> String {
+    let has = |any: &[&str]| any.iter().any(|f| role.grant.functions().contains(f));
+    let all = [
+        (["fs.read", "fs.list"], "read files"),
+        (["fs.write", "fs.edit"], "change files"),
+        (["sh", "sh"], "run commands"),
+        (
+            ["canon.propose", "canon.propose"],
+            "suggest what to remember",
+        ),
+        (["thread.propose", "thread.propose"], "offer more work"),
+        (["petition.ask", "petition.ask"], "ask you"),
+    ];
+    let can: Vec<&str> = all
+        .iter()
+        .filter(|(f, _)| has(f))
+        .map(|(_, what)| *what)
+        .collect();
+    match can.is_empty() {
+        true => "read what Theseus knows, and nothing else".into(),
+        false => can.join(", "),
+    }
+}
+
 fn role_block(out: &mut String, role: &Role) {
     let _ = writeln!(out, "{} · {}", role.name, role.title);
     if !role.summary.is_empty() {
         let _ = writeln!(out, "  {}", role.summary);
     }
     let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
+    let _ = writeln!(out, "  may       {}", may(role));
     let _ = writeln!(out, "  models    {}", models.join(" → "));
     let _ = writeln!(out, "  grant     {}", role.grant.functions().join(" "));
     let _ = writeln!(out, "  budget    {} turns", role.turns);
@@ -309,6 +361,9 @@ pub fn crew(crew: &Crew) -> String {
     for role in crew.roles() {
         role_block(&mut out, role);
         out.push('\n');
+    }
+    for problem in crew.problems() {
+        let _ = writeln!(out, "✗ left out: {problem}");
     }
     let _ = writeln!(
         out,

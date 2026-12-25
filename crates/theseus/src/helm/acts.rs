@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use theseus_crew::Standing;
 use theseus_dream::{Order as DreamOrder, Store};
-use theseus_host::ledger::{Autonomy, OfferId, TaskId, TaskStatus};
+use theseus_host::ledger::{Mode, OfferId, TaskId, TaskStatus};
+use theseus_improve::Store as Improvements;
 use theseus_tui::{Bridge, Reply};
 
+use super::crews::Ask;
 use super::{Context, Helm, Said, text};
 
 /// `Bridge::choose`. One that makes no sense any more is refused, and nothing is recorded.
@@ -31,7 +33,11 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
     }
     ledger.choose_act(offer, Some(n)).map_err(text)?;
     let mut came = helm.submit(line);
-    if came.as_ref().is_ok_and(String::is_empty) && matches!(Said::parse(line), Said::Decide(..)) {
+    let sends = matches!(
+        Said::parse(line),
+        Said::Decide(..) | Said::Goal(_) | Said::Crews(Ask::Again(_))
+    );
+    if came.as_ref().is_ok_and(String::is_empty) && sends {
         came = Ok("a crew is on it".into());
     }
     // The card shows what came of it, so it is not said a second time.
@@ -58,6 +64,13 @@ impl Context {
             Said::Dream(Some(DreamOrder::On)) if self.dreams() == Some(true) => {
                 Some("this is on already".into())
             }
+            Said::Autonomy(Some(mode)) if self.orders.autonomy.mode() == *mode => {
+                Some("it is so already".into())
+            }
+            Said::Improve(Some(mode)) => {
+                let now = Improvements::open(&self.setup.db).and_then(|s| s.hull_mode());
+                (now.ok() == Some(*mode)).then(|| "it is so already".into())
+            }
             Said::Dispatch => {
                 let ledger = self.ledger().ok()?;
                 let offered = |t: Option<TaskId>| {
@@ -79,6 +92,11 @@ impl Context {
                     _ => Some("it is over already".into()),
                 }
             }
+            Said::Crews(ask) => self.crews_moot(ask),
+            Said::Answer(petition, _) => {
+                let asked = self.ledger().ok()?.petition(*petition).ok()?;
+                (asked.answer.is_some()).then(|| "it is answered already".into())
+            }
             Said::Back(Some(talk)) => (self.ledger().ok()?.conversation().ok()? == Some(*talk))
                 .then(|| "you are in it now".into()),
             Said::Seal(None) => self
@@ -97,13 +115,16 @@ impl Context {
         let ctx = self.clone();
         Arc::new(move || {
             let mut out = vec![
-                match ctx.orders.autonomy {
-                    Autonomy::L0 => "Theseus asks before each task goes to a crew (L0)",
-                    Autonomy::L1 => {
-                        "tasks that serve an agreed goal go to a crew without asking; Theseus asks about any other (L1)"
+                match ctx.orders.autonomy.mode() {
+                    Mode::Ask => "Theseus asks before each task goes to a crew (mode ask)",
+                    Mode::Pilot => {
+                        "tasks that serve an agreed goal go to a crew without asking; Theseus asks about any other (mode pilot)"
                     }
-                    Autonomy::L2 => {
-                        "ready tasks go to a crew without asking, and Theseus sets goals for them itself (L2)"
+                    Mode::Auto => {
+                        "ready tasks go to a crew without asking, and Theseus sets goals for them itself (mode auto)"
+                    }
+                    Mode::Yolo => {
+                        "ready tasks go to a crew without asking, and a task Theseus offers now starts by itself (mode yolo); a card with an action still waits for their pick"
                     }
                 }
                 .to_owned(),

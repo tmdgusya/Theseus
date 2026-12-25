@@ -6,8 +6,10 @@
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
 //! a command from the box, an answer to a petition, a logbook correction) goes out through a
 //! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
-//! say about it later through [`Bridge::news`]. `/why`, `/open`, `/read`, `/history` and `/help` stay in the
-//! TUI: they only read. The World's history comes from git, read on threads of its own.
+//! say about it later through [`Bridge::news`]. `/why`, `/open`, `/read`, `/history` and `/help`
+//! stay in the TUI: they only read. The World's history comes from git, read on threads of its
+//! own. `/models` is a flow of its own (`spec/Connect.tla`): the TUI walks it over the
+//! [`Roster`] the bridge hands it, and the bridge signs in, stores keys and names models.
 //!
 //! ```no_run
 //! # use theseus_tui::{Bridge, Reply, TuiOptions};
@@ -25,11 +27,18 @@
 mod acts;
 mod app;
 pub mod art;
+mod connect;
+mod entry;
 mod genesis;
 mod git;
 mod globe;
+mod mode;
 mod model;
+mod proposals;
+mod questions;
 mod reader;
+mod roster;
+mod sea;
 mod sheet;
 mod story;
 mod talk;
@@ -39,17 +48,22 @@ mod why;
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
 };
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use theseus_genesis::{Event as GenesisEvent, Genesis};
-use theseus_ledger::{EntryId, OfferId, PetitionId, TaskId};
+use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
+pub use connect::{Heard, Job, Question};
+pub use entry::is_command;
+pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
@@ -69,8 +83,8 @@ pub struct Speaking {
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A message, or a slash command the TUI does not answer itself. A message the engine took
-    /// shows in the conversation through the ledger, and so does its answer.
+    /// A message, or a slash command the TUI does not answer itself (`/models` is one it does). A
+    /// message the engine took shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
     /// The sovereign talks an open petition over. It is a message like any other: the petition
     /// stays open.
@@ -112,6 +126,15 @@ pub trait Bridge {
     }
     /// The sovereign answers an open petition.
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;
+    /// The sovereign decides a change a crew proposes: `approve`, `reject`, `reject <why>`, or
+    /// `try again` for one that is approved and did not reach the World.
+    fn decide_proposal(&mut self, _proposal: ProposalId, _answer: &str) -> Reply {
+        Err("nothing decides proposals here".into())
+    }
+    /// The sovereign talks a proposed change over with Theseus. It stays open.
+    fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
+        Err("nothing can be talked over here".into())
+    }
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
     /// engine appends a correction that points back at `entry`. It is never signed by the Captain
     /// (Logbook.tla: a correction is a crew entry, and the Captain signs only decisions).
@@ -121,6 +144,16 @@ pub trait Bridge {
     /// before writing anything shows only here.
     fn news(&mut self) -> Vec<Reply> {
         Vec::new()
+    }
+    /// How much Theseus may do by itself now, shown beside the box. Asked for every frame, so it
+    /// must not touch the ledger. `None`: this engine has no such modes.
+    fn mode(&self) -> Option<Mode> {
+        None
+    }
+    /// The sovereign sets the mode; `how` says what they did, for the record. Ok: what it means,
+    /// in a line.
+    fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
+        Err("nothing to set here".into())
     }
     /// Where the first goal stands (`spec/Genesis.tla`); `None` before one was stated. Asked at
     /// every poll.
@@ -132,6 +165,11 @@ pub trait Bridge {
     fn adrift(&mut self) -> Option<String> {
         None
     }
+    /// What is wrong with the World besides files that cannot be read, a line each that names its
+    /// file: Theseus goes on without it. Asked when the World's files change.
+    fn trouble(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
     fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
         Err("this bridge takes no first goal".into())
@@ -140,6 +178,34 @@ pub trait Bridge {
     /// then asks once more.
     fn at_sea(&self) -> usize {
         0
+    }
+    /// The models as they stand, if that changed since the last call. Asked at every poll.
+    fn roster(&mut self) -> Option<Arc<Roster>> {
+        None
+    }
+    /// What the background jobs below have to say since the last call, oldest first. A job's last
+    /// word is `SignInEnded` or `KeyStored`, and the roster shows its outcome by then.
+    fn heard(&mut self) -> Vec<(Job, Heard)> {
+        Vec::new()
+    }
+    /// Signs in to `provider` in the background.
+    fn sign_in(&mut self, _job: Job, _provider: &str) {}
+    /// Answers what `job` last asked.
+    fn answer(&mut self, _job: Job, _answer: Hidden) {}
+    /// Stores a key for `provider` in the background, with the settings that belong to it.
+    fn store_key(
+        &mut self,
+        _job: Job,
+        _provider: &str,
+        _key: Hidden,
+        _settings: Vec<(String, String)>,
+    ) {
+    }
+    /// Stops `job`. It may still be heard of, and what a provider has already granted is kept.
+    fn cancel(&mut self, _job: Job) {}
+    /// Lets `alias` name `model` (`provider/id`), if its provider can be called right now.
+    fn set_alias(&mut self, _alias: &str, _model: &str) -> Reply {
+        Err("this bridge names no models".into())
     }
 }
 
@@ -162,6 +228,8 @@ pub struct TuiOptions {
     pub project: Option<String>,
     /// Run the thread from the ship to the box when the TUI opens. Off: it is there at once.
     pub splash: bool,
+    /// How long that takes.
+    pub opening: Duration,
     /// How often to look at the ledger and the Canon for changes.
     pub poll: Duration,
 }
@@ -182,6 +250,7 @@ impl TuiOptions {
             motion: true,
             project: None,
             splash: true,
+            opening: Duration::from_millis(1400),
             poll: Duration::from_millis(500),
         }
     }
@@ -217,4 +286,31 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
     let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::try_restore()?;
     result
+}
+
+/// Reads a line from the terminal without showing it. `None`: Ctrl-C, Ctrl-D or Esc.
+pub fn read_hidden() -> io::Result<Option<String>> {
+    enable_raw_mode()?;
+    let mut line = connect::Typed::default();
+    let read = loop {
+        let key = match event::read() {
+            Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => key,
+            Ok(_) => continue,
+            Err(e) => break Err(e),
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Enter => break Ok(Some(line.text)),
+            KeyCode::Esc | KeyCode::Char('c' | 'd') if ctrl || key.code == KeyCode::Esc => {
+                break Ok(None);
+            }
+            KeyCode::Char(_) if ctrl => {}
+            code => {
+                line.edit(code);
+            }
+        }
+    };
+    disable_raw_mode()?;
+    eprintln!();
+    read
 }

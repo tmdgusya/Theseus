@@ -1,0 +1,6 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]},"index":0}],"modelVersion":"gemini-3-test","responseId":"resp_1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":", world"}]},"index":0}],"modelVersion":"gemini-3-test","responseId":"resp_1"}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thoughtSignature":"c2lnbmF0dXJlX29m-3RoZS10ZXh0"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":12,"cachedContentTokenCount":4,"candidatesTokenCount":3,"thoughtsTokenCount":2,"totalTokenCount":17},"modelVersion":"gemini-3-test","responseId":"resp_1"}
+

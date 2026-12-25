@@ -193,10 +193,33 @@ impl Bundle {
         let mut files = BTreeSet::new();
         walk(&root, "", &mut files)?;
         let mut markdown = BTreeMap::new();
+        let mut unread = Vec::new();
         for id in files.iter().filter(|id| id.as_str().ends_with(".md")) {
-            markdown.insert(id.clone(), fs::read_to_string(root.join(id.as_str()))?);
+            match fs::read_to_string(root.join(id.as_str())) {
+                Ok(text) => {
+                    markdown.insert(id.clone(), text);
+                }
+                // one file that cannot be read is that file's problem, not the World's
+                Err(e) => unread.push(Diagnostic::BadFrontmatter {
+                    id: id.clone(),
+                    error: match e.kind() {
+                        io::ErrorKind::InvalidData => "it is not UTF-8 text".into(),
+                        _ => e.to_string(),
+                    },
+                }),
+            }
         }
-        Ok(Self::build(root, files, markdown))
+        let mut bundle = Self::build(root, files, markdown);
+        bundle.problems.extend(unread);
+        Ok(bundle)
+    }
+
+    /// The files that are left out because they cannot be read, and what is wrong with each.
+    pub fn unreadable(&self) -> impl Iterator<Item = (&ConceptId, &str)> {
+        self.problems.iter().filter_map(|p| match p {
+            Diagnostic::BadFrontmatter { id, error } => Some((id, error.as_str())),
+            _ => None,
+        })
     }
 
     /// The bundle of a World nobody has written yet: `root` need not exist.
@@ -284,7 +307,7 @@ impl Bundle {
     }
 
     /// Current text of a markdown file, with or without frontmatter.
-    pub(crate) fn markdown(&self, id: &str) -> Option<&str> {
+    pub fn markdown(&self, id: &str) -> Option<&str> {
         self.concepts
             .get(id)
             .map(Concept::text)

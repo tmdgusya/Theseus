@@ -86,7 +86,9 @@ impl Sea {
             .unwrap()
             .tasks(TaskStatus::Active)
             .unwrap()
-            .len()
+            .iter()
+            .filter(|t| t.serves == FIRST_GOAL)
+            .count()
     }
 }
 
@@ -109,7 +111,7 @@ fn an_agreement_is_written_whole_and_leads_back_to_the_vision() {
     let s = Sea::new();
     s.agree("Build a booking app", FULL);
     let g = s.live(usize::MAX).unwrap();
-    assert_eq!((g.stage, g.task), (Stage::Launched, Some(1)));
+    assert_eq!((g.stage, g.task), (Stage::Launched, Some(2)));
     let b = Bundle::load(s.world()).unwrap();
     assert!(b.diagnostics().is_empty(), "{:?}", b.diagnostics());
     assert!(b.warnings().is_empty(), "{:?}", b.warnings());
@@ -121,7 +123,7 @@ fn an_agreement_is_written_whole_and_leads_back_to_the_vision() {
     assert_eq!(s.commits(), COMMITS);
     let task = Ledger::open(&s.db())
         .unwrap()
-        .task(theseus_ledger::TaskId(1))
+        .task(theseus_ledger::TaskId(2))
         .unwrap();
     assert_eq!(
         (task.title.as_str(), task.serves.as_str()),

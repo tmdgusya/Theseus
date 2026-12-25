@@ -10,6 +10,9 @@
 //!   most `max` at once, under an autonomy level that says when to ask the sovereign first.
 //! - [`talk`] is the conversation: replies to the sovereign, and the Tasks offered in them, which
 //!   sail only once the sovereign starts them (`spec/Conversation.tla`).
+//! - [`Fleet`] knows which crews of this process are on which Task, and [`stop`] is the
+//!   sovereign stopping one: it is written down, then the crew is aborted, and nothing takes the
+//!   Task up again.
 //! - [`settle`] rolls a Task's status up from its own report and its children's, and says when
 //!   the last Task of a Voyage finished.
 //! - Every crew run carries the rigging in force for its role ([`theseus_night::rigging`]): its
@@ -21,9 +24,11 @@
 //! protocol; event names are its action names.
 
 mod dispatch;
+mod fleet;
 mod model;
 mod role;
 mod sail;
+mod stop;
 pub mod talk;
 
 use std::fmt;
@@ -37,10 +42,14 @@ use theseus_host::ledger::{
 };
 use theseus_loop::{Exit, LoopEvent};
 
-pub use dispatch::{DispatchOptions, Tally, dispatch};
-pub use model::{Resolved, canonical_spec, resolve};
+pub use dispatch::{DispatchOptions, Level, Tally, dispatch, fixed};
+pub use fleet::Fleet;
+pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
-pub use sail::{Order, begin, model_alias, rollup, sail, settle, start};
+pub use sail::{
+    Order, begin, can_start, connected, left_at_sea, model_alias, rollup, sail, settle, start,
+};
+pub use stop::{Stopped, stop};
 pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +110,18 @@ impl Drop for Berth {
 /// Says how the ship is set when an answer begins.
 pub type Standing = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
+/// Why a model cannot be called now, and what helps, in the words of whoever asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreachable {
+    pub why: String,
+    /// No model goes by the name. `false`: there is one, and its provider has no credential.
+    pub unknown: bool,
+}
+
+/// Says whether the model behind an alias or `provider/id` can be called right now. It answers
+/// from what is on this machine, without a request.
+pub type Reach = Arc<dyn Fn(&str) -> Result<(), Unreachable> + Send + Sync>;
+
 /// Where crew runs read and write, and who hears about them.
 #[derive(Clone)]
 pub struct Setup {
@@ -117,8 +138,13 @@ pub struct Setup {
     /// How the ship is set, in lines for the brief of an answer: what only the bridge knows, such
     /// as whether Theseus dreams. `None`: nobody says.
     pub standing: Option<Standing>,
+    /// Asked before anything is recorded for an answer, a started offer or a new Task. `None`: a
+    /// model only has to be in the catalog, and a missing credential fails the run.
+    pub reach: Option<Reach>,
     /// Cancelling it aborts every run driven with this setup.
     pub cancel: CancellationToken,
+    /// The crews at sea in this process, shared by every clone of the setup.
+    pub fleet: Fleet,
 }
 
 impl Setup {
@@ -177,6 +203,9 @@ pub enum CrewEvent {
         exit: Exit,
         crews: usize,
     },
+    /// The sovereign stopped a Task: it is in the ledger, and its crew, if one is at sea, is
+    /// about to be aborted.
+    TaskStopped { task: TaskId },
     /// A Task's status changed: its own report, or its children's, rolled up.
     TaskSettled { task: TaskId, status: TaskStatus },
     /// That Task was the last of its Voyage to finish: every Task sailing in it is finished.

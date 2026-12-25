@@ -8,6 +8,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage};
 
 use crate::app::{CAST_OFF, Prompt, Speaker, Tui};
+use crate::connect::Typed;
+use crate::talk::What;
 
 /// How long the globe has the screen before the first question, and an answer's stream before
 /// the next one. Enter cuts either short.
@@ -175,6 +177,7 @@ impl Tui {
         let written = |c: &theseus_canon::Concept| c.is_type("World") || c.is_vision();
         match self.bundle.read("world.md") {
             Some(c) => c.text() == STARTER,
+            None if self.world_page_broken() => false,
             None => !self.bundle.concepts().any(written),
         }
     }
@@ -192,7 +195,7 @@ impl Tui {
         let now = Instant::now();
         let Some(f) = &mut self.first_goal else {
             if g.is_over() {
-                return;
+                return self.recall_first_goal(g);
             }
             // one that appears while the bridge is open was just stated: it gets the whole show
             let typed = self.opened;
@@ -253,6 +256,29 @@ impl Tui {
                     .into(),
             ));
         }
+        self.dirty();
+    }
+
+    /// Tells again what was agreed on, above the work that came of it, when Theseus is opened
+    /// again on the conversation that work was ordered in.
+    fn recall_first_goal(&mut self, g: Genesis) {
+        let at = self.snap.talk.lines.iter().find_map(|l| match &l.what {
+            What::Ordered(o) if g.stage == Stage::Launched && g.task == Some(o.task.0) => {
+                Some(l.id)
+            }
+            _ => None,
+        });
+        let Some(at) = at else { return };
+        self.first_goal = Some(FirstGoal {
+            g,
+            since: 0,
+            after: at - 1,
+            globe: None,
+            held: None,
+            pick: None,
+            changing: false,
+            shown: 0,
+        });
         self.dirty();
     }
 
@@ -418,9 +444,9 @@ impl Tui {
         true
     }
 
-    fn clear_box(&mut self) {
-        self.console.input.clear();
-        self.console.cursor = 0;
+    pub(crate) fn clear_box(&mut self) {
+        self.console.line = Typed::default();
+        self.command = 0;
     }
 }
 

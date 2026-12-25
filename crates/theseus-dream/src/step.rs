@@ -20,8 +20,8 @@ use theseus_host::script::ScriptError;
 use theseus_host::{CallResult, Completion, RunOutcome};
 use theseus_ledger::{
     CallKey, EntryId, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution,
-    NewLogEntry, NewProposal, NewSpend, Origin, PlankSet, Ref, RunId, Seq, Spender, Status, TaskId,
-    Tokens, content_hash,
+    NewLogEntry, NewProposal, NewSpend, Origin, PlankSet, ProposalAuthor, Ref, RunId, Seq, Spender,
+    Status, TaskId, Tokens, content_hash,
 };
 
 use crate::DreamError;
@@ -467,6 +467,8 @@ impl<'c> Cx<'c> {
             }),
         };
         body["provenance"] = json!(provenance);
+        let base = self.canon.bundle().markdown(change.target().as_str());
+        let base = base.map(str::to_owned);
         let ledger = self.ledger;
         let execution = self.execution.id;
         let target = change.target().to_string();
@@ -479,6 +481,8 @@ impl<'c> Cx<'c> {
                 change: body.clone(),
                 rationale: rationale.to_owned(),
                 sovereign: false,
+                author: ProposalAuthor::Crew,
+                base,
             })?;
             Ok(json!(id.to_string()))
         })?;

@@ -349,6 +349,7 @@ impl Exporter<'_> {
                 }
             }
             Ref::Log(id) => self.cited[&id.0].clone(),
+            Ref::Proposal(id) => unreachable!("no scenario here cites {id}"),
         }
     }
 

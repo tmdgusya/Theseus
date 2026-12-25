@@ -1,7 +1,7 @@
 ---
 type: Crew Role
 title: Cartographer
-description: Keeps the ontology. Defines Kinds, sorts instances, resolves duplicates and contradictions, by proposal.
+description: Keeps what Theseus knows in order. Names kinds of things, and clears up doubles and contradictions, by proposal.
 theseus:
   role:
     model: deep

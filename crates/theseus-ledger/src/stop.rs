@@ -1,0 +1,42 @@
+//! Stops: the sovereign's word that a Task is not to be worked on any more
+//! (`spec/Dispatch.tla` `TaskStopped`). That no run starts after it is the schema's rule.
+
+use rusqlite::{OptionalExtension, params};
+
+use crate::{ExecutionId, Ledger, Result, RunId, TaskId};
+
+impl Ledger {
+    /// Records that the sovereign stopped `task`. `false`: it was stopped already. Refused for a
+    /// Task that is not being worked on, for a conversation, and for the Task dreams run under.
+    pub fn stop_task(&self, task: TaskId) -> Result<bool> {
+        let tx = self.write()?;
+        if self.stopped(task)?.is_some() {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO stops (task_id) VALUES (?1)", params![task.0])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// When the sovereign stopped `task`, if they did.
+    pub fn stopped(&self, task: TaskId) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT at FROM stops WHERE task_id = ?1", [task.0], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// The executions of `run` that have not ended: cut off, or waiting for the sovereign.
+    pub fn unfinished_calls(&self, run: RunId) -> Result<Vec<ExecutionId>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id FROM run_calls c JOIN executions e ON e.id = c.execution_id
+             WHERE c.run_id = ?1 AND e.status IN ('running', 'parked') ORDER BY e.id",
+        )?;
+        let ids = stmt
+            .query_map([run.0], |r| r.get(0).map(ExecutionId))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+}
