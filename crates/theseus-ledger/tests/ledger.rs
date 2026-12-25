@@ -134,7 +134,7 @@ fn answering_a_parked_call_completes_it_and_makes_the_execution_resumable() {
     let l = ledger(dir.path());
     let id = execution(&l, Origin::Waking);
     let p = l
-        .park(id, 1, "go?", Some((&key("petition.ask"), Grade::Park)))
+        .park(id, 1, "go?", Some((&key("petition.ask"), Grade::Park)), &[])
         .unwrap();
     assert_eq!(l.execution(id).unwrap().status, Status::Parked);
     assert!(l.resumable().unwrap().is_empty());
@@ -207,7 +207,13 @@ fn answering_a_petition_writes_one_captain_entry_citing_it() {
     let l = ledger(dir.path());
     let id = execution(&l, Origin::Waking);
     let petition = l
-        .park(id, 1, "Proceed?", Some((&key("petition.ask"), Grade::Park)))
+        .park(
+            id,
+            1,
+            "Proceed?",
+            Some((&key("petition.ask"), Grade::Park)),
+            &[],
+        )
         .unwrap();
     assert_eq!(l.open_petitions().unwrap().len(), 1);
     assert!(l.logbook(None).unwrap().is_empty());
@@ -240,6 +246,7 @@ fn a_dreams_question_is_a_dream_and_the_answer_to_it_is_the_captains() {
             1,
             "Change course?",
             Some((&key("petition.ask"), Grade::Park)),
+            &[],
         )
         .unwrap();
     let cited = Ref::Petition(petition);
@@ -259,7 +266,13 @@ fn the_captain_signature_cannot_be_forged() {
     let l = ledger(dir.path());
     let id = execution(&l, Origin::Waking);
     let unanswered = l
-        .park(id, 1, "Proceed?", Some((&key("petition.ask"), Grade::Park)))
+        .park(
+            id,
+            1,
+            "Proceed?",
+            Some((&key("petition.ask"), Grade::Park)),
+            &[],
+        )
         .unwrap();
     // Through the API: a crew entry signed `captain` breaks the schema's signer rule.
     assert!(
@@ -428,6 +441,32 @@ fn placeholders_read_fields_of_the_record_a_ref_names() {
     assert_eq!(l.record(&Ref::Call(id, 2)).unwrap(), None);
 }
 
+#[test]
+fn a_petition_keeps_the_answers_it_offers_and_takes_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let id = execution(&l, Origin::Waking);
+    let offered = ["8".to_owned(), "9".to_owned()];
+    let asked = l
+        .park(
+            id,
+            1,
+            "8 or 9?",
+            Some((&key("petition.ask"), Grade::Park)),
+            &offered,
+        )
+        .unwrap();
+    assert_eq!(l.open_petitions().unwrap()[0].options, offered);
+    let conn = raw(dir.path());
+    let change = "UPDATE petitions SET options = '[\"1\",\"2\"]'";
+    assert!(rejected(&conn, change).contains("answered, once"));
+    let lone = "INSERT INTO petitions (execution_id, seq, question, options) VALUES (1, 9, '?', '[\"1\"]')";
+    rejected(&conn, lone);
+    let answered = l.answer(asked, "10", &json!({"ok": "10"})).unwrap();
+    assert_eq!(answered.answer.as_deref(), Some("10"));
+    assert_eq!(answered.options, offered);
+}
+
 /// A ledger written by the version-1 schema opens at version 2 with its logbook intact.
 #[test]
 fn a_version_one_ledger_migrates_in_place() {
@@ -451,6 +490,106 @@ fn a_version_one_ledger_migrates_in_place() {
     assert_eq!(book[0].call, Some((ExecutionId(1), 1)));
     let conn = raw(dir.path());
     assert!(rejected(&conn, "DELETE FROM logbook").contains("never deleted"));
+}
+
+/// The schemas before `version`, and what `rows` adds to them.
+fn old_ledger(path: &Path, version: i64, rows: &str) {
+    let schemas = [
+        include_str!("../src/schema.sql"),
+        include_str!("../src/schema_v2.sql"),
+        include_str!("../src/schema_v3.sql"),
+        include_str!("../src/schema_v4.sql"),
+        include_str!("../src/schema_v5.sql"),
+        include_str!("../src/schema_v6.sql"),
+    ];
+    let conn = Connection::open(path).unwrap();
+    for sql in &schemas[..version as usize] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", version).unwrap();
+    conn.execute_batch(rows).unwrap();
+}
+
+/// A conversation with an answered message, an offer started and worked on, and one that ended.
+const TALKED: &str = r#"
+    INSERT INTO tasks (id, title, serves, status) VALUES (1, 'Conversation', 'world.md', 'active');
+    INSERT INTO conversations (task_id) VALUES (1);
+    INSERT INTO talk (conversation, kind, text) VALUES (1, 'said', 'sort the hold');
+    INSERT INTO tasks (id, title, serves, status, parent) VALUES
+      (2, 'Sort', 'world.md', 'proposed', 1), (3, 'Count', 'world.md', 'proposed', 1);
+    INSERT INTO talk (conversation, kind, offer) VALUES (1, 'started', 2), (1, 'started', 3);
+    UPDATE tasks SET status = 'active' WHERE id IN (2, 3);
+    INSERT INTO runs (id, task_id, origin, role, model, plank_set, status) VALUES
+      (1, 2, 'waking', 'crew', 'deep', '{}', 'running'), (2, 3, 'waking', 'crew', 'deep', '{}', 'running');
+"#;
+
+/// How the released version left a run it stopped: a question nobody answered, in a script that is
+/// over.
+const STOPPED: &str = r#"
+    INSERT INTO stops (task_id, at) VALUES (2, 'then');
+    INSERT INTO executions (id, code, code_hash, status, origin, plank_set, role)
+      VALUES (1, '1', 'h', 'running', 'waking', '{}', 'crew');
+    INSERT INTO petitions (execution_id, seq, question) VALUES (1, 1, 'Which way?');
+    UPDATE executions SET status = 'failed', outcome = '{}' WHERE id = 1;
+"#;
+
+/// The released version 6 has the stops; everything after it fits on top of them, and on top of a
+/// ledger that has none.
+#[test]
+fn released_ledgers_migrate_with_their_work_and_their_stops() {
+    let stopped = format!("{TALKED}{STOPPED}");
+    for (version, rows) in [(5, TALKED), (6, stopped.as_str())] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.db");
+        old_ledger(&path, version, rows);
+        let talk = |conn: &Connection| -> Vec<(String, String)> {
+            let mut all = conn
+                .prepare("SELECT kind, coalesce(text, '') FROM talk ORDER BY id")
+                .unwrap();
+            all.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect()
+        };
+        let before = talk(&raw(dir.path()));
+        assert_eq!(before.len(), 3, "{before:?}");
+
+        let l = Ledger::open(&path).unwrap();
+        assert_eq!(talk(&raw(dir.path())), before);
+        assert_eq!(l.runs_of(TaskId(2)).unwrap().len(), 1);
+        let (sort, count) = (TaskId(2), TaskId(3));
+        let had = (version == 6).then(|| "then".to_owned());
+        assert_eq!(l.stopped_at(sort).unwrap(), had);
+        assert!(l.open_petitions().unwrap().is_empty());
+        assert_eq!(l.stop_task(sort).unwrap(), version == 5);
+        assert!(!l.is_stopped(count).unwrap());
+        assert!(l.create_run(&new_run(sort, "deep")).is_err());
+        assert!(rejected(&raw(dir.path()), "DELETE FROM stops").contains("final"));
+
+        // The conversation hears that it was stopped, and what was stopped can be tried anew.
+        l.set_task_status(sort, TaskStatus::Failed).unwrap();
+        l.set_task_status(count, TaskStatus::Done).unwrap();
+        let after = talk(&raw(dir.path()));
+        assert_eq!(
+            after[before.len()..],
+            [
+                ("ended".to_owned(), "stopped".to_owned()),
+                ("ended".into(), "done".into())
+            ]
+        );
+        let again = l.try_again(sort).unwrap();
+        l.create_run(&new_run(again, "deep")).unwrap();
+
+        let dreams = l
+            .create_task(&new_task("Dream", TaskStatus::Active, None))
+            .unwrap();
+        l.create_run(&NewRun {
+            origin: Origin::Dream,
+            ..new_run(dreams, "deep")
+        })
+        .unwrap();
+        assert!(l.stop_task(dreams).is_err(), "dreams are not stopped so");
+    }
 }
 
 fn new_task(title: &str, status: TaskStatus, parent: Option<TaskId>) -> NewTask {
@@ -625,6 +764,7 @@ fn a_dispatch_decision_moves_its_task_and_stays_written() {
         decision,
         reason: "because".into(),
         gate,
+        standing: None,
     };
     l.record_dispatch(&decide(sent, DispatchDecision::Asked, Some(gate)))
         .unwrap();
@@ -695,16 +835,21 @@ fn concurrent_writers_each_get_their_turn() {
 }
 
 #[test]
-fn a_stop_is_final_and_only_work_under_way_can_be_stopped() {
+fn only_work_under_way_is_stopped_and_no_run_follows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.db");
+    assert!(Ledger::open_existing(&path).unwrap().is_none());
+    assert!(!path.exists(), "reading creates nothing");
     let l = Ledger::open(&path).unwrap();
-    let new = |status| NewTask {
-        title: "Sort".into(),
-        serves: "world.md".into(),
-        status,
-        parent: None,
-        created_by: None,
+    let task = |status| {
+        l.create_task(&NewTask {
+            title: "sort".into(),
+            serves: "world.md".into(),
+            status,
+            parent: None,
+            created_by: None,
+        })
+        .unwrap()
     };
     let run = |task| NewRun {
         task,
@@ -714,50 +859,82 @@ fn a_stop_is_final_and_only_work_under_way_can_be_stopped() {
         plank_set: PlankSet::default(),
         world: None,
     };
-    let proposed = l.create_task(&new(TaskStatus::Proposed)).unwrap();
-    assert!(l.stop_task(proposed).is_err(), "it has not started");
-    let talk = l.open_conversation("Talk", "world.md").unwrap();
-    assert!(l.stop_task(talk).is_err(), "a conversation is no work");
-    assert!(l.stop_task(TaskId(99)).is_err());
-
-    let task = l.create_task(&new(TaskStatus::Active)).unwrap();
-    let r = l.create_run(&run(task)).unwrap();
-    let ask = l
-        .create_call_execution(
-            r,
-            "c1",
-            &NewExecution {
-                run_id: None,
-                code: "1".into(),
-                origin: Origin::Waking,
-                plank_set: PlankSet::default(),
-                role: "crew".into(),
-                model: None,
-            },
-        )
-        .unwrap();
-    let petition = l.park(ask, 1, "Which way?", None).unwrap();
-    assert_eq!(l.open_petitions().unwrap().len(), 1);
-    assert!(!l.is_stopped(task).unwrap());
-    l.stop_task(task).unwrap();
-    l.stop_task(task).unwrap();
-    assert!(l.is_stopped(task).unwrap());
-    let error = l.create_run(&run(task)).unwrap_err().to_string();
-    assert!(error.contains("the sovereign stopped this Task"), "{error}");
-
-    // What it had asked waits for nobody once its script is ended.
-    l.fail_unfinished(r, &serde_json::json!({ "status": "failed" }))
-        .unwrap();
-    assert_eq!(l.execution(ask).unwrap().status, Status::Failed);
-    assert!(l.open_petitions().unwrap().is_empty());
+    let active = task(TaskStatus::Active);
+    l.create_run(&run(active)).unwrap();
+    assert!(!l.is_stopped(active).unwrap());
+    assert!(l.stop_task(active).unwrap());
+    assert!(!l.stop_task(active).unwrap(), "once is enough");
+    let refused = l.create_run(&run(active)).unwrap_err().to_string();
     assert!(
-        l.answer(petition, "left", &serde_json::Value::Null)
-            .is_err()
+        refused.contains("the sovereign stopped this Task"),
+        "{refused}"
     );
-    assert_eq!(l.petition(petition).unwrap().answer, None);
-
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    for sql in ["DELETE FROM stops", "UPDATE stops SET task_id = 1"] {
-        assert!(conn.execute_batch(sql).is_err(), "{sql}");
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    let dreams = task(TaskStatus::Active);
+    l.create_run(&NewRun {
+        origin: Origin::Dream,
+        ..run(dreams)
+    })
+    .unwrap();
+    for t in [
+        task(TaskStatus::Proposed),
+        task(TaskStatus::Done),
+        talk,
+        dreams,
+        TaskId(99),
+    ] {
+        assert!(l.stop_task(t).is_err(), "{t}");
     }
+
+    let reading = Ledger::open_existing(&path).unwrap().unwrap();
+    assert!(reading.is_stopped(active).unwrap());
+    assert!(reading.create_run(&run(talk)).is_err(), "it only reads");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert!(conn.execute_batch("DELETE FROM stops").is_err());
+    assert!(conn.execute_batch("UPDATE stops SET at = 'x'").is_err());
+}
+
+/// Dispatch.tla NoSailAfterStop, where the dispatcher looked before the stop was written.
+#[test]
+fn no_part_of_stopped_work_is_sent_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+    let task = |parent, status| {
+        l.create_task(&NewTask {
+            title: "sort".into(),
+            serves: "world.md".into(),
+            status,
+            parent,
+            created_by: None,
+        })
+        .unwrap()
+    };
+    let whole = task(None, TaskStatus::Active);
+    let part = task(Some(whole), TaskStatus::Done);
+    let deep = task(Some(part), TaskStatus::Proposed);
+    let other = task(None, TaskStatus::Proposed);
+    l.stop_task(whole).unwrap();
+    let decide = |task, decision| NewDispatch {
+        task,
+        autonomy: Autonomy::L2,
+        role: "crew".into(),
+        rule: "task".into(),
+        decision,
+        reason: "because".into(),
+        gate: None,
+        standing: None,
+    };
+    let refused = l
+        .record_dispatch(&decide(deep, DispatchDecision::Dispatched))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("stopped what this Task is part of"),
+        "{refused}"
+    );
+    assert_eq!(l.task(deep).unwrap().status, TaskStatus::Proposed);
+    l.record_dispatch(&decide(deep, DispatchDecision::Declined))
+        .unwrap();
+    l.record_dispatch(&decide(other, DispatchDecision::Dispatched))
+        .unwrap();
 }

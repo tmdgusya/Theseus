@@ -6,9 +6,36 @@ use std::path::Path;
 
 use theseus_ai::{Message, ToolCallId};
 use theseus_crew::{Crew, CrewEvent, Role, Tally};
-use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId};
+use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId, plain};
 use theseus_host::{declarations, host_api_hash};
 use theseus_loop::{Exit, LoopEvent, StopReason};
+
+/// Prints as `println!` does, for people: what a model or a page wrote cannot move the cursor,
+/// write over a line or turn one around ([`plain`]). Everything the command line says goes
+/// through here, or through [`show`], and what it says on stderr through [`complain!`].
+macro_rules! say {
+    ($($said:tt)*) => { println!("{}", theseus_host::ledger::plain(&format!($($said)*))) };
+}
+macro_rules! complain {
+    ($($said:tt)*) => { eprintln!("{}", theseus_host::ledger::plain(&format!($($said)*))) };
+}
+pub(crate) use {complain, say};
+
+/// [`say!`] for text that has its lines already.
+pub fn show(text: &str) {
+    print!("{}", plain(text));
+}
+
+/// Words of somebody else inside a line of ours: they cannot begin a line of their own.
+pub fn inline(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Words of somebody else that may take several lines, each of them under `margin` but the first.
+pub fn under(words: &str, margin: &str) -> String {
+    let words = words.trim_end().replace("\r\n", "\n").replace('\r', "\n");
+    words.replace('\n', &format!("\n{margin}"))
+}
 
 fn indent(text: &str, prefix: &str) -> String {
     text.lines()
@@ -33,20 +60,20 @@ pub fn short_model(spec: &str) -> String {
 
 pub fn loop_event(event: &LoopEvent) {
     match event {
-        LoopEvent::AgentStart { resumed: true } => println!("… resuming"),
-        LoopEvent::TurnStart { turn } => println!("── turn {turn}"),
+        LoopEvent::AgentStart { resumed: true } => say!("… resuming"),
+        LoopEvent::TurnStart { turn } => say!("── turn {turn}"),
         LoopEvent::MessageEnd {
             message: Message::Assistant(a),
         } => {
             let text = a.text();
             if !text.trim().is_empty() {
-                println!("{}", indent(text.trim(), "  "));
+                say!("{}", indent(text.trim(), "  "));
             }
         }
         LoopEvent::ToolExecutionStart { call, code } => {
-            println!("▶ run {call}");
+            say!("▶ run {call}");
             if let Some(code) = code {
-                println!("{}", indent(code.trim(), "  │ "));
+                say!("{}", indent(code.trim(), "  │ "));
             }
         }
         LoopEvent::MessageEnd {
@@ -63,7 +90,7 @@ pub fn loop_event(event: &LoopEvent) {
                     } else {
                         ""
                     };
-                    println!("{mark} {shown}{more}");
+                    say!("{mark} {shown}{more}");
                 }
             }
         }
@@ -110,18 +137,16 @@ pub fn crew_event(event: &CrewEvent) {
                 DispatchDecision::Asked => "?",
                 DispatchDecision::Declined | DispatchDecision::Held => "✗",
             };
-            println!(
-                "{mark} {task} {title:?} → {role} ({rule}) · {decision} at {autonomy}: {reason}"
-            );
+            say!("{mark} {task} {title:?} → {role} ({rule}) · {decision} at {autonomy}: {reason}");
             if let Some(petition) = petition {
-                println!(
+                say!(
                     "  answer with: theseus answer {} approve, then: theseus dispatch",
                     petition.0
                 );
             }
         }
         CrewEvent::CrewStart { task, role, crews } => {
-            println!("▶ {task} · the {role} sets out ({crews} at sea)");
+            say!("▶ {task} · the {role} sets out ({crews} at sea)");
         }
         CrewEvent::RunStart {
             task,
@@ -132,7 +157,7 @@ pub fn crew_event(event: &CrewEvent) {
         } => {
             let retry =
                 retry_of.map_or_else(String::new, |r| format!(", retrying {r} on the next model"));
-            println!("  {run} · {task} · {role} on {}{retry}", short_model(model));
+            say!("  {run} · {task} · {role} on {}{retry}", short_model(model));
         }
         CrewEvent::CrewEnd {
             task,
@@ -140,14 +165,15 @@ pub fn crew_event(event: &CrewEvent) {
             exit,
             crews,
         } => {
-            println!(
+            say!(
                 "■ {task} · the {role} is back: {} ({crews} at sea)",
                 ending(exit)
             );
         }
-        CrewEvent::TaskSettled { task, status } => println!("↑ {task} is now {status}"),
+        CrewEvent::Stop { task } => say!("✕ {task} is stopped by the sovereign"),
+        CrewEvent::TaskSettled { task, status } => say!("↑ {task} is now {status}"),
         CrewEvent::VoyageClosed { voyage } => {
-            println!("⚑ the Voyage {voyage} closed: every Task in it is finished")
+            say!("⚑ the Voyage {voyage} closed: every Task in it is finished")
         }
     }
 }
@@ -160,7 +186,6 @@ pub fn waiting(ledger: &Ledger, task: TaskId, call: &ToolCallId) -> Option<Petit
     open.into_iter().find(|p| Some(p.execution) == execution)
 }
 
-/// The end of `theseus run` or of one run resumed: how the Task's last run ended.
 /// Theseus's answer to a message, and the Tasks it offered in it.
 pub fn reply(
     ledger: &Ledger,
@@ -175,7 +200,12 @@ pub fn reply(
         exit,
         Exit::Ended(StopReason::Stop | StopReason::Concluded { .. })
     ) {
-        out.push_str(&format!("✗ no answer: {}\n", ending(exit)));
+        let what = if out.is_empty() {
+            "no answer"
+        } else {
+            "not finished"
+        };
+        out.push_str(&format!("✗ {what}: {}\n", ending(exit)));
     }
     for task in ledger
         .offers(message.id)
@@ -186,9 +216,26 @@ pub fn reply(
             task.id, task.title, task.id
         ));
     }
+    let cards = ledger
+        .act_offers(message.conversation)
+        .map_err(|e| theseus_crew::Failure(e.to_string()))?;
+    for card in cards.iter().filter(|c| c.message == message.id) {
+        for o in &card.options {
+            out.push_str(&format!("\n◇ {}\n", o.says));
+            if !o.note.is_empty() {
+                out.push_str(&format!("  {}\n", o.note));
+            }
+            let how = if card.look { "open it" } else { "choose it" };
+            out.push_str(&format!(
+                "  {how} on the bridge: run theseus, or type {} there\n",
+                o.line
+            ));
+        }
+    }
     Ok(out)
 }
 
+/// The end of `theseus run` or of one run resumed: how the Task's last run ended.
 pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     let Some(run) = ledger.runs_of(task).ok().and_then(|mut r| r.pop()) else {
         return;
@@ -196,34 +243,40 @@ pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     let run = run.id;
     match exit {
         Exit::Suspended { call } => match waiting(ledger, task, call) {
-            Some(p) => println!(
-                "⏸ {run} waits for the sovereign: {} asks {:?}\n  answer with: theseus answer {} \"<answer>\", then: theseus resume",
-                p.id, p.question, p.id.0
+            Some(p) => say!(
+                "⚑ {run} waits for the sovereign: {} asks {:?}\n  answer with: theseus answer {} \"<answer>\", then: theseus resume",
+                p.id,
+                p.question,
+                p.id.0
             ),
-            None => println!("⏸ {run} waits on {call}"),
+            None => say!("▒ {run} waits on {call}"),
         },
         Exit::Ended(StopReason::Stop) => {
-            println!("■ {run} ended: the model stopped without a report")
+            say!("■ {run} ended: the model stopped without a report")
         }
-        Exit::Ended(_) => println!("■ {run} ended: {}", ending(exit)),
+        Exit::Ended(_) => say!("■ {run} ended: {}", ending(exit)),
     }
     if let Ok(spent) = ledger.spend(SpendOf::Run(run))
         && spent.requests > 0
     {
-        println!("  spent {}", crate::budget::spend(&spent));
+        say!("  spent {}", crate::budget::spend(&spent));
     }
 }
 
 pub fn tally(ledger: &Ledger, tally: &Tally) {
     for line in tally_lines(ledger, tally) {
-        println!("{line}");
+        say!("{line}");
     }
 }
 
 /// What one dispatch did, and what waits for the sovereign after it.
 pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
     let count = |d: DispatchDecision| tally.decided.iter().filter(|(_, x)| *x == d).count();
-    if tally.decided.is_empty() && tally.sailed.is_empty() && tally.ashore.is_empty() {
+    if tally.decided.is_empty()
+        && tally.sailed.is_empty()
+        && tally.ashore.is_empty()
+        && tally.stuck.is_empty()
+    {
         return vec![
             "nothing to dispatch: no proposed Task is ready, and no dispatched one has work left"
                 .into(),
@@ -239,6 +292,9 @@ pub fn tally_lines(ledger: &Ledger, tally: &Tally) -> Vec<String> {
     )];
     for (task, why) in &tally.ashore {
         lines.push(format!("{task} stays in port: {why}"));
+    }
+    for (task, why) in &tally.stuck {
+        lines.push(format!("{task} cannot go on yet: {why}"));
     }
     let waiting: Vec<String> = ledger
         .open_petitions()
@@ -266,12 +322,58 @@ pub fn crew_role(role: &Role) -> String {
     out
 }
 
+/// `/crew <role>`: the role as [`crew`] lists it.
+pub fn crew_member(role: &Role) -> String {
+    let mut out = String::new();
+    role_block(&mut out, role);
+    out
+}
+
+/// `/crew`: each role in three lines.
+pub fn crew_brief(crew: &Crew) -> String {
+    let mut out = String::new();
+    for role in crew.roles() {
+        let _ = writeln!(out, "{} · {}", role.name, role.summary);
+        let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
+        let _ = writeln!(out, "  may {}", may(role));
+        let _ = writeln!(out, "  on {}\n", models.join(", or else "));
+    }
+    out.push_str("/crew scout shows one of them in full.");
+    out
+}
+
+/// What a role is allowed to do, in words. The exact calls are its grant.
+fn may(role: &Role) -> String {
+    let has = |any: &[&str]| any.iter().any(|f| role.grant.functions().contains(f));
+    let all = [
+        (["fs.read", "fs.list"], "read files"),
+        (["fs.write", "fs.edit"], "change files"),
+        (["sh", "sh"], "run commands"),
+        (
+            ["canon.propose", "canon.propose"],
+            "suggest what to remember",
+        ),
+        (["thread.propose", "thread.propose"], "offer more work"),
+        (["petition.ask", "petition.ask"], "ask you"),
+    ];
+    let can: Vec<&str> = all
+        .iter()
+        .filter(|(f, _)| has(f))
+        .map(|(_, what)| *what)
+        .collect();
+    match can.is_empty() {
+        true => "read what Theseus knows, and nothing else".into(),
+        false => can.join(", "),
+    }
+}
+
 fn role_block(out: &mut String, role: &Role) {
     let _ = writeln!(out, "{} · {}", role.name, role.title);
     if !role.summary.is_empty() {
         let _ = writeln!(out, "  {}", role.summary);
     }
     let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
+    let _ = writeln!(out, "  may       {}", may(role));
     let _ = writeln!(out, "  models    {}", models.join(" → "));
     let _ = writeln!(out, "  grant     {}", role.grant.functions().join(" "));
     let _ = writeln!(out, "  budget    {} turns", role.turns);
@@ -293,6 +395,9 @@ pub fn crew(crew: &Crew) -> String {
     for role in crew.roles() {
         role_block(&mut out, role);
         out.push('\n');
+    }
+    for problem in crew.problems() {
+        let _ = writeln!(out, "✗ left out: {problem}");
     }
     let _ = writeln!(
         out,

@@ -26,9 +26,9 @@ This is the Decision that implements the [Ship of Theseus](../philosophy/ship-of
 
 As of commit `2d68708` (2026-12-19):
 
-- Canon: built in `theseus-canon`. It parses and validates the bundle, follows the Thread in memory, and implements propose, approve, inscribe and verify. Verifiers come from commit trailers, so a content change voids old verifications. Only `theseus log seal` writes to the Canon from a command.
+- Canon: built in `theseus-canon`. It parses and validates the bundle, follows the Thread in memory, and implements propose, approve, inscribe and verify. Verifiers come from commit trailers, so a content change voids old verifications. Two things write to the Canon from a command: `theseus log seal`, and an approved Proposal or a `/goal`.
 - Index: not built. There are no `nodes`, `edges`, FTS5 or vector tables and no `theseus reindex`.
-- Ledger: built in `theseus-ledger` with different tables. The Ledger holds `tasks`, `task_deps`, `runs`, `run_calls`, `session_entries`, `executions`, `journal`, `petitions`, `proposals`, `dispatches`, `memo`, `logbook`, `spend` and `budgets`. Triggers enforce the append-only rules. There is no `events` table. Budgets cap spend per UTC day, per Task and per run, not per World or Voyage. Proposals wait in `proposals`, because nothing inscribes them yet. The night crates keep their own tables in the same file (`dream_*`, improvements, exam runs, planks, fantasies).
+- Ledger: built in `theseus-ledger` with different tables. The Ledger holds `tasks`, `task_deps`, `runs`, `run_calls`, `session_entries`, `executions`, `journal`, `petitions`, `proposals`, `dispatches`, `memo`, `logbook`, `spend` and `budgets`. Triggers enforce the append-only rules. There is no `events` table. Budgets cap spend per UTC day, per Task and per run, not per World or Voyage. Proposals wait in `proposals` with the text they were made against. What the sovereign decided is in `proposal_decisions`, and each step of an approved one into the Canon is in `inscriptions` (see below). The night crates keep their own tables in the same file (`dream_*`, improvements, exam runs, planks, fantasies).
 
 ```
                  ┌────────────────────────────────────────────────┐
@@ -69,13 +69,26 @@ A query-only projection built by parsing the Canon. **If it is deleted, one `the
 
 Graph traversal (following the Thread, computing impact) uses **recursive CTEs**. One World holds thousands to tens of thousands of nodes, so this is enough.
 
+### From a decision to a commit
+
+A decision is a row in the Ledger and an inscription is a commit in git. No transaction spans both, so an inscription takes steps, as [`Canon.tla`](../../spec/Canon.tla) has them:
+
+1. The sovereign approves with `theseus approve`, on the bridge, or by setting a goal with `/goal`. The decision is recorded first, with a random mark, and is final.
+2. Whoever inscribes takes the pen, a file lock in the git directory that a dead process cannot keep. It first puts back files that an earlier crash left written without their commit: only files that hold exactly what the Ledger says was about to be written.
+3. If a commit with this mark exists already, the crash came after it. It is recorded, and nothing is written again.
+4. The change is checked against the Canon as it is now. If its concept no longer reads as it did when the change was made, the Proposal is refused as a conflict, for good.
+5. Files with uncommitted changes are left alone, and the approval waits for another try. Otherwise the Ledger records which files will hold what, the files are written, and one commit carries them with `Proposed-by`, `Approved-by` and the mark (`Inscription`). The commit runs the user's own hooks and signing. Git gets a session without a terminal, so none of them can ask there or draw over the bridge, and ten minutes. A commit that fails or runs out of time leaves the files as they were, and the approval waits for another try with the reason beside it. The bridge does all this on a thread of its own and stays usable meanwhile.
+6. The Ledger records the commit, and the logbook gets one line that cites `proposal/N`. The operator signs it, because the Captain's lines cite answered Petitions only. If a hook or a filter made the committed text differ from the approved one, the change stands and the reply, the logbook line and `theseus why` say so.
+
+A Proposal from before the Ledger kept that text cannot be approved, only rejected, unless it creates a file.
+
 ## Ledger — SQLite (operational)
 
 | Table | Contents |
 |---|---|
 | `tasks` | id, goal_id (→Canon), title, state, crew_role, priority, attempts, budget |
 | `runs` | One Crew execution. Input context, output, tokens and time, result |
-| `proposals` | Canon change proposals (diffs) submitted by Crews. They wait until Inscribe |
+| `proposals` | Canon change proposals (diffs) submitted by Crews. They wait until the sovereign decides |
 | `events` | Append-only log of every state transition. The source of the TUI timeline |
 | `budget` | Time, token, and cost limits and usage per World and per Voyage |
 

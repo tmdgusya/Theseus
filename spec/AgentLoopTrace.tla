@@ -172,7 +172,7 @@ Shown(e) == [kind |-> e.kind, id |-> e.id, calls |-> e.calls]
 ProcessEnd(exits) ==
     /\ running' = {} /\ finished' = {} /\ aborted' = FALSE /\ steerQ' = 0
     /\ returned' = IF exits THEN returned + steerQ ELSE returned
-    /\ UNCHANGED <<phase, transcript, base, k, steersUsed, consumed, turns, nextId, stopReason>>
+    /\ UNCHANGED <<phase, transcript, base, k, steersUsed, consumed, turns, nextId, stopReason, cut>>
 
 \* The action that appends a commit whose first entry e shows. Results end the loop by abort,
 \* or by a script when the ledger ends with them; otherwise they are committed.

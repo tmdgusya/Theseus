@@ -131,6 +131,7 @@ fn fixture() -> tempfile::TempDir {
 
 fn theseus(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_theseus"))
+        .env_remove("THESEUS_UNDER")
         .args(args)
         .args(["--db", "ledger.db", "--world", "world"])
         .current_dir(dir)
@@ -189,7 +190,10 @@ fn a_night_through_the_binary_applies_a_plank_the_next_waking_run_carries() {
 
     // One sleep: the morning report, then what Apply did, on the night watch.
     let dreamt = ok(d, &["dream", "now"]);
-    assert!(dreamt.contains("Theseus falls asleep"), "{dreamt}");
+    assert!(
+        dreamt.contains("I look back over the finished work now"),
+        "{dreamt}"
+    );
     assert!(dreamt.contains("Last night's dream"), "{dreamt}");
     assert!(
         dreamt.contains("Applied imp/1 \"Rig against:")
@@ -254,7 +258,7 @@ fn dream_off_keeps_theseus_awake_until_dream_on() {
     let dir = fixture();
     let d = dir.path();
     build(d);
-    assert!(ok(d, &["dream", "off"]).contains("dreaming is off"));
+    assert!(ok(d, &["dream", "off"]).contains("Dreaming is off"));
     let out = theseus(d, &["dream", "now"]);
     assert!(!out.status.success());
     assert!(
@@ -263,6 +267,6 @@ fn dream_off_keeps_theseus_awake_until_dream_on() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(ok(d, &["dream", "status"]).contains("dreaming  off"));
-    assert!(ok(d, &["dream", "on"]).contains("dreaming is on"));
+    assert!(ok(d, &["dream", "on"]).contains("Dreaming is on"));
     assert!(ok(d, &["dream", "status"]).contains("dreaming  on"));
 }

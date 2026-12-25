@@ -1,0 +1,328 @@
+//! Canon change proposals: what was asked, what was decided, and how the change reached the Canon
+//! (spec/Canon.tla). The functions that read take a connection, so a reader that opened the file
+//! read-only sees what the ledger sees, on a ledger older than decisions too.
+
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::Value;
+
+use crate::{
+    Decider, Error, ExecutionId, Ledger, ProposalAuthor, ProposalId, Result, Seq, Verdict,
+};
+
+/// What the logbook line of a change says, besides where it is, when its commit does not hold the
+/// text that was approved.
+pub const ALTERED: &str = "It is not word for word what was approved";
+
+/// What the target read like when the change was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Base {
+    /// Recorded before bases were kept.
+    Unknown,
+    /// There was no such file.
+    Absent,
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewProposal {
+    pub execution: ExecutionId,
+    pub seq: Seq,
+    pub target: String,
+    pub change: Value,
+    pub rationale: String,
+    /// Charter article 1 applies: the change touches Philosophy or the Vision.
+    pub sovereign: bool,
+    pub author: ProposalAuthor,
+    /// The target's text the change was made against; `None`: there was no such file.
+    pub base: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProposalDecision {
+    pub verdict: Verdict,
+    pub by: Decider,
+    pub reason: Option<String>,
+    /// The mark its commit carries.
+    pub mark: String,
+    pub at: String,
+}
+
+/// How far an approved change got on its way into the Canon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inscription {
+    /// These files, by the SHA-256 of what they were to hold, were about to be written. Seen from
+    /// outside the pen: it is being written now, or a crash cut it off.
+    Begun(BTreeMap<String, String>),
+    Applied {
+        commit: String,
+    },
+    /// The change no longer fits. The proposal has ended.
+    Refused(String),
+    /// It could not be written this time.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proposal {
+    pub id: ProposalId,
+    pub execution: ExecutionId,
+    pub seq: Seq,
+    pub target: String,
+    /// The change as the script gave it: `{op, id, text}` or `{op, id, supersededBy}`.
+    pub change: Value,
+    pub rationale: String,
+    pub sovereign: bool,
+    pub author: ProposalAuthor,
+    pub base: Base,
+    pub at: String,
+    pub decision: Option<ProposalDecision>,
+    /// The last thing known of its inscription, and when.
+    pub inscription: Option<(Inscription, String)>,
+}
+
+impl Proposal {
+    /// `create`, `update` or `deprecate`.
+    pub fn op(&self) -> &str {
+        self.change["op"].as_str().unwrap_or("change")
+    }
+
+    /// The `title:` in the frontmatter of the text it would write.
+    pub fn title(&self) -> Option<&str> {
+        let title = self.change["text"]
+            .as_str()?
+            .lines()
+            .skip(1)
+            .take_while(|l| l.trim_end() != "---")
+            .find_map(|l| l.strip_prefix("title:"))?;
+        Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
+    }
+
+    fn approved(&self) -> bool {
+        self.decision
+            .as_ref()
+            .is_some_and(|d| d.verdict == Verdict::Approved)
+    }
+
+    /// Approved, and neither in the Canon nor refused yet (Canon.tla `told[p] = "none"`).
+    pub fn unfinished(&self) -> bool {
+        let ended = matches!(
+            self.inscription,
+            Some((Inscription::Applied { .. } | Inscription::Refused(_), _))
+        );
+        self.approved() && !ended
+    }
+
+    /// The sovereign has something to do about it: decide it, or see why it is not in the Canon.
+    /// Their own change they do not decide.
+    pub fn waits(&self) -> bool {
+        self.unfinished() || (self.decision.is_none() && self.author != ProposalAuthor::Human)
+    }
+
+    /// Nobody can tell whether the target changed since, so it cannot be approved. A creation's
+    /// base needs no record: it was accepted because there was no such file.
+    pub fn baseless(&self) -> bool {
+        self.base == Base::Unknown && self.op() != "create"
+    }
+
+    /// Where the proposal stands now, and since when; `None` while it is open.
+    pub fn settled_at(&self) -> Option<&str> {
+        let decision = self.decision.as_ref()?;
+        match &self.inscription {
+            Some((Inscription::Applied { .. } | Inscription::Refused(_), at)) => Some(at),
+            _ => Some(&decision.at),
+        }
+    }
+}
+
+const COLUMNS: &str =
+    "p.id, p.execution_id, p.seq, p.target, p.change, p.rationale, p.sovereign, p.at,
+     p.author, p.base, d.verdict, d.decided_by, d.reason, d.mark, d.at,
+     i.state, i.files, i.commit_id, i.error, i.at
+     FROM proposals p
+     LEFT JOIN proposal_decisions d ON d.proposal = p.id
+     LEFT JOIN inscriptions i ON i.id = (SELECT max(id) FROM inscriptions WHERE proposal = p.id)";
+
+/// The same columns on a ledger from before decisions were kept.
+const OLD_COLUMNS: &str =
+    "p.id, p.execution_id, p.seq, p.target, p.change, p.rationale, p.sovereign, p.at,
+     'crew', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+     FROM proposals p";
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    let found = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |_| Ok(()),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// [`Proposal::waits`], for the query.
+const WAITS: &str = "(d.proposal IS NULL AND p.author <> 'human')
+     OR (d.verdict = 'approved' AND coalesce(i.state, 'begun') IN ('begun', 'failed'))";
+
+/// The proposals that wait for the sovereign, oldest first; none on a ledger older than proposals.
+pub fn waiting(conn: &Connection) -> Result<Vec<Proposal>> {
+    read(conn, None, true)
+}
+
+pub fn proposal(conn: &Connection, id: ProposalId) -> Result<Option<Proposal>> {
+    Ok(read(conn, Some(id), false)?.pop())
+}
+
+fn read(conn: &Connection, id: Option<ProposalId>, waiting: bool) -> Result<Vec<Proposal>> {
+    if !has_table(conn, "proposals")? {
+        return Ok(Vec::new());
+    }
+    let decided = has_table(conn, "proposal_decisions")?;
+    let columns = if decided { COLUMNS } else { OLD_COLUMNS };
+    // nothing was ever decided on the older ledger
+    let filter = if waiting && decided { WAITS } else { "true" };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {columns} WHERE (?1 IS NULL OR p.id = ?1) AND ({filter}) ORDER BY p.id"
+    ))?;
+    let rows = stmt.query_map([id.map(|p| p.0)], |row| Ok(proposal_row(row)))?;
+    rows.map(|r| r?).collect()
+}
+
+fn proposal_row(row: &Row) -> Result<Proposal> {
+    let base = match row.get::<_, Option<String>>(9)? {
+        None => Base::Unknown,
+        Some(json) => match serde_json::from_str(&json)? {
+            Some(text) => Base::Text(text),
+            None => Base::Absent,
+        },
+    };
+    let decision = match row.get::<_, Option<String>>(10)? {
+        None => None,
+        Some(verdict) => Some(ProposalDecision {
+            verdict: verdict.parse().map_err(Error::Invalid)?,
+            by: row.get::<_, String>(11)?.parse().map_err(Error::Invalid)?,
+            reason: row.get(12)?,
+            mark: row.get(13)?,
+            at: row.get(14)?,
+        }),
+    };
+    let inscription = match row.get::<_, Option<String>>(15)?.as_deref() {
+        None => None,
+        Some("begun") => Some(Inscription::Begun(serde_json::from_str(
+            &row.get::<_, String>(16)?,
+        )?)),
+        Some("applied") => Some(Inscription::Applied {
+            commit: row.get(17)?,
+        }),
+        Some("refused") => Some(Inscription::Refused(row.get(18)?)),
+        Some(_) => Some(Inscription::Failed(row.get(18)?)),
+    };
+    Ok(Proposal {
+        id: ProposalId(row.get(0)?),
+        execution: ExecutionId(row.get(1)?),
+        seq: row.get(2)?,
+        target: row.get(3)?,
+        change: serde_json::from_str(&row.get::<_, String>(4)?)?,
+        rationale: row.get(5)?,
+        sovereign: row.get(6)?,
+        at: row.get(7)?,
+        author: row.get::<_, String>(8)?.parse().map_err(Error::Invalid)?,
+        base,
+        decision,
+        inscription: inscription
+            .map(|i| Ok::<_, Error>((i, row.get(19)?)))
+            .transpose()?,
+    })
+}
+
+impl Ledger {
+    /// Idempotent per `(execution, seq)`: a repeated call returns the first proposal's id.
+    pub fn record_proposal(&self, p: &NewProposal) -> Result<ProposalId> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO proposals (execution_id, seq, target, change, rationale, sovereign, author, base)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                p.execution.0,
+                p.seq,
+                p.target,
+                p.change.to_string(),
+                p.rationale,
+                p.sovereign,
+                p.author.as_str(),
+                Value::from(p.base.clone()).to_string(),
+            ],
+        )?;
+        let id = self.conn.query_row(
+            "SELECT id FROM proposals WHERE execution_id = ?1 AND seq = ?2",
+            params![p.execution.0, p.seq],
+            |r| r.get(0),
+        )?;
+        Ok(ProposalId(id))
+    }
+
+    /// Every proposal, oldest first.
+    pub fn proposals(&self) -> Result<Vec<Proposal>> {
+        read(&self.conn, None, false)
+    }
+
+    pub fn proposal(&self, id: ProposalId) -> Result<Proposal> {
+        proposal(&self.conn, id)?.ok_or_else(|| Error::Invalid(format!("no {id}")))
+    }
+
+    /// Records the decision on an open proposal: Canon.tla `Approve` or `Reject`. It is final.
+    pub fn decide_proposal(
+        &self,
+        id: ProposalId,
+        verdict: Verdict,
+        by: Decider,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        let tx = self.write()?;
+        let p = proposal(&tx, id)?.ok_or_else(|| Error::Invalid(format!("no {id}")))?;
+        if let Some(d) = p.decision {
+            return Err(Error::Invalid(format!("{id} is already {}", d.verdict)));
+        }
+        tx.execute(
+            "INSERT INTO proposal_decisions (proposal, verdict, decided_by, reason) VALUES (?1, ?2, ?3, ?4)",
+            params![id.0, verdict.as_str(), by.as_str(), reason],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records a step of an approved proposal's way into the Canon.
+    pub fn record_inscription(&self, id: ProposalId, step: &Inscription) -> Result<()> {
+        let (state, files, commit, error) = match step {
+            Inscription::Begun(files) => ("begun", Some(serde_json::to_string(files)?), None, None),
+            Inscription::Applied { commit } => ("applied", None, Some(commit), None),
+            Inscription::Refused(why) => ("refused", None, None, Some(why)),
+            Inscription::Failed(why) => ("failed", None, None, Some(why)),
+        };
+        self.conn.execute(
+            "INSERT INTO inscriptions (proposal, state, files, commit_id, error) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.0, state, files, commit, error],
+        )?;
+        Ok(())
+    }
+
+    /// Every set of files an attempt at `id` was about to write: what a crash may have left.
+    pub fn begun(&self, id: ProposalId) -> Result<Vec<BTreeMap<String, String>>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT files FROM inscriptions WHERE proposal = ?1 AND state = 'begun' ORDER BY id",
+        )?;
+        let rows = stmt.query_map([id.0], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+
+    /// When the logbook last heard of `id` from a line `role` signed, if it has.
+    pub fn told_of(&self, id: ProposalId, role: &str) -> Result<Option<String>> {
+        Ok(self.conn.query_row(
+            "SELECT max(l.at) FROM logbook l
+             JOIN executions e ON e.id = l.execution_id
+             WHERE e.role = ?2 AND EXISTS (SELECT 1 FROM json_each(l.cites) WHERE value = ?1)",
+            params![id.to_string(), role],
+            |r| r.get(0),
+        )?)
+    }
+}

@@ -8,6 +8,8 @@
 //! - the transcript is append-only;
 //! - after an abort no answer is committed and no call starts, and the calls left get an
 //!   "aborted" result;
+//! - what the model had said of an answer that never finished is kept beside the loop's end
+//!   ([`Entry::Cut`]) and is never sent to a model as something it answered;
 //! - steering messages are consumed into the transcript or handed back, never lost;
 //! - the loop ends within its turn budget, and at the request step once its [`Meter`] says a
 //!   spend budget has run out (`SpendExhausted`).
@@ -99,6 +101,9 @@ pub fn run_tool() -> ToolSpec {
 pub enum Entry {
     /// A message the model saw or said.
     Message(Message),
+    /// The words of an answer that the abort or a provider failure cut off, right before the end.
+    /// It is no message: the model did not finish it, and nobody may take it for an answer.
+    Cut(String),
     /// The loop ended. Nothing follows it.
     End(StopReason),
 }
@@ -343,7 +348,7 @@ fn phase(entries: &[Entry]) -> Phase {
         .iter()
         .filter_map(|e| match e {
             Entry::Message(m) => Some(m),
-            Entry::End(_) => None,
+            Entry::Cut(_) | Entry::End(_) => None,
         })
         .collect();
     let turns = messages
@@ -590,7 +595,7 @@ impl Agent {
                 .iter()
                 .chain(entries.iter().filter_map(|e| match e {
                     Entry::Message(m) => Some(m),
-                    Entry::End(_) => None,
+                    Entry::Cut(_) | Entry::End(_) => None,
                 }))
                 .cloned()
                 .collect(),
@@ -620,9 +625,13 @@ impl Agent {
                 AiStop::Stop | AiStop::Length | AiStop::ToolUse => None,
             }
         };
-        // A failed turn never enters the transcript (AgentLoop.tla `ProviderError`).
+        // A failed turn never enters the transcript (AgentLoop.tla `ProviderError`). What it had
+        // said was read by whoever watched, so its words stay beside the end (`cut`).
         if let Some(end) = end {
-            self.commit(transcript, entries, vec![Entry::End(end)])?;
+            let said = message.text().trim().to_owned();
+            let cut = (!said.is_empty()).then_some(Entry::Cut(said));
+            let new = cut.into_iter().chain([Entry::End(end)]).collect();
+            self.commit(transcript, entries, new)?;
             self.emit(LoopEvent::TurnEnd { turn });
             return Ok(None);
         }

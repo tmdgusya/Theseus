@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use theseus_canon::{Bundle, Concept};
 use theseus_ledger::{EntryId, TaskId};
 
+use crate::git::Change;
 use crate::reader::{Entry, Snapshot, Watch};
+use crate::when;
 
 // ── World: the Canon by type ────────────────────────────────────────────────────
 
@@ -129,9 +131,9 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
             children.entry(parent).or_default().push((node, None));
         }
     }
-    let known: BTreeSet<TaskId> = snap.tasks.iter().map(|t| t.id).collect();
-    for t in &snap.tasks {
-        let (parent, via) = match t.parent.filter(|p| known.contains(p)) {
+    let known = |t: &TaskId| !snap.talks.contains(t) && snap.task(*t).is_some();
+    for t in snap.tasks.iter() {
+        let (parent, via) = match t.parent.filter(known) {
             Some(p) => (Node::Task(p), None),
             None => match bundle.read(&t.serves) {
                 Some(c) if is_goal(c) => (Node::Goal(t.serves.clone()), None),
@@ -144,7 +146,7 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
                 }
                 None => (
                     Node::Broken,
-                    Some(format!("{} (not in the Canon)", t.serves)),
+                    Some(format!("{} (not written down)", t.serves)),
                 ),
             },
         };
@@ -158,20 +160,20 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
     }
     let mut rows = Vec::new();
     for root in roots {
-        flatten(&children, root, None, "", "", &mut rows);
+        flatten(&mut children, root, None, "", "", &mut rows);
     }
     rows
 }
 
 fn flatten(
-    children: &BTreeMap<Node, Vec<(Node, Option<String>)>>,
+    children: &mut BTreeMap<Node, Vec<(Node, Option<String>)>>,
     node: Node,
     via: Option<String>,
     lead: &str,
     rest: &str,
     rows: &mut Vec<ThreadRow>,
 ) {
-    let kids = children.get(&node).cloned().unwrap_or_default();
+    let kids = children.remove(&node).unwrap_or_default();
     rows.push(ThreadRow {
         prefix: lead.to_owned(),
         node,
@@ -188,45 +190,70 @@ fn flatten(
 
 // ── Log: watches ────────────────────────────────────────────────────────────────
 
+/// Something that happened in a watch, by its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    /// In the snapshot's log.
+    Entry(usize),
+    /// In the World's changes, as git remembers them. The logbook has no word of it.
+    Change(usize),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchGroup {
     /// `YYYY-MM-DD`, UTC.
     pub day: String,
     pub watch: Watch,
-    /// Indices into the snapshot's log, in the order written.
-    pub entries: Vec<usize>,
+    /// The log's entries in the order written, and the World's changes among them by time.
+    pub items: Vec<Item>,
 }
 
 impl WatchGroup {
     /// `Dec 19` for 2026-12-19.
     pub fn label(&self) -> String {
-        const MONTHS: [&str; 12] = [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ];
-        let month = self.day.get(5..7).and_then(|m| m.parse::<usize>().ok());
-        let day = self.day.get(8..10).and_then(|d| d.parse::<u32>().ok());
-        match (month.and_then(|m| MONTHS.get(m.wrapping_sub(1))), day) {
-            (Some(m), Some(d)) => format!("{m} {d}"),
-            _ => self.day.clone(),
-        }
+        when::label(&self.day)
     }
 }
 
-/// The watches in the order they began; a watch is a UTC day and day or night.
-pub fn watches(log: &[Entry]) -> Vec<WatchGroup> {
+/// The watches in the order they began; a watch is a UTC day and day or night. An entry knows its
+/// watch; a change of the World belongs to the night when Theseus slept at the time (`nights`).
+/// `changes` are oldest first.
+pub fn watches(
+    log: &[Entry],
+    changes: &[Change],
+    nights: &[(String, Option<String>)],
+) -> Vec<WatchGroup> {
     let mut out: Vec<WatchGroup> = Vec::new();
-    for (i, e) in log.iter().enumerate() {
-        match out
-            .iter_mut()
-            .find(|w| w.day == e.day() && w.watch == e.watch)
-        {
-            Some(w) => w.entries.push(i),
-            None => out.push(WatchGroup {
-                day: e.day().to_owned(),
-                watch: e.watch,
-                entries: vec![i],
-            }),
+    let mut put = |day: &str, watch: Watch, item: Item| match out
+        .iter_mut()
+        .find(|w| w.day == day && w.watch == watch)
+    {
+        Some(w) => w.items.push(item),
+        None => out.push(WatchGroup {
+            day: day.to_owned(),
+            watch,
+            items: vec![item],
+        }),
+    };
+    let night = |c: &Change| {
+        let asleep = |(from, to): &(String, Option<String>)| {
+            *from <= c.at && to.as_ref().is_none_or(|to| c.at <= *to)
+        };
+        if nights.iter().any(asleep) {
+            Watch::Night
+        } else {
+            Watch::Day
         }
+    };
+    let mut changes = changes.iter().enumerate().peekable();
+    for (i, e) in log.iter().enumerate() {
+        while let Some((k, c)) = changes.next_if(|(_, c)| c.at < e.at) {
+            put(c.day(), night(c), Item::Change(k));
+        }
+        put(e.day(), e.watch, Item::Entry(i));
+    }
+    for (k, c) in changes {
+        put(c.day(), night(c), Item::Change(k));
     }
     out
 }

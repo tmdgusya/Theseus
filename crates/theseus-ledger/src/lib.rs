@@ -4,28 +4,47 @@
 //! knows the write is durable (WAL, `synchronous = FULL`). Append-only rules live in the schema
 //! as triggers.
 
+mod acts;
+mod hold;
+mod mode;
+mod proposals;
 mod spend;
+mod stop;
 mod talk;
+mod text;
 mod types;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use hold::{Hold, answered_elsewhere, answering, held, kept};
+pub use mode::Start;
+pub use proposals::*;
+pub use talk::CONVERSATION;
+pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 12] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
     include_str!("schema_v6.sql"),
+    include_str!("schema_v7.sql"),
+    include_str!("schema_v8.sql"),
+    include_str!("schema_v9.sql"),
+    include_str!("schema_v10.sql"),
+    include_str!("schema_v11.sql"),
+    include_str!("schema_v12.sql"),
 ];
 
 #[derive(Debug)]
@@ -68,25 +87,89 @@ pub fn content_hash(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// A connection to the ledger file at `path` that cannot write it, for a crate whose own tables
+/// are there. The file must exist.
+pub fn read_only(path: &Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    Ok(conn)
+}
+
+fn version(conn: &Connection) -> Result<i64> {
+    Ok(conn.pragma_query_value(None, "user_version", |r| r.get(0))?)
+}
+
+/// Why a ledger at version `found` cannot be read here.
+fn foreign(found: i64) -> Error {
+    let ours = MIGRATIONS.len();
+    Error::Invalid(if found > ours as i64 {
+        format!(
+            "a newer Theseus wrote it (version {found}, and this one knows {ours}). Update Theseus to open it"
+        )
+    } else {
+        format!(
+            "an older Theseus wrote it (version {found}, and this one reads {ours}). Open Theseus there once, and it is brought up to date"
+        )
+    })
+}
+
+/// [`read_only`] for a caller that can read what older builds left too. One that a newer build
+/// wrote is an error: nobody here knows what its rows mean.
+pub fn read_older(path: &Path) -> Result<Connection> {
+    let conn = read_only(path)?;
+    match version(&conn)? {
+        v if v > MIGRATIONS.len() as i64 => Err(foreign(v)),
+        _ => Ok(conn),
+    }
+}
+
+/// [`read_only`], when `table` is there: a crate's tables join the ledger the first time it
+/// writes. `None` when they have not, or there is no ledger yet.
+pub fn read_only_with(path: &Path, table: &str) -> Result<Option<Connection>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let conn = read_only(path)?;
+    let there = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    Ok(there.then_some(conn))
+}
+
 pub struct Ledger {
     conn: Connection,
+    /// The budgets a reader is told of, in place of those on record.
+    supposed: Option<Budgets>,
 }
 
 impl Ledger {
     pub fn open(path: &Path) -> Result<Ledger> {
         let conn = Connection::open(path)?;
+        let found = version(&conn)?;
+        if found > MIGRATIONS.len() as i64 {
+            return Err(foreign(found));
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        let ledger = Ledger { conn };
+        let ledger = Ledger {
+            conn,
+            supposed: None,
+        };
         // Under the write lock, so two processes opening one old ledger migrate it once.
         let tx = ledger.write()?;
-        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let applied = usize::try_from(version)
+        let found = version(&tx)?;
+        let applied = usize::try_from(found)
             .ok()
             .filter(|&v| v <= MIGRATIONS.len())
-            .ok_or_else(|| Error::Invalid(format!("unknown schema version {version}")))?;
+            .ok_or_else(|| foreign(found))?;
         if applied < MIGRATIONS.len() {
             for sql in &MIGRATIONS[applied..] {
                 tx.execute_batch(sql)?;
@@ -95,6 +178,30 @@ impl Ledger {
         }
         tx.commit()?;
         Ok(ledger)
+    }
+
+    /// The ledger at `path` for a caller that only reads: nothing is created or migrated. `None`
+    /// when there is none; one that an older build left is an error.
+    pub fn open_existing(path: &Path) -> Result<Option<Ledger>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = read_only(path)?;
+        match version(&conn)? {
+            0 => Ok(None),
+            v if v == MIGRATIONS.len() as i64 => Ok(Some(Ledger {
+                conn,
+                supposed: None,
+            })),
+            v => Err(foreign(v)),
+        }
+    }
+
+    /// Reads as if `budgets` were in force: those of a configuration that no work has put on
+    /// record yet.
+    pub fn supposing(mut self, budgets: Budgets) -> Ledger {
+        self.supposed = Some(budgets);
+        self
     }
 
     /// A transaction that holds the write lock from its first statement. Crew runs write one
@@ -117,8 +224,8 @@ impl Ledger {
     /// whose own tables there own the execution: the execution and its owner commit together.
     pub fn create_execution_in(conn: &Connection, new: &NewExecution) -> Result<ExecutionId> {
         conn.execute(
-            "INSERT INTO executions (run_id, code, code_hash, status, origin, plank_set, role, model)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7)",
+            "INSERT INTO executions (run_id, code, code_hash, status, origin, plank_set, role, model, dir)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8)",
             params![
                 new.run_id,
                 new.code,
@@ -127,6 +234,7 @@ impl Ledger {
                 serde_json::to_string(&new.plank_set)?,
                 new.role,
                 new.model,
+                here().filter(|_| new.run_id.is_none()),
             ],
         )?;
         Ok(ExecutionId(conn.last_insert_rowid()))
@@ -143,6 +251,26 @@ impl Ledger {
             )
             .optional()?
             .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+    }
+
+    /// The folder an execution's work began in: its run's, when a run asked for it.
+    pub fn execution_dir(&self, id: ExecutionId) -> Result<Option<PathBuf>> {
+        let dir: Option<String> = self.conn.query_row(
+            "SELECT CASE WHEN r.id IS NULL THEN e.dir ELSE r.dir END
+             FROM executions e LEFT JOIN run_calls c ON c.execution_id = e.id
+             LEFT JOIN runs r ON r.id = c.run_id WHERE e.id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?;
+        Ok(dir.map(PathBuf::from))
+    }
+
+    /// The folder `run` began in.
+    pub fn run_dir(&self, run: RunId) -> Result<Option<PathBuf>> {
+        let dir: Option<String> =
+            self.conn
+                .query_row("SELECT dir FROM runs WHERE id = ?1", [run.0], |r| r.get(0))?;
+        Ok(dir.map(PathBuf::from))
     }
 
     /// Executions to (re)run: crashed mid-pass, or parked and since answered.
@@ -237,20 +365,26 @@ impl Ledger {
     /// Opens a petition for call `seq` and parks the execution, in one transaction. With
     /// `intent`, the call's journal intent commits in the same transaction (a `park`-grade call);
     /// without, the call has not been journaled (a policy asked before letting it run).
+    /// `options`: the answers it offers; none, or at least two.
     pub fn park(
         &self,
         id: ExecutionId,
         seq: Seq,
         question: &str,
         intent: Option<(&CallKey, Grade)>,
+        options: &[String],
     ) -> Result<PetitionId> {
+        let options_json = match options {
+            [] => None,
+            some => Some(serde_json::to_string(some)?),
+        };
         let tx = self.write()?;
         if let Some((key, grade)) = intent {
             insert_intent(&tx, id, seq, key, grade)?;
         }
         tx.execute(
-            "INSERT INTO petitions (execution_id, seq, question) VALUES (?1, ?2, ?3)",
-            params![id.0, seq, question],
+            "INSERT INTO petitions (execution_id, seq, question, options) VALUES (?1, ?2, ?3, ?4)",
+            params![id.0, seq, question, options_json],
         )?;
         let petition = PetitionId(tx.last_insert_rowid());
         let n = tx.execute(
@@ -317,7 +451,7 @@ impl Ledger {
     /// waits for nobody.
     pub fn open_petitions(&self) -> Result<Vec<Petition>> {
         let mut stmt = self.conn.prepare(
-            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at
+            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at, p.options
              FROM petitions p JOIN executions e ON e.id = p.execution_id
              WHERE p.answer IS NULL AND e.status = 'parked' ORDER BY p.id",
         )?;
@@ -332,7 +466,7 @@ impl Ledger {
     pub fn petition_at(&self, id: ExecutionId, seq: Seq) -> Result<Option<Petition>> {
         self.conn
             .query_row(
-                "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
+                "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
                  WHERE execution_id = ?1 AND seq = ?2",
                 params![id.0, seq],
                 petition_row,
@@ -406,7 +540,8 @@ impl Ledger {
     /// The origin of the record a ref points at, or `None` if the ref points at nothing. An
     /// execution's calls have its origin. A petition has its asker's origin while it is an open
     /// question; once the sovereign answers, it is the Captain's decision, `Waking` whoever asked
-    /// (Logbook.tla `DreamMarked`: a dream's question does not mark the answer as a dream). A log
+    /// (Logbook.tla `DreamMarked`: a dream's question does not mark the answer as a dream). A
+    /// proposal is the same: a dream's until it is decided, then the decision's. A log
     /// entry has the origin its dream mark says.
     pub fn origin_of(&self, r: &Ref) -> Result<Option<Origin>> {
         let (sql, a, b) = match *r {
@@ -424,6 +559,14 @@ impl Ledger {
             Ref::Petition(id) => (
                 "SELECT CASE WHEN p.answer IS NULL THEN e.origin ELSE 'waking' END
                  FROM petitions p JOIN executions e ON e.id = p.execution_id
+                 WHERE p.id = ?1 AND ?2 = 0",
+                id.0,
+                0,
+            ),
+            Ref::Proposal(id) => (
+                "SELECT CASE WHEN d.proposal IS NULL THEN e.origin ELSE 'waking' END
+                 FROM proposals p JOIN executions e ON e.id = p.execution_id
+                 LEFT JOIN proposal_decisions d ON d.proposal = p.id
                  WHERE p.id = ?1 AND ?2 = 0",
                 id.0,
                 0,
@@ -498,6 +641,31 @@ impl Ledger {
                     "question": p.question,
                     "answer": p.answer,
                     "answered_at": p.answered_at,
+                })
+            }
+            Ref::Proposal(id) => {
+                let p = self.proposal(id)?;
+                let d = p.decision.as_ref();
+                json!({
+                    "id": id.to_string(),
+                    "execution": p.execution.to_string(),
+                    "seq": p.seq,
+                    "op": p.op(),
+                    "target": p.target,
+                    "rationale": p.rationale,
+                    "author": p.author.as_str(),
+                    "sovereign": p.sovereign,
+                    "verdict": d.map(|d| d.verdict.as_str()),
+                    "decided_by": d.map(|d| d.by.as_str()),
+                    "reason": d.and_then(|d| d.reason.clone()),
+                    "commit": match &p.inscription {
+                        Some((Inscription::Applied { commit }, _)) => Some(commit),
+                        _ => None,
+                    },
+                    "error": match &p.inscription {
+                        Some((Inscription::Refused(why) | Inscription::Failed(why), _)) => Some(why),
+                        _ => None,
+                    },
                 })
             }
             Ref::Log(id) => {
@@ -588,26 +756,6 @@ impl Ledger {
             params![id.0, status.as_str()],
         )?;
         expect_one(n, || format!("no {id}"))
-    }
-
-    /// The sovereign stops `id` (Dispatch.tla and Conversation.tla `Stop`): no run of it starts
-    /// any more, and whoever is at it now is to end it. Stopping it again changes nothing.
-    /// Refused for a Task that is not being worked on.
-    pub fn stop_task(&self, id: TaskId) -> Result<()> {
-        if self.is_stopped(id)? {
-            return Ok(());
-        }
-        self.conn
-            .execute("INSERT INTO stops (task_id) VALUES (?1)", [id.0])?;
-        Ok(())
-    }
-
-    pub fn is_stopped(&self, id: TaskId) -> Result<bool> {
-        Ok(self
-            .conn
-            .query_row("SELECT 1 FROM stops WHERE task_id = ?1", [id.0], |_| Ok(()))
-            .optional()?
-            .is_some())
     }
 
     // ── runs ────────────────────────────────────────────────────────────────────
@@ -706,19 +854,6 @@ impl Ledger {
         )?;
         tx.commit()?;
         Ok(id)
-    }
-
-    /// Ends the executions `run` left unfinished, running or parked, with `outcome`: the run was
-    /// stopped, so none of them is run again. What their journals hold stays.
-    pub fn fail_unfinished(&self, run: RunId, outcome: &Value) -> Result<()> {
-        self.conn.execute(
-            "UPDATE executions SET status = 'failed', outcome = ?2,
-                    ended_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-             WHERE status IN ('running', 'parked')
-               AND id IN (SELECT execution_id FROM run_calls WHERE run_id = ?1)",
-            params![run.0, outcome.to_string()],
-        )?;
-        Ok(())
     }
 
     // ── transcript ──────────────────────────────────────────────────────────────
@@ -828,30 +963,13 @@ impl Ledger {
             .optional()?
             .transpose()
     }
+}
 
-    // ── proposals ───────────────────────────────────────────────────────────────
-
-    /// Idempotent per `(execution, seq)`: a repeated call returns the first proposal's id.
-    pub fn record_proposal(&self, p: &NewProposal) -> Result<ProposalId> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO proposals (execution_id, seq, target, change, rationale, sovereign)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                p.execution.0,
-                p.seq,
-                p.target,
-                p.change.to_string(),
-                p.rationale,
-                p.sovereign
-            ],
-        )?;
-        let id = self.conn.query_row(
-            "SELECT id FROM proposals WHERE execution_id = ?1 AND seq = ?2",
-            params![p.execution.0, p.seq],
-            |r| r.get(0),
-        )?;
-        Ok(ProposalId(id))
-    }
+/// The folder this process works in: where work begins, unless it carries on what was asked or
+/// begun somewhere else.
+fn here() -> Option<String> {
+    let dir = std::env::current_dir().ok()?;
+    Some(dir.to_string_lossy().into_owned())
 }
 
 /// [`Ledger::create_task_with`] in the caller's transaction.
@@ -930,8 +1048,13 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
         }
     };
     tx.execute(
-        "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
+        "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from, dir)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9,
+                 coalesce((SELECT dir FROM runs WHERE id = ?8),
+                          (SELECT r.dir FROM tasks t
+                           JOIN run_calls c ON c.execution_id = t.created_by_execution
+                           JOIN runs r ON r.id = c.run_id WHERE t.id = ?1),
+                          ?10))",
         params![
             r.task.0,
             r.origin.as_str(),
@@ -942,6 +1065,7 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
             serde_json::to_string(&attempt.chain)?,
             attempt.retry_of.map(|of| of.0),
             branch_from,
+            here(),
         ],
     )?;
     Ok(RunId(tx.last_insert_rowid()))
@@ -990,7 +1114,8 @@ fn task_row(row: &Row) -> Result<Task> {
 
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
-const DISPATCH_COLUMNS: &str = "id, task_id, autonomy, role, rule, decision, reason, gate, at";
+const DISPATCH_COLUMNS: &str =
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1003,6 +1128,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         reason: row.get(6)?,
         gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
         at: row.get(8)?,
+        standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
     })
 }
 
@@ -1065,8 +1191,8 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             d.task.0,
             d.autonomy.as_str(),
@@ -1074,7 +1200,8 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
             d.rule,
             d.decision.as_str(),
             d.reason,
-            d.gate.map(|g| g.0)
+            d.gate.map(|g| g.0),
+            d.standing.map(|o| o.0)
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());
@@ -1095,7 +1222,7 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
 
 fn petition_by_id(conn: &Connection, id: PetitionId) -> Result<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions WHERE id = ?1",
+        "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions WHERE id = ?1",
         [id.0],
         petition_row,
     )
@@ -1111,6 +1238,16 @@ fn petition_row(row: &Row) -> rusqlite::Result<Petition> {
         question: row.get(3)?,
         answer: row.get(4)?,
         answered_at: row.get(5)?,
+        options: match row.get::<_, Option<String>>(6)? {
+            Some(json) => serde_json::from_str(&json).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?,
+            None => Vec::new(),
+        },
     })
 }
 

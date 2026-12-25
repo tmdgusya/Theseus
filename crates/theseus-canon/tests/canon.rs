@@ -3,10 +3,11 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use common::{git, read, world_repo, write};
 use theseus_canon::{
-    Approver, Author, Canon, Change, ConceptId, Diagnostic, Error, ProposalState, Status,
+    Approver, Author, Canon, Change, ConceptId, Diagnostic, Error, Kept, ProposalState, Status,
 };
 
 fn id(s: &str) -> ConceptId {
@@ -537,4 +538,230 @@ fn a_failed_commit_restores_the_files_and_the_proposal_can_be_retried() {
     fs::remove_file(&hook).unwrap();
     canon.inscribe(p).unwrap();
     assert!(read(&root, target).ends_with("retry\n"));
+}
+
+/// What a user's repository does at a commit can neither hold Theseus for ever nor reach its
+/// screen. Whatever goes wrong, nothing is half done, no lock is left, and it can be tried again.
+#[test]
+fn a_hook_or_a_signer_that_waits_is_ended_and_says_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let before = read(&root, target);
+    let hooks = tmp.path().join(".git/hooks");
+    let hook = |name: &str, script: &str| {
+        let at = hooks.join(name);
+        fs::write(&at, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let mut canon = Canon::open(&root).unwrap();
+    canon.set_commit_limit(Duration::from_secs(1));
+    let text = redraft(&root, target, "Again.");
+    let change = Change::Update {
+        id: id(target),
+        text: text.clone(),
+    };
+    let p = canon.propose(change, "r", Author::Crew).unwrap();
+    canon.approve(p, Approver::Human).unwrap();
+    let mut stopped = |p| {
+        let start = Instant::now();
+        let e = canon.inscribe(p).unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(20), "{e}");
+        assert_eq!(read(&root, target), before, "{e}");
+        assert_eq!(git(tmp.path(), &["status", "--porcelain"]), "", "{e}");
+        assert!(!tmp.path().join(".git/index.lock").exists(), "{e}");
+        e
+    };
+
+    // one that hears it is over, and one that does not
+    for script in ["sleep 600", "trap '' TERM\nwhile :; do sleep 1; done"] {
+        hook("pre-commit", script);
+        let e = stopped(p);
+        assert!(matches!(e, Error::Slow(..)), "{e}");
+        assert!(e.to_string().contains("took longer than 1 second"), "{e}");
+    }
+    hook("pre-commit", "read x < /dev/tty || exit 1");
+    let e = stopped(p);
+    assert!(matches!(e, Error::Terminal(_)), "{e}");
+    fs::remove_file(hooks.join("pre-commit")).unwrap();
+
+    // a signer with nowhere to ask for its passphrase
+    let signer = hooks.join("signer");
+    hook(
+        "signer",
+        "echo 'gpg: signing failed: Inappropriate ioctl for device' >&2; exit 2",
+    );
+    git(
+        tmp.path(),
+        &["config", "gpg.program", signer.to_str().unwrap()],
+    );
+    git(tmp.path(), &["config", "commit.gpgsign", "true"]);
+    let e = stopped(p);
+    assert!(matches!(e, Error::Unsigned(_)), "{e}");
+    assert!(e.to_string().contains("unlock it first"), "{e}");
+    git(tmp.path(), &["config", "commit.gpgsign", "false"]);
+
+    // stopped in a hook that runs after the commit: the commit is there, and so is the change
+    hook("post-commit", "sleep 600");
+    let commit = canon.inscribe(p).unwrap();
+    assert_eq!(git(tmp.path(), &["rev-parse", "HEAD"]).trim(), commit);
+    assert_eq!(read(&root, target), text);
+}
+
+/// A process that a hook leaves running holds git's output open; it is not waited for.
+#[test]
+fn what_a_hook_leaves_running_is_not_waited_for_and_what_it_rewrote_shows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let hook = tmp.path().join(".git/hooks/pre-commit");
+    let script = format!(
+        "#!/bin/sh\nsleep 30 &\necho Rewritten. >> world/{target}\ngit add world/{target}\n"
+    );
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut canon = Canon::open(&root).unwrap();
+    let text = redraft(&root, target, "Again.");
+    let change = Change::Update {
+        id: id(target),
+        text: text.clone(),
+    };
+    let p = canon.propose(change, "r", Author::Crew).unwrap();
+    canon.approve(p, Approver::Human).unwrap();
+    let start = Instant::now();
+    let commit = canon.inscribe(p).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(20));
+    let has = canon.committed(&commit, &id(target)).unwrap();
+    assert_eq!(has, text + "Rewritten.\n");
+}
+
+/// Canon.tla `Write`, `Inscribe` and a crash between them, seen from the files and git.
+#[test]
+fn a_marked_inscription_is_found_again_and_one_cut_off_is_put_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let text = redraft(&root, target, "One more line.");
+    let mut canon = Canon::open(&root).unwrap();
+    let kept = Kept {
+        change: Change::Update {
+            id: id(target),
+            text: text.clone(),
+        },
+        rationale: "Say more".into(),
+        by: Author::Crew,
+        sovereign: false,
+        base: Some(read(&root, target)),
+    };
+    let p = canon.restore(kept.clone());
+    canon.approve(p, Approver::Human).unwrap();
+
+    // stopped before anything is written, it stays approved
+    let stop = canon.inscribe_marked(p, Some("m1"), |_| Err(Error::PenHeld));
+    assert!(matches!(stop, Err(Error::PenHeld)));
+    assert_eq!(read(&root, target), kept.base.clone().unwrap());
+    assert_eq!(canon.inscribed("m1").unwrap(), None);
+
+    let mut files = Vec::new();
+    let commit = canon
+        .inscribe_marked(p, Some("m1"), |f| {
+            files = f.to_vec();
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    assert_eq!(canon.inscribed("m1").unwrap(), Some(commit));
+    assert_eq!(
+        canon.inscribed("m").unwrap(),
+        None,
+        "a mark is a whole word"
+    );
+    for (file, holds) in &files {
+        assert_eq!(&read(&root, file.as_str()), holds);
+    }
+
+    // the same change again no longer fits what is there
+    let p = canon.restore(kept);
+    canon.approve(p, Approver::Human).unwrap();
+    assert!(matches!(canon.inscribe(p), Err(Error::Conflict(_))));
+
+    // what a crash leaves: a changed file, staged or not, and a new one
+    write(&root, target, "half");
+    write(&root, "goals/new.md", "half");
+    git(tmp.path(), &["add", "world/goals/new.md"]);
+    assert!(matches!(
+        canon.require_clean(&id(target)),
+        Err(Error::Dirty(_))
+    ));
+    canon.put_back(&id(target)).unwrap();
+    canon.put_back(&id("goals/new.md")).unwrap();
+    assert_eq!(read(&root, target), text);
+    assert_eq!(git(tmp.path(), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn one_hand_holds_the_pen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let canon = Canon::open(world_repo(tmp.path())).unwrap();
+    let wait = std::time::Duration::from_millis(50);
+    let pen = canon.pen(wait).unwrap();
+    assert!(matches!(canon.pen(wait), Err(Error::PenHeld)));
+    drop(pen);
+    canon.pen(wait).unwrap();
+}
+
+/// The sovereign's own words are theirs in git too, and theirs to have approved by another.
+#[test]
+fn the_sovereign_can_be_the_author_but_not_their_own_approver() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let mut canon = Canon::open(&root).unwrap();
+    let create = Change::Create {
+        id: id("goals/pears.md"),
+        text: "---\ntype: Goal\ntitle: Pears\nstatus: draft\ntheseus:\n  horizon: epoch\n  relations:\n    - {rel: serves, to: ../world.md}\n---\n\nPears.\n".into(),
+    };
+    let p = canon.propose(create, "Pears", Author::Human).unwrap();
+    assert!(canon.approve(p, Approver::Human).is_err());
+    canon.approve(p, Approver::Captain).unwrap();
+    canon.inscribe(p).unwrap();
+    let message = git(tmp.path(), &["log", "-1", "--format=%B"]);
+    assert!(
+        message.contains("Proposed-by: human\nApproved-by: captain"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_stops_no_change_but_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    fs::create_dir_all(root.join("crew")).unwrap();
+    fs::write(root.join("crew/half.md"), b"---\ntype: Crew Role\n\xff").unwrap();
+    fs::write(root.join("vision.md"), "no frontmatter\n").unwrap();
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let mut canon = Canon::open(&root).unwrap();
+    let text = redraft(&root, target, "One more paragraph.");
+    let change = Change::Update {
+        id: id(target),
+        text: text.clone(),
+    };
+    let p = canon.propose(change, "Say more", Author::Crew).unwrap();
+    canon.approve(p, Approver::Captain).unwrap();
+    canon.inscribe(p).unwrap();
+    assert_eq!(read(&root, target), text);
+    let files = git(tmp.path(), &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files, format!("world/{target}\nworld/log.md\n"));
+
+    // the one that cannot be read is not written over
+    let broken = Change::Create {
+        id: id("crew/half.md"),
+        text: "---\ntype: Crew Role\ntitle: Half\nstatus: draft\n---\n\nWork.\n".into(),
+    };
+    let refused = canon.propose(broken, "Start over", Author::Crew);
+    let written = refused.and_then(|p| {
+        canon.approve(p, Approver::Captain)?;
+        canon.inscribe(p)
+    });
+    assert!(written.is_err());
+    let bytes = fs::read(root.join("crew/half.md")).unwrap();
+    assert!(bytes.ends_with(b"\xff"));
 }

@@ -9,14 +9,16 @@ use theseus_genesis::{Answer, Genesis, Stage};
 
 /// Rows of sky below which the globe is not drawn, and the most it takes.
 const SKY: (u16, u16) = (8, 23);
+/// How many rows a question takes with its choices.
+const QUESTION: usize = 8;
 /// What stands on the card for a question that was skipped.
 const UNDECIDED: &str = "not decided yet";
 
 impl Tui {
-    /// The globe in the sky over the conversation, and the thread from it to the margin. `open`:
-    /// how many rows the question or the card takes, which it leaves free. Returns how many rows
-    /// it took.
-    pub(super) fn globe(&mut self, buf: &mut Buffer, body: Rect, open: usize, s: Sty) -> u16 {
+    /// The globe in the sky over the conversation, and the thread from it to the margin. `talk`:
+    /// how many rows the talk takes, the question or the card included. The globe has what is
+    /// left over, and none when the talk does not fit. Returns how many rows it took.
+    pub(super) fn globe(&mut self, buf: &mut Buffer, body: Rect, talk: usize, s: Sty) -> u16 {
         let still = !self.motion;
         let waits = self.awaits_agreement();
         let Some(f) = &mut self.first_goal else {
@@ -25,16 +27,19 @@ impl Tui {
         if f.g.stage == Stage::Card {
             f.shown = f.g.card;
         }
-        let Some(show) = &f.globe else {
+        let holds = f.holds();
+        let Some(show) = &mut f.globe else {
             return 0;
         };
+        // the question that is on its way has its room already
+        let talk = talk + if holds { QUESTION } else { 0 };
         let room = |rows: u16| body.height.saturating_sub(rows).min(SKY.1);
-        // beside a question it leaves a line of what was said before
-        let (small, big) = (room(open as u16 + 2).min(17), room(5));
+        let (small, big) = (room(talk as u16).min(17), room(5));
         let small = if small < SKY.0 { 0 } else { small };
         let size = if still { 0.0 } else { show.size() };
         let full = f64::from(small) + (f64::from(big) - f64::from(small)) * size;
         let rows = (full * (1.0 - show.gone())).round() as u16;
+        show.seen = small > 0;
         if rows < 3 || full.round() < f64::from(SKY.0) || body.width < 40 {
             return 0;
         }
@@ -143,7 +148,7 @@ impl Tui {
                 span("○", s.dim),
                 span("What we agreed on", s.dim),
             ));
-            out.extend(card(&f.g, w, s));
+            out.extend(card(&f.g, None, w, s));
             out.push(bare());
             say(
                 &mut out,
@@ -153,7 +158,7 @@ impl Tui {
             if f.g.stage == Stage::Launched {
                 say(
                     &mut out,
-                    "The first goal is on the Deck, where you can follow it.",
+                    "I sent a crew to it. What comes of it shows here.",
                     s.base,
                 );
             }
@@ -164,14 +169,25 @@ impl Tui {
 
     /// The question or the card that is open, and what can be picked.
     pub(super) fn first_goal_rows(&self, w: usize, s: Sty) -> Vec<Said> {
-        let Some(f) = self.first_goal_open() else {
-            return Vec::new();
-        };
         let choices = self.goal_choices();
         if choices.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
+        if let Some(o) = &self.opener {
+            if let Some(before) = &o.before {
+                let text = format!("before it: {before}");
+                out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
+            }
+            self.block(&mut out, span("●", s.base), &o.words, s.bold, w, s);
+            out.push(Said::new(span("│", s.dim), ""));
+            let ask = "Is this your first goal?";
+            out.push(Said::new(span("│", s.dim), span(ask, s.bold)));
+            return self.with_choices(out, choices, o.pick, s);
+        }
+        let Some(f) = self.first_goal_open() else {
+            return Vec::new();
+        };
         match (f.g.stage, f.g.asking()) {
             (_, Some(q)) => out.extend(
                 wrap(question(q), w)
@@ -184,12 +200,28 @@ impl Tui {
                     span("⚑", s.red),
                     span("This is what I understood", red),
                 ));
-                out.extend(card(&f.g, w, s));
+                out.extend(card(&f.g, f.preview(), w, s));
+                if let Some(words) = &f.reworded {
+                    self.block(&mut out, span("●", s.base), words, s.bold, w, s);
+                    let ask = "Which line shall say that?";
+                    out.push(Said::new(span("│", s.dim), span(ask, s.base)));
+                }
             }
             _ => {}
         }
+        self.with_choices(out, choices, f.pick, s)
+    }
+
+    /// `out` with what can be picked under it, one to a line.
+    fn with_choices(
+        &self,
+        mut out: Vec<Said>,
+        choices: Vec<&'static str>,
+        pick: Option<usize>,
+        s: Sty,
+    ) -> Vec<Said> {
         for (i, choice) in choices.into_iter().enumerate() {
-            let picked = f.pick == Some(i);
+            let picked = pick == Some(i);
             let line = Line::from(vec![
                 span(if picked { "› " } else { "  " }, s.red),
                 span(format!(" {choice} "), if picked { s.sel } else { s.base }),
@@ -201,11 +233,14 @@ impl Tui {
     }
 }
 
-/// The lines of the card. Who it is for shows only when it was said.
-fn card(g: &Genesis, w: usize, s: Sty) -> Vec<Said> {
+/// The lines of the card, with `new` where it would stand. Who it is for shows only when it was
+/// said.
+fn card(g: &Genesis, new: Option<(theseus_genesis::Line, &str)>, w: usize, s: Sty) -> Vec<Said> {
     let mut out = Vec::new();
     for l in CARD {
-        let (text, style) = match line(g, l) {
+        let new = new.filter(|(at, _)| *at == l).map(|(_, words)| words);
+        let (text, style) = match new.or(line(g, l)) {
+            Some(text) if new.is_some() => (text, s.sel),
             Some(text) => (text, s.bold),
             None if l == theseus_genesis::Line::Who => continue,
             None => (UNDECIDED, s.dim),

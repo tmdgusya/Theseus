@@ -3,17 +3,24 @@
 //! [`Bundle`] parses a bundle into concepts and a typed graph, validates it, and answers queries
 //! (`read`, `search`, `related`, `why`), and flags what is only worth a look as warnings.
 //! [`Canon`] adds the only write paths, Canon.tla's `Propose → Approve → Inscribe` and `Verify`,
-//! plus logbook sealing and per-file git history.
+//! plus logbook sealing. [`History`] reads what git remembers of a World.
 
 mod bundle;
 mod canon;
+mod diff;
+mod git;
+mod history;
 mod id;
+mod measure;
 mod thread;
 
 pub use bundle::{Bundle, Concept, Diagnostic, Edge, Relation, Status, Verification, Warning};
 pub use canon::{
-    Approver, Author, Canon, Change, Checked, Commit, Error, LogDate, Proposal, ProposalId,
+    Approver, Author, Canon, Change, Checked, Error, Kept, LogDate, Pen, Proposal, ProposalId,
     ProposalState, Verifier,
 };
+pub use diff::{DiffLine, diff, diff_text};
+pub use history::{Commit, Commits, Diff, Head, History};
 pub use id::{ConceptId, InvalidId, Resolved};
+pub use measure::Measure;
 pub use thread::{Hop, ThreadEnd, Why};

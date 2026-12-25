@@ -10,8 +10,9 @@
 //!   most `max` at once, under an autonomy level that says when to ask the sovereign first.
 //! - [`talk`] is the conversation: replies to the sovereign, and the Tasks offered in them, which
 //!   sail only once the sovereign starts them (`spec/Conversation.tla`).
-//! - [`stop`] is the sovereign's word that a Task is worked on no longer, and [`interrupted`] the
-//!   work a process that died left, for whoever opens the ledger next to go on with.
+//! - [`Fleet`] knows which crews of this process are on which Task. [`stop`] is the sovereign
+//!   stopping one: it is written down, its crew hears of it in whatever process, and nothing takes
+//!   the Task up again. What a crew was [`interrupted`] in goes on.
 //! - [`settle`] rolls a Task's status up from its own report and its children's, and says when
 //!   the last Task of a Voyage finished.
 //! - Every crew run carries the rigging in force for its role ([`theseus_night::rigging`]): its
@@ -23,6 +24,7 @@
 //! protocol; event names are its action names.
 
 mod dispatch;
+mod fleet;
 mod model;
 mod role;
 mod sail;
@@ -40,11 +42,14 @@ use theseus_host::ledger::{
 };
 use theseus_loop::{Exit, LoopEvent};
 
-pub use dispatch::{DispatchOptions, Tally, dispatch};
+pub use dispatch::{DispatchOptions, Level, Tally, dispatch, fixed};
+pub use fleet::{Fleet, NoSeat, Seat};
 pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
-pub use sail::{Order, begin, can_start, connected, model_alias, rollup, sail, settle, start};
-pub use stop::{Interrupted, interrupted, is_manned, put_ashore, put_stopped_ashore, stop};
+pub use sail::{
+    Order, begin, can_start, connected, model_alias, rollup, sail, settle, start, unreported,
+};
+pub use stop::{Interrupted, Stopped, clear_up, interrupted, put_ashore, stop};
 pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +94,10 @@ pub trait Harbor: Send + Sync {
     fn returned(&self);
     /// Every Task of this Voyage is finished (`dreaming.md` §2: enough experience on its own).
     fn voyage_closed(&self, voyage: &str);
+    /// It would keep a crew in port now.
+    fn shut(&self) -> bool {
+        false
+    }
 }
 
 /// A crew at sea: its harbor hears when it is back, however the sailing ends.
@@ -101,6 +110,9 @@ impl Drop for Berth {
         }
     }
 }
+
+/// Says how the ship is set when an answer begins.
+pub type Standing = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 /// Why a model cannot be called now, and what helps, in the words of whoever asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,11 +139,16 @@ pub struct Setup {
     pub observer: Observer,
     /// The keeper of the ship in this process, if one keeps it here.
     pub harbor: Option<Arc<dyn Harbor>>,
+    /// How the ship is set, in lines for the brief of an answer: what only the bridge knows, such
+    /// as whether Theseus dreams. `None`: nobody says.
+    pub standing: Option<Standing>,
     /// Asked before anything is recorded for an answer, a started offer or a new Task. `None`: a
     /// model only has to be in the catalog, and a missing credential fails the run.
     pub reach: Option<Reach>,
-    /// Cancelling it aborts every run driven with this setup, where [`stop`] ends one Task.
+    /// Cancelling it aborts every run driven with this setup.
     pub cancel: CancellationToken,
+    /// The crews at sea in this process, shared by every clone of the setup.
+    pub fleet: Fleet,
 }
 
 impl Setup {
@@ -190,6 +207,9 @@ pub enum CrewEvent {
         exit: Exit,
         crews: usize,
     },
+    /// The sovereign stopped a Task: it is in the ledger, and its crew, if one is at sea, comes
+    /// back.
+    Stop { task: TaskId },
     /// A Task's status changed: its own report, or its children's, rolled up.
     TaskSettled { task: TaskId, status: TaskStatus },
     /// That Task was the last of its Voyage to finish: every Task sailing in it is finished.

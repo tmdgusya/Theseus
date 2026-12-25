@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Task, content_hash};
-use theseus_host::{Grant, host_functions};
+use theseus_host::{Grant, bridge, host_functions};
 
 use crate::Failure;
 
@@ -278,6 +278,8 @@ impl Rule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crew {
     roles: BTreeMap<String, Role>,
+    /// The World's role docs that are left out, and why.
+    problems: Vec<Failure>,
 }
 
 impl Crew {
@@ -293,15 +295,19 @@ impl Crew {
                 (name.to_string(), role)
             })
             .collect();
-        Crew { roles }
+        Crew {
+            roles,
+            problems: Vec::new(),
+        }
     }
 
     /// The built-in roles, changed and added to by the World's `crew/*.md` docs of type
-    /// `Crew Role`.
-    pub fn load(world: Option<&Bundle>) -> Result<Crew, Failure> {
+    /// `Crew Role`. A doc that is wrong is left out, so a built-in role stays as it is and a new
+    /// one is not there; [`Crew::problems`] names each.
+    pub fn load(world: Option<&Bundle>) -> Crew {
         let mut crew = Crew::builtin();
         let Some(bundle) = world else {
-            return Ok(crew);
+            return crew;
         };
         for concept in bundle.concepts().filter(|c| c.is_type("Crew Role")) {
             let id = concept.id.as_str();
@@ -312,36 +318,66 @@ impl Crew {
             else {
                 continue;
             };
-            if RESERVED.contains(&name) {
-                return Err(Failure(format!("{id}: `{name}` cannot be a crew role")));
+            match crew.read(name, id, concept.text()) {
+                Ok(role) => {
+                    crew.roles.insert(name.to_owned(), role);
+                }
+                Err(why) => crew.problems.push(why),
             }
-            let doc = parse(id, concept.text())?;
-            let role = match crew.roles.remove(name) {
-                Some(builtin) => builtin.overlay(id, doc)?,
-                None => Role::new(name, id, doc)?,
-            };
-            if name == VOICE
-                && let Some(work) = role
-                    .grant
-                    .functions()
-                    .iter()
-                    .find(|f| NOT_IN_TALK.contains(f))
-            {
-                return Err(Failure(format!(
-                    "{id}: a conversation does no work, so {VOICE} cannot be granted `{work}`; it offers Tasks to roles that have it"
-                )));
-            }
-            crew.roles.insert(name.to_owned(), role);
         }
-        Ok(crew)
+        for (id, why) in bundle.unreadable() {
+            if id.as_str().starts_with("crew/") {
+                crew.problems.push(Failure(format!("{id}: {why}")));
+            }
+        }
+        crew
+    }
+
+    /// The role that the World's doc `id` makes of `name`.
+    fn read(&self, name: &str, id: &str, text: &str) -> Result<Role, Failure> {
+        if RESERVED.contains(&name) {
+            return Err(Failure(format!("{id}: `{name}` cannot be a crew role")));
+        }
+        let doc = parse(id, text)?;
+        let role = match self.roles.get(name) {
+            Some(builtin) => builtin.clone().overlay(id, doc)?,
+            None => Role::new(name, id, doc)?,
+        };
+        if name == VOICE
+            && let Some(work) = role
+                .grant
+                .functions()
+                .iter()
+                .find(|f| NOT_IN_TALK.contains(f))
+        {
+            return Err(Failure(format!(
+                "{id}: a conversation does no work, so {VOICE} cannot be granted `{work}`; it offers Tasks to roles that have it"
+            )));
+        }
+        if name != VOICE && role.grant.functions().contains(&bridge::OFFER) {
+            return Err(Failure(format!(
+                "{id}: only {VOICE} talks with the sovereign, so {name} cannot be granted `{}`",
+                bridge::OFFER
+            )));
+        }
+        Ok(role)
+    }
+
+    /// What is wrong with the role docs that were left out, each naming its file.
+    pub fn problems(&self) -> &[Failure] {
+        &self.problems
     }
 
     pub fn role(&self, name: &str) -> Result<&Role, Failure> {
         self.roles.get(name).ok_or_else(|| {
-            Failure(format!(
-                "`{name}` is not a crew role; the crew is {}",
-                self.names().collect::<Vec<_>>().join(", ")
-            ))
+            let doc = format!("crew/{name}.md: ");
+            let broken = self.problems.iter().find(|p| p.0.starts_with(&doc));
+            broken.cloned().unwrap_or_else(|| {
+                Failure(format!(
+                    "`{name}` is not a crew role; the crew is {}",
+                    self.names().collect::<Vec<_>>().join(", ")
+                ))
+            })
         })
     }
 

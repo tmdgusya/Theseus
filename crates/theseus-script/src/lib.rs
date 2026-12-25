@@ -53,6 +53,12 @@ pub enum Reply {
 pub trait Host {
     /// `args` is the JSON array of the call's arguments.
     fn call(&mut self, name: &str, args: Value) -> Reply;
+
+    /// Asked while the script computes between host calls: `true` stops it there, as
+    /// [`Reply::Halt`] would at its next call.
+    fn halted(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

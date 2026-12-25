@@ -16,19 +16,23 @@ use theseus_host::ledger::{
 };
 use theseus_host::{
     Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
-    host_api_hash, servable,
+    elsewhere, host_api_hash, servable,
 };
 use theseus_loop::{
-    Agent, Config, Entry, Executed, Executor, Exit, Meter, MeterError, RunCall, RunOutput, Spent,
-    StopReason, ToolError, Transcript,
+    Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, Meter, MeterError, RunCall,
+    RunOutput, Spent, StopReason, ToolError, Transcript,
 };
 use theseus_night::Rigging;
 
-use crate::dispatch::closed_voyage;
+use crate::dispatch::{closed_voyage, dispatched_plan};
+use crate::fleet::Aboard;
 use crate::model::{Resolved, canonical_spec, resolve};
 use crate::role::{Crew, Role, VOICE};
-use crate::stop::{Lookout, Manned, end_stopped};
+use crate::stop::Lookout;
 use crate::{CrewEvent, Failure, Setup, Signal, Unreachable, fail, talk};
+
+/// How a question is answered by stopping the work that asked it.
+const STOPPED: &str = "stopped";
 
 /// What every crew member is told, whatever its role.
 const ARTICLES: &str = "\
@@ -127,7 +131,7 @@ pub fn connected(
         Some(spec) => vec![spec.to_owned()],
         None => {
             let canon = world.exists().then(|| open_world(world)).transpose()?;
-            let crew = Crew::load(canon.as_ref().map(|c| c.bundle()))?;
+            let crew = Crew::load(canon.as_ref().map(|c| c.bundle()));
             crew.role(role)?.chain()
         }
     };
@@ -151,6 +155,9 @@ pub(crate) fn open_world(world: &Path) -> Result<Canon, Failure> {
     Canon::open(world).map_err(|e| Failure(format!("{}: {e}", world.display())))
 }
 
+/// The page a World states its Vision on, unless it says otherwise.
+const WORLD: &str = "world.md";
+
 /// The concept that holds the World's Vision.
 pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
     let bundle = canon.bundle();
@@ -159,6 +166,11 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
         .find(|c| c.is_type("World"))
         .or_else(|| bundle.concepts().find(|c| c.is_vision()))
         .map(|c| c.id.to_string())
+        // the page is there and cannot be read now: what serves it still does
+        .or_else(|| {
+            let broken = bundle.unreadable().any(|(id, _)| id.as_str() == WORLD);
+            broken.then(|| WORLD.to_owned())
+        })
         .ok_or_else(|| {
             Failure(format!(
                 "{} has no Vision; pass --serves <goal>",
@@ -169,7 +181,7 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
 
 /// What `order` would sail as: the Goal it serves, and the plan of its first run. `Err`: the Goal,
 /// the role or a model is wrong, or none of the models can be called.
-fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(String, Plan), Failure> {
+pub(crate) fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(String, Plan), Failure> {
     let world = std::fs::canonicalize(world).map_err(|e| {
         Failure(format!(
             "{}: {e}; a Task must serve a Goal in a World",
@@ -225,8 +237,7 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
             },
         )
         .map_err(fail)?;
-    let manned = Manned::take(setup, task)?;
-    let exit = sail_planned(setup, task, Some(&plan), &manned).await?;
+    let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok((task, exit))
 }
@@ -244,9 +255,8 @@ pub async fn begin(
         std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))?;
     let canon = open_world(&world)?;
     let plan = plan(setup, &canon, world, role, model)?;
-    let manned = Manned::take(setup, task)?;
     let _berth = setup.depart()?;
-    let exit = sail_planned(setup, task, Some(&plan), &manned).await?;
+    let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok(exit)
 }
@@ -260,7 +270,7 @@ fn plan(
     role: &str,
     model: Option<&str>,
 ) -> Result<Plan, Failure> {
-    let crew = Crew::load(Some(canon.bundle()))?;
+    let crew = Crew::load(Some(canon.bundle()));
     let role = crew.role(role)?;
     let chain = match model {
         Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
@@ -275,29 +285,54 @@ fn plan(
 
 /// Works `task` from where its ledger record stands: drives its open run, or retries its last run
 /// on the next model of the chain when that run ended by a provider failure. Returns when an
-/// attempt ends any other way, the chain runs out, the run waits on the sovereign, or they stop
-/// the Task. Refused while another crew is at it. The Task's status is not touched; [`settle`]
-/// does that.
+/// attempt ends any other way, the chain runs out, or the run waits on the sovereign. The Task's
+/// status is not touched; [`settle`] does that. A Task that was dispatched and has no run yet
+/// begins its first. A Task the sovereign stopped is not worked on: all that happens is that a run
+/// left open is ended as aborted.
 pub async fn sail(setup: &Setup, task: TaskId) -> Result<Exit, Failure> {
-    let manned = Manned::take(setup, task)?;
     let _berth = setup.depart()?;
-    sail_planned(setup, task, None, &manned).await
+    let first = dispatched_plan(setup, task)?;
+    sail_planned(setup, task, first.as_ref()).await
 }
 
-/// `_manned`: whoever sails a Task is the only one at it.
 pub(crate) async fn sail_planned(
     setup: &Setup,
     task: TaskId,
     first: Option<&Plan>,
-    _manned: &Manned,
+) -> Result<Exit, Failure> {
+    let aboard = setup.fleet.board(&setup.db, task, &setup.cancel)?;
+    sail_aboard(setup, &aboard, first).await
+}
+
+/// [`sail_planned`] for a crew that holds its Task already.
+pub(crate) async fn sail_aboard(
+    setup: &Setup,
+    aboard: &Aboard,
+    first: Option<&Plan>,
+) -> Result<Exit, Failure> {
+    let setup = Setup {
+        cancel: aboard.cancel.clone(),
+        ..setup.clone()
+    };
+    let _lookout = Lookout::over(&setup, aboard.task, aboard.cancel.clone())?;
+    attempts(&setup, aboard.task, first).await
+}
+
+/// The attempts at `task`, `setup.cancel` being this crew's own.
+pub(crate) async fn attempts(
+    setup: &Setup,
+    task: TaskId,
+    first: Option<&Plan>,
 ) -> Result<Exit, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let stopped = || ledger.is_stopped(task).map_err(fail);
     loop {
-        if ledger.is_stopped(task).map_err(fail)? {
-            return end_stopped(setup, &ledger, task);
+        if stopped()? {
+            setup.cancel.cancel();
         }
         let runs = ledger.runs_of(task).map_err(fail)?;
         let run = match runs.last() {
+            None if stopped()? => return Ok(Exit::Ended(StopReason::Aborted)),
             None => {
                 let plan = first
                     .ok_or_else(|| Failure(format!("{task} has no run and no plan for one")))?;
@@ -311,14 +346,20 @@ pub(crate) async fn sail_planned(
                     None,
                     &world,
                     None,
-                )?
+                )
             }
-            Some(r) if r.status == RunStatus::Running => r.id,
+            Some(r) if r.status == RunStatus::Running => {
+                if stopped()? {
+                    end_stopped(setup, &ledger, r.id)?;
+                    continue;
+                }
+                Ok(r.id)
+            }
             Some(r) => {
                 let stop = stop_of(r)?;
                 let next = retry_line(&ledger, r)?.len();
                 match (&stop, r.chain.get(next), &r.world) {
-                    (StopReason::Error { .. }, Some(_), Some(world)) => attempt(
+                    (StopReason::Error { .. }, Some(_), Some(world)) if !stopped()? => attempt(
                         setup,
                         &ledger,
                         task,
@@ -327,10 +368,15 @@ pub(crate) async fn sail_planned(
                         Some(r),
                         world,
                         None,
-                    )?,
+                    ),
                     _ => return Ok(Exit::Ended(stop)),
                 }
             }
+        };
+        // The ledger starts no run of a Task that was stopped a moment ago.
+        let run = match run {
+            Err(_) if stopped()? => continue,
+            run => run?,
         };
         match drive(setup, run).await? {
             Exit::Ended(StopReason::Error { .. }) => continue,
@@ -360,11 +406,11 @@ pub(crate) fn unreachable(
     Ok(why)
 }
 
-/// `run` ended by a provider failure, its chain has a model left (`Dispatch.tla` `RetryLeft`), and
-/// the sovereign did not stop its Task.
+/// `run` ended by a provider failure, its chain has a model left, and nobody stopped its Task
+/// (`Dispatch.tla` `RetryLeft`).
 pub(crate) fn retry_due(ledger: &Ledger, run: &Run) -> Result<bool, Failure> {
-    Ok(run.status != RunStatus::Running
-        && !ledger.is_stopped(run.task).map_err(fail)?
+    Ok(!ledger.is_stopped(run.task).map_err(fail)?
+        && run.status != RunStatus::Running
         && matches!(stop_of(run)?, StopReason::Error { .. })
         && run.chain.len() > retry_line(ledger, run)?.len())
 }
@@ -409,7 +455,7 @@ pub(crate) fn attempt(
         .get(n)
         .ok_or_else(|| Failure(format!("{task}: the chain has no model #{}", n + 1)))?;
     let canon = open_world(Path::new(world))?;
-    let crew = Crew::load(Some(canon.bundle()))?;
+    let crew = Crew::load(Some(canon.bundle()));
     let role = crew.role(role)?;
     let resolved = resolve(spec, setup.catalog.as_deref(), 0).map_err(Failure)?;
     let new = NewRun {
@@ -484,6 +530,37 @@ pub(crate) fn report_of(run: &Run) -> Option<(String, String)> {
     ))
 }
 
+/// How a run ended that made no report, to follow "ended": what stopped it, or its last words.
+pub fn unreported(ledger: &Ledger, run: &Run) -> String {
+    let stop = run.stop.as_ref();
+    let error = stop.filter(|s| s["reason"] == "error").map(|s| {
+        let e = &s["error"];
+        serde_json::from_value::<theseus_ai::AiError>(e.clone())
+            .map_or_else(|_| e.to_string(), |e| e.to_string())
+    });
+    if let Some(error) = error {
+        return format!("without a report: {error}");
+    }
+    let said = ledger.session(run.id).ok().and_then(|entries| {
+        let messages = entries
+            .into_iter()
+            .rev()
+            .filter(|e| e.kind == EntryKind::Message);
+        let mut texts = messages.filter_map(|e| match serde_json::from_value(e.body) {
+            Ok(theseus_ai::Message::Assistant(m)) => Some(m.text().trim().to_owned()),
+            _ => None,
+        });
+        texts.find(|t| !t.is_empty())
+    });
+    match said {
+        Some(said) => format!(
+            "without a report. Its last words: “{}”",
+            talk::short(&said, 600)
+        ),
+        None => "without a report".into(),
+    }
+}
+
 /// The first user message: the Task, its thread, its parent, and what the Tasks it waited for
 /// reported.
 fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<String, Failure> {
@@ -508,6 +585,18 @@ fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<Strin
     if let Some(parent) = task.parent {
         let p = ledger.task(parent).map_err(fail)?;
         out.push_str(&format!("It is part of {parent} \"{}\".\n", p.title));
+    }
+    if let Some(of) = ledger.tries(task.id).map_err(fail)? {
+        let last = ledger.runs_of(of).map_err(fail)?.pop();
+        out.push_str(&match last.as_ref().and_then(report_of) {
+            Some((status, summary)) => {
+                format!("It tries again what {of} reported {status}: {summary:?}\n")
+            }
+            None => {
+                let ended = last.map_or_else(|| "without a run".into(), |r| unreported(ledger, &r));
+                format!("It tries again {of}, which ended {ended}\n")
+            }
+        });
     }
     for &dep in &task.after {
         let d = ledger.task(dep).map_err(fail)?;
@@ -553,16 +642,66 @@ impl Policy for CrewPolicy {
     }
 }
 
+/// Ends the open `run` of a Task the sovereign stopped when no crew drives it: nothing is asked of
+/// a model or of the World again.
+fn end_stopped(setup: &Setup, ledger: &Ledger, run: RunId) -> Result<(), Failure> {
+    let mut engine = Engine::new(Ledger::open(&setup.db).map_err(fail)?);
+    let observer = setup.observer.clone();
+    engine.subscribe(move |event| {
+        observer(Signal::Host {
+            run: Some(run),
+            event,
+        })
+    });
+    end_calls(&mut engine, run)?;
+    let exit =
+        Exit::Ended(theseus_loop::abort(&mut LedgerTranscript { ledger, run }).map_err(fail)?);
+    (setup.observer)(Signal::Loop {
+        run,
+        event: &LoopEvent::AgentEnd { exit },
+    });
+    Ok(())
+}
+
+/// Ends what a stopped `run` left of its calls: one a crash cut off, or one that waits for the
+/// sovereign.
+fn end_calls(engine: &mut Engine, run: RunId) -> Result<(), Failure> {
+    for id in engine.ledger.unfinished_calls(run).map_err(fail)? {
+        end_execution(engine, id)?;
+    }
+    Ok(())
+}
+
+/// Ends an execution whose work was stopped. If it waits for the sovereign, their word to stop is
+/// the answer.
+pub(crate) fn end_execution(engine: &mut Engine, id: ExecutionId) -> Result<(), Failure> {
+    let status = |engine: &Engine| Ok(engine.ledger.execution(id).map_err(fail)?.status);
+    if status(engine)? == Status::Parked {
+        let open = engine.ledger.open_petitions().map_err(fail)?;
+        for p in open.iter().filter(|p| p.execution == id) {
+            engine.answer(p.id, STOPPED).map_err(fail)?;
+        }
+    }
+    if status(engine)? == Status::Running {
+        engine.abort(id, Vec::new()).map_err(fail)?;
+    }
+    Ok(())
+}
+
 /// Runs (or resumes) the loop of `run` until it ends or waits on the sovereign.
 async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let run = ledger.run(run_id).map_err(fail)?;
     let task = ledger.task(run.task).map_err(fail)?;
+    // Asked before a model is: the engine would refuse the first script.
+    if run.origin == Origin::Waking && !ledger.is_conversation(task.id).map_err(fail)? {
+        elsewhere(ledger.run_dir(run_id).map_err(fail)?).map_err(Failure)?;
+    }
     let canon = match &run.world {
         Some(world) => Some(Rc::new(open_world(Path::new(world))?)),
         None => None,
     };
-    let crew = Crew::load(canon.as_ref().map(|c| c.bundle()))?;
+    let crew = Crew::load(canon.as_ref().map(|c| c.bundle()));
     let role = crew.role(&run.role)?.clone();
     // A run taken up again may find its model gone. It stays open until that is there again, rather
     // than end by a failure it could have waited out.
@@ -589,6 +728,8 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     let mut engine = Engine::new(Ledger::open(&setup.db).map_err(fail)?);
     engine.grant = role.grant.clone();
     engine.planks = planks(setup, &role, &resolved, &rig);
+    let cancel = setup.cancel.clone();
+    engine.stopped = Box::new(move || cancel.is_cancelled());
     let then: Box<dyn Policy> = match &canon {
         Some(canon) => {
             engine.canon = Some(canon.clone());
@@ -631,7 +772,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."
                 ));
             }
-            (articles, history, talk::brief(&ledger, m)?)
+            (articles, history, talk::brief(setup, &ledger, m)?)
         }
         None => (
             ARTICLES.to_owned(),
@@ -651,13 +792,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         None => run_id.to_string(),
     });
     let mut agent = Agent::new(resolved.client, resolved.model, config);
-    let cancel = setup.cancel.child_token();
-    agent.cancel_with(cancel.clone());
-    let _lookout = match &message {
-        Some(_) => None,
-        None => Some(Lookout::over(setup, task.id, cancel.clone())?),
-    };
-    engine.stopped = Box::new(move || cancel.is_cancelled());
+    agent.cancel_with(setup.cancel.clone());
     let observer = setup.observer.clone();
     agent.subscribe(move |event| observer(Signal::Loop { run: run_id, event }));
     agent.meter(LedgerMeter {
@@ -680,17 +815,23 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         .run(&mut transcript, &mut executor, &prompt)
         .await
         .map_err(fail)?;
+    if outcome.exit == Exit::Ended(StopReason::Aborted)
+        && ledger.is_stopped(task.id).map_err(fail)?
+    {
+        end_calls(&mut executor.engine, run_id)?;
+    }
     Ok(outcome.exit)
 }
 
 /// The status a Task's own work earned: its last run's report, or `failed` for a run that ended
 /// without one and for a Task the sovereign stopped before it had a run. `None` while it has not
 /// earned one: no run ended yet, or the last ended by a provider failure with a model left to
-/// retry on (`Dispatch.tla` `HasOwn`). A Task the night tends (its runs are dreams, which end in a
-/// morning report, not a crew's) and a conversation earn none: they stand.
-pub(crate) fn own(ledger: &Ledger, task: TaskId) -> Result<Option<TaskStatus>, Failure> {
+/// retry on (`Dispatch.tla` `HasOwn`). A Task the night
+/// tends (its runs are dreams, which end in a morning report, not a crew's) and a conversation
+/// earn none: they stand.
+fn own(ledger: &Ledger, task: TaskId) -> Result<Option<TaskStatus>, Failure> {
+    let stopped = ledger.is_stopped(task).map_err(fail)?;
     let Some(last) = ledger.runs_of(task).map_err(fail)?.pop() else {
-        let stopped = ledger.is_stopped(task).map_err(fail)?;
         return Ok(stopped.then_some(TaskStatus::Failed));
     };
     if ledger.is_conversation(task).map_err(fail)? {
@@ -729,8 +870,9 @@ pub fn rollup(own: TaskStatus, children: &[TaskStatus]) -> TaskStatus {
 }
 
 /// Sets `task`'s status from its own work and its children's, then its parent's, up to the top.
-/// Call it from one thread only: it reads children and writes their parent.
+/// It reads children and writes their parent, so this process does it one Task at a time.
 pub fn settle(setup: &Setup, ledger: &Ledger, task: TaskId) -> Result<(), Failure> {
+    let _one = setup.fleet.settling();
     let mut at = Some(task);
     while let Some(id) = at {
         let t = ledger.task(id).map_err(fail)?;
@@ -787,6 +929,14 @@ impl Meter for LedgerMeter {
     }
 }
 
+/// Where a run's end keeps the words of an answer that never finished ([`Entry::Cut`]).
+const SAID: &str = "said";
+
+/// What the model had said of an answer that never finished, in the `stop` it ended with.
+pub(crate) fn said_before_the_end(stop: &Value) -> Option<&str> {
+    stop[SAID].as_str().filter(|s| !s.is_empty())
+}
+
 /// A run's transcript, in the ledger's append-only `session_entries`.
 pub(crate) struct LedgerTranscript<'a> {
     pub ledger: &'a Ledger,
@@ -801,22 +951,38 @@ impl Transcript for LedgerTranscript<'_> {
             .session(self.run)
             .map_err(fail)?
             .into_iter()
-            .map(|e| match e.kind {
-                EntryKind::Message => serde_json::from_value(e.body).map(Entry::Message),
-                EntryKind::End => serde_json::from_value(e.body).map(Entry::End),
+            .flat_map(|e| match e.kind {
+                EntryKind::Message => vec![serde_json::from_value(e.body).map(Entry::Message)],
+                EntryKind::End => {
+                    let cut = said_before_the_end(&e.body).map(|s| Ok(Entry::Cut(s.to_owned())));
+                    let end = serde_json::from_value(e.body.clone()).map(Entry::End);
+                    cut.into_iter().chain([end]).collect()
+                }
             })
             .collect::<Result<_, _>>()
             .map_err(|e| Failure(format!("{}: unreadable transcript entry: {e}", self.run)))
     }
 
     fn append(&mut self, entries: &[Entry]) -> Result<(), Failure> {
-        let rows: Vec<(EntryKind, Value)> = entries
-            .iter()
-            .map(|e| match e {
+        let mut rows: Vec<(EntryKind, Value)> = Vec::with_capacity(entries.len());
+        let mut cut = None;
+        for e in entries {
+            rows.push(match e {
                 Entry::Message(m) => (EntryKind::Message, json!(m)),
-                Entry::End(r) => (EntryKind::End, json!(r)),
-            })
-            .collect();
+                // no entry of its own: it is part of how the run ended
+                Entry::Cut(said) => {
+                    cut = Some(said);
+                    continue;
+                }
+                Entry::End(r) => {
+                    let mut end = json!(r);
+                    if let Some(said) = cut.take() {
+                        end[SAID] = json!(said);
+                    }
+                    (EntryKind::End, end)
+                }
+            });
+        }
         self.ledger.append_session(self.run, &rows).map_err(fail)
     }
 }

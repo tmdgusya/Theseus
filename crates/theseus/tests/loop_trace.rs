@@ -129,6 +129,7 @@ fn theseus(dir: &Path, args: &[&str], crash: Option<&str>) -> bool {
     cmd.args(args)
         .args(["--db", "ledger.db", "--events", "events.jsonl"])
         .current_dir(dir)
+        .env_remove("THESEUS_UNDER")
         .env_remove("THESEUS_CRASH_AT");
     if let Some(at) = crash {
         cmd.env("THESEUS_CRASH_AT", at);
@@ -554,6 +555,8 @@ fn in_process(s: InProcess) -> Trace {
     for entry in transcript {
         match entry {
             Entry::Message(m) => messages.push(serde_json::to_value(m).unwrap()),
+            // beside the end, and no part of the transcript (AgentLoop.tla `cut`)
+            Entry::Cut(_) => {}
             Entry::End(r) => {
                 end = serde_json::to_value(r).unwrap()["reason"]
                     .as_str()

@@ -3,7 +3,10 @@
 //! the opening screen it comes from the ship. The thread is red there, where the first message
 //! is what to do next, and dim once the talk is under way.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU16;
+use std::rc::Rc;
 use std::time::Instant;
 
 use ratatui::buffer::CellDiffOption;
@@ -13,16 +16,26 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 
 use super::md::{self, Link};
 use super::*;
-use theseus_ledger::TaskStatus;
+use theseus_ledger::{Mode, TaskId, TaskStatus};
 
-use crate::app::{CAST_OFF, EXAMPLES, OPENING};
+use super::question::rows_of;
+use crate::app::CAST_OFF;
+use crate::mode;
 use crate::pictures::Shown;
+use crate::sea::Standing;
 use crate::talk::{Offer, Reply, What};
 
 /// Widest the conversation gets: longer lines are hard to read.
 const COLUMN: u16 = 88;
 /// Most rows of a long message the box shows at once.
 const BOX_ROWS: usize = 4;
+/// What stands under a message that another process is answering.
+const ELSEWHERE: &str = "another Theseus window is answering this";
+/// What can be done about the newest message when its answer never finished.
+const AGAIN: [(Choice, &str); 2] = [
+    (Choice::Resend, "Send it again"),
+    (Choice::Rewrite, "Change it"),
+];
 /// Rows of the opening scene: below the least it is not drawn.
 const SCENE: (u16, u16) = (8, 22);
 
@@ -43,23 +56,46 @@ fn eased(at: Instant, of: std::time::Duration) -> f64 {
 }
 
 /// The rows of `input` as the box shows them, `max` columns wide, and where the cursor is among
-/// them. Rows break anywhere: what is typed is shown as it is.
+/// them. Rows break between words, and inside one only when it is longer than a row. A space that
+/// ends a full row hangs in the free column beside the frame. A line break begins a row, and a tab
+/// reaches to the next fourth column.
 fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)) {
     let mut rows = vec![String::new()];
-    let (mut w, mut at) = (0, (0, 0));
-    for (i, ch) in input.chars().enumerate() {
-        let cw = ch.width().unwrap_or(0);
-        if w + cw > max {
+    let (mut w, mut at, mut i) = (0, (0, 0), 0);
+    let gap = [' ', '\t', '\n'];
+    for word in input.split_inclusive(gap) {
+        let ww = width(word.trim_end_matches(gap));
+        if w > 0 && w + ww > max && ww <= max {
             rows.push(String::new());
             w = 0;
         }
-        if i == cursor {
-            at = (rows.len() - 1, w);
+        for ch in word.chars() {
+            let cw = match ch {
+                '\n' => 0,
+                '\t' => (TAB - w % TAB).min(max.saturating_sub(w)).max(1),
+                _ => ch.width().unwrap_or(0),
+            };
+            if w + cw > max + usize::from(ch == ' ') {
+                rows.push(String::new());
+                w = 0;
+            }
+            if i == cursor {
+                at = (rows.len() - 1, w);
+            }
+            i += 1;
+            if ch == '\n' {
+                rows.push(String::new());
+                w = 0;
+                continue;
+            }
+            if let Some(row) = rows.last_mut() {
+                match ch {
+                    '\t' => row.push_str(&" ".repeat(cw)),
+                    _ => row.push(ch),
+                }
+            }
+            w += cw;
         }
-        if let Some(row) = rows.last_mut() {
-            row.push(ch);
-        }
-        w += cw;
     }
     if cursor >= input.chars().count() {
         if w >= max {
@@ -97,41 +133,169 @@ pub(super) struct Field<'a> {
 /// One row of the conversation: what hangs on the thread, and what was said.
 pub(super) struct Said {
     pub knot: Span<'static>,
-    pub line: Line<'static>,
+    line: Words,
     /// It holds the choice under the cursor.
     picked: bool,
-    links: Vec<Link>,
+    /// What is read next begins here (`ChatScroll::from`).
+    begins: bool,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
     picture: Option<(Rc<SlicedProtocol>, u16, u16)>,
 }
 
+enum Words {
+    Line(Line<'static>),
+    /// The row at this place of a long text, which is copied only once it is drawn.
+    Of(Rc<Vec<String>>, usize, Style),
+    /// The same of a text laid out as Markdown.
+    Md(Rc<Vec<md::Row>>, usize),
+    /// A line that leads somewhere.
+    Link(Line<'static>, Link),
+}
+
 impl Said {
     pub fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
+        Said::of(knot, Words::Line(line.into()))
+    }
+
+    fn of(knot: Span<'static>, line: Words) -> Said {
         Said {
             knot,
-            line: line.into(),
+            line,
             picked: false,
-            links: Vec::new(),
+            begins: false,
             picture: None,
+        }
+    }
+
+    fn line(&self) -> Line<'static> {
+        match &self.line {
+            Words::Line(line) => line.clone(),
+            Words::Of(rows, i, style) => Line::from(span(rows[*i].clone(), *style)),
+            Words::Md(rows, i) => match &rows[*i] {
+                md::Row::Text(line, _) => line.clone(),
+                md::Row::Picture { .. } => Line::default(),
+            },
+            Words::Link(line, _) => line.clone(),
+        }
+    }
+
+    fn links(&self) -> &[Link] {
+        match &self.line {
+            Words::Md(rows, i) => match &rows[*i] {
+                md::Row::Text(_, links) => links,
+                md::Row::Picture { .. } => &[],
+            },
+            Words::Link(_, link) => std::slice::from_ref(link),
+            _ => &[],
+        }
+    }
+
+    /// Puts `more` at the end of the row, where it still fits `w` columns.
+    pub fn append(&mut self, more: Span<'static>, w: usize) {
+        let mut line = self.line();
+        if line.width() + more.width() <= w {
+            line.push_span(more);
+            self.line = Words::Line(line);
         }
     }
 }
 
-/// A bare stretch of thread.
-fn bare(s: Sty) -> Said {
-    Said::new(span("│", s.dim), Line::default())
+/// From this many bytes on, the rows of a plain text are kept from one frame to the next. Those of
+/// Markdown always are: it takes longer.
+const LONG: usize = 4096;
+
+/// The rows of the texts of the last frame, so that a key does not lay them all out again. They
+/// are found by a hash of their ends, so that a long text is not read through to look for it.
+#[derive(Default)]
+pub(crate) struct Wrapped(HashMap<u64, Vec<Kept>>);
+
+struct Kept {
+    text: String,
+    w: usize,
+    rows: Rows,
+    /// Asked for since [`Wrapped::sweep`].
+    used: bool,
 }
 
-/// `text` wrapped, its first row hung on `knot`.
-fn block(out: &mut Vec<Said>, knot: Span<'static>, text: &str, style: Style, w: usize, s: Sty) {
-    for (i, part) in wrap(text, w).into_iter().enumerate() {
-        let knot = if i == 0 {
-            knot.clone()
-        } else {
-            span("│", s.dim)
-        };
-        out.push(Said::new(knot, span(part, style)));
+enum Rows {
+    Plain(Rc<Vec<String>>),
+    /// With all the styles it was drawn in, so that another palette or colour depth is another.
+    Md([Style; 3], Rc<Vec<md::Row>>),
+}
+
+impl Wrapped {
+    /// What is kept of `text` in this width.
+    fn kept(&mut self, text: &str, w: usize) -> (&mut Vec<Kept>, impl Fn(&Kept) -> bool) {
+        const END: usize = 64;
+        let bytes = text.as_bytes();
+        let mut hash = DefaultHasher::new();
+        let ends = (
+            &bytes[..bytes.len().min(END)],
+            &bytes[bytes.len().saturating_sub(END)..],
+        );
+        (bytes.len(), ends, w).hash(&mut hash);
+        let same = move |k: &Kept| k.w == w && k.text == text;
+        (self.0.entry(hash.finish()).or_default(), same)
     }
+
+    fn rows(&mut self, text: &str, w: usize) -> Rc<Vec<String>> {
+        if text.len() < LONG {
+            return Rc::new(wrap(text, w));
+        }
+        let (kept, same) = self.kept(text, w);
+        for k in kept.iter_mut() {
+            if let Rows::Plain(rows) = &k.rows
+                && same(k)
+            {
+                k.used = true;
+                return rows.clone();
+            }
+        }
+        let rows = Rc::new(wrap(text, w));
+        kept.push(Kept {
+            text: text.to_owned(),
+            w,
+            rows: Rows::Plain(rows.clone()),
+            used: true,
+        });
+        rows
+    }
+
+    /// `text` laid out as Markdown, plain words in `base`.
+    fn md(&mut self, text: &str, base: Style, w: usize, s: Sty) -> Rc<Vec<md::Row>> {
+        let look = [base, s.dim, Style::new().bg(s.surface)];
+        let (kept, same) = self.kept(text, w);
+        for k in kept.iter_mut() {
+            if let Rows::Md(drawn, rows) = &k.rows
+                && *drawn == look
+                && same(k)
+            {
+                k.used = true;
+                return rows.clone();
+            }
+        }
+        let rows = Rc::new(md::rows(text, base, w, s));
+        kept.push(Kept {
+            text: text.to_owned(),
+            w,
+            rows: Rows::Md(look, rows.clone()),
+            used: true,
+        });
+        rows
+    }
+
+    /// Lets go of what the last frame did not show.
+    fn sweep(&mut self) {
+        self.0.retain(|_, kept| {
+            kept.retain_mut(|k| std::mem::take(&mut k.used));
+            !kept.is_empty()
+        });
+    }
+}
+
+/// The columns the names of `list` take, with the room around them.
+fn name_columns(list: &[(&str, &str)]) -> usize {
+    list.iter().map(|(n, _)| width(n)).max().unwrap_or(0) + 4
 }
 
 /// Lets the terminal open what the `cols` cells from `(x, y)` lead to. Each cell carries the
@@ -152,9 +316,31 @@ fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
     }
 }
 
+/// A bare stretch of thread.
+pub(super) fn bare(s: Sty) -> Said {
+    Said::new(span("│", s.dim), Line::default())
+}
+
 impl Tui {
+    /// `text` wrapped, its first row hung on `knot`.
+    pub(super) fn block(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        text: &str,
+        style: Style,
+        w: usize,
+        s: Sty,
+    ) {
+        let rows = self.wrapped.borrow_mut().rows(text, w);
+        let from = out.len();
+        let row = |i| Said::of(span("│", s.dim), Words::Of(rows.clone(), i, style));
+        out.extend((0..rows.len()).map(row));
+        out[from].knot = knot;
+    }
+
     /// What Theseus or its crew wrote, as Markdown, its first row hung on `knot`.
-    fn written(
+    pub(super) fn written(
         &self,
         out: &mut Vec<Said>,
         knot: Span<'static>,
@@ -163,24 +349,13 @@ impl Tui {
         w: usize,
         s: Sty,
     ) {
-        let key = (text.to_owned(), base, w, self.palette.name);
-        let known = self.laid.borrow().get(&key).cloned();
-        let rows = known.unwrap_or_else(|| {
-            let rows = Rc::new(md::rows(text, base, w, s));
-            let mut laid = self.laid.borrow_mut();
-            if laid.len() >= LAID {
-                laid.clear();
-            }
-            laid.insert(key, rows.clone());
-            rows
-        });
+        let rows = self.wrapped.borrow_mut().md(text, base, w, s);
         let from = out.len();
-        for row in rows.iter() {
+        for (i, row) in rows.iter().enumerate() {
             match row {
-                md::Row::Text(line, links) => out.push(Said {
-                    links: links.clone(),
-                    ..Said::new(span("│", s.dim), line.clone())
-                }),
+                md::Row::Text(..) => {
+                    out.push(Said::of(span("│", s.dim), Words::Md(rows.clone(), i)));
+                }
                 md::Row::Picture { lead, src, alt } => self.picture(out, lead, src, alt, w, s),
             }
         }
@@ -227,7 +402,7 @@ impl Tui {
                 let mut said = hang(span(fit(&text, room), s.dim).into());
                 if let Some(to) = md::address(src) {
                     let cols = width(&text).min(room) as u16;
-                    said.links.push((used as u16, cols, to));
+                    said.line = Words::Link(said.line(), (used as u16, cols, to));
                 }
                 out.push(said);
                 return;
@@ -242,8 +417,9 @@ impl Tui {
                 ..hang(Line::default())
             })),
         }
-        if !alt.trim().is_empty() {
-            out.push(hang(span(fit(alt.trim(), room), s.dim).into()));
+        let alt = theseus_ledger::plain(alt.trim());
+        if !alt.is_empty() {
+            out.push(hang(span(fit(&alt, room), s.dim).into()));
         }
     }
 
@@ -258,42 +434,50 @@ impl Tui {
     pub(super) fn home(&mut self, buf: &mut Buffer, area: Rect, s: Sty) -> Position {
         let col = column(area);
         let bh = self.box_height(area);
+        let mut area = area;
+        if let Some(wrong) = self.trouble(s) {
+            put(buf, Rect { height: 1, ..col }, 0, &wrong);
+            area.y += 1;
+            area.height -= 1;
+        }
         let room = area.height - 1;
-        let greeting = self.greeting(usize::from(col.width.saturating_sub(4)), s);
-        let lines = greeting.len() as u16;
-        // the turn of the thread, the greeting, a box of one row, the examples
-        let rest = 2 + lines + 1 + 3 + 1 + EXAMPLES.len() as u16;
-        let art = room.saturating_sub(rest).min(SCENE.1);
-        let drawn = art >= SCENE.0 && area.width >= 60;
-        let greet = if drawn {
-            let above = (room - rest - art) / 2;
-            let sky = Rect {
-                height: above + art,
-                ..area
-            };
-            let (x, y) = self.scene(buf, sky, art);
-            let turn = sky.y + sky.height;
-            self.chat.home_sky = sky.height;
-            self.thread(buf, (x, y), turn, (col.x, turn + 3 + lines), s);
-            turn + 2
-        } else {
-            self.chat.home_sky = 0;
-            area.y + room.saturating_sub(rest - 2) / 2
-        };
         let text = Rect {
             x: col.x + 3,
-            y: greet,
             width: col.width.saturating_sub(4),
-            height: lines,
+            ..area
         };
-        for (dy, line) in (0..).zip(&greeting) {
-            put(buf, text, dy, line);
+        let greeting = self.greeting(usize::from(text.width), area.height >= TALL, s);
+        let said = greeting.len() as u16;
+        let list = self.home_list(usize::from(col.width.saturating_sub(2)), s);
+        let shown = list.len() as u16;
+        // the turn of the thread, the greeting, a box of one row, the examples
+        let rest = 2 + said + 1 + 3 + 1 + shown;
+        let art = room.saturating_sub(rest).min(SCENE.1);
+        let drawn = art >= SCENE.0 && area.width >= 60;
+        // the rows left free beside the words, spent first above the box, then under it
+        let free = room.saturating_sub(said + 3 + shown);
+        let (above, under) = (free.min(1), free.saturating_sub(1).min(1));
+        let greet = if drawn {
+            area.y + (room - rest - art) / 2 + art + 2
+        } else {
+            area.y + (free - above - under) / 2
+        };
+        self.chat.home_sky = 0;
+        // a long message takes the rows of the greeting, last ones first
+        let top = (greet + said + above).min(area.y + room.saturating_sub(bh));
+        if drawn {
+            let sky = Rect {
+                height: greet - 2 - area.y,
+                ..area
+            };
+            self.chat.home_sky = sky.y + sky.height - buf.area.y;
+            let from = self.scene(buf, sky, art);
+            self.thread(buf, from, greet - 2, (col.x, top), s);
         }
-        if let Some(wrong) = self.trouble(s) {
-            put(buf, Rect { height: 1, ..area }, 0, &wrong);
+        for (y, line) in (greet..top).zip(&greeting) {
+            put(buf, Rect { y, ..text }, 0, line);
         }
-        let top = greet + lines + 1;
-        self.chat.home_box = top - area.y;
+        self.chat.home_box = top - buf.area.y;
         let cursor = self.talk_box(
             buf,
             Rect {
@@ -305,65 +489,65 @@ impl Tui {
             s,
         );
         if self.console.line.text.is_empty() {
-            for (i, text) in EXAMPLES.iter().enumerate() {
-                let y = top + bh + 1 + i as u16;
-                if y >= area.y + room {
-                    break;
-                }
-                let (lead, style) = if self.example == Some(i) {
-                    ("› ", s.bold)
-                } else {
-                    ("  ", s.dim)
+            let rows = top + bh + under..area.y + room;
+            for (y, line) in rows.zip(list) {
+                let row = Rect {
+                    x: col.x + 2,
+                    y,
+                    width: col.width.saturating_sub(2),
+                    height: 1,
                 };
-                let line = Line::from(vec![span(lead, s.red), span(*text, style)]);
-                put(
-                    buf,
-                    Rect {
-                        x: col.x + 2,
-                        y,
-                        width: col.width.saturating_sub(2),
-                        height: 1,
-                    },
-                    0,
-                    &line,
-                );
+                put(buf, row, 0, &line);
             }
         }
         cursor
     }
 
-    /// What Theseus says first: what a message does, or what must happen before one can be
-    /// answered, and what waits for the sovereign.
-    fn greeting(&self, w: usize, s: Sty) -> Vec<Line<'static>> {
+    /// What Theseus says first, and what waits or what can be said, wrapped to `w` columns.
+    fn greeting(&self, w: usize, tall: bool, s: Sty) -> Vec<Line<'static>> {
         let hello = match &self.project {
             Some(name) => format!("I'm Theseus. What shall we work on in {name}?"),
             None => "I'm Theseus. What shall we work on?".to_owned(),
         };
-        let mut out = vec![Line::from(span(hello, s.bold))];
-        if let Some(why) = self.blocked() {
-            let why = wrap(&format!("✗ {why}"), w);
-            out.extend(why.into_iter().take(3).map(|l| Line::from(span(l, s.red))));
-        }
-        let open = self.snap.open_petitions().count();
+        let lines = |text: &str, style: Style| {
+            let rows = wrap(text, w).into_iter();
+            rows.map(move |l| Line::from(span(l, style)))
+                .collect::<Vec<_>>()
+        };
+        let mut out = lines(&hello, s.bold);
+        let open = self.snap.needs_you();
         if open > 0 {
-            out.push(Line::from(vec![
-                span(format!("⚑ {open} {}", needs(open)), s.red),
-                span(" · F4 opens the Deck, where you answer", s.dim),
-            ]));
+            let flag = format!("⚑ {open} {}", needs(open));
+            let (key, name) = (View::Deck.key(), View::Deck.name());
+            let how = format!("{key} opens {name}, where you answer");
+            if width(&flag) + 3 + width(&how) <= w {
+                let how = span(format!(" · {how}"), s.dim);
+                out.push(Line::from(vec![span(flag, s.red), how]));
+            } else {
+                out.extend(lines(&flag, s.red));
+                out.extend(lines(&how, s.dim));
+            }
         } else if let Some(why) = &self.adrift {
-            out.push(Line::from(span(fit(why, w), s.red)));
+            out.extend(lines(why, s.red));
+        } else if self.no_model() {
+            let text = "I need a model to think with. Press Enter to connect one.";
+            out.extend(lines(text, s.base));
+            if tall && self.is_blank() {
+                let text = "Or tell me your first goal now: shaping it needs no model.";
+                out.extend(lines(text, s.dim));
+            }
+        } else if let Some(why) = self.blocked() {
+            out.extend(lines(&format!("✗ {why}"), s.red));
         } else if self.is_blank() {
-            // the questions need no model, only the start does
-            out.push(Line::from(span(
-                "Tell me your first goal. I ask a few short questions, then start.",
-                s.dim,
-            )));
-        }
-        if out.len() == 1 {
-            out.push(Line::from(span(
-                "Ask me anything, or say what you want done. Work starts when you say so.",
-                s.dim,
-            )));
+            let text = "Tell me your first goal. I ask a few short questions, then start.";
+            out.extend(lines(text, s.dim));
+        } else {
+            let text = if self.yolo() {
+                "Ask me anything, or say what you want done. Work I offer starts by itself."
+            } else {
+                "Ask me anything, or say what you want done. Work starts when you say so."
+            };
+            out.extend(lines(text, s.dim));
         }
         out
     }
@@ -389,7 +573,7 @@ impl Tui {
             .chain([(to.0, turn, '╭')])
             .chain((turn + 1..to.1).map(|y| (to.0, y, '│')))
             .collect();
-        let run = self.opening.map_or(1.0, |at| eased(at, OPENING));
+        let run = self.opening.map_or(1.0, |(at, takes)| eased(at, takes));
         let n = (path.len() as f64 * run).round() as usize;
         for (x, y, ch) in path.into_iter().take(n) {
             if let Some(c) = buf.cell_mut((x, y)) {
@@ -425,7 +609,7 @@ impl Tui {
         let sky = if gone < 1.0 {
             0
         } else {
-            self.globe(buf, body, open.len(), s)
+            self.globe(buf, body, rows.len() + open.len(), s)
         };
         rows.extend(open);
         let body = Rect {
@@ -435,12 +619,21 @@ impl Tui {
         };
         let height = usize::from(top - body.y);
         let last = rows.len().saturating_sub(height);
+        // a long reply is read from its beginning
+        let full = usize::from(low - body.y);
+        if let Some(row) = rows.iter().position(|r| r.begins)
+            && self.chat.from.take().is_some()
+            && rows.len() - row > full
+        {
+            self.chat.top = Some(row);
+        }
         let mut at = self.chat.top.unwrap_or(last).min(last);
         if std::mem::take(&mut self.chat.reveal)
             && let Some(picked) = rows.iter().position(|r| r.picked)
         {
             // the choice, with the row or two that say what it is about
-            if picked < at + 2 || picked >= at + height {
+            let covered = usize::from(at < last);
+            if picked < at + 2 || picked + covered >= at + height {
                 at = picked.saturating_sub(height / 2).min(last);
                 self.chat.top = (at < last).then_some(at);
             }
@@ -465,19 +658,23 @@ impl Tui {
                 width: col.width.saturating_sub(4),
                 height: 1,
             };
-            put(buf, line, 0, &said.line);
-            for (from, cols, to) in &said.links {
+            put(buf, line, 0, &said.line());
+            for (from, cols, to) in said.links() {
                 lead_to(buf, (line.x + from, y), *cols, to);
             }
         }
         // What is written over a picture would stay on it, so it ends above the list of commands
         // and above the count of rows below.
-        let over = self.commands().len().max(usize::from(at < last));
+        let list = self.command_rows(usize::from(col.width)).len();
+        let over = list.max(usize::from(at < last));
         let free = shown.saturating_sub(over);
-        self.draw_pictures(buf, &rows[at..at + shown][..free], (col.x + 3, first));
+        self.draw_pictures(buf, &rows[at..at + free], (col.x + 3, first));
         if at < last {
+            // it has a row of its own, so that no line is cut in half
+            let (x, w) = (col.x + 1, usize::from(col.width) - 1);
+            buf.set_string(x, top - 1, " ".repeat(w), s.base);
             let more = Line::from(vec![
-                span(format!(" ↓ {} more · ", last - at), s.dim),
+                span(format!(" ↓ {} more · ", last - at + 1), s.dim),
                 span("End", s.bold),
                 span(" latest ", s.dim),
             ]);
@@ -579,14 +776,26 @@ impl Tui {
                     Speaker::Theseus => (span("│", s.dim), s.base),
                     Speaker::Refused => (span("✗", s.red), s.red),
                 };
-                block(out, knot, &a.text, style, w, s);
+                let first = out.len();
+                self.block(out, knot, &a.text, style, w, s);
+                out[first].begins = self.chat.from == Some(told);
                 out.push(bare(s));
                 told += 1;
             }
         };
+        let again = self.snap.talk.unanswered();
         // the answer being given belongs to the first message without one
         let mut speaking = self.speaking.as_ref();
+        let mut waits = false;
+        let mut from = self.snap.talk.lines.first().map_or(i64::MAX, |l| l.id);
+        let newest = self.snap.talk.newest().map(|(id, ..)| id);
+        let back = self.snap.talk.brought_back();
+        let answered: Vec<(i64, &reader::Petition)> = (self.snap.petitions.iter())
+            .filter_map(|p| Some((self.snap.asked.get(&p.id)?.after?, p)))
+            .collect();
         for line in &self.snap.talk.lines {
+            self.answers_told(&mut out, &answered, from, line.id, w, s);
+            from = line.id;
             aside(&mut out, line.id);
             match &line.what {
                 What::Said {
@@ -594,22 +803,57 @@ impl Tui {
                     about,
                     reply,
                     offers,
+                    acts,
+                    ..
                 } => {
-                    block(&mut out, span("●", s.base), text, s.bold, w, s);
-                    if let Some((p, question)) = about {
-                        let text = format!("about {p}: {question}");
+                    self.block(&mut out, span("●", s.base), text, s.bold, w, s);
+                    if let Some((of, words)) = about {
+                        let what = match of {
+                            Ref::Proposal(_) => "change",
+                            _ => "question",
+                        };
+                        let text = format!("about the {what}: {}", md::flat(words));
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
                     }
                     out.push(bare(s));
                     match reply {
-                        Reply::Given { text, failed } => {
+                        Reply::Given {
+                            text,
+                            failed,
+                            stopped,
+                        } => {
                             if !text.is_empty() {
                                 self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                                 out.push(bare(s));
                             }
+                            if text.is_empty()
+                                && failed.is_none()
+                                && !stopped
+                                && offers.is_empty()
+                                && acts.is_empty()
+                            {
+                                let line =
+                                    "I had nothing to say to that. Try asking it another way";
+                                out.push(Said::new(span("│", s.dim), span(line, s.dim)));
+                                out.push(bare(s));
+                            }
                             if let Some(why) = failed {
-                                let why = format!("No answer: {why}");
-                                block(&mut out, span("✗", s.red), &why, s.red, w, s);
+                                let what = if text.is_empty() {
+                                    "No answer"
+                                } else {
+                                    "The answer broke off here"
+                                };
+                                let why = format!("{what}: {why}");
+                                self.block(&mut out, span("✗", s.red), &why, s.red, w, s);
+                                out.push(bare(s));
+                            }
+                            if *stopped {
+                                let note = if text.is_empty() {
+                                    "You stopped it before it answered."
+                                } else {
+                                    "You stopped it here."
+                                };
+                                out.push(Said::new(span("│", s.dim), span(note, s.dim)));
                                 out.push(bare(s));
                             }
                         }
@@ -624,7 +868,9 @@ impl Tui {
                             if !text.is_empty() {
                                 self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                             }
-                            let doing = if now.is_some_and(|n| n.looking) {
+                            let doing = if self.hushed {
+                                "stopping…"
+                            } else if now.is_some_and(|n| n.looking) {
                                 "looking it up"
                             } else if text.is_empty() {
                                 "thinking"
@@ -637,20 +883,53 @@ impl Tui {
                         }
                         Reply::Open(text) => {
                             self.written(&mut out, span("│", s.dim), text, s.base, w, s);
-                            let line = "not finished · it goes on when Theseus next answers";
+                            let line = if self.elsewhere {
+                                ELSEWHERE
+                            } else {
+                                "not finished · it goes on when Theseus next answers"
+                            };
                             out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                             out.push(bare(s));
                         }
                         Reply::Waiting => {
                             let line = "waits its turn";
+                            let next = !std::mem::replace(&mut waits, true);
+                            let line = if self.elsewhere && next {
+                                ELSEWHERE
+                            } else {
+                                line
+                            };
                             out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                             out.push(bare(s));
                         }
                     }
                     for o in offers {
-                        self.offer(&mut out, o, w, s);
+                        if back == Some(o) {
+                            let line = format!("{} · its card is below", o.title);
+                            out.push(Said::new(span("◇", s.dim), span(fit(&line, w), s.dim)));
+                        } else {
+                            self.offer(&mut out, o, w, s);
+                        }
                         out.push(bare(s));
                     }
+                    for a in acts {
+                        self.act(&mut out, a, newest == Some(line.id), w, s);
+                        out.push(bare(s));
+                    }
+                    if again.is_some_and(|(id, ..)| id.0 == line.id) {
+                        out.push(self.choice_row(&AGAIN, s));
+                        out.push(bare(s));
+                    }
+                }
+                What::Ordered(o) => {
+                    let from = out.len();
+                    self.offer(&mut out, o, w, s);
+                    // the sovereign's own words, but for the first goal, told just above
+                    let first = self.first_goal.as_ref().and_then(|f| f.g.task);
+                    if first != Some(o.task.0) {
+                        out[from].knot = span("●", s.base);
+                    }
+                    out.push(bare(s));
                 }
                 What::Ended {
                     task,
@@ -658,50 +937,81 @@ impl Tui {
                     status,
                     stopped,
                     report,
+                    again,
                 } => {
                     let (knot, style) = match status {
                         TaskStatus::Done => (span("░", s.base), s.base),
-                        _ if *stopped => (span("■", s.dim), s.base),
+                        // as the sovereign wanted: nothing to act on
+                        _ if *stopped || *again => (span("░", s.dim), s.base),
                         _ => (span("✗", s.red), s.red),
                     };
                     let head = match stopped {
                         true => format!("{title} · stopped"),
                         false => format!("{title} · {status}"),
                     };
-                    block(&mut out, knot, &head, style.patch(s.bold), w, s);
-                    if *stopped {
-                        let line = "You stopped it. What it had done stays.";
-                        block(&mut out, span("│", s.dim), line, s.base, w, s);
-                    } else if let Some(report) = report {
+                    self.block(&mut out, knot, &head, style.patch(s.bold), w, s);
+                    if let Some(report) = report {
                         self.written(&mut out, span("│", s.dim), report, s.base, w, s);
+                    }
+                    if *stopped {
+                        let line = "you stopped it; what it did until then stays";
+                        out.push(Said::new(span("│", s.dim), span(line, s.dim)));
+                    }
+                    if self.choices().contains(&Choice::Again(*task)) {
+                        let again = if *stopped {
+                            "Start it again"
+                        } else {
+                            "Try again"
+                        };
+                        let choices = [
+                            (Choice::Again(*task), again),
+                            (Choice::TalkOver(*task), "Talk it over"),
+                        ];
+                        out.push(self.choice_row(&choices, s));
                     }
                     let why = format!("/why {task} shows what it was for");
                     out.push(Said::new(span("│", s.dim), span(why, s.dim)));
                     out.push(bare(s));
                 }
+                What::Again(offer) => {
+                    self.offer(&mut out, offer, w, s);
+                    out.push(bare(s));
+                }
             }
         }
+        self.answers_told(&mut out, &answered, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
-        for p in self.snap.open_petitions() {
-            self.written(&mut out, span("⚑", s.red), &p.question, s.bold, w, s);
-            let choices = [
-                (Choice::Answer(p.id), "Answer"),
-                (Choice::Discuss(p.id), "Talk it over"),
-            ];
-            out.push(self.choice_row(&choices, s));
+        if let Some(o) = back {
+            self.offer(&mut out, o, w, s);
             out.push(bare(s));
         }
+        if let Some(p) = self.change_shown() {
+            self.change_card(&mut out, p, w, s);
+        }
+        for t in self.left_elsewhere() {
+            if let Some(task) = self.snap.task(t) {
+                self.block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
+                self.left(&mut out, t, w, s);
+                out.push(bare(s));
+            }
+        }
+        for p in self.snap.open_petitions() {
+            self.question(&mut out, p, w, s);
+        }
+        self.held_card(&mut out, w, s);
+        self.wrapped.borrow_mut().sweep();
         out
     }
 
     /// A Task Theseus offered: what it is, what it serves, and where it stands.
     fn offer(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
         let knot = match o.status {
-            TaskStatus::Proposed => span("◇", s.red),
+            TaskStatus::Proposed if o.follows.is_none() => span("◇", s.red),
+            TaskStatus::Proposed => span("◇", s.dim),
             TaskStatus::Active => span("◆", s.base),
             _ => span("◆", s.dim),
         };
-        block(out, knot, &o.title, s.bold, w, s);
+        self.block(out, knot, &o.title, s.bold, w, s);
         let goal = self
             .bundle
             .read(&o.serves)
@@ -713,8 +1023,16 @@ impl Tui {
         if o.put_off {
             about.push_str(" · you said not yet");
         }
+        if o.by_order {
+            about.push_str(" · started by yolo");
+        }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
         match o.status {
+            TaskStatus::Proposed if o.follows.is_some() => {
+                let first = o.follows.as_deref().unwrap_or_default();
+                let line = format!("comes after “{first}”");
+                out.push(Said::new(span("│", s.dim), span(fit(&line, w), s.dim)));
+            }
             TaskStatus::Proposed => {
                 let mut choices = vec![(Choice::Start(o.task), "Start it")];
                 if !o.put_off {
@@ -723,29 +1041,50 @@ impl Tui {
                 out.push(self.choice_row(&choices, s));
             }
             TaskStatus::Active => {
-                // a petition of its crew is what it waits for
-                let asks = self
-                    .snap
-                    .open_petitions()
-                    .any(|p| self.snap.exec_task.get(&p.execution) == Some(&o.task));
-                let line = if o.stopped {
-                    "stopping".to_owned()
-                } else if asks {
-                    "waits for your answer".to_owned()
-                } else {
-                    let planks = "█".repeat(o.steps.min(24));
-                    let steps = if o.steps == 1 { "step" } else { "steps" };
-                    format!("{} at work · {} {steps} {planks}", self.oars(), o.steps)
+                let steps = |lead: String| {
+                    let n = o.steps;
+                    let steps = if n == 1 { "step" } else { "steps" };
+                    let planks = "█".repeat(n.min(24));
+                    let now = if o.under_way { "▒" } else { "" };
+                    match (n, o.under_way) {
+                        (0, false) => lead,
+                        (0, true) => format!("{lead} · first step {now}"),
+                        _ => format!("{lead} · {n} {steps} done {planks}{now}"),
+                    }
                 };
-                out.push(Said::new(span("│", s.dim), span(line, s.base)));
-                if !o.stopped {
-                    out.push(self.choice_row(&[(Choice::Stop(o.task), "Stop it")], s));
-                }
+                let line = match self.stands(o.task) {
+                    Standing::Asks => {
+                        let line = span("waits for your answer", s.dim);
+                        out.push(Said::new(span("│", s.dim), line));
+                        return out.push(self.under_way_row(o.task, s));
+                    }
+                    Standing::Works => {
+                        out.push(Said::new(
+                            span("│", s.dim),
+                            span(steps(format!("{} at work", self.oars())), s.base),
+                        ));
+                        if let Some(who) = self.away(o.task) {
+                            let line = span(format!("{who} does it"), s.dim);
+                            out.push(Said::new(span("│", s.dim), line));
+                        }
+                        return out.push(self.under_way_row(o.task, s));
+                    }
+                    Standing::Stopping => "stopping…".to_owned(),
+                    Standing::Parts => {
+                        // its end is told only with theirs, so what it said shows here
+                        if let Some(said) = &o.said {
+                            self.written(out, span("│", s.dim), said, s.base, w, s);
+                        }
+                        self.parts(o.task)
+                    }
+                    Standing::Starting => "setting out".to_owned(),
+                    Standing::Left => return self.left(out, o.task, w, s),
+                };
+                out.push(Said::new(span("│", s.dim), span(line, s.dim)));
             }
-            _ if o.stopped => out.push(Said::new(
-                span("│", s.dim),
-                span("stopped · see below", s.dim),
-            )),
+            TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(o.task) => {
+                out.push(Said::new(span("│", s.dim), span("stopped", s.dim)));
+            }
             status => out.push(Said::new(
                 span("│", s.dim),
                 span(format!("{status} · its report is below"), s.dim),
@@ -753,9 +1092,34 @@ impl Tui {
         }
     }
 
+    /// What a Task whose own part is done waits for.
+    fn parts(&self, task: TaskId) -> String {
+        let parts = self.snap.tasks.iter().filter(|t| t.parent == Some(task));
+        match parts.filter(|t| t.status == TaskStatus::Proposed).count() {
+            0 => "its own part is done; it waits for the work it was split into".to_owned(),
+            1 => "it planned one more task; /dispatch sends a crew to it".to_owned(),
+            n => format!("it planned {n} more tasks; /dispatch sends crews to them"),
+        }
+    }
+
+    /// Work nobody is on: why, and what to do about it.
+    fn left(&self, out: &mut Vec<Said>, task: TaskId, w: usize, s: Sty) {
+        self.block(out, span("│", s.dim), &self.why_left(task), s.base, w, s);
+        out.push(self.under_way_row(task, s));
+    }
+
+    fn under_way_row(&self, task: TaskId, s: Sty) -> Said {
+        let word = |c: Choice| match c {
+            Choice::Continue(_) => (c, "Continue"),
+            _ => (c, "Stop it"),
+        };
+        let choices: Vec<_> = self.under_way(task).into_iter().map(word).collect();
+        self.choice_row(&choices, s)
+    }
+
     /// A row of choices, the one under the cursor reversed. One that can no longer be chosen
     /// here says how else it can.
-    fn choice_row(&self, choices: &[(Choice, &'static str)], s: Sty) -> Said {
+    pub(super) fn choice_row(&self, choices: &[(Choice, &str)], s: Sty) -> Said {
         let live = self.choices();
         let mut spans = Vec::new();
         let mut picked = false;
@@ -768,10 +1132,10 @@ impl Tui {
             }
             let here = self.chat.pick == Some(*choice);
             picked |= here;
-            let style = if here {
-                self.cursor(s)
+            let style = if here && !self.typing() {
+                s.sel
             } else {
-                s.base.patch(s.chosen)
+                s.button
             };
             spans.push(span(format!(" {word} "), style));
             spans.push(span("  ", s.base));
@@ -782,35 +1146,92 @@ impl Tui {
         }
     }
 
+    /// Choices with words of any length, on as many rows as they take.
+    pub(super) fn choice_rows(&self, choices: &[(Choice, String)], w: usize, s: Sty) -> Vec<Said> {
+        let words: Vec<String> = choices.iter().map(|(_, word)| word.clone()).collect();
+        rows_of(&words, w, 2)
+            .into_iter()
+            .map(|row| {
+                let mut spans = Vec::new();
+                let mut picked = false;
+                for i in row {
+                    let here = self.chat.pick == Some(choices[i].0);
+                    picked |= here;
+                    let style = if here {
+                        self.cursor(s)
+                    } else {
+                        s.base.patch(s.chosen)
+                    };
+                    spans.push(span(
+                        format!(" {} ", fit(&words[i], w.saturating_sub(2))),
+                        style,
+                    ));
+                    spans.push(span("  ", s.base));
+                }
+                Said {
+                    picked,
+                    ..Said::new(span("│", s.dim), spans)
+                }
+            })
+            .collect()
+    }
+
     /// The box: a heavy frame, a title that says what it is for, and what is typed. `joined`:
     /// a thread comes down into its corner. Returns the cursor.
     pub(super) fn talk_box(&self, buf: &mut Buffer, area: Rect, joined: bool, s: Sty) -> Position {
         let c = &self.console;
+        let asked = |p| {
+            let question = self.snap.petition(p).map_or("", |p| p.question.as_str());
+            md::flat(question)
+        };
         let (title, frame) = match c.prompt {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
-            Prompt::Discuss(p) => (format!(" Talk {p} over "), s.bold),
-            Prompt::Answer(p) => (format!(" ⚑ Your answer to {p} "), s.red),
+            Prompt::Discuss(p) => (format!(" Talk it over: {} ", asked(p)), s.bold),
+            Prompt::Answer(p) => (format!(" ⚑ Your answer to: {} ", asked(p)), s.red),
+            Prompt::DiscussChange(p) => {
+                (format!(" Talk it over: {} ", self.change_name(p)), s.bold)
+            }
+            Prompt::Reject(p) => (format!(" ⚑ Why not: {} ", self.change_name(p)), s.red),
             Prompt::Change(line) => (format!(" {} ", crate::genesis::label(line)), s.bold),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log
                     .iter()
                     .find(|x| x.id == e)
-                    .map_or_else(|| e.to_string(), |x| x.time().to_owned());
+                    .map_or_else(|| e.to_string(), crate::reader::Entry::time);
                 (format!(" Correct the entry of {when} "), s.red)
             }
+        };
+        let mode = self.bridge.mode();
+        // in yolo the whole box says so, unless it waits for the user's own decision
+        let frame = match mode {
+            Some(Mode::Yolo) if matches!(c.prompt, Prompt::Say | Prompt::Discuss(_)) => {
+                mode::style(self.palette, self.mode, Mode::Yolo)
+            }
+            _ => frame,
         };
         let mut hint = match c.prompt {
             Prompt::Say if self.at_home() => "Type here".to_owned(),
             Prompt::Say if self.first_goal_hint().is_some() => {
                 self.first_goal_hint().unwrap_or_default().to_owned()
             }
-            Prompt::Say if self.blocked().is_some() => {
-                "No model can answer yet · /models connects one".to_owned()
+            Prompt::Say if self.first_goal.is_none() && self.is_blank() => {
+                "Type your first goal".to_owned()
             }
+            Prompt::Say if self.blocked().is_some() => {
+                let how = match self.view {
+                    View::Chat => "Enter",
+                    _ => "/models",
+                };
+                format!("No model · {how} connects one")
+            }
+            Prompt::Say if area.width < 48 => "Type, or / for commands".to_owned(),
             Prompt::Say => "Type a message, or / for commands".to_owned(),
-            Prompt::Discuss(_) => "Ask about it, or say what you think".to_owned(),
+            Prompt::Discuss(_) | Prompt::DiscussChange(_) => {
+                "Ask about it, or say what you think".to_owned()
+            }
             Prompt::Answer(_) => "Type your answer".to_owned(),
+            Prompt::Reject(_) => "What is wrong with it?".to_owned(),
             Prompt::Change(_) => "Type the new wording".to_owned(),
             Prompt::Correct(_) => "What should it say?".to_owned(),
         };
@@ -828,11 +1249,35 @@ impl Tui {
             text: &c.line.text,
             cursor: c.line.cursor,
             hint: &hint,
-            foot: self.standing(usize::from(area.width), s),
+            foot: self.standing(usize::from(area.width).saturating_sub(self.mode_width()), s),
         };
         let at = self.field(buf, area, &field, s);
         self.command_list(buf, area, s);
         at
+    }
+
+    /// What the mode's name takes of a box's lower edge.
+    pub(super) fn mode_width(&self) -> usize {
+        self.bridge.mode().map_or(0, |m| m.as_str().len() + 3)
+    }
+
+    /// The mode on the lower edge of the box: its name always, and where there is room what it
+    /// means and the key that changes it.
+    fn mode_line(&self, buf: &mut Buffer, (x, y): (u16, u16), room: usize, dim: Style) {
+        let Some(m) = self.bridge.mode() else {
+            return;
+        };
+        let look = mode::style(self.palette, self.mode, m);
+        let name = format!(" {m} ");
+        buf.set_stringn(x, y, &name, room, look);
+        let mut used = width(&name);
+        for more in [format!("· {} ", mode::word(m)), "· Shift+Tab ".to_owned()] {
+            if used + width(&more) > room {
+                break;
+            }
+            buf.set_string(x + used as u16, y, &more, dim);
+            used += width(&more);
+        }
     }
 
     /// Draws a box; returns the cursor.
@@ -848,6 +1293,10 @@ impl Tui {
         let corner = if field.joined { '┢' } else { '┏' };
         let fill = "━".repeat(w.saturating_sub(3 + width(&title)));
         buf.set_string(area.x, area.y, format!("{corner}━{title}{fill}┓"), frame);
+        // red words do not read on the box: the flag and the frame say act now
+        let words = title.trim_start_matches(" ⚑");
+        let x = area.x + 2 + (width(&title) - width(words)) as u16;
+        buf.set_string(x, area.y, words, panel(s.bold));
         let end = area.y + area.height - 1;
         let foot = "━".repeat(w.saturating_sub(2));
         buf.set_string(area.x, end, format!("┗{foot}┛"), frame);
@@ -858,6 +1307,7 @@ impl Tui {
             .clone()
             .patch_style(Style::new().bg(self.ink().surface));
         buf.set_line(x, end, &foot_line, foot);
+        self.mode_line(buf, (area.x + 2, end), usize::from(x - area.x - 2), dim);
         for y in area.y + 1..end {
             buf.set_string(area.x, y, "┃", frame);
             buf.set_string(area.x + area.width - 1, y, "┃", frame);
@@ -879,28 +1329,72 @@ impl Tui {
         }
     }
 
-    /// The commands that match what is typed, on top of the box.
+    /// The commands that match what is typed, as rows of `w` columns: which of them it is, its
+    /// name and what it does. The one under the cursor says that in full.
+    fn command_rows(&self, w: usize) -> Vec<(usize, &str, String)> {
+        let list = self.commands();
+        let at = self.command.min(list.len().saturating_sub(1));
+        let max = w.saturating_sub(name_columns(&list) + 1);
+        let mut rows = Vec::new();
+        for (i, (name, what)) in list.into_iter().enumerate() {
+            let parts = if i == at {
+                wrap(what, max)
+            } else {
+                vec![fit(what, max)]
+            };
+            for (k, part) in parts.into_iter().enumerate() {
+                rows.push((i, if k == 0 { name } else { "" }, part));
+            }
+        }
+        rows
+    }
+
+    /// The list of those commands, on top of the box. What lies behind their rows is blanked, so
+    /// that nothing sticks out beside them. When there is no room for all, the last row says how
+    /// many more there are.
     fn command_list(&self, buf: &mut Buffer, below: Rect, s: Sty) {
         let list = self.commands();
-        let h = list.len().min(usize::from(below.y - buf.area.y));
-        if h == 0 {
+        let room = usize::from(below.y - buf.area.y);
+        if list.is_empty() || room == 0 {
             return;
         }
         let at = self.command.min(list.len() - 1);
-        let skip = (at + 1).saturating_sub(h);
-        let names = list.iter().map(|(n, _)| width(n)).max().unwrap_or(0) + 2;
-        for (i, (name, what)) in list.iter().enumerate().skip(skip).take(h) {
-            let y = below.y - h as u16 + (i - skip) as u16;
-            let (name_st, what_st) = if i == at {
+        let names = name_columns(&list);
+        let w = usize::from(below.width);
+        let bg = self.ink().surface;
+        let rows = self.command_rows(w);
+        let cut = rows.len() > room && room > 1;
+        let h = rows.len().min(if cut { room - 1 } else { room });
+        let end = rows.iter().rposition(|r| r.0 == at).unwrap_or(0) + 1;
+        let skip = end.saturating_sub(h);
+        let top = below.y - h as u16 - u16::from(cut);
+        for y in top..below.y {
+            let all = " ".repeat(usize::from(buf.area.width));
+            buf.set_string(buf.area.x, y, all, s.base);
+        }
+        for (y, (i, name, what)) in (top..).zip(rows.iter().skip(skip).take(h)) {
+            let (name_st, what_st) = if *i == at {
                 (s.sel.add_modifier(Modifier::BOLD), s.sel)
             } else {
-                let bg = self.ink().surface;
                 (s.bold.bg(bg), s.dim.bg(bg))
             };
-            let w = usize::from(below.width);
-            let line = format!("  {}{what}", cell(name, names));
+            let line = format!("  {}{what}", cell(name, names - 2));
             buf.set_string(below.x, y, cell(&line, w), what_st);
             buf.set_stringn(below.x + 2, y, name, w.saturating_sub(2), name_st);
+        }
+        if cut {
+            let seen = |i: usize| (skip..skip + h).any(|r| rows[r].0 == i);
+            let up = (0..list.len()).take_while(|i| !seen(*i)).count();
+            let down = (0..list.len()).rev().take_while(|i| !seen(*i)).count();
+            let mut more = Vec::new();
+            if up > 0 {
+                more.push(format!("↑ {up} more"));
+            }
+            if down > 0 {
+                more.push(format!("↓ {down} more"));
+            }
+            let line = cell(&format!("  {}", more.join("   ")), w);
+            buf.set_string(below.x, below.y - 1, line, s.dim.bg(bg));
         }
     }
 }
@@ -910,6 +1404,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_box_shows_line_breaks_and_tabs() {
+        let (rows, at) = typed("if x:\n\ty\n", 8, 20);
+        assert_eq!(rows, ["if x:", "    y", ""]);
+        assert_eq!(at, (1, 5));
+        // on the break itself, and at the end
+        assert_eq!(typed("ab\ncd", 2, 20).1, (0, 2));
+        assert_eq!(typed("ab\n", 3, 20).1, (1, 0));
+        // a tab goes to its stop, not a fixed way
+        assert_eq!(typed("a\tb", 2, 20).1, (0, 4));
+        assert_eq!(wrap("a\tb\n\tc", 20), ["a   b", "    c"]);
+    }
+
+    #[test]
     fn the_box_breaks_rows_and_keeps_the_cursor_in_sight() {
         assert_eq!(typed("", 0, 5), (vec![String::new()], (0, 0)));
         let (rows, at) = typed("abcdefg", 7, 5);
@@ -917,6 +1424,27 @@ mod tests {
         assert_eq!(at, (1, 2));
         // a full row puts the cursor on the next
         assert_eq!(typed("abcde", 5, 5).1, (1, 0));
+        // rows break between words, and the cursor goes with its word
+        let (rows, at) = typed("abc defg", 8, 5);
+        assert_eq!(rows, ["abc ", "defg"]);
+        assert_eq!(at, (1, 4));
+        assert_eq!(typed("abc defg", 4, 5).1, (1, 0));
+        assert_eq!(typed("abc defg", 3, 5).1, (0, 3));
+        // the space after a full row hangs beside it
+        let (rows, at) = typed("abcde fg", 5, 5);
+        assert_eq!(rows, ["abcde ", "fg"]);
+        assert_eq!(at, (0, 5));
+        assert_eq!(typed("abcde ", 6, 5).1, (1, 0));
+        // Korean breaks between words too, two columns a letter (non-ASCII on purpose)
+        let (rows, at) = typed("라벨을 먼저 살펴", 7, 9);
+        assert_eq!(rows, ["라벨을 ", "먼저 살펴"]);
+        assert_eq!(at, (1, 5));
+        // a line break begins a row, and a tab reaches to the next fourth column
+        let (rows, at) = typed("a\n\tb\n", 5, 9);
+        assert_eq!(rows, ["a", "    b", ""]);
+        assert_eq!(at, (2, 0));
+        assert_eq!(typed("a\n\tb\n", 1, 9).1, (0, 1));
+        assert_eq!(typed("a\n\tb\n", 3, 9).1, (1, 4));
         // wide characters take two columns and never straddle the edge (non-ASCII on purpose)
         let (rows, at) = typed("ab한글", 3, 5);
         assert_eq!(rows, ["ab한", "글"]);
@@ -926,5 +1454,26 @@ mod tests {
         let (rows, at) = typed(&long, 50, 5);
         assert_eq!((rows.len(), at), (BOX_ROWS, (BOX_ROWS - 1, 0)));
         assert_eq!(typed(&long, 0, 5).1, (0, 0));
+    }
+
+    #[test]
+    fn a_long_text_is_wrapped_once_while_it_is_on_screen() {
+        let mut kept = Wrapped::default();
+        let text = "The issues pile up. ".repeat(1000);
+        let first = kept.rows(&text, 80);
+        assert_eq!(*first, wrap(&text, 80));
+        kept.sweep();
+        assert!(Rc::ptr_eq(&first, &kept.rows(&text, 80)));
+        assert_eq!(*kept.rows(&text, 40), wrap(&text, 40));
+        kept.sweep();
+        kept.rows(&text, 40);
+        kept.sweep();
+        assert_eq!(
+            kept.0.values().map(Vec::len).sum::<usize>(),
+            1,
+            "the width before is let go"
+        );
+        kept.rows("Short", 40);
+        assert_eq!(kept.0.values().map(Vec::len).sum::<usize>(), 1);
     }
 }

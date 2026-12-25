@@ -59,6 +59,27 @@ These types exist in every World. They fall into three layers.
 `Goal.horizon` ∈ `vision | epoch | voyage`
 `Goal.state` ∈ `proposed | active | blocked | review | done | abandoned`
 
+`Goal.due` is a date, `YYYY-MM-DD`. `Goal.measures` lists the numbers that say how far the goal is:
+
+```yaml
+theseus:
+  horizon: epoch
+  due: 2027-03-31
+  measures:
+    - {name: paying_customers, current: 3, target: 10}
+    - {name: monthly_revenue, current: 1200, target: 5000, unit: USD}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | What is counted |
+| `current` | Where it stands now, a number. Whoever measures it updates it, as any other change to the Canon |
+| `target` | Where it should be, a number. Progress is `current / target`, so choose measures where more is better |
+| `unit` | Optional. Shown after the numbers |
+
+A measure is written by hand, so a wrong one is never an error: an entry without a name and two numbers
+is shown as the text it is, and the concept stays valid.
+
 > **Task is not a Canon type.** Tasks are operational state that changes often, so they live in the Ledger (SQLite).
 > When a Task finishes and leaves a result that matters to the world, that result enters the Canon as an Observation, Decision, or Artifact.
 > Details are in [Knowledge Store](../architecture/knowledge-store.md).

@@ -1,75 +1,185 @@
-//! One crew on a Task, however many processes share the ledger; stopping it (`Stop` in
-//! `spec/Dispatch.tla` and `spec/Conversation.tla`); and finding the work a process that died
-//! left behind.
+//! The sovereign stops a Task (`Stop` in `spec/Dispatch.tla` and `spec/Conversation.tla`). It is
+//! written down before anything acts on it, so nothing takes the Task up again wherever a process
+//! dies. Its crew, in whatever process, looks for the stop while it works, comes back and settles
+//! the Task. A Task no crew is on is ended here. What the Task was split into goes with it.
 //!
-//! A stop is a row in the ledger, written before anything acts on it. The crew at the Task looks
-//! for it while it works, so it is heard in another process too, and a Task that was stopped is
-//! never taken up again, also when the process dies before its crew is back.
+//! And the opposite: the work a process that died left, for whoever opens the ledger next to go on
+//! with ([`interrupted`]).
 
-use std::fs::{File, OpenOptions, TryLockError};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::json;
 use theseus_ai::CancellationToken;
-use theseus_host::ledger::{Ledger, Origin, RunId, RunStatus, TaskId, TaskStatus};
-use theseus_host::script::ScriptError;
-use theseus_host::{RunOutcome, STOPPED};
-use theseus_loop::{Exit, LoopEvent, StopReason};
+use theseus_host::ledger::{
+    Autonomy, Hold, Ledger, Origin, RunStatus, Status, Task, TaskId, TaskStatus, held,
+};
 
-use crate::sail::{LedgerTranscript, own, retry_due, stop_of, unreachable};
-use crate::{Failure, Setup, Signal, fail, settle};
+use crate::dispatch::{cannot_begin, decline_parts, not_begun};
+use crate::fleet::Aboard;
+use crate::sail::{open_world, retry_due, sail_aboard, unreachable};
+use crate::{CrewEvent, Failure, Setup, fail, settle};
+
+/// What one [`stop`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Stopped {
+    /// Tasks whose crews, in whatever process, are on their way back.
+    pub returning: Vec<TaskId>,
+    /// Tasks with work left that no crew was on: over now.
+    pub ended: Vec<TaskId>,
+    /// Parts of the Task that were not sent out yet, and will not be.
+    pub declined: Vec<TaskId>,
+}
+
+/// A crew works on `t`, or would take it up again.
+fn work_left(ledger: &Ledger, t: &Task) -> Result<bool, Failure> {
+    if t.status != TaskStatus::Active {
+        return Ok(false);
+    }
+    Ok(match ledger.runs_of(t.id).map_err(fail)?.last() {
+        None => true,
+        Some(run) => run.status == RunStatus::Running || retry_due(ledger, run)?,
+    })
+}
+
+/// `task` and what it was split into, as far as there is work left on it.
+fn under_way(ledger: &Ledger, task: &Task) -> Result<Vec<TaskId>, Failure> {
+    let (mut under, mut parts) = (Vec::new(), vec![task.clone()]);
+    while let Some(t) = parts.pop() {
+        parts.extend(ledger.children(t.id).map_err(fail)?);
+        if work_left(ledger, &t)? {
+            under.push(t.id);
+        }
+    }
+    Ok(under)
+}
+
+/// Something `task` was split into is not finished.
+fn has_parts_left(ledger: &Ledger, task: TaskId) -> Result<bool, Failure> {
+    let parts = ledger.children(task).map_err(fail)?;
+    Ok((parts.iter()).any(|t| matches!(t.status, TaskStatus::Proposed | TaskStatus::Active)))
+}
+
+/// Why `t` cannot be stopped, in words for the one who asked.
+fn refusal(ledger: &Ledger, t: &Task) -> Result<Option<String>, Failure> {
+    if ledger.is_conversation(t.id).map_err(fail)? {
+        return Ok(Some(
+            "that is a conversation, not work; /stop alone stops an answer".into(),
+        ));
+    }
+    let last = ledger.runs_of(t.id).map_err(fail)?.pop();
+    if last.is_some_and(|r| r.origin != Origin::Waking) {
+        return Ok(Some("that is Theseus dreaming; /dream off stops it".into()));
+    }
+    let already = ledger.is_stopped(t.id).map_err(fail)?;
+    Ok(match t.status {
+        TaskStatus::Proposed => Some(format!(
+            "“{}” has not started, so there is nothing to stop",
+            t.title
+        )),
+        TaskStatus::Active => None,
+        _ if already => Some(format!("“{}” is stopped already", t.title)),
+        ended => Some(format!("“{}” has ended already: {ended}", t.title)),
+    })
+}
+
+/// Stops `task` and everything it was split into. `Err`: nothing was stopped, and why.
+pub async fn stop(
+    setup: &Setup,
+    world: &Path,
+    autonomy: Autonomy,
+    task: TaskId,
+) -> Result<Stopped, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let asked = ledger
+        .task(task)
+        .map_err(|_| Failure(format!("there is no {task}")))?;
+    if let Some(why) = refusal(&ledger, &asked)? {
+        return Err(Failure(why));
+    }
+    let mut left = under_way(&ledger, &asked)?;
+    if left.is_empty() && !has_parts_left(&ledger, task)? {
+        // The process died before it could say so.
+        return Err(Failure(format!("“{}” has ended already", asked.title)));
+    }
+    if !left.contains(&task) {
+        left.push(task);
+    }
+    let mut out = Stopped::default();
+    // Looked for again: a dispatcher that looked before the stop was written may have sent out one
+    // more part.
+    while !left.is_empty() {
+        for id in std::mem::take(&mut left) {
+            match ledger.stop_task(id) {
+                Ok(true) => setup.emit(CrewEvent::Stop { task: id }),
+                Ok(false) => {}
+                // Its crew came back with an end of its own a moment ago; that stands.
+                Err(_) if ledger.task(id).map_err(fail)?.status != TaskStatus::Active => {
+                    if id == task {
+                        return Err(Failure(format!(
+                            "“{}” has just ended on its own",
+                            asked.title
+                        )));
+                    }
+                }
+                Err(e) => return Err(fail(e)),
+            }
+        }
+        for id in under_way(&ledger, &ledger.task(task).map_err(fail)?)? {
+            if !ledger.is_stopped(id).map_err(fail)? {
+                left.push(id);
+            }
+        }
+    }
+    for id in under_way(&ledger, &asked)? {
+        match setup.fleet.board_now(&setup.db, id, &setup.cancel)? {
+            Some(aboard) => {
+                end(setup, &ledger, &aboard).await?;
+                out.ended.push(id);
+            }
+            None => out.returning.push(id),
+        }
+    }
+    // Without its World nothing of it can be sent out either.
+    if !ledger.children(task).map_err(fail)?.is_empty() && open_world(world).is_ok() {
+        out.declined = decline_parts(setup, world, autonomy, task)?;
+    }
+    settle(setup, &ledger, task)?;
+    Ok(out)
+}
+
+/// Ends what is left open of a stopped Task, and settles it.
+async fn end(setup: &Setup, ledger: &Ledger, aboard: &Aboard) -> Result<(), Failure> {
+    sail_aboard(setup, aboard, None).await?;
+    settle(setup, ledger, aboard.task)
+}
+
+/// Waits until the crew of a stopped `task` is back, and sees it to its end if that crew's process
+/// died on the way.
+pub async fn put_ashore(setup: &Setup, task: TaskId) -> Result<(), Failure> {
+    let hold = Hold::wait(&setup.db, &task).map_err(fail)?;
+    let aboard = setup.fleet.holding(task, &setup.cancel, hold);
+    end(setup, &Ledger::open(&setup.db).map_err(fail)?, &aboard).await
+}
+
+/// Sees to its end what a process which died left undone and that takes no crew: a stopped Task
+/// still open, and one that had ended but whose status, or its parent's, does not say so yet.
+pub async fn clear_up(setup: &Setup) -> Result<(), Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    for t in ledger.tasks(TaskStatus::Active).map_err(fail)? {
+        if ledger.is_stopped(t.id).map_err(fail)?
+            && let Some(aboard) = setup.fleet.board_now(&setup.db, t.id, &setup.cancel)?
+        {
+            end(setup, &ledger, &aboard).await?;
+        }
+        settle(setup, &ledger, t.id)?;
+    }
+    Ok(())
+}
 
 /// How often a crew at sea looks whether its Task was stopped.
 const LOOK: Duration = Duration::from_millis(200);
-
-/// The right to work a Task: held by one crew at a time, in whatever process, and freed when that
-/// process ends however it ends.
-pub(crate) struct Manned(#[allow(dead_code)] File);
-
-impl Manned {
-    fn file(setup: &Setup, task: TaskId) -> Result<(PathBuf, File), Failure> {
-        let mut name = setup.db.file_name().unwrap_or_default().to_owned();
-        name.push(".crews");
-        let dir = setup.db.with_file_name(name);
-        let path = dir.join(task.0.to_string());
-        let open = || {
-            std::fs::create_dir_all(&dir)?;
-            OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)
-        };
-        let file = open().map_err(|e| Failure(format!("{}: {e}", path.display())))?;
-        Ok((path, file))
-    }
-
-    /// `None`: another crew is at `task`.
-    pub fn attempt(setup: &Setup, task: TaskId) -> Result<Option<Manned>, Failure> {
-        let (path, file) = Manned::file(setup, task)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Manned(file))),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) => Err(Failure(format!("{}: {e}", path.display()))),
-        }
-    }
-
-    pub fn take(setup: &Setup, task: TaskId) -> Result<Manned, Failure> {
-        Manned::attempt(setup, task)?
-            .ok_or_else(|| Failure(format!("another crew is at {task} already")))
-    }
-
-    /// Waits for the crew at `task` to come back.
-    fn wait(setup: &Setup, task: TaskId) -> Result<Manned, Failure> {
-        let (path, file) = Manned::file(setup, task)?;
-        file.lock()
-            .map_err(|e| Failure(format!("{}: {e}", path.display())))?;
-        Ok(Manned(file))
-    }
-}
 
 /// Looks out for the stop of a Task while its crew works, and cancels `token` when it comes.
 /// Dropping it ends the watch.
@@ -92,142 +202,48 @@ impl Lookout {
     }
 }
 
-/// The sovereign stops `task`: written down at once. Its crew, in whatever process, cuts short
-/// what it is doing and comes back; [`put_ashore`] waits for that. `Err`: it is not under way.
-pub fn stop(setup: &Setup, task: TaskId) -> Result<(), Failure> {
-    let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let t = ledger.task(task).map_err(fail)?;
-    let working = t.status == TaskStatus::Active
-        && !ledger.is_conversation(task).map_err(fail)?
-        && !tended(&ledger, task)?
-        && own(&ledger, task)?.is_none();
-    if !working {
-        return Err(Failure(match t.status {
-            TaskStatus::Proposed => format!("{task} has not started"),
-            TaskStatus::Active => format!("nobody is working on {task} itself"),
-            status => format!("{task} is not being worked on; it is {status}"),
-        }));
-    }
-    ledger.stop_task(task).map_err(fail)
-}
-
-/// Once the crew of a stopped `task` is back, ends what is left open of it and settles it.
-/// `true`: no crew had ended it, as when none was at it or its process died.
-pub fn put_ashore(setup: &Setup, task: TaskId) -> Result<bool, Failure> {
-    let manned = Manned::wait(setup, task)?;
-    let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    end_stopped(setup, &ledger, task)?;
-    let settled = ledger.task(task).map_err(fail)?.status != TaskStatus::Active;
-    settle(setup, &ledger, task)?;
-    drop(manned);
-    Ok(!settled)
-}
-
-/// Every stopped Task that no crew is at and that a process which died did not see to its end.
-pub fn put_stopped_ashore(setup: &Setup) -> Result<(), Failure> {
-    let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    for t in ledger.tasks(TaskStatus::Active).map_err(fail)? {
-        if ledger.is_stopped(t.id).map_err(fail)?
-            && let Some(_manned) = Manned::attempt(setup, t.id)?
-        {
-            end_stopped(setup, &ledger, t.id)?;
-            settle(setup, &ledger, t.id)?;
-        }
-    }
-    Ok(())
-}
-
-/// How a stopped `task` ended: its open run, if any, ends here as aborted, together with the
-/// scripts it left. The caller holds the Task's [`Manned`].
-pub(crate) fn end_stopped(setup: &Setup, ledger: &Ledger, task: TaskId) -> Result<Exit, Failure> {
-    let Some(last) = ledger.runs_of(task).map_err(fail)?.pop() else {
-        return Ok(Exit::Ended(StopReason::Aborted));
-    };
-    if last.status != RunStatus::Running {
-        return Ok(Exit::Ended(match stop_of(&last)? {
-            // the retry that was due does not come
-            StopReason::Error { .. } => StopReason::Aborted,
-            stop => stop,
-        }));
-    }
-    let outcome = RunOutcome::Failed {
-        error: ScriptError::new(STOPPED, "the run was stopped before the script ended"),
-        console: Vec::new(),
-    };
-    ledger
-        .fail_unfinished(last.id, &json!(outcome))
-        .map_err(fail)?;
-    let mut transcript = LedgerTranscript {
-        ledger,
-        run: last.id,
-    };
-    let exit = Exit::Ended(theseus_loop::abort(&mut transcript).map_err(fail)?);
-    (setup.observer)(Signal::Loop {
-        run: last.id,
-        event: &LoopEvent::AgentEnd { exit: exit.clone() },
-    });
-    Ok(exit)
-}
-
-/// Whether the night tends `task`: its runs are dreams, the dream keeper's to go on with.
-fn tended(ledger: &Ledger, task: TaskId) -> Result<bool, Failure> {
-    let runs = ledger.runs_of(task).map_err(fail)?;
-    Ok(runs.last().is_some_and(|r| r.origin == Origin::Dream))
-}
-
 /// A Task a process left in the middle of its work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Interrupted {
     pub task: TaskId,
-    pub title: String,
+    /// It waits for the sovereign's answer and for nothing else.
+    pub asks: bool,
     /// Why it cannot go on now: no model left to it can be called.
     pub cannot: Option<String>,
 }
 
-/// Whether a crew, in whatever process, is at `task` now.
-pub fn is_manned(setup: &Setup, task: TaskId) -> Result<bool, Failure> {
-    Ok(Manned::attempt(setup, task)?.is_none())
-}
-
-/// Work under way that no crew is at: a process that died, or was closed, left it. A Task whose
-/// work had ended is settled here; the others can go on from where their ledger record stands
-/// ([`crate::sail`]), oldest first. Left out are what waits on the sovereign's answer, and Tasks
-/// never worked yet, which their own takers take up.
-pub fn interrupted(setup: &Setup) -> Result<Vec<Interrupted>, Failure> {
-    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+/// Work under way that nobody is at, oldest first: a process that died, or was closed, left a run
+/// open, a model to try, or a Task dispatched that no crew began. [`crate::sail`] goes on with each
+/// from where its ledger record stands. Not what was stopped, and not conversations or the dreams,
+/// which have their own keepers. Looking changes nothing.
+pub fn interrupted(setup: &Setup, ledger: &Ledger) -> Result<Vec<Interrupted>, Failure> {
     let mut out = Vec::new();
     for t in ledger.tasks(TaskStatus::Active).map_err(fail)? {
         if ledger.is_conversation(t.id).map_err(fail)?
             || ledger.is_stopped(t.id).map_err(fail)?
-            || tended(&ledger, t.id)?
+            || held(&setup.db, &t.id).is_some()
         {
             continue;
         }
-        let Some(last) = ledger.runs_of(t.id).map_err(fail)?.pop() else {
-            continue;
+        let mut asks = false;
+        let cannot = match ledger.runs_of(t.id).map_err(fail)?.last() {
+            None if not_begun(ledger, t.id)? => cannot_begin(setup, ledger, &t)?,
+            Some(last)
+                if last.origin == Origin::Waking
+                    && (last.status == RunStatus::Running || retry_due(ledger, last)?) =>
+            {
+                for id in ledger.unfinished_calls(last.id).map_err(fail)? {
+                    asks |= ledger.execution(id).map_err(fail)?.status == Status::Parked;
+                }
+                unreachable(setup, ledger, last)?
+            }
+            _ => continue,
         };
-        let Some(_manned) = Manned::attempt(setup, t.id)? else {
-            continue;
-        };
-        if last.status != RunStatus::Running && !retry_due(&ledger, &last)? {
-            settle(setup, &ledger, t.id)?;
-        } else if !asks(&ledger, last.id)? {
-            out.push(Interrupted {
-                task: t.id,
-                title: t.title,
-                cannot: unreachable(setup, &ledger, &last)?,
-            });
-        }
+        out.push(Interrupted {
+            task: t.id,
+            asks,
+            cannot,
+        });
     }
     Ok(out)
-}
-
-/// Whether `run` waits on a petition.
-fn asks(ledger: &Ledger, run: RunId) -> Result<bool, Failure> {
-    for p in ledger.open_petitions().map_err(fail)? {
-        if ledger.run_of(p.execution).map_err(fail)? == Some(run) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }

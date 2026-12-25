@@ -2,6 +2,8 @@
 //! no more: weight makes a heading, the surface colour carries code, a dim line draws a table.
 //! Whatever the text says that this does not know how to draw stays on screen as it was written.
 
+use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -70,20 +72,32 @@ struct Writer<'a> {
     segs: Vec<Seg>,
     /// The styles that emphasis, strong text and headings add, innermost last.
     styles: Vec<Modifier>,
-    /// Where the open links go, and where their text began.
+    /// Where the open links go, what is said of it beside them, and where their text began.
     links: Vec<(Option<Rc<str>>, String, usize)>,
     /// The picture being named: its file and what it is said to show.
     picture: Option<(String, String)>,
     code: Option<(String, String)>,
     table: Option<Table>,
+    /// A page of the World: its lines were broken by an editor, not by who wrote them, and what
+    /// it links to is in the World with it.
+    page: bool,
+    /// The addresses set down apart from the text (`[name]: address`) that something led to.
+    led: HashSet<String>,
 }
+
+const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_FOOTNOTES);
 
 /// `text` as rows of at most `w` columns, at least one, plain words in `base`.
 pub(super) fn rows(text: &str, base: Style, w: usize, s: Sty) -> Vec<Row> {
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES;
+    lay(text, base, w, false, s)
+}
+
+fn lay(text: &str, base: Style, w: usize, page: bool, s: Sty) -> Vec<Row> {
+    // what cannot be seen, or turns the text round, is not Markdown's to pass on
+    let text = &theseus_ledger::plain(text);
     let mut writer = Writer {
         src: text,
         w: w.max(4),
@@ -98,20 +112,44 @@ pub(super) fn rows(text: &str, base: Style, w: usize, s: Sty) -> Vec<Row> {
         picture: None,
         code: None,
         table: None,
+        page,
+        led: HashSet::new(),
     };
-    let mut events = Parser::new_ext(text, options).into_offset_iter().peekable();
+    let parser = Parser::new_ext(text, OPTIONS);
+    let mut apart: Vec<(String, Range<usize>)> = parser
+        .reference_definitions()
+        .iter()
+        .map(|(name, def)| (name.to_owned(), def.span.clone()))
+        .collect();
+    let mut events = parser.into_offset_iter().peekable();
     while let Some((mut event, mut at)) = events.next() {
         // the parser cuts text at each mark it weighed; a mark that was escaped stays apart
-        while let Event::Text(t) = &event
-            && let Some((Event::Text(more), next)) =
+        if let Event::Text(t) = &event {
+            let mut whole = String::new();
+            while let Some((Event::Text(more), next)) =
                 events.next_if(|(e, next)| matches!(e, Event::Text(_)) && next.start == at.end)
-        {
-            event = Event::Text(format!("{t}{more}").into());
-            at.end = next.end;
+            {
+                if whole.is_empty() {
+                    whole.push_str(t);
+                }
+                whole.push_str(&more);
+                at.end = next.end;
+            }
+            if !whole.is_empty() {
+                event = Event::Text(whole.into());
+            }
         }
         writer.event(event, at);
     }
     writer.flush();
+    let drawn = !writer.out.is_empty();
+    // an address nothing led to would be there and not be seen
+    apart.retain(|(name, _)| !writer.led.contains(&name.to_lowercase()));
+    apart.sort_by_key(|(_, at)| at.start);
+    for (_, at) in apart.into_iter().filter(|_| drawn) {
+        writer.push(text[at].trim_end(), s.dim, Kind::Text);
+        writer.flush();
+    }
     if writer.out.is_empty() {
         // nothing to draw (no text, or a definition alone): it stands as it was written
         let raw = wrap(text, w).into_iter();
@@ -124,8 +162,41 @@ pub(super) fn rows(text: &str, base: Style, w: usize, s: Sty) -> Vec<Row> {
 
 /// Like [`rows`], where there is no room for pictures: each is named instead.
 pub(super) fn lines(text: &str, base: Style, w: usize, s: Sty) -> Vec<Line<'static>> {
-    rows(text, base, w, s)
-        .into_iter()
+    named_rows(rows(text, base, w, s), w, s)
+}
+
+/// A page of the World: a paragraph fills the width, and a link inside the World is its words.
+pub(super) fn page(text: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
+    named_rows(lay(text, s.base, w, true, s), w, s)
+}
+
+/// The words of `text` in one line, without the marks: for where there is a line and no more,
+/// and the whole of it is read elsewhere.
+pub(super) fn flat(text: &str) -> String {
+    let text = theseus_ledger::plain(text);
+    let mut out = String::new();
+    for event in Parser::new_ext(&text, OPTIONS) {
+        match event {
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                out.push_str(&t);
+            }
+            Event::End(
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link,
+            ) => {}
+            Event::End(_) | Event::SoftBreak | Event::HardBreak => out.push(' '),
+            _ => {}
+        }
+    }
+    let out = theseus_ledger::plain(&out);
+    let words: Vec<&str> = out.split_whitespace().collect();
+    match words.is_empty() {
+        true => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        false => words.join(" "),
+    }
+}
+
+fn named_rows(rows: Vec<Row>, w: usize, s: Sty) -> Vec<Line<'static>> {
+    rows.into_iter()
         .map(|row| match row {
             Row::Text(line, _) => line,
             Row::Picture { mut lead, src, alt } => {
@@ -138,14 +209,14 @@ pub(super) fn lines(text: &str, base: Style, w: usize, s: Sty) -> Vec<Line<'stat
 
 /// A picture in words.
 pub(super) fn named(alt: &str, src: &str) -> String {
-    match alt.trim() {
+    theseus_ledger::plain(&match alt.trim() {
         "" => format!("picture · {src}"),
         alt => format!("{alt} · {src}"),
-    }
+    })
 }
 
 impl Writer<'_> {
-    fn event(&mut self, event: Event, at: std::ops::Range<usize>) {
+    fn event(&mut self, event: Event, at: Range<usize>) {
         if let Some((_, alt)) = &mut self.picture {
             match event {
                 Event::End(TagEnd::Image) => self.end_picture(),
@@ -166,6 +237,7 @@ impl Writer<'_> {
                 let style = self.style().bg(self.s.surface);
                 self.push(&t, style, Kind::Code);
             }
+            Event::SoftBreak if self.page => self.push(" ", self.base, Kind::Text),
             Event::SoftBreak | Event::HardBreak => self.push("\n", self.base, Kind::Text),
             Event::InlineHtml(t) => match t.trim_matches(['<', '>', '/', ' ']) {
                 "br" => self.push("\n", self.base, Kind::Text),
@@ -190,7 +262,7 @@ impl Writer<'_> {
         }
     }
 
-    fn start(&mut self, tag: Tag, at: std::ops::Range<usize>) {
+    fn start(&mut self, tag: Tag, at: Range<usize>) {
         match tag {
             Tag::Paragraph | Tag::HtmlBlock => self.open(at.start),
             Tag::Heading { .. } => {
@@ -204,10 +276,10 @@ impl Writer<'_> {
             Tag::CodeBlock(kind) => {
                 self.open(at.start);
                 let lang = match &kind {
-                    CodeBlockKind::Fenced(info) => info.split([' ', ',', '{']).next(),
-                    CodeBlockKind::Indented => None,
+                    CodeBlockKind::Fenced(info) => &theseus_ledger::plain(info.trim()),
+                    CodeBlockKind::Indented => "",
                 };
-                self.code = Some((lang.unwrap_or_default().to_owned(), String::new()));
+                self.code = Some((lang.to_owned(), String::new()));
             }
             Tag::List(first) => {
                 self.open(at.start);
@@ -251,18 +323,34 @@ impl Writer<'_> {
                 self.styles.push(Modifier::empty());
             }
             Tag::Strikethrough => self.styles.push(Modifier::CROSSED_OUT),
-            Tag::Link { dest_url, .. } => {
-                self.links
-                    .push((address(&dest_url), dest_url.to_string(), self.segs.len()));
+            Tag::Link {
+                dest_url,
+                title,
+                id,
+                ..
+            } => {
+                self.led.insert(id.to_lowercase());
+                let to = address(&dest_url);
+                let near = self.page && !dest_url.contains(':');
+                let mut said = match near {
+                    true => String::new(),
+                    false => dest_url.trim_start_matches("mailto:").to_owned(),
+                };
+                if !title.is_empty() {
+                    let gap = if near { "" } else { " " };
+                    said.push_str(&format!("{gap}“{title}”"));
+                }
+                self.links.push((to, said, self.segs.len()));
             }
-            Tag::Image { dest_url, .. } => {
+            Tag::Image { dest_url, id, .. } => {
+                self.led.insert(id.to_lowercase());
                 self.picture = Some((dest_url.to_string(), String::new()));
             }
             _ => {}
         }
     }
 
-    fn end(&mut self, tag: TagEnd, at: std::ops::Range<usize>) {
+    fn end(&mut self, tag: TagEnd, at: Range<usize>) {
         match tag {
             TagEnd::Paragraph | TagEnd::HtmlBlock => self.flush(),
             TagEnd::Heading(level) => {
@@ -325,13 +413,12 @@ impl Writer<'_> {
                 }
             }
             TagEnd::Link => {
-                let Some((to, dest, from)) = self.links.pop() else {
+                let Some((to, shown, from)) = self.links.pop() else {
                     return;
                 };
                 let from = from.min(self.segs.len());
                 let said: String = self.segs[from..].iter().map(|s| s.text.as_str()).collect();
                 // where it goes is on screen too, unless the text says so already
-                let shown = dest.trim_start_matches("mailto:");
                 if said.trim() != shown && !shown.is_empty() {
                     self.segs.push(Seg {
                         text: format!(" ({shown})"),
@@ -359,7 +446,8 @@ impl Writer<'_> {
             None => style,
         };
         self.segs.push(Seg {
-            text: text.to_owned(),
+            // a tab has no width of its own, so the words around it would close up
+            text: text.replace('\t', "    "),
             style,
             link: link.and_then(|l| l.0.clone()),
             kind,
@@ -487,9 +575,10 @@ impl Writer<'_> {
         // a column of surface on each side
         let max = room.saturating_sub(2).max(1);
         let mut rows = Vec::new();
-        if !lang.is_empty() {
-            rows.push(vec![span(fit(lang, max), dim)]);
+        for line in wrap(lang, max).into_iter().filter(|l| !l.is_empty()) {
+            rows.push(vec![span(fit(&line, max), dim)]);
         }
+        let lang = lang.split([' ', ',', '{']).next().unwrap_or_default();
         for line in tones(lang, &code.replace('\t', "    ")) {
             let segs: Vec<Seg> = line
                 .into_iter()
@@ -662,61 +751,91 @@ fn add(line: &mut Vec<Seg>, g: &str, like: &Seg) {
         Some(last) if last.style == like.style && last.link == like.link => last.text.push_str(g),
         _ => line.push(Seg {
             text: g.to_owned(),
-            ..like.clone()
+            style: like.style,
+            link: like.link.clone(),
+            kind: like.kind,
         }),
+    }
+}
+
+/// What must not reach the terminal: Markdown can spell it (`&#x202e;`) where the text had none.
+fn unseen(g: &str) -> bool {
+    g.chars()
+        .any(|c| c.is_control() || theseus_ledger::disguises(c))
+}
+
+/// Rows being filled, each of at most `max` columns.
+struct Filling {
+    rows: Vec<Vec<Seg>>,
+    /// Columns used on the last row.
+    w: usize,
+    max: usize,
+}
+
+impl Filling {
+    fn next_row(&mut self) {
+        self.rows.push(Vec::new());
+        self.w = 0;
+    }
+
+    fn add(&mut self, text: &str, cols: usize, like: &Seg) {
+        if let Some(row) = self.rows.last_mut() {
+            add(row, text, like);
+        }
+        self.w += cols;
+    }
+
+    /// A word, whose style may change midway: on one row when a row can hold it.
+    fn word(&mut self, word: &mut Vec<(&str, &Seg)>) {
+        let cols: usize = word.iter().map(|(t, _)| width(t)).sum();
+        if self.w + cols > self.max && self.w > 0 && cols <= self.max {
+            self.next_row();
+        }
+        let whole = self.w + cols <= self.max;
+        for (text, seg) in word.drain(..) {
+            if whole && !unseen(text) {
+                self.add(text, width(text), seg);
+                continue;
+            }
+            for g in text.graphemes(true).filter(|g| !unseen(g)) {
+                let gw = width(g);
+                if self.w + gw > self.max && self.w > 0 {
+                    self.next_row();
+                }
+                self.add(g, gw, seg);
+            }
+        }
     }
 }
 
 /// Greedy wrap by columns, breaking at spaces when it can and anywhere when it must.
 fn flow(segs: &[Seg], max: usize) -> Vec<Vec<Seg>> {
-    // letters with the stretch each belongs to, so that a word may change its style midway
-    let letters: Vec<(&str, usize, &Seg)> = segs
-        .iter()
-        .flat_map(|s| s.text.graphemes(true).map(move |g| (g, width(g), s)))
-        .filter(|(g, ..)| *g == "\n" || !g.chars().any(char::is_control))
-        .collect();
-    let mut out = vec![Vec::new()];
-    let mut w = 0;
-    let mut i = 0;
-    while i < letters.len() {
-        if letters[i].0 == "\n" {
-            out.push(Vec::new());
-            w = 0;
-            i += 1;
-            continue;
-        }
-        let blank = |g: &str| g == " " || g == "\n";
-        let end = letters[i..]
-            .iter()
-            .position(|(g, ..)| blank(g))
-            .map_or(letters.len(), |n| i + n);
-        let word: usize = letters[i..end].iter().map(|l| l.1).sum();
-        if w + word > max && w > 0 && word <= max {
-            out.push(Vec::new());
-            w = 0;
-        }
-        for (g, gw, seg) in &letters[i..end] {
-            if w + gw > max && w > 0 {
-                out.push(Vec::new());
-                w = 0;
+    let mut to = Filling {
+        rows: vec![Vec::new()],
+        w: 0,
+        max,
+    };
+    let mut word = Vec::new();
+    for seg in segs {
+        for part in seg.text.split_inclusive([' ', '\n']) {
+            let text = part.trim_end_matches([' ', '\n']);
+            if !text.is_empty() {
+                word.push((text, seg));
             }
-            if let Some(line) = out.last_mut() {
-                add(line, g, seg);
+            if text.len() == part.len() {
+                continue;
             }
-            w += gw;
-        }
-        i = end;
-        // a space that does not fit is where the line ends
-        while i < letters.len() && letters[i].0 == " " {
-            if w < max
-                && let Some(line) = out.last_mut()
-            {
-                add(line, " ", letters[i].2);
-                w += 1;
+            to.word(&mut word);
+            if part.ends_with('\n') {
+                to.next_row();
+            } else if to.w < max {
+                // a space that does not fit is where the line ends
+                to.add(" ", 1, seg);
             }
-            i += 1;
         }
     }
+    to.word(&mut word);
+    let mut out = to.rows;
     for line in &mut out {
         while let Some(last) = line.last_mut() {
             last.text.truncate(last.text.trim_end().len());
@@ -744,7 +863,7 @@ fn broken(segs: &[Seg], max: usize, dim: Style) -> Vec<Vec<Span<'static>>> {
     };
     for s in segs {
         for g in s.text.graphemes(true) {
-            if g.chars().any(char::is_control) {
+            if unseen(g) {
                 continue;
             }
             let gw = width(g);
@@ -1060,6 +1179,88 @@ mod tests {
         };
         assert_eq!((src.as_str(), alt.as_str()), ("a%20b.png", "the moon"));
         assert_eq!(file(src), Path::new("a b.png"));
+    }
+
+    #[test]
+    fn nothing_written_is_hidden() {
+        // the title of a link, an address nothing leads to, all that is said of a block of code
+        let text = "[a](https://b.c \"d\") and [e][f]\n\n[f]: https://g.h\n[i]: https://j.k \"l\"\n\n<!-- m -->\n\n```sh n=1\no\n```";
+        let all = said(text, 60).join("\n");
+        for part in [
+            "a (https://b.c “d”) and e (https://g.h)",
+            "[i]: https://j.k \"l\"",
+            "<!-- m -->",
+            "sh n=1",
+        ] {
+            assert!(all.contains(part), "{part} is not in:\n{all}");
+        }
+        assert!(!all.contains("[f]"), "{all}");
+        // what cannot be seen, or turns the text round, goes no further
+        let all = said(
+            "a\u{1b}[31mb\u{202e}c\u{2066} `d\u{200b}e` [f](https://g\u{202e}.h)",
+            60,
+        );
+        assert_eq!(all, ["abc de f (https://g.h)"]);
+        // nor when Markdown spells it
+        let text = "a&#27;b&#x202e;c ![d&#x202e;](e&#27;.png)\n\n```f&#x202e;\ng\n```\n\n[h](i \"j&#x202e;\")";
+        let all = said(text, 60).join("") + &flat(text);
+        assert!(!all.contains(theseus_ledger::disguises), "{all:?}");
+    }
+
+    #[test]
+    fn a_page_of_the_world_is_laid_out_for_reading() {
+        let page = |text: &str, w| -> Vec<String> {
+            page(text, w, sty())
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+        assert_eq!(
+            page("One line\nand [the next](a.md).\n\n- b\n  c", 40),
+            ["One line and the next.", "", "– b c"]
+        );
+        assert_eq!(page("[a](https://b.c)", 40), ["a (https://b.c)"]);
+        let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../world");
+        for c in theseus_canon::Bundle::load(world).unwrap().concepts() {
+            for w in [12, 40, 97] {
+                for l in page(c.body(), w) {
+                    assert!(width(&l) <= w, "{} at {w}: {l}", c.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_says_the_words_without_the_marks() {
+        assert_eq!(
+            flat("**Shall** I `rm`\nthe [old](x.md) ones?\n\n- a\n- b"),
+            "Shall I rm the old ones? a b"
+        );
+        assert_eq!(flat("[a]: https://b.c"), "[a]: https://b.c");
+    }
+
+    #[test]
+    fn a_tab_leaves_a_gap() {
+        let rows = drawn("one\ttwo\n\n| a |\n|---|\n| three\tfour |", 40);
+        let all: String = rows.iter().map(|r| format!("{r}\n")).collect();
+        assert!(all.contains("one    two"), "{all}");
+        assert!(all.contains("three    four"), "{all}");
+    }
+
+    #[test]
+    fn a_text_full_of_marks_takes_no_longer_than_another() {
+        let since = std::time::Instant::now();
+        for text in ["*a ", "[", "_a", "**", "`a", "> ", "|a", "~~a ", "<b "] {
+            lines(&text.repeat(20_000), sty().base, 80, sty());
+        }
+        // one paragraph, in which each row used to cost as much as the whole
+        lines(
+            &"The issues pile up. ".repeat(100_000),
+            sty().base,
+            80,
+            sty(),
+        );
+        assert!(since.elapsed().as_secs() < 30, "{:?}", since.elapsed());
     }
 
     #[test]

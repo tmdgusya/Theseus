@@ -18,7 +18,20 @@ const STEPS_PER_EPISODE: usize = 50;
 enum Reply {
     None,
     Open,
+    /// An attempt failed, and the next has not begun.
+    Between,
+    /// At the last attempt.
+    Last,
     Settled,
+    /// By the sovereign.
+    Stopped,
+}
+
+/// `Answerers`: this bridge, or anyone else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Who {
+    Bridge,
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,31 +50,68 @@ struct Spec {
     reply: Vec<Reply>,
     offer: [Offer; TASKS],
     stopped: [bool; TASKS],
+    again: [Option<usize>; TASKS],
+    /// The mode in force, and the order it is.
+    mode: Mode,
+    order: usize,
+    /// `since[t]`: the standing order in force when `t` was offered, 0 without one.
+    since: [usize; TASKS],
+    /// `startedBy[t]`: 0 for the sovereign.
+    started_by: [usize; TASKS],
+    /// `from[t]`: the message whose reply offered `t`, by its place.
+    from: [Option<usize>; TASKS],
+    giver: [Option<Who>; TASKS],
+    talking: Option<Who>,
 }
 
 impl Spec {
+    /// `Covered(t)`.
+    fn covered(&self, t: usize) -> bool {
+        self.mode == Mode::Yolo
+            && self.since[t] == self.order
+            && !self.log.contains(&(TalkKind::NotYet, t + 1))
+            && self.giver[t] == Some(Who::Bridge)
+            && self.from[t].is_some_and(|i| self.reply[i] == Reply::Settled)
+    }
     fn waiting(&self) -> Option<usize> {
         self.reply.iter().position(|r| *r == Reply::None)
     }
     fn open(&self) -> Option<usize> {
-        self.reply.iter().position(|r| *r == Reply::Open)
+        let open = |r: &Reply| matches!(r, Reply::Open | Reply::Between | Reply::Last);
+        self.reply.iter().position(open)
+    }
+    /// `Answering`, and somebody at it.
+    fn answering(&self) -> Option<usize> {
+        self.talking?;
+        self.open().filter(|i| self.reply[*i] != Reply::Between)
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Op {
     Say,
-    ReplyStart(usize),
+    ReplyStart(usize, Who),
+    ReplyResume(Who),
+    AttemptFails,
+    Retry,
     Propose(usize),
     ReplyEnd,
+    /// `ReplyEnd("stopped")`.
+    ReplyStop,
     Start(usize),
+    Order(usize),
     NotYet(usize),
-    Sail(usize),
     Stop(usize),
+    Again(usize, usize),
+    /// Theseus starts it under the order of that number, whichever is in force.
+    StartByOrder(usize, usize),
+    SetMode(Mode),
+    Sail(usize),
     End(usize),
     /// What a dispatcher would do to an offer: no action of the spec.
     Dispatch(usize),
     Crash,
+    OtherDies,
 }
 
 struct Rng(u64);
@@ -95,6 +145,12 @@ struct Ship {
     replies: Vec<RunId>,
     tasks: [Option<TaskId>; TASKS],
     runs: [Option<RunId>; TASKS],
+    orders: Vec<ModeChangeId>,
+    session: Option<ModeChangeId>,
+    /// This bridge's name: the process that opened the session.
+    bridge: String,
+    /// Volatile, like the spec's.
+    talking: Option<Who>,
 }
 
 impl Ship {
@@ -111,11 +167,72 @@ impl Ship {
             replies: Vec::new(),
             tasks: [None; TASKS],
             runs: [None; TASKS],
+            orders: Vec::new(),
+            session: None,
+            bridge: String::new(),
+            talking: None,
         }
     }
 
-    fn end(&self, run: RunId) -> Result<()> {
-        let stop = (EntryKind::End, json!({ "reason": "stop" }));
+    /// `who` takes up the answer whose last attempt is `run`.
+    fn take_up(&mut self, run: RunId, who: Who) {
+        let bridge = (who == Who::Bridge).then_some(self.bridge.as_str());
+        self.l.record_answerer(run, bridge).unwrap();
+        self.talking = Some(who);
+    }
+
+    fn attempt(&self, retry_of: Option<RunId>) -> Attempt {
+        Attempt {
+            chain: vec!["deep".into(), "fast".into()],
+            retry_of,
+        }
+    }
+
+    /// The last attempt at the reply under way, if it is one of `at`.
+    fn reply_at(&self, at: &[Reply]) -> Option<RunId> {
+        let run = self.replies.last()?;
+        at.contains(&self.reply(*run)).then_some(*run)
+    }
+
+    /// How the reply stands whose last attempt is `run`.
+    fn reply(&self, run: RunId) -> Reply {
+        let run = self.l.run(run).unwrap();
+        let reason = run.stop.map(|s| s["reason"].as_str().unwrap().to_owned());
+        match (reason.as_deref(), run.retry_of) {
+            (None, None) => Reply::Open,
+            (None, Some(_)) => Reply::Last,
+            (Some("error"), None) => Reply::Between,
+            (Some("aborted"), _) => Reply::Stopped,
+            _ => Reply::Settled,
+        }
+    }
+
+    /// The sovereign sets the mode, or a session opens in it (`was` is `None`).
+    fn order(&mut self, was: Option<Mode>, mode: Mode) {
+        if was.is_none() {
+            self.bridge = format!("bridge {}", self.orders.len());
+        }
+        let id = self
+            .l
+            .record_mode_in(
+                Some(&self.bridge),
+                &NewModeChange {
+                    session: was.and(self.session),
+                    was,
+                    mode,
+                    how: "Shift+Tab".into(),
+                    at: "2026-12-25T00:00:00.000Z".into(),
+                },
+            )
+            .unwrap();
+        if was.is_none() {
+            self.session = Some(id);
+        }
+        self.orders.push(id);
+    }
+
+    fn end(&self, run: RunId, reason: &str) -> Result<()> {
+        let stop = (EntryKind::End, json!({ "reason": reason }));
         self.l.append_session(run, &[stop])
     }
 
@@ -129,39 +246,122 @@ impl Ship {
                 self.messages.push(said);
                 true
             }
-            Op::ReplyStart(i) => {
+            Op::ReplyStart(i, who) => {
                 let Some(m) = self.messages.get(i) else {
                     return false;
                 };
-                match l.create_reply(*m, &run(self.talk), &Attempt::default()) {
+                match l.create_reply(*m, &run(self.talk), &self.attempt(None)) {
                     Ok(r) => {
                         assert_eq!(l.message_of(r).unwrap().unwrap().id, *m);
                         self.replies.push(r);
+                        self.take_up(r, who);
                         true
                     }
                     Err(_) => false,
                 }
             }
-            Op::Propose(t) => {
-                let Some(r) = self.replies.last() else {
+            // The lock on answering, which is freed when its process ends, is not the ledger's.
+            Op::ReplyResume(who) => {
+                let open = self.reply_at(&[Reply::Open, Reply::Between, Reply::Last]);
+                let free = open.filter(|_| self.talking.is_none());
+                if let Some(r) = free {
+                    self.take_up(r, who);
+                }
+                free.is_some()
+            }
+            Op::AttemptFails => {
+                let at = self.reply_at(&[Reply::Open]);
+                self.talking.is_some() && at.is_some_and(|r| self.end(r, "error").is_ok())
+            }
+            Op::Retry => {
+                let due = self.reply_at(&[Reply::Between]);
+                let Some(failed) = due.filter(|_| self.talking.is_some()) else {
                     return false;
                 };
-                if l.run(*r).unwrap().status != RunStatus::Running || self.tasks[t].is_some() {
+                let next = l.create_run_with(&run(self.talk), &self.attempt(Some(failed)));
+                *self.replies.last_mut().unwrap() = next.unwrap();
+                true
+            }
+            Op::Propose(t) => {
+                let at = self.reply_at(&[Reply::Open, Reply::Last]);
+                let Some(r) = &at.filter(|_| self.talking.is_some()) else {
+                    return false;
+                };
+                if self.tasks[t].is_some() {
                     return false;
                 }
+                let script = NewExecution {
+                    run_id: None,
+                    code: "thread.propose()".into(),
+                    origin: Origin::Waking,
+                    plank_set: PlankSet::default(),
+                    role: "theseus".into(),
+                    model: None,
+                };
+                let call = l
+                    .create_call_execution(*r, &format!("call {t}"), &script)
+                    .unwrap();
                 let new = NewTask {
                     title: format!("offer {t}"),
                     serves: "world.md".into(),
                     status: TaskStatus::Proposed,
                     parent: Some(self.talk),
-                    created_by: None,
+                    created_by: Some((call, 1)),
                 };
                 self.tasks[t] = Some(l.create_task(&new).unwrap());
                 true
             }
-            Op::ReplyEnd => self.replies.last().is_some_and(|r| self.end(*r).is_ok()),
+            Op::ReplyEnd | Op::ReplyStop => {
+                let at = self.reply_at(&[Reply::Open, Reply::Last]);
+                let Some(r) = at.filter(|_| self.talking.is_some()) else {
+                    return false;
+                };
+                let how = match op {
+                    Op::ReplyStop => "aborted",
+                    // no model is left to try
+                    _ if self.reply(r) == Reply::Last => "error",
+                    _ => "stop",
+                };
+                self.end(r, how).unwrap();
+                self.talking = None;
+                true
+            }
             Op::Start(t) | Op::NotYet(t) => self.tasks[t]
                 .is_some_and(|task| l.decide_offer(task, matches!(op, Op::Start(_))).is_ok()),
+            Op::Order(t) => {
+                if self.tasks[t].is_some() {
+                    return false;
+                }
+                let task = l.order_task(self.talk, &format!("order {t}"), "world.md", "crew");
+                self.tasks[t] = Some(task.unwrap());
+                true
+            }
+            Op::Stop(t) => self.tasks[t].is_some_and(|task| l.stop_task(task).unwrap_or(false)),
+            Op::Again(t, u) => {
+                let Some(task) = self.tasks[t] else {
+                    return false;
+                };
+                if self.tasks[u].is_some() {
+                    return false;
+                }
+                self.tasks[u] = l.try_again(task).ok();
+                self.tasks[u].is_some()
+            }
+            Op::StartByOrder(t, order) => self.tasks[t].is_some_and(|task| {
+                let order = self.orders[order - 1];
+                let could = l.covered_offers(order).unwrap().contains(&task);
+                let did = l.start_by_order(task, order).is_ok();
+                assert_eq!(could, did, "what an order covers is what it can start");
+                did
+            }),
+            Op::SetMode(mode) => {
+                let was = l.mode_changes().unwrap().last().unwrap().mode;
+                if was == mode {
+                    return false;
+                }
+                self.order(Some(was), mode);
+                true
+            }
             Op::Sail(t) => {
                 let Some(task) = self.tasks[t] else {
                     return false;
@@ -173,17 +373,20 @@ impl Ship {
                 self.runs[t] = l.create_run(&run(task)).ok();
                 self.runs[t].is_some()
             }
-            Op::Stop(t) => {
-                // stopping twice is no step of the spec, and changes nothing in the ledger
-                self.tasks[t]
-                    .is_some_and(|task| !l.is_stopped(task).unwrap() && l.stop_task(task).is_ok())
-            }
             Op::End(t) => {
-                let (Some(task), Some(r)) = (self.tasks[t], self.runs[t]) else {
-                    return self.tasks[t]
-                        .is_some_and(|task| l.set_task_status(task, TaskStatus::Done).is_ok());
+                let Some(task) = self.tasks[t] else {
+                    return false;
                 };
-                self.end(r).is_ok() && l.set_task_status(task, TaskStatus::Done).is_ok()
+                // writing the status it has already is no end
+                if l.task(task).unwrap().status != TaskStatus::Active {
+                    return false;
+                }
+                let status = match l.is_stopped(task).unwrap() {
+                    true => TaskStatus::Failed,
+                    false => TaskStatus::Done,
+                };
+                self.runs[t].is_none_or(|r| self.end(r, "stop").is_ok())
+                    && l.set_task_status(task, status).is_ok()
             }
             Op::Dispatch(t) => {
                 let Some(task) = self.tasks[t] else {
@@ -200,36 +403,51 @@ impl Ship {
                     decision: DispatchDecision::Dispatched,
                     reason: "it tried".into(),
                     gate: None,
+                    standing: None,
                 })
                 .is_ok()
             }
             Op::Crash => {
                 self.l = Ledger::open(&self.path).unwrap();
+                self.order(None, Mode::Pilot);
+                self.talking = self.talking.filter(|w| *w == Who::Other);
                 true
+            }
+            Op::OtherDies => {
+                let dies = self.talking == Some(Who::Other);
+                self.talking = self.talking.filter(|_| !dies);
+                dies
             }
         }
     }
 
-    fn state(&self) -> Spec {
+    /// What the ledger holds. `since` is the spec's own: the ledger keeps it as Task ids.
+    fn state(&self, spec: &Spec) -> Spec {
         let log = self.l.talk(self.talk).unwrap();
         let of = |t: TaskId| self.tasks.iter().position(|x| *x == Some(t)).unwrap() + 1;
         Spec {
+            stopped: std::array::from_fn(|t| {
+                self.tasks[t].is_some_and(|task| self.l.is_stopped(task).unwrap())
+            }),
+            again: std::array::from_fn(|t| {
+                let of = |n: &Option<TaskId>| {
+                    n.is_some_and(|n| self.l.tries(n).unwrap() == self.tasks[t])
+                };
+                self.tasks[t].and_then(|_| self.tasks.iter().position(of))
+            }),
             reply: log
                 .iter()
                 .filter(|e| e.kind == TalkKind::Said)
-                .map(|e| match e.reply {
-                    None => Reply::None,
-                    Some(r) if self.l.run(r).unwrap().status == RunStatus::Running => Reply::Open,
-                    Some(_) => Reply::Settled,
+                .map(|e| {
+                    e.reply.map_or(Reply::None, |first| {
+                        self.reply(self.l.last_attempt(first).unwrap())
+                    })
                 })
                 .collect(),
             log: log
                 .iter()
                 .map(|e| (e.kind, e.offer.map_or(0, of)))
                 .collect(),
-            stopped: self
-                .tasks
-                .map(|t| t.is_some_and(|task| self.l.is_stopped(task).unwrap())),
             offer: std::array::from_fn(|t| match self.tasks[t] {
                 None => Offer::None,
                 Some(task) => match self.l.task(task).unwrap().status {
@@ -241,6 +459,17 @@ impl Ship {
                     TaskStatus::Active => Offer::Sailing,
                     _ => Offer::Ended,
                 },
+            }),
+            mode: self.l.mode_changes().unwrap().last().unwrap().mode,
+            order: self.orders.len(),
+            since: spec.since,
+            from: spec.from,
+            giver: spec.giver,
+            talking: self.talking,
+            started_by: std::array::from_fn(|t| {
+                let start = self.tasks[t].and_then(|task| self.l.started(task).unwrap());
+                let order = start.and_then(|s| s.standing);
+                order.map_or(0, |o| self.orders.iter().position(|x| *x == o).unwrap() + 1)
             }),
         }
     }
@@ -254,19 +483,59 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
             n.log.push((TalkKind::Said, 0));
             n.reply.push(Reply::None);
         }
-        Op::ReplyStart(i) => {
+        Op::ReplyStart(i, who) => {
             if s.open().is_some() || s.waiting() != Some(i) {
                 return None;
             }
             n.reply[i] = Reply::Open;
+            n.talking = Some(who);
+        }
+        Op::ReplyResume(who) => {
+            if s.open().is_none() || s.talking.is_some() {
+                return None;
+            }
+            n.talking = Some(who);
+        }
+        Op::AttemptFails => {
+            let i = s.answering().filter(|i| s.reply[*i] == Reply::Open)?;
+            n.reply[i] = Reply::Between;
+        }
+        Op::Retry => {
+            s.talking?;
+            let i = s.open().filter(|i| s.reply[*i] == Reply::Between)?;
+            n.reply[i] = Reply::Last;
         }
         Op::Propose(t) => {
-            if s.open().is_none() || s.offer[t] != Offer::None {
+            if s.answering().is_none() || s.offer[t] != Offer::None {
                 return None;
             }
             n.offer[t] = Offer::Offered;
+            n.from[t] = s.answering();
+            n.giver[t] = s.talking;
+            n.since[t] = if s.mode == Mode::Yolo { s.order } else { 0 };
         }
-        Op::ReplyEnd => n.reply[s.open()?] = Reply::Settled,
+        Op::StartByOrder(t, order) => {
+            if s.offer[t] != Offer::Offered || order != s.order || !s.covered(t) {
+                return None;
+            }
+            n.offer[t] = Offer::Started;
+            n.started_by[t] = order;
+            n.log.push((TalkKind::Started, t + 1));
+        }
+        Op::SetMode(mode) => {
+            if mode == s.mode {
+                return None;
+            }
+            n.mode = mode;
+            n.order += 1;
+        }
+        Op::ReplyEnd | Op::ReplyStop => {
+            n.reply[s.answering()?] = match op {
+                Op::ReplyStop => Reply::Stopped,
+                _ => Reply::Settled,
+            };
+            n.talking = None;
+        }
         Op::Start(t) | Op::NotYet(t) => {
             if s.offer[t] != Offer::Offered {
                 return None;
@@ -279,11 +548,12 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
             };
             n.log.push((kind, t + 1));
         }
-        Op::Sail(t) => {
-            if s.offer[t] != Offer::Started || s.stopped[t] {
+        Op::Order(t) => {
+            if s.offer[t] != Offer::None {
                 return None;
             }
-            n.offer[t] = Offer::Sailing;
+            n.offer[t] = Offer::Started;
+            n.log.push((TalkKind::Started, t + 1));
         }
         Op::Stop(t) => {
             if !matches!(s.offer[t], Offer::Started | Offer::Sailing) || s.stopped[t] {
@@ -291,15 +561,39 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
             }
             n.stopped[t] = true;
         }
+        Op::Again(t, u) => {
+            if s.offer[t] != Offer::Ended || s.again[t].is_some() || s.offer[u] != Offer::None {
+                return None;
+            }
+            n.again[t] = Some(u);
+            n.offer[u] = Offer::Started;
+            n.log.push((TalkKind::Started, u + 1));
+        }
+        Op::Sail(t) => {
+            if s.offer[t] != Offer::Started || s.stopped[t] {
+                return None;
+            }
+            n.offer[t] = Offer::Sailing;
+        }
         Op::End(t) => {
-            if s.offer[t] != Offer::Sailing && !(s.stopped[t] && s.offer[t] == Offer::Started) {
+            let ashore = s.offer[t] == Offer::Started && s.stopped[t];
+            if s.offer[t] != Offer::Sailing && !ashore {
                 return None;
             }
             n.offer[t] = Offer::Ended;
             n.log.push((TalkKind::Ended, t + 1));
         }
         Op::Dispatch(_) => return None,
-        Op::Crash => {}
+        // the next session opens in the configured mode
+        Op::Crash => {
+            n.mode = Mode::Pilot;
+            n.order += 1;
+            n.talking = s.talking.filter(|w| *w == Who::Other);
+        }
+        Op::OtherDies => {
+            s.talking.filter(|w| *w == Who::Other)?;
+            n.talking = None;
+        }
     }
     Some(n)
 }
@@ -312,7 +606,7 @@ fn env(name: &str, default: u64) -> u64 {
 fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
     let mut rng = Rng(env("MODEL_SEED", 0x7e5e_0d1a_1035).max(1));
     let steps = env("MODEL_STEPS", 1500) as usize;
-    let (mut taken, mut refused) = (0, 0);
+    let (mut taken, mut refused, mut by_order) = (0, 0, 0);
     for episode in 0..steps.div_ceil(STEPS_PER_EPISODE) {
         let dir = tempfile::tempdir().unwrap();
         let mut ship = Ship::new(&dir.path().join("ledger.db"));
@@ -321,25 +615,90 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
             reply: Vec::new(),
             offer: [Offer::None; TASKS],
             stopped: [false; TASKS],
+            again: [None; TASKS],
+            mode: Mode::Pilot,
+            order: 1,
+            since: [0; TASKS],
+            from: [None; TASKS],
+            giver: [None; TASKS],
+            talking: None,
+            started_by: [0; TASKS],
         };
+        ship.order(None, Mode::Pilot);
         for n in 0..STEPS_PER_EPISODE {
-            let t = rng.below(TASKS);
-            let i = rng.below(spec.reply.len() + 1);
-            let op = match rng.below(13) {
-                0 => Op::Say,
-                // half the time the one the spec takes, or replies would hardly ever start
-                1 => Op::ReplyStart(i),
-                2 => Op::ReplyStart(spec.waiting().unwrap_or(i)),
-                3 => Op::Propose(t),
-                4 => Op::ReplyEnd,
-                5 => Op::Start(t),
-                6 => Op::NotYet(t),
-                7 | 8 => Op::Sail(t),
-                9 => Op::End(t),
-                10 => Op::Dispatch(t),
-                11 => Op::Stop(t),
-                _ => Op::Crash,
+            let mut draw = || {
+                let t = rng.below(TASKS);
+                let i = rng.below(spec.reply.len() + 1);
+                // mostly this bridge answers, or little would be covered
+                let who = [Who::Bridge, Who::Bridge, Who::Bridge, Who::Other][rng.below(4)];
+                let op = match rng.below(30) {
+                    0 => Op::Say,
+                    // half the time the one the spec takes, or replies would hardly ever start
+                    1 => Op::ReplyStart(i, who),
+                    2 => Op::ReplyStart(spec.waiting().unwrap_or(i), who),
+                    3 => Op::Propose(t),
+                    4 => Op::ReplyEnd,
+                    5 if rng.below(2) == 0 => Op::Start(t),
+                    5 => Op::ReplyEnd,
+                    6 => Op::NotYet(t),
+                    7 | 8 => Op::Sail(t),
+                    9 => Op::End(t),
+                    10 => Op::Dispatch(t),
+                    11 => Op::Stop(t),
+                    12 => Op::Again(t, rng.below(TASKS)),
+                    13 => Op::SetMode(Mode::ALL[rng.below(4)]),
+                    // often one the order does not cover, though it was offered under it
+                    15 | 28 => {
+                        let near = |&t: &usize| {
+                            spec.offer[t] == Offer::Offered
+                                && spec.since[t] == spec.order
+                                && !spec.covered(t)
+                        };
+                        Op::StartByOrder((0..TASKS).find(near).unwrap_or(t), spec.order)
+                    }
+                    // mostly one the order covers, or hardly any would start by itself
+                    14 | 16 | 26 | 27 | 29 => {
+                        match (0..TASKS)
+                            .find(|&t| spec.offer[t] == Offer::Offered && spec.covered(t))
+                        {
+                            Some(t) => Op::StartByOrder(t, spec.order),
+                            // or the next thing that has to come before one is
+                            None if spec.mode != Mode::Yolo => Op::SetMode(Mode::Yolo),
+                            None if spec.open().is_none() => match spec.waiting() {
+                                Some(i) => Op::ReplyStart(i, who),
+                                None => Op::Say,
+                            },
+                            None if spec.talking.is_none() => Op::ReplyResume(who),
+                            None if spec.answering().is_none() => Op::Retry,
+                            None if spec.offer.contains(&Offer::Offered) => Op::ReplyEnd,
+                            None => Op::Propose(t),
+                        }
+                    }
+                    // An order over or not, of this session: only the process that recorded an order
+                    // holds it, and that process is gone after a crash.
+                    17 => {
+                        let opened = ship.orders.iter().position(|o| Some(*o) == ship.session);
+                        let first = opened.unwrap() + 1;
+                        Op::StartByOrder(t, first + rng.below(spec.order - first + 1))
+                    }
+                    // seldom, or few Tasks would be left to offer
+                    18 if rng.below(6) == 0 => Op::Order(t),
+                    18 => Op::Propose(t),
+                    19 if rng.below(3) == 0 => Op::ReplyStop,
+                    19 => Op::Propose(t),
+                    20 | 21 => Op::ReplyResume(who),
+                    22 => Op::AttemptFails,
+                    23 => Op::Retry,
+                    24 => Op::OtherDies,
+                    _ => Op::Crash,
+                };
+                (t, op)
             };
+            let (mut t, mut op) = draw();
+            // a second draw now and then, or most steps would be refusals once the work is over
+            if step(&spec, op).is_none() && n % 3 == 0 {
+                (t, op) = draw();
+            }
             let next = step(&spec, op);
             // An End the spec refuses for a started Task no crew took up: the ledger leaves a
             // status to whoever settles, so only the spec's own order is walked there.
@@ -355,11 +714,12 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
             if let Some(next) = next {
                 spec = next;
                 taken += 1;
+                by_order += usize::from(matches!(op, Op::StartByOrder(..)));
             } else {
                 refused += 1;
             }
             assert_eq!(
-                ship.state(),
+                ship.state(&spec),
                 spec,
                 "episode {episode} step {n}: after {op:?}"
             );
@@ -369,6 +729,52 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
         taken > steps / 4 && refused > steps / 4,
         "{taken} {refused}"
     );
+    assert!(by_order > steps / 500, "{by_order}");
+}
+
+#[test]
+fn a_standing_order_is_the_sovereigns_and_a_dispatch_under_it_ends_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let mut ship = Ship::new(&path);
+    ship.order(None, Mode::Yolo);
+    let order = ship.orders[0];
+    let new = |title: &str| NewTask {
+        title: title.into(),
+        serves: "world.md".into(),
+        status: TaskStatus::Proposed,
+        parent: None,
+        created_by: None,
+    };
+    let sent = |task| NewDispatch {
+        task,
+        autonomy: Autonomy::L2,
+        role: "crew".into(),
+        rule: "default".into(),
+        decision: DispatchDecision::Dispatched,
+        reason: "it is ready".into(),
+        gate: None,
+        standing: Some(order),
+    };
+    let first = ship.l.create_task(&new("first")).unwrap();
+    let second = ship.l.create_task(&new("second")).unwrap();
+    assert_eq!(ship.l.ready_tasks().unwrap(), [first, second]);
+    ship.l.record_dispatch(&sent(first)).unwrap();
+    assert_eq!(ship.l.ready_tasks().unwrap(), [second]);
+    assert_eq!(ship.l.dispatches(first).unwrap()[0].standing, Some(order));
+    ship.order(Some(Mode::Yolo), Mode::Auto);
+    assert!(ship.l.record_dispatch(&sent(second)).is_err());
+    assert_eq!(ship.l.task(second).unwrap().status, TaskStatus::Proposed);
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        "UPDATE mode_changes SET mode = 'yolo'",
+        "DELETE FROM mode_changes",
+        "INSERT INTO mode_changes (mode, who, how, newest_task, at)
+         VALUES ('yolo', 'theseus', 'it wanted to', 0, 'now')",
+    ] {
+        assert!(conn.execute_batch(sql).is_err(), "{sql}");
+    }
 }
 
 #[test]
@@ -392,11 +798,16 @@ fn a_conversation_is_append_only_and_keeps_what_a_message_was_about() {
         args_hash: "h".into(),
     };
     let petition = l
-        .park(asking, 1, "Sort them?", Some((&key, Grade::Park)))
+        .park(asking, 1, "Sort them?", Some((&key, Grade::Park)), &[])
         .unwrap();
-    let said = l.say(ship.talk, "Why now?", Some(petition)).unwrap();
+    let said = l
+        .say(ship.talk, "Why now?", Some(Ref::Petition(petition)))
+        .unwrap();
     assert_eq!(said.to_string(), "talk/1");
-    assert_eq!(l.talk(ship.talk).unwrap()[0].about, Some(petition));
+    assert_eq!(
+        l.talk(ship.talk).unwrap()[0].about,
+        Some(Ref::Petition(petition))
+    );
     // talking it over leaves it open
     assert_eq!(l.open_petitions().unwrap().len(), 1);
     assert!(l.say(ship.talk, "", None).is_err(), "nothing was said");
@@ -413,6 +824,85 @@ fn a_conversation_is_append_only_and_keeps_what_a_message_was_about() {
     }
 }
 
+/// One answer given by `who` under an order of the bridge, with an offer in it.
+fn offered(ship: &mut Ship, who: Who) -> TaskId {
+    ship.order(None, Mode::Yolo);
+    assert!(ship.perform(Op::Say));
+    assert!(ship.perform(Op::ReplyStart(0, who)));
+    assert!(ship.perform(Op::Propose(0)));
+    ship.tasks[0].unwrap()
+}
+
+#[test]
+fn an_answer_between_two_attempts_is_not_over_and_its_offer_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let begin = |name: &str| {
+        let mut ship = Ship::new(&dir.path().join(name));
+        let task = offered(&mut ship, Who::Bridge);
+        assert!(ship.perform(Op::AttemptFails));
+        let order = ship.orders[0];
+        assert_eq!(ship.l.covered_offers(order).unwrap(), []);
+        let refused = ship.l.start_by_order(task, order).unwrap_err().to_string();
+        assert!(refused.contains("is not over"), "{refused}");
+        // nor is the next message taken up before it
+        assert!(ship.perform(Op::Say));
+        assert!(!ship.perform(Op::ReplyStart(1, Who::Bridge)));
+        (ship, task, order)
+    };
+    // the retry answers
+    let (mut ship, task, order) = begin("answers");
+    assert!(ship.perform(Op::Retry));
+    assert_eq!(ship.l.covered_offers(order).unwrap(), [], "at it again");
+    ship.end(ship.replies[0], "stop").unwrap();
+    assert_eq!(ship.l.covered_offers(order).unwrap(), [task]);
+    ship.l.start_by_order(task, order).unwrap();
+    // the retry fails too, and no model is left
+    let (mut ship, task, order) = begin("exhausted");
+    assert!(ship.perform(Op::Retry));
+    ship.end(ship.replies[0], "error").unwrap();
+    assert_eq!(ship.l.covered_offers(order).unwrap(), [task]);
+    assert!(ship.perform(Op::ReplyStart(1, Who::Bridge)));
+    // the process died there: only the sovereign starts it, and they can
+    let (ship, task, order) = begin("died");
+    drop(ship);
+    let l = Ledger::open(&dir.path().join("died")).unwrap();
+    assert!(l.start_by_order(task, order).is_err());
+    l.decide_offer(task, true).unwrap();
+    assert_eq!(l.started(task).unwrap().unwrap().standing, None);
+}
+
+#[test]
+fn a_standing_order_covers_only_what_its_own_bridge_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ship = Ship::new(&dir.path().join("ledger.db"));
+    let theirs = offered(&mut ship, Who::Other);
+    let yolo = ship.orders[0];
+    // whoever it was dies, and the bridge gives the rest of that answer
+    assert!(ship.perform(Op::OtherDies) && ship.perform(Op::ReplyResume(Who::Bridge)));
+    assert!(ship.perform(Op::Propose(1)) && ship.perform(Op::ReplyEnd));
+    let ours = ship.tasks[1].unwrap();
+    assert_eq!(ship.l.covered_offers(yolo).unwrap(), [ours]);
+    let refused = ship.l.start_by_order(theirs, yolo).unwrap_err().to_string();
+    assert!(refused.contains("not offered by an answer of"), "{refused}");
+    // another bridge in yolo beside it covers neither, and an order of no bridge nothing at all
+    ship.order(None, Mode::Yolo);
+    let beside = ship.orders[1];
+    let nobodys = NewModeChange {
+        session: None,
+        was: None,
+        mode: Mode::Yolo,
+        how: "Shift+Tab".into(),
+        at: "2026-12-25T00:00:00.000Z".into(),
+    };
+    let nobodys = ship.l.record_mode(&nobodys).unwrap();
+    for order in [beside, nobodys] {
+        assert_eq!(ship.l.covered_offers(order).unwrap(), []);
+        assert!(ship.l.start_by_order(ours, order).is_err());
+    }
+    ship.l.start_by_order(ours, yolo).unwrap();
+    ship.l.decide_offer(theirs, true).unwrap();
+}
+
 #[test]
 fn a_retry_answers_the_message_its_first_run_took_up() {
     let dir = tempfile::tempdir().unwrap();
@@ -422,7 +912,7 @@ fn a_retry_answers_the_message_its_first_run_took_up() {
     let first = l
         .create_reply(said, &run(ship.talk), &Attempt::default())
         .unwrap();
-    ship.end(first).unwrap();
+    ship.end(first, "stop").unwrap();
     let retry = Attempt {
         chain: Vec::new(),
         retry_of: Some(first),

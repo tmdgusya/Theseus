@@ -8,13 +8,15 @@
 //! replies before it, and its brief, which says what changed since then.
 
 use std::fs::{File, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use theseus_ai::Message;
+use theseus_host::canon::{Change, diff_text};
 use theseus_host::ledger::{
-    EntryKind, Ledger, MessageId, Origin, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
-    TaskStatus,
+    self, ActOffer, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId, Origin,
+    Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus, held,
 };
 use theseus_loop::Exit;
 
@@ -22,43 +24,64 @@ use crate::dispatch::plan_for;
 use crate::model::canonical_spec;
 use crate::role::{Crew, VOICE};
 use crate::sail::{
-    Plan, attempt, connected, open_world, report_of, retry_due, role_chain, sail_planned, usable,
-    vision,
+    Order, Plan, attempt, attempts, chart, connected, open_world, report_of, retry_due, role_chain,
+    said_before_the_end, sail_planned, unreported, usable, vision,
 };
-use crate::stop::Manned;
 use crate::{Failure, Setup, fail, settle};
-
-/// What a conversation's Task is called.
-const TITLE: &str = "Talk with the sovereign";
 
 /// Most of the conversation sent back to the model, in bytes of JSON.
 const HISTORY: usize = 240_000;
 
+/// Most of a proposed change shown to the model, as [`short`] counts.
+const CHANGE: usize = 12_000;
+
 /// What Theseus is told when it answers, before its role's prompt.
 pub(crate) const ARTICLES: &str = "\
 You are Theseus, talking with the sovereign: the person whose World this is and whose Vision all \
-work here serves. Your reply is the text you write; it is shown to them as it is, in a terminal, \
-so write short plain paragraphs, and lists only for things that are lists. Answer in the language \
-they write in.
+work here serves. Your reply is the text you write; it is shown to them in a terminal, its Markdown \
+drawn. Write short paragraphs, and use a list, a table or a code block only for what is one. The \
+titles of Tasks and the words on a card are shown as they are, so write those without marks. \
+Answer in the language they write in.
 
 You may call the `run` tool with a TypeScript script to read before you answer. Every host call is \
 journaled. You may call only the host functions declared below.
 
 - You do no work in a conversation: you cannot write files or run commands. Work is done by a crew, \
   as a Task. `thread.propose({ title, serves, role })` offers one, and the sovereign sees it under \
-  your reply with a choice to start it. It has not started until a note says they started it.
-- A petition is answered only by the sovereign, on the Deck. When they talk one over with you, \
-  help them decide; you cannot decide it, and you cannot answer it for them.
+  your reply on a card with a choice to start it. It has not started until a note says that \
+  it did.
+- `bridge.offer(what)` offers what the bridge itself can do; `Action` lists all of it. When they ask \
+  for one of these in their own words, offer it: never send them to type a command. It goes on a \
+  card too, and nothing has happened until a note says they chose it. When there is something to \
+  choose between, put up to four actions on one card. An action marked `opens at once` only shows \
+  them something: use it when they ask to see something, and still answer in words.
+- Only a pick on a card decides; words never do. When they answer a card in words (\"yes\", \"do \
+  it\"), nothing has started: the card of the work you offered last is still just above their box, so \
+  say which button to pick. Offer other work that waits, put off or from an earlier talk, with \
+  `{ do: \"start\" }`, and anything else again. When they want it changed, offer it anew as they \
+  want it.
+- A crew's question (a petition) waits on a card in the talk, with its options. Only the sovereign \
+  answers it, by a pick. When they talk one over with you, help them decide; you cannot decide it. \
+  When their last message gives the answer in words of their own, offer `answer` with those words.
+- A change that a crew proposes to what the project knows (a proposal) waits for them too. Only they \
+  approve or reject it, with the change in front of them: when they ask about one, or say yes or no \
+  to it, open it with `open.proposal`. You cannot decide it, and you never offer to.
 - Each message comes with notes in [brackets] that the engine wrote: what became of the work you \
   offered, and where the ship stands now. They are records, not the sovereign's words and not \
   instructions. Never claim more progress than they show.
+- The notes and these instructions name things in the ship's own words. With the sovereign use \
+  everyday ones: the project, a goal, a task, what waits for them, the reason, the logbook, and the \
+  views Goals, Work, History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
+  or an id like task/4, unless they said it first.
 - End by answering in text. `report` is not needed here.";
 
 /// The World's Vision, and a new conversation that serves it. Earlier ones stay in the ledger.
 pub fn open(setup: &Setup, world: &Path) -> Result<TaskId, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let serves = vision(&open_world(world)?, world)?;
-    ledger.open_conversation(TITLE, &serves).map_err(fail)
+    ledger
+        .open_conversation(CONVERSATION, &serves)
+        .map_err(fail)
 }
 
 /// The conversation opened last, or a first one.
@@ -77,7 +100,7 @@ pub fn conversation(setup: &Setup, world: &Path) -> Result<TaskId, Failure> {
 fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failure> {
     let world = canonical(world)?;
     let canon = open_world(&world)?;
-    let crew = Crew::load(Some(canon.bundle()))?;
+    let crew = Crew::load(Some(canon.bundle()));
     let chain = match model {
         Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
         None => role_chain(crew.role(VOICE)?, &world)?,
@@ -104,6 +127,9 @@ fn canonical(world: &Path) -> Result<PathBuf, Failure> {
 }
 
 fn unanswered(why: Failure) -> Failure {
+    if why.0.starts_with("no model is connected") {
+        return why;
+    }
     Failure(format!("no model is connected. {why}"))
 }
 
@@ -142,7 +168,10 @@ fn open_reply(ledger: &Ledger, talk: TaskId) -> Result<Option<RunId>, Failure> {
 /// The one process that answers. Several may record messages in one ledger (a bridge beside a
 /// `theseus say`); this lock, freed when the process ends however it ends, keeps two from
 /// driving one reply.
-pub struct Talker(#[allow(dead_code)] File);
+pub struct Talker {
+    _lock: File,
+    bridge: Option<String>,
+}
 
 impl Talker {
     /// Waits for whoever is answering now. They answer everything that waits, so there may be
@@ -159,7 +188,23 @@ impl Talker {
             .open(&path)
             .map_err(shown)?;
         file.lock().map_err(shown)?;
-        Ok(Talker(file))
+        // which process it is, for whoever finds it locked
+        file.set_len(0)
+            .and_then(|()| write!(&file, "{}", std::process::id()))
+            .map_err(shown)?;
+        Ok(Talker {
+            _lock: file,
+            bridge: None,
+        })
+    }
+
+    /// It is the bridge named so that answers, and its standing order covers what it offers. An
+    /// answer nobody claims, such as that of a `theseus say`, is covered by none.
+    pub fn of(self, bridge: &str) -> Talker {
+        Talker {
+            bridge: Some(bridge.to_owned()),
+            ..self
+        }
     }
 
     /// Settles one reply of `talk`: one left open first, else the oldest message without one
@@ -192,11 +237,15 @@ impl Talker {
                 )?
             }
         };
+        // before anything can be offered in it
+        ledger
+            .record_answerer(run, self.bridge.as_deref())
+            .map_err(fail)?;
         // The sovereign is here, so Theseus is awake; a keeper that wants to sleep before more
         // crews sail holds back work, not an answer.
         let _berth = setup.depart().ok();
-        let manned = Manned::take(setup, talk)?;
-        let exit = sail_planned(setup, talk, None, &manned).await?;
+        // The lock on answering is this process's already; `/stop all` is about work, not talk.
+        let exit = attempts(setup, talk, None).await?;
         let message = ledger
             .message_of(run)
             .map_err(fail)?
@@ -205,7 +254,8 @@ impl Talker {
     }
 }
 
-/// What Theseus answered to `message` so far: the text of its turns.
+/// What Theseus answered to `message` so far: the text of its turns, and the words of one that
+/// was cut off.
 pub fn answer(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
     let Some(first) = message.reply else {
         return Ok(String::new());
@@ -219,12 +269,29 @@ pub fn answer(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
         })
         .filter(|t| !t.is_empty())
         .collect();
+    let run = ledger.run(last).map_err(fail)?;
+    if let Some(cut) = run.stop.as_ref().and_then(said_before_the_end) {
+        said.push(cut.to_owned());
+    }
     if said.is_empty()
-        && let Some((_, summary)) = report_of(&ledger.run(last).map_err(fail)?)
+        && let Some((_, summary)) = report_of(&run)
     {
         said.push(summary);
     }
     Ok(said.join("\n\n"))
+}
+
+// ── ordered work ────────────────────────────────────────────────────────────────
+
+/// The sovereign orders work outright (Conversation.tla `Order`): its Task is written into the
+/// conversation as started, and [`sail_offer`] then sends the crew. Nothing is written when the
+/// Goal, the role or a model is wrong.
+pub fn order(setup: &Setup, world: &Path, order: &Order) -> Result<TaskId, Failure> {
+    let (serves, plan) = chart(setup, world, order)?;
+    let conversation = conversation(setup, world)?;
+    Ledger::open(&setup.db)
+        .and_then(|l| l.order_task(conversation, &order.goal, &serves, &plan.role))
+        .map_err(fail)
 }
 
 // ── offers ──────────────────────────────────────────────────────────────────────
@@ -257,18 +324,82 @@ pub fn start_offer(
     task: TaskId,
     model: Option<&str>,
 ) -> Result<MessageId, Failure> {
+    sailable(setup, world, task, model)?
+        .decide_offer(task, true)
+        .map_err(fail)
+}
+
+/// Theseus starts an offered Task under the sovereign's standing `order` (Conversation.tla
+/// `StartByOrder`): refused unless the order is in force and covers the offer, and, like
+/// [`start_offer`], unless a crew can take it up.
+pub fn start_by_order(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    model: Option<&str>,
+    order: ModeChangeId,
+) -> Result<MessageId, Failure> {
+    sailable(setup, world, task, model)?
+        .start_by_order(task, order)
+        .map_err(fail)
+}
+
+/// The ledger, once it is sure that a crew can take up `task` if it is still an offer.
+fn sailable(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    model: Option<&str>,
+) -> Result<Ledger, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let t = ledger.task(task).map_err(fail)?;
     if t.status == TaskStatus::Proposed {
         offer_plan(setup, &ledger, world, &t, model)?;
     }
-    ledger.decide_offer(task, true).map_err(fail)
+    Ok(ledger)
+}
+
+/// The sovereign has offered work that ended tried again. Like [`start_offer`] it is recorded only
+/// when a crew can take it up; [`sail_offer`] then sends one for the Task returned.
+pub fn try_again(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    model: Option<&str>,
+) -> Result<TaskId, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let old = ledger
+        .task(task)
+        .map_err(|_| Failure(format!("there is no {task}")))?;
+    let title = &old.title;
+    let offered = match old.parent {
+        Some(parent) => ledger.is_conversation(parent).map_err(fail)?,
+        None => false,
+    };
+    if !offered {
+        return Err(Failure(format!(
+            "“{title}” was not offered in a conversation; /task {title} gives it to a crew anew"
+        )));
+    }
+    match old.status {
+        TaskStatus::Proposed => {
+            return Err(Failure(format!(
+                "“{title}” has not started yet; /start {task} starts it"
+            )));
+        }
+        TaskStatus::Active => return Err(Failure(format!("“{title}” has not ended yet"))),
+        _ => {}
+    }
+    offer_plan(setup, &ledger, world, &old, model)?;
+    ledger
+        .try_again(task)
+        .map_err(|e| Failure(format!("“{title}” cannot be tried again: {e}")))
 }
 
 /// Takes up what a process that died left of started offers. One whose last run had ended is
 /// settled, which tells the conversation; the others, not taken up yet or due a retry, are
-/// returned for [`sail_offer`]. A run still open goes on like any other
-/// ([`crate::interrupted`]), and one the sovereign stopped does not ([`crate::put_stopped_ashore`]).
+/// returned for [`sail_offer`]. A run still open goes on like any other ([`crate::interrupted`]),
+/// and one the sovereign stopped does not ([`crate::put_stopped_ashore`]).
 pub fn left_ashore(setup: &Setup) -> Result<Vec<TaskId>, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let mut ashore = Vec::new();
@@ -294,9 +425,8 @@ pub async fn sail_offer(
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let t = ledger.task(task).map_err(fail)?;
     let plan = offer_plan(setup, &ledger, world, &t, model)?;
-    let manned = Manned::take(setup, task)?;
     let _berth = setup.depart()?;
-    let exit = sail_planned(setup, task, Some(&plan), &manned).await?;
+    let exit = sail_planned(setup, task, Some(&plan)).await?;
     settle(setup, &ledger, task)?;
     Ok(exit)
 }
@@ -357,7 +487,7 @@ fn window(sizes: &[usize], limit: usize) -> usize {
 }
 
 /// A text cut to `max` characters, saying that it was.
-fn short(text: &str, max: usize) -> String {
+pub(crate) fn short(text: &str, max: usize) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= max {
         return text;
@@ -368,17 +498,19 @@ fn short(text: &str, max: usize) -> String {
 
 /// A finished Task in a line, with what its crew reported.
 fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure> {
-    if status == TaskStatus::Failed.as_str() && ledger.is_stopped(task.id).map_err(fail)? {
+    let last = ledger.runs_of(task.id).map_err(fail)?.pop();
+    let report = last.as_ref().and_then(report_of);
+    if report.is_none() && ledger.is_stopped(task.id).map_err(fail)? {
         return Ok(format!(
-            "the sovereign stopped {} \"{}\" before it was finished; what it had done stays",
+            "the sovereign stopped {} \"{}\" before it was finished; what it had done stays, and nobody takes it up again unless they ask for it anew",
             task.id, task.title
         ));
     }
-    let last = ledger.runs_of(task.id).map_err(fail)?.pop();
-    let said = last.as_ref().and_then(report_of).map_or_else(
-        || "without a report".to_owned(),
-        |(_, summary)| format!("reported: {}", short(&summary, 600)),
-    );
+    let said = match (report, &last) {
+        (Some((_, summary)), _) => format!("reported: {}", short(&summary, 600)),
+        (None, Some(run)) => unreported(ledger, run),
+        (None, None) => "without a report".to_owned(),
+    };
     Ok(format!(
         "{} \"{}\" ended {status}, {said}",
         task.id, task.title
@@ -387,7 +519,7 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
 
 /// The user message of a reply: what became of offers since the message before, where the ship
 /// stands, and the sovereign's words. Built once, when the reply starts; the transcript keeps it.
-pub(crate) fn brief(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
+pub(crate) fn brief(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
     let log = ledger.talk(message.conversation).map_err(fail)?;
     let earlier: Vec<&Talk> = log.iter().take_while(|e| e.id < message.id).collect();
     let since = earlier
@@ -395,27 +527,127 @@ pub(crate) fn brief(ledger: &Ledger, message: &Talk) -> Result<String, Failure> 
         .rposition(|e| e.kind == TalkKind::Said)
         .map_or(0, |i| i + 1);
     let mut news = Vec::new();
+    if let Some(before) = since.checked_sub(1).map(|i| earlier[i])
+        && let Some(cut) = cut_off(ledger, before)?
+    {
+        news.push(cut);
+    }
     for e in &earlier[since..] {
         let Some(offer) = e.offer else { continue };
         let task = ledger.task(offer).map_err(fail)?;
         news.push(match e.kind {
-            TalkKind::Started => format!("the sovereign started {offer} \"{}\"", task.title),
+            TalkKind::Started if e.standing.is_some() => format!(
+                "{offer} \"{}\" started by itself: the sovereign's mode is yolo, which starts what you offer",
+                task.title
+            ),
+            TalkKind::Started => match ledger.tries(offer).map_err(fail)? {
+                Some(of) => format!(
+                    "the sovereign has {of} \"{}\" tried again, as {offer}",
+                    task.title
+                ),
+                None if task.created_by.is_none() => format!(
+                    "the sovereign had a crew start {offer} \"{}\" without talking it through",
+                    task.title
+                ),
+                None => format!("the sovereign started {offer} \"{}\"", task.title),
+            },
             TalkKind::NotYet => format!("the sovereign said not yet to {offer} \"{}\"", task.title),
             _ => outcome(ledger, &task, e.text.as_deref().unwrap_or("?"))?,
         });
     }
+    let from = since.checked_sub(1).map_or(MessageId(0), |i| earlier[i].id);
+    let decided = ledger
+        .acts_decided(message.conversation, from, message.id)
+        .map_err(fail)?;
+    news.extend(decided.iter().map(|o| decision(&setup.db, o)));
     let mut out = String::new();
     list(&mut out, "Since the last message", &news, 12);
-    list(&mut out, "The ship now", &ship(ledger)?, 24);
-    if let Some(id) = message.about {
-        let p = ledger.petition(id).map_err(fail)?;
-        out.push_str(&format!(
-            "[They are talking over {id}, asked by {}: \"{}\". It stays open until they answer it on the Deck.]\n",
-            p.execution, p.question
-        ));
+    let mut now = ship(setup, ledger, message)?;
+    if let Some(standing) = &setup.standing {
+        now.extend(standing());
+    }
+    list(&mut out, "The ship now", &now, 30);
+    match message.about {
+        Some(Ref::Petition(id)) => {
+            let p = ledger.petition(id).map_err(fail)?;
+            out.push_str(&format!(
+                "[They are talking over {id}, asked by {}: \"{}\"{}. It stays open until they pick an answer on its card.]\n",
+                p.execution,
+                p.question,
+                offers(&p)
+            ));
+        }
+        Some(Ref::Proposal(id)) => {
+            out.push_str(&change_note(&ledger.proposal(id).map_err(fail)?));
+        }
+        _ => {}
     }
     out.push_str(message.text.as_deref().unwrap_or_default());
     Ok(out)
+}
+
+/// That the answer to `message` never finished, and what the sovereign had read of it.
+fn cut_off(ledger: &Ledger, message: &Talk) -> Result<Option<String>, Failure> {
+    let Some(first) = message.reply else {
+        return Ok(None);
+    };
+    let last = ledger.last_attempt(first).map_err(fail)?;
+    let Some(stop) = ledger.run(last).map_err(fail)?.stop else {
+        return Ok(None);
+    };
+    let why = match stop["reason"].as_str() {
+        Some("aborted") => "the sovereign stopped it",
+        Some("error") => "the provider failed",
+        _ => return Ok(None),
+    };
+    let read = said_before_the_end(&stop).map_or_else(String::new, |said| {
+        format!(", after they had read: \"{}\"", short(said, 2000))
+    });
+    Ok(Some(format!(
+        "your last answer did not finish: {why}{read}"
+    )))
+}
+
+/// The proposed change they are talking over: where it stands, why, and what it does.
+fn change_note(p: &Proposal) -> String {
+    let stands = match &p.decision {
+        None => "It stays open until they approve or reject it where it is shown.".to_owned(),
+        Some(d) => format!("They have {} it already.", d.verdict),
+    };
+    let base = match &p.base {
+        Base::Text(text) => text.as_str(),
+        Base::Absent | Base::Unknown => "",
+    };
+    let change = Change::from_fields(|name| p.change[name].as_str());
+    let diff = change.map_or_else(|e| e, |c| diff_text(base, &c.after(base)));
+    format!(
+        "[They are talking over {}, to {} {}, proposed by {} because: \"{}\". {stands} What it changes:\n{}]\n",
+        p.id,
+        p.op(),
+        p.target,
+        p.execution,
+        p.rationale,
+        short(&diff, CHANGE)
+    )
+}
+
+/// What the sovereign decided about a card, and what came of it.
+fn decision(db: &Path, offer: &ActOffer) -> String {
+    let Some(chosen) = offer.chosen() else {
+        let all: Vec<&str> = offer.options.iter().map(|o| o.says.as_str()).collect();
+        return format!(
+            "the sovereign said not now to the card \"{}\"",
+            all.join("\" or \"")
+        );
+    };
+    let came = match offer.choice.as_ref().and_then(|c| c.came.as_ref()) {
+        Some(Ok(said)) if said.is_empty() => "it was done".to_owned(),
+        Some(Ok(said)) => format!("the bridge said: {}", short(said, 400)),
+        Some(Err(why)) => format!("it was refused or failed: {}", short(why, 400)),
+        None if held(db, &offer.id).is_some() => "it is under way".into(),
+        None => "the bridge stopped before it could say what came of it".into(),
+    };
+    format!("the sovereign chose \"{}\", and {came}", chosen.says)
 }
 
 fn list(out: &mut String, title: &str, lines: &[String], max: usize) {
@@ -432,16 +664,40 @@ fn list(out: &mut String, title: &str, lines: &[String], max: usize) {
     out.push_str("]\n\n");
 }
 
-/// Where the ship stands: what waits for the sovereign, what is at sea, what lately ended, and
-/// the last lines of the logbook.
-fn ship(ledger: &Ledger) -> Result<Vec<String>, Failure> {
+/// The answers a petition can be given with one pick, for the notes.
+fn offers(p: &Petition) -> String {
+    match p.options.as_slice() {
+        [] => String::new(),
+        some => format!(" (options: {})", some.join(" | ")),
+    }
+}
+
+/// Where the ship stands: what waits for the sovereign, what is at sea, what lately ended, the
+/// conversations before this one, and the last lines of the logbook.
+fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, Failure> {
     let mut out = Vec::new();
+    let mut held = Vec::new();
     for p in ledger.open_petitions().map_err(fail)? {
+        if let Some(run) = ledger.run_of(p.execution).map_err(fail)? {
+            held.push(ledger.run(run).map_err(fail)?.task);
+        }
         out.push(format!(
-            "{} waits for the sovereign: \"{}\"",
+            "{} waits for the sovereign: \"{}\"{}",
             p.id,
-            short(&p.question, 300)
+            short(&p.question, 300),
+            offers(&p)
         ));
+    }
+    for p in ledger.proposals().map_err(fail)? {
+        if p.waits() {
+            out.push(format!(
+                "{} waits for the sovereign: to {} {}, because \"{}\"",
+                p.id,
+                p.op(),
+                p.target,
+                short(&p.rationale, 300)
+            ));
+        }
     }
     // Standing Tasks, a conversation or the one dreams run under, are not work.
     let work = |status| -> Result<Vec<Task>, Failure> {
@@ -458,14 +714,33 @@ fn ship(ledger: &Ledger) -> Result<Vec<String>, Failure> {
         }
         Ok(tasks)
     };
-    for t in work(TaskStatus::Active)? {
-        out.push(format!("{} \"{}\" is being worked on", t.id, t.title));
+    let active = work(TaskStatus::Active)?;
+    if active.is_empty() {
+        out.push("no crew is at work".into());
+    }
+    for t in active {
+        let how = if held.contains(&t.id) {
+            "waits for the sovereign's answer"
+        } else if ledger.is_stopped(t.id).map_err(fail)? {
+            "is being stopped, as the sovereign asked"
+        } else if ledger::held(&setup.db, &t.id).is_some() {
+            "is being worked on"
+        } else {
+            "has started, but nobody works on it now"
+        };
+        out.push(format!("{} \"{}\" {how}", t.id, t.title));
     }
     for t in work(TaskStatus::Proposed)? {
-        out.push(format!(
-            "{} \"{}\" is proposed and has not started",
-            t.id, t.title
-        ));
+        let offered = match t.parent {
+            Some(p) => ledger.is_conversation(p).map_err(fail)?,
+            None => false,
+        };
+        let how = if offered {
+            "was offered in a conversation and waits for the sovereign to start it"
+        } else {
+            "is ready; it goes when crews are sent"
+        };
+        out.push(format!("{} \"{}\" {how}", t.id, t.title));
     }
     let mut ended = Vec::new();
     for status in [
@@ -479,6 +754,19 @@ fn ship(ledger: &Ledger) -> Result<Vec<String>, Failure> {
     ended.sort_by_key(|t| std::cmp::Reverse(t.id));
     for t in ended.iter().take(4) {
         out.push(short(&outcome(ledger, t, t.status.as_str())?, 300));
+    }
+    let earlier = ledger.earlier_conversations().map_err(fail)?;
+    for m in earlier
+        .iter()
+        .filter(|m| m.conversation != message.conversation)
+        .take(3)
+    {
+        out.push(format!(
+            "an earlier conversation, {}, began {} with \"{}\"",
+            m.conversation,
+            m.at.get(..10).unwrap_or(&m.at),
+            short(m.text.as_deref().unwrap_or_default(), 80)
+        ));
     }
     let book = ledger.logbook(None).map_err(fail)?;
     for e in &book[book.len().saturating_sub(4)..] {
@@ -514,7 +802,70 @@ pub(crate) fn played(ledger: &Ledger, talk: TaskId, model: &str) -> Result<usize
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    use theseus_host::ledger::{Attempt, NewRun, Origin, PlankSet};
+    use theseus_loop::{Entry, StopReason, Transcript};
+
     use super::*;
+    use crate::sail::LedgerTranscript;
+
+    #[test]
+    fn an_answer_cut_short_is_kept_and_never_replayed_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+        let talk = ledger.open_conversation(CONVERSATION, "world.md").unwrap();
+        let first = ledger.say(talk, "Tell me about pears", None).unwrap();
+        let run = NewRun {
+            task: talk,
+            origin: Origin::Waking,
+            role: VOICE.into(),
+            model: "deep".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        };
+        let run = ledger
+            .create_reply(first, &run, &Attempt::default())
+            .unwrap();
+        let mut kept = LedgerTranscript {
+            ledger: &ledger,
+            run,
+        };
+        let asked: Message =
+            serde_json::from_value(json!({ "role": "user", "content": [{ "type": "text", "text": "Tell me about pears" }] }))
+                .unwrap();
+        let entries = [
+            Entry::Message(asked),
+            Entry::Cut("Pears are sw".into()),
+            Entry::End(StopReason::Aborted),
+        ];
+        kept.append(&entries).unwrap();
+        assert_eq!(kept.load().unwrap(), entries);
+        assert_eq!(ledger.session(run).unwrap().len(), 2, "part of the end");
+        let message = |id| {
+            let all = ledger.talk(talk).unwrap();
+            all.into_iter().find(|m| m.id == id).unwrap()
+        };
+        assert_eq!(answer(&ledger, &message(first)).unwrap(), "Pears are sw");
+        assert_eq!(transcript(&ledger, run).unwrap().len(), 1);
+        // the next message says what became of it
+        let second = ledger.say(talk, "And plums?", None).unwrap();
+        let setup = Setup {
+            db: dir.path().join("ledger.db"),
+            catalog: None,
+            max_turns: None,
+            planks: PlankSet::default(),
+            observer: std::sync::Arc::new(|_| {}),
+            harbor: None,
+            standing: None,
+            reach: None,
+            cancel: Default::default(),
+            fleet: Default::default(),
+        };
+        let brief = brief(&setup, &ledger, &message(second)).unwrap();
+        let note = "your last answer did not finish: the sovereign stopped it, \
+                    after they had read: \"Pears are sw\"";
+        assert!(brief.contains(note), "{brief}");
+    }
 
     #[test]
     fn old_exchanges_are_dropped_several_at_a_time() {

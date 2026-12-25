@@ -3,18 +3,22 @@
 //! `PRAGMA data_version`. Tables a ledger may not have yet (the v2 thread: tasks, runs) read as
 //! empty.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Ref, RunId, Seq, Spend, SpendOf,
-    Status, TaskId, TaskStatus, Tokens,
+    ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Proposal, Ref, RunId, Seq,
+    Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
 };
 
+use crate::RECORDS;
+use crate::questions::{self, Asked};
+use crate::table::{Keyed, Table};
 use crate::talk::{self, Conversation};
+use crate::when;
 
 /// What a logbook entry cites. The ledger writes [`Ref`]s; anything else is shown as written and
 /// leads nowhere.
@@ -79,8 +83,9 @@ impl Entry {
     pub fn day(&self) -> &str {
         self.at.get(..10).unwrap_or(&self.at)
     }
-    pub fn time(&self) -> &str {
-        self.at.get(11..16).unwrap_or("??:??")
+    /// `HH:MM` on the operator's clock.
+    pub fn time(&self) -> String {
+        when::clock(&self.at)
     }
 }
 
@@ -102,6 +107,10 @@ pub struct Exec {
 }
 
 impl Exec {
+    /// The dispatcher's question whether a Task may start.
+    pub(crate) fn is_gate(&self) -> bool {
+        self.role == "dispatcher"
+    }
     /// Why a failed execution failed, in a few words: the error, or the report's summary.
     pub fn cause(&self) -> Option<String> {
         let o = self.outcome.as_ref()?;
@@ -161,19 +170,23 @@ pub struct Task {
     pub serves: String,
     pub status: TaskStatus,
     pub parent: Option<TaskId>,
+    pub created_at: String,
     /// The sovereign stopped it. Its status follows once its crew is back.
     pub stopped: bool,
-    /// A conversation: it stands, and is no work.
-    pub talk: bool,
 }
 
 impl Task {
+    /// It ended undone because the sovereign stopped it.
+    pub fn was_stopped(&self) -> bool {
+        self.stopped && matches!(self.status, TaskStatus::Failed | TaskStatus::Blocked)
+    }
+
     /// Where it stands, in a word.
     pub fn stands(&self) -> &'static str {
-        match (self.stopped, self.status) {
-            (true, TaskStatus::Active) => "stopping",
-            (true, TaskStatus::Failed) => "stopped",
-            (_, status) => status.as_str(),
+        match self.status {
+            TaskStatus::Active if self.stopped => "stopping",
+            _ if self.was_stopped() => "stopped",
+            status => status.as_str(),
         }
     }
 }
@@ -206,37 +219,89 @@ pub struct Call {
     pub result: Option<Value>,
 }
 
+/// A crew's try at a Task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Try {
+    pub id: RunId,
+    pub task: TaskId,
+    pub role: String,
+    pub started_at: String,
+    pub started: Option<i64>,
+    pub ended_at: Option<String>,
+    /// What it reported at its end, or what ended it.
+    pub said: Option<String>,
+}
+
 /// Everything the views show from the ledger, read in one pass.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
     /// Newest first, at most [`EXEC_LIMIT`].
     pub execs: Vec<Exec>,
+    /// Those by which the bridge wrote down a decision of the sovereign: the log shows what they
+    /// wrote, and they are no work.
+    pub records: BTreeSet<ExecutionId>,
+    /// Work that was started and that no crew has taken up yet.
+    pub unbegun: BTreeSet<TaskId>,
     /// Every petition, oldest first.
-    pub petitions: Vec<Petition>,
+    pub petitions: Table<Petition>,
+    /// Those that wait for an answer, oldest first, and the Tasks they are about.
+    pub open: Vec<PetitionId>,
+    pub asking: BTreeSet<TaskId>,
+    /// What else is known about each: its options, the work it is about.
+    pub asked: BTreeMap<PetitionId, Asked>,
     /// Every logbook entry, in the order written.
     pub log: Vec<Entry>,
-    pub tasks: Vec<Task>,
+    pub tasks: Table<Task>,
+    /// The Tasks that are conversations: what they offered hangs under what it serves.
+    pub talks: BTreeSet<TaskId>,
     /// The Task each execution of a run served, by execution.
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
+    /// The runs of the waking crew, newest first, at most [`EXEC_LIMIT`].
+    pub runs: Vec<Try>,
+    /// The run each execution belongs to, by execution.
+    pub exec_run: BTreeMap<ExecutionId, RunId>,
+    /// The changes to the World that wait for the sovereign, oldest first.
+    pub proposals: Vec<Proposal>,
+    /// Work begun whose last run has not ended, and work sent out whose crew never began.
+    pub open_runs: BTreeSet<TaskId>,
+    /// Work whose own run has ended while Tasks it was split into have not.
+    pub split: BTreeSet<TaskId>,
     /// The conversation opened last.
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
     pub today: Option<Today>,
+    /// When Theseus slept: from, and until, `None` while it still does.
+    pub nights: Vec<(String, Option<String>)>,
+}
+
+impl Keyed for Task {
+    type Id = TaskId;
+    fn id(&self) -> TaskId {
+        self.id
+    }
+}
+
+impl Keyed for Petition {
+    type Id = PetitionId;
+    fn id(&self) -> PetitionId {
+        self.id
+    }
 }
 
 impl Snapshot {
     pub fn open_petitions(&self) -> impl Iterator<Item = &Petition> {
-        self.petitions.iter().filter(|p| p.open)
+        self.open.iter().filter_map(|id| self.petitions.get(*id))
+    }
+    /// How many things wait for the sovereign: questions, and changes to the World.
+    pub fn needs_you(&self) -> usize {
+        self.open.len() + self.proposals.len()
     }
     pub fn task(&self, id: TaskId) -> Option<&Task> {
-        self.tasks.iter().find(|t| t.id == id)
+        self.tasks.get(id)
     }
-    /// The Task `exec` works for, while it can be stopped.
-    pub fn stoppable(&self, exec: ExecutionId) -> Option<TaskId> {
-        let e = self.execs.iter().find(|e| e.id == exec)?;
-        let t = self.task(*self.exec_task.get(&exec)?)?;
-        let at_work = t.status == TaskStatus::Active && !t.stopped && !t.talk;
-        (at_work && e.origin == Origin::Waking).then_some(t.id)
+    /// The sovereign stopped `task`.
+    pub fn stopped(&self, task: TaskId) -> bool {
+        self.task(task).is_some_and(|t| t.stopped)
     }
     /// The open petition an execution is parked on, if any.
     pub fn asks(&self, exec: ExecutionId) -> Option<&Petition> {
@@ -265,6 +330,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Another process is answering the sovereign now.
+    pub fn answered_elsewhere(&self) -> bool {
+        theseus_ledger::answered_elsewhere(&self.path)
+    }
+
     pub fn new(path: &Path) -> Reader {
         Reader {
             path: path.to_path_buf(),
@@ -318,6 +388,10 @@ impl Reader {
         Ok(Some(snap))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn conn(&self) -> Option<&Connection> {
         self.conn.as_ref()
     }
@@ -342,12 +416,12 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             [],
             exec_row,
         )?,
-        petitions: collect(
+        petitions: Table::new(collect(
             &tx,
             &format!("SELECT {PETITION_COLUMNS} FROM petitions ORDER BY id"),
             [],
             petition_row,
-        )?,
+        )?),
         log: collect(
             &tx,
             &format!("SELECT {LOG_COLUMNS} FROM logbook ORDER BY id"),
@@ -356,22 +430,103 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         )?,
         ..Snapshot::default()
     };
-    if has_table(&tx, "tasks")? {
-        snap.tasks = collect(
+    for begins in RECORDS {
+        let ids = collect(
             &tx,
-            &format!("SELECT {} FROM tasks ORDER BY id", task_columns(&tx)?),
+            "SELECT id FROM executions WHERE role = 'operator' AND status = 'done'
+               AND substr(code, 1, length(?1)) = ?1",
+            [begins],
+            |r| r.get(0).map(ExecutionId),
+        )?;
+        snap.records.extend(ids);
+    }
+    if has_table(&tx, "tasks")? {
+        let tasks = collect(
+            &tx,
+            "SELECT id, title, serves, status, parent, created_at FROM tasks ORDER BY id",
             [],
             task_row,
         )?;
+        snap.tasks = Table::new(called(&tx, tasks)?);
+    }
+    if has_table(&tx, "conversations")? {
+        let ids = collect(&tx, "SELECT task_id FROM conversations", [], |r| {
+            Ok(TaskId(r.get(0)?))
+        })?;
+        snap.talks = ids.into_iter().collect();
+        for t in snap.tasks.iter_mut() {
+            if snap.talks.contains(&t.id) {
+                t.title = "Your talk with Theseus".into();
+            }
+        }
     }
     if has_table(&tx, "run_calls")? {
-        let pairs = collect(
+        let steps = collect(
             &tx,
-            "SELECT rc.execution_id, r.task_id FROM run_calls rc JOIN runs r ON r.id = rc.run_id",
+            "SELECT rc.execution_id, r.task_id, r.id
+             FROM run_calls rc JOIN runs r ON r.id = rc.run_id",
             [],
-            |r| Ok((ExecutionId(r.get(0)?), TaskId(r.get(1)?))),
+            |r| {
+                let id = ExecutionId(r.get(0)?);
+                Ok((id, TaskId(r.get(1)?), RunId(r.get(2)?)))
+            },
         )?;
-        snap.exec_task = pairs.into_iter().collect();
+        snap.exec_run = steps.iter().map(|(e, _, run)| (*e, *run)).collect();
+        snap.exec_task = steps.into_iter().map(|(e, task, _)| (e, task)).collect();
+        snap.runs = collect(
+            &tx,
+            &format!(
+                "SELECT id, task_id, role, started_at, CAST(strftime('%s', started_at) AS INTEGER),
+                        ended_at, stop
+                 FROM runs WHERE origin = 'waking' ORDER BY id DESC LIMIT {EXEC_LIMIT}"
+            ),
+            [],
+            |r| {
+                Ok(Try {
+                    id: RunId(r.get(0)?),
+                    task: TaskId(r.get(1)?),
+                    role: r.get(2)?,
+                    started_at: r.get(3)?,
+                    started: r.get(4)?,
+                    ended_at: r.get(5)?,
+                    said: match json(6, r.get(6)?)? {
+                        Some(stop) => talk::told(&tx, r.get(0)?, &stop)?,
+                        None => None,
+                    },
+                })
+            },
+        )?;
+    }
+    let tasks = |sql: &str| -> rusqlite::Result<BTreeSet<TaskId>> {
+        Ok(collect(&tx, sql, [], |r| r.get(0).map(TaskId))?
+            .into_iter()
+            .collect())
+    };
+    if has_table(&tx, "conversations")? {
+        snap.talks = tasks("SELECT task_id FROM conversations")?;
+        let last = "SELECT t.id FROM tasks t
+             JOIN runs r ON r.id = (SELECT max(id) FROM runs WHERE task_id = t.id)
+             WHERE t.status = 'active' AND r.origin = 'waking'
+               AND t.id NOT IN (SELECT task_id FROM conversations)";
+        snap.open_runs = tasks(&format!("{last} AND r.status = 'running'"))?;
+        if has_table(&tx, "dispatches")? {
+            snap.open_runs.extend(tasks(
+                "SELECT t.id FROM tasks t WHERE t.status = 'active'
+                   AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = t.id)
+                   AND EXISTS (SELECT 1 FROM dispatches WHERE task_id = t.id AND decision = 'dispatched')",
+            )?);
+        }
+        snap.split = tasks(&format!(
+            "{last} AND r.status = 'ended' AND json_extract(r.stop, '$.reason') <> 'error'
+               AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent = t.id
+                           AND c.status IN ('proposed', 'active'))"
+        ))?;
+    }
+    if has_table(&tx, "runs")? {
+        snap.unbegun = tasks(
+            "SELECT id FROM tasks WHERE status = 'active'
+               AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id)",
+        )?;
     }
     if has_table(&tx, "spend")? {
         snap.today = Some(Today {
@@ -380,25 +535,28 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             dream: sum(&tx, SpendOf::Day(None), " AND origin = 'dream'")?,
         });
     }
+    snap.proposals = theseus_ledger::waiting(&tx).map_err(|e| match e {
+        theseus_ledger::Error::Sqlite(e) => e,
+        e => rusqlite::Error::ToSqlConversionFailure(Box::new(e)),
+    })?;
+    if has_table(&tx, "dream_records")? {
+        snap.nights = collect(
+            &tx,
+            "SELECT record ->> '$.fell_asleep_at', woke_at FROM dream_records
+             UNION ALL
+             SELECT current ->> '$.fell_asleep_at', NULL FROM dream_state WHERE current IS NOT NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+    }
     snap.talk = talk::read(&tx)?;
+    snap.asked = questions::read(&tx, snap.talk.id)?;
+    let open = snap.petitions.iter().filter(|p| p.open);
+    snap.open = open.map(|p| p.id).collect();
+    let about = snap.open.iter().filter_map(|p| snap.asked.get(p)?.work);
+    snap.asking = about.collect();
     tx.finish()?;
     Ok(snap)
-}
-
-/// SQL that says whether `table`, which a ledger may not have yet, names the row of `tasks` at hand.
-pub(crate) fn named_in(conn: &Connection, table: &str) -> rusqlite::Result<String> {
-    Ok(match has_table(conn, table)? {
-        true => format!("EXISTS (SELECT 1 FROM {table} x WHERE x.task_id = tasks.id)"),
-        false => "0".into(),
-    })
-}
-
-fn task_columns(conn: &Connection) -> rusqlite::Result<String> {
-    Ok(format!(
-        "id, title, serves, status, parent, {}, {}",
-        named_in(conn, "stops")?,
-        named_in(conn, "conversations")?
-    ))
 }
 
 pub(crate) fn collect<T, P: rusqlite::Params>(
@@ -424,6 +582,12 @@ pub(crate) fn json(i: usize, s: Option<String>) -> rusqlite::Result<Option<Value
         })
     })
     .transpose()
+}
+
+pub(crate) fn parse_options(i: usize, s: &str) -> rusqlite::Result<Vec<ActOption>> {
+    serde_json::from_str(s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
 const EXEC_COLUMNS: &str =
@@ -503,6 +667,30 @@ fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
     })
 }
 
+/// What the standing Task of a conversation is called on screen.
+const TALK: &str = "Our conversation";
+
+/// `tasks`, each under the name people know it by.
+fn called(conn: &Connection, mut tasks: Vec<Task>) -> rusqlite::Result<Vec<Task>> {
+    let named_in = |table: &str| -> rusqlite::Result<BTreeSet<i64>> {
+        if !has_table(conn, table)? {
+            return Ok(BTreeSet::new());
+        }
+        let all = collect(conn, &format!("SELECT task_id FROM {table}"), [], |r| {
+            r.get(0)
+        })?;
+        Ok(all.into_iter().collect())
+    };
+    let (talks, stops) = (named_in("conversations")?, named_in("stops")?);
+    for t in &mut tasks {
+        t.stopped = stops.contains(&t.id.0);
+        if talks.contains(&t.id.0) {
+            TALK.clone_into(&mut t.title);
+        }
+    }
+    Ok(tasks)
+}
+
 fn task_row(r: &Row) -> rusqlite::Result<Task> {
     Ok(Task {
         id: TaskId(r.get(0)?),
@@ -510,8 +698,8 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         serves: r.get(2)?,
         status: parse(3, &r.get::<_, String>(3)?)?,
         parent: r.get::<_, Option<i64>>(4)?.map(TaskId),
-        stopped: r.get(5)?,
-        talk: r.get(6)?,
+        created_at: r.get(5)?,
+        stopped: false,
     })
 }
 
@@ -708,16 +896,13 @@ pub fn task(conn: &Connection, id: TaskId) -> Option<Task> {
         return None;
     }
     conn.query_row(
-        &format!(
-            "SELECT {} FROM tasks WHERE id = ?1",
-            task_columns(conn).ok()?
-        ),
+        "SELECT id, title, serves, status, parent, created_at FROM tasks WHERE id = ?1",
         [id.0],
         task_row,
     )
-    .optional()
-    .ok()
-    .flatten()
+    .and_then(|t| called(conn, vec![t]))
+    .ok()?
+    .pop()
 }
 
 pub fn short(text: &str, max: usize) -> String {

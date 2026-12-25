@@ -86,7 +86,9 @@ impl Sea {
             .unwrap()
             .tasks(TaskStatus::Active)
             .unwrap()
-            .len()
+            .iter()
+            .filter(|t| t.serves == FIRST_GOAL)
+            .count()
     }
 }
 
@@ -109,7 +111,7 @@ fn an_agreement_is_written_whole_and_leads_back_to_the_vision() {
     let s = Sea::new();
     s.agree("Build a booking app", FULL);
     let g = s.live(usize::MAX).unwrap();
-    assert_eq!((g.stage, g.task), (Stage::Launched, Some(1)));
+    assert_eq!((g.stage, g.task), (Stage::Launched, Some(2)));
     let b = Bundle::load(s.world()).unwrap();
     assert!(b.diagnostics().is_empty(), "{:?}", b.diagnostics());
     assert!(b.warnings().is_empty(), "{:?}", b.warnings());
@@ -121,7 +123,7 @@ fn an_agreement_is_written_whole_and_leads_back_to_the_vision() {
     assert_eq!(s.commits(), COMMITS);
     let task = Ledger::open(&s.db())
         .unwrap()
-        .task(theseus_ledger::TaskId(1))
+        .task(theseus_ledger::TaskId(2))
         .unwrap();
     assert_eq!(
         (task.title.as_str(), task.serves.as_str()),
@@ -301,6 +303,42 @@ fn the_store_takes_only_what_follows_and_forgets_nothing() {
         raw.execute("UPDATE genesis_events SET at = ''", [])
             .is_err()
     );
+}
+
+#[test]
+fn a_goal_is_dropped_and_an_answer_taken_back_until_the_agreement() {
+    let sea = Sea::new();
+    let store = sea.store();
+    let say = |e: Event| store.append(&e);
+    let answer = |question, text: &str| Event::Answered {
+        question,
+        text: Some(text.into()),
+    };
+    let begin = |goal: &str| Event::Begun { goal: goal.into() };
+    assert!(say(Event::StartedOver).is_err() && say(Event::SteppedBack).is_err());
+    say(begin("hi")).unwrap();
+    assert!(say(Event::SteppedBack).is_err(), "nothing is answered yet");
+    say(answer(Line::Who, "cancel")).unwrap();
+    let g = say(Event::SteppedBack).unwrap();
+    assert_eq!(
+        (g.asking(), g.who),
+        (Some(Line::Who), theseus_genesis::Answer::None)
+    );
+    say(Event::StartedOver).unwrap();
+    assert_eq!(store.load().unwrap(), None);
+    assert!(say(answer(Line::Who, "me")).is_err());
+    // a later goal starts empty, and its card is not the one a screen may still show
+    say(begin("Build a till")).unwrap();
+    let all = |say: &dyn Fn(Event) -> theseus_genesis::Result<Genesis>| {
+        Line::QUESTIONS.map(|q| say(answer(q, "x")).unwrap())[2].clone()
+    };
+    assert_eq!(all(&say).card, 1);
+    say(Event::StartedOver).unwrap();
+    assert_eq!(say(begin("Build a kiosk")).unwrap().who.text(), None);
+    assert_eq!(all(&say).card, 2);
+    assert!(say(Event::Agreed { card: 1 }).is_err());
+    say(Event::Agreed { card: 2 }).unwrap();
+    assert!(say(Event::StartedOver).is_err() && say(Event::SteppedBack).is_err());
 }
 
 #[test]

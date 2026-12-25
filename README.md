@@ -12,6 +12,8 @@ git clone https://github.com/tmdgusya/Theseus && cd Theseus
 theseus               # opens the bridge (the TUI)
 ```
 
+`install.sh` also adds the fonts your computer lacks for what Theseus shows, Korean included: D2Coding and Cascadia Mono, at most 5 MB, into your own font folder. `THESEUS_NO_FONTS=1 ./install.sh` leaves your fonts alone. If you see boxes instead of letters, run `theseus fonts`. Over SSH, the fonts belong on the computer you sit at.
+
 Run `theseus` in a project folder, or any folder inside it, and say what you want done. Theseus asks three short questions and starts. Each project has its own World:
 
 - Opening a project writes nothing. Your first goal creates `.theseus/`, which git ignores. Once you agree to what Theseus understood, the World is committed to the branch you are on, in `world/`, or in `theseus-world/` if the project already uses that name for something else.
@@ -19,7 +21,7 @@ Run `theseus` in a project folder, or any folder inside it, and say what you wan
 - Outside git, `world/` becomes a small git repository of its own.
 - In your home directory itself, Theseus uses a personal World in `~/.local/share/theseus` (or `$THESEUS_HOME`).
 
-Until a model is connected, the opening screen says so. You can state and shape a goal without one, but no work starts: type `/models` there, or see [Connect a model](#connect-a-model).
+Until a model is connected, the opening screen says so, and `Enter` connects one. You can state and shape a goal without one, but no work starts: see [Connect a model](#connect-a-model).
 
 ## Build and run
 
@@ -47,7 +49,7 @@ By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in t
 
 ### Connect a model
 
-Theseus knows the 1,752 chat models of 43 providers that the [pi coding agent](https://github.com/badlogic/pi-mono) supports, plus a local Ollama. Roles ask for the aliases `deep` and `fast`; connecting means giving a provider a credential and an alias a model. On the bridge, `/models` does both: pick the alias, find the provider, type or paste its key (hidden) or sign in, find the model. It works from any view, also behind a message you have half written, which waits in the box meanwhile. The lower edge of the box always says which models `deep` and `fast` are, in red with the reason when one cannot be called.
+Theseus knows the 1,752 chat models of 43 providers that the [pi coding agent](https://github.com/badlogic/pi-mono) supports, plus a local Ollama. Roles ask for the aliases `deep` and `fast`; connecting means giving a provider a credential and an alias a model. On the bridge, `/models` does both: find the provider (once there is a model, pick the alias first), type or paste its key (hidden) or sign in, find the model. It works from any view, also behind a message you have half written, which waits in the box meanwhile. The lower edge of the box always says which models answer: `deep` and `fast`, or the one `--model` names. One that cannot be called is red, with the reason. A message that needs a model waits, and is sent once one is connected.
 
 On the command line:
 
@@ -97,25 +99,42 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 
 | Command | What it does |
 |---|---|
-| `theseus tui` | Opens the bridge: a conversation with Theseus, and the World, Thread, Deck and Log views (`Tab`). A bare `theseus` on a terminal does the same. Just type: Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it". Answers are drawn as Markdown, with the pictures of your project in them. `/models` connects a model without leaving the bridge; until Theseus can answer, the opening screen says so and a message stays in the box. `/task <goal>` sets a goal without talking first, and `/` lists the commands. "Stop it" under work that is under way, or `/stop task/N`, stops that Task alone. Work that was cut short when Theseus was closed or killed goes on when the bridge opens again; work you stopped does not. `/dispatch` and `/log seal [YYYY-MM-DD]` work as on the command line, and `/why <ref>` opens the record in its view. |
+| `theseus tui` | Opens the bridge, as a bare `theseus` on a terminal does: a conversation, its answers drawn as Markdown with the pictures of your project in them, with Goals, Work, History and Knowledge behind it (`Tab`, or `F1` to `F5`). See [The bridge](#the-bridge). |
+| `theseus fonts` | Shows whether every character Theseus prints has a font here, and what to set in your terminal. `theseus fonts install` adds the missing ones. |
 | `theseus say <message>` | One message of the same conversation from the command line, and its answer. `--new` begins a new conversation, `--model` picks the model. |
 | `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |
 | `theseus stop task/N` | Stops one Task that is being worked on, in whatever process, with the commands it runs, and waits until its crew is back. What it had done stays, the other Tasks go on, and nothing takes it up again. |
 | `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
-| `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy L0\|L1\|L2` (default L1). |
+| `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy ask\|pilot\|auto` (or L0, L1, L2; default pilot). |
 | `theseus crew [role]` | Lists the roles: what each may call, its models, its turn budget, and where it is defined. |
 | `theseus models [filter]` | Lists the models Theseus knows and whether each can be called now. `--provider`, `--ready`, `--json`. |
 | `theseus model [alias provider/id]` | Shows the aliases and how they stand, or gives one a model. |
 | `theseus login [provider]` | Signs in, or stores an API key (`--key`). Without a provider, lists them. `theseus logout <provider>` forgets what was stored. |
-| `theseus petitions` | Lists the Petitions waiting for you. |
+| `theseus petitions` | Lists the Petitions waiting for you, with the answers each one offers. |
 | `theseus answer <petition> <text>` | Answers a Petition. The decision goes into the logbook, signed `captain`. |
+| `theseus proposals` | Lists the changes to the World that wait for you. |
+| `theseus approve <proposal>` | Writes the change into the World as one git commit. Run it again if it could not be written. |
+| `theseus reject <proposal> [reason]` | Turns the change down. Nothing in the World changes. |
 | `theseus resume` | Continues every run that has not ended, that you did not stop and that no other process is working on, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
 | `theseus exec <file>` | Runs a TypeScript file as one execution, outside any run. |
-| `theseus why <ref>` | Follows `exec/N`, `exec/N#SEQ`, `petition/N` or `log/N` back to its purpose; `<plank>@vN` (e.g. `procedure/honestSh@v1`) traces an applied plank back through its improvement, gates and rehearsals to the waking runs that motivated it. |
+| `theseus why <ref>` | Follows `exec/N`, `exec/N#SEQ`, `petition/N`, `log/N`, `proposal/N` or `offer/N` back to its purpose; `<plank>@vN` (e.g. `procedure/honestSh@v1`) traces an applied plank back through its improvement, gates and rehearsals to the waking runs that motivated it. |
 | `theseus budget` | Prints the budgets in force and a day's spend (`--date`) by origin, role and model. |
 | `theseus log` | Prints the logbook (`--date`). `theseus log seal --date <YYYY-MM-DD>` seals that day into `<world>/logbook/<date>.md`. |
 | `theseus dream now\|off\|on\|status` | Orders the dream keeper: sleep now (and wait for the morning report), stop or resume dreaming, or show its state, pressure and dream budget. If another process keeps the ship, the order goes to it through the ledger. |
 | `theseus watch` | Keeps the ship headless: runs the dream keeper and a dispatch round every `--every` seconds (default 600), and takes `theseus dream` orders from other processes. |
+
+## The bridge
+
+Just type. Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it".
+
+- **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands, which do the same.
+- **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
+- **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.
+- **Stop work** with "Stop it" under it, `/stop task/N` or `/stop all`. What it had done stays, and nothing takes it up again unless you start it again. `Esc` stops only the answer, and what you have read stays.
+- **If Theseus closes while work is under way, that work waits.** It goes on by itself when you open Theseus there again, and a line says which. Work you stopped does not go on.
+- **Read more.** `/read <thing>` reads something Theseus knows, `/history <thing>` shows how it changed, and `/why` tells how work came to be. `/budget` shows today's spend and the limits, `/crew` who does the work.
+- **Longer messages.** `Alt+Enter` starts a new line. Pasted text keeps its lines and is never sent by itself.
+- **A World file that cannot be read** is named at the top and left out; Theseus opens without it.
 
 ## Crates
 
@@ -140,7 +159,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-spec/check.sh                 # TLC on all 16 models
+spec/check.sh                 # TLC on all 21 models
 spec/trace-check.sh           # the real binary against Journal.tla
 spec/logbook-trace-check.sh   # the real binary against Logbook.tla
 spec/loop-trace-check.sh      # the real binary against AgentLoop.tla
@@ -151,9 +170,9 @@ scripts/import-pi-catalog.py --check  # the bundled models are what pi's release
 
 The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
 
-- `spec/check.sh` model-checks the 12 protocol specs and the 4 `*Trace.tla` modules with their sample traces. All 16 passed on 2026-12-25.
+- `spec/check.sh` model-checks 17 models of the protocols, and the 4 `*Trace.tla` modules with their sample traces.
 - The four trace checks run the real `theseus` binary through scenarios with a crash injected at every event, export what happened as traces, and have TLC replay each trace with the spec's own actions. Every check also keeps a list of known gaps that TLC must keep rejecting. All four lists are empty now. The logbook, loop and dispatch checks each found real bugs, and those bugs are fixed. See [`spec/README.md`](spec/README.md) for what each one catches.
-- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 40,808 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- Model-based tests tie the Genesis, connection and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 43,140 `Genesis.tla` states. The keyring's state machine and the bridge's `/models` flow reach exactly TLC's 26,447 and 80,912 states, edge for edge. A BFS of the dream scheduler reaches exactly TLC's 1,226 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
 - CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
 
 ## Not built yet
@@ -162,12 +181,12 @@ The design in [`world/`](world/index.md) is larger than the build. These parts a
 
 - **Keypress presence.** The dream keeper learns you are aboard from console actions (a goal, an answer, a correction) and that you left after five idle minutes, not from every keypress. Crews started by `theseus run`/`theseus dispatch`, or from a second TUI while another process keeps the ship, are not gated by the keeper.
 - **The cultivation loop.** There is no Captain state machine (the planned `theseus-captain` crate), and Genesis asks three fixed questions instead of the full conversation in the design. Sense, Orient, Chart, Review and Inscribe do not run on their own. Dispatch runs when you call `theseus dispatch` or `/dispatch`.
-- **Inscribe.** Crews record Proposals with `canon.propose`, but no command or Console action approves or inscribes them. Only `theseus log seal` and the agreement on a first goal write to the Canon.
+- **A Captain that reviews.** Nobody reviews Proposals but you.
 - **The Index.** There is no derived SQLite index (graph tables, full-text search, embeddings) and no `theseus reindex`.
 - **Host API.** `web.*`, `canon.history`, `model.ask` for crews, and `procedures.*` are not bound. The `guarded` policy exists in `theseus-host`, but no option selects it.
 - **Run modes.** There is no `theseus rpc`. `--print` and `--json` are options of `run`, `dispatch` and `resume`.
-- **TUI commands.** `/goal`, `/history`, `/autonomy`, `/reindex` and `/improve` are not built (`/dream now|off|on` is), and the TUI has no Proposal review.
-- **Hull mode.** Nothing sets the self-improvement hull mode yet (`/improve hull auto` or `self_improve.hull`).
+- **TUI commands.** `/reindex` is not built.
+- **Hull mode in the configuration.** `/improve hull auto|sovereign` sets it; the setting `self_improve.hull` is not built.
 
 Each design page in `world/architecture/` has a "Status (build)" section that lists what differs from the build.
 

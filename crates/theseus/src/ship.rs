@@ -69,7 +69,15 @@ fn project(cwd: &Path, user: Option<&Path>) -> Option<(PathBuf, &'static str)> {
     }
     let mut top = cwd;
     for d in cwd.ancestors().take_while(|d| !not_one(d)) {
-        if let Some(name) = WORLDS.into_iter().find(|n| is_world(&d.join(n))) {
+        let whole = WORLDS.into_iter().find(|n| is_world(&d.join(n)));
+        // Beside a ship's ledger, a page that no longer says it is a World is a damaged one, and
+        // not a project without a World. Only Theseus gives a folder the second name.
+        let damaged = || {
+            let page = |n: &&str| d.join(n).join("world.md").is_file();
+            let ship = d.join(LEDGER).is_file();
+            WORLDS.into_iter().rev().find(page).filter(|_| ship)
+        };
+        if let Some(name) = whole.or_else(damaged) {
             return Some((d.to_path_buf(), name));
         }
         if d.join(".git").exists() {
@@ -85,9 +93,11 @@ fn project(cwd: &Path, user: Option<&Path>) -> Option<(PathBuf, &'static str)> {
 
 /// The folder holds a World: a `world.md` that says it is one.
 fn is_world(dir: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(dir.join("world.md")) else {
+    let Ok(bytes) = std::fs::read(dir.join("world.md")) else {
         return false;
     };
+    // a page that is not all UTF-8 still says what it is
+    let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines();
     lines.next().is_some_and(|l| l.trim_end() == "---")
         && lines
@@ -103,6 +113,11 @@ fn var(k: &str) -> Option<PathBuf> {
 }
 
 fn home() -> Option<PathBuf> {
+    home_of(var)
+}
+
+/// Where Theseus keeps what is the user's own, by the variables `var` tells.
+pub fn home_of(var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     var("THESEUS_HOME")
         .or_else(|| var("XDG_DATA_HOME").map(|d| d.join("theseus")))
         .or_else(|| var("HOME").map(|h| h.join(".local/share/theseus")))

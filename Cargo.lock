@@ -3307,6 +3307,9 @@ dependencies = [
  "chrono",
  "clap",
  "ratatui",
+ "reqwest",
+ "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -3495,11 +3498,13 @@ dependencies = [
 name = "theseus-tui"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "image",
  "pulldown-cmark",
  "ratatui",
  "ratatui-image",
  "rusqlite",
+ "rustix 1.1.6",
  "serde_json",
  "tempfile",
  "theseus-ai",

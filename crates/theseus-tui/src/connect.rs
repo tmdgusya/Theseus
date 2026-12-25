@@ -269,7 +269,15 @@ impl Connect {
                     (p, _) if p.key && p.sign_in => self.go(Step::Ways(who)),
                     (p, _) if p.sign_in => return self.sign_in(who),
                     (p, _) if p.key => self.go(key_door(who)),
-                    (p, _) => self.note = Some(format!("{} needs no key", p.name)),
+                    (p, true) if p.ready => {
+                        self.note = Some(format!("{} needs no key", p.name));
+                    }
+                    (p, _) => {
+                        self.note = Some(format!(
+                            "{} does not answer. Start it, then choose it again",
+                            p.name
+                        ));
+                    }
                 }
             }
             (Step::Ways(who), Event::WayChosen(Way::SignIn)) => return self.sign_in(who),

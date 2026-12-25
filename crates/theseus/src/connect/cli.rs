@@ -351,9 +351,9 @@ fn sign_in(connector: &Connector, provider: &Provider) -> Result<()> {
 
 /// Puts a question to the user. `None`: there will be no answer.
 fn put(question: &Question) -> Option<String> {
-    eprintln!("{}", question.message);
+    crate::print::complain!("{}", question.message);
     for (n, (_, label)) in question.options.iter().enumerate() {
-        eprintln!("  {}  {label}", n + 1);
+        crate::print::complain!("  {}  {label}", n + 1);
     }
     let answer = ask("> ", question.secret).ok()??;
     let picked = answer

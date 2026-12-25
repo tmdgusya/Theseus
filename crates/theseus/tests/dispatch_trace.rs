@@ -277,6 +277,7 @@ fn theseus(dir: &Path, args: &[&str], crash: Option<&str>) -> bool {
     cmd.args(args)
         .args(["--db", "ledger.db", "--events", "events.jsonl"])
         .current_dir(dir)
+        .env_remove("THESEUS_UNDER")
         .env_remove("THESEUS_CRASH_AT");
     if let Some(at) = crash {
         cmd.env("THESEUS_CRASH_AT", at);
@@ -300,12 +301,16 @@ fn log(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// How a run ended, as Dispatch's RunEnd has it: a provider failure, a report of done, or no
-/// report or a failed one, which leave the Task failed. A report of partial or blocked is named
-/// as it is; Dispatch has no such end. `stop` is a StopReason, or an `Exit` that ended.
+/// How a run ended, as Dispatch's RunEnd has it: a provider failure, stopped by the sovereign, a
+/// report of done, or no report or a failed one, which leave the Task failed. A report of partial
+/// or blocked is named as it is; Dispatch has no such end. `stop` is a StopReason, or an `Exit`
+/// that ended.
 fn how(stop: &Value) -> &str {
     if stop["reason"] == "error" {
         return "error";
+    }
+    if stop["reason"] == "aborted" {
+        return "stopped";
     }
     match stop.pointer("/value/report/status").and_then(Value::as_str) {
         None | Some("failed") => "failed",

@@ -1,7 +1,7 @@
 //! Pictures an answer shows. A terminal that can draw them gets the picture itself; any other
 //! gets it as the opening scene is drawn: a brightness field, in ink, through the same renderer.
 //!
-//! Only files on this machine are shown. The bridge only reads, and an address in an answer is
+//! Only files of the project are shown. The bridge only reads, and an address in an answer is
 //! not a reason to call on a stranger, so a picture on the web is named and linked instead.
 //!
 //! Decoding is slow, so it is done on a thread of its own. How many rows a picture takes is
@@ -88,6 +88,8 @@ pub(crate) enum Shown {
 type Head = Result<((u32, u32), Orientation), String>;
 
 pub(crate) struct Pictures {
+    /// The folders a picture may be in: the project's, and that of its World.
+    within: Vec<PathBuf>,
     /// What the terminal can draw. `None`: nothing, so pictures are drawn in ink.
     picker: Option<Picker>,
     heads: RefCell<HashMap<Print, Head>>,
@@ -99,8 +101,18 @@ pub(crate) struct Pictures {
 }
 
 impl Pictures {
-    pub fn new() -> Pictures {
+    /// Shows pictures of the project Theseus works in, whose World is at `world`.
+    pub fn new(world: &Path) -> Pictures {
+        // the home folder as a whole is no project (`ship.rs` in the `theseus` crate)
+        let home = std::env::var_os("HOME").and_then(|h| Path::new(&h).canonicalize().ok());
+        let here = std::env::current_dir().and_then(|d| d.canonicalize()).ok();
+        let here = here.filter(|d| Some(d) != home.as_ref() && d.parent().is_some());
+        Pictures::within(here.into_iter().chain(world.canonicalize().ok()).collect())
+    }
+
+    fn within(within: Vec<PathBuf>) -> Pictures {
         Pictures {
+            within,
             picker: None,
             heads: RefCell::default(),
             made: RefCell::default(),
@@ -151,7 +163,7 @@ impl Pictures {
 
     /// The picture at `path`, at most `width` columns wide.
     pub fn show(&self, path: &Path, width: u16, look: Look) -> Shown {
-        let print = match print(path) {
+        let print = match self.inside(path).and_then(|path| print(&path)) {
             Ok(p) => p,
             Err(why) => return Shown::Not(why),
         };
@@ -159,7 +171,7 @@ impl Pictures {
             .heads
             .borrow_mut()
             .entry(print.clone())
-            .or_insert_with(|| head(path))
+            .or_insert_with(|| head(&print.path))
             .clone();
         let ((w, h), turn) = match head {
             Ok(head) => head,
@@ -195,6 +207,18 @@ impl Pictures {
         Shown::Waiting(cells.1)
     }
 
+    /// Where `path` really is, links followed, when that is in the project.
+    fn inside(&self, path: &Path) -> Result<PathBuf, String> {
+        let real = path.canonicalize().map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "no such file".to_owned(),
+            _ => e.to_string(),
+        })?;
+        match self.within.iter().any(|d| real.starts_with(d)) {
+            true => Ok(real),
+            false => Err("outside the project".into()),
+        }
+    }
+
     fn order(&self, order: Order) {
         let mut orders = self.orders.borrow_mut();
         let to = orders.get_or_insert_with(|| {
@@ -217,10 +241,7 @@ impl Pictures {
 }
 
 fn print(path: &Path) -> Result<Print, String> {
-    let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "no such file".to_owned(),
-        _ => e.to_string(),
-    })?;
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("not a file".into());
     }
@@ -387,12 +408,16 @@ mod tests {
             palette: art::AEGEAN,
             mode: ColorMode::TrueColor,
         };
-        let why = |path: &str| match Pictures::new().show(Path::new(path), 10, look) {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let pictures = Pictures::within(vec![here.canonicalize().unwrap()]);
+        let why = |path: &str| match pictures.show(&here.join(path), 10, look) {
             Shown::Not(why) => why,
             _ => panic!("{path} is shown"),
         };
         assert_eq!(why("gone.png"), "no such file");
         assert_eq!(why("src"), "not a file");
+        assert_eq!(why("../../README.md"), "outside the project");
+        assert_eq!(why("/etc/hostname"), "outside the project");
         assert_eq!(why("Cargo.toml"), "not a picture that can be drawn here");
     }
 }

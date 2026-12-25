@@ -3,13 +3,15 @@
 //! ever holds up a key press, and the roster is kept by another, which looks again every second:
 //! another terminal may sign in or out, and the user may edit `models.toml`.
 
+use std::collections::BTreeMap;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use theseus_ai::{CancellationToken, ProviderId, Secret, SignInEvent};
+use theseus_ai::{Auth, CancellationToken, ProviderId, Secret, SignInEvent};
 use theseus_crew::{Setup, talk};
 use theseus_tui::{Alias, Heard, Hidden, Job, Model, Provider, Question, Roster};
 use tokio::sync::oneshot;
@@ -18,12 +20,15 @@ use super::{ALIASES, Connector, provider, takes_key};
 use crate::lock;
 
 const LOOK: Duration = Duration::from_secs(1);
+/// How often a server on this machine is knocked at, and how long it has to open.
+const KNOCK: Duration = Duration::from_secs(3);
+const OPENS: Duration = Duration::from_millis(300);
 
 /// The jobs and the roster. Dropping it stops the one that looks.
 pub struct Desk {
     shared: Arc<Shared>,
     running: Option<Running>,
-    _open: mpsc::Sender<()>,
+    _open: [mpsc::Sender<()>; 2],
 }
 
 struct Shared {
@@ -39,6 +44,8 @@ struct Shared {
     heard: Mutex<Vec<(Job, Heard)>>,
     /// Where the answer to the last question goes.
     answer: Mutex<Option<(Job, oneshot::Sender<String>)>>,
+    /// Whether the server at each address of this machine opened when last knocked at.
+    opens: Mutex<BTreeMap<String, bool>>,
 }
 
 struct Running {
@@ -64,8 +71,20 @@ impl Desk {
             publishing: Mutex::default(),
             heard: Mutex::default(),
             answer: Mutex::default(),
+            opens: Mutex::default(),
         });
+        // on a thread of its own: a server that does not open holds up neither screen nor roster
         let (open, closed) = mpsc::channel::<()>();
+        let (knocks, over) = mpsc::channel::<()>();
+        let knocking = shared.clone();
+        thread::spawn(move || {
+            loop {
+                knocking.knock();
+                if over.recv_timeout(KNOCK) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+            }
+        });
         let looking = shared.clone();
         thread::spawn(move || {
             loop {
@@ -78,7 +97,7 @@ impl Desk {
         Desk {
             shared,
             running: None,
-            _open: open,
+            _open: [open, knocks],
         }
     }
 
@@ -166,11 +185,13 @@ impl Desk {
             .set_alias(alias, model)
             .map_err(|trouble| trouble.to_string())?;
         self.shared.publish();
-        let mut said = format!("{alias} is {model}");
-        for other in &set[1..] {
-            said.push_str(&format!("; {other} had none and is it too"));
-        }
-        Ok(said)
+        Ok(match &set[1..] {
+            [] => format!("{alias} is {model}"),
+            others => format!(
+                "{model} takes both jobs: {alias} and {} · /models changes either",
+                others.join(", ")
+            ),
+        })
     }
 }
 
@@ -192,6 +213,31 @@ impl Shared {
         lock(&self.heard).push((job, heard));
     }
 
+    /// Knocks at every server of this machine that a provider without a key stands for, and shows
+    /// what changed.
+    fn knock(&self) {
+        let catalog = self.connector.catalog().unwrap_or_default();
+        let opens: BTreeMap<String, bool> = catalog
+            .providers()
+            .filter_map(here)
+            .map(|at| {
+                let open = at.to_socket_addrs().is_ok_and(|mut all| {
+                    all.any(|addr| TcpStream::connect_timeout(&addr, OPENS).is_ok())
+                });
+                (at, open)
+            })
+            .collect();
+        let news = {
+            let mut known = lock(&self.opens);
+            let news = *known != opens;
+            *known = opens;
+            news
+        };
+        if news {
+            self.publish();
+        }
+    }
+
     fn publish(&self) {
         let _publishing = lock(&self.publishing);
         let new = self.look();
@@ -209,6 +255,13 @@ impl Shared {
                 .map(|e| e.0),
             ..Roster::default()
         };
+        roster.only = self.model.as_ref().map(|name| Alias {
+            name: String::new(),
+            model: Some(name.clone()),
+            trouble: (roster.blocked.as_ref())
+                .and_then(|_| connector.trouble(name))
+                .map(|trouble| trouble.words()),
+        });
         let catalog = connector.catalog().unwrap_or_default();
         let others = catalog.aliases().keys().map(String::as_str);
         let others = others.filter(|alias| !ALIASES.contains(alias));
@@ -221,14 +274,20 @@ impl Shared {
         }
         for provider in catalog.providers() {
             let standing = connector.standing(provider);
+            // it needs no key, but it is ready only while it answers
+            let open = here(provider).map(|at| lock(&self.opens).get(&at).copied());
+            let (ready, standing) = match (standing, open) {
+                (Ok(_), Some(Some(true))) => (true, "ready · running here".to_owned()),
+                (Ok(_), Some(Some(false))) => (false, "not running here".to_owned()),
+                (Ok(_), Some(None)) => (false, "looking for it…".to_owned()),
+                (Ok(source), None) => (true, format!("ready · {source}")),
+                (Err(lack), _) => (false, lack.to_string()),
+            };
             roster.providers.push(Provider {
                 id: provider.id.0.clone(),
                 name: provider.name.clone(),
-                ready: standing.is_ok(),
-                standing: match &standing {
-                    Ok(source) => format!("ready · {source}"),
-                    Err(lack) => lack.to_string(),
-                },
+                ready,
+                standing,
                 key: takes_key(provider),
                 sign_in: provider.endpoint.login.is_some(),
                 settings: connector.keyring.settings(provider),
@@ -240,6 +299,29 @@ impl Shared {
         roster.models = catalog.models().map(row).collect();
         roster
     }
+}
+
+/// `host:port` of a provider that is a server on this machine and wants no key.
+fn here(provider: &theseus_ai::Provider) -> Option<String> {
+    let endpoint = &provider.endpoint;
+    if endpoint.auth != Auth::None {
+        return None;
+    }
+    let own = endpoint.base_url_env.as_ref().map(std::env::var);
+    let url = own.and_then(Result::ok);
+    let url = url.as_ref().unwrap_or(&endpoint.base_url);
+    let (scheme, rest) = url.split_once("://")?;
+    let at = rest.split(['/', '?']).next()?;
+    let host = at.rsplit_once(':').map_or(at, |(host, _)| host);
+    if !matches!(host, "localhost" | "[::1]") && !host.starts_with("127.") {
+        return None;
+    }
+    Some(if at.len() > host.len() {
+        at.to_owned()
+    } else {
+        let port = if scheme == "https" { 443 } else { 80 };
+        format!("{at}:{port}")
+    })
 }
 
 /// A model as a list shows it.
@@ -299,6 +381,7 @@ mod tests {
             Keyring::with_env(move |name| (name == "XDG_CONFIG_HOME").then(|| config.clone()));
         let connector = Arc::new(Connector::with(Some(file.clone()), keyring));
         let setup = Setup {
+            standing: None,
             db: home.join("ledger.db"),
             catalog: Some(file),
             max_turns: None,
@@ -307,6 +390,7 @@ mod tests {
             harbor: None,
             reach: Some(connector.reach(Trouble::on_the_bridge)),
             cancel: CancellationToken::new(),
+            fleet: Default::default(),
         };
         let world = home.join("world");
         std::fs::create_dir(&world).unwrap();
@@ -417,5 +501,38 @@ mod tests {
             assert!(Instant::now() < deadline, "still ready after 30s");
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Ollama wants no key, which says nothing about whether it is there.
+    #[test]
+    fn a_server_of_this_machine_is_ready_only_while_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let desk = desk(dir.path());
+        let file = dir.path().join("models.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            format!("{text}\n[providers.ollama]\nbase_url = \"http://{address}/v1\"\n"),
+        )
+        .unwrap();
+        // the desk knocks and publishes by itself as well, so what it had read before may come last
+        let becomes = |standing: &str| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < deadline {
+                desk.shared.knock();
+                desk.shared.publish();
+                let roster = lock(&desk.shared.roster).0.clone();
+                let found = roster.providers.iter().find(|p| p.id == "ollama");
+                if found.is_some_and(|p| p.standing == standing) {
+                    return found.is_some_and(|p| p.ready);
+                }
+            }
+            panic!("never {standing}");
+        };
+        assert!(becomes("ready · running here"));
+        drop(listener);
+        assert!(!becomes("not running here"));
     }
 }

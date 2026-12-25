@@ -116,6 +116,7 @@ fn crashing(dir: &Path, args: &[&str], crash: Option<&str>) -> Output {
     cmd.args(args)
         .args(["--db", "ledger.db", "--events", "events.jsonl"])
         .current_dir(dir)
+        .env_remove("THESEUS_UNDER")
         .env_remove("THESEUS_CRASH_AT");
     if let Some(c) = crash {
         cmd.env("THESEUS_CRASH_AT", c);
@@ -769,7 +770,7 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert!(
         open[0]
             .question
-            .contains("Autonomy L0 asks before every dispatch")
+            .contains("You asked me to check with you before any work starts")
     );
     // The gate is an execution of the dispatcher's own, traced to the Task it gates.
     let why = ok(d, &["why", &format!("petition/{}", open[0].id.0)]);
@@ -829,7 +830,9 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert_eq!(last(inside).decision, DispatchDecision::Dispatched);
     assert_eq!(last(outside).decision, DispatchDecision::Asked);
     assert!(
-        last(outside).reason.contains("which is in no Voyage"),
+        last(outside)
+            .reason
+            .contains("not part of a plan you agreed to"),
         "{}",
         last(outside).reason
     );
@@ -884,7 +887,8 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
 }
 
 /// The dispatcher dies with crews at sea; dispatching again finishes the swarm from the ledger:
-/// no Task is decided twice, no run is started twice, no effect happens twice.
+/// no Task is decided twice, no run is started twice, no effect happens twice. The crew that was in
+/// the middle of a command hears that: the command may have run, so nobody runs it for it again.
 #[test]
 fn a_dispatch_cut_short_is_finished_by_the_next_one() {
     let dir = fixture(&[
@@ -909,7 +913,14 @@ fn a_dispatch_cut_short_is_finished_by_the_next_one() {
         None,
         json!([
             turn(
-                "const t = await thread.task();\nawait sh(`echo ${t.id} >> effects.log`);\nreturn t.id;"
+                "const t = await thread.task();\n\
+                 if (t.title === 'Part A') {\n\
+                   try { await sh('touch began; sleep 600; echo late >> effects.log'); }\n\
+                   catch (e) { await sh(`echo ${e.name} >> told.log`); }\n\
+                 }\n\
+                 if (t.title === 'Part C') await sh('while ! test -e began; do sleep 0.02; done');\n\
+                 await sh(`echo ${t.id} >> effects.log`);\n\
+                 return t.id;"
             ),
             report("done", "made a part"),
         ]),
@@ -925,9 +936,12 @@ fn a_dispatch_cut_short_is_finished_by_the_next_one() {
             "goals/voyage.md",
         ],
     );
-    // Abort right after the first crew's script has run: its run is open, its effect happened.
+    // Abort right after the script of Part C has run, with Part A in the middle of its command:
+    // both runs are open, and only the effect of C has happened.
     let out = crashing(d, &["dispatch", "--max", "2"], Some("ToolExecutionEnd:1"));
     assert!(!out.status.success(), "the crash fired");
+    let log = |name: &str| std::fs::read_to_string(d.join(name)).unwrap();
+    assert_eq!(log("effects.log"), "task/4\n");
     let l = ledger(d);
     assert!(!l.open_runs().unwrap().is_empty(), "a run was cut short");
     ok(d, &["dispatch", "--max", "2"]);
@@ -941,26 +955,71 @@ fn a_dispatch_cut_short_is_finished_by_the_next_one() {
         );
         assert_eq!(report_status(&only_run(&l, t.id)), "done", "{title}");
     }
-    let mut effects: Vec<String> = std::fs::read_to_string(d.join("effects.log"))
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    effects.sort();
-    assert_eq!(effects, ["task/2", "task/3", "task/4"], "each effect once");
+    assert_eq!(log("told.log"), "Interrupted\n", "said once");
+    assert_eq!(log("effects.log"), "task/4\ntask/2\ntask/3\n", "each once");
     assert_eq!(task_titled(&l, "Make three parts").status, TaskStatus::Done);
 }
 
-/// Only the Navigator (and the generic crew) may ask the sovereign; any other role that touches
+/// The dispatcher dies as its first crew sets out. Only what a crew could take at once had been
+/// decided, and `theseus resume` begins that one: its record says dispatched, and it has no run.
+#[test]
+fn a_task_decided_when_the_process_died_is_begun_by_resume() {
+    let dir = fixture(&[
+        ("navigator", role_doc("navigator.json", &[], "")),
+        ("shipwright", role_doc("shipwright.json", &[], "")),
+    ]);
+    let d = dir.path();
+    mock(
+        d,
+        "navigator.json",
+        None,
+        json!([turn(
+            "for (const p of ['A', 'B', 'C']) await thread.propose({ title: `Part ${p}`, role: 'shipwright' });\n\
+             report({ status: 'done', summary: 'three parts' });"
+        )]),
+    );
+    mock(d, "shipwright.json", None, json!([report("done", "made")]));
+    ok(
+        d,
+        &[
+            "run",
+            "Make three parts",
+            "--role",
+            "navigator",
+            "--serves",
+            "goals/voyage.md",
+        ],
+    );
+    let out = crashing(d, &["dispatch", "--max", "1"], Some("CrewStart:1"));
+    assert!(!out.status.success(), "the crash fired");
+    let l = ledger(d);
+    let part = |p: &str| task_titled(&l, &format!("Part {p}"));
+    assert_eq!(part("A").status, TaskStatus::Active);
+    assert!(l.runs_of(part("A").id).unwrap().is_empty());
+    for p in ["B", "C"] {
+        assert_eq!(part(p).status, TaskStatus::Proposed, "Part {p}");
+        assert_eq!(l.dispatches(part(p).id).unwrap(), [], "Part {p}");
+    }
+
+    ok(d, &["resume"]);
+    assert_eq!(part("A").status, TaskStatus::Done);
+    assert_eq!(l.dispatches(part("A").id).unwrap().len(), 1);
+    assert_eq!(report_status(&only_run(&l, part("A").id)), "done");
+    assert_eq!(part("B").status, TaskStatus::Proposed);
+    ok(d, &["dispatch", "--max", "1"]);
+    assert_eq!(task_titled(&l, "Make three parts").status, TaskStatus::Done);
+}
+
+/// Only roles that plan or build may ask the sovereign; any other role that touches
 /// a sovereign matter is parked by policy, and the sovereign decides all the same.
 #[test]
 fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
-    let dir = fixture(&[("shipwright", role_doc("shipwright.json", &[], ""))]);
+    let dir = fixture(&[("cartographer", role_doc("cartographer.json", &[], ""))]);
     let d = dir.path();
     let vision = "---\ntype: World\ntitle: Notes\nstatus: draft\ntheseus:\n  vision: Keep the notes tidy, sorted and trustworthy.\n---\n\n# Notes\n";
     mock(
         d,
-        "shipwright.json",
+        "cartographer.json",
         None,
         json!([
             turn(
@@ -979,7 +1038,7 @@ fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
             "run",
             "Sharpen the Vision",
             "--role",
-            "shipwright",
+            "cartographer",
             "--serves",
             "goals/voyage.md",
         ],
@@ -990,7 +1049,7 @@ fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
     let open = l.open_petitions().unwrap();
     assert_eq!(open.len(), 1);
     assert!(
-        open[0].question.contains("Charter article 1"),
+        open[0].question.contains("what this project is for"),
         "{}",
         open[0].question
     );
@@ -1002,5 +1061,5 @@ fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
     let task = task_titled(&l, "Sharpen the Vision");
     assert_eq!(task.status, TaskStatus::Done);
     let run = only_run(&l, task.id);
-    assert_eq!(run.role, "shipwright");
+    assert_eq!(run.role, "cartographer");
 }

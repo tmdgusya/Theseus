@@ -1,7 +1,8 @@
 //! Genesis: how a World gets its first Vision, Principle and Goal (`spec/Genesis.tla`).
 //!
 //! The sovereign states a goal, answers or skips a few questions, and agrees to one card. Only
-//! then is the World written, and the first Task created.
+//! then is the World written, and the first Task created. Until then they may take back an answer,
+//! or start over.
 //!
 //! - [`machine`]: the state machine, pure. [`Genesis::apply`] takes one [`Event`] or refuses it;
 //!   [`next`] says what an agreement still wants done, from what is already there.
@@ -13,8 +14,8 @@ mod ship;
 mod store;
 
 pub use machine::{Answer, Event, Found, Genesis, Line, Plank, Refusal, Stage, Step, World, next};
-pub use ship::{FIRST_GOAL, Pen, STARTER, Ship, identify};
-pub use store::Store;
+pub use ship::{FIRST_GOAL, Pen, STARTER, Ship, UNDECIDED, identify};
+pub use store::{Store, recall};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

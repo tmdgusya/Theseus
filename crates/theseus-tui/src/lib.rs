@@ -6,8 +6,9 @@
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
 //! a command from the box, an answer to a petition, a logbook correction) goes out through a
 //! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
-//! say about it later through [`Bridge::news`]. `/why` and `/help` stay in the TUI: they
-//! only read. `/models` is a flow of its own (`spec/Connect.tla`): the TUI walks it over the
+//! say about it later through [`Bridge::news`]. `/why`, `/open`, `/read`, `/history` and `/help`
+//! stay in the TUI: they only read. The World's history comes from git, read on threads of its
+//! own. `/models` is a flow of its own (`spec/Connect.tla`): the TUI walks it over the
 //! [`Roster`] the bridge hands it, and the bridge signs in, stores keys and names models.
 //!
 //! ```no_run
@@ -23,19 +24,35 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+mod acts;
 mod app;
 pub mod art;
+mod ask;
 mod connect;
+mod entry;
+mod fonts;
 mod genesis;
+mod git;
 mod globe;
+mod keys;
+mod mode;
 mod model;
+mod opener;
 mod pictures;
+mod proposals;
+mod questions;
 mod reader;
 mod roster;
+mod sea;
+mod sheet;
+mod story;
+mod table;
 mod talk;
 mod ui;
+pub mod when;
 mod why;
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -46,13 +63,14 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-use ratatui_image::picker::Picker;
 use theseus_genesis::{Event as GenesisEvent, Genesis};
-use theseus_ledger::{EntryId, PetitionId, TaskId};
+use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
 pub use connect::{Heard, Job, Question};
+pub use entry::is_command;
+pub use fonts::Fonts;
 pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
@@ -68,13 +86,22 @@ pub struct Speaking {
     pub looking: bool,
 }
 
+/// How the scripts begin that the engine runs for the role `operator` to write down what the
+/// sovereign decided: what became of a proposal, a goal, a correction. The log shows what they
+/// wrote, and Work leaves them out. Other scripts of that role were run by hand.
+pub const RECORDS: [&str; 3] = [
+    "// What became of proposal/",
+    "// The sovereign set this goal.",
+    "// The operator asked on the bridge to correct ",
+];
+
 /// The actions the TUI triggers. The TUI never writes the ledger or the Canon itself.
 ///
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A message, or a slash command other than `/why`, `/help` and `/models`. A message the
-    /// engine took shows in the conversation through the ledger, and so does its answer.
+    /// A message, or a slash command the TUI does not answer itself (`/models` is one it does). A
+    /// message the engine took shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
     /// The sovereign talks an open petition over. It is a message like any other: the petition
     /// stays open.
@@ -85,10 +112,16 @@ pub trait Bridge {
     fn decide(&mut self, _offer: TaskId, _start: bool) -> Reply {
         Err("nothing starts here".into())
     }
-    /// The sovereign stops a Task that is being worked on, and that one alone. Its crew comes back
-    /// on its own time; that shows in the ledger.
-    fn stop(&mut self, _task: TaskId) -> Reply {
-        Err("nothing stops here".into())
+    /// The sovereign picked `option` of a card Theseus put in the conversation, or (`None`) not
+    /// now. Only their own key press comes here (ConversationActs.tla `Choose`). What came of it
+    /// shows on the card, through the ledger.
+    fn choose(&mut self, _offer: OfferId, _option: Option<usize>) -> Reply {
+        Err("nothing is done here".into())
+    }
+    /// Why a command line makes no sense now, such as switching on what is on; `None`: it can be
+    /// chosen. Asked at every poll while a card offers it.
+    fn moot(&self, _line: &str) -> Option<String> {
+        None
     }
     /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
     fn speaking(&self) -> Option<Speaking> {
@@ -103,8 +136,22 @@ pub trait Bridge {
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
+    /// Where a record came from that the engine keeps and the TUI does not read: a plank, as
+    /// `procedure/guard@v1`. `None`: `target` names no such record.
+    fn trace(&mut self, _target: &str) -> Option<Reply> {
+        None
+    }
     /// The sovereign answers an open petition.
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;
+    /// The sovereign decides a change a crew proposes: `approve`, `reject`, `reject <why>`, or
+    /// `try again` for one that is approved and did not reach the World.
+    fn decide_proposal(&mut self, _proposal: ProposalId, _answer: &str) -> Reply {
+        Err("nothing decides proposals here".into())
+    }
+    /// The sovereign talks a proposed change over with Theseus. It stays open.
+    fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
+        Err("nothing can be talked over here".into())
+    }
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
     /// engine appends a correction that points back at `entry`. It is never signed by the Captain
     /// (Logbook.tla: a correction is a crew entry, and the Captain signs only decisions).
@@ -114,6 +161,16 @@ pub trait Bridge {
     /// before writing anything shows only here.
     fn news(&mut self) -> Vec<Reply> {
         Vec::new()
+    }
+    /// How much Theseus may do by itself now, shown beside the box. Asked for every frame, so it
+    /// must not touch the ledger. `None`: this engine has no such modes.
+    fn mode(&self) -> Option<Mode> {
+        None
+    }
+    /// The sovereign sets the mode; `how` says what they did, for the record. Ok: what it means,
+    /// in a line.
+    fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
+        Err("nothing to set here".into())
     }
     /// Where the first goal stands (`spec/Genesis.tla`); `None` before one was stated. Asked at
     /// every poll.
@@ -125,14 +182,39 @@ pub trait Bridge {
     fn adrift(&mut self) -> Option<String> {
         None
     }
+    /// What is wrong with the World besides files that cannot be read, a line each that names its
+    /// file: Theseus goes on without it. Asked when the World's files change.
+    fn trouble(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
     fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
         Err("this bridge takes no first goal".into())
+    }
+    /// Why started work has no crew, where this engine knows: "it could not start: …". Asked at
+    /// every poll.
+    fn refused(&self) -> BTreeMap<TaskId, String> {
+        BTreeMap::new()
+    }
+    /// Whether Theseus dreams right now: in the ledger a dream that gave way looks the same.
+    /// `None`: this engine does not know.
+    fn dreaming(&self) -> Option<bool> {
+        None
     }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.
     fn at_sea(&self) -> usize {
         0
+    }
+    /// What there is to say about fonts under the box of the opening screen. Asked at every poll,
+    /// so it must not go looking. `None`: nothing, as when every character has one.
+    fn fonts(&mut self) -> Option<Fonts> {
+        None
+    }
+    /// The sovereign picked that line, or (`false`) “Not now” on it. Ok: what to tell them in the
+    /// conversation, if anything.
+    fn pick_fonts(&mut self, _yes: bool) -> Reply {
+        Err("no fonts are installed here".into())
     }
     /// The models as they stand, if that changed since the last call. Asked at every poll.
     fn roster(&mut self) -> Option<Arc<Roster>> {
@@ -183,6 +265,8 @@ pub struct TuiOptions {
     pub project: Option<String>,
     /// Run the thread from the ship to the box when the TUI opens. Off: it is there at once.
     pub splash: bool,
+    /// How long that takes.
+    pub opening: Duration,
     /// How often to look at the ledger and the Canon for changes.
     pub poll: Duration,
 }
@@ -203,6 +287,7 @@ impl TuiOptions {
             motion: true,
             project: None,
             splash: true,
+            opening: Duration::from_millis(1400),
             poll: Duration::from_millis(500),
         }
     }
@@ -214,20 +299,32 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
     let mut tui = Tui::new(opts)?;
     let mut terminal = ratatui::try_init()?;
     // asked before any key is read: the terminal answers where keys come from
-    if let Ok(picker) = Picker::from_query_stdio() {
-        tui.draw_with(picker);
+    let mut typed = Vec::new();
+    if let Some(mut asked) = ask::Asked::new() {
+        // most answer at once; where none comes, there is something to look at meanwhile
+        if !asked.listen(Duration::from_millis(150)) {
+            tui.refresh_if_due();
+            terminal.draw(|f| tui.render(f))?;
+            asked.listen(Duration::from_secs(2));
+        }
+        let (picker, early) = asked.end();
+        typed = early;
+        if let Some(picker) = picker {
+            tui.draw_with(picker);
+        }
     }
     execute!(io::stdout(), EnableBracketedPaste)?;
+    let mut keys = keys::Keys::after(&typed);
     let result = (|| -> io::Result<()> {
         loop {
             tui.refresh_if_due();
             if tui.needs_draw() {
                 terminal.draw(|f| tui.render(f))?;
             }
-            if !event::poll(tui.wait())? {
+            let Some(event) = keys.next(tui.wait())? else {
                 continue;
-            }
-            match event::read()? {
+            };
+            match event {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     if !tui.key(k) {
                         return Ok(());
