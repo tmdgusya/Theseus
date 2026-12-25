@@ -740,6 +740,7 @@ impl Tui {
         }
         self.answers_told(&mut out, &answered, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
+        self.font_rows(&mut out, w, s);
         if let Some(o) = back {
             self.offer(&mut out, o, w, s);
             out.push(bare(s));

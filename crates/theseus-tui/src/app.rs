@@ -169,6 +169,8 @@ pub(crate) enum Choice {
     Change(ProposalId, Pick),
     /// What a card only shows.
     Look(OfferId),
+    /// The card about fonts: do it, or not now.
+    Font(bool),
 }
 
 impl Choice {
@@ -188,6 +190,7 @@ impl Choice {
             }
             Choice::Send | Choice::Reword | Choice::JustTalk => (3, 0),
             Choice::Change(p, _) => (4, p.0),
+            Choice::Font(_) => (6, 0),
         }
     }
 }
@@ -562,6 +565,7 @@ impl Tui {
             && self.opener.is_none()
             && self.left_elsewhere().is_empty()
             && self.needs_you() == 0
+            && self.font_card().is_none()
     }
 
     /// What a first message can be.
@@ -1304,6 +1308,9 @@ impl Tui {
                 out.extend([Choice::Resend, Choice::Rewrite]);
             }
         }
+        if self.font_card().is_some() {
+            out.extend([Choice::Font(true), Choice::Font(false)]);
+        }
         if let Some(o) = back {
             start(&mut out, o);
         }
@@ -1379,6 +1386,7 @@ impl Tui {
             }
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Change(p, pick) => return self.pick_change(p, pick),
+            Choice::Font(yes) => return self.pick_font(yes),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
             Choice::Resend | Choice::Rewrite => return self.say_again(choice),

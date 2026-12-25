@@ -180,3 +180,106 @@ fn asking_what_is_missing_needs_nothing_started() {
         "{told}"
     );
 }
+
+/// `helm` once there is something to pick.
+fn offered(helm: &mut Helm) -> Line {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(line) = Bridge::fonts(helm) {
+            return line;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn loose_desk() -> crate::fonts::korean_tests::Desk {
+    let desk = crate::fonts::korean_tests::desk("foot");
+    desk.write("foot/foot.ini", "font=Wide Mono:size=13\n");
+    desk
+}
+
+/// No model is connected in these two, so what is written gets no answer; it is read all the same.
+#[test]
+fn korean_is_brought_up_by_korean_and_changed_only_once_the_change_was_seen() {
+    let dir = world(&[]);
+    let d = dir.path();
+    let desk = loose_desk();
+    let config = desk.dir.path().join("home/.config/fontconfig");
+    let mut bridge = looked(helm(d, None, Mode::Pilot).with_fonts(desk.machine.clone()));
+    assert_eq!(Bridge::fonts(&mut bridge), None);
+    let _ = bridge.submit("Tidy the notes");
+    assert!(!lock(&bridge.fonts.as_ref().unwrap().state).read);
+
+    let _ = bridge.submit("메모를 정리해줘");
+    let Line::Card { text, more, yes } = offered(&mut bridge) else {
+        panic!("not a card");
+    };
+    assert_eq!(text, "Korean letters stand too far apart in this terminal.");
+    assert_eq!((more.as_str(), yes.as_str()), ("", "See the fix"));
+    assert_eq!(bridge.pick_fonts(true), Ok(String::new()));
+    let Line::Card { more, yes, .. } = offered(&mut bridge) else {
+        panic!("not a card");
+    };
+    assert_eq!(yes, "Set it for me");
+    assert!(more.contains("60-theseus-korean-foot.conf"), "{more}");
+    assert!(more.contains("<string>Wide Mono</string>"), "{more}");
+    assert!(more.contains("/fonts undo takes it all back"), "{more}");
+    assert!(!config.exists(), "seeing it changes nothing");
+    assert!(!desk.machine.record_there());
+
+    // what goes wrong is told, with how to try again (fontconfig is gone, so nothing is fetched)
+    std::fs::remove_file(desk.dir.path().join("bin/fc-match")).unwrap();
+    bridge.pick_fonts(true).unwrap();
+    assert_eq!(Bridge::fonts(&mut bridge), None);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let why = loop {
+        let bad = bridge.news().into_iter().find_map(|n| match n {
+            Err(why) if why.starts_with("Nothing was changed") => Some(why),
+            _ => None,
+        });
+        if let Some(why) = bad {
+            break why;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(why.ends_with("/fonts set tries again."), "{why}");
+    assert!(!config.exists());
+}
+
+#[test]
+fn who_leaves_korean_as_it_is_is_not_asked_again() {
+    let dir = world(&[]);
+    let d = dir.path();
+    let mut desk = loose_desk();
+    desk.machine.env.insert("LANG".into(), "ko_KR.UTF-8".into());
+    let fresh = || helm(d, None, Mode::Pilot).with_fonts(desk.machine.clone());
+    // who reads Korean sees it on the opening screen
+    let mut bridge = fresh();
+    let Line::Offer { yes, .. } = offered(&mut bridge) else {
+        panic!("not on the opening screen");
+    };
+    assert_eq!(yes, "See the fix");
+    // written before it was answered, it goes on in the talk, and the next message ends it
+    let _ = bridge.submit("안녕");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !matches!(offered(&mut bridge), Line::Card { .. }) {
+        assert!(Instant::now() < deadline);
+    }
+    let _ = bridge.submit("또 안녕");
+    assert_eq!(Bridge::fonts(&mut bridge), None);
+
+    let mut bridge = fresh();
+    offered(&mut bridge);
+    assert_eq!(bridge.pick_fonts(false), Ok(String::new()));
+    let mut bridge = looked(fresh());
+    let _ = bridge.submit("안녕");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(Bridge::fonts(&mut bridge), None);
+    // asked for, it is shown all the same
+    bridge.submit("/fonts set").unwrap();
+    assert!(matches!(offered(&mut bridge), Line::Card { yes, .. } if yes == "Set it for me"));
+    let moot = bridge.moot("/fonts undo").unwrap();
+    assert_eq!(moot, "I have changed nothing for Korean letters here");
+}

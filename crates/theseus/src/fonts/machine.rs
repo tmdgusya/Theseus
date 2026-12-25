@@ -37,6 +37,8 @@ pub struct Terminal {
     pub dots: bool,
     /// Where its font is set to D2Coding by hand.
     pub choose: &'static str,
+    /// How it keeps its font and draws only Korean in D2Coding, where that has been tried.
+    pub korean: Option<&'static str>,
 }
 
 const fn draws(name: &'static str, dots: bool, choose: &'static str) -> Terminal {
@@ -45,6 +47,7 @@ const fn draws(name: &'static str, dots: bool, choose: &'static str) -> Terminal
         lines: true,
         dots,
         choose,
+        korean: None,
     }
 }
 
@@ -65,11 +68,16 @@ static FOOT: Terminal = draws(
     true,
     "font=D2Coding:size=11    in ~/.config/foot/foot.ini, under [main]",
 );
-static WEZTERM: Terminal = draws(
-    "WezTerm",
-    true,
-    "config.font = wezterm.font(\"D2Coding\")    in ~/.config/wezterm/wezterm.lua",
-);
+static WEZTERM: Terminal = Terminal {
+    korean: Some(
+        "config.font = wezterm.font_with_fallback({ \"your font\", { family = \"D2Coding\", scale = 1.2 } })    in ~/.config/wezterm/wezterm.lua; 1.1 if rows touch",
+    ),
+    ..draws(
+        "WezTerm",
+        true,
+        "config.font = wezterm.font(\"D2Coding\")    in ~/.config/wezterm/wezterm.lua",
+    )
+};
 static KONSOLE: Terminal = draws(
     "Konsole",
     true,
@@ -111,13 +119,13 @@ impl Machine {
     }
 
     /// A variable that is set to something.
-    fn var(&self, name: &str) -> Option<&OsString> {
+    pub(super) fn var(&self, name: &str) -> Option<&OsString> {
         self.env
             .get(&OsString::from(name))
             .filter(|v| !v.is_empty())
     }
 
-    fn path(&self, name: &str) -> Option<PathBuf> {
+    pub(super) fn path(&self, name: &str) -> Option<PathBuf> {
         self.var(name)
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -210,10 +218,30 @@ impl Machine {
         Some(data.join("fonts/theseus"))
     }
 
+    /// Where the person's settings are.
+    pub(super) fn config(&self) -> Option<PathBuf> {
+        let set = self.path("XDG_CONFIG_HOME");
+        set.or_else(|| Some(self.path("HOME")?.join(".config")))
+    }
+
+    /// The person reads Korean, as far as the language they set tells.
+    pub fn speaks_korean(&self) -> bool {
+        let set = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .find_map(|v| self.var(v));
+        let ko = |v: &OsString| v.to_str().is_some_and(|v| v.starts_with("ko"));
+        set.is_some_and(ko) || self.var("LANGUAGE").is_some_and(ko)
+    }
+
     /// Where it is noted what was done about fonts, when, by whom and from where.
     pub(super) fn record(&self) -> Option<PathBuf> {
         let home = crate::ship::home_of(|name| self.var(name).map(PathBuf::from))?;
         Some(home.join("fonts.jsonl"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_there(&self) -> bool {
+        self.record().is_some_and(|r| r.exists())
     }
 
     /// `path` as a person writes it.

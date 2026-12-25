@@ -2,23 +2,34 @@
 //! but terminals look for a character their own font lacks among the fonts that are installed. So
 //! Theseus checks that each character it shows is in one of them, and installs the few that are
 //! missing: pinned files of two free fonts, checked against their SHA-256 before anything is
-//! written, into the person's own font folder. It never changes how a terminal is set up.
+//! written, into the person's own font folder.
+//!
+//! A Korean letter takes two columns, which are wider than the letter in most fonts, so Korean
+//! looks spaced out ([`spacing`]). A font made to fit mends that, and one change to the settings
+//! of the terminal or of fontconfig, made only when the person has seen it and picked it
+//! ([`mend`]).
 //!
 //! `theseus fonts` says how it stands and `theseus fonts install` does it, from `install.sh` too.
 //! On the bridge it is `/fonts`, the line on the opening screen and a card ([`crate::helm`]).
 
+mod config;
 mod fetch;
 mod install;
 mod look;
 mod machine;
+mod mend;
+mod sfnt;
+mod spacing;
 
 use clap::Subcommand;
 
 use crate::print::{say, show};
 
 pub use install::{install, note, settled};
-pub use look::{Lack, Why, elsewhere, look, peek, report};
+pub use look::{How, Lack, Why, elsewhere, look, peek, report};
 pub use machine::{Machine, Place};
+pub use mend::{TOOK_BACK, is_set, plan, set, undo};
+pub use spacing::loose;
 
 /// A file as it is published, at one version.
 #[derive(Clone, Copy)]
@@ -60,6 +71,14 @@ pub static D2CODING: Font = Font {
     page: "https://github.com/naver/d2-coding-font/releases",
 };
 
+/// Its bold letters, for the font that is made from it ([`mend`]).
+static D2CODING_BOLD: File = File {
+    name: "D2Coding-Bold.ttf",
+    url: "https://raw.githubusercontent.com/naver/d2-coding-font/b0dc372e28d7abdba7f3cba854855ceffbd490a8/fonts/ttf/D2Coding-Bold.ttf",
+    sha256: "14a0cfa4d96fbd976bc4b1a6ef81e51df353a1689d5273ebcd908c857a4f2752",
+    bytes: 4_343_276,
+};
+
 /// The dots of the ship and the globe, which D2Coding does not have.
 pub static CASCADIA: Font = Font {
     name: "Cascadia Mono",
@@ -89,30 +108,77 @@ const DOTS: &str = "⠁⠿⣿";
 /// The first and last syllable, one that small Korean fonts leave out, and a letter by itself.
 const KOREAN: &str = "가뷁힣ㅋ";
 
+/// The commands, as they are typed where they are talked about.
+const TYPED: How = How {
+    install: "theseus fonts install",
+    set: "theseus fonts set",
+    undo: "theseus fonts undo",
+};
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Install the missing ones into your own font folder. When none is missing, nothing changes.
     Install,
+    /// Show the change that brings Korean letters closer together in this terminal. With `--yes`,
+    /// make it.
+    Set {
+        /// Make the change that `theseus fonts set` shows.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Take back what `theseus fonts set` changed.
+    Undo,
 }
 
-/// `theseus fonts` and `theseus fonts install`, which says how it went in one line.
+/// `theseus fonts` and what goes with it. What it does, it says in one line.
 pub fn run(command: Option<&Command>) -> Result<(), String> {
-    let machine = Machine::this();
-    let Some(Command::Install) = command else {
-        show(&format!("{}\n", report(&machine, "theseus fonts install")));
-        return Ok(());
+    let m = Machine::this();
+    let failed = |what: &str, why: Why, again: &str| match why.again {
+        true => format!("{what}: {why}. To try again: {again}"),
+        false => format!("{what}: {why}"),
     };
-    match install(&machine, "theseus fonts install", &[&D2CODING, &CASCADIA]) {
-        Ok(said) => {
-            say!("Fonts: {said}");
-            Ok(())
+    match command {
+        None => show(&format!("{}\n", report(&m, &TYPED))),
+        Some(Command::Install) => {
+            let how = TYPED.install;
+            match install(&m, how, &[&D2CODING, &CASCADIA]) {
+                Ok(said) => say!("Fonts: {said}"),
+                Err(why) if why.again => {
+                    return Err(failed("the fonts are not ready", why, how));
+                }
+                Err(why) => return Err(failed("no fonts to install here", why, how)),
+            }
         }
-        Err(why) if why.again => Err(format!(
-            "the fonts are not ready: {why}. To try again: theseus fonts install"
-        )),
-        Err(why) => Err(format!("no fonts to install here: {why}")),
+        Some(Command::Set { yes: true }) => {
+            let how = "theseus fonts set --yes";
+            let said = set(&m, how).map_err(|why| failed("nothing was changed", why, how))?;
+            say!("{said}");
+        }
+        Some(Command::Set { yes: false }) => match loose(&m) {
+            Ok(None) => say!("Korean letters stand as they should here. Nothing to change."),
+            Ok(Some(found)) => {
+                let told = found.told();
+                let plan = plan(&m, found).map_err(|why| format!("{told} {why}"))?;
+                show(&format!(
+                    "{told}\nTo mend that, I would:\n{}\nNothing is changed yet. To do it: theseus fonts set --yes\n",
+                    plan.told(&m, TYPED.undo)
+                ));
+            }
+            Err(why) => {
+                return Err(format!("how Korean letters stand cannot be told: {why}"));
+            }
+        },
+        Some(Command::Undo) => {
+            let how = TYPED.undo;
+            let said = undo(&m, how).map_err(|why| failed("not all was taken back", why, how))?;
+            say!("{said}");
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod korean_tests;
