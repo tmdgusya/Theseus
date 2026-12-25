@@ -74,6 +74,16 @@ pub struct Offer {
     pub steps: usize,
     /// The work it follows, while that is not done: it cannot start before.
     pub follows: Option<String>,
+    /// Its own crew is back, and work it planned is not done.
+    pub planned: Option<Planned>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Planned {
+    /// How many pieces of that work are not done.
+    pub left: usize,
+    /// What the crew said when it came back.
+    pub report: Option<String>,
 }
 
 impl Conversation {
@@ -353,14 +363,18 @@ fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
 
 /// The Tasks that `which` picks, for `of`.
 fn works(conn: &Connection, with: &str, which: &str, of: i64) -> rusqlite::Result<Vec<Offer>> {
-    collect(
+    let mut works = collect(
         conn,
         &format!(
             "{with} SELECT t.id, t.title, t.serves, t.role, t.status,
                EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
                (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id WHERE r.task_id = t.id),
                (SELECT d.title FROM task_deps e JOIN tasks d ON d.id = e.after
-                WHERE e.task_id = t.id AND d.status <> 'done' ORDER BY d.id LIMIT 1)
+                WHERE e.task_id = t.id AND d.status <> 'done' ORDER BY d.id LIMIT 1),
+               (SELECT count(*) FROM tasks c
+                WHERE c.parent = t.id AND c.status IN ('proposed', 'active')
+                  AND EXISTS (SELECT 1 FROM runs WHERE task_id = t.id)
+                  AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = t.id AND status = 'running'))
              FROM tasks t WHERE {which}
              ORDER BY t.id"
         ),
@@ -376,7 +390,20 @@ fn works(conn: &Connection, with: &str, which: &str, of: i64) -> rusqlite::Resul
                 status,
                 steps: r.get::<_, i64>(6)?.max(0) as usize,
                 follows: r.get(7)?,
+                planned: match r.get::<_, i64>(8)? {
+                    left if left > 0 && status == TaskStatus::Active => Some(Planned {
+                        left: left as usize,
+                        report: None,
+                    }),
+                    _ => None,
+                },
             })
         },
-    )
+    )?;
+    for work in &mut works {
+        if let Some(planned) = &mut work.planned {
+            planned.report = report(conn, work.task.0)?;
+        }
+    }
+    Ok(works)
 }

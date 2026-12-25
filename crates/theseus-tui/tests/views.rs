@@ -1813,6 +1813,43 @@ fn work_ordered_outright_stays_in_the_conversation() {
 }
 
 #[test]
+fn work_whose_crew_only_planned_is_not_shown_at_work() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let serves = "goals/voyage-hygiene.md";
+    let task = talk
+        .l
+        .order_task(talk.id, "Plan the count", serves, "crew")
+        .unwrap();
+    let crew = talk.l.create_run(&talk.run(task)).unwrap();
+    for title in ["Count the pears", "Weigh the pears"] {
+        let new = NewTask {
+            title: title.into(),
+            serves: serves.into(),
+            status: TaskStatus::Proposed,
+            parent: Some(task),
+            created_by: None,
+        };
+        talk.l.create_task(&new).unwrap();
+    }
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("at work") && !s.contains("it planned"), "{s}");
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": { "status": "done", "summary": "two steps" } } }),
+    );
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("│  two steps")
+            && s.contains("it planned 2 more tasks; /dispatch sends crews there"),
+        "{s}"
+    );
+    assert!(!s.contains("at work"), "{s}");
+}
+
+#[test]
 fn the_first_goal_and_its_work_are_there_when_theseus_is_opened_again() {
     let mut h = Harness::at_card(110, 60);
     h.screen(); // only the card on screen can be agreed to

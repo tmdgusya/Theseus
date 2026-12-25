@@ -638,6 +638,17 @@ impl Tui {
                     .any(|p| self.snap.exec_task.get(&p.execution) == Some(&o.task));
                 let line = if asks {
                     "waits for your answer".to_owned()
+                } else if let Some(planned) = &o.planned {
+                    if let Some(report) = &planned.report {
+                        block(out, span("│", s.dim), report, s.base, w, s);
+                    }
+                    let what = match planned.left {
+                        1 => "one more task".to_owned(),
+                        n => format!("{n} more tasks"),
+                    };
+                    let line = format!("it planned {what}; /dispatch sends crews there");
+                    out.push(Said::new(span("│", s.dim), span(fit(&line, w), s.dim)));
+                    return;
                 } else {
                     let planks = "█".repeat(o.steps.min(24));
                     let steps = if o.steps == 1 { "step" } else { "steps" };
