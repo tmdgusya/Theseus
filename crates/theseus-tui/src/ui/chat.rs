@@ -611,7 +611,7 @@ impl Tui {
                 let when = log
                     .iter()
                     .find(|x| x.id == e)
-                    .map_or_else(|| e.to_string(), |x| x.time().to_owned());
+                    .map_or_else(|| e.to_string(), crate::reader::Entry::time);
                 (format!(" Correct the entry of {when} "), s.red)
             }
         };

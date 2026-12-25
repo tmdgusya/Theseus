@@ -18,6 +18,7 @@ use theseus_ledger::{
     NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
+use theseus_tui::when::{begins, clock, day, moment};
 use theseus_tui::{Bridge, ColorMode, Reply, Speaking, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
 
@@ -1070,14 +1071,19 @@ fn daily(tokens: Option<u64>) -> Budgets {
     }
 }
 
-/// The header's budget line from `today` on: its text, and each cell's symbol and colour.
+/// The header's budget line from `today` on: its text, and each cell's symbol and colour. Where
+/// midnight UTC is not midnight here, the line ends with when its day began; that is left
+/// out.
 fn budget_row(buf: &Buffer) -> (String, Vec<(String, Color)>) {
     let (x, y) = cell_of(buf, "today  ");
     let cells: Vec<(String, Color)> = (x..buf.area.width)
         .map(|x| (buf[(x, y)].symbol().to_owned(), buf[(x, y)].fg))
         .collect();
     let line = cells.iter().map(|(s, _)| s.as_str()).collect::<String>();
-    (line.trim_end().to_owned(), cells)
+    let from = theseus_tui::when::today_begins().map(|from| format!("  since {from}"));
+    let line = line.trim_end();
+    let line = from.and_then(|f| line.strip_suffix(&f)).unwrap_or(line);
+    (line.to_owned(), cells)
 }
 
 #[test]
@@ -1646,7 +1652,14 @@ fn everything_on_every_screen_can_be_read_in_every_palette() {
                 for view in [View::Chat, View::Thread, View::Deck, View::Log, View::World] {
                     h.go(view);
                     check(&mut h, view.name());
-                    for key in [KeyCode::Down, KeyCode::Right, KeyCode::Enter, KeyCode::Down] {
+                    for key in [
+                        KeyCode::Down,
+                        KeyCode::Right,
+                        KeyCode::Enter,
+                        KeyCode::Down,
+                        KeyCode::PageDown,
+                        KeyCode::End,
+                    ] {
                         h.press(key);
                         check(&mut h, view.name());
                     }
@@ -1974,7 +1987,10 @@ fn history_lists_the_commits_of_a_concept_and_enter_shows_the_change() {
     let s = h.settled("Lay down the World");
     assert!(s.contains("History of Halve the maintenance burden"), "{s}");
     assert!(
-        s.contains("2026-01-04 02:30  Ariadne  canon: one more hour"),
+        s.contains(&format!(
+            "{}  Ariadne  canon: one more hour",
+            moment("2026-01-04T02:30:00Z")
+        )),
         "{s}"
     );
     assert!(!s.contains("elsewhere"), "{s}");
@@ -2040,7 +2056,8 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
     }
     let s = h.screen();
     assert!(s.contains("☀ day watch · Jan 4"), "{s}");
-    assert!(s.contains("±12:00  World one more hour"), "{s}");
+    let noon = format!("±{}  World one more hour", clock("2026-01-04T12:00:00Z"));
+    assert!(s.contains(&noon), "{s}");
     assert!(s.contains("] goals/epoch-maintenance.md  — Ariadne"), "{s}");
     assert!(s.contains("Enter what changed"), "{s}");
     assert!(!s.contains("measure it"), "that one was at night: {s}");
@@ -2050,7 +2067,7 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
     let s = h.settled("+ The **plan** in `4` steps:");
     assert!(s.contains("what it changed in the World"), "{s}");
     h.press(KeyCode::Esc);
-    assert!(h.screen().contains("±12:00"));
+    assert!(h.screen().contains(&noon));
 }
 
 #[test]
@@ -2211,4 +2228,33 @@ fn work_that_no_talk_began_says_so() {
         "{story}"
     );
     assert!(!story.contains("Theseus offered"), "{story}");
+}
+
+/// Run with `TZ` set to a zone far from UTC to see the days part.
+#[test]
+fn times_are_the_operators_and_the_logbooks_day_is_said_where_it_differs() {
+    let mut h = harness(120, 40);
+    if let Some(from) = theseus_tui::when::today_begins() {
+        assert!(h.screen().contains(&format!("no daily cap  since {from}")));
+    }
+    h.go(View::Log);
+    let l = rusqlite::Connection::open(&h.fx.ledger).unwrap();
+    let last: String = l
+        .query_row("SELECT max(at) FROM logbook", [], |r| r.get(0))
+        .unwrap();
+    let s = h.screen();
+    assert!(s.contains(&clock(&last)), "{last}: {s}");
+    let utc_day = &last[..10];
+    match begins(utc_day) {
+        Some(from) => assert!(s.contains(&format!("UTC day, from {from}")), "{s}"),
+        None => assert!(!s.contains("UTC"), "{s}"),
+    }
+    if day(&last) != utc_day {
+        let date = theseus_tui::when::label(&day(&last));
+        assert!(
+            s.lines()
+                .any(|l| l.trim_end().ends_with(&format!("  {date}"))),
+            "{s}"
+        );
+    }
 }

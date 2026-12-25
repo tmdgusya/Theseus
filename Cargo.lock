@@ -3170,6 +3170,7 @@ dependencies = [
 name = "theseus-tui"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "ratatui",
  "rusqlite",
  "serde_json",

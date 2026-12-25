@@ -76,10 +76,10 @@ pub(super) fn standing(c: &Concept, w: usize, s: Sty) -> Vec<Line<'static>> {
     out
 }
 
-/// `2026-12-19 14:03`, UTC as every time on the bridge.
+/// `2026-12-19 14:03`, on the operator's clock.
 fn when(c: &Commit) -> String {
     let at = c.utc().unwrap_or_else(|| c.date.clone());
-    at.get(..16).unwrap_or(&at).replace('T', " ")
+    crate::when::moment(&at)
 }
 
 pub(super) fn abbrev(hash: &str) -> &str {
@@ -175,7 +175,7 @@ impl Tui {
                 let title = c.map_or(id.as_str(), why::title);
                 let head = vec![
                     Line::from(span(format!("History of {title}"), s.bold)),
-                    Line::from(span(format!("{id} · times in UTC"), s.dim)),
+                    Line::from(span(id.to_string(), s.dim)),
                 ];
                 (head, self.commit_rows(id, commits, *at, w, s))
             }

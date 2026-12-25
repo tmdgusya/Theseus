@@ -11,6 +11,7 @@ use theseus_canon::{Bundle, Concept, ThreadEnd};
 use theseus_ledger::{Cap, ExecutionId, Measure, Origin, Overrun, Ref, RunId, Seq, Spend, SpendOf};
 
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
+use crate::when::{clock, moment};
 use crate::{story, talk};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,7 +407,7 @@ impl Why<'_> {
             } else {
                 "you"
             };
-            let text = format!("talk/{} · {} · by {by}", d.message, d.at);
+            let text = format!("talk/{} · {} · by {by}", d.message, moment(&d.at));
             self.push(depth, Mark::Field, label, text);
         }
         if let Some(p) = t.parent.and_then(|p| reader::task(conn, p)) {
@@ -495,11 +496,6 @@ impl Why<'_> {
 fn same_dir(path: &str, bundle: &Bundle) -> bool {
     let canon = |p: &std::path::Path| std::fs::canonicalize(p).ok();
     canon(std::path::Path::new(path)).is_some_and(|a| Some(a) == canon(bundle.root()))
-}
-
-/// `HH:MM` of an ISO timestamp, or the text as is.
-pub fn clock(at: &str) -> &str {
-    at.get(11..16).unwrap_or(at)
 }
 
 /// Why a run stopped for budget, and whether a spend budget ran out (rather than its turns);

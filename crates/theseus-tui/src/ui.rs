@@ -11,13 +11,15 @@ mod first_goal;
 mod markdown;
 mod sheet;
 
+use std::collections::BTreeSet;
+
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use theseus_canon::Concept;
-use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus};
+use theseus_ledger::{EntryId, Origin, PetitionId, Ref, Status, TaskStatus};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
@@ -26,6 +28,7 @@ use crate::app::{
 use crate::art::{self, Ink};
 use crate::model::{self, Item, Node, ThreadRow, WorldRow};
 use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
+use crate::when;
 use crate::why::{self, Mark};
 
 #[derive(Clone, Copy)]
@@ -1257,7 +1260,7 @@ impl Tui {
             Status::Running | Status::Parked => e
                 .started
                 .map_or_else(String::new, |t| elapsed(app::now() - t)),
-            _ => why::clock(e.ended_at.as_deref().unwrap_or(&e.started_at)).to_owned(),
+            _ => when::clock(e.ended_at.as_deref().unwrap_or(&e.started_at)),
         }
     }
 
@@ -1351,6 +1354,9 @@ impl Tui {
         let night = group.watch == Watch::Night;
         let (sym, name) = watch_name(group);
         let mut title = format!("{sym} {name} watch · {}", group.label());
+        if let Some(from) = when::begins(&group.day) {
+            title.push_str(&format!(" · UTC day, from {from}"));
+        }
         if let Some(e) = &self.git.error {
             title.push_str(&format!(" · changes of the World cannot be read: {e}"));
         } else if wi == 0 && self.git.more {
@@ -1359,8 +1365,21 @@ impl Tui {
         let title = Line::from(span(title, s.dim));
         let mut rows: Vec<(Line<'static>, Option<Item>)> = vec![(ellipsize(&title, w), None)];
         let cursor = self.cursor(s);
+        // a watch keeps its UTC day: where the operator's date is another, it is said
+        let mut date = group.day.clone();
         for &item in &group.items {
             let selected = sel == Some(item);
+            let on = when::day(match item {
+                Item::Entry(i) => &self.snap.log[i].at,
+                Item::Change(k) => &self.git.changes[k].at,
+            });
+            if on != date {
+                rows.push((
+                    Line::from(span(format!(" {}", when::label(&on)), s.dim)),
+                    None,
+                ));
+                date = on;
+            }
             let i = match item {
                 Item::Entry(i) => i,
                 Item::Change(k) => {
@@ -1408,7 +1427,7 @@ impl Tui {
                     .log
                     .iter()
                     .find(|o| o.id == of)
-                    .map_or_else(|| of.to_string(), |o| o.time().to_owned());
+                    .map_or_else(|| of.to_string(), reader::Entry::time);
                 lead.push(span("correction ", s.red.add_modifier(Modifier::BOLD)));
                 lead.push(span(format!("↑{when} — "), s.dim));
             }
@@ -1512,21 +1531,23 @@ impl Tui {
         for (k, (line, _)) in rows.iter().skip(top).take(h).enumerate() {
             buf.set_line(right.x, right.y + k as u16, line, right.width);
         }
-        // what arrived is seen once it is on screen; what landed below says so
-        let shown: Vec<Item> = rows.iter().skip(top).take(h).filter_map(|r| r.1).collect();
-        for item in &shown {
-            if let Item::Entry(i) = item {
-                self.log.unseen.remove(&self.snap.log[*i].id);
-            }
+        // what arrived is seen once it is on screen; what landed below says so, on a row of its own
+        let news = |rows: &[(Line, Option<Item>)]| -> BTreeSet<EntryId> {
+            let entry = |r: &(Line, Option<Item>)| match r.1 {
+                Some(Item::Entry(i)) => Some(self.snap.log[i].id),
+                _ => None,
+            };
+            let ids = rows.iter().filter_map(entry);
+            ids.filter(|id| self.log.unseen.contains(id)).collect()
+        };
+        let end = (top + h).min(rows.len());
+        let mut seen = news(&rows[top..end]);
+        let mut below = news(&rows[end..]).difference(&seen).count();
+        if below > 0 && h > 1 {
+            seen = news(&rows[top..end - 1]);
+            below = news(&rows[end - 1..]).difference(&seen).count();
         }
-        let below = shown.last().map_or(0, |last| {
-            let after = group.items.iter().skip_while(|i| *i != last);
-            after
-                .filter(|i| {
-                    matches!(i, Item::Entry(i) if self.log.unseen.contains(&self.snap.log[*i].id))
-                })
-                .count()
-        });
+        self.log.unseen.retain(|id| !seen.contains(id));
         if below > 0 && h > 1 {
             let tag = Line::from(vec![
                 span("↓ ", s.dim),
@@ -1816,6 +1837,8 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
             ));
         }
         spans.push(span("   no daily cap", s.dim));
+        let from = since(s).filter(|f| Line::from(spans.clone()).width() + width(&f.content) <= w);
+        spans.extend(from);
         return clip(spans, w);
     };
     let over = used >= limit;
@@ -1854,6 +1877,7 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
     if dreamt > 0.0 {
         tail.push(span(format!("  ☾ {}", fmt(dreamt)), s.dim));
     }
+    tail.extend(since(s));
     let mut used_w: usize = spans.iter().map(|sp| width(&sp.content)).sum();
     for part in tail {
         if used_w + width(&part.content) > w {
@@ -1863,6 +1887,11 @@ fn budget_line(today: &reader::Today, w: usize, s: Sty) -> Line<'static> {
         spans.push(part);
     }
     clip(spans, w)
+}
+
+/// The budget's day is UTC: when it began here, where that is not midnight.
+fn since(s: Sty) -> Option<Span<'static>> {
+    when::today_begins().map(|from| span(format!("  since {from}"), s.dim))
 }
 
 fn needs(n: usize) -> &'static str {
@@ -1882,7 +1911,7 @@ fn concept_status(c: &Concept) -> &'static str {
 /// Who vouched for a concept last, and when.
 fn verified(c: &Concept) -> String {
     match c.verified.last() {
-        Some(v) => format!("verified {} {}", v.by, v.at.get(..10).unwrap_or(&v.at)),
+        Some(v) => format!("verified {} {}", v.by, when::day(&v.at)),
         None => "unverified".into(),
     }
 }

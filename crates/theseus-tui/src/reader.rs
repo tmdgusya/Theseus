@@ -15,6 +15,7 @@ use theseus_ledger::{
 };
 
 use crate::talk::{self, Conversation};
+use crate::when;
 
 /// What a logbook entry cites. The ledger writes [`Ref`]s; anything else is shown as written and
 /// leads nowhere.
@@ -79,8 +80,9 @@ impl Entry {
     pub fn day(&self) -> &str {
         self.at.get(..10).unwrap_or(&self.at)
     }
-    pub fn time(&self) -> &str {
-        self.at.get(11..16).unwrap_or("??:??")
+    /// `HH:MM` on the operator's clock.
+    pub fn time(&self) -> String {
+        when::clock(&self.at)
     }
 }
 
