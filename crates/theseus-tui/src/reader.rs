@@ -297,6 +297,8 @@ pub struct Snapshot {
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
     pub today: Option<Today>,
+    /// Entries of the log that others correct, and by which.
+    pub fixes: BTreeMap<EntryId, Vec<EntryId>>,
     /// Work that ended, oldest first, at most [`EXEC_LIMIT`].
     pub ended: Vec<Ended>,
     /// What each change to the World is about: its page, and the title it gives that page.
@@ -640,6 +642,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     }
     snap.titles = theseus_ledger::titles(&tx).map_err(sqlite)?;
     snap.ended = ended(&tx, &snap)?;
+    snap.fixes = crate::model::corrections(&snap.log);
     snap.talk = talk::read(&tx)?;
     snap.asked = questions::read(&tx, snap.talk.id)?;
     let first = snap.talk.lines.first().map_or(i64::MAX, |l| l.id);

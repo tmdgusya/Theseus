@@ -62,33 +62,34 @@ pub fn looks(f: impl FnOnce()) -> usize {
     LOOKED.get()
 }
 
+/// An engine for tests that look at the screen and ask it for nothing.
+#[cfg(test)]
+pub(crate) struct Quiet;
+
+#[cfg(test)]
+impl crate::Bridge for Quiet {
+    fn submit(&mut self, _: &str) -> crate::Reply {
+        Ok(String::new())
+    }
+    fn answer_petition(&mut self, _: theseus_ledger::PetitionId, _: &str) -> crate::Reply {
+        Ok(String::new())
+    }
+    fn request_correction(&mut self, _: theseus_ledger::EntryId, _: &str) -> crate::Reply {
+        Ok(String::new())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
     use serde_json::json;
-    use theseus_ledger::{
-        Attempt, EntryId, EntryKind, Ledger, NewRun, Origin, PetitionId, PlankSet,
-    };
+    use theseus_ledger::{Attempt, EntryKind, Ledger, NewRun, Origin, PlankSet};
 
-    use super::looks;
+    use super::{Quiet, looks};
     use crate::reader::Reader;
-    use crate::{Bridge, Reply, Tui, TuiOptions, View};
-
-    struct Quiet;
-
-    impl Bridge for Quiet {
-        fn submit(&mut self, _: &str) -> Reply {
-            Ok(String::new())
-        }
-        fn answer_petition(&mut self, _: PetitionId, _: &str) -> Reply {
-            Ok(String::new())
-        }
-        fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
-            Ok(String::new())
-        }
-    }
+    use crate::{Tui, TuiOptions, View};
 
     /// A ledger of `n` Tasks, each with a run, a step and a question: ten are under way, and five
     /// of those wait for the answer.
