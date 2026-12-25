@@ -1,8 +1,21 @@
-//! Request headers that depend on the conversation, not on the credential.
+//! Request headers that depend on the host or the conversation, whatever the protocol.
 
 use crate::api::Options;
+use crate::http::bearer;
 use crate::model::{Model, SessionFormat};
 use crate::types::{Context, Message, UserContent};
+
+type KeyHeader = fn(&str) -> (&'static str, String);
+
+/// How the host takes an API key: `default` is the api's own way.
+pub(crate) fn key(model: &Model, default: KeyHeader) -> KeyHeader {
+    match model.provider.0.as_str() {
+        "github-copilot" => bearer,
+        // The gateway's own key. `authorization` would be read as the key of the provider behind it.
+        "cloudflare-ai-gateway" => |key| ("cf-aig-authorization", format!("Bearer {key}")),
+        _ => default,
+    }
+}
 
 /// Headers that keep one conversation on one server, where the provider asks for them.
 /// `default` is the api's own form.

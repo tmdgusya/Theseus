@@ -138,6 +138,30 @@ async fn copilot_gets_its_sealed_reasoning_back_and_its_headers() {
 }
 
 #[tokio::test]
+async fn cloudflares_gateway_keeps_its_key_apart_from_the_providers() {
+    for api in [
+        "openai-completions",
+        "anthropic-messages",
+        "openai-responses",
+    ] {
+        let server = Server::start(vec![text_reply()]).await;
+        let model = bundled(&any_of("cloudflare-ai-gateway", api), &server.base_url);
+        collect(&Client::new(), &model, &ask("x"), &no_retries(), None).await;
+        let sent = &server.requests()[0];
+        assert_eq!(
+            sent.header("cf-aig-authorization"),
+            Some("Bearer test-key"),
+            "{api}"
+        );
+        assert_eq!(
+            (sent.header("authorization"), sent.header("x-api-key")),
+            (None, None),
+            "{api}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn deepseek_always_sees_a_reasoning_field() {
     let first = sse(&[delta(json!({"content": "hi"})), finish("stop")]);
     let sent = round_trip(first, &any_of("deepseek", "openai-completions"), &[]).await;

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
+use crate::azure;
 use crate::error::AiError;
 use crate::model::{Endpoint, Model};
 
@@ -169,7 +170,7 @@ impl Keyring {
 
     /// Whether `endpoint` has what a request needs, without reaching the network.
     pub fn standing(&self, endpoint: &Endpoint) -> Standing {
-        let mut wants: Vec<String> = placeholders(&endpoint.base_url)
+        let mut wants: Vec<String> = placeholders(&self.url_template(endpoint))
             .filter(|name| self.var(name).is_none())
             .map(str::to_owned)
             .collect();
@@ -202,19 +203,26 @@ impl Keyring {
     }
 
     fn base_url(&self, endpoint: &Endpoint) -> Result<String, AiError> {
-        let mut url = endpoint
+        let mut url = self.url_template(endpoint);
+        let names: Vec<String> = placeholders(&url).map(str::to_owned).collect();
+        for name in names {
+            let Some(value) = self.var(&name) else {
+                let whole = endpoint.base_url_env.iter();
+                let unread = whole.filter(|name| self.var(name).is_none());
+                return Err(unset(&unread.chain([&name]).cloned().collect::<Vec<_>>()));
+            };
+            url = url.replace(&format!("{{{name}}}"), &value);
+        }
+        Ok(azure::api_root(&url).unwrap_or(url))
+    }
+
+    /// The base URL before its `{NAME}`s are filled in.
+    fn url_template(&self, endpoint: &Endpoint) -> String {
+        endpoint
             .base_url_env
             .as_deref()
             .and_then(|name| self.var(name))
-            .unwrap_or_else(|| endpoint.base_url.clone());
-        let names: Vec<String> = placeholders(&url).map(str::to_owned).collect();
-        for name in names {
-            let value = self
-                .var(&name)
-                .ok_or_else(|| unset(std::slice::from_ref(&name)))?;
-            url = url.replace(&format!("{{{name}}}"), &value);
-        }
-        Ok(url)
+            .unwrap_or_else(|| endpoint.base_url.clone())
     }
 }
 
@@ -309,6 +317,13 @@ mod tests {
             Standing::Ready {
                 source: "KEY".into()
             }
+        );
+        assert_eq!(
+            keyring(&[("BASE", "https://proxy.example"), ("KEY", "k")]).standing(&e),
+            Standing::Ready {
+                source: "KEY".into()
+            },
+            "a base URL of the user's own needs no account"
         );
     }
 

@@ -23,6 +23,8 @@ key_env = ["ANTHROPIC_API_KEY"]
 
 [providers.azure]
 name = "Azure OpenAI"
+base_url = "https://{AZURE_OPENAI_RESOURCE_NAME}.openai.azure.com/openai/v1"
+base_url_env = "AZURE_OPENAI_BASE_URL"
 key_env = ["AZURE_OPENAI_API_KEY"]
 vars = ["AZURE_OPENAI_BASE_URL", "AZURE_OPENAI_RESOURCE_NAME", "AZURE_OPENAI_API_VERSION", "AZURE_OPENAI_DEPLOYMENT_NAME_MAP"]
 

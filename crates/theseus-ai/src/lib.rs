@@ -28,6 +28,7 @@ mod anthropic;
 mod api;
 mod auth;
 mod aws_event_stream;
+mod azure;
 mod bedrock;
 mod catalog;
 mod error;

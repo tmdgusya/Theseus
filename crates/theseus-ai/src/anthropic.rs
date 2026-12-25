@@ -9,7 +9,7 @@ use crate::api::Options;
 use crate::error::AiError;
 use crate::event::{Assembler, BlockKind, Finish};
 use crate::headers;
-use crate::http::{HttpCall, SseEvent, Wire, bearer};
+use crate::http::{HttpCall, SseEvent, Wire};
 use crate::model::{Model, SessionFormat, ThinkingFormat, ThinkingLevel};
 use crate::project::{
     Replay, apply_extra, assistant_blocks, normalize_tool_id, replayable, thinking_budget,
@@ -35,11 +35,7 @@ impl Adapter for AnthropicMessages {
             SessionFormat::Affinity,
         ));
         defaults.extend(headers::copilot(r.model, r.context));
-        let key = if r.model.provider.0 == "github-copilot" {
-            bearer
-        } else {
-            |key: &str| ("x-api-key", key.to_owned())
-        };
+        let key = headers::key(r.model, |key| ("x-api-key", key.to_owned()));
         HttpCall::new(r.access, "/v1/messages", key, &defaults, &body)
     }
 
