@@ -351,7 +351,7 @@ impl Tui {
         say(&self.title_of(key), s.bold);
         say(&about.join(" · "), s.dim);
         if let Some(why) = &shown.why {
-            say(why, s.base);
+            out.extend(md::lines(why, s.base, w, s));
         }
         out.push(Line::default());
         out.extend(self.ran(&p.runs, &p.steps, w, s));

@@ -2,12 +2,100 @@
 //! A diff keeps to the three colours: what was added is ink, what was removed is dim and struck
 //! out, what stayed is dim, and red still means only "act now".
 
-use super::markdown::{chop, clean, flow, render};
 use super::*;
 use crate::git::Change;
 use crate::sheet::{Loaded, Page};
 use crate::story;
 use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
+
+/// A piece of text with one look.
+type Piece = (String, Style);
+
+/// `line` without what would break a terminal's rows: tabs become spaces, controls go.
+fn clean(line: &str) -> String {
+    line.replace('\t', "    ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+/// `text` in pieces of at most `max` columns, spaces kept: rows of code.
+fn chop(text: &str, max: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    let mut w = 0;
+    for ch in text.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if w + cw > max {
+            rows.push(String::new());
+            w = 0;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push(ch);
+        }
+        w += cw;
+    }
+    rows
+}
+
+/// `pieces` wrapped to `max` columns as [`wrap`] does, the first row led by `first` and the
+/// others by `rest`. Looks survive a break; a `\n` ends a row.
+fn flow(
+    pieces: &[Piece],
+    first: &[Span<'static>],
+    rest: &[Span<'static>],
+    max: usize,
+) -> Vec<Line<'static>> {
+    let room = |lead: &[Span]| {
+        let used: usize = lead.iter().map(|sp| width(&sp.content)).sum();
+        max.saturating_sub(used).max(2)
+    };
+    let mut max = room(first);
+    let all: Vec<(char, Style)> = pieces
+        .iter()
+        .flat_map(|(t, st)| t.chars().map(|c| (c, *st)))
+        .collect();
+    let columns = |c: char| c.width().unwrap_or(0);
+    let mut rows = Vec::new();
+    let mut row: Vec<(char, Style)> = Vec::new();
+    let mut w = 0;
+    for word in all.split_inclusive(|(c, _)| matches!(c, ' ' | '\n')) {
+        let ink = word.iter().filter(|(c, _)| *c != ' ');
+        let ink: usize = ink.map(|(c, _)| columns(*c)).sum();
+        if w > 0 && w + ink > max && ink <= max {
+            rows.push(std::mem::take(&mut row));
+            (w, max) = (0, room(rest));
+        }
+        for &(c, st) in word {
+            if c == ' ' && w >= max {
+                continue;
+            }
+            if c == '\n' || w + columns(c) > max {
+                rows.push(std::mem::take(&mut row));
+                (w, max) = (0, room(rest));
+            }
+            if c != '\n' {
+                row.push((c, st));
+                w += columns(c);
+            }
+        }
+    }
+    rows.push(row);
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, mut row)| {
+            while row.last().is_some_and(|(c, _)| *c == ' ') {
+                row.pop();
+            }
+            let mut spans = if i == 0 { first } else { rest }.to_vec();
+            for part in row.chunk_by(|a, b| a.1 == b.1) {
+                let text: String = part.iter().map(|(c, _)| c).collect();
+                spans.push(span(text, part[0].1));
+            }
+            spans.retain(|sp| !sp.content.is_empty());
+            Line::from(spans)
+        })
+        .collect()
+}
 
 /// A number as a person writes it: `1,200`, `3.5`.
 fn number(n: f64) -> String {
@@ -329,7 +417,7 @@ impl Tui {
         ];
         let mut rows = Vec::new();
         if let Some(d) = &c.description {
-            rows.extend(flow(&[(clean(d), s.base)], &[], &[], w));
+            rows.extend(md::page(d, w, s));
             rows.push(Line::default());
         }
         let standing = standing(c, w, s);
@@ -399,7 +487,7 @@ pub(super) fn concept_text(c: &Concept, w: usize, s: Sty) -> Vec<Line<'static>> 
     let body = c.body().trim_start();
     let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
     let repeats = first.strip_prefix("# ").map(str::trim) == Some(why::title(c));
-    render(if repeats { rest } else { body }.trim_start(), w, s)
+    md::page(if repeats { rest } else { body }.trim(), w, s)
 }
 
 fn waits(text: &'static str, s: Sty) -> Vec<Row> {

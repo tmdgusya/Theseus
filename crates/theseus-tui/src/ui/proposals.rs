@@ -37,7 +37,7 @@ impl Tui {
     /// The conversation's card for the changes that wait, `p` the first. It is decided where it can
     /// be read, not here.
     pub(super) fn change_card(&self, out: &mut Vec<Said>, p: &Proposal, w: usize, s: Sty) {
-        let mut known = vec![p.rationale.clone()];
+        let mut known = vec![md::flat(&p.rationale)];
         if self.writing(p.id) {
             known.push("You approved it. It is being written into the World".into());
         } else if p.decision.is_some() {
@@ -84,7 +84,11 @@ impl Tui {
                 true => "Only you decide · ",
                 false => "",
             };
-            let text = format!("{whose}{}: {}", self.proposal_title(p), p.rationale);
+            let text = format!(
+                "{whose}{}: {}",
+                self.proposal_title(p),
+                md::flat(&p.rationale)
+            );
             let mark = if writing {
                 span("◆ ", s.dim)
             } else {
@@ -277,9 +281,13 @@ impl Tui {
                 s.bold,
             );
         }
-        say("", s.base);
-        say(&revealed(&p.rationale), s.base);
-        say("", s.base);
+        out.push(Line::default());
+        out.extend(md::lines(&revealed(&p.rationale), s.base, w, s));
+        out.push(Line::default());
+        let mut say = |text: &str, style: Style| {
+            let lines = wrap(text, w).into_iter();
+            out.extend(lines.map(|l| Line::from(span(l, style))));
+        };
         let role = self.snap.execs.iter().find(|e| e.id == p.execution);
         let role = role.map_or("a crew", |e| e.role.as_str());
         say(&format!("{} · proposed by {role}", p.id), s.dim);
