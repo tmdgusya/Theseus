@@ -6,6 +6,7 @@ mod logbook;
 mod print;
 mod ship;
 mod why;
+mod words;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -776,6 +777,9 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     "{} · {}#{}{task}\n    {}",
                     p.id, p.execution, p.seq, p.question
                 );
+                if !p.options.is_empty() {
+                    println!("    options: {}", p.options.join(" | "));
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

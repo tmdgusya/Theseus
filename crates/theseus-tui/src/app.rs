@@ -15,7 +15,8 @@ use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::genesis::FirstGoal;
 use crate::model::{self, Node, WatchGroup, WorldRow};
-use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
+use crate::questions::Held;
+use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
 use crate::why;
 use crate::{Bridge, Reply, Speaking, TuiOptions};
 
@@ -44,10 +45,6 @@ pub(crate) const EXAMPLES: [&str; 3] = [
     "Explain what this project is for, in plain words",
     "/help",
 ];
-
-/// What the operator can do with the petition under the Deck's cursor. The first only shows why
-/// it was asked, so a stray Enter decides nothing.
-pub(crate) const ANSWERS: [&str; 5] = ["why", "approve", "reject", "amend", "discuss"];
 
 /// What Enter in the box sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,8 +79,17 @@ pub(crate) struct Aside {
 pub(crate) enum Choice {
     Start(TaskId),
     Later(TaskId),
-    Answer(PetitionId),
+    /// One of a question's own options.
+    Reply(PetitionId, usize),
+    /// An answer in one's own words.
+    Other(PetitionId),
     Discuss(PetitionId),
+    /// Why it was asked; on the Deck.
+    Why(PetitionId),
+    /// The words that came back are the answer, need changing, or were talk.
+    Send,
+    Reword,
+    JustTalk,
 }
 
 /// Offers with a choice in the conversation: the newest. `/start` takes any.
@@ -229,10 +235,16 @@ pub struct Tui {
     pub(crate) deck: Option<DeckKey>,
     /// The petition whose why chain is unfolded on the Deck.
     pub(crate) deck_open: Option<PetitionId>,
-    /// Which of [`ANSWERS`] is under the cursor.
+    /// Which of the question's choices is under the cursor on the Deck.
     pub(crate) answer: usize,
     /// Petitions answered from this Deck: they stay as receipts until the Deck is left.
     pub(crate) answered: Vec<PetitionId>,
+    /// Petitions answered from this screen: the conversation shows how already.
+    pub(crate) given: BTreeSet<PetitionId>,
+    /// Words that may be an answer, waiting for the sovereign to say so.
+    pub(crate) held: Option<Held>,
+    /// Questions that words other than their options are not asked about any more.
+    pub(crate) talked: BTreeSet<PetitionId>,
     /// What was typed for each prompt and set aside with Esc.
     pub(crate) drafts: BTreeMap<Prompt, String>,
     pub(crate) log: LogSel,
@@ -297,6 +309,9 @@ impl Tui {
             deck_open: None,
             answer: 0,
             answered: Vec::new(),
+            given: BTreeSet::new(),
+            held: None,
+            talked: BTreeSet::new(),
             drafts: BTreeMap::new(),
             log: LogSel::default(),
             first_goal: None,
@@ -335,12 +350,13 @@ impl Tui {
         ["╲╲╲", "│││", "╱╱╱", "│││"][beat as usize]
     }
 
-    /// The opening screen: nothing has been said yet.
+    /// The opening screen: nothing has been said yet, and nothing waits for an answer.
     pub(crate) fn at_home(&self) -> bool {
         self.view == View::Chat
             && self.console.asides.is_empty()
             && self.snap.talk.lines.is_empty()
             && self.first_goal.is_none()
+            && self.snap.open_petitions().next().is_none()
     }
 
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
@@ -516,6 +532,7 @@ impl Tui {
             self.dirty = true;
         }
         self.watch_first_goal();
+        self.return_held();
         self.opened = true;
         for news in self.bridge.news() {
             if news.as_ref().is_ok_and(String::is_empty) {
@@ -599,6 +616,7 @@ impl Tui {
                         false,
                     ));
                 }
+                KeyCode::Char('u') => self.clear_box(),
                 KeyCode::Char('e') if self.view == View::Log && !self.typing() => self.correct(),
                 _ => {}
             }
@@ -639,11 +657,19 @@ impl Tui {
 
     /// Opens `view`. An answer or a correction belongs to the row it is about, so leaving that
     /// row sets it aside.
-    fn go(&mut self, view: View) {
+    pub(crate) fn go(&mut self, view: View) {
         if view != self.view && self.console.prompt != Prompt::Say {
             self.set_aside();
         }
         self.view = view;
+        // the Deck opens on what waits for an answer, wherever its cursor was
+        let first = self.snap.open_petitions().next().map(|p| p.id);
+        if view == View::Deck
+            && let Some(first) = first
+            && !matches!(self.deck, Some(DeckKey::Petition(p)) if self.snap.waits(p))
+        {
+            self.deck_to(DeckKey::Petition(first));
+        }
         if view == View::Chat {
             self.unread = false;
         }
@@ -667,23 +693,46 @@ impl Tui {
         }
     }
 
-    /// `false` quits. With voyages at sea, the first press only says what quitting does.
+    /// `false` quits. The first press only says what quitting does, when it stops or loses
+    /// something.
     fn quit(&mut self, confirmed: bool) -> bool {
-        let n = self.bridge.at_sea();
-        if n == 0 || confirmed {
+        let Some(what) = self.lost_by_quitting().filter(|_| !confirmed) else {
             return false;
-        }
-        let what = if n == 1 {
-            "1 voyage at sea stops".to_owned()
-        } else {
-            format!("{n} voyages at sea stop")
         };
-        self.notice = Some((
-            format!("{what} where it stands if you quit · Ctrl+C again to quit"),
-            true,
-        ));
+        self.notice = Some((format!("{what} · Ctrl+C again to quit"), true));
         self.quitting = true;
         true
+    }
+
+    fn lost_by_quitting(&self) -> Option<String> {
+        if let Some(h) = &self.held {
+            return Some(format!("“{}” is not sent yet", short(&h.words, 24)));
+        }
+        if !self.console.input.trim().is_empty() {
+            return Some("What you typed is not sent yet".into());
+        }
+        let answering = usize::from(self.speaking.is_some());
+        let crews = match self.bridge.at_sea() {
+            0 => return None,
+            n => n.saturating_sub(answering),
+        };
+        let mut works: Vec<&str> = self
+            .snap
+            .execs
+            .iter()
+            .filter(|e| self.live(e))
+            .filter_map(|e| self.snap.exec_task.get(&e.id))
+            .filter(|t| self.snap.talk.id != Some(**t))
+            .filter_map(|t| self.snap.task(*t))
+            .map(|t| t.title.as_str())
+            .collect();
+        works.dedup();
+        Some(match (crews, works.as_slice()) {
+            (0, _) => "If you quit, I stop answering".to_owned(),
+            (1, [title]) => format!("If you quit, “{}” stops where it is", short(title, 30)),
+            (1, _) => "If you quit, the work under way stops where it is".to_owned(),
+            (n, _) => format!("If you quit, {n} pieces of work stop where they are"),
+        })
     }
 
     fn view_key(&mut self, k: KeyEvent) {
@@ -725,7 +774,7 @@ impl Tui {
         match k.code {
             KeyCode::Left | KeyCode::Right if !choices.is_empty() => {
                 let to = match (at, k.code) {
-                    (None, _) => 0,
+                    (None, _) => crate::questions::nearest(&choices),
                     (Some(i), KeyCode::Left) => i.saturating_sub(1),
                     (Some(i), _) => (i + 1).min(choices.len() - 1),
                 };
@@ -754,7 +803,12 @@ impl Tui {
             KeyCode::Home => Some(0),
             KeyCode::End | KeyCode::Esc => None,
             KeyCode::Enter => {
-                self.notice = Some(("type a message first".into(), false));
+                let how = if choices.is_empty() {
+                    "type a message first"
+                } else {
+                    "pick with ← → first, or type a message"
+                };
+                self.notice = Some((how.into(), false));
                 return;
             }
             _ => return,
@@ -766,7 +820,7 @@ impl Tui {
     }
 
     /// What the conversation lets the sovereign choose now: the offers not started, then the
-    /// petitions that wait.
+    /// questions that wait, then the words that came back: nearest the box last.
     pub(crate) fn choices(&self) -> Vec<Choice> {
         let mut offers: Vec<_> = self.snap.talk.open_offers().take(OFFERS).collect();
         offers.reverse();
@@ -778,8 +832,9 @@ impl Tui {
             }
         }
         for p in self.snap.open_petitions() {
-            out.extend([Choice::Answer(p.id), Choice::Discuss(p.id)]);
+            out.extend(self.question_choices(p.id).into_iter().map(|(c, _)| c));
         }
+        out.extend(self.held_choices().into_iter().map(|(c, _)| c));
         out
     }
 
@@ -787,14 +842,9 @@ impl Tui {
         self.chat.pick = None;
         self.chat.top = None;
         let (task, start) = match choice {
-            Choice::Answer(p) => {
-                self.go(View::Deck);
-                self.deck_to(DeckKey::Petition(p));
-                return;
-            }
-            Choice::Discuss(p) => return self.ask(Prompt::Discuss(p), None),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
+            _ => return self.choose_answer(choice),
         };
         let reply = self.bridge.decide(task, start);
         self.hear(reply);
@@ -831,7 +881,7 @@ impl Tui {
         self.talk_again();
     }
 
-    fn talk_again(&mut self) {
+    pub(crate) fn talk_again(&mut self) {
         let c = &mut self.console;
         c.prompt = Prompt::Say;
         c.input = self.drafts.remove(&Prompt::Say).unwrap_or_default();
@@ -898,22 +948,23 @@ impl Tui {
         if prompt == Prompt::Say && !text.starts_with('/') && self.first_goal_said(&text) {
             return;
         }
+        let words = prompt == Prompt::Say && !text.starts_with('/');
+        if words && self.hold(&text) {
+            return;
+        }
         let reply = match prompt {
             Prompt::Say => {
                 let home = self.at_home();
                 self.chat.top = None;
                 self.go(View::Chat);
-                let reply = self.say(&text);
-                // what the engine took without a word shows through the ledger
-                if reply.as_ref().map_or(true, |said| !said.is_empty()) {
-                    self.aside(Speaker::You, text.clone());
-                }
+                let reply = self.converse(&text);
                 let went = home && !(text.starts_with('/') && reply == Ok(String::new()));
                 self.cast_off = (went && self.motion).then(Instant::now);
                 reply
             }
             Prompt::Discuss(p) => self.bridge.discuss(p, &text),
-            Prompt::Answer(p) => self.bridge.answer_petition(p, &text),
+            // an answer is final: it is read once more on its card before it is sent
+            Prompt::Answer(p) => return self.put_on_card(p, &text, true),
             Prompt::Correct(e) => self.bridge.request_correction(e, &text),
             Prompt::Change(line) => self.bridge.first_goal(Event::Edited {
                 line,
@@ -941,16 +992,6 @@ impl Tui {
         // The engine may have written already; show it now rather than at the next poll.
         self.refresh();
         match prompt {
-            Prompt::Answer(p) => {
-                self.answered.push(p);
-                self.deck_open = None;
-                let woke = self.snap.petitions.iter().find(|q| q.id == p);
-                if let Some(e) = woke.map(|q| q.execution)
-                    && self.snap.execs.iter().any(|x| x.id == e)
-                {
-                    self.deck = Some(DeckKey::Exec(e));
-                }
-            }
             Prompt::Correct(e) => {
                 let fix = self.snap.log.iter().rev().find(|x| x.corrects == Some(e));
                 if let Some(fix) = fix {
@@ -964,8 +1005,19 @@ impl Tui {
                 self.chat.top = None;
                 self.go(View::Chat);
             }
-            Prompt::Say => {}
+            Prompt::Say if words => self.still_waits(),
+            Prompt::Say | Prompt::Answer(_) => {}
         }
+    }
+
+    /// Sends a line as talk, or runs it as a command. What the engine took without a word shows
+    /// through the ledger; the rest is kept on this screen.
+    pub(crate) fn converse(&mut self, line: &str) -> Reply {
+        let reply = self.say(line);
+        if reply.as_ref().map_or(true, |said| !said.is_empty()) {
+            self.aside(Speaker::You, line.to_owned());
+        }
+        reply
     }
 
     pub(crate) fn hear(&mut self, reply: Reply) {
@@ -1250,29 +1302,21 @@ impl Tui {
             self.deck = Some(rows[i]);
             self.answer = 0;
         }
+        let choices = match rows[i] {
+            DeckKey::Petition(p) => self.deck_choices(p),
+            DeckKey::Exec(_) => Vec::new(),
+        };
         match (k.code, rows[i]) {
             (KeyCode::Up, _) => self.deck_to(rows[i.saturating_sub(1)]),
             (KeyCode::Down, _) => self.deck_to(rows[(i + 1).min(rows.len() - 1)]),
             (KeyCode::Left, DeckKey::Petition(_)) => self.answer = self.answer.saturating_sub(1),
             (KeyCode::Right, DeckKey::Petition(_)) => {
-                self.answer = (self.answer + 1).min(ANSWERS.len() - 1);
+                self.answer = (self.answer + 1).min(choices.len() - 1);
             }
-            (KeyCode::Enter, DeckKey::Petition(p)) => {
-                // choosing starts an answer; one set aside comes back instead, whole
-                let kept = self.drafts.contains_key(&Prompt::Answer(p));
-                if ANSWERS[self.answer] == "discuss" {
-                    return self.ask(Prompt::Discuss(p), None);
+            (KeyCode::Enter, DeckKey::Petition(_)) => {
+                if let Some((choice, _)) = choices.get(self.answer) {
+                    self.choose_answer(*choice);
                 }
-                let prefill = match ANSWERS[self.answer] {
-                    "why" => {
-                        self.deck_open = (self.deck_open != Some(p)).then_some(p);
-                        return;
-                    }
-                    _ if kept => None,
-                    "amend" => Some("amend: "),
-                    word => Some(word),
-                };
-                self.ask(Prompt::Answer(p), prefill);
             }
             _ => {}
         }

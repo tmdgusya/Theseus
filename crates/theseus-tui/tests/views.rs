@@ -135,6 +135,16 @@ fn opened(w: u16, h: u16) -> Harness {
     }
 }
 
+/// The same with nothing waiting for an answer.
+fn at_ease(w: u16, h: u16) -> Harness {
+    let mut h = opened(w, h);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    l.answer(h.fx.ids.open, "Go ahead", &serde_json::json!("Go ahead"))
+        .unwrap();
+    h.tui = again(&h);
+    h
+}
+
 /// The TUI on the Log.
 fn harness(w: u16, h: u16) -> Harness {
     let mut h = opened(w, h);
@@ -160,7 +170,7 @@ impl Harness {
             .key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
     }
 
-    /// On the Deck's first petition: the answer `n` to the right of `why`, chosen.
+    /// On the Deck's first petition: the choice `n` to the right of `Why it asks`, chosen.
     fn answer(&mut self, n: usize) {
         for _ in 0..n {
             self.press(KeyCode::Right);
@@ -441,7 +451,15 @@ fn deck_puts_what_needs_you_first_as_a_card() {
         .flat_map(str::split_whitespace)
         .collect();
     assert!(left.join(" ").contains(question), "{s}");
-    assert!(s.contains(" why  approve  reject  amend  discuss "), "{s}");
+    for choice in [
+        "Why it asks",
+        "Go ahead",
+        "Stop the experiment",
+        "Something else…",
+        "Talk it over",
+    ] {
+        assert!(s.contains(&format!(" {choice} ")), "{choice}: {s}");
+    }
     assert!(
         s.contains("Executions 4   1 needs you · 1 failed · 2 done"),
         "{s}"
@@ -453,7 +471,10 @@ fn deck_puts_what_needs_you_first_as_a_card() {
     assert!(s.contains("☾ outside a run"), "{s}");
     // provenance is folded; Enter opens it
     let right = right_pane(&s);
-    assert!(right.contains("petition/2 · asked by navigator"), "{s}");
+    assert!(
+        right.contains("The navigator asks for Triage issues"),
+        "{s}"
+    );
     assert!(right.contains("▸ why it was asked"), "{s}");
     for slop in [
         "theseus why",
@@ -496,22 +517,16 @@ fn answering_a_petition_leaves_a_receipt_and_wakes_its_execution() {
     let mut h = harness(120, 40);
     *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
     h.go(View::Deck);
-    h.answer(1);
-    let s = h.screen();
-    assert!(
-        s.contains(&format!("⚑ Your answer to {}", h.fx.ids.open)) && s.contains("› approve"),
-        "approve is filled in, not sent:\n{s}"
-    );
-    assert!(h.sent.sent.borrow().is_empty());
-    assert!(s.contains("Enter send · an answer is final"), "{s}");
+    h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter answer · it is final"));
     h.press(KeyCode::Enter);
     assert_eq!(
         h.sent.sent.borrow().as_slice(),
-        [Sent::Answer(h.fx.ids.open, "approve".into())]
+        [Sent::Answer(h.fx.ids.open, "Go ahead".into())]
     );
     let s = h.screen();
     assert!(
-        s.contains("✓ answered “approve” · The pricing experiment"),
+        s.contains("✓ answered “Go ahead” · The pricing experiment"),
         "{s}"
     );
     assert!(!s.contains("needs you"), "nothing waits now:\n{s}");
@@ -525,24 +540,221 @@ fn answering_a_petition_leaves_a_receipt_and_wakes_its_execution() {
     );
 }
 
+/// `approve8` was once the final answer to "8 or 9?": a draft set aside with Esc came back under
+/// the choice picked after it.
 #[test]
-fn a_refused_answer_keeps_the_draft_and_esc_sets_it_aside() {
+fn what_is_picked_wins_over_a_draft_set_aside() {
     let mut h = harness(120, 40);
+    *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
     h.go(View::Deck);
     h.answer(3);
-    h.keys("only for new customers");
-    // no ledger: the recorder answers Ok but nothing changes, so refuse through a closed ledger
-    *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.parent().unwrap().join("gone/none.db"));
-    h.press(KeyCode::Enter);
-    let s = h.screen();
-    assert!(s.contains("› amend: only for new customers"), "{s}");
+    h.keys("8");
     h.press(KeyCode::Esc);
     let s = h.screen();
     assert!(s.contains("1 draft set aside"), "{s}");
-    // back on the petition, the draft is where it was left, whichever answer reopens it
+    // the draft is still there for whoever wants it
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("› 8"));
+    h.press(KeyCode::Esc);
     h.press(KeyCode::Left);
     h.press(KeyCode::Enter);
-    assert!(h.screen().contains("› amend: only for new customers"));
+    assert_eq!(
+        h.sent.sent.borrow().as_slice(),
+        [Sent::Answer(h.fx.ids.open, "Stop the experiment".into())]
+    );
+    assert!(!h.screen().contains("draft"), "it went with the question");
+}
+
+#[test]
+fn an_answer_in_ones_own_words_is_read_once_more_before_it_is_sent() {
+    let mut h = harness(120, 40);
+    h.go(View::Deck);
+    h.answer(3);
+    let s = h.screen();
+    assert!(
+        s.contains("⚑ Your answer to: The pricing experiment"),
+        "{s}"
+    );
+    h.keys("only for new customers");
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty(), "typing decides nothing");
+    assert_eq!(h.tui.view(), View::Chat);
+    let s = h.screen();
+    assert!(s.contains("◇  Answer “only for new customers”?"), "{s}");
+    assert!(s.contains(" Send it ") && s.contains(" Change it "), "{s}");
+    // nothing is picked at first
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty());
+    // the first arrow lands on the card nearest the box
+    let pick = |h: &mut Harness, word: &str| {
+        h.press(KeyCode::Right);
+        if word == "Change it" {
+            h.press(KeyCode::Right);
+        }
+        h.press(KeyCode::Enter);
+    };
+    pick(&mut h, "Change it");
+    assert!(h.screen().contains("› only for new customers"));
+    h.keys(" in May");
+    h.press(KeyCode::Enter);
+    // a refusal keeps the card
+    *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.parent().unwrap().join("gone/none.db"));
+    pick(&mut h, "Send it");
+    let s = h.screen();
+    assert!(s.contains("Answer “only for new customers in May”?"), "{s}");
+    assert!(s.contains('✗'), "{s}");
+    *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+    pick(&mut h, "Send it");
+    let said = Sent::Answer(h.fx.ids.open, "only for new customers in May".into());
+    assert_eq!(h.sent.sent.borrow().last(), Some(&said));
+    let s = h.screen();
+    assert!(s.contains("●  only for new customers in May"), "{s}");
+    assert!(!s.contains("Send it"), "{s}");
+    assert!(s.contains("›  Type a message"), "the box is free:\n{s}");
+}
+
+#[test]
+fn words_typed_while_a_question_waits_come_back_and_talk_is_asked_about_once() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("hello"), "Hello.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let sent = |h: &Harness| h.sent.sent.borrow().clone();
+    let submit = |text: &str| Sent::Submit(text.into());
+
+    // a question back is talk at once
+    h.keys("What is this about?");
+    h.press(KeyCode::Enter);
+    assert_eq!(sent(&h), [submit("What is this about?")]);
+    assert!(h.screen().contains("the question still waits"));
+
+    // other words come back once
+    h.keys("Lovely weather");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("◇  Answer “Lovely weather”?"), "{s}");
+    assert!(s.contains("Nothing is sent until you pick."), "{s}");
+    assert_eq!(sent(&h).len(), 1);
+    // agreeing in words is not a pick
+    h.keys("yes");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Pick “Send it” with ← →"), "{s}");
+    assert!(s.contains("Answer “Lovely weather”?"), "{s}");
+    assert_eq!(sent(&h).len(), 1);
+    // typing on makes it talk, in the order it was said, and is not asked about again
+    h.keys("And how are you today");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        sent(&h)[1..],
+        [submit("Lovely weather"), submit("And how are you today")]
+    );
+    assert!(!h.screen().contains("Send it"));
+
+    // an option always comes back, however it is typed
+    h.keys("go ahead.");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Answer “go ahead.”?"), "{s}");
+    assert_eq!(sent(&h).len(), 3);
+    // Ctrl+C says what would be lost
+    assert!(h.ctrl('c'));
+    assert!(h.screen().contains("“go ahead.” is not sent yet"));
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(sent(&h)[3..], [submit("go ahead.")]);
+    assert_eq!(talk.l.open_petitions().unwrap().len(), 1);
+    assert!(!sent(&h).iter().any(|s| matches!(s, Sent::Answer(..))));
+}
+
+#[test]
+fn words_held_for_a_question_answered_elsewhere_go_back_to_the_box() {
+    let mut h = opened(120, 50);
+    h.keys("Lovely weather");
+    h.press(KeyCode::Enter);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    l.answer(h.fx.ids.open, "Go ahead", &serde_json::json!("Go ahead"))
+        .unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("› Lovely weather"), "{s}");
+    assert!(s.contains("your words are back in the box"), "{s}");
+    assert!(h.sent.sent.borrow().is_empty());
+}
+
+#[test]
+fn a_question_shows_in_the_talk_with_its_options_and_how_it_was_answered_stays() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("hello"), "Hello.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("⚑  The pricing experiment conflicts"), "{s}");
+    assert!(
+        s.contains("│  “Triage issues” waits for your answer"),
+        "{s}"
+    );
+    // nothing is picked at first
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty());
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let answer = Sent::Answer(h.fx.ids.open, "Go ahead".into());
+    assert_eq!(h.sent.sent.borrow().as_slice(), [answer]);
+    let s = h.screen();
+    assert!(s.contains("●  Go ahead"), "{s}");
+    assert!(!s.contains("Talk it over"), "{s}");
+    // a bridge opened later reads it from the ledger
+    h.tui = again(&h);
+    let later = h.screen();
+    assert!(
+        row_of(&later, "The pricing experiment") < row_of(&later, "●  Go ahead"),
+        "{later}"
+    );
+    assert!(
+        row_of(&later, "Hello.") < row_of(&later, "The pricing"),
+        "{later}"
+    );
+}
+
+#[test]
+fn the_deck_opens_on_the_question_and_keeps_its_choices_in_sight() {
+    let mut h = harness(120, 40);
+    h.go(View::Deck);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Down);
+    h.go(View::Log);
+    h.go(View::Deck);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let answer = Sent::Answer(h.fx.ids.open, "Go ahead".into());
+    assert_eq!(h.sent.sent.borrow().as_slice(), [answer]);
+
+    let mut small = opened(40, 12);
+    small.go(View::Deck);
+    let s = small.screen();
+    assert!(
+        s.contains("Why it asks") && s.contains("Talk it over"),
+        "{s}"
+    );
+}
+
+#[test]
+fn ctrl_u_clears_the_box() {
+    let mut h = opened(120, 40);
+    h.keys("half a thought");
+    assert!(h.ctrl('u'));
+    let s = h.screen();
+    assert!(!s.contains("half a thought"), "{s}");
+    // in an answer it clears the words and stays with the question
+    h.go(View::Deck);
+    h.answer(3);
+    h.keys("no");
+    h.ctrl('u');
+    assert!(h.screen().contains("Your answer to: "));
 }
 
 #[test]
@@ -557,7 +769,8 @@ fn quitting_with_voyages_at_sea_asks_once_more() {
 
 #[test]
 fn a_message_goes_to_the_bridge_from_any_view_and_the_reply_shows_in_the_chat() {
-    let mut h = harness(120, 40);
+    let mut h = at_ease(120, 40);
+    h.go(View::Log);
     // no key opens the box: letters go to it, also ones that once moved the view or quit
     h.keys("quit 3 jobs");
     assert_eq!(h.tui.view(), View::Log, "typing does not leave the view");
@@ -676,7 +889,7 @@ const INK: Color = Color::Rgb(0xee, 0xf1, 0xf6);
 
 #[test]
 fn it_opens_on_a_box_to_talk_in_at_the_end_of_the_thread() {
-    let mut h = opened(120, 40);
+    let mut h = at_ease(120, 40);
     assert_eq!(h.tui.view(), View::Chat);
     let buf = h.draw();
     let s = text(&buf);
@@ -718,7 +931,7 @@ fn it_opens_on_a_box_to_talk_in_at_the_end_of_the_thread() {
 
 #[test]
 fn the_first_key_is_typed_even_while_the_thread_still_runs() {
-    let mut h = opened(120, 40);
+    let mut h = at_ease(120, 40);
     let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
     opts.color = Some(ColorMode::TrueColor);
     h.tui = Tui::new(opts).unwrap();
@@ -733,7 +946,7 @@ fn the_first_key_is_typed_even_while_the_thread_still_runs() {
 
 #[test]
 fn an_example_can_be_sent_and_the_opening_screen_gives_way() {
-    let mut h = opened(120, 40);
+    let mut h = at_ease(120, 40);
     h.press(KeyCode::Enter);
     assert!(
         h.sent.sent.borrow().is_empty(),
@@ -754,9 +967,14 @@ fn an_example_can_be_sent_and_the_opening_screen_gives_way() {
 }
 
 #[test]
-fn the_opening_screen_says_when_something_needs_you() {
+fn it_opens_on_the_question_that_waits() {
     let s = opened(120, 40).screen();
-    assert!(s.contains("⚑ 1 needs you · F4 opens the Deck"), "{s}");
+    assert!(s.contains("⚑ 1 needs you"), "{s}");
+    assert!(s.contains("⚑  The pricing experiment conflicts"), "{s}");
+    assert!(
+        s.contains(" Go ahead ") && s.contains("Talk to Theseus"),
+        "{s}"
+    );
 }
 
 #[test]
@@ -852,7 +1070,8 @@ fn a_stray_enter_on_a_petition_answers_nothing() {
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty());
     // leaving the Deck half way through an answer keeps it, and the box talks again
-    h.answer(1);
+    h.answer(3);
+    h.keys("wait");
     h.press(KeyCode::Tab);
     let s = h.screen();
     assert!(s.contains("Talk to Theseus"), "{s}");
@@ -1428,7 +1647,7 @@ impl Talk {
 
 #[test]
 fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
-    let mut h = opened(120, 50);
+    let mut h = at_ease(120, 50);
     let talk = Talk::new(&h);
     let run = talk.answer(talk.say("What needs work?"), "The issues pile up.");
     let task = talk.offer(run, "c1", "Every open issue has a label");
@@ -1527,11 +1746,12 @@ fn talking_a_petition_over_does_not_answer_it() {
     talk.end(run, serde_json::json!({ "reason": "stop" }));
     h.tui.refresh();
     assert!(h.screen().contains(" Talk it over "));
-    h.press(KeyCode::Right);
-    h.press(KeyCode::Right);
+    for _ in 0..4 {
+        h.press(KeyCode::Right);
+    }
     h.press(KeyCode::Enter);
     let open = h.fx.ids.open;
-    assert!(h.screen().contains(&format!(" Talk {open} over ")));
+    assert!(h.screen().contains(" Talk it over: The pricing"));
     h.keys("Why now?");
     h.press(KeyCode::Enter);
     let said = Sent::Discuss(open, "Why now?".into());
@@ -1552,7 +1772,7 @@ fn talking_a_petition_over_does_not_answer_it() {
 
 #[test]
 fn a_new_conversation_opens_on_the_first_screen() {
-    let mut h = opened(120, 50);
+    let mut h = at_ease(120, 50);
     let talk = Talk::new(&h);
     talk.say("hello");
     h.tui.refresh();

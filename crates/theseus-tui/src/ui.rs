@@ -6,6 +6,7 @@
 
 mod chat;
 mod first_goal;
+mod question;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -17,7 +18,7 @@ use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
-    self, ANSWERS, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
+    self, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
 };
 use crate::art::{self, Ink};
 use crate::model::{self, Node, ThreadRow, WorldRow};
@@ -192,9 +193,14 @@ fn divider(buf: &mut Buffer, area: Rect, x: u16, s: Sty) {
 /// Draws `rows` into `area`, scrolled so the marked rows show. Marked rows take `mark`, and a
 /// red glyph keeps its red under it.
 fn list(buf: &mut Buffer, area: Rect, rows: &[Row], mark: Style, s: Sty) {
+    list_with(buf, area, rows, 0, mark, s);
+}
+
+/// The same, with the `below` rows under the marked ones in sight too.
+fn list_with(buf: &mut Buffer, area: Rect, rows: &[Row], below: usize, mark: Style, s: Sty) {
     let h = usize::from(area.height);
     let at = rows.iter().position(|(_, m)| *m).unwrap_or(0);
-    let end = rows.iter().rposition(|(_, m)| *m).unwrap_or(at);
+    let end = rows.iter().rposition(|(_, m)| *m).unwrap_or(at) + below;
     let mut top = at.saturating_sub(h.saturating_sub(1).min(h * 2 / 3));
     if end >= top + h {
         top = (end + 1).saturating_sub(h).min(at);
@@ -915,15 +921,30 @@ impl Tui {
                 false,
             ));
         }
+        let mut below = 0;
         for p in &open {
             let here = sel == Some(DeckKey::Petition(p.id));
+            let choices = if here {
+                self.deck_choice_rows(p.id, w, s)
+            } else {
+                Vec::new()
+            };
+            below = below.max(choices.len());
             let gutter = self
                 .mark(Fresh::Petition(p.id))
                 .map_or_else(|| " ".to_owned(), String::from);
-            for (k, text) in wrap(&p.question, w.saturating_sub(3))
-                .into_iter()
-                .enumerate()
-            {
+            let mut question = wrap(&p.question, w.saturating_sub(3));
+            // on a small screen the choices stay in sight, and the end of a long question gives way
+            let room = usize::from(area.height)
+                .saturating_sub(choices.len())
+                .max(1);
+            if here && question.len() > room {
+                question.truncate(room);
+                if let Some(last) = question.last_mut() {
+                    *last = format!("{} … F1 shows all", fit(last, w.saturating_sub(18)));
+                }
+            }
+            for (k, text) in question.into_iter().enumerate() {
                 let mut line = if k == 0 {
                     vec![span(gutter.clone(), s.base), span("⚑ ", s.red)]
                 } else {
@@ -932,18 +953,7 @@ impl Tui {
                 line.push(span(text, s.base));
                 rows.push((Line::from(line), here));
             }
-            if here {
-                let mut line = vec![span("  ", s.base)];
-                for (i, word) in ANSWERS.iter().enumerate() {
-                    let style = if i == self.answer {
-                        self.cursor(s)
-                    } else {
-                        s.dim
-                    };
-                    line.push(span(format!(" {word} "), style));
-                }
-                rows.push((Line::from(line), false));
-            }
+            rows.extend(choices.into_iter().map(|line| (line, false)));
         }
         for p in &receipts {
             let text = format!(
@@ -982,7 +992,7 @@ impl Tui {
                     .map(|l| (l, here)),
             );
         }
-        list(buf, left, &rows, self.cursor(s), s);
+        list_with(buf, left, &rows, below, self.cursor(s), s);
         let rw = usize::from(right.width);
         let out = match sel {
             Some(DeckKey::Petition(p)) => self.petition_pane(p, rw, s),
@@ -1129,17 +1139,12 @@ impl Tui {
             .execs
             .iter()
             .find(|e| e.id == p.execution)
-            .map_or_else(|| p.execution.to_string(), |e| e.role.clone());
-        let mut out: Vec<Line<'static>> = wrap(&format!("{id} · asked by {asker}"), w)
+            .map_or_else(|| "crew".to_owned(), |e| e.role.clone());
+        let mut out: Vec<Line<'static>> = wrap(&format!("The {asker} asks"), w)
             .into_iter()
             .map(|l| Line::from(span(l, s.dim)))
             .collect();
-        let task = self
-            .snap
-            .exec_task
-            .get(&p.execution)
-            .and_then(|t| self.snap.task(*t));
-        if let Some(t) = task {
+        if let Some(t) = self.snap.work_of(id) {
             out.extend(
                 wrap(&format!("for {}", t.title), w)
                     .into_iter()
@@ -1148,7 +1153,10 @@ impl Tui {
         }
         out.extend(
             wrap(
-                &format!("{}#{} waits until you answer", p.execution, p.seq),
+                &format!(
+                    "It waits until you answer · {id} · {}#{}",
+                    p.execution, p.seq
+                ),
                 w,
             )
             .into_iter()
@@ -1429,9 +1437,10 @@ impl Tui {
                 }
                 Prompt::Say => &[("Enter", "send"), ("Esc", "clear")],
                 Prompt::Discuss(_) => &[("Enter", "send · it stays open"), ("Esc", "set aside")],
-                Prompt::Answer(_) => {
-                    &[("Enter", "send · an answer is final"), ("Esc", "set aside")]
-                }
+                Prompt::Answer(_) => &[
+                    ("Enter", "read it once more, then send"),
+                    ("Esc", "set aside"),
+                ],
                 Prompt::Correct(_) => &[
                     ("Enter", "append a correction · the entry stays as written"),
                     ("Esc", "set aside"),
@@ -1447,6 +1456,11 @@ impl Tui {
             }
             View::Chat => {
                 let mut out = match self.chat.pick {
+                    Some(Choice::Reply(..) | Choice::Send) => pairs(&[
+                        ("←→", "choose"),
+                        ("Enter", "answer · it is final"),
+                        ("Esc", "leave it"),
+                    ]),
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
                     None if self.speaking.is_some() => pairs(&[("Esc", "stop"), ("/", "commands")]),
                     None => pairs(&[("Enter", "send"), ("/", "commands")]),
@@ -1456,9 +1470,6 @@ impl Tui {
                 }
                 if self.chat.rows > self.chat.height {
                     out.extend(pairs(&[("↑↓", "scroll")]));
-                }
-                if self.snap.open_petitions().next().is_some() {
-                    out.extend(pairs(&[("F4", "answer ⚑")]));
                 }
                 out
             }
@@ -1493,9 +1504,11 @@ impl Tui {
                     .or_else(|| keys.first().copied());
                 match sel {
                     Some(DeckKey::Petition(p)) => {
-                        let enter = match ANSWERS[self.answer] {
-                            "why" if self.deck_open == Some(p) => "fold",
-                            word => word,
+                        let enter = match self.deck_choices(p).get(self.answer) {
+                            Some((Choice::Why(_), _)) if self.deck_open == Some(p) => "fold",
+                            Some((Choice::Why(_), _)) => "why",
+                            Some((Choice::Reply(..), _)) => "answer · it is final",
+                            _ => "write",
                         };
                         pairs(&[("↑↓", "move"), ("←→", "answer"), ("Enter", enter)])
                     }

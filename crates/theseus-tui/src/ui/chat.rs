@@ -8,6 +8,7 @@ use std::time::Instant;
 use super::*;
 use theseus_ledger::TaskStatus;
 
+use super::question::rows_of;
 use crate::app::{CAST_OFF, EXAMPLES, OPENING};
 use crate::talk::{Offer, Reply, What};
 
@@ -85,12 +86,19 @@ impl Said {
 }
 
 /// A bare stretch of thread.
-fn bare(s: Sty) -> Said {
+pub(super) fn bare(s: Sty) -> Said {
     Said::new(span("│", s.dim), Line::default())
 }
 
 /// `text` wrapped, its first row hung on `knot`.
-fn block(out: &mut Vec<Said>, knot: Span<'static>, text: &str, style: Style, w: usize, s: Sty) {
+pub(super) fn block(
+    out: &mut Vec<Said>,
+    knot: Span<'static>,
+    text: &str,
+    style: Style,
+    w: usize,
+    s: Sty,
+) {
     for (i, part) in wrap(text, w).into_iter().enumerate() {
         let knot = if i == 0 {
             knot.clone()
@@ -150,13 +158,7 @@ impl Tui {
                 s.bold,
             )),
         );
-        let open = self.snap.open_petitions().count();
-        let second = if open > 0 {
-            Line::from(vec![
-                span(format!("⚑ {open} {}", needs(open)), s.red),
-                span(" · F4 opens the Deck, where you answer", s.dim),
-            ])
-        } else if let Some(why) = &self.adrift {
+        let second = if let Some(why) = &self.adrift {
             Line::from(span(fit(why, usize::from(text.width)), s.red))
         } else {
             Line::from(span(
@@ -383,7 +385,10 @@ impl Tui {
         };
         // the answer being given belongs to the first message without one
         let mut speaking = self.speaking.as_ref();
+        let mut from = self.snap.talk.lines.first().map_or(i64::MAX, |l| l.id);
         for line in &self.snap.talk.lines {
+            self.answers_told(&mut out, from, line.id, w, s);
+            from = line.id;
             aside(&mut out, line.id);
             match &line.what {
                 What::Said {
@@ -393,8 +398,8 @@ impl Tui {
                     offers,
                 } => {
                     block(&mut out, span("●", s.base), text, s.bold, w, s);
-                    if let Some((p, question)) = about {
-                        let text = format!("about {p}: {question}");
+                    if let Some((_, question)) = about {
+                        let text = format!("about the question: {question}");
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
                     }
                     out.push(bare(s));
@@ -470,16 +475,12 @@ impl Tui {
                 }
             }
         }
+        self.answers_told(&mut out, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
         for p in self.snap.open_petitions() {
-            block(&mut out, span("⚑", s.red), &p.question, s.bold, w, s);
-            let choices = [
-                (Choice::Answer(p.id), "Answer"),
-                (Choice::Discuss(p.id), "Talk it over"),
-            ];
-            out.push(self.choice_row(&choices, s));
-            out.push(bare(s));
+            self.question(&mut out, p, w, s);
         }
+        self.held_card(&mut out, w, s);
         out
     }
 
@@ -516,7 +517,7 @@ impl Tui {
                 let asks = self
                     .snap
                     .open_petitions()
-                    .any(|p| self.snap.exec_task.get(&p.execution) == Some(&o.task));
+                    .any(|p| self.snap.work_of(p.id).is_some_and(|t| t.id == o.task));
                 let line = if asks {
                     "waits for your answer".to_owned()
                 } else {
@@ -562,15 +563,49 @@ impl Tui {
         }
     }
 
+    /// Choices with words of any length, on as many rows as they take.
+    pub(super) fn choice_rows(&self, choices: &[(Choice, String)], w: usize, s: Sty) -> Vec<Said> {
+        let words: Vec<String> = choices.iter().map(|(_, word)| word.clone()).collect();
+        rows_of(&words, w, 2)
+            .into_iter()
+            .map(|row| {
+                let mut spans = Vec::new();
+                let mut picked = false;
+                for i in row {
+                    let here = self.chat.pick == Some(choices[i].0);
+                    picked |= here;
+                    let style = if here {
+                        self.cursor(s)
+                    } else {
+                        s.base.patch(s.chosen)
+                    };
+                    spans.push(span(
+                        format!(" {} ", fit(&words[i], w.saturating_sub(2))),
+                        style,
+                    ));
+                    spans.push(span("  ", s.base));
+                }
+                Said {
+                    picked,
+                    ..Said::new(span("│", s.dim), spans)
+                }
+            })
+            .collect()
+    }
+
     /// The box: a heavy frame, a title that says what it is for, and what is typed. `joined`:
     /// a thread comes down into its corner. Returns the cursor.
     pub(super) fn talk_box(&self, buf: &mut Buffer, area: Rect, joined: bool, s: Sty) -> Position {
         let c = &self.console;
         let w = usize::from(area.width);
+        let asked = |p| {
+            let question = self.snap.petition(p).map_or("", |p| p.question.as_str());
+            question.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
         let (title, frame) = match c.prompt {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
-            Prompt::Discuss(p) => (format!(" Talk {p} over "), s.bold),
-            Prompt::Answer(p) => (format!(" ⚑ Your answer to {p} "), s.red),
+            Prompt::Discuss(p) => (format!(" Talk it over: {} ", asked(p)), s.bold),
+            Prompt::Answer(p) => (format!(" ⚑ Your answer to: {} ", asked(p)), s.red),
             Prompt::Change(line) => (format!(" {} ", crate::genesis::label(line)), s.bold),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;

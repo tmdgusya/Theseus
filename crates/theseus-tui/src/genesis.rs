@@ -418,9 +418,10 @@ impl Tui {
         true
     }
 
-    fn clear_box(&mut self) {
+    pub(crate) fn clear_box(&mut self) {
         self.console.input.clear();
         self.console.cursor = 0;
+        self.command = 0;
     }
 }
 
