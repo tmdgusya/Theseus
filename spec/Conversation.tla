@@ -14,7 +14,7 @@
 (*  - how started work ended comes back into the conversation, in the same *)
 (*    commit that ends it (Article 5)                                      *)
 (*  - talking about a petition leaves it open; only the sovereign answers  *)
-(*    it (Article 1)                                                       *)
+(*    it (Article 1). A change to the World is talked over in the same way *)
 (*                                                                         *)
 (* A reply's own steps (turns, scripts, retries down a model chain) are    *)
 (* AgentLoop's, Journal's and Dispatch's; here a reply is open or settled. *)

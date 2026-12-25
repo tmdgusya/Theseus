@@ -566,8 +566,8 @@ pub struct Talk {
     pub kind: TalkKind,
     /// `Said`: the words. `Ended`: the Task's status then.
     pub text: Option<String>,
-    /// `Said`: the petition talked over.
-    pub about: Option<PetitionId>,
+    /// `Said`: the petition or the proposal talked over.
+    pub about: Option<Ref>,
     /// The Task the other kinds are about.
     pub offer: Option<TaskId>,
     pub at: String,

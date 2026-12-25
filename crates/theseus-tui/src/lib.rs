@@ -6,8 +6,8 @@
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
 //! a command from the box, an answer to a petition, a logbook correction) goes out through a
 //! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
-//! say about it later through [`Bridge::news`]. `/why` and `/help` stay in the TUI: they
-//! only read.
+//! say about it later through [`Bridge::news`]. `/why`, `/read`, `/history` and `/help` stay in the
+//! TUI: they only read. The World's history comes from git, read on threads of its own.
 //!
 //! ```no_run
 //! # use theseus_tui::{Bridge, Reply, TuiOptions};
@@ -24,9 +24,14 @@
 
 mod app;
 pub mod art;
+mod genesis;
+mod git;
+mod globe;
 mod model;
 mod proposals;
 mod reader;
+mod sheet;
+mod story;
 mod talk;
 mod ui;
 mod why;
@@ -39,6 +44,7 @@ use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
+use theseus_genesis::{Event as GenesisEvent, Genesis};
 use theseus_ledger::{EntryId, PetitionId, ProposalId, TaskId};
 
 pub use app::{Tui, View};
@@ -62,7 +68,7 @@ pub struct Speaking {
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A message, or a slash command other than `/why` and `/help`. A message the engine took
+    /// A message, or a slash command the TUI does not answer itself. A message the engine took
     /// shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
     /// The sovereign talks an open petition over. It is a message like any other: the petition
@@ -87,12 +93,21 @@ pub trait Bridge {
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
+    /// Where a record came from that the engine keeps and the TUI does not read: a plank, as
+    /// `procedure/guard@v1`. `None`: `target` names no such record.
+    fn trace(&mut self, _target: &str) -> Option<Reply> {
+        None
+    }
     /// The sovereign answers an open petition.
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;
     /// The sovereign decides a change a crew proposes: `approve`, `reject`, `reject <why>`, or
     /// `try again` for one that is approved and did not reach the World.
     fn decide_proposal(&mut self, _proposal: ProposalId, _answer: &str) -> Reply {
         Err("nothing decides proposals here".into())
+    }
+    /// The sovereign talks a proposed change over with Theseus. It stays open.
+    fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
+        Err("nothing can be talked over here".into())
     }
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
     /// engine appends a correction that points back at `entry`. It is never signed by the Captain
@@ -103,6 +118,20 @@ pub trait Bridge {
     /// before writing anything shows only here.
     fn news(&mut self) -> Vec<Reply> {
         Vec::new()
+    }
+    /// Where the first goal stands (`spec/Genesis.tla`); `None` before one was stated. Asked at
+    /// every poll.
+    fn genesis(&mut self) -> Option<Genesis> {
+        None
+    }
+    /// Why nothing can start, when the branch checked out does not have the project's World.
+    /// Asked when the World's files change and none is there.
+    fn adrift(&mut self) -> Option<String> {
+        None
+    }
+    /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
+    fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
+        Err("this bridge takes no first goal".into())
     }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.
@@ -126,6 +155,8 @@ pub struct TuiOptions {
     /// steps (at most 10 frames a second). Off: still pictures, and arrivals keep a mark until
     /// seen.
     pub motion: bool,
+    /// The name of the project the ship was found in, for the opening screen.
+    pub project: Option<String>,
     /// Run the thread from the ship to the box when the TUI opens. Off: it is there at once.
     pub splash: bool,
     /// How often to look at the ledger and the Canon for changes.
@@ -146,6 +177,7 @@ impl TuiOptions {
             renderer: Renderer::default(),
             color: None,
             motion: true,
+            project: None,
             splash: true,
             poll: Duration::from_millis(500),
         }

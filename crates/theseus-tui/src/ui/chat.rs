@@ -67,15 +67,15 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
 }
 
 /// One row of the conversation: what hangs on the thread, and what was said.
-struct Said {
-    knot: Span<'static>,
-    line: Line<'static>,
+pub(super) struct Said {
+    pub knot: Span<'static>,
+    pub line: Line<'static>,
     /// It holds the choice under the cursor.
     picked: bool,
 }
 
 impl Said {
-    fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
+    pub fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
         Said {
             knot,
             line: line.into(),
@@ -142,7 +142,13 @@ impl Tui {
             buf,
             text,
             0,
-            &Line::from(span("I'm Theseus. What shall we work on?", s.bold)),
+            &Line::from(span(
+                match &self.project {
+                    Some(name) => format!("I'm Theseus. What shall we work on in {name}?"),
+                    None => "I'm Theseus. What shall we work on?".to_owned(),
+                },
+                s.bold,
+            )),
         );
         let open = self.snap.needs_you();
         let second = if open > 0 {
@@ -150,9 +156,15 @@ impl Tui {
                 span(format!("⚑ {open} {}", needs(open)), s.red),
                 span(" · F4 opens the Deck, where you answer", s.dim),
             ])
+        } else if let Some(why) = &self.adrift {
+            Line::from(span(fit(why, usize::from(text.width)), s.red))
         } else {
             Line::from(span(
-                "Ask me anything, or say what you want done. Work starts when you say so.",
+                if self.is_blank() {
+                    "Tell me your first goal. I ask a few short questions, then start."
+                } else {
+                    "Ask me anything, or say what you want done. Work starts when you say so."
+                },
                 s.dim,
             ))
         };
@@ -252,7 +264,19 @@ impl Tui {
         } else {
             self.cast_off = None;
         }
-        let rows = self.said(usize::from(col.width.saturating_sub(4)), s);
+        let mut rows = self.said(usize::from(col.width.saturating_sub(4)), s);
+        let open = self.first_goal_rows(usize::from(col.width.saturating_sub(4)), s);
+        let sky = if gone < 1.0 {
+            0
+        } else {
+            self.globe(buf, body, open.len(), s)
+        };
+        rows.extend(open);
+        let body = Rect {
+            y: body.y + sky,
+            height: body.height - sky,
+            ..body
+        };
         let height = usize::from(top - body.y);
         let last = rows.len().saturating_sub(height);
         let mut at = self.chat.top.unwrap_or(last).min(last);
@@ -270,6 +294,11 @@ impl Tui {
         self.chat.height = height;
         let shown = rows.len().min(height);
         let first = top - shown as u16;
+        if sky > 0 {
+            for y in body.y..first {
+                buf.set_span(col.x, y, &span("│", s.dim), 1);
+            }
+        }
         for (i, said) in rows.iter().skip(at).take(shown).enumerate() {
             let y = first + i as u16;
             buf.set_string(col.x, y, " ".repeat(usize::from(col.width)), s.base);
@@ -329,10 +358,19 @@ impl Tui {
     /// on a bare stretch of thread, which joins it to the box.
     fn said(&self, w: usize, s: Sty) -> Vec<Said> {
         let mut out = Vec::new();
+        let mut goal = self.first_goal.as_ref().map(|f| (f.since, f.after));
         let asides = &self.console.asides;
         let mut told = 0;
         let mut aside = |out: &mut Vec<Said>, before: i64| {
-            while let Some(a) = asides.get(told).filter(|a| a.after < before) {
+            loop {
+                // the first goal, where it was talked over
+                if goal.is_some_and(|(since, after)| since == told && after < before) {
+                    goal = None;
+                    out.extend(self.first_goal_told(w, s));
+                }
+                let Some(a) = asides.get(told).filter(|a| a.after < before) else {
+                    break;
+                };
                 let (knot, style) = match a.who {
                     Speaker::You => (span("●", s.base), s.bold),
                     Speaker::Theseus => (span("│", s.dim), s.base),
@@ -445,7 +483,10 @@ impl Tui {
         if let Some(p) = self.snap.proposals.first() {
             let text = self.proposals_line(p);
             block(&mut out, span("⚑", s.red), &text, s.bold, w, s);
-            let look = [(Choice::Review(p.id), "Look at it")];
+            let look = [
+                (Choice::Review(p.id), "Look at it"),
+                (Choice::TalkOver(p.id), "Talk it over"),
+            ];
             out.push(self.choice_row(&look, s));
             out.push(bare(s));
         }
@@ -539,8 +580,10 @@ impl Tui {
         let (title, frame) = match c.prompt {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
             Prompt::Discuss(p) => (format!(" Talk {p} over "), s.bold),
+            Prompt::TalkOver(p) => (format!(" Talk {p} over "), s.bold),
             Prompt::Answer(p) => (format!(" ⚑ Your answer to {p} "), s.red),
             Prompt::Decide(p) => (format!(" ⚑ Your decision on {p} "), s.red),
+            Prompt::Change(line) => (format!(" {} ", crate::genesis::label(line)), s.bold),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log
@@ -578,10 +621,16 @@ impl Tui {
         if c.input.is_empty() {
             let mut hint = match c.prompt {
                 Prompt::Say if self.at_home() => "Type here".to_owned(),
+                Prompt::Say if self.first_goal_hint().is_some() => {
+                    self.first_goal_hint().unwrap_or_default().to_owned()
+                }
                 Prompt::Say => "Type a message, or / for commands".to_owned(),
-                Prompt::Discuss(_) => "Ask about it, or say what you think".to_owned(),
+                Prompt::Discuss(_) | Prompt::TalkOver(_) => {
+                    "Ask about it, or say what you think".to_owned()
+                }
                 Prompt::Answer(_) => "Type your answer".to_owned(),
                 Prompt::Decide(_) => "approve, or reject and say why".to_owned(),
+                Prompt::Change(_) => "Type the new wording".to_owned(),
                 Prompt::Correct(_) => "What should it say?".to_owned(),
             };
             let aside = self.drafts.keys().filter(|p| **p != Prompt::Say).count();

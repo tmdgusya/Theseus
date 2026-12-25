@@ -8,6 +8,7 @@ use std::{fmt, fs, io};
 use chrono::NaiveDate;
 
 use crate::bundle::{Bundle, Concept, Diagnostic, Status};
+use crate::history::{Commit, History};
 use crate::id::ConceptId;
 
 /// A change to the Canon. There is no delete: charter article 3 replaces removal with
@@ -324,15 +325,6 @@ fn list(diagnostics: &[Diagnostic]) -> String {
         .join("; ")
 }
 
-/// A commit that touched a file, newest first in [`Canon::history`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Commit {
-    pub hash: String,
-    pub date: String,
-    pub author: String,
-    pub subject: String,
-}
-
 /// A Canon on disk: the bundle, the proposals waiting on it, and the only way to write it.
 #[derive(Debug)]
 pub struct Canon {
@@ -366,28 +358,7 @@ impl Canon {
 
     /// The commits that touched `id`, newest first, following renames.
     pub fn history(&self, id: &ConceptId) -> Result<Vec<Commit>, Error> {
-        let out = git(
-            self.root(),
-            &[
-                "log",
-                "--follow",
-                "--format=%H%x1f%aI%x1f%an%x1f%s",
-                "--",
-                id.as_str(),
-            ],
-        )?;
-        Ok(out
-            .lines()
-            .filter_map(|line| {
-                let mut f = line.split('\x1f');
-                Some(Commit {
-                    hash: f.next()?.into(),
-                    date: f.next()?.into(),
-                    author: f.next()?.into(),
-                    subject: f.next()?.into(),
-                })
-            })
-            .collect())
+        Ok(History::new(self.root()).of(id)?.list)
     }
 
     /// The checks of [`Canon::propose`] alone: whether the change is valid against the current
@@ -757,7 +728,7 @@ fn log_write(current: &Bundle, entry: &Entry<'_>) -> (ConceptId, String) {
     let line = format!(
         "- {}: [{}]({}){}",
         entry.verb,
-        entry.title,
+        label(entry.title),
         entry.target.relative_from(&log),
         entry.note
     );
@@ -1037,7 +1008,7 @@ fn index_entry(bundle: &Bundle, target: &ConceptId, title: &str) -> Option<(Conc
             .map_or(lines.len(), |at| at + 2),
         _ => 0,
     };
-    let entry = format!("- [{name}]({name}) — {}", one_line(title));
+    let entry = format!("- [{name}]({name}) — {}", label(&one_line(title)));
     match (body..lines.len())
         .rev()
         .find(|&i| lines[i].starts_with("- "))
@@ -1057,6 +1028,11 @@ fn index_entry(bundle: &Bundle, target: &ConceptId, title: &str) -> Option<(Conc
         }
     }
     Some((index, lines.join("\n") + "\n"))
+}
+
+/// A title as the text of a link: a link inside it would be one of its own.
+fn label(title: &str) -> String {
+    title.replace("](", "]\\(")
 }
 
 fn one_line(text: &str) -> String {

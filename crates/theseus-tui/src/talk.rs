@@ -3,7 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use theseus_ledger::{MessageId, PetitionId, TalkKind, TaskId, TaskStatus};
+use theseus_ledger::{MessageId, PetitionId, ProposalId, Ref, TalkKind, TaskId, TaskStatus};
 
 use crate::reader::{collect, has_table, json, parse};
 
@@ -28,7 +28,7 @@ pub struct Line {
 pub enum What {
     Said {
         text: String,
-        about: Option<(PetitionId, String)>,
+        about: Option<(Ref, String)>,
         reply: Reply,
         offers: Vec<Offer>,
     },
@@ -96,11 +96,20 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     let Some(id) = id else {
         return Ok(Conversation::default());
     };
+    // a ledger older than the talk about changes
+    let (change, why, changes) = match conn.prepare("SELECT proposal FROM talk LIMIT 0") {
+        Ok(_) => (
+            "t.proposal",
+            "c.rationale",
+            "LEFT JOIN proposals c ON c.id = t.proposal",
+        ),
+        Err(_) => ("NULL", "NULL", ""),
+    };
     let rows = collect(
         conn,
         &format!(
-            "SELECT t.id, t.kind, t.text, t.about, p.question, t.offer, r.run_id
-             FROM talk t LEFT JOIN petitions p ON p.id = t.about
+            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}), t.offer, r.run_id, {change}
+             FROM talk t LEFT JOIN petitions p ON p.id = t.about {changes}
              LEFT JOIN replies r ON r.message = t.id
              WHERE t.conversation = ?1 AND t.kind IN ('said', 'ended')
              ORDER BY t.id DESC LIMIT {LINES}"
@@ -112,6 +121,10 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                 parse::<TalkKind>(1, &r.get::<_, String>(1)?)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<i64>>(3)?
+                    .map(|p| Ref::Petition(PetitionId(p)))
+                    .or(r
+                        .get::<_, Option<i64>>(7)?
+                        .map(|p| Ref::Proposal(ProposalId(p))))
                     .zip(r.get::<_, Option<String>>(4)?),
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, Option<i64>>(6)?,
@@ -129,7 +142,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                 };
                 What::Said {
                     text,
-                    about: about.map(|(p, q)| (PetitionId(p), q)),
+                    about,
                     reply,
                     offers,
                 }
@@ -164,6 +177,16 @@ fn ended(conn: &Connection, task: i64, status: TaskStatus) -> rusqlite::Result<W
     let title = conn.query_row("SELECT title FROM tasks WHERE id = ?1", [task], |r| {
         r.get(0)
     })?;
+    Ok(What::Ended {
+        task: TaskId(task),
+        title,
+        status,
+        report: report(conn, task)?,
+    })
+}
+
+/// What the crew that worked on `task` last said about it, or why it stopped without a word.
+pub(crate) fn report(conn: &Connection, task: i64) -> rusqlite::Result<Option<String>> {
     let stop: Option<Option<String>> = conn
         .query_row(
             "SELECT stop FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
@@ -172,17 +195,12 @@ fn ended(conn: &Connection, task: i64, status: TaskStatus) -> rusqlite::Result<W
         )
         .optional()?;
     let stop = json(0, stop.flatten())?;
-    Ok(What::Ended {
-        task: TaskId(task),
-        title,
-        status,
-        report: stop.and_then(|s| {
-            s.pointer("/value/report/summary")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .or_else(|| failure(&s))
-        }),
-    })
+    Ok(stop.and_then(|s| {
+        s.pointer("/value/report/summary")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| failure(&s))
+    }))
 }
 
 /// The runs of a reply: the first, and its retries down the model chain.

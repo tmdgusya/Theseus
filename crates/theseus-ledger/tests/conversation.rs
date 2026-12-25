@@ -376,9 +376,14 @@ fn a_conversation_is_append_only_and_keeps_what_a_message_was_about() {
     let petition = l
         .park(asking, 1, "Sort them?", Some((&key, Grade::Park)))
         .unwrap();
-    let said = l.say(ship.talk, "Why now?", Some(petition)).unwrap();
+    let said = l
+        .say(ship.talk, "Why now?", Some(Ref::Petition(petition)))
+        .unwrap();
     assert_eq!(said.to_string(), "talk/1");
-    assert_eq!(l.talk(ship.talk).unwrap()[0].about, Some(petition));
+    assert_eq!(
+        l.talk(ship.talk).unwrap()[0].about,
+        Some(Ref::Petition(petition))
+    );
     // talking it over leaves it open
     assert_eq!(l.open_petitions().unwrap().len(), 1);
     assert!(l.say(ship.talk, "", None).is_err(), "nothing was said");

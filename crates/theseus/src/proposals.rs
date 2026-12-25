@@ -15,12 +15,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use theseus_host::canon::{
-    self, Approver, Author, Bundle, Canon, Change, ConceptId, DiffLine, Error as CanonError, Kept,
+    self, Approver, Author, Bundle, Canon, Change, ConceptId, Error as CanonError, Kept,
     ProposalState,
 };
 use theseus_host::ledger::{
     Base, Decider, Inscription, Ledger, Origin, Proposal, ProposalAuthor, ProposalId, Verdict,
-    content_hash,
+    content_hash, read_only, waiting,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_tui::Reply;
@@ -105,6 +105,9 @@ impl Desk<'_> {
 
     /// `verb` and what was said after it.
     pub fn decide(&self, id: ProposalId, verb: &str, words: &str) -> Reply {
+        if !self.db.exists() {
+            return Err("nothing was proposed yet".into());
+        }
         match (verb, words.trim_start_matches(':').trim()) {
             ("approve", "") | ("try", "again") => self.approve(id),
             ("approve", _) => Err(
@@ -600,27 +603,20 @@ pub fn diff(p: &Proposal) -> Result<String, String> {
         Base::Unknown => return Ok("the text it was made against was not kept".into()),
     };
     let after = change(p)?.after(base);
-    let mut out = String::new();
-    for line in canon::diff(base, &after) {
-        let _ = match line {
-            DiffLine::Same(l) => writeln!(out, "  {l}"),
-            DiffLine::Gone(l) => writeln!(out, "- {l}"),
-            DiffLine::New(l) => writeln!(out, "+ {l}"),
-            DiffLine::Skip(n) => writeln!(out, "  … {n} lines"),
-        };
-    }
-    Ok(out)
+    Ok(canon::diff_text(base, &after))
 }
 
 /// `theseus proposals`: what waits for the sovereign. It only reads, and creates no ledger.
 pub fn list(db: &Path) -> Result<String, String> {
-    let ledger = Ledger::open_existing(db).map_err(text)?;
-    let all = match &ledger {
-        Some(ledger) => ledger.proposals().map_err(text)?,
-        None => Vec::new(),
+    // an older ledger can be read too: it has the proposals, and no decisions
+    let all = match db.exists() {
+        true => read_only(db)
+            .and_then(|conn| waiting(&conn))
+            .map_err(text)?,
+        false => Vec::new(),
     };
     let mut out = String::new();
-    for p in all.iter().filter(|p| p.waits()) {
+    for p in &all {
         let mark = if p.sovereign {
             " · only you may approve it"
         } else {

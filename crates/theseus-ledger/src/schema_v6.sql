@@ -81,3 +81,8 @@ CREATE TRIGGER inscriptions_begin_first BEFORE INSERT ON inscriptions
 WHEN NEW.state = 'applied'
   AND NOT EXISTS (SELECT 1 FROM inscriptions WHERE proposal = NEW.proposal AND state = 'begun')
 BEGIN SELECT RAISE(ABORT, 'inscriptions: nothing is applied that was not begun'); END;
+
+-- A change may be talked over before it is decided, as a petition may (Conversation.tla `Say`):
+-- talking about it leaves it open. `talk.about` stays the petition a message is about.
+ALTER TABLE talk ADD COLUMN proposal INTEGER REFERENCES proposals (id)
+  CHECK (proposal IS NULL OR (kind = 'said' AND about IS NULL));

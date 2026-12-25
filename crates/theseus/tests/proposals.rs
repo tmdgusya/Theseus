@@ -300,7 +300,7 @@ fn a_crash_inside_the_commit_inscribes_exactly_once() {
             d,
             ".git/hooks/pre-commit",
             &format!(
-                "#!/bin/sh\nwhile [ ! -e \"{0}/go\" ]; do sleep 0.05; done\n{end}\n",
+                "#!/bin/sh\n: > \"{0}/hooked\"\nwhile [ ! -e \"{0}/go\" ]; do sleep 0.05; done\n{end}\n",
                 d.display()
             ),
         );
@@ -313,11 +313,13 @@ fn a_crash_inside_the_commit_inscribes_exactly_once() {
             .spawn()
             .unwrap();
         wait("the hook runs", || {
-            read(d, NOTE) == AFTER && d.join(".git/index.lock").exists()
+            // not the lock: `git add`, before the commit, takes that too
+            d.join("hooked").exists()
         });
         approving.kill().unwrap();
         approving.wait().unwrap();
 
+        assert_eq!(read(d, NOTE), AFTER);
         // git still holds its lock: nothing is taken from under it, and nothing is lost
         let said = refused(d, &["resume"]);
         assert!(said.contains("not in the World yet"), "{said}");

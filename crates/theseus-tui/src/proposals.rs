@@ -13,13 +13,13 @@ use crate::reader::Cite;
 
 #[derive(Default)]
 pub(crate) struct ProposalSel {
-    /// The proposal whose why chain is unfolded.
-    pub open: Option<ProposalId>,
+    /// The proposal read on a page of its own, on a screen too narrow for a pane beside the cards.
+    pub read: Option<ProposalId>,
     /// The first row of its pane on screen.
     pub scroll: usize,
     /// How many rows the last frame had of it, and how many it had room for.
     pub rows: Cell<(usize, usize)>,
-    /// The last frame had no room beside the cards, so an opened proposal takes the whole view.
+    /// The last frame had no room beside the cards, so what is read takes the whole view.
     pub page: Cell<bool>,
     /// Decided from this Deck: they stay as receipts until the Deck is left.
     pub decided: Vec<ProposalId>,
@@ -29,11 +29,11 @@ pub(crate) struct ProposalSel {
 /// nothing.
 pub(crate) fn choices(p: &Proposal) -> &'static [&'static str] {
     if p.decision.is_some() {
-        &["why", "try again"]
+        &["why", "try again", "talk it over"]
     } else if p.baseless() {
-        &["why", "reject"]
+        &["why", "reject", "talk it over"]
     } else {
-        &["why", "approve", "reject"]
+        &["why", "approve", "reject", "talk it over"]
     }
 }
 
@@ -63,9 +63,8 @@ impl Tui {
             KeyCode::Left => self.answer = self.answer.saturating_sub(1),
             KeyCode::Right => self.answer = (self.answer + 1).min(choices.len() - 1),
             KeyCode::Enter => match choices[self.answer.min(choices.len() - 1)] {
-                "why" => {
-                    self.proposals.open = (self.proposals.open != Some(id)).then_some(id);
-                }
+                "why" => self.read_why(Cite::Ref(Ref::Proposal(id))),
+                "talk it over" => self.ask(Prompt::TalkOver(id), None),
                 word => {
                     // The box says what was picked, whatever was set aside before. Only a reason
                     // for the same rejection comes back.
@@ -76,8 +75,17 @@ impl Tui {
                     self.ask(prompt, (!reason).then_some(start));
                 }
             },
+            KeyCode::PageDown if self.proposals.page.get() && self.proposals.read != Some(id) => {
+                self.proposals.read = Some(id);
+                self.proposals.scroll = 0;
+            }
             code => self.scroll_proposal(code),
         }
+    }
+
+    /// Back from a change read on a page of its own to the cards. `false`: none was.
+    pub(crate) fn close_proposal(&mut self) -> bool {
+        self.proposals.read.take().is_some() && self.proposals.page.get()
     }
 
     pub(crate) fn scroll_proposal(&mut self, code: KeyCode) {
@@ -106,7 +114,7 @@ impl Tui {
     pub(crate) fn decided(&mut self, id: ProposalId) {
         self.answer = 0;
         self.proposals.scroll = 0;
-        self.proposals.open = None;
+        self.proposals.read = None;
         if self.proposal(id).is_none() {
             self.proposals.decided.push(id);
             self.deck = None;
@@ -124,13 +132,13 @@ impl Tui {
         Ok(String::new())
     }
 
-    /// `/why proposal/N`: one that waits, on the Deck with its chain unfolded; one that is
+    /// `/why proposal/N`: one that waits, its why over its card on the Deck; one that is
     /// decided, at the line of the logbook that says so.
     pub(crate) fn why_proposal(&mut self, id: ProposalId) -> Result<(), String> {
         if self.proposal(id).is_some() {
             self.view = View::Deck;
             self.deck_to(DeckKey::Proposal(id));
-            self.proposals.open = Some(id);
+            self.read_why(Cite::Ref(Ref::Proposal(id)));
             return Ok(());
         }
         let known = |conn| theseus_ledger::proposal(conn, id).ok().flatten();

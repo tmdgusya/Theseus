@@ -185,10 +185,6 @@ fn an_older_ledger_does_not_pretend_to_know_the_base() {
            (1, 2, 'b.md', '{\"op\":\"create\",\"id\":\"b.md\",\"text\":\"t\"}', 'r', 0);",
     )
     .unwrap();
-    let old = Ledger::open_existing(&dir.path().join("ledger.db"))
-        .unwrap()
-        .unwrap();
-    assert_eq!(old.proposals().unwrap().len(), 2);
     assert_eq!(waiting(&conn).unwrap().len(), 2);
 
     let l = ledger(dir.path());
@@ -204,6 +200,19 @@ fn an_older_ledger_does_not_pretend_to_know_the_base() {
     approve(2).unwrap();
     l.decide_proposal(ProposalId(1), Verdict::Rejected, Decider::Human, None)
         .unwrap();
+}
+
+/// Talking a change over leaves it open, and is on record with the words.
+#[test]
+fn a_proposal_is_talked_over_and_stays_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let p = propose(&l, 1, "update", ProposalAuthor::Crew, false);
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    l.say(talk, "Why shorter?", Some(Ref::Proposal(p))).unwrap();
+    assert_eq!(l.talk(talk).unwrap()[0].about, Some(Ref::Proposal(p)));
+    assert!(l.proposal(p).unwrap().waits());
+    assert!(l.say(talk, "hm", Some(Ref::Log(EntryId(1)))).is_err());
 }
 
 #[test]

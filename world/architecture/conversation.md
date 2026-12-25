@@ -22,14 +22,14 @@ The user talks with Theseus in plain words. Theseus answers, looks things up, an
 - **The sovereign starts work.** An offer is a proposed Task. No crew sails on it, from any command, until the user starts it. "Not yet" is written down, and leaves the offer open.
 - **Every answer has a source.** A conversation is a standing Task that serves the Vision, and each answer is a Run of that Task. Budgets, the journal, resumption after a crash and the role's chain of models are the same as for any crew. `theseus why` leads from a crew's effect to its Task, to the answer that offered it, and to the message that was answered.
 - **What happened comes back.** The commit that ends offered work also writes its end into the conversation, so a crash cannot separate the two.
-- **Talking a Petition over does not answer it.** The message names the Petition, and the Petition stays open.
+- **Talking a Petition over does not answer it.** The message names the Petition, and the Petition stays open. A change to the World that waits is talked over in the same way: Theseus is shown it line by line, and it stays open.
 - **Nothing said is lost or answered twice.** A message is in the Ledger before anything answers it. Messages are answered one at a time, in order, by one process. What a dead process left is answered the next time the bridge opens or `theseus resume` runs.
 
 ## What the model is given
 
 - The World's articles and the role's instructions, as for any crew.
 - The earlier messages and answers of this conversation. The newest 240,000 bytes are kept; older ones stay in the Ledger.
-- With each message, a brief: what ended or was decided since the last one, which crews are at work, and which Petitions wait.
+- With each message, a brief: what ended or was decided since the last one, which crews are at work, and which Petitions and changes to the World wait.
 
 ## Where it is used
 

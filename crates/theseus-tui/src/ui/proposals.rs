@@ -154,7 +154,7 @@ impl Tui {
             Some(DeckKey::Proposal(id)) => self.proposal(id),
             _ => None,
         };
-        let Some(p) = open.filter(|p| narrow && self.proposals.open == Some(p.id)) else {
+        let Some(p) = open.filter(|p| narrow && self.proposals.read == Some(p.id)) else {
             return false;
         };
         if area.width < 4 || area.height < 2 {
@@ -261,17 +261,7 @@ impl Tui {
                 s.bold,
             );
         }
-        let open = self.proposals.open == Some(p.id);
-        let fold = if open { "▾" } else { "▸" };
-        let calls = format!("{fold} why it was proposed · {}#{}", p.execution, p.seq);
-        say(&calls, s.dim);
-        if open {
-            let cite = Cite::Ref(Ref::Proposal(p.id));
-            let chain = why::chain(self.reader.conn(), &self.bundle, &cite);
-            // the proposal's own lines are above; the chain starts where it was proposed
-            let from = chain.iter().position(|l| l.mark == Mark::Hop).unwrap_or(0);
-            out.extend(why_rows(&chain[from..], "", w, s));
-        }
+        say("why · how it came to this", s.dim);
         out
     }
 
@@ -324,15 +314,16 @@ impl Tui {
             return Vec::new();
         };
         let choices = choices(p);
-        let enter = match choices[self.answer.min(choices.len() - 1)] {
-            "why" if self.proposals.open == Some(id) => "fold",
-            "why" if self.proposals.page.get() => "read it",
-            word => word,
-        };
+        let enter = choices[self.answer.min(choices.len() - 1)];
         let mut out = pairs(&[("↑↓", "move"), ("←→", "choose"), ("Enter", enter)]);
         let (rows, height) = self.proposals.rows.get();
-        if rows > height {
+        if self.proposals.page.get() && self.proposals.read != Some(id) {
+            out.extend(pairs(&[("PgDn", "read it")]));
+        } else if rows > height {
             out.extend(pairs(&[("PgUp PgDn", "read")]));
+        }
+        if self.proposals.page.get() && self.proposals.read == Some(id) {
+            out.extend(pairs(&[("Esc", "back")]));
         }
         out
     }

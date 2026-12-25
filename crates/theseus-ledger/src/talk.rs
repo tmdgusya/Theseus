@@ -5,12 +5,12 @@
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::{
-    Attempt, Error, Ledger, MessageId, NewRun, NewTask, Orders, PetitionId, Result, RunId, Talk,
-    TalkKind, Task, TaskId, TaskStatus,
+    Attempt, Error, Ledger, MessageId, NewRun, NewTask, Orders, PetitionId, ProposalId, Ref,
+    Result, RunId, Talk, TalkKind, Task, TaskId, TaskStatus,
 };
 
 const COLUMNS: &str = "t.id, t.conversation, t.kind, t.text, t.about, t.offer, t.at,
-    (SELECT run_id FROM replies WHERE message = t.id)";
+    (SELECT run_id FROM replies WHERE message = t.id), t.proposal";
 
 impl Ledger {
     /// Opens a conversation that serves the concept `serves`: a Task that stands as long as the
@@ -65,15 +65,19 @@ impl Ledger {
 
     /// Records what the sovereign said (Conversation.tla `Say`). `about`: the petition they are
     /// talking over, which stays open.
-    pub fn say(
-        &self,
-        conversation: TaskId,
-        text: &str,
-        about: Option<PetitionId>,
-    ) -> Result<MessageId> {
+    pub fn say(&self, conversation: TaskId, text: &str, about: Option<Ref>) -> Result<MessageId> {
+        let (petition, proposal) = match about {
+            None => (None, None),
+            Some(Ref::Petition(p)) => (Some(p.0), None),
+            Some(Ref::Proposal(p)) => (None, Some(p.0)),
+            Some(other) => {
+                return Err(Error::Invalid(format!("{other} is not talked over")));
+            }
+        };
         self.conn.execute(
-            "INSERT INTO talk (conversation, kind, text, about) VALUES (?1, 'said', ?2, ?3)",
-            params![conversation.0, text, about.map(|p| p.0)],
+            "INSERT INTO talk (conversation, kind, text, about, proposal)
+             VALUES (?1, 'said', ?2, ?3, ?4)",
+            params![conversation.0, text, petition, proposal],
         )?;
         Ok(MessageId(self.conn.last_insert_rowid()))
     }
@@ -217,7 +221,10 @@ fn talk_row(r: &Row) -> Result<Talk> {
         conversation: TaskId(r.get(1)?),
         kind: r.get::<_, String>(2)?.parse().map_err(Error::Invalid)?,
         text: r.get(3)?,
-        about: r.get::<_, Option<i64>>(4)?.map(PetitionId),
+        about: match (r.get::<_, Option<i64>>(4)?, r.get::<_, Option<i64>>(8)?) {
+            (Some(p), _) => Some(Ref::Petition(PetitionId(p))),
+            (None, p) => p.map(|p| Ref::Proposal(ProposalId(p))),
+        },
         offer: r.get::<_, Option<i64>>(5)?.map(TaskId),
         at: r.get(6)?,
         reply: r.get::<_, Option<i64>>(7)?.map(RunId),

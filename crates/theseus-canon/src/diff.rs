@@ -34,6 +34,17 @@ pub fn diff<'a>(before: &'a str, after: &'a str) -> Vec<DiffLine<'a>> {
     cut(&lines)
 }
 
+/// [`diff`] as lines of text: `+` comes, `-` goes.
+pub fn diff_text(before: &str, after: &str) -> String {
+    let line = |l: &DiffLine<'_>| match l {
+        DiffLine::Same(l) => format!("  {l}").trim_end().to_owned() + "\n",
+        DiffLine::Gone(l) => format!("- {l}\n"),
+        DiffLine::New(l) => format!("+ {l}\n"),
+        DiffLine::Skip(n) => format!("  … {n} lines\n"),
+    };
+    diff(before, after).iter().map(line).collect()
+}
+
 /// The longest common subsequence of `a` and `b`, walked into lines.
 fn middle<'a>(a: &[&'a str], b: &[&'a str], out: &mut Vec<DiffLine<'a>>) {
     let w = b.len() + 1;

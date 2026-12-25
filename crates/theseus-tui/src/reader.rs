@@ -3,7 +3,7 @@
 //! `PRAGMA data_version`. Tables a ledger may not have yet (the v2 thread: tasks, runs) read as
 //! empty.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -199,6 +199,8 @@ pub struct Snapshot {
     /// Every logbook entry, in the order written.
     pub log: Vec<Entry>,
     pub tasks: Vec<Task>,
+    /// The Tasks that are conversations: what they offered hangs under what it serves.
+    pub talks: BTreeSet<TaskId>,
     /// The Task each execution of a run served, by execution.
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
     /// The changes to the World that wait for the sovereign, oldest first.
@@ -207,6 +209,8 @@ pub struct Snapshot {
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
     pub today: Option<Today>,
+    /// When Theseus slept: from, and until, `None` while it still does.
+    pub nights: Vec<(String, Option<String>)>,
 }
 
 impl Snapshot {
@@ -366,6 +370,20 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         theseus_ledger::Error::Sqlite(e) => e,
         e => rusqlite::Error::ToSqlConversionFailure(Box::new(e)),
     })?;
+    if has_table(&tx, "conversations")? {
+        let ids = collect(&tx, "SELECT task_id FROM conversations", [], |r| r.get(0))?;
+        snap.talks = ids.into_iter().map(TaskId).collect();
+    }
+    if has_table(&tx, "dream_records")? {
+        snap.nights = collect(
+            &tx,
+            "SELECT record ->> '$.fell_asleep_at', woke_at FROM dream_records
+             UNION ALL
+             SELECT current ->> '$.fell_asleep_at', NULL FROM dream_state WHERE current IS NOT NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+    }
     snap.talk = talk::read(&tx)?;
     tx.finish()?;
     Ok(snap)
