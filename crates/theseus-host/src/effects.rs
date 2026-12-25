@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::io::{Read, Write as _};
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
