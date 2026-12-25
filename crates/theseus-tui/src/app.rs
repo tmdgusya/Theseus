@@ -4,8 +4,9 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -18,13 +19,16 @@ use theseus_ledger::{
 };
 
 use crate::acts::State;
+use crate::aim::Turned;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::attach::{self, Attachments};
 use crate::changed::Changed;
 use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
+use crate::engine::{BROKE, ENGINE, Engine};
 use crate::fonts::FontLine;
 use crate::genesis::FirstGoal;
 use crate::git::Git;
+use crate::look::{Aside as LooksAside, Eyes, LEDGER, Look as Seen, Print, fingerprint, load};
 use crate::model::{self, Item, Node, WatchGroup, WorldRow};
 use crate::opener::Opener;
 use crate::pictures::{Look, Pictures};
@@ -34,8 +38,11 @@ use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
 use crate::roster::{Alias, Filter, Model, Provider, Roster};
 use crate::sea::Sea;
 use crate::sheet::{self, Sheets};
+use crate::stage::Stage;
 use crate::talk::{Offer, What};
-use crate::{Bridge, Reply, Speaking, TuiOptions, entry, is_command, why};
+use crate::voice::Voice;
+use crate::woke::Woke;
+use crate::{Reply, Speaking, TuiOptions, entry, is_command, why};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -319,8 +326,13 @@ pub(crate) enum Fresh {
 
 /// How long an arrival mark takes to settle, in four steps.
 const SETTLE: Duration = Duration::from_millis(1200);
-/// One frame while something moves: at most 10 a second.
+const MARK: Duration = Duration::from_millis(300);
+/// How long the frame lasts that clears the last step of something that moved.
 const FRAME: Duration = Duration::from_millis(100);
+/// How long the oars stay in one place.
+const BEAT: Duration = Duration::from_millis(250);
+/// How often to ask after what does not say that it is done.
+const BUSY: Duration = Duration::from_millis(20);
 /// A running execution with no journal write for this long has gone quiet.
 pub(crate) const QUIET_SECS: i64 = 600;
 
@@ -376,10 +388,18 @@ pub(crate) struct LogSel {
     pub unseen: BTreeSet<EntryId>,
 }
 
+/// Who looks at the ledger and the World.
+enum Looks {
+    /// This thread, whenever it is asked to.
+    Here(Box<Eyes>),
+    /// One of its own. What it saw comes to the loop that runs the bridge.
+    Aside(LooksAside),
+}
+
 /// The TUI without a terminal: feed it keys, let it render into any ratatui frame. [`crate::run`]
 /// drives one with crossterm; tests drive one with `TestBackend`.
 pub struct Tui {
-    pub(crate) bridge: Box<dyn Bridge>,
+    pub(crate) bridge: Engine,
     pub(crate) palette: Palette,
     pub(crate) mode: ColorMode,
     pub(crate) renderer: Renderer,
@@ -389,8 +409,8 @@ pub struct Tui {
     last_poll: Option<Instant>,
     /// Something on screen changed since the last frame.
     pub(crate) dirty: bool,
-    /// The minute the last frame was drawn in: elapsed times tick by the minute.
-    drawn_minute: i64,
+    /// What the clock had moved in the last frame ([`Tui::steps`]).
+    drawn_steps: (u128, u128, i64),
     /// A readable ledger has been seen: what changes after that is news.
     loaded: bool,
     pub(crate) fresh: BTreeMap<Fresh, Instant>,
@@ -405,8 +425,9 @@ pub struct Tui {
     pub(crate) armed: Option<DeckKey>,
     /// The answer being given was told to stop.
     pub(crate) hushed: bool,
-    /// Who works, as last seen.
+    /// Who works, as last seen, and what of that the locks beside the ledger said.
     pub(crate) sea: Sea,
+    pub(crate) locks: Sea,
     /// Tasks begun that nobody has, since when.
     pub(crate) idle: BTreeMap<TaskId, Instant>,
     /// Those of them that were left, and not only between two hands.
@@ -417,15 +438,21 @@ pub struct Tui {
     pub(crate) wrapped: RefCell<crate::ui::chat::Wrapped>,
 
     pub(crate) world_root: PathBuf,
-    world_print: (usize, u64, Option<SystemTime>),
+    world_print: Print,
     pub(crate) bundle: Bundle,
     pub(crate) world_error: Option<String>,
     /// Files of the World that Theseus goes on without, and what is wrong with each.
     pub(crate) broken: Vec<String>,
     /// What the World was last called, for when its page cannot be read.
     pub(crate) titled: Option<String>,
+    looks: Looks,
+    /// The last look that came.
+    came: u64,
+    /// Another process was answering at the last look.
+    others: bool,
+    /// The ledger, to ask after one record. What the screen shows of it is in `snap`.
     pub(crate) reader: Reader,
-    pub(crate) snap: Snapshot,
+    pub(crate) snap: Arc<Snapshot>,
     /// The World's history.
     pub(crate) git: Git,
     /// The pages open over a view.
@@ -446,8 +473,12 @@ pub struct Tui {
     /// The arrows chose it, rather than what was typed.
     commanded: bool,
     pub(crate) chat: ChatScroll,
-    /// The answer being given, as last heard.
+    /// The answer being given, as far as it is on screen.
     pub(crate) speaking: Option<Speaking>,
+    /// All of it that was heard.
+    voice: Voice,
+    /// It is over, and stays on screen until this look brings it from the ledger.
+    ending: Option<u64>,
     /// Another process is answering.
     pub(crate) elsewhere: bool,
     /// Why options of open cards make no sense now, by card and place.
@@ -487,7 +518,7 @@ pub struct Tui {
     pub(crate) project: Option<String>,
     /// Why nothing can start on this branch, and the World's files when that was asked.
     pub(crate) adrift: Option<String>,
-    world_asked: (usize, u64, Option<SystemTime>),
+    world_asked: Print,
     /// The models as the engine last said they stand; `None`: it has not said yet.
     pub(crate) roster: Option<Arc<Roster>>,
     /// What a filter looks at in each of its models, made once: there are many.
@@ -497,6 +528,12 @@ pub struct Tui {
     /// `/models` opened because no model could take what is in the box: it is sent once one can.
     unsent: bool,
     pub(crate) pictures: Pictures,
+    /// Something from outside changed what a key does (`aim.rs`).
+    pub(crate) turned: Option<Turned>,
+    /// The terminal, while the bridge runs on one and nobody is at it.
+    pub(crate) stage: Option<Box<Stage>>,
+    /// The engine is at what a key asked for.
+    pub(crate) asking: bool,
 }
 
 impl Tui {
@@ -508,6 +545,7 @@ impl Tui {
             )
         })?;
         let pictures = Pictures::new(&opts.world);
+        let print = fingerprint(&opts.world);
         let mut tui = Tui {
             bridge: opts.bridge,
             palette: opts.palette,
@@ -518,7 +556,7 @@ impl Tui {
             started: Instant::now(),
             last_poll: None,
             dirty: true,
-            drawn_minute: 0,
+            drawn_steps: Default::default(),
             loaded: false,
             fresh: BTreeMap::new(),
             shown: RefCell::default(),
@@ -527,11 +565,15 @@ impl Tui {
             armed: None,
             hushed: false,
             sea: Sea::default(),
+            locks: Sea::default(),
             idle: BTreeMap::new(),
             left: BTreeSet::new(),
             changed: Changed::default(),
             wrapped: RefCell::default(),
-            world_print: fingerprint(&opts.world),
+            world_print: print,
+            looks: Looks::Here(Box::new(Eyes::new(&opts.world, print, &opts.ledger))),
+            came: 0,
+            others: false,
             git: Git::new(opts.world.clone()),
             sheets: Sheets::default(),
             world_root: opts.world,
@@ -540,7 +582,7 @@ impl Tui {
             broken: Vec::new(),
             titled: None,
             reader: Reader::new(&opts.ledger),
-            snap: Snapshot::default(),
+            snap: Arc::default(),
             opening: (opts.splash && opts.motion).then(|| (Instant::now(), opts.opening)),
             cast_off: None,
             view: View::Chat,
@@ -557,6 +599,8 @@ impl Tui {
             commanded: false,
             chat: ChatScroll::default(),
             speaking: None,
+            voice: Voice::default(),
+            ending: None,
             elsewhere: false,
             moot: BTreeMap::new(),
             planners: BTreeMap::new(),
@@ -585,6 +629,9 @@ impl Tui {
             connect: Connect::new(),
             unsent: false,
             pictures,
+            turned: None,
+            stage: None,
+            asking: false,
         };
         tui.refresh();
         Ok(tui)
@@ -626,7 +673,7 @@ impl Tui {
         if !(self.motion && (self.rowing() || self.speaking.is_some())) {
             return "│││";
         }
-        let beat = self.started.elapsed().as_millis() / 250 % 4;
+        let beat = self.started.elapsed().as_millis() / BEAT.as_millis() % 4;
         ["╲╲╲", "│││", "╱╱╱", "│││"][beat as usize]
     }
 
@@ -731,17 +778,43 @@ impl Tui {
                 || self.fresh.values().any(|at| at.elapsed() < SETTLE + FRAME))
     }
 
-    /// Whether the screen needs drawing: something changed, something moves, or a minute
-    /// passed while the Deck counts one (a live or waiting execution's elapsed time). At rest
-    /// nothing is drawn.
+    /// Something on screen moves with every frame.
+    fn flows(&self) -> bool {
+        let shown = self.speaking.as_ref().map_or(0, |s| s.text.len());
+        let scene = !self.connect.is_open()
+            && (self.at_home() || self.first_goal.as_ref().is_some_and(FirstGoal::moves));
+        let sails = |at: Instant| at.elapsed() < CAST_OFF + FRAME;
+        self.motion && (scene || self.cast_off.is_some_and(sails)) || self.voice.flows(shown)
+    }
+
+    /// What of the screen the clock moves in steps: the oars, the marks of what came, and the
+    /// minutes that work under way has taken.
+    fn steps(&self) -> (u128, u128, i64) {
+        let rows = self.motion && (self.rowing() || self.speaking.is_some());
+        let oars = match rows {
+            true => self.started.elapsed().as_millis() / BEAT.as_millis(),
+            false => 0,
+        };
+        let step = |at: &Instant| (at.elapsed().as_millis() / MARK.as_millis()).min(4);
+        let marks = match self.motion {
+            true => self.fresh.values().map(step).sum(),
+            false => 0,
+        };
+        let counts = |e: &Exec| {
+            use theseus_ledger::Status::{Parked, Running};
+            matches!(e.status, Running | Parked)
+        };
+        let minute = match self.snap.execs.iter().any(counts) {
+            true => now() / 60,
+            false => 0,
+        };
+        (oars, marks, minute)
+    }
+
+    /// Whether the screen needs drawing: something changed, something moves, or the clock moved
+    /// something on. At rest nothing is drawn.
     pub fn needs_draw(&self) -> bool {
-        let ticking = self.snap.execs.iter().any(|e| {
-            matches!(
-                e.status,
-                theseus_ledger::Status::Running | theseus_ledger::Status::Parked
-            )
-        });
-        self.dirty || self.animating() || (ticking && now() / 60 != self.drawn_minute)
+        self.dirty || self.flows() || self.steps() != self.drawn_steps
     }
 
     /// The next frame is drawn whatever happens (the terminal was resized).
@@ -751,7 +824,8 @@ impl Tui {
 
     pub(crate) fn drawn(&mut self) {
         self.dirty = self.pictures.next_frame();
-        self.drawn_minute = now() / 60;
+        self.drawn_steps = self.steps();
+        self.aim_drawn();
     }
 
     /// The arrival mark for `f` in this frame: `█▓▒░` as it settles, or `•` until seen when
@@ -762,48 +836,155 @@ impl Tui {
         if !self.motion {
             return Some('•');
         }
-        let step = at.elapsed().as_millis() / (SETTLE.as_millis() / 4);
+        let step = at.elapsed().as_millis() / MARK.as_millis();
         ['█', '▓', '▒', '░'].get(step as usize).copied()
     }
 
-    /// How long the event loop may sleep: one frame while something moves, else until the
-    /// next poll.
+    /// How long the event loop may sleep if nothing wakes it: until the clock moves something on
+    /// screen, or until the engine is asked again what it has to say.
     pub fn wait(&self) -> Duration {
-        let next_poll = self
+        let poll = self
             .last_poll
             .map_or(Duration::ZERO, |at| self.poll.saturating_sub(at.elapsed()));
-        let next_poll = self.pictures.due().map_or(next_poll, |d| next_poll.min(d));
-        if self.animating()
-            || self.speaking.is_some()
-            || self.git.busy()
+        let busy = self.git.busy()
             || self.connect.job().is_some()
             || self.making_pictures()
-            || self.pictures.pending()
-        {
-            next_poll.min(FRAME)
-        } else {
-            next_poll
+            || self.pictures.pending();
+        let wait = self.next_step().min(poll);
+        match busy {
+            true => wait.min(BUSY),
+            false => wait,
         }
+    }
+
+    /// Until the clock moves something on screen; not at all if there is something to draw, and
+    /// for a while if nothing moves.
+    pub(crate) fn next_step(&self) -> Duration {
+        if self.needs_draw() {
+            return Duration::ZERO;
+        }
+        let mut wait = self.pictures.due().unwrap_or(self.poll).min(self.poll);
+        let mut step = |since: Instant, every: Duration| {
+            let over = (since.elapsed().as_micros() % every.as_micros()) as u64;
+            wait = wait.min(every.saturating_sub(Duration::from_micros(over)));
+        };
+        if self.motion {
+            if self.rowing() || self.speaking.is_some() {
+                step(self.started, BEAT);
+            }
+            self.fresh.values().for_each(|at| step(*at, MARK));
+        }
+        wait
+    }
+
+    /// From now on the engine works on a thread of its own and another looks at the ledger and the
+    /// World, which tell `told` of what is new, and an answer flows in.
+    pub(crate) fn go_aside(&mut self, told: Sender<Woke>) -> io::Result<()> {
+        self.bridge.go_aside(told.clone())?;
+        let eyes = Eyes::new(&self.world_root, self.world_print, self.reader.path());
+        self.looks = Looks::Aside(LooksAside::new(eyes, told)?);
+        Ok(())
+    }
+
+    /// Nobody looks at the ledger any more. The screen stays, and says that it is old.
+    pub(crate) fn blind(&mut self) {
+        let why = "the part of me that reads them broke. Open Theseus again";
+        self.reader.health = Health::Error(why.into());
+        self.came = u64::MAX;
+        self.dirty = true;
+    }
+
+    /// It is time to hear the engine again.
+    fn is_due(&self) -> bool {
+        self.last_poll.is_none_or(|at| at.elapsed() >= self.poll)
     }
 
     pub fn refresh_if_due(&mut self) {
         self.dirty |= self.pictures.arrived();
-        let heard = self.bridge.speaking();
-        let mut over = false;
-        if heard != self.speaking {
-            // an answer that ends is in the ledger: read it now, so that it never blinks out
-            let len = |s: &Option<Speaking>| s.as_ref().map_or(0, |s| s.text.len());
-            over = heard.is_none() || len(&heard) < len(&self.speaking);
-            self.speaking = heard;
-            self.hushed &= self.speaking.is_some() && !over;
-            self.dirty = true;
-        }
+        self.hear_voice();
         self.hear_git();
         self.hear_pictures();
-        if over || self.last_poll.is_none_or(|at| at.elapsed() >= self.poll) {
-            self.refresh();
-        } else if self.connect.job().is_some() {
-            self.listen();
+        let (due, job) = (self.is_due(), self.connect.job().is_some());
+        match self.looks {
+            Looks::Here(_) if due => self.refresh(),
+            Looks::Aside(_) if due || job || self.bridge.curious() => {
+                self.last_poll = Some(Instant::now());
+                if self.bridge.round(false).is_none() {
+                    self.outside(Tui::hear_engine);
+                }
+            }
+            _ if job => self.listen(),
+            _ => {}
+        }
+    }
+
+    /// Hears the answer that is being given.
+    fn hear_voice(&mut self) {
+        if self.ending.is_some_and(|look| look > self.came) {
+            return;
+        }
+        let (heard, now) = (self.bridge.speaking(), Instant::now());
+        let ended = self.ending.take().is_some();
+        if heard != self.voice.heard || ended {
+            let len = |s: &Option<Speaking>| s.as_ref().map_or(0, |s| s.text.len());
+            // an answer that ends is in the ledger: read it now, so that it never blinks out
+            let over = self.voice.heard.is_some()
+                && (heard.is_none() || len(&heard) < len(&self.voice.heard));
+            self.dirty = true;
+            if over {
+                self.hushed = false;
+                self.speaking = self.voice.heard.take();
+                self.voice.ends();
+                if let Looks::Aside(eyes) = &mut self.looks {
+                    self.ending = Some(eyes.ask());
+                    self.bridge.round(true);
+                    return;
+                }
+                self.speaking = heard.clone();
+                self.refresh();
+            }
+            match heard {
+                Some(heard) => {
+                    let shown = match &mut self.speaking {
+                        Some(s) if heard.text.starts_with(&s.text) => {
+                            s.looking = heard.looking;
+                            s.text.len()
+                        }
+                        shown => {
+                            *shown = Some(Speaking {
+                                text: String::new(),
+                                looking: heard.looking,
+                            });
+                            0
+                        }
+                    };
+                    self.voice.hear(heard, shown, now);
+                }
+                None => {
+                    self.speaking = None;
+                    self.hushed = false;
+                }
+            }
+        }
+        self.flow();
+    }
+
+    /// Shows as much of what was heard as is due by now.
+    pub(crate) fn flow(&mut self) {
+        let at_once = !self.motion || matches!(self.looks, Looks::Here(_));
+        if let (Some(shown), Some(heard)) = (&mut self.speaking, &self.voice.heard) {
+            let to = match at_once {
+                true => heard.text.len(),
+                false => self.voice.upto(Instant::now()),
+            };
+            if let Some(more) = heard
+                .text
+                .get(shown.text.len()..to)
+                .filter(|m| !m.is_empty())
+            {
+                shown.text.push_str(more);
+                self.dirty = true;
+            }
         }
     }
 
@@ -830,43 +1011,70 @@ impl Tui {
         }
     }
 
-    /// Looks at the ledger and the Canon now.
+    /// Looks at the ledger and the Canon now, and hears the engine.
     pub fn refresh(&mut self) {
+        // who asked goes on with what there was if this takes longer
+        const MOST: Duration = Duration::from_millis(500);
         self.last_poll = Some(Instant::now());
-        let print = fingerprint(&self.world_root);
-        if print != self.world_print {
+        let look = match &mut self.looks {
+            Looks::Here(eyes) => {
+                let seen = eyes.look();
+                return self.see(seen);
+            }
+            Looks::Aside(eyes) => eyes.ask(),
+        };
+        let round = self.bridge.round(true);
+        let until = Instant::now() + MOST;
+        while self.came < look || round.is_some_and(|n| !self.bridge.answered(n)) {
+            let news = |w: &Woke| matches!(w, Woke::Look(_) | Woke::Round(_) | Woke::Died(_));
+            match self.meanwhile(Some(until), news) {
+                Some(w) => self.hear_of(w),
+                None => break,
+            }
+        }
+    }
+
+    /// Takes in what a thread of the bridge says.
+    pub(crate) fn hear_of(&mut self, news: Woke) {
+        match news {
+            Woke::Look(look) => self.outside(|tui| tui.see(*look)),
+            Woke::Round(round) => {
+                self.bridge.hears(*round);
+                self.outside(Tui::hear_engine);
+            }
+            Woke::Died(LEDGER) => self.blind(),
+            Woke::Died(ENGINE) => {
+                self.bridge.broke();
+                self.hear(Err(BROKE.into()));
+                self.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes in what a look at the ledger and the World brought, and hears the engine.
+    pub(crate) fn see(&mut self, seen: Seen) {
+        self.came = self.came.max(seen.answers);
+        if let Some((print, world)) = seen.world {
             self.world_print = print;
             self.dirty = true;
-            match load(&self.world_root) {
+            match world {
                 Ok(b) => {
                     self.bundle = b;
                     self.planners.clear();
                     self.world_error = None;
                 }
-                Err(e) => self.world_error = Some(e.to_string()),
+                Err(e) => self.world_error = Some(e),
             }
         }
-        self.hear_git();
-        if self.view == View::Log {
-            self.git.look();
-        }
-        if !self.opened || self.world_asked != self.world_print {
-            self.world_asked = self.world_print;
-            self.adrift = match self.is_blank() {
-                true => self.bridge.adrift(),
-                false => None,
-            };
-            self.inspect_world();
-        }
-        let elsewhere = self.speaking.is_none() && self.reader.answered_elsewhere();
-        self.dirty |= elsewhere != self.elsewhere;
-        self.elsewhere = elsewhere;
+        self.others = seen.elsewhere;
+        self.locks = seen.sea;
         let health = self.reader.health.clone();
-        if let Some(snap) = self.reader.poll()
-            && snap != self.snap
-        {
+        self.reader.as_found(seen.health);
+        if let Some(read) = seen.ledger {
+            let snap = read.snap;
             if self.loaded {
-                self.arrivals(&snap);
+                self.arrivals(read.fresh);
             }
             let tail = self.log_tail();
             let shows = self.asked_to_see(&snap);
@@ -883,9 +1091,7 @@ impl Tui {
                 }
             }
             self.snap = snap;
-            if let Some(conn) = self.reader.conn() {
-                self.changed.read(conn, &self.snap.talk);
-            }
+            self.changed = read.changed;
             if let Some(group) = tail {
                 self.follow(&group);
             }
@@ -895,13 +1101,34 @@ impl Tui {
                 self.show(&line);
             }
         }
+        if self.ending.is_some_and(|look| look <= self.came) {
+            // what was said is on record now
+            self.hear_voice();
+        }
+        self.loaded |= self.reader.health == Health::Ok;
+        self.dirty |= self.reader.health != health;
+        self.hear_engine();
+    }
+
+    /// Hears what the engine and git have to say about what was seen.
+    fn hear_engine(&mut self) {
+        self.hear_git();
+        if self.view == View::Log {
+            self.git.look();
+        }
+        let changed = !self.opened || self.world_asked != self.world_print;
+        self.world_asked = self.world_print;
+        if let Some((adrift, trouble)) = self.bridge.world(changed, self.is_blank()) {
+            self.adrift = adrift;
+            self.inspect_world(trouble);
+            self.dirty = true;
+        }
+        let elsewhere = self.speaking.is_none() && self.others;
+        self.dirty |= elsewhere != self.elsewhere;
+        self.elsewhere = elsewhere;
         self.dirty |= self.look_out();
         self.weigh_cards();
         self.find_planners();
-        self.loaded |= self.reader.health == Health::Ok;
-        if self.reader.health != health {
-            self.dirty = true;
-        }
         self.watch_first_goal();
         self.return_held();
         self.opened = true;
@@ -928,7 +1155,7 @@ impl Tui {
     }
 
     /// Notes what the World is called and which of its files are left out.
-    fn inspect_world(&mut self) {
+    fn inspect_world(&mut self, trouble: Vec<String>) {
         let world = self.bundle.concepts().find(|c| c.is_type("World"));
         if let Some(title) = world.and_then(|c| c.title.clone()) {
             self.titled = Some(title);
@@ -944,44 +1171,17 @@ impl Tui {
             let mut files = self.bundle.unreadable();
             files.any(|(id, _)| line.starts_with(&format!("{id} ")))
         };
-        let more = self.bridge.trouble();
-        broken.extend(more.into_iter().filter(|line| !told(line)));
+        broken.extend(trouble.into_iter().filter(|line| !told(line)));
         self.broken = broken;
     }
 
-    /// Stamps what `snap` brings that the screen does not show yet: new logbook entries, new
-    /// executions or ones whose status changed, new petitions.
-    fn arrivals(&mut self, snap: &Snapshot) {
+    /// Marks what the last look brought.
+    fn arrivals(&mut self, fresh: Vec<Fresh>) {
         let now = Instant::now();
-        let old = &self.snap;
-        let logged: BTreeSet<EntryId> = old.log.iter().map(|e| e.id).collect();
-        let mut fresh = Vec::new();
-        for e in snap.log.iter().filter(|e| !logged.contains(&e.id)) {
-            fresh.push(Fresh::Entry(e.id));
-            self.log.unseen.insert(e.id);
-        }
-        for e in &snap.execs {
-            if old.execs.iter().find(|o| o.id == e.id).map(|o| o.status) != Some(e.status) {
-                fresh.push(Fresh::Exec(e.id));
-            }
-        }
-        for r in &snap.runs {
-            if old.runs.iter().find(|o| o.id == r.id).map(|o| &o.ended_at) != Some(&r.ended_at) {
-                fresh.push(Fresh::Run(r.id));
-            }
-        }
-        for p in snap
-            .open_petitions()
-            .filter(|p| old.petition(p.id).is_none())
-        {
-            fresh.push(Fresh::Petition(p.id));
-        }
-        for p in &snap.proposals {
-            if !old.proposals.iter().any(|o| o.id == p.id) {
-                fresh.push(Fresh::Proposal(p.id));
-            }
-        }
         for f in fresh {
+            if let Fresh::Entry(id) = f {
+                self.log.unseen.insert(id);
+            }
             self.fresh.insert(f, now);
         }
     }
@@ -1152,7 +1352,8 @@ impl Tui {
         let Some(mode) = self.bridge.mode() else {
             return;
         };
-        self.notice = Some(match self.bridge.set_mode(mode.next(), "Shift+Tab") {
+        let set = self.has_engine(move |b| b.set_mode(mode.next(), "Shift+Tab"));
+        self.notice = Some(match set {
             Ok(said) => (format!("{said} · /autonomy explains"), false),
             Err(why) => (format!("✗ {why}"), true),
         });
@@ -1329,7 +1530,7 @@ impl Tui {
     /// Where in `choices` the arrows start: at the words that came back, else on the card the
     /// newest line put up or is about, else on the one nearest the box. A red card has F3. Never on
     /// a stop while there is anything else.
-    fn first_choice(&self, choices: &[Choice]) -> usize {
+    pub(crate) fn first_choice(&self, choices: &[Choice]) -> usize {
         if let Some(help) = choices.iter().position(|c| *c == Choice::AllHelp) {
             return help;
         }
@@ -1554,7 +1755,7 @@ impl Tui {
             _ => return self.choose_answer(choice),
         };
         let plans = start && self.promises(task);
-        let reply = self.bridge.decide(task, start, plans);
+        let reply = self.has_engine(move |b| b.decide(task, start, plans));
         self.hear(reply);
         self.refresh();
     }
@@ -1594,9 +1795,15 @@ impl Tui {
         self.refresh();
     }
 
+    /// Has the engine take `line`.
+    pub(crate) fn submits(&mut self, line: &str) -> Reply {
+        let line = line.to_owned();
+        self.has_engine(move |b| b.submit(&line))
+    }
+
     /// A command picked instead of typed: the conversation shows what comes of it.
     fn order(&mut self, line: &str) {
-        if let Err(why) = self.bridge.submit(line) {
+        if let Err(why) = self.submits(line) {
             self.hear(Err(why));
         }
         self.refresh();
@@ -1605,8 +1812,8 @@ impl Tui {
     /// Does what was picked on a card.
     fn pick(&mut self, choice: Choice) {
         let reply = match choice {
-            Choice::Do(o, n) => self.bridge.choose(o, Some(n)),
-            Choice::NotNow(o) => self.bridge.choose(o, None),
+            Choice::Do(o, n) => self.has_engine(move |b| b.choose(o, Some(n))),
+            Choice::NotNow(o) => self.has_engine(move |b| b.choose(o, None)),
             Choice::Look(o) => {
                 let acts = self.snap.talk.newest().map_or(&[][..], |(_, _, a)| a);
                 let line = acts.iter().find(|a| a.id == o).map(|a| &a.options[0].line);
@@ -1762,11 +1969,14 @@ impl Tui {
             Prompt::Reject(p) => return self.reject_because(p, &text),
             // an answer is final: it is read once more on its card before it is sent
             Prompt::Answer(p) => return self.put_on_card(p, &text, true),
-            Prompt::Correct(e) => self.bridge.request_correction(e, &text),
-            Prompt::Change(line) => self.bridge.first_goal(Event::Edited {
-                line,
-                text: text.clone(),
-            }),
+            Prompt::Correct(e) => {
+                let text = text.clone();
+                self.has_engine(move |b| b.request_correction(e, &text))
+            }
+            Prompt::Change(line) => {
+                let text = text.clone();
+                self.has_engine(move |b| b.first_goal(Event::Edited { line, text }))
+            }
         };
         let sent = reply.is_ok();
         if !prompt.talks() {
@@ -2092,17 +2302,18 @@ impl Tui {
         while let Some(event) = next.take() {
             match self.connect.on(event) {
                 None => {}
-                Some(Effect::SignIn { job, provider }) => self.bridge.sign_in(job, &provider),
+                Some(Effect::SignIn { job, provider }) => self.bridge.sign_in(job, provider),
                 Some(Effect::StoreKey {
                     job,
                     provider,
                     key,
                     settings,
-                }) => self.bridge.store_key(job, &provider, key, settings),
+                }) => self.bridge.store_key(job, provider, key, settings),
                 Some(Effect::Answer { job, text }) => self.bridge.answer(job, text),
                 Some(Effect::Cancel(job)) => self.bridge.cancel(job),
                 Some(Effect::SetAlias { alias, model }) => {
-                    next = Some(match self.bridge.set_alias(&alias, &model) {
+                    let set = self.has_engine(move |b| b.set_alias(&alias, &model));
+                    next = Some(match set {
                         Ok(said) => {
                             self.notice = Some((said, false));
                             Did::AliasSet
@@ -2658,38 +2869,4 @@ pub(crate) fn world_key(r: &WorldRow) -> WorldKey {
         WorldRow::Group { ty, .. } => WorldKey::Group(ty.clone()),
         WorldRow::Concept { id } => WorldKey::Concept(id.clone()),
     }
-}
-
-/// Count, total size and newest mtime of the World's visible files: enough to notice an edit
-/// without reading them.
-/// The World at `root`; an empty one while nobody has written it.
-fn load(root: &Path) -> io::Result<Bundle> {
-    match Bundle::load(root) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Bundle::empty(root)),
-        loaded => loaded,
-    }
-}
-
-fn fingerprint(root: &Path) -> (usize, u64, Option<SystemTime>) {
-    let mut acc = (0, 0, None);
-    fn walk(dir: &Path, acc: &mut (usize, u64, Option<SystemTime>)) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let Ok(meta) = e.metadata() else { continue };
-            if meta.is_dir() {
-                walk(&e.path(), acc);
-            } else {
-                acc.0 += 1;
-                acc.1 += meta.len();
-                acc.2 = acc.2.max(meta.modified().ok());
-            }
-        }
-    }
-    walk(root, &mut acc);
-    acc
 }

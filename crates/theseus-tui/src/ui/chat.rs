@@ -1462,9 +1462,11 @@ impl Tui {
         buf.set_string(area.x + 2, area.y + 1, "›", panel(field.lead));
         let room = w.saturating_sub(6).max(1);
         let (rows, (cy, cx)) = typed(field.text, field.cursor, room);
+        // words the engine is taking are on their way
+        let ink = if self.asking { dim } else { base };
         for (i, row) in rows.iter().enumerate() {
             let (x, y) = (area.x + 4, area.y + 1 + i as u16);
-            buf.set_stringn(x, y, spaced(row), room, base);
+            buf.set_stringn(x, y, spaced(row), room, ink);
             for word in row.split(' ').filter(|w| is_tag(w)) {
                 let from = word.as_ptr() as usize - row.as_ptr() as usize;
                 let left = width(&row[..from]).min(room);

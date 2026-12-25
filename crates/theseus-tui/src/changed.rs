@@ -34,7 +34,7 @@ pub(crate) struct Brief {
 }
 
 /// The briefs of the work that ended in the talk.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Changed(HashMap<TaskId, (i64, Option<Brief>)>);
 
 impl Changed {

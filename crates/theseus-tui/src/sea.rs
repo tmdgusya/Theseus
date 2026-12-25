@@ -23,7 +23,7 @@ const BETWEEN: Duration = Duration::from_secs(1);
 /// Work that ended undone and can be tried again from the conversation: the newest.
 const UNDONE: usize = 2;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Sea {
     /// Work with somebody on it, and who that is.
     tasks: BTreeMap<TaskId, String>,
@@ -98,9 +98,9 @@ impl Sea {
 }
 
 impl Tui {
-    /// Looks who works; whether the screen shows it differently now.
+    /// Takes in who works; whether the screen shows it differently now.
     pub(crate) fn look_out(&mut self) -> bool {
-        let mut sea = Sea::look(self.reader.path(), &self.snap);
+        let mut sea = self.locks.clone();
         sea.refused = self.bridge.refused();
         sea.dreaming &= self.bridge.dreaming().unwrap_or(true);
         if let Some(DeckKey::Proposal(p)) = self.deck
@@ -335,7 +335,7 @@ impl Tui {
                 self.hush();
                 Ok("Stopping the answer.".to_owned())
             }
-            DeckKey::Work(task) => self.bridge.submit(&format!("/stop {task}")),
+            DeckKey::Work(task) => self.submits(&format!("/stop {task}")),
             _ => return,
         };
         self.notice = Some(match reply {

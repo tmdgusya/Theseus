@@ -505,7 +505,7 @@ impl Tui {
     fn told_of(&mut self, why: Option<String>, what: &str) {
         self.notice = Some(match why {
             Some(why) => (format!("✗ {why}"), true),
-            None => match self.bridge.eyes() {
+            None => match self.eyes() {
                 Some(eyes) if !eyes.sees => {
                     let model = eyes.model;
                     let line = format!("{model} takes no pictures · Enter shows what you can do");
@@ -691,7 +691,7 @@ impl Tui {
         if self.attached.model.is_some() {
             return false;
         }
-        let Some(eyes) = self.bridge.eyes().filter(|e| !e.sees) else {
+        let Some(eyes) = self.eyes().filter(|e| !e.sees) else {
             return false;
         };
         if self.attached.waits() {
@@ -711,6 +711,11 @@ impl Tui {
         true
     }
 
+    /// Which model would answer now ([`crate::Bridge::eyes`]).
+    fn eyes(&mut self) -> Option<Eyes> {
+        self.ask_engine(|b| b.eyes()).flatten()
+    }
+
     /// Sends a message, with the pictures whose tags are in it, numbered in its order.
     pub(crate) fn deliver(&mut self, words: &str, about: Option<Ref>) -> Reply {
         let mut words = words.to_owned();
@@ -728,19 +733,20 @@ impl Tui {
         let pasted = self.pasted_in(&words);
         if pictures.is_empty() && pasted.is_empty() {
             return match about {
-                Some(Ref::Petition(p)) => self.bridge.discuss(p, &words),
-                Some(Ref::Proposal(p)) => self.bridge.discuss_proposal(p, &words),
-                _ => self.bridge.submit(&words),
+                Some(Ref::Petition(p)) => self.has_engine(move |b| b.discuss(p, &words)),
+                Some(Ref::Proposal(p)) => self.has_engine(move |b| b.discuss_proposal(p, &words)),
+                _ => self.submits(&words),
             };
         }
         let model = self.attached.model.take();
-        let reply = self.bridge.say_with(WithPictures {
+        let said = WithPictures {
             words,
             about,
             pictures,
             model,
             pasted,
-        });
+        };
+        let reply = self.has_engine(move |b| b.say_with(said));
         if reply.is_ok() {
             self.attached.declined.clear();
         }

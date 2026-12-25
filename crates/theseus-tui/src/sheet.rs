@@ -107,6 +107,10 @@ impl Tui {
         self.sheets.pages.last_mut().filter(|_| here)
     }
 
+    pub(crate) fn pages_open(&self) -> usize {
+        self.sheet().map_or(0, |_| self.sheets.pages.len())
+    }
+
     /// Puts `page` on top of the pages open on this view.
     pub(crate) fn open_page(&mut self, page: Page) {
         if self.sheets.on != Some(self.view) {
@@ -346,7 +350,8 @@ impl Tui {
     /// Where a record came from that the engine keeps and the TUI cannot read by itself: a
     /// plank. `None`: `target` names no such thing.
     pub(crate) fn lineage(&mut self, target: &str) -> Option<Reply> {
-        let text = match self.bridge.trace(target)? {
+        let of = target.to_owned();
+        let text = match self.ask_engine(move |b| b.trace(&of))?? {
             Ok(text) => text,
             Err(e) => return Some(Err(e)),
         };

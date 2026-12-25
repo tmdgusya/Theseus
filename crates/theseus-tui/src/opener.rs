@@ -109,7 +109,7 @@ impl Tui {
             EARLIER => o.before.clone().unwrap_or_default(),
             _ => o.words.clone(),
         };
-        let reply = self.bridge.submit(&format!("/genesis {words}"));
+        let reply = self.submits(&format!("/genesis {words}"));
         // refused, it waits to be picked again
         if reply.is_ok() {
             self.opener = None;
@@ -122,11 +122,12 @@ impl Tui {
     /// Sends `words` as talk, whatever they look like. `false`: it was refused, and the reason
     /// is on screen.
     pub(crate) fn talk_of(&mut self, words: &str) -> bool {
-        let reply = self.bridge.say_with(WithPictures {
+        let said = WithPictures {
             words: words.to_owned(),
             pasted: self.pasted_in(words),
             ..WithPictures::default()
-        });
+        };
+        let reply = self.has_engine(move |b| b.say_with(said));
         let sent = reply.is_ok();
         self.hear(reply);
         self.chat.top = None;

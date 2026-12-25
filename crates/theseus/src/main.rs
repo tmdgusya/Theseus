@@ -1074,7 +1074,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             .keep(ship, keeping)
             .take_up();
             let aboard = helm.aboard();
-            let mut opts = TuiOptions::new(&cli.db, &cli.world, Box::new(helm));
+            let mut opts = TuiOptions::aside(&cli.db, &cli.world, Box::new(helm));
             opts.palette = args.palette.unwrap_or(opts.palette);
             opts.renderer = args.renderer.unwrap_or(opts.renderer);
             opts.project = cli.project;

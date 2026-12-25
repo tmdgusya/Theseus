@@ -364,7 +364,8 @@ impl Reader {
         }
     }
 
-    fn try_poll(&mut self) -> rusqlite::Result<Option<Snapshot>> {
+    /// Opens the ledger to be asked, unless it is open.
+    pub fn open(&mut self) -> rusqlite::Result<()> {
         if self.conn.is_none() {
             if !self.path.exists() {
                 return Err(rusqlite::Error::InvalidPath(self.path.clone()));
@@ -377,8 +378,33 @@ impl Reader {
             self.conn = Some(conn);
             self.seen = None;
         }
+        Ok(())
+    }
+
+    /// Takes over what another reader of the same ledger found.
+    pub fn as_found(&mut self, health: Health) {
+        self.health = match self.open() {
+            _ if health != Health::Ok => {
+                self.conn = None;
+                health
+            }
+            Ok(()) => health,
+            Err(e) => Health::Error(e.to_string()),
+        };
+    }
+
+    /// Something was committed since the last poll. This takes no longer the more there is.
+    pub fn changed(&self) -> bool {
+        let (Some(conn), Some((seen, _))) = (&self.conn, &self.seen) else {
+            return false;
+        };
+        version(conn) != Ok(*seen)
+    }
+
+    fn try_poll(&mut self) -> rusqlite::Result<Option<Snapshot>> {
+        self.open()?;
         let conn = self.conn.as_ref().expect("opened above");
-        let version: i64 = conn.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let version = version(conn)?;
         let day: String = conn.query_row("SELECT date('now')", [], |r| r.get(0))?;
         let seen = Some((version, day));
         if self.seen == seen {
@@ -397,6 +423,11 @@ impl Reader {
     pub fn conn(&self) -> Option<&Connection> {
         self.conn.as_ref()
     }
+}
+
+/// Another number after every commit of another connection.
+fn version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.pragma_query_value(None, "data_version", |r| r.get(0))
 }
 
 pub(crate) fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {

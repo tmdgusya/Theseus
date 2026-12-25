@@ -227,11 +227,6 @@ impl Pictures {
         any
     }
 
-    /// Pictures that move do so here.
-    pub fn moving(&self) -> bool {
-        self.moving
-    }
-
     /// How long until a picture that moves may have another frame. `None`: none moves.
     pub fn due(&self) -> Option<Duration> {
         let films = self.films.borrow();
