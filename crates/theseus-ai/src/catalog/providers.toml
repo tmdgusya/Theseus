@@ -61,8 +61,7 @@ key_env = ["GEMINI_API_KEY"]
 
 [providers.google-ai-ultra]
 name = "Google AI Ultra"
-login = "google-ai-ultra"
-vars = ["GOOGLE_AI_ULTRA_CLIENT_ID", "GOOGLE_AI_ULTRA_CLIENT_SECRET"]
+login = "google-ai-ultra" # reads GOOGLE_AI_ULTRA_CLIENT_ID and _SECRET, or asks for them
 
 [providers.google-vertex]
 name = "Google Vertex AI"
