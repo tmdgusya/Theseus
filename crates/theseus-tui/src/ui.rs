@@ -1339,7 +1339,7 @@ impl Tui {
             let text = format!(
                 "{}{}",
                 "\u{a0}".repeat(lead_w),
-                plain.as_deref().unwrap_or(&e.text)
+                plain.as_ref().map_or(&e.text, |p| &p.text)
             );
             let mut text_lines = md::lines(&text, text_style, room, s);
             // the forward link to the correction goes on the last line, or on a line of its own
@@ -1400,7 +1400,8 @@ impl Tui {
                 cites.push(span(" ", s.base));
             }
             let sig = match plain {
-                Some(_) => "— you".to_owned(),
+                Some(p) if p.yours => "— you".to_owned(),
+                Some(_) => "— Theseus".to_owned(),
                 None => signature(&e.signer),
             };
             let used: usize = cites.iter().map(|sp| width(&sp.content)).sum();

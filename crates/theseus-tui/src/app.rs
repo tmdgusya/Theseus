@@ -1472,6 +1472,7 @@ impl Tui {
     fn show(&mut self, line: &str) {
         let reply = self.say(line, View::Chat);
         if reply.is_ok() && self.view != View::Chat {
+            self.pages_of_the_talk();
             self.notice = Some(("opened for you · Esc goes back to the talk".into(), false));
         }
         self.hear(reply);

@@ -190,6 +190,7 @@ mod tests {
         ("theseus-tui/src/record.rs", "The sovereign approved "),
         ("theseus-tui/src/record.rs", "The sovereign rejected "),
         ("theseus-tui/src/record.rs", "The sovereign set a goal: "),
+        ("theseus-tui/src/record.rs", "The goal the sovereign set, "),
         // the page of a goal, as a file
         ("theseus/src/proposals.rs", "---\\ntype: Goal"),
         // `theseus why proposal/N`, on the command line
@@ -206,7 +207,9 @@ mod tests {
     /// The first inner word of a sentence, or that it shows a commit's hash. Commands keep their
     /// names, and a single word is a key or a label, not a sentence.
     fn inner(said: &str) -> Option<String> {
-        let said = said.replace("/improve hull sovereign", "");
+        let said = said
+            .replace("/improve hull sovereign", "")
+            .replace("\\n", " ");
         if said.contains("commit {") {
             return Some("a commit's hash".into());
         }
@@ -279,6 +282,7 @@ mod tests {
         assert_eq!(inner("task/3 is in no Voyage; at L2 it").unwrap(), "voyage");
         assert_eq!(inner("at L2, the crew").unwrap(), "l2");
         assert!(inner("it is in the World, commit {commit}").is_some());
+        assert_eq!(inner(r"no epoch\nyet").unwrap(), "epoch");
         for fine in [
             "sovereign",
             "/improve hull sovereign makes them wait",

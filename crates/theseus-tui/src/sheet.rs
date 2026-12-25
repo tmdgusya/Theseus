@@ -76,6 +76,8 @@ pub(crate) struct Sheet {
 pub(crate) struct Sheets {
     on: Option<View>,
     pages: Vec<Sheet>,
+    /// They were opened from the talk by a choice there, so closing the last goes back to it.
+    from_talk: bool,
 }
 
 impl Tui {
@@ -104,6 +106,11 @@ impl Tui {
             rows: 0,
             height: 0,
         });
+    }
+
+    /// The open pages were asked for in the talk.
+    pub(crate) fn pages_of_the_talk(&mut self) {
+        self.sheets.from_talk = !self.sheets.pages.is_empty();
     }
 
     pub(crate) fn close_pages(&mut self) {
@@ -191,6 +198,9 @@ impl Tui {
             KeyCode::End => last,
             KeyCode::Esc | KeyCode::Left => {
                 self.sheets.pages.pop();
+                if self.sheets.pages.is_empty() && std::mem::take(&mut self.sheets.from_talk) {
+                    self.go(View::Chat);
+                }
                 return true;
             }
             KeyCode::Enter | KeyCode::Right => {
