@@ -20,6 +20,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use theseus_ledger::disguises;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthChar;
 
 use crate::app::{Choice, DeckKey, LogKey, Prompt, Tui, View};
 use crate::attach::spaced;
@@ -651,9 +652,15 @@ impl<S: Ship> Walker<S> {
             if before.models {
                 continue;
             }
-            let marked = letters(&marked(&self.tui, &before.frame));
+            // a mark that no cell holds by itself is on the button and not in the frame
+            let cells = |w: &str| {
+                let mut w = letters(w);
+                w.retain(|c| c.width() != Some(0));
+                w
+            };
+            let marked = cells(&marked(&self.tui, &before.frame));
             let on_it = |w: &String| {
-                let w = letters(w);
+                let w = cells(w);
                 !marked.is_empty() && w.starts_with(&marked)
                     || w.is_empty() && !self.marks(&before.frame).is_empty()
             };
