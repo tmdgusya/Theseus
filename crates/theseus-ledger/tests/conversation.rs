@@ -55,6 +55,7 @@ enum Op {
     Propose(usize),
     ReplyEnd,
     Start(usize),
+    Order(usize),
     NotYet(usize),
     Stop(usize),
     Sail(usize),
@@ -162,6 +163,14 @@ impl Ship {
             Op::ReplyEnd => self.replies.last().is_some_and(|r| self.end(*r).is_ok()),
             Op::Start(t) | Op::NotYet(t) => self.tasks[t]
                 .is_some_and(|task| l.decide_offer(task, matches!(op, Op::Start(_))).is_ok()),
+            Op::Order(t) => {
+                if self.tasks[t].is_some() {
+                    return false;
+                }
+                let task = l.order_task(self.talk, &format!("order {t}"), "world.md", "crew");
+                self.tasks[t] = Some(task.unwrap());
+                true
+            }
             Op::Stop(t) => self.tasks[t].is_some_and(|task| l.stop_task(task).unwrap_or(false)),
             Op::Sail(t) => {
                 let Some(task) = self.tasks[t] else {
@@ -279,6 +288,13 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
             };
             n.log.push((kind, t + 1));
         }
+        Op::Order(t) => {
+            if s.offer[t] != Offer::None {
+                return None;
+            }
+            n.offer[t] = Offer::Started;
+            n.log.push((TalkKind::Started, t + 1));
+        }
         Op::Stop(t) => {
             if !matches!(s.offer[t], Offer::Started | Offer::Sailing) || s.stopped[t] {
                 return None;
@@ -326,7 +342,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
         for n in 0..STEPS_PER_EPISODE {
             let t = rng.below(TASKS);
             let i = rng.below(spec.reply.len() + 1);
-            let op = match rng.below(13) {
+            let op = match rng.below(14) {
                 0 => Op::Say,
                 // half the time the one the spec takes, or replies would hardly ever start
                 1 => Op::ReplyStart(i),
@@ -339,6 +355,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                 9 => Op::End(t),
                 10 => Op::Dispatch(t),
                 11 => Op::Stop(t),
+                12 => Op::Order(t),
                 _ => Op::Crash,
             };
             let next = step(&spec, op);

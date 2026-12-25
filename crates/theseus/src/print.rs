@@ -191,6 +191,22 @@ pub fn reply(
             task.id, task.title, task.id
         ));
     }
+    let cards = ledger
+        .act_offers(message.conversation)
+        .map_err(|e| theseus_crew::Failure(e.to_string()))?;
+    for card in cards.iter().filter(|c| c.message == message.id) {
+        for o in &card.options {
+            out.push_str(&format!("\n◇ {}\n", o.says));
+            if !o.note.is_empty() {
+                out.push_str(&format!("  {}\n", o.note));
+            }
+            let how = if card.look { "open it" } else { "choose it" };
+            out.push_str(&format!(
+                "  {how} on the bridge: run theseus, or type {} there\n",
+                o.line
+            ));
+        }
+    }
     Ok(out)
 }
 

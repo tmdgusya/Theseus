@@ -105,6 +105,9 @@ impl Drop for Berth {
     }
 }
 
+/// Says how the ship is set when an answer begins.
+pub type Standing = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
+
 /// Where crew runs read and write, and who hears about them.
 #[derive(Clone)]
 pub struct Setup {
@@ -118,6 +121,9 @@ pub struct Setup {
     pub observer: Observer,
     /// The keeper of the ship in this process, if one keeps it here.
     pub harbor: Option<Arc<dyn Harbor>>,
+    /// How the ship is set, in lines for the brief of an answer: what only the bridge knows, such
+    /// as whether Theseus dreams. `None`: nobody says.
+    pub standing: Option<Standing>,
     /// Cancelling it aborts every run driven with this setup.
     pub cancel: CancellationToken,
     /// The crews at sea in this process, shared by every clone of the setup.

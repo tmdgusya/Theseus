@@ -22,6 +22,10 @@
 (*  - talking about a petition leaves it open; only the sovereign answers  *)
 (*    it (Article 1)                                                       *)
 (*                                                                         *)
+(* What the bridge itself can do (send crews, dream, change a setting) and *)
+(* Theseus offers in an answer is ConversationActs.tla, which extends this *)
+(* module.                                                                 *)
+(*                                                                         *)
 (* A reply's own steps (turns, scripts, retries down a model chain) are    *)
 (* AgentLoop's, Journal's and Dispatch's; here a reply is open or settled. *)
 (***************************************************************************)
@@ -31,7 +35,8 @@ CONSTANTS MaxMessages,  \* messages the sovereign says
           Tasks,        \* Tasks Theseus may offer
           MaxNotYet,    \* "not yet" answers, to keep the log finite
           MaxCrashes,
-          MaxStops      \* Tasks the sovereign may stop
+          MaxStops,     \* Tasks the sovereign may stop
+          Ordered       \* Tasks the sovereign may order outright
 
 VARIABLES log,       \* append-only: what was said and what became of offers
           reply,     \* reply[i], for a "said" entry i of the log
@@ -112,7 +117,7 @@ Start(t) ==
 \* The sovereign orders work outright: the Task and the line that says they started it are one
 \* commit. The first goal's Task is ordered so when they agree to its card (Genesis.tla CreateTask)
 Order(t) ==
-    /\ offer[t] = "none"
+    /\ t \in Ordered /\ offer[t] = "none"
     /\ offer' = [offer EXCEPT ![t] = "started"]
     /\ log' = Append(log, Entry("started", t))
     /\ from' = [from EXCEPT ![t] = Len(log')]

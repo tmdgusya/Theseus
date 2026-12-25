@@ -28,6 +28,7 @@ id_type!(TaskId, "task");
 id_type!(RunId, "run");
 id_type!(ProposalId, "proposal");
 id_type!(DispatchId, "dispatch");
+id_type!(OfferId, "offer");
 
 /// Position of a host call within one execution. The first call is 1.
 pub type Seq = u32;
@@ -572,4 +573,59 @@ pub struct Talk {
     pub at: String,
     /// `Said`: the first run that took it up.
     pub reply: Option<RunId>,
+}
+
+/// One thing a card offers (`spec/ConversationActs.tla`), as it was shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActOption {
+    /// Its name in the bridge's table of actions.
+    #[serde(rename = "do")]
+    pub name: String,
+    /// The command it stands for, as the sovereign would type it.
+    pub line: String,
+    /// The words on the button.
+    pub button: String,
+    /// What will happen, in plain words.
+    pub says: String,
+    /// What to know before choosing it; may be empty.
+    #[serde(default)]
+    pub note: String,
+    /// It only shows something.
+    #[serde(default)]
+    pub look: bool,
+}
+
+/// A card Theseus put in a conversation: something the bridge can do, for the sovereign to choose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActOffer {
+    pub id: OfferId,
+    pub conversation: TaskId,
+    /// The message it was offered in answer to.
+    pub message: MessageId,
+    /// The call that offered it.
+    pub execution: ExecutionId,
+    pub seq: Seq,
+    pub options: Vec<ActOption>,
+    /// It only shows something: there is nothing to decide.
+    pub look: bool,
+    pub at: String,
+    pub choice: Option<ActChoice>,
+}
+
+impl ActOffer {
+    /// The option the sovereign chose.
+    pub fn chosen(&self) -> Option<&ActOption> {
+        self.options.get(self.choice.as_ref()?.option?)
+    }
+}
+
+/// What the sovereign decided about a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActChoice {
+    /// `None`: not now.
+    pub option: Option<usize>,
+    pub at: String,
+    /// What came of it, `Err` when it was refused or failed. `None` for an option chosen: the
+    /// process ended before it could say.
+    pub came: Option<Result<String, String>>,
 }

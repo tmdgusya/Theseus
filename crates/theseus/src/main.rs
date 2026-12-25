@@ -26,8 +26,8 @@ use theseus_crew::{
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq, Status,
-    TaskId,
+    Autonomy, EntryId, ExecutionId, Ledger, OfferId, Origin, PetitionId, PlankSet, Ref, RunId, Seq,
+    Status, TaskId,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
@@ -179,7 +179,7 @@ enum Command {
     Answer { petition: String, text: String },
     /// List the petitions waiting for the sovereign.
     Petitions,
-    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N or log/N; or a plank
+    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N, log/N or offer/N; or a plank
     /// the night applied, `<plank>@v<N>` (such as procedure/guard@v1), back to the waking runs
     /// that motivated it.
     Why { target: String },
@@ -485,6 +485,7 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         planks,
         observer,
         harbor: None,
+        standing: None,
         cancel: CancellationToken::new(),
         fleet: Fleet::default(),
     }
@@ -787,12 +788,21 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 print!("{}", theseus_night::lineage(&cli.db, name, version)?);
                 return Ok(ExitCode::SUCCESS);
             }
+            let ledger = Ledger::open(&cli.db)?;
+            // a card leads to the call that offered it
+            let card = target.strip_prefix("offer/").and_then(|n| n.parse().ok());
+            let target = match card {
+                Some(n) => {
+                    let card = ledger.act_offer(OfferId(n))?;
+                    Ref::Call(card.execution, card.seq).to_string()
+                }
+                None => target,
+            };
             let target: Ref = target.parse().map_err(|e| {
                 format!(
                     "{target}: {e}; or name a plank as <plank>@v<N>, such as procedure/guard@v1"
                 )
             })?;
-            let ledger = Ledger::open(&cli.db)?;
             print!("{}", why::why(&ledger, &cli.db, &cli.world, target)?);
             Ok(ExitCode::SUCCESS)
         }

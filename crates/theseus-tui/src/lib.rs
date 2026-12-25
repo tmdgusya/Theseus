@@ -6,8 +6,8 @@
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
 //! a command from the box, an answer to a petition, a logbook correction) goes out through a
 //! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
-//! say about it later through [`Bridge::news`]. `/why` and `/help` stay in the TUI: they
-//! only read.
+//! say about it later through [`Bridge::news`]. `/why`, `/open`, `/read`, `/history` and `/help` stay in the
+//! TUI: they only read. The World's history comes from git, read on threads of its own.
 //!
 //! ```no_run
 //! # use theseus_tui::{Bridge, Reply, TuiOptions};
@@ -22,13 +22,17 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+mod acts;
 mod app;
 pub mod art;
 mod entry;
 mod genesis;
+mod git;
 mod globe;
 mod model;
 mod reader;
+mod sheet;
+mod story;
 mod talk;
 mod ui;
 mod why;
@@ -42,7 +46,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use theseus_genesis::{Event as GenesisEvent, Genesis};
-use theseus_ledger::{EntryId, PetitionId, TaskId};
+use theseus_ledger::{EntryId, OfferId, PetitionId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
@@ -66,7 +70,7 @@ pub struct Speaking {
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A message, or a slash command other than `/why` and `/help`. A message the engine took
+    /// A message, or a slash command the TUI does not answer itself. A message the engine took
     /// shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
     /// The sovereign talks an open petition over. It is a message like any other: the petition
@@ -77,6 +81,17 @@ pub trait Bridge {
     /// The sovereign starts a Task offered in the conversation, or (`false`) not yet.
     fn decide(&mut self, _offer: TaskId, _start: bool) -> Reply {
         Err("nothing starts here".into())
+    }
+    /// The sovereign picked `option` of a card Theseus put in the conversation, or (`None`) not
+    /// now. Only their own key press comes here (ConversationActs.tla `Choose`). What came of it
+    /// shows on the card, through the ledger.
+    fn choose(&mut self, _offer: OfferId, _option: Option<usize>) -> Reply {
+        Err("nothing is done here".into())
+    }
+    /// Why a command line makes no sense now, such as switching on what is on; `None`: it can be
+    /// chosen. Asked at every poll while a card offers it.
+    fn moot(&self, _line: &str) -> Option<String> {
+        None
     }
     /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
     fn speaking(&self) -> Option<Speaking> {
@@ -90,6 +105,11 @@ pub trait Bridge {
     /// opens. A name that ends in a space wants an argument.
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         &[]
+    }
+    /// Where a record came from that the engine keeps and the TUI does not read: a plank, as
+    /// `procedure/guard@v1`. `None`: `target` names no such record.
+    fn trace(&mut self, _target: &str) -> Option<Reply> {
+        None
     }
     /// The sovereign answers an open petition.
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;

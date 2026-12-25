@@ -1,0 +1,57 @@
+-- Version 7: work can be stopped, and goes on where it began. The sovereign stops a Task (spec/Dispatch.tla TaskStopped, spec/Conversation.tla
+-- Stop). A stop is written before its crew is aborted, so a process that dies in between leaves
+-- the Task stopped, and no later dispatch or resume starts another run of it.
+
+CREATE TABLE stops (
+  task_id  INTEGER PRIMARY KEY REFERENCES tasks (id),
+  by       TEXT NOT NULL DEFAULT 'sovereign' CHECK (by = 'sovereign'),
+  at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TRIGGER stops_no_update BEFORE UPDATE ON stops
+BEGIN SELECT RAISE(ABORT, 'stops: append-only'); END;
+
+CREATE TRIGGER stops_no_delete BEFORE DELETE ON stops
+BEGIN SELECT RAISE(ABORT, 'stops: append-only'); END;
+
+-- Only work that is under way can be stopped: not what never started or has ended, not a
+-- conversation, and not the Task dreams run under.
+CREATE TRIGGER stops_work_under_way BEFORE INSERT ON stops
+WHEN NOT EXISTS (SELECT 1 FROM tasks WHERE id = NEW.task_id AND status = 'active')
+  OR EXISTS (SELECT 1 FROM conversations WHERE task_id = NEW.task_id)
+  OR EXISTS (SELECT 1 FROM runs WHERE task_id = NEW.task_id AND origin <> 'waking')
+BEGIN SELECT RAISE(ABORT, 'stops: only a Task being worked on can be stopped'); END;
+
+-- Dispatch.tla NoStartAfterStop: whoever tries.
+CREATE TRIGGER stopped_start_no_run BEFORE INSERT ON runs
+WHEN EXISTS (SELECT 1 FROM stops WHERE task_id = NEW.task_id)
+BEGIN SELECT RAISE(ABORT, 'runs: the sovereign stopped this Task'); END;
+
+-- Conversation.tla End: what the conversation is told of a stopped Task is that it was stopped,
+-- unless its crew had reported first.
+DROP TRIGGER offers_ended_are_told;
+CREATE TRIGGER offers_ended_are_told AFTER UPDATE OF status ON tasks
+WHEN NEW.status NOT IN ('proposed', 'active') AND NEW.status <> OLD.status
+  AND EXISTS (SELECT 1 FROM conversations WHERE task_id = NEW.parent)
+BEGIN
+  INSERT INTO talk (conversation, kind, text, offer) VALUES (
+    NEW.parent,
+    'ended',
+    CASE WHEN EXISTS (SELECT 1 FROM stops WHERE task_id = NEW.id)
+           AND NOT EXISTS (
+             SELECT 1 FROM runs WHERE task_id = NEW.id
+               AND json_extract(stop, '$.value.report') IS NOT NULL)
+         THEN 'stopped' ELSE NEW.status END,
+    NEW.id);
+END;
+
+-- The folder the work began in. A run's scripts name files relative to it, so it goes on there
+-- wherever Theseus is opened again. An execution of a run has its run's; NULL: not known.
+ALTER TABLE runs ADD COLUMN dir TEXT;
+ALTER TABLE executions ADD COLUMN dir TEXT;
+
+CREATE TRIGGER runs_dir_frozen BEFORE UPDATE OF dir ON runs
+BEGIN SELECT RAISE(ABORT, 'runs: the folder a run began in stays'); END;
+
+CREATE TRIGGER executions_dir_frozen BEFORE UPDATE OF dir ON executions
+BEGIN SELECT RAISE(ABORT, 'executions: the folder an execution began in stays'); END;

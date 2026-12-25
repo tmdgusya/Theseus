@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Task, content_hash};
-use theseus_host::{Grant, host_functions};
+use theseus_host::{Grant, bridge, host_functions};
 
 use crate::Failure;
 
@@ -352,6 +352,12 @@ impl Crew {
         {
             return Err(Failure(format!(
                 "{id}: a conversation does no work, so {VOICE} cannot be granted `{work}`; it offers Tasks to roles that have it"
+            )));
+        }
+        if name != VOICE && role.grant.functions().contains(&bridge::OFFER) {
+            return Err(Failure(format!(
+                "{id}: only {VOICE} talks with the sovereign, so {name} cannot be granted `{}`",
+                bridge::OFFER
             )));
         }
         Ok(role)
