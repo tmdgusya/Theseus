@@ -76,3 +76,20 @@ BEGIN SELECT RAISE(ABORT, 'action_outcomes: append-only'); END;
 CREATE TRIGGER action_outcomes_of_a_choice BEFORE INSERT ON action_outcomes
 WHEN NOT EXISTS (SELECT 1 FROM action_choices WHERE offer = NEW.offer AND option IS NOT NULL)
 BEGIN SELECT RAISE(ABORT, 'action_outcomes: nothing was chosen'); END;
+
+-- Which conversation the bridge is in: the one opened last, begun or gone back to.
+CREATE TABLE conversation_opens (
+  id            INTEGER PRIMARY KEY,
+  conversation  INTEGER NOT NULL REFERENCES conversations (task_id),
+  at            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+INSERT INTO conversation_opens (conversation) SELECT task_id FROM conversations ORDER BY task_id;
+
+CREATE TRIGGER conversations_open AFTER INSERT ON conversations
+BEGIN INSERT INTO conversation_opens (conversation) VALUES (NEW.task_id); END;
+
+CREATE TRIGGER conversation_opens_no_update BEFORE UPDATE ON conversation_opens
+BEGIN SELECT RAISE(ABORT, 'conversation_opens: append-only'); END;
+
+CREATE TRIGGER conversation_opens_no_delete BEFORE DELETE ON conversation_opens
+BEGIN SELECT RAISE(ABORT, 'conversation_opens: append-only'); END;

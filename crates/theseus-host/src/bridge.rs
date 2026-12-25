@@ -1,0 +1,445 @@
+//! What Theseus may offer the sovereign to do on the bridge: one table. `bridge.offer` puts
+//! entries of it on a card in the conversation and does nothing else. The bridge carries one out
+//! as if the sovereign had typed its line, and only after they chose it on the card
+//! (`spec/ConversationActs.tla`); no autonomy changes that.
+//!
+//! To let Theseus offer a new command, add one entry to [`ACTIONS`]. The declarations the model
+//! sees are generated from the table, and so are the card's words.
+//!
+//! The card must say exactly what will happen, in the words that will be used: it is what the
+//! sovereign agrees to.
+
+use std::fmt::Write as _;
+
+use serde_json::{Value, json};
+use theseus_ledger::{ActOption, Ref, TalkKind, Task, TaskId, TaskStatus};
+use theseus_script::ScriptError;
+
+use crate::registry::Call;
+
+/// The one function that puts a card in the conversation. Only the role that talks with the
+/// sovereign may have it.
+pub const OFFER: &str = "bridge.offer";
+
+/// Most options on one card.
+const OPTIONS: usize = 4;
+/// Longest text an action takes, in characters.
+const TEXT: usize = 300;
+
+/// An argument as it goes in the command, and as people call it.
+struct Arg {
+    typed: String,
+    called: String,
+}
+
+/// What an action needs to be told in `with`.
+pub struct Wants {
+    /// Its TypeScript type.
+    ts: &'static str,
+    /// Reads it, and refuses what does not exist or cannot be chosen now.
+    read: fn(&Call<'_>, &Value) -> Result<Arg, String>,
+}
+
+/// One thing the bridge can do.
+pub struct Action {
+    /// What the model writes in `do`.
+    pub name: &'static str,
+    pub wants: Option<&'static Wants>,
+    /// The command it stands for; `{}` is the argument.
+    pub line: &'static str,
+    /// The words on the button: what choosing it does, in at most 14 columns or so.
+    pub button: &'static str,
+    /// What will happen, in words a newcomer understands: the card's head. `{}` is the argument as
+    /// people call it.
+    pub says: &'static str,
+    /// What to know before choosing: what it costs, what stays, that it cannot be undone.
+    pub note: &'static str,
+    /// It only shows something and changes nothing: the bridge opens it without a choice.
+    pub look: bool,
+}
+
+fn text(v: &Value) -> Result<&str, String> {
+    v.as_str().map(str::trim).ok_or("`with` is a string".into())
+}
+
+fn task(call: &Call<'_>, v: &Value) -> Result<Task, String> {
+    let s = text(v)?;
+    let id = s.strip_prefix("task/").and_then(|n| n.parse().ok());
+    let id = TaskId(id.ok_or_else(|| format!("{s:?} is not a TaskId (\"task/N\")"))?);
+    call.ledger
+        .task(id)
+        .map_err(|_| format!("{id} does not exist"))
+}
+
+fn named(t: &Task) -> Arg {
+    Arg {
+        typed: t.id.to_string(),
+        called: format!("“{}”", t.title),
+    }
+}
+
+/// Work offered in a conversation and not started: put off, or offered in an earlier one.
+pub static OFFERED: Wants = Wants {
+    ts: "TaskId",
+    read: |call, v| {
+        let t = task(call, v)?;
+        let open = |t: &Task| t.status == TaskStatus::Proposed;
+        let talk = t
+            .parent
+            .filter(|p| call.ledger.is_conversation(*p).unwrap_or(false));
+        let Some(talk) = talk.filter(|_| open(&t)) else {
+            return Err(format!(
+                "{} is {}; only work offered in a conversation and not started can be started here",
+                t.id, t.status
+            ));
+        };
+        let e = |e: theseus_ledger::Error| e.to_string();
+        if Some(talk) == call.ledger.conversation().map_err(e)? {
+            let log = call.ledger.talk(talk).map_err(e)?;
+            let put_off = |t: &Task| {
+                log.iter()
+                    .any(|l| l.kind == TalkKind::NotYet && l.offer == Some(t.id))
+            };
+            let mut waiting = call.ledger.children(talk).map_err(e)?;
+            let done = |id: &TaskId| {
+                call.ledger
+                    .task(*id)
+                    .is_ok_and(|t| t.status == TaskStatus::Done)
+            };
+            waiting.retain(|c| open(c) && !put_off(c) && c.after.iter().all(done));
+            if waiting.last().map(|c| c.id) == Some(t.id) {
+                return Err(format!(
+                    "the card of {} is already in front of them, just above the box; tell them to pick “Start it” there",
+                    t.id
+                ));
+            }
+        }
+        Ok(named(&t))
+    },
+};
+
+/// Another conversation than this one.
+pub static TALK: Wants = Wants {
+    ts: "TaskId",
+    read: |call, v| {
+        let t = task(call, v)?;
+        let earlier = call
+            .ledger
+            .earlier_conversations()
+            .map_err(|e| e.to_string())?;
+        let first = earlier
+            .iter()
+            .find(|m| m.conversation == t.id)
+            .ok_or_else(|| format!("{} is not an earlier conversation", t.id))?;
+        let words: Vec<&str> = first
+            .text
+            .as_deref()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        let mut called: String = words.join(" ").chars().take(60).collect();
+        if called.len() < words.join(" ").len() {
+            called.push('…');
+        }
+        Ok(Arg {
+            typed: t.id.to_string(),
+            called: format!("“{called}”"),
+        })
+    },
+};
+
+/// Anything that has a reason behind it: a record, a Task, or something the World holds.
+pub static RECORD: Wants = Wants {
+    ts: "Ref | TaskId | ConceptId",
+    read: |call, v| {
+        let s = text(v)?;
+        if s.starts_with("task/") {
+            return Ok(named(&task(call, v)?));
+        }
+        let known = match s.parse::<Ref>() {
+            Ok(r) => call.ledger.origin_of(&r).is_ok_and(|o| o.is_some()),
+            Err(_) => call.canon.is_some_and(|c| c.bundle().read(s).is_some()),
+        };
+        if !known {
+            return Err(format!("{s} does not exist"));
+        }
+        Ok(Arg {
+            typed: s.to_owned(),
+            called: s.to_owned(),
+        })
+    },
+};
+
+/// Words of the sovereign's, on one line.
+pub static WORDS: Wants = Wants {
+    ts: "string",
+    read: |_, v| {
+        let text = text(v)?.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() || text.chars().count() > TEXT {
+            return Err(format!("needs 1 to {TEXT} characters of text"));
+        }
+        Ok(Arg {
+            called: format!("“{text}”"),
+            typed: text,
+        })
+    },
+};
+
+pub static ACTIONS: &[Action] = &[
+    Action {
+        name: "dispatch",
+        wants: None,
+        line: "/dispatch",
+        button: "Send crews",
+        says: "Send crews to the tasks that are ready",
+        note: "Work offered in a talk still waits for your own choice.",
+        look: false,
+    },
+    Action {
+        name: "start",
+        wants: Some(&OFFERED),
+        line: "/start {}",
+        button: "Start it",
+        says: "Start {}",
+        note: "A crew takes it up at once, and tells you here how it went.",
+        look: false,
+    },
+    Action {
+        name: "task",
+        wants: Some(&WORDS),
+        line: "/task {}",
+        button: "Start now",
+        says: "Start a crew on {} right away",
+        note: "",
+        look: false,
+    },
+    Action {
+        name: "dream.now",
+        wants: None,
+        line: "/dream now",
+        button: "Dream now",
+        says: "Look back over the finished work now, and write down what can be done better",
+        note: "It uses the model, within the limit set for it, and gives way when you write to me.",
+        look: false,
+    },
+    Action {
+        name: "dream.off",
+        wants: None,
+        line: "/dream off",
+        button: "Stop dreaming",
+        says: "Stop looking back over finished work while you are away",
+        note: "What was learned stays.",
+        look: false,
+    },
+    Action {
+        name: "dream.on",
+        wants: None,
+        line: "/dream on",
+        button: "Dream again",
+        says: "Look back over finished work while you are away, and learn from it",
+        note: "It uses the model, within the limit set for it.",
+        look: false,
+    },
+    Action {
+        name: "log.seal",
+        wants: None,
+        line: "/log seal",
+        button: "Close the day",
+        says: "Close the newest day of the logbook and save it as a page of the project",
+        note: "A day is closed once; this cannot be undone.",
+        look: false,
+    },
+    Action {
+        name: "new",
+        wants: None,
+        line: "/new",
+        button: "Start fresh",
+        says: "Begin a new conversation",
+        note: "This one is kept on record, but I start without it.",
+        look: false,
+    },
+    Action {
+        name: "back",
+        wants: Some(&TALK),
+        line: "/back {}",
+        button: "Go back",
+        says: "Go back to the talk that began with {}",
+        note: "This one is kept too.",
+        look: false,
+    },
+    Action {
+        name: "open.knowledge",
+        wants: None,
+        line: "/open knowledge",
+        button: "Open it",
+        says: "What I know and believe about the project",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "open.goals",
+        wants: None,
+        line: "/open goals",
+        button: "Open it",
+        says: "The goals, and the work that serves each",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "open.work",
+        wants: None,
+        line: "/open work",
+        button: "Open it",
+        says: "What needs you, and what the crews are doing",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "open.history",
+        wants: None,
+        line: "/open history",
+        button: "Open it",
+        says: "What happened, and when",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "why",
+        wants: Some(&RECORD),
+        line: "/why {}",
+        button: "Open it",
+        says: "The reason behind {}",
+        note: "",
+        look: true,
+    },
+];
+
+impl Action {
+    fn option(&self, with: Option<&Arg>) -> ActOption {
+        let fill = |text: &str, arg: fn(&Arg) -> &str| match with {
+            Some(a) => text.replace("{}", arg(a)),
+            None => text.to_owned(),
+        };
+        ActOption {
+            name: self.name.to_owned(),
+            line: fill(self.line, |a| &a.typed),
+            button: self.button.to_owned(),
+            says: fill(self.says, |a| &a.called),
+            note: self.note.to_owned(),
+            look: self.look,
+        }
+    }
+}
+
+fn read(call: &Call<'_>, asked: &Value) -> Result<ActOption, String> {
+    let name = asked["do"]
+        .as_str()
+        .ok_or("each action is { do: string, with?: string }")?;
+    let action = ACTIONS.iter().find(|a| a.name == name).ok_or_else(|| {
+        let names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
+        format!(
+            "{name:?} is not something the bridge can do; it can do {}",
+            names.join(", ")
+        )
+    })?;
+    let with = match (&asked["with"], action.wants) {
+        (Value::Null, None) => None,
+        (_, None) => return Err(format!("{name} takes no `with`")),
+        (Value::Null, Some(wants)) => {
+            return Err(format!("{name} needs {{ with: {} }}", wants.ts));
+        }
+        (v, Some(wants)) => Some((wants.read)(call, v).map_err(|e| format!("{name}: {e}"))?),
+    };
+    Ok(action.option(with.as_ref()))
+}
+
+/// `bridge.offer`: checks what is offered against the table and records the card. It never runs
+/// anything.
+pub(crate) fn offer(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
+    let bad = |m: String| ScriptError::new("TypeError", format!("{OFFER}: {m}"));
+    let asked = match args.first() {
+        Some(Value::Array(all)) => all.as_slice(),
+        Some(one @ Value::Object(_)) => std::slice::from_ref(one),
+        _ => {
+            return Err(bad(
+                "needs an action, or an array of them to choose from".into()
+            ));
+        }
+    };
+    if asked.is_empty() || asked.len() > OPTIONS {
+        return Err(bad(format!("a card offers 1 to {OPTIONS} actions")));
+    }
+    let mut options: Vec<ActOption> = Vec::new();
+    for a in asked {
+        let option = read(call, a).map_err(bad)?;
+        if options.iter().any(|o| o.line == option.line) {
+            return Err(bad(format!("{} is offered twice on one card", option.name)));
+        }
+        options.push(option);
+    }
+    let look = options.iter().any(|o| o.look);
+    if look && options.len() > 1 {
+        return Err(bad(
+            "what only opens something goes on its own, in a call of its own".into(),
+        ));
+    }
+    call.ledger
+        .offer_acts(call.execution.id, call.seq, &options)
+        .map_err(|e| ScriptError::new("LedgerError", e.to_string()))?;
+    Ok(json!(if look {
+        "The bridge opens it once you have answered; Esc brings them back."
+    } else {
+        "On a card under your answer. Nothing has happened: only their choice on the card does it."
+    }))
+}
+
+/// The table as the model sees it.
+pub(crate) fn declarations() -> String {
+    let mut out = String::from(
+        "// What the bridge can do for the sovereign, on a card they choose from.\ntype Action =\n",
+    );
+    for (i, a) in ACTIONS.iter().enumerate() {
+        let with = a
+            .wants
+            .map_or_else(String::new, |w| format!("; with: {}", w.ts));
+        let end = if i + 1 == ACTIONS.len() { ";" } else { "" };
+        let look = if a.look { "opens at once: " } else { "" };
+        let _ = writeln!(
+            out,
+            "  | {{ do: \"{}\"{with} }}{end} // {look}{}. {}",
+            a.name, a.says, a.note
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_entry_is_whole() {
+        for (i, a) in ACTIONS.iter().enumerate() {
+            let n = a.name;
+            assert!(ACTIONS[..i].iter().all(|b| b.name != n), "{n} twice");
+            assert!(a.line.starts_with('/'), "{n}");
+            assert_eq!(a.line.contains("{}"), a.wants.is_some(), "{n}");
+            assert!(a.wants.is_some() || !a.says.contains("{}"), "{n}");
+            assert!(a.button.chars().count() <= 14, "{n}: a long button");
+            // the words are for people who never read the docs
+            let words = format!("{} {} {}", a.button, a.says, a.note).to_lowercase();
+            for jargon in [
+                "canon",
+                "petition",
+                "voyage",
+                "ledger",
+                "sovereign",
+                "deck",
+                " l1",
+                " l2",
+            ] {
+                assert!(!words.contains(jargon), "{n} says {jargon}");
+            }
+        }
+    }
+}

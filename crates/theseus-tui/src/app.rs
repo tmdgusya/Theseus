@@ -9,11 +9,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
-use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
+use theseus_ledger::{EntryId, ExecutionId, OfferId, PetitionId, Ref, TaskId};
 
+use crate::acts::State;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::model::{self, Node, WatchGroup, WorldRow};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
+use crate::talk::{Offer, What};
 use crate::why;
 use crate::{Bridge, Reply, Speaking, TuiOptions};
 
@@ -38,9 +40,9 @@ pub(crate) const VIEWS: [(View, &str); 5] = [
 
 /// What a first message can be, offered on the opening screen.
 pub(crate) const EXAMPLES: [&str; 3] = [
+    "What can you do?",
     "Read this project and tell me what needs work",
     "Explain what this project is for, in plain words",
-    "/help",
 ];
 
 /// What the operator can do with the petition under the Deck's cursor. The first only shows why
@@ -80,10 +82,26 @@ pub(crate) enum Choice {
     Later(TaskId),
     Answer(PetitionId),
     Discuss(PetitionId),
+    /// An option of a card, by its place there.
+    Do(OfferId, usize),
+    NotNow(OfferId),
+    /// What a card only shows.
+    Look(OfferId),
+}
+
+impl Choice {
+    /// The card it is on: the choices of one card stand together.
+    fn card(self) -> (u8, i64) {
+        match self {
+            Choice::Start(t) | Choice::Later(t) => (0, t.0),
+            Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) => (1, o.0),
+            Choice::Answer(p) | Choice::Discuss(p) => (2, p.0),
+        }
+    }
 }
 
 /// Offers with a choice in the conversation: the newest. `/start` takes any.
-const OFFERS: usize = 3;
+const OFFERS: usize = 6;
 
 pub(crate) struct Console {
     pub input: String,
@@ -218,6 +236,8 @@ pub struct Tui {
     pub(crate) chat: ChatScroll,
     /// The answer being given, as last heard.
     pub(crate) speaking: Option<Speaking>,
+    /// Why options of open cards make no sense now, by card and place.
+    pub(crate) moot: BTreeMap<(OfferId, usize), String>,
     /// The engine said something while another view was open.
     pub(crate) unread: bool,
     pub(crate) world: WorldSel,
@@ -277,6 +297,7 @@ impl Tui {
             command: 0,
             chat: ChatScroll::default(),
             speaking: None,
+            moot: BTreeMap::new(),
             unread: false,
             world: WorldSel::default(),
             thread: None,
@@ -343,6 +364,7 @@ impl Tui {
     fn all_commands(&self) -> Vec<(&'static str, &'static str)> {
         let mut all = vec![("/why ", "Show the reason behind something, such as exec/4")];
         all.extend(self.bridge.commands());
+        all.push(("/open ", "Open goals, work, history or knowledge"));
         all.push(("/help", "Say what you can do here"));
         all
     }
@@ -463,6 +485,7 @@ impl Tui {
                 self.arrivals(&snap);
             }
             let tail = self.log_tail();
+            let shows = self.asked_to_see(&snap);
             if self.loaded && snap.talk != self.snap.talk {
                 self.unread |= self.view != View::Chat && !snap.talk.lines.is_empty();
                 if snap.talk.id != self.snap.talk.id && self.snap.talk.id.is_some() {
@@ -477,7 +500,11 @@ impl Tui {
             }
             self.reopen_why();
             self.dirty = true;
+            if let Some(line) = shows {
+                self.show(&line);
+            }
         }
+        self.weigh_cards();
         self.loaded |= self.reader.health == Health::Ok;
         if self.reader.health != health {
             self.dirty = true;
@@ -686,8 +713,13 @@ impl Tui {
             .and_then(|p| choices.iter().position(|c| *c == p));
         match k.code {
             KeyCode::Left | KeyCode::Right if !choices.is_empty() => {
+                // the card nearest the box first
+                let nearest = choices.last().map(|c| c.card());
                 let to = match (at, k.code) {
-                    (None, _) => 0,
+                    (None, _) => choices
+                        .iter()
+                        .position(|c| Some(c.card()) == nearest)
+                        .unwrap_or(0),
                     (Some(i), KeyCode::Left) => i.saturating_sub(1),
                     (Some(i), _) => (i + 1).min(choices.len() - 1),
                 };
@@ -727,22 +759,102 @@ impl Tui {
         c.at = c.top.unwrap_or(last);
     }
 
-    /// What the conversation lets the sovereign choose now: the offers not started, then the
-    /// petitions that wait.
+    /// What the conversation lets the sovereign choose now, in the order it stands on the screen:
+    /// the work offered and the open cards, then the petitions that wait.
     pub(crate) fn choices(&self) -> Vec<Choice> {
-        let mut offers: Vec<_> = self.snap.talk.open_offers().take(OFFERS).collect();
-        offers.reverse();
-        let mut out = Vec::new();
-        for o in offers {
+        let talk = &self.snap.talk;
+        let offers: Vec<TaskId> = talk
+            .open_offers()
+            .filter(|o| o.follows.is_none())
+            .take(OFFERS)
+            .map(|o| o.task)
+            .collect();
+        let back = talk.brought_back();
+        let newest = talk.newest().map(|(id, ..)| id);
+        let start = |out: &mut Vec<Choice>, o: &Offer| {
             out.push(Choice::Start(o.task));
             if !o.put_off {
                 out.push(Choice::Later(o.task));
             }
+        };
+        let mut out = Vec::new();
+        for line in &talk.lines {
+            let What::Said {
+                offers: here, acts, ..
+            } = &line.what
+            else {
+                continue;
+            };
+            for o in here {
+                if offers.contains(&o.task) && back != Some(o) {
+                    start(&mut out, o);
+                }
+            }
+            for a in acts.iter().filter(|a| a.state == State::Open) {
+                if a.look {
+                    out.extend((newest == Some(line.id)).then_some(Choice::Look(a.id)));
+                    continue;
+                }
+                let can = (0..a.options.len()).filter(|n| !self.moot.contains_key(&(a.id, *n)));
+                let before = out.len();
+                out.extend(can.map(|n| Choice::Do(a.id, n)));
+                if out.len() > before {
+                    out.push(Choice::NotNow(a.id));
+                }
+            }
+        }
+        if let Some(o) = back {
+            start(&mut out, o);
         }
         for p in self.snap.open_petitions() {
             out.extend([Choice::Answer(p.id), Choice::Discuss(p.id)]);
         }
         out
+    }
+
+    /// Asks the bridge which options of the open cards make no sense any more.
+    fn weigh_cards(&mut self) {
+        let mut moot = BTreeMap::new();
+        for line in &self.snap.talk.lines {
+            let What::Said { acts, .. } = &line.what else {
+                continue;
+            };
+            for a in acts.iter().filter(|a| !a.look && a.state == State::Open) {
+                for (n, o) in a.options.iter().enumerate() {
+                    if let Some(why) = self.bridge.moot(&o.line) {
+                        moot.insert((a.id, n), why);
+                    }
+                }
+            }
+        }
+        if moot != self.moot {
+            self.moot = moot;
+            self.dirty = true;
+        }
+    }
+
+    /// What Theseus was just asked to show: its answer ended while this screen was open, and the
+    /// sovereign is still here with nothing typed or picked. It opens at once, because looking
+    /// changes nothing; otherwise it waits in the conversation as a choice.
+    fn asked_to_see(&self, snap: &Snapshot) -> Option<String> {
+        let (id, settled, acts) = snap.talk.newest()?;
+        let watched = self.snap.talk.id == snap.talk.id
+            && self.snap.talk.newest().map(|(id, done, _)| (id, done)) == Some((id, false));
+        let idle = self.view == View::Chat && !self.typing() && self.chat.pick.is_none();
+        if !(self.loaded && settled && watched && idle) {
+            return None;
+        }
+        let look = acts.iter().rfind(|a| a.look && a.state == State::Open)?;
+        Some(look.options.first()?.line.clone())
+    }
+
+    /// Opens what `line` shows, from the conversation.
+    fn show(&mut self, line: &str) {
+        let reply = self.say(line);
+        if reply.is_ok() {
+            self.notice = Some(("opened for you · Esc goes back to the talk".into(), false));
+        }
+        self.hear(reply);
     }
 
     fn choose(&mut self, choice: Choice) {
@@ -755,10 +867,30 @@ impl Tui {
                 return;
             }
             Choice::Discuss(p) => return self.ask(Prompt::Discuss(p), None),
+            Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
         };
         let reply = self.bridge.decide(task, start);
+        self.hear(reply);
+        self.refresh();
+    }
+
+    /// Does what was picked on a card.
+    fn pick(&mut self, choice: Choice) {
+        let reply = match choice {
+            Choice::Do(o, n) => self.bridge.choose(o, Some(n)),
+            Choice::NotNow(o) => self.bridge.choose(o, None),
+            Choice::Look(o) => {
+                let acts = self.snap.talk.newest().map_or(&[][..], |(_, _, a)| a);
+                let line = acts.iter().find(|a| a.id == o).map(|a| &a.options[0].line);
+                if let Some(line) = line.cloned() {
+                    self.show(&line);
+                }
+                return;
+            }
+            _ => return,
+        };
         self.hear(reply);
         self.refresh();
     }
@@ -935,11 +1067,22 @@ impl Tui {
         self.console.asides.push(Aside { after, who, text });
     }
 
-    /// `/why` the TUI answers itself, by going to the record, and `/help` too; every other line
+    /// `/why` and `/open` the TUI answers itself, by going there, and `/help` too; every other line
     /// goes to the bridge.
     fn say(&mut self, line: &str) -> Reply {
         if line == "/help" {
             return Ok(self.help());
+        }
+        if let Some(name) = line.strip_prefix("/open").map(str::trim) {
+            self.go(match name {
+                "chat" => View::Chat,
+                "goals" | "thread" => View::Thread,
+                "work" | "deck" => View::Deck,
+                "history" | "log" => View::Log,
+                "knowledge" | "world" => View::World,
+                _ => return Err("/open goals, work, history or knowledge".into()),
+            });
+            return Ok(String::new());
         }
         match line.strip_prefix("/why") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => self.why(rest.trim()),
@@ -949,9 +1092,11 @@ impl Tui {
 
     fn help(&self) -> String {
         let mut out = String::from(
-            "Type and press Enter: ask something, or say what you want done. Theseus answers here. \
-             When it sees work to do it offers a task, and nothing starts until you choose Start it \
-             with ← → and Enter. How the work ended comes back here.\n\nCommands\n",
+            "Say it in your own words and press Enter: ask something, or say what you want done, also \
+             things like “show me what happened” or “stop dreaming”. Theseus answers here. What it \
+             would do comes on a card, and nothing happens until you pick a button with ← → and \
+             Enter. Typing never decides. How the work ended comes back here.\n\n\
+             Commands, if you like them shorter\n",
         );
         for (name, what) in self.all_commands() {
             out.push_str(&format!("{name:<11} {what}\n"));
@@ -976,6 +1121,13 @@ impl Tui {
             return Err(usage.into());
         }
         self.refresh();
+        // a card leads where it was offered
+        let from = target.strip_prefix("offer/").and_then(|n| {
+            let id = OfferId(n.parse().ok()?);
+            let exec = crate::acts::offered_by(self.reader.conn()?, id)?;
+            Some(exec.to_string())
+        });
+        let target = from.as_deref().unwrap_or(target);
         match Cite::parse(target) {
             Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => {
                 if !self.snap.execs.iter().any(|e| e.id == id) {

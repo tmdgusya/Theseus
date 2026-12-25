@@ -9,7 +9,8 @@ use crate::{
     TaskId,
 };
 
-const COLUMNS: &str = "o.id, o.conversation, o.message, o.execution, o.seq, o.options, o.look, o.at,
+const COLUMNS: &str =
+    "o.id, o.conversation, o.message, o.execution, o.seq, o.options, o.look, o.at,
     c.option, c.at, r.ok, r.text, c.offer
     FROM action_offers o LEFT JOIN action_choices c ON c.offer = o.id
     LEFT JOIN action_outcomes r ON r.offer = o.id";
@@ -77,16 +78,18 @@ impl Ledger {
         rows.map(|r| r?).collect()
     }
 
-    /// The cards decided once line `after` was the last of the conversation.
-    pub fn acts_decided_since(
+    /// The cards decided after line `from` of the conversation and before line `to` was said.
+    pub fn acts_decided(
         &self,
         conversation: TaskId,
-        after: MessageId,
+        from: MessageId,
+        to: MessageId,
     ) -> Result<Vec<ActOffer>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} WHERE o.conversation = ?1 AND c.after >= ?2 ORDER BY c.at, o.id"
+            "SELECT {COLUMNS} WHERE o.conversation = ?1 AND c.after >= ?2 AND c.after < ?3
+             ORDER BY c.at, o.id"
         ))?;
-        let rows = stmt.query_map([conversation.0, after.0], |r| Ok(offer_row(r)))?;
+        let rows = stmt.query_map([conversation.0, from.0, to.0], |r| Ok(offer_row(r)))?;
         rows.map(|r| r?).collect()
     }
 
@@ -116,7 +119,11 @@ impl Ledger {
     }
 
     /// What came of the option chosen (ConversationActs.tla `Tell`), as it was said on the bridge.
-    pub fn act_came(&self, offer: OfferId, came: &std::result::Result<String, String>) -> Result<()> {
+    pub fn act_came(
+        &self,
+        offer: OfferId,
+        came: &std::result::Result<String, String>,
+    ) -> Result<()> {
         let (ok, text) = match came {
             Ok(said) => (true, said),
             Err(why) => (false, why),

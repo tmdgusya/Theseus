@@ -587,6 +587,9 @@ pub struct ActOption {
     pub button: String,
     /// What will happen, in plain words.
     pub says: String,
+    /// What to know before choosing it; may be empty.
+    #[serde(default)]
+    pub note: String,
     /// It only shows something.
     #[serde(default)]
     pub look: bool,

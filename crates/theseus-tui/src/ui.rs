@@ -4,6 +4,7 @@
 //! and a settled concept carries no mark. Reverse video is the cursor and nothing else; what is
 //! chosen but not under the cursor sits on the surface colour.
 
+mod acts;
 mod chat;
 
 use ratatui::Frame;

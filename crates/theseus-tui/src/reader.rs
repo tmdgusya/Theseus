@@ -10,8 +10,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Ref, RunId, Seq, Spend, SpendOf,
-    Status, TaskId, TaskStatus, Tokens,
+    ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Ref, RunId, Seq, Spend,
+    SpendOf, Status, TaskId, TaskStatus, Tokens,
 };
 
 use crate::talk::{self, Conversation};
@@ -384,6 +384,12 @@ pub(crate) fn json(i: usize, s: Option<String>) -> rusqlite::Result<Option<Value
         })
     })
     .transpose()
+}
+
+pub(crate) fn parse_options(i: usize, s: &str) -> rusqlite::Result<Vec<ActOption>> {
+    serde_json::from_str(s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
 const EXEC_COLUMNS: &str =

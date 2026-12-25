@@ -84,7 +84,8 @@ fn option(name: &str) -> ActOption {
         name: name.into(),
         line: format!("/{name}"),
         button: name.into(),
-        says: format!("{name} happens."),
+        says: format!("{name} happens"),
+        note: String::new(),
         look: false,
     }
 }
@@ -270,7 +271,9 @@ fn a_card_keeps_what_was_shown_and_what_came_of_it() {
     let o = l.act_offer_at(e, 1).unwrap().unwrap();
     assert_eq!(o.chosen(), Some(&option("two")));
     assert_eq!(o.choice.unwrap().came, Some(Err("it was refused".into())));
-    assert_eq!(l.acts_decided_since(ship.talk, o.message).unwrap().len(), 1);
+    let next = MessageId(o.message.0 + 1);
+    let decided = |from, to| l.acts_decided(ship.talk, from, to).unwrap().len();
+    assert_eq!((decided(o.message, next), decided(next, next)), (1, 0));
 
     // what only shows something is nothing to decide, and takes no other card's place
     let open = l.offer_acts(e, 2, &[option("three")]).unwrap();
@@ -305,4 +308,23 @@ fn a_card_keeps_what_was_shown_and_what_came_of_it() {
     ] {
         assert!(conn.execute_batch(sql).is_err(), "{sql}");
     }
+}
+
+#[test]
+fn a_conversation_left_can_be_gone_back_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let ship = Ship::new(&dir.path().join("ledger.db"));
+    let l = &ship.l;
+    l.say(ship.talk, "about the pears", None).unwrap();
+    let empty = l.open_conversation("Talk", "world.md").unwrap();
+    let second = l.open_conversation("Talk", "world.md").unwrap();
+    assert_eq!(l.conversation().unwrap(), Some(second));
+    let earlier = l.earlier_conversations().unwrap();
+    assert_eq!(earlier.len(), 1, "nothing was said in {empty}");
+    assert_eq!(earlier[0].conversation, ship.talk);
+    assert_eq!(earlier[0].text.as_deref(), Some("about the pears"));
+    l.reopen_conversation(ship.talk).unwrap();
+    assert_eq!(l.conversation().unwrap(), Some(ship.talk));
+    assert!(l.earlier_conversations().unwrap().is_empty());
+    assert!(l.reopen_conversation(TaskId(99)).is_err());
 }

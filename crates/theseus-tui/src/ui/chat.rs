@@ -67,15 +67,15 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
 }
 
 /// One row of the conversation: what hangs on the thread, and what was said.
-struct Said {
+pub(super) struct Said {
     knot: Span<'static>,
-    line: Line<'static>,
+    pub(super) line: Line<'static>,
     /// It holds the choice under the cursor.
     picked: bool,
 }
 
 impl Said {
-    fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
+    pub(super) fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
         Said {
             knot,
             line: line.into(),
@@ -90,7 +90,14 @@ fn bare(s: Sty) -> Said {
 }
 
 /// `text` wrapped, its first row hung on `knot`.
-fn block(out: &mut Vec<Said>, knot: Span<'static>, text: &str, style: Style, w: usize, s: Sty) {
+pub(super) fn block(
+    out: &mut Vec<Said>,
+    knot: Span<'static>,
+    text: &str,
+    style: Style,
+    w: usize,
+    s: Sty,
+) {
     for (i, part) in wrap(text, w).into_iter().enumerate() {
         let knot = if i == 0 {
             knot.clone()
@@ -345,6 +352,8 @@ impl Tui {
         };
         // the answer being given belongs to the first message without one
         let mut speaking = self.speaking.as_ref();
+        let newest = self.snap.talk.newest().map(|(id, ..)| id);
+        let back = self.snap.talk.brought_back();
         for line in &self.snap.talk.lines {
             aside(&mut out, line.id);
             match &line.what {
@@ -353,6 +362,7 @@ impl Tui {
                     about,
                     reply,
                     offers,
+                    acts,
                 } => {
                     block(&mut out, span("●", s.base), text, s.bold, w, s);
                     if let Some((p, question)) = about {
@@ -364,6 +374,16 @@ impl Tui {
                         Reply::Given { text, failed } => {
                             if !text.is_empty() {
                                 block(&mut out, span("│", s.dim), text, s.base, w, s);
+                                out.push(bare(s));
+                            }
+                            if text.is_empty()
+                                && failed.is_none()
+                                && offers.is_empty()
+                                && acts.is_empty()
+                            {
+                                let line =
+                                    "I had nothing to say to that. Try asking it another way";
+                                out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                                 out.push(bare(s));
                             }
                             if let Some(why) = failed {
@@ -407,7 +427,16 @@ impl Tui {
                         }
                     }
                     for o in offers {
-                        self.offer(&mut out, o, w, s);
+                        if back == Some(o) {
+                            let line = format!("{} · its card is below", o.title);
+                            out.push(Said::new(span("◇", s.dim), span(fit(&line, w), s.dim)));
+                        } else {
+                            self.offer(&mut out, o, w, s);
+                        }
+                        out.push(bare(s));
+                    }
+                    for a in acts {
+                        self.act(&mut out, a, newest == Some(line.id), w, s);
                         out.push(bare(s));
                     }
                 }
@@ -433,6 +462,10 @@ impl Tui {
             }
         }
         aside(&mut out, i64::MAX);
+        if let Some(o) = back {
+            self.offer(&mut out, o, w, s);
+            out.push(bare(s));
+        }
         for p in self.snap.open_petitions() {
             block(&mut out, span("⚑", s.red), &p.question, s.bold, w, s);
             let choices = [
@@ -448,7 +481,8 @@ impl Tui {
     /// A Task Theseus offered: what it is, what it serves, and where it stands.
     fn offer(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
         let knot = match o.status {
-            TaskStatus::Proposed => span("◇", s.red),
+            TaskStatus::Proposed if o.follows.is_none() => span("◇", s.red),
+            TaskStatus::Proposed => span("◇", s.dim),
             TaskStatus::Active => span("◆", s.base),
             _ => span("◆", s.dim),
         };
@@ -466,6 +500,11 @@ impl Tui {
         }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
         match o.status {
+            TaskStatus::Proposed if o.follows.is_some() => {
+                let first = o.follows.as_deref().unwrap_or_default();
+                let line = format!("comes after “{first}”");
+                out.push(Said::new(span("│", s.dim), span(fit(&line, w), s.dim)));
+            }
             TaskStatus::Proposed => {
                 let mut choices = vec![(Choice::Start(o.task), "Start it")];
                 if !o.put_off {
@@ -497,7 +536,7 @@ impl Tui {
 
     /// A row of choices, the one under the cursor reversed. One that can no longer be chosen
     /// here says how else it can.
-    fn choice_row(&self, choices: &[(Choice, &'static str)], s: Sty) -> Said {
+    pub(super) fn choice_row(&self, choices: &[(Choice, &str)], s: Sty) -> Said {
         let live = self.choices();
         let mut spans = Vec::new();
         let mut picked = false;
