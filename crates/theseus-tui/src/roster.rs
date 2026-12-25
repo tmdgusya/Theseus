@@ -1,0 +1,107 @@
+//! What the engine tells the bridge about models: which there are, who serves them, and which the
+//! crew's aliases name. Plain data, so the TUI knows nothing of catalogs or credentials.
+
+use std::fmt;
+
+/// Everything `/models` shows. The bridge hands over a new one whenever something in it changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Roster {
+    /// `deep` and `fast` first, then any others.
+    pub aliases: Vec<Alias>,
+    /// Those that can be called now first.
+    pub providers: Vec<Provider>,
+    pub models: Vec<Model>,
+    /// Why a goal typed now would not sail, and what helps.
+    pub blocked: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Alias {
+    pub name: String,
+    /// `provider/id`.
+    pub model: Option<String>,
+    /// Why it cannot be called now, in two or three words.
+    pub trouble: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Provider {
+    pub id: String,
+    /// For people.
+    pub name: String,
+    /// It can be called now.
+    pub ready: bool,
+    /// How it stands, in a few words: where its credential comes from, or what is missing.
+    pub standing: String,
+    /// It takes an API key.
+    pub key: bool,
+    /// It has a sign-in.
+    pub sign_in: bool,
+    /// The settings to ask for with a key.
+    pub settings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    /// The provider's id.
+    pub provider: String,
+    /// The provider's own id for the model.
+    pub id: String,
+    pub name: String,
+    pub context_window: u32,
+    /// USD per million tokens, in and out. `None`: the catalog has no price.
+    pub price: Option<(f64, f64)>,
+}
+
+/// Something typed that nobody else may see. `Debug` never prints it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Hidden(String);
+
+impl Hidden {
+    pub fn new(text: impl Into<String>) -> Hidden {
+        Hidden(text.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hidden(***)")
+    }
+}
+
+/// What is typed to narrow a list: a row stays if each word is somewhere in its id or its name,
+/// whatever the case.
+pub struct Filter(Vec<String>);
+
+impl Filter {
+    pub fn new(typed: &str) -> Filter {
+        let typed = typed.to_lowercase();
+        Filter(typed.split_whitespace().map(str::to_owned).collect())
+    }
+
+    /// `text` is a row's [`Provider::searched`] or [`Model::searched`].
+    pub fn keeps(&self, text: &str) -> bool {
+        self.0.iter().all(|word| text.contains(word.as_str()))
+    }
+}
+
+/// One text, with a break no word can span.
+fn searched(id: &str, name: &str) -> String {
+    format!("{id}\n{name}").to_lowercase()
+}
+
+impl Provider {
+    pub fn searched(&self) -> String {
+        searched(&self.id, &self.name)
+    }
+}
+
+impl Model {
+    pub fn searched(&self) -> String {
+        searched(&self.id, &self.name)
+    }
+}

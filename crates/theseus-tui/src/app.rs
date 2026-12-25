@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -12,8 +13,10 @@ use theseus_canon::Bundle;
 use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
 
 use crate::art::{ColorMode, Ink, Palette, Renderer};
+use crate::connect::{Connect, Effect, Event, Step, Typed, Way};
 use crate::model::{self, Node, WatchGroup, WorldRow};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
+use crate::roster::{Alias, Filter, Model, Provider, Roster};
 use crate::why;
 use crate::{Bridge, Reply, TuiOptions};
 
@@ -55,11 +58,20 @@ pub(crate) enum Speaker {
 }
 
 pub(crate) struct Console {
-    pub input: String,
-    /// Cursor position in chars.
-    pub cursor: usize,
+    pub line: Typed,
     pub prompt: Prompt,
     pub transcript: Vec<(Speaker, String)>,
+}
+
+/// A row of the `/models` list on screen.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Choice<'a> {
+    Alias(&'a Alias),
+    Provider(&'a Provider),
+    Way(Way),
+    Model(&'a Model),
+    /// An answer to a sign-in's question, and its label.
+    Answer(&'a str, &'a str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +203,12 @@ pub struct Tui {
     /// What was typed for each prompt and set aside with Esc.
     pub(crate) drafts: BTreeMap<Prompt, String>,
     pub(crate) log: LogSel,
+    /// The models as the engine last said they stand; `None`: it has not said yet.
+    pub(crate) roster: Option<Arc<Roster>>,
+    /// What a filter looks at in each of its models, made once: there are many.
+    searched: Vec<String>,
+    /// `/models`. While it is open it has the keys and the views' place.
+    pub(crate) connect: Connect,
 }
 
 impl Tui {
@@ -231,8 +249,7 @@ impl Tui {
             view: View::Log,
             focus: Focus::View,
             console: Console {
-                input: String::new(),
-                cursor: 0,
+                line: Typed::default(),
                 prompt: Prompt::Say,
                 transcript: Vec::new(),
             },
@@ -243,6 +260,9 @@ impl Tui {
             answered: Vec::new(),
             drafts: BTreeMap::new(),
             log: LogSel::default(),
+            roster: None,
+            searched: Vec::new(),
+            connect: Connect::new(),
         };
         tui.refresh();
         Ok(tui)
@@ -339,7 +359,7 @@ impl Tui {
         let next_poll = self
             .last_poll
             .map_or(Duration::ZERO, |at| self.poll.saturating_sub(at.elapsed()));
-        if self.animating() {
+        if self.animating() || self.connect.job().is_some() {
             next_poll.min(FRAME)
         } else {
             next_poll
@@ -349,6 +369,26 @@ impl Tui {
     pub fn refresh_if_due(&mut self) {
         if self.last_poll.is_none_or(|at| at.elapsed() >= self.poll) {
             self.refresh();
+        } else if self.connect.job().is_some() {
+            self.listen();
+        }
+    }
+
+    /// Hears how the models stand and what the background jobs of `/models` say.
+    fn listen(&mut self) {
+        if let Some(roster) = self.bridge.roster() {
+            if self.roster.is_none()
+                && let Some(why) = &roster.blocked
+            {
+                self.hear(Err(why.clone()));
+            }
+            self.searched = roster.models.iter().map(Model::searched).collect();
+            self.roster = Some(roster);
+            self.dirty = true;
+        }
+        for (job, heard) in self.bridge.heard() {
+            self.drive(Event::Heard(job, heard));
+            self.dirty = true;
         }
     }
 
@@ -390,6 +430,7 @@ impl Tui {
             self.hear(news);
             self.dirty = true;
         }
+        self.listen();
         if self.motion {
             let before = self.fresh.len();
             self.fresh.retain(|_, at| at.elapsed() < SETTLE);
@@ -460,12 +501,18 @@ impl Tui {
             }
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let q = !ctrl && k.code == KeyCode::Char('q') && self.focus == Focus::View;
+        let q = !ctrl
+            && k.code == KeyCode::Char('q')
+            && self.focus == Focus::View
+            && !self.connect.is_open();
         if q || (ctrl && k.code == KeyCode::Char('c')) {
             return self.quit(quitting);
         }
         if let KeyCode::F(n @ 1..=4) = k.code {
+            self.drive(Event::Cancel);
             self.view = VIEWS[usize::from(n - 1)].0;
+        } else if self.connect.is_open() {
+            self.connect_key(k);
         } else {
             match self.focus {
                 Focus::Console => self.console_key(k),
@@ -510,9 +557,8 @@ impl Tui {
             KeyCode::Char(':' | 'i') => self.ask(Prompt::Say, None),
             KeyCode::Char('/') => {
                 self.ask(Prompt::Say, None);
-                if self.console.input.is_empty() {
-                    self.console.input.push('/');
-                    self.console.cursor = 1;
+                if self.console.line.text.is_empty() {
+                    self.console.line.edit(KeyCode::Char('/'));
                 }
             }
             _ => match self.view {
@@ -527,21 +573,18 @@ impl Tui {
     /// Opens the Console on `prompt`: with `prefill`, else with what was set aside for it.
     fn ask(&mut self, prompt: Prompt, prefill: Option<&str>) {
         self.stash();
-        let c = &mut self.console;
-        c.prompt = prompt;
-        c.input = match prefill {
+        self.console.prompt = prompt;
+        self.console.line = Typed::new(match prefill {
             Some(p) => p.to_owned(),
             None => self.drafts.remove(&prompt).unwrap_or_default(),
-        };
-        c.cursor = c.input.chars().count();
+        });
         self.focus = Focus::Console;
     }
 
     /// Keeps what is typed under its prompt, so a later `ask` brings it back.
     fn stash(&mut self) {
         let c = &mut self.console;
-        let text = std::mem::take(&mut c.input);
-        c.cursor = 0;
+        let text = std::mem::take(&mut c.line).text;
         if text.trim().is_empty() {
             self.drafts.remove(&c.prompt);
         } else {
@@ -552,45 +595,26 @@ impl Tui {
     /// Esc: the draft is set aside, not thrown away, and the Console goes back to talk.
     fn set_aside(&mut self) {
         self.stash();
-        let c = &mut self.console;
-        c.prompt = Prompt::Say;
-        c.input = self.drafts.remove(&Prompt::Say).unwrap_or_default();
-        c.cursor = c.input.chars().count();
+        self.console.prompt = Prompt::Say;
+        self.console.line = Typed::new(self.drafts.remove(&Prompt::Say).unwrap_or_default());
         self.focus = Focus::View;
     }
 
     fn console_key(&mut self, k: KeyEvent) {
-        let c = &mut self.console;
-        let at = |s: &String, n: usize| s.char_indices().nth(n).map_or(s.len(), |(i, _)| i);
         match k.code {
             KeyCode::Esc => self.set_aside(),
             KeyCode::Enter => self.submit(),
-            KeyCode::Backspace if c.cursor > 0 => {
-                c.cursor -= 1;
-                let i = at(&c.input, c.cursor);
-                c.input.remove(i);
+            KeyCode::Char(_) if k.modifiers.contains(KeyModifiers::CONTROL) => {}
+            code => {
+                self.console.line.edit(code);
             }
-            KeyCode::Delete if c.cursor < c.input.chars().count() => {
-                let i = at(&c.input, c.cursor);
-                c.input.remove(i);
-            }
-            KeyCode::Left => c.cursor = c.cursor.saturating_sub(1),
-            KeyCode::Right => c.cursor = (c.cursor + 1).min(c.input.chars().count()),
-            KeyCode::Home => c.cursor = 0,
-            KeyCode::End => c.cursor = c.input.chars().count(),
-            KeyCode::Char(ch) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
-                let i = at(&c.input, c.cursor);
-                c.input.insert(i, ch);
-                c.cursor += 1;
-            }
-            _ => {}
         }
     }
 
     /// Sends the Console line. A refusal keeps the line and the prompt, to try again. An
     /// answer or a correction shows on the row it was about, not as an echo.
     fn submit(&mut self) {
-        let text = self.console.input.trim().to_owned();
+        let text = self.console.line.text.trim().to_owned();
         if text.is_empty() {
             self.notice = Some(("nothing to send yet".into(), false));
             return;
@@ -610,10 +634,8 @@ impl Tui {
             return;
         }
         self.drafts.remove(&prompt);
-        let c = &mut self.console;
-        c.prompt = Prompt::Say;
-        c.input = self.drafts.remove(&Prompt::Say).unwrap_or_default();
-        c.cursor = c.input.chars().count();
+        self.console.prompt = Prompt::Say;
+        self.console.line = Typed::new(self.drafts.remove(&Prompt::Say).unwrap_or_default());
         if prompt != Prompt::Say {
             self.focus = Focus::View;
         }
@@ -651,9 +673,13 @@ impl Tui {
         }
     }
 
-    /// `/why` the TUI answers itself, by going to the record; every other line goes to the
-    /// bridge.
+    /// `/why` the TUI answers itself, by going to the record, and `/models` it walks itself; every
+    /// other line goes to the bridge.
     fn say(&mut self, line: &str) -> Reply {
+        if line == "/models" {
+            self.drive(Event::Open);
+            return Ok(String::new());
+        }
         match line.strip_prefix("/why") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => self.why(rest.trim()),
             _ => self.bridge.submit(line),
@@ -736,6 +762,112 @@ impl Tui {
         self.log.open = Some((id, cite));
         self.log.scroll = 0;
         self.reopen_why();
+    }
+
+    // ── Models ──────────────────────────────────────────────────────────────────
+
+    /// Feeds `/models` one event and has the bridge do what it asks for.
+    fn drive(&mut self, event: Event) {
+        let mut next = Some(event);
+        while let Some(event) = next.take() {
+            match self.connect.on(event) {
+                None => {}
+                Some(Effect::SignIn { job, provider }) => self.bridge.sign_in(job, &provider),
+                Some(Effect::StoreKey {
+                    job,
+                    provider,
+                    key,
+                    settings,
+                }) => self.bridge.store_key(job, &provider, key, settings),
+                Some(Effect::Answer { job, text }) => self.bridge.answer(job, text),
+                Some(Effect::Cancel(job)) => self.bridge.cancel(job),
+                Some(Effect::SetAlias { alias, model }) => {
+                    next = Some(match self.bridge.set_alias(&alias, &model) {
+                        Ok(said) => {
+                            self.hear(Ok(said));
+                            // What comes next is a goal.
+                            self.focus = Focus::Console;
+                            Event::AliasSet
+                        }
+                        Err(why) => Event::AliasRefused(why),
+                    });
+                }
+            }
+        }
+    }
+
+    /// The rows of the list on screen, those the typed filter leaves.
+    pub(crate) fn choices(&self) -> Vec<Choice<'_>> {
+        let filter = Filter::new(&self.connect.typed.text);
+        let roster = self.roster.as_deref();
+        match &self.connect.step {
+            Step::Aliases => {
+                let all = roster.iter().flat_map(|r| &r.aliases);
+                all.map(Choice::Alias).collect()
+            }
+            Step::Providers { .. } => {
+                let all = roster.iter().flat_map(|r| &r.providers);
+                all.filter(|p| filter.keeps(&p.searched()))
+                    .map(Choice::Provider)
+                    .collect()
+            }
+            Step::Ways(_) => vec![Choice::Way(Way::SignIn), Choice::Way(Way::Key)],
+            Step::Models(who) => {
+                let all = roster.iter().flat_map(|r| &r.models).zip(&self.searched);
+                all.filter(|(m, text)| m.provider == who.provider.id && filter.keeps(text))
+                    .map(|(m, _)| Choice::Model(m))
+                    .collect()
+            }
+            Step::SigningIn { shown, .. } => {
+                let options = shown.question.iter().flat_map(|q| &q.options);
+                options
+                    .map(|(answer, label)| Choice::Answer(answer, label))
+                    .collect()
+            }
+            Step::Closed | Step::Settings { .. } | Step::Key { .. } | Step::Storing { .. } => {
+                Vec::new()
+            }
+        }
+    }
+
+    fn connect_key(&mut self, k: KeyEvent) {
+        let choices = self.choices();
+        let last = choices.len().saturating_sub(1);
+        let at = self.connect.pick.min(last);
+        let event = match k.code {
+            KeyCode::Esc => Event::Back,
+            KeyCode::Up => Event::Moved(at.saturating_sub(1)),
+            KeyCode::Down => Event::Moved((at + 1).min(last)),
+            KeyCode::PageUp => Event::Moved(at.saturating_sub(10)),
+            KeyCode::PageDown => Event::Moved((at + 10).min(last)),
+            KeyCode::Enter | KeyCode::Tab => {
+                let again = k.code == KeyCode::Tab;
+                match (choices.get(at), &self.connect.step) {
+                    (Some(Choice::Provider(p)), _) => Event::ProviderChosen {
+                        provider: (*p).clone(),
+                        again,
+                    },
+                    _ if again => return,
+                    (Some(Choice::Alias(a)), _) => Event::AliasChosen(a.name.clone()),
+                    (Some(Choice::Way(way)), _) => Event::WayChosen(*way),
+                    (Some(Choice::Model(m)), _) => {
+                        Event::ModelChosen(format!("{}/{}", m.provider, m.id))
+                    }
+                    (Some(Choice::Answer(answer, _)), _) => {
+                        Event::Answered(Some((*answer).to_owned()))
+                    }
+                    (None, Step::Settings { .. }) => Event::SettingGiven,
+                    (None, Step::Key { .. }) => Event::KeyGiven,
+                    (None, Step::SigningIn { .. }) => Event::Answered(None),
+                    (None, _) => return,
+                }
+            }
+            KeyCode::Char(_) if k.modifiers.contains(KeyModifiers::CONTROL) => return,
+            code => Event::Typed(code),
+        };
+        self.drive(event);
+        // What the engine did at once shows now rather than at the next poll.
+        self.listen();
     }
 
     // ── World ───────────────────────────────────────────────────────────────────
