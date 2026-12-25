@@ -227,6 +227,31 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_on_the_way_of_a_jump_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
+        let opts = TuiOptions::new(talk(dir.path(), 100), world, Box::new(Quiet));
+        let mut tui = Tui::new(opts).unwrap();
+        let mut term = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut frame = |tui: &mut Tui| {
+            term.draw(|f| tui.render(f)).unwrap();
+            term.backend().to_string()
+        };
+        frame(&mut tui);
+        tui.key(KeyEvent::from(KeyCode::PageUp));
+        frame(&mut tui);
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        frame(&mut tui);
+        tui.key(KeyEvent::from(KeyCode::End));
+        frame(&mut tui);
+        assert!(tui.chat.glides.is_some(), "it is on its way back");
+        tui.hear(Err("no such command".into()));
+        tui.touch();
+        let seen = frame(&mut tui);
+        assert!(seen.contains("no such command"), "{seen}");
+    }
+
+    #[test]
     fn a_look_at_the_ledger_costs_little_for_each_message_and_each_run_it_holds() {
         let dir = tempfile::tempdir().unwrap();
         let steps = |n: usize| {

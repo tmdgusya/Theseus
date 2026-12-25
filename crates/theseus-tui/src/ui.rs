@@ -364,6 +364,10 @@ fn why_rows(lines: &[why::Line], lead: &str, max: usize, s: Sty) -> Vec<Line<'st
 
 impl Tui {
     pub fn render(&mut self, f: &mut Frame) {
+        // before the frame counts as drawn: what is new since the last one is in no row of it
+        if !self.only_glides() {
+            self.chat.kept = None;
+        }
         self.drawn();
         self.shown.borrow_mut().clear();
         let area = f.area();
