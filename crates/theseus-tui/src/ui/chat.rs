@@ -321,6 +321,18 @@ pub(super) fn bare(s: Sty) -> Said {
     Said::new(span("│", s.dim), Line::default())
 }
 
+/// What tmux hands on to its terminal lands where the cursor is there, which follows only what
+/// tmux draws itself and when: it may still be in the box. Wiping a cell takes it along at once.
+fn in_place(buf: &mut Buffer, at: (u16, u16)) {
+    if let Some(cell) = buf.cell_mut(at)
+        && cell.symbol().starts_with("\x1bPtmux;")
+    {
+        // in the terminal's own colour, and with the colours of the cell kept
+        let symbol = format!("\x1b7\x1b[49m\x1b[X\x1b8{}", cell.symbol());
+        cell.set_symbol(&symbol);
+    }
+}
+
 impl Tui {
     /// `text` wrapped, its first row hung on `knot`.
     pub(super) fn block(
@@ -727,6 +739,9 @@ impl Tui {
                     let up = SignedPosition::from((0, -(*skip as i16)));
                     SlicedImage::new(whole, up).render(area, buf);
                 }
+            }
+            if !matches!(picture.as_ref(), SlicedProtocol::Kitty(_)) {
+                (area.y..area.y + n).for_each(|y| in_place(buf, (area.x, y)));
             }
             i += usize::from(n);
         }
@@ -1388,6 +1403,19 @@ impl Tui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_tmux_a_picture_takes_the_cursor_along() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 9, 2));
+        buf[(3, 0)].set_symbol("\x1bPtmux;picture");
+        in_place(&mut buf, (3, 0));
+        in_place(&mut buf, (3, 1));
+        assert_eq!(
+            buf[(3, 0)].symbol(),
+            "\x1b7\x1b[49m\x1b[X\x1b8\x1bPtmux;picture"
+        );
+        assert_eq!(buf[(3, 1)].symbol(), " ");
+    }
 
     #[test]
     fn the_box_shows_line_breaks_and_tabs() {
