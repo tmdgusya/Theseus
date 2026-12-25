@@ -547,6 +547,9 @@ pub struct Tui {
     pub(crate) sessions: BTreeMap<TaskId, Session>,
     /// Who reads what they show; `None`: this thread.
     pub(crate) pages: Option<Pages>,
+    /// Until then the screen stays as it was: a command is about to open a page, and the talk
+    /// that lies between would only flash.
+    pub(crate) still: Option<Instant>,
     /// What each piece of work is at now, and since when.
     pub(crate) doing: BTreeMap<TaskId, (String, i64)>,
 
@@ -687,6 +690,7 @@ impl Tui {
             sheets: Sheets::default(),
             sessions: BTreeMap::new(),
             pages: None,
+            still: None,
             doing: BTreeMap::new(),
             world_root: opts.world,
             bundle,
@@ -948,7 +952,16 @@ impl Tui {
     /// Whether the screen needs drawing: something changed, something moves, or the clock moved
     /// something on. At rest nothing is drawn.
     pub fn needs_draw(&self) -> bool {
+        if self.stands_still().is_some() {
+            return false;
+        }
         self.dirty || self.flows() || self.steps() != self.drawn_steps
+    }
+
+    /// For how long the screen stays as it was.
+    fn stands_still(&self) -> Option<Duration> {
+        let left = self.still?.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
     }
 
     /// The next frame is drawn whatever happens (the terminal was resized).
@@ -998,6 +1011,7 @@ impl Tui {
             return Duration::ZERO;
         }
         let mut wait = self.pictures.due().unwrap_or(self.poll).min(self.poll);
+        wait = wait.min(self.stands_still().unwrap_or(wait));
         let mut step = |since: Instant, every: Duration| {
             let over = (since.elapsed().as_micros() % every.as_micros()) as u64;
             wait = wait.min(every.saturating_sub(Duration::from_micros(over)));
@@ -2363,7 +2377,14 @@ impl Tui {
         let from = self.view;
         self.chat.top = None;
         self.go(View::Chat);
+        // whoever waits longer than this sees that something goes on
+        const MOST: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 150 });
+        let verb = text.split(' ').next().unwrap_or_default();
+        let opens = ["/changes", "/history", "/proposals", "/read", "/why"].contains(&verb);
+        let passes = command && opens && from != View::Chat;
+        self.still = passes.then(|| Instant::now() + MOST);
         let reply = self.converse(text, from);
+        self.still = None;
         let went = home && !(command && reply == Ok(String::new()));
         self.cast_off = (went && self.motion).then(Instant::now);
         reply

@@ -276,13 +276,15 @@ mod tests {
     use ratatui::{TerminalOptions, Viewport};
     use rusqlite::Connection;
     use theseus_ledger::{
-        EntryId, Ledger, Mode, NewExecution, NewRun, NewTask, Origin, PetitionId, PlankSet, RunId,
-        TaskId, TaskStatus,
+        CallKey, EntryId, ExecutionId, Grade, Ledger, Mode, NewChange, NewExecution, NewRun,
+        NewTask, Origin, PetitionId, PlankSet, RunId, TaskId, TaskStatus,
     };
 
     use super::*;
+    use crate::app::View;
     use crate::ground::Trouble;
     use crate::screen::Place;
+    use crate::sheet::Page;
     use crate::{Bridge, Live, Reply, Speaking, TuiOptions, Wake, turns};
 
     const LONG: Duration = Duration::from_millis(400);
@@ -486,12 +488,14 @@ mod tests {
             world: None,
         };
         let run = l.create_run(&run).unwrap();
-        (0..steps).for_each(|n| self::steps(dir, run, n));
+        for n in 0..steps {
+            self::steps(dir, run, n);
+        }
         (task, run)
     }
 
     /// The crew of `run` begins its `n`th step.
-    fn steps(dir: &Path, run: RunId, n: usize) {
+    fn steps(dir: &Path, run: RunId, n: usize) -> ExecutionId {
         let l = Ledger::open(&dir.join("ledger.sqlite")).unwrap();
         let script = NewExecution {
             run_id: None,
@@ -502,7 +506,7 @@ mod tests {
             model: None,
         };
         l.create_call_execution(run, &format!("c{n}"), &script)
-            .unwrap();
+            .unwrap()
     }
 
     /// Takes in what the threads say until `done`.
@@ -537,6 +541,46 @@ mod tests {
         let next = || tui.stage.as_mut().unwrap().first();
         let keys = std::iter::from_fn(next).filter(Woke::is_key).count();
         assert_eq!(keys, 2, "they wait for the page");
+    }
+
+    #[test]
+    fn a_command_that_opens_a_page_does_not_flash_the_talk() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let (task, run) = work(dir.path(), 0);
+        let step = steps(dir.path(), run, 0);
+        let l = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
+        let key = CallKey {
+            name: "fs.write".into(),
+            args_hash: String::new(),
+        };
+        l.commit_intent(step, 1, &key, Grade::Safe).unwrap();
+        let change = NewChange {
+            path: "a.md",
+            new: true,
+            was: None,
+            becomes: "a line",
+            left_out: None,
+        };
+        l.record_change(step, 1, &change).unwrap();
+        let ok = serde_json::json!({ "ok": null });
+        l.commit_done(step, 1, &ok).unwrap();
+        let talk = l.open_conversation("Talk", "world.md").unwrap();
+        l.say(talk, "~~~", None).unwrap();
+        tui.refresh();
+        tui.go(View::Deck);
+        tui.dirty = true;
+        tui.meanwhile(Some(Instant::now() + LONG / 4), |_| false);
+        engine.frames.lock().unwrap().clear();
+        // whoever reads pages is at another one for a while
+        tui.read_aside(|_| thread::sleep(LONG / 4), |_, ()| {});
+        tui.console.line = Typed::new(format!("/changes {task}"));
+        let enter = Event::Key(KeyEvent::from(KeyCode::Enter));
+        tui.take_in(Woke::Event(enter, Instant::now())).unwrap();
+        let frames = engine.frames.lock().unwrap().clone();
+        assert!(!frames.contains('~'), "{frames}");
+        let page = tui.sheet().map(|s| &s.page);
+        assert!(matches!(page, Some(Page::Changes { .. })));
     }
 
     #[test]
