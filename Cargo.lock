@@ -3617,6 +3617,7 @@ dependencies = [
  "serde_yaml_ng",
  "tempfile",
  "theseus-ai",
+ "theseus-genesis",
  "theseus-host",
  "theseus-improve",
  "theseus-loop",

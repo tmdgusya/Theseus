@@ -14,7 +14,7 @@ theseus:
 
 # Conversation
 
-The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code. [`spec/ConversationAnswers.tla`](../../spec/ConversationAnswers.tla) adds the words typed while a question waits, and [`spec/Pictures.tla`](../../spec/Pictures.tla) is about [pictures](#pictures).
+The user talks with Theseus in plain words. Theseus answers, looks things up, and offers work. The user decides which work starts. The protocol is [`spec/Conversation.tla`](../../spec/Conversation.tla), and [`spec/ConversationActs.tla`](../../spec/ConversationActs.tla) for what the bridge itself can do. Both were written before the code. [`spec/ConversationAnswers.tla`](../../spec/ConversationAnswers.tla) adds the words typed while a question waits, [`spec/Briefing.tla`](../../spec/Briefing.tla) is about [what was agreed](#what-was-agreed), and [`spec/Pictures.tla`](../../spec/Pictures.tla) about [pictures](#pictures).
 
 ## Rules
 
@@ -84,6 +84,18 @@ A user who says "stop dreaming" or "show me what happened" must not be sent to a
 `theseus why offer/N` leads from a card to the answer that offered it and the message that asked, and says what was chosen and what came of it.
 
 An earlier conversation is never lost: `/back`, or asking for it, goes back to it. Work put off there can be started from any conversation.
+
+## What was agreed
+
+A crew does not hear the talk. It gets the title of its work and a brief: `thread.propose({ title, brief: { said, added } })`.
+
+- **`said` is the user's own words.** The host looks each quote up in what the user said in this conversation. Spaces, case and punctuation aside it has to stand there, or the offer is refused. The Ledger keeps the words as they were typed, out to whole words, and the message they are from.
+- **`added` is what Theseus decided or promised.** The card shows the two apart, before Start.
+- **What the card shows is what the crew is told**, in every run: after a crash, on another model, and when the work is tried again. The lines are in `brief_lines`, append-only. Saying more changes no offer; Theseus offers the work again.
+- **Parts inherit it.** Work that a crew splits off has the brief of the whole. The crew may add to it, and that is told as the crew's. It quotes nobody, because it did not hear the talk.
+- **One briefing, in one order**, from `crates/theseus-crew/src/briefing.rs`: the title, what the user said, what Theseus added, what a planning crew added, what the user decided about the project (the Vision, who it is for, the principles), the Thread, the work before this. What nobody has decided yet is left out. A brief holds at most 6,000 characters and is never cut; a longer one is refused when it is offered. The other parts have limits, and say so where they are cut.
+
+Work ordered outright (`/task`, a first goal) and offers from before version 14 of the Ledger have no brief.
 
 ## Pictures
 

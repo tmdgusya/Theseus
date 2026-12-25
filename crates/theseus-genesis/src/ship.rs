@@ -329,11 +329,47 @@ fn prose(text: &str) -> String {
     out
 }
 
-/// The whole file of a plank. The same card always gives the same text, which is how a plank is
-/// known again after a crash.
 /// How a vision begins that nobody has put into words yet.
 pub const UNDECIDED: &str = "Not decided yet.";
 
+/// How the line of a World's page begins that says who the project is for.
+const WHO: &str = "Who it is for: ";
+
+/// What the sovereign decided about the project, as far as `world.md` says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Decided {
+    pub vision: Option<String>,
+    pub who: Option<String>,
+}
+
+/// Reads back what [`page`] wrote, or what somebody wrote in its place. What nobody has decided
+/// yet is left out.
+pub fn decided(bundle: &Bundle) -> Decided {
+    let Some(world) = bundle.read(WORLD).filter(|c| c.text() != STARTER) else {
+        return Decided::default();
+    };
+    let line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let vision = world.vision.as_deref().map(line);
+    let who = world.body().lines().find_map(|l| l.strip_prefix(WHO));
+    Decided {
+        vision: vision.filter(|v| !v.is_empty() && !v.starts_with(UNDECIDED)),
+        who: who.map(|w| line(&said(w))).filter(|w| !w.is_empty()),
+    }
+}
+
+/// The words that [`prose`] wrote so.
+fn said(prose: &str) -> String {
+    let mut out = String::new();
+    let mut chars = prose.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = chars.next_if(|next| c == '\\' && next.is_ascii_punctuation());
+        out.push(escaped.unwrap_or(c));
+    }
+    out
+}
+
+/// The whole file of a plank. The same card always gives the same text, which is how a plank is
+/// known again after a crash.
 fn page(g: &Genesis, p: Plank) -> String {
     let at = g.agreed.as_ref().map_or("", |(_, at)| at);
     let made = format!("generated: {{by: \"theseus/genesis\", at: \"{at}\"}}");
@@ -354,7 +390,7 @@ fn page(g: &Genesis, p: Plank) -> String {
             };
             let mut body = format!("{}\n", prose(&vision));
             if let Some(who) = g.who.text() {
-                body.push_str(&format!("\nWho it is for: {}\n", prose(who)));
+                body.push_str(&format!("\n{WHO}{}\n", prose(who)));
             }
             let grounds = if g.rule.text().is_some() {
                 format!("  relations:\n    - {{rel: grounded_in, to: {PRINCIPLE}}}\n")

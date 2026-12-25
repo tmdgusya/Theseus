@@ -599,7 +599,7 @@ fn split(d: &Path, n: usize) {
         };
         let orders = Orders {
             role: Some("crew".into()),
-            after: Vec::new(),
+            ..Orders::default()
         };
         l.create_task_with(&task, &orders).unwrap()
     };
