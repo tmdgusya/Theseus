@@ -22,7 +22,8 @@ use crate::dispatch::plan_for;
 use crate::model::canonical_spec;
 use crate::role::{Crew, VOICE};
 use crate::sail::{
-    Plan, attempt, links, open_world, report_of, retry_due, role_chain, sail_planned, vision,
+    Plan, attempt, connected, open_world, report_of, retry_due, role_chain, sail_planned, usable,
+    vision,
 };
 use crate::{Failure, Setup, fail, settle};
 
@@ -95,19 +96,19 @@ fn plan(setup: &Setup, world: &Path, model: Option<&str>) -> Result<Plan, Failur
         Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
         None => role_chain(crew.role(VOICE)?, &world)?,
     };
-    // A fallback that is not connected is no reason to stay silent: it is left out.
-    let usable: Vec<String> = chain
+    // One model that can be called is enough to answer: whatever is wrong with the others is no
+    // reason to stay silent.
+    let can: Vec<String> = chain
         .iter()
-        .filter(|spec| links(std::slice::from_ref(*spec), setup.catalog.as_deref()).is_ok())
+        .filter(|spec| usable(setup, std::slice::from_ref(*spec)).is_ok())
         .cloned()
         .collect();
-    if usable.is_empty() {
-        links(&chain, setup.catalog.as_deref())
-            .map_err(|e| Failure(format!("no model is connected. {e}")))?;
+    if can.is_empty() {
+        usable(setup, &chain).map_err(unanswered)?;
     }
     Ok(Plan {
         role: VOICE.into(),
-        chain: usable,
+        chain: can,
         world,
     })
 }
@@ -116,8 +117,16 @@ fn canonical(world: &Path) -> Result<PathBuf, Failure> {
     std::fs::canonicalize(world).map_err(|e| Failure(format!("{}: {e}", world.display())))
 }
 
-/// Whether Theseus can answer now; `Err` says what is missing.
+fn unanswered(why: Failure) -> Failure {
+    Failure(format!("no model is connected. {why}"))
+}
+
+/// Whether Theseus can answer now; `Err` says what is missing. Where there is no World yet, that
+/// is only a model.
 pub fn ready(setup: &Setup, world: &Path, model: Option<&str>) -> Result<(), Failure> {
+    if !world.exists() {
+        return connected(setup, world, VOICE, model).map_err(unanswered);
+    }
     plan(setup, world, model).map(|_| ())
 }
 
@@ -250,12 +259,7 @@ fn offer_plan(
             )));
         }
     }
-    let mut plan = plan_for(setup, &canonical(world)?, task)?;
-    if let Some(spec) = model {
-        plan.chain = vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?];
-        links(&plan.chain, setup.catalog.as_deref())?;
-    }
-    Ok(plan)
+    plan_for(setup, &canonical(world)?, task, model)
 }
 
 /// The sovereign starts an offered Task. It is recorded only when a crew can take it up;

@@ -8,6 +8,7 @@ mod acts;
 mod chat;
 mod first_goal;
 mod markdown;
+mod models;
 mod sheet;
 
 use ratatui::Frame;
@@ -373,7 +374,9 @@ impl Tui {
             height: 1,
             ..area
         };
-        let cursor = if self.at_home() {
+        let cursor = if self.connect.is_open() {
+            self.models(buf, area, s)
+        } else if self.at_home() {
             self.home(buf, area, s)
         } else {
             let bh = self.box_height(area);
@@ -1454,12 +1457,15 @@ impl Tui {
 
     /// The keys that do something right now, where the cursor is.
     fn keys(&self) -> Vec<(String, String)> {
+        if self.connect.is_open() {
+            return self.models_keys();
+        }
         if !self.commands().is_empty() {
             return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", "clear")]);
         }
         if self.typing() {
             return pairs(match self.console.prompt {
-                Prompt::Say if self.console.input.starts_with('/') => {
+                Prompt::Say if self.console.line.text.starts_with('/') => {
                     &[("Enter", "run"), ("Esc", "clear")]
                 }
                 Prompt::Change(_) => &[("Enter", "put it on the card"), ("Esc", "set aside")],
@@ -1603,7 +1609,12 @@ impl Tui {
             return;
         }
         let left = keys_line(&self.keys(), s);
-        let right = keys_line(&pairs(&[("Tab", "views"), ("Ctrl+C", "quit")]), s);
+        let views = if self.connect.is_open() {
+            "F1-F5"
+        } else {
+            "Tab"
+        };
+        let right = keys_line(&pairs(&[(views, "views"), ("Ctrl+C", "quit")]), s);
         let lw: usize = left.iter().map(|sp| width(&sp.content)).sum();
         let rw: usize = right.iter().map(|sp| width(&sp.content)).sum();
         if lw + rw + 2 <= w {

@@ -57,7 +57,9 @@ An earlier conversation is never lost: `/back`, or asking for it, goes back to i
 
 `/task <goal>` on the bridge still sets a goal without talking first.
 
-A model must be configured for the role. Without one nothing is recorded, and the bridge says what is missing.
+One model of the role must be callable: in the catalog, and its provider with a credential. One that is not connected is left out of the chain. With none left, a message, an offer's start and `/task` are refused with the reason, nothing is recorded, and the words stay in the box. The questions of a first goal need no model, so there only the agreement, which sends a crew, is refused. The bridge names `/models`, `theseus say` and `theseus start` name `theseus login`.
+
+Every answer sends the conversation so far again, so all answers go to the provider under one name, the conversation's Task. That is what its prompt cache is found by. Other runs go by their own name.
 
 ## Not built
 

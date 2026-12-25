@@ -1,0 +1,14 @@
+data: {"type": "start"}
+
+data: {"type": "toolcall_start", "contentIndex": 0, "id": "call_a", "toolName": "run"}
+
+data: {"type": "toolcall_start", "contentIndex": 1, "id": "call_b", "toolName": "run"}
+
+data: {"type": "toolcall_delta", "contentIndex": 0, "delta": "{\"code\": \"1\"}"}
+
+data: {"type": "toolcall_end", "contentIndex": 0, "toolCall": {"type": "toolCall", "id": "call_a", "name": "run", "arguments": {"code": "1"}}}
+
+data: {"type": "toolcall_end", "contentIndex": 1, "toolCall": {"type": "toolCall", "id": "call_b", "name": "run", "arguments": {"code": "2"}}}
+
+data: {"type": "done", "reason": "toolUse", "usage": {"input": 8, "output": 5, "cacheRead": 4, "cacheWrite": 2, "totalTokens": 19, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}, "responseId": "resp_1", "responseModel": "m", "providerThinkingLevel": "high"}
+

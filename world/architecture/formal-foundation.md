@@ -20,11 +20,11 @@ This is how [Daedalus' Blueprint](../philosophy/daedalus-blueprint.md) is implem
 
 ## Status (build)
 
-As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the specs marked passed below and 4 `*Trace.tla` modules. `Conversation.tla`, `ConversationActs.tla` and `Genesis.tla` made it 15 on 2026-12-25. All 15 pass. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
+As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the specs marked passed below and 4 `*Trace.tla` modules. `Conversation.tla`, `ConversationActs.tla`, `Genesis.tla`, `Connection.tla` and `Connect.tla` made it 17 on 2026-12-25. All 17 pass. [`spec/README.md`](../../spec/README.md) lists them with their state counts.
 
 - Corrected in the catalog: `Dispatch.tla` was planned and is now built and checked, with 9 mutations caught (commit `69e39c5`). Its row now names Charter Articles 1 and 5, as the spec does, in place of Article 6. `AgentLoop.tla` gained `Conclude` and `SpendExhausted`, and `AgentLoop.cfg` now reaches 2,642 states. The extended-model count of 519,282 states predates both actions and was not measured again.
 - Trace validation is built differently from §3. There is no Ledger `events` table. Four scripts drive the real binary through test scenarios with a crash injected at every event, export each run as a trace, and have TLC replay it in a `*Trace.tla` module: `trace-check.sh` (Journal), `logbook-trace-check.sh`, `loop-trace-check.sh` and `dispatch-trace-check.sh`. Each keeps a list of known gaps that TLC must keep rejecting. A gap that starts to pass fails the check until its scenario moves to the passing list. The lists are empty now. The loop, logbook and dispatch checks found four real bugs, and all four are fixed.
-- `Conversation.tla`, `ConversationActs.tla`, `Dreaming.tla`, `Fantasy.tla` and `SelfImprove.tla` are tied to code by model-based tests instead of trace checks.
+- `Connection.tla`, `Connect.tla`, `Conversation.tla`, `ConversationActs.tla`, `Dreaming.tla`, `Fantasy.tla` and `SelfImprove.tla` are tied to code by model-based tests instead of trace checks.
 - CI runs `spec/check.sh` and all four trace checks on every push.
 - `Thread.tla`, `Petition.tla` and `Ledger.tla` are still planned. The Logician role exists, but no World has used it to attach `verified: process:tlc` yet.
 
@@ -46,6 +46,8 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 | `Dispatch.tla` | Swarm: DAG dependencies, concurrency limits, autonomy gates, provider fallback, retries, a crash mid-swarm | Articles 1·5 | ✅ TLC passed (84,742 states, 9 mutations caught) |
 | `Conversation.tla` | [Conversation](conversation.md): ordered answers, offers only the sovereign starts, results that come back, a crash | Articles 1·2·3·5 | ✅ TLC passed (105,930 states, 10 mutations caught) |
 | `ConversationActs.tla` | [Conversation](conversation.md): what the bridge can do, offered on a card; it runs only after the sovereign picked it, once at most, whatever the settings | Articles 1·2·5·8 | ✅ TLC passed (53,060 states, 12 mutations caught) |
+| `Connection.tla` | A request's credential: one stored sign-in shared by crews in several processes, rotation, crash, logout | Articles 1·6 | ✅ TLC passed (26,447 states, 7 mutations caught) |
+| `Connect.tla` | `/models` on the bridge: provider, key or sign-in, model; leaving ends a sign-in, late outcomes change nothing | Articles 1·5 | ✅ TLC passed (80,912 states, 13 mutations caught) |
 | `Petition.tla` | Pause and resume while awaiting approval, crash recovery, no lost responses | Article 1 | Planned |
 | `Ledger.tla` | Event persistence barrier, no re-execution after a crash (especially important under YOLO) | Articles 3·5 | Planned |
 

@@ -5,6 +5,8 @@ mod common;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -18,7 +20,10 @@ use theseus_ledger::{
     NewLogEntry, NewRun, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet, Ref, RunId,
     TaskId, TaskStatus,
 };
-use theseus_tui::{Bridge, ColorMode, Reply, Speaking, Tui, TuiOptions, View};
+use theseus_tui::{
+    Alias, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
+    Speaking, Tui, TuiOptions, View,
+};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +35,11 @@ enum Sent {
     Decide(TaskId, bool),
     Choose(OfferId, Option<usize>),
     Hush,
+    SignIn(Job, String),
+    Answered(Job, String),
+    Key(Job, String, String, Vec<(String, String)>),
+    Cancel(Job),
+    Alias(String, String),
 }
 
 /// What the bridge was sent, what it has to say on the next poll, how many voyages it has at
@@ -45,11 +55,19 @@ struct Recorder {
     speaking: Rc<RefCell<Option<Speaking>>>,
     /// A command that makes no sense now, and why.
     moot: Rc<RefCell<Option<(String, String)>>>,
+    /// The models as they stand, until the TUI has taken them.
+    roster: Rc<RefCell<Option<Roster>>>,
+    heard: Rc<RefCell<Vec<(Job, Heard)>>>,
+    /// Why every message is refused.
+    refuses: Rc<RefCell<Option<String>>>,
 }
 
 impl Bridge for Recorder {
     fn submit(&mut self, line: &str) -> Reply {
         self.sent.borrow_mut().push(Sent::Submit(line.to_owned()));
+        if let Some(why) = self.refuses.borrow().clone() {
+            return Err(why);
+        }
         if self.first.borrow().is_some() && !line.starts_with('/') {
             return self.first_goal(Event::Begun { goal: line.into() });
         }
@@ -133,6 +151,44 @@ impl Bridge for Recorder {
         let store = Store::open(&path).unwrap();
         store.append(&event).map_err(|e| e.to_string())?;
         Ok(String::new())
+    }
+    fn roster(&mut self) -> Option<Arc<Roster>> {
+        self.roster.borrow_mut().take().map(Arc::new)
+    }
+    fn heard(&mut self) -> Vec<(Job, Heard)> {
+        std::mem::take(&mut self.heard.borrow_mut())
+    }
+    fn sign_in(&mut self, job: Job, provider: &str) {
+        self.push(Sent::SignIn(job, provider.into()));
+    }
+    fn answer(&mut self, job: Job, answer: Hidden) {
+        self.push(Sent::Answered(job, answer.expose().into()));
+    }
+    fn store_key(
+        &mut self,
+        job: Job,
+        provider: &str,
+        key: Hidden,
+        settings: Vec<(String, String)>,
+    ) {
+        let key = key.expose().to_owned();
+        self.push(Sent::Key(job, provider.into(), key, settings));
+    }
+    fn cancel(&mut self, job: Job) {
+        self.push(Sent::Cancel(job));
+    }
+    fn set_alias(&mut self, alias: &str, model: &str) -> Reply {
+        self.push(Sent::Alias(alias.into(), model.into()));
+        if model.starts_with("gone/") {
+            return Err("Gone has no key".into());
+        }
+        Ok(format!("{alias} is {model}"))
+    }
+}
+
+impl Recorder {
+    fn push(&self, sent: Sent) {
+        self.sent.borrow_mut().push(sent);
     }
 }
 
@@ -2236,4 +2292,567 @@ fn of_a_plan_only_the_step_that_can_start_has_a_button() {
     assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
     assert!(row_of(&s, " Start it ") < row_of(&s, "comes after “Step 1”"));
     assert!(s.contains("comes after “Step 5”"), "{s}");
+}
+
+// ── /models ─────────────────────────────────────────────────────────────────────
+
+const NO_MODEL: &str = "no model is connected. `deep` names no model yet; /models connects one";
+
+/// Two providers that are ready, one of them without saying so in ASCII, and three that are not:
+/// one wants a setting and a key, one a sign-in, one either.
+fn roster() -> Roster {
+    let provider = |id: &str, name: &str, ready: bool, key: bool, sign_in: bool| Provider {
+        id: id.into(),
+        name: name.into(),
+        ready,
+        standing: if ready { "ready · env" } else { "no key" }.into(),
+        key,
+        sign_in,
+        settings: Vec::new(),
+    };
+    let mut cloud = provider("cloud", "Cloud", false, true, false);
+    cloud.settings = vec!["CLOUD_ACCOUNT".into()];
+    let model = |provider: &str, id: &str, name: &str| Model {
+        provider: provider.into(),
+        id: id.into(),
+        name: name.into(),
+        context_window: 200_000,
+        price: Some((4.0, 20.0)),
+    };
+    let alias = |name: &str| Alias {
+        name: name.into(),
+        model: None,
+        trouble: Some("no model".into()),
+    };
+    Roster {
+        aliases: vec![alias("deep"), alias("fast")],
+        providers: vec![
+            provider("gone", "Gone", true, true, false),
+            provider("hangul", "한글 모델 상점", true, true, false),
+            provider("both", "Both", false, true, true),
+            cloud,
+            provider("plan", "Plan", false, false, true),
+        ],
+        models: vec![
+            model("cloud", "opus-5", "Opus 5"),
+            model("cloud", "haiku-4", "Haiku 4"),
+            model("gone", "g", "G"),
+            model(
+                "hangul",
+                "깊은-생각-모델-아주-긴-이름을-가진-것-2026-12-25-미리보기-판",
+                "깊은 생각",
+            ),
+        ],
+        blocked: Some(NO_MODEL.into()),
+    }
+}
+
+/// A TUI on its opening screen that knows `roster`.
+fn knows(w: u16, h: u16, roster: Roster) -> Harness {
+    let mut h = opened(w, h);
+    *h.sent.roster.borrow_mut() = Some(roster);
+    h.tui.refresh();
+    h
+}
+
+/// The same, with `/models` open.
+fn models(w: u16, h: u16, roster: Roster) -> Harness {
+    let mut h = knows(w, h, roster);
+    h.keys("/models");
+    h.press(KeyCode::Enter);
+    h.sent.sent.borrow_mut().clear();
+    h
+}
+
+impl Harness {
+    fn hear(&mut self, job: Job, heard: Heard) {
+        self.sent.heard.borrow_mut().push((job, heard));
+        self.tui.refresh();
+    }
+
+    fn sent(&self) -> Vec<Sent> {
+        std::mem::take(&mut self.sent.sent.borrow_mut())
+    }
+}
+
+#[test]
+fn the_box_says_which_models_deep_and_fast_are_and_whether_they_can_be_called() {
+    let mut h = opened(80, 24);
+    assert!(!h.screen().contains("deep"), "nothing is known yet");
+    *h.sent.roster.borrow_mut() = Some(roster());
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("✗ deep no model · ✗ fast no model"), "{s}");
+    let buf = h.draw();
+    let red = buf[cell_of(&buf, "✗ deep")].fg;
+    assert_eq!(red, RED);
+
+    let mut ready = roster();
+    ready.blocked = None;
+    ready.aliases[0].model = Some("anthropic/claude-opus-5-5".into());
+    ready.aliases[0].trouble = None;
+    ready.aliases[1].model = Some("anthropic/claude-haiku-4-5".into());
+    ready.aliases[1].trouble = Some("no key".into());
+    *h.sent.roster.borrow_mut() = Some(ready);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("deep claude-opus-5-5 · ✗ fast claude-haiku-4-5 no key"),
+        "{s}"
+    );
+    let buf = h.draw();
+    let quiet = buf[cell_of(&buf, "claude-opus-5-5")].fg;
+    assert!(![red, INK].contains(&quiet), "what is well is quiet");
+    assert_eq!(buf[cell_of(&buf, "✗ fast")].fg, red);
+    // It stays under the box whatever the view.
+    for _ in 0..5 {
+        h.press(KeyCode::Tab);
+        assert!(h.screen().contains("deep claude-opus-5-5"));
+    }
+}
+
+#[test]
+fn a_key_with_its_setting_is_stored_hidden_and_leads_to_the_models() {
+    let mut h = models(80, 24, roster());
+    let s = h.screen();
+    assert!(s.contains("Which one gets a model?"), "{s}");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    // Ready ones first, as the engine ordered them.
+    assert!(row_of(&s, "한글 모델 상점") < row_of(&s, "Cloud"), "{s}");
+    h.keys("clo");
+    let s = h.screen();
+    assert!(s.contains("┃ › clo"), "{s}");
+    assert!(!s.contains("한글 모델 상점"), "{s}");
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("┏━ CLOUD_ACCOUNT ━"));
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("Cloud needs CLOUD_ACCOUNT"));
+    h.keys("acc");
+    h.press(KeyCode::Enter);
+    h.keys("sk-1");
+    let s = h.screen();
+    assert!(s.contains("┏━ API key ━") && s.contains("┃ › ••••"), "{s}");
+    assert!(!s.contains("sk-1"), "{s}");
+    h.press(KeyCode::Enter);
+    let setting = ("CLOUD_ACCOUNT".to_owned(), "acc".to_owned());
+    assert_eq!(
+        h.sent(),
+        [Sent::Key(1, "cloud".into(), "sk-1".into(), vec![setting])]
+    );
+    let s = h.screen();
+    assert!(s.contains("Storing the key…"), "{s}");
+    assert!(!s.contains("sk-1") && !s.contains("••••"), "{s}");
+
+    h.hear(1, Heard::KeyStored(Ok(())));
+    let s = h.screen();
+    assert!(s.contains("Models › deep › Cloud"), "{s}");
+    assert!(s.contains("haiku-4") && s.contains("200k  $4 / $20"), "{s}");
+    h.keys("OPUS 5");
+    let s = h.screen();
+    assert!(!s.contains("haiku-4"), "{s}");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent(),
+        [Sent::Alias("deep".into(), "cloud/opus-5".into())]
+    );
+    let s = h.screen();
+    assert!(s.contains("deep is cloud/opus-5"), "{s}");
+    // The flow is over, nothing was said, and the box waits for a message.
+    assert!(s.contains("What shall we work on?"), "{s}");
+    h.keys("Sort");
+    assert!(h.screen().contains("┃ › Sort"));
+}
+
+#[test]
+fn leaving_drops_the_key_and_a_late_outcome_changes_nothing() {
+    let mut h = models(80, 24, roster());
+    h.press(KeyCode::Enter);
+    h.keys("cloud");
+    h.press(KeyCode::Enter);
+    h.keys("a");
+    h.press(KeyCode::Enter);
+    h.keys("sk-1");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Enter); // on the setting again, which wants to be typed again
+    assert!(h.screen().contains("Cloud needs CLOUD_ACCOUNT"));
+    h.keys("a");
+    h.press(KeyCode::Enter);
+    assert!(!h.screen().contains('•'));
+    h.keys("sk-2");
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Esc);
+    let cancelled = h.sent().pop();
+    assert_eq!(cancelled, Some(Sent::Cancel(1)));
+    let before = h.screen();
+    assert!(before.contains("┏━ API key ━"), "{before}");
+    h.hear(1, Heard::KeyStored(Ok(())));
+    assert_eq!(h.screen(), before);
+
+    // A failure is said where the key can be typed again.
+    h.keys("sk-3");
+    h.press(KeyCode::Enter);
+    h.hear(2, Heard::KeyStored(Err("auth.json: disk full".into())));
+    let s = h.screen();
+    assert!(
+        s.contains("✗ auth.json: disk full") && s.contains("┏━ API key ━"),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_sign_in_shows_its_page_whole_takes_a_pasted_address_and_can_be_cancelled() {
+    let mut h = models(80, 24, roster());
+    h.press(KeyCode::Enter);
+    h.keys("both");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("Sign in to Both") && s.contains("Use an API key"),
+        "{s}"
+    );
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent(), [Sent::SignIn(1, "both".into())]);
+    let ask = |message: &str, options: &[(&str, &str)], secret| {
+        Heard::Asked(Question {
+            message: message.into(),
+            options: options
+                .iter()
+                .map(|(a, l)| ((*a).into(), (*l).into()))
+                .collect(),
+            secret,
+        })
+    };
+    h.hear(
+        1,
+        ask(
+            "How?",
+            &[("browser", "This machine"), ("device", "Another")],
+            false,
+        ),
+    );
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent(), [Sent::Answered(1, "device".into())]);
+
+    let url = format!(
+        "https://sign.in/authorize?state={}",
+        "0123456789".repeat(40)
+    );
+    h.hear(1, Heard::Open { url: url.clone() });
+    h.hear(1, ask("Paste the address it ends on here:", &[], false));
+    let s = h.screen();
+    // The address starts each of its rows at the edge, so the rows joined are the address.
+    let rows: String = s.lines().skip(row_of(&s, "https://")).take(6).collect();
+    assert!(rows.starts_with(&url), "{s}");
+    assert!(
+        s.contains("┏━ Your answer ━") && s.contains("Esc cancel"),
+        "{s}"
+    );
+    h.keys("http://localhost/?code=c&state=s");
+    h.press(KeyCode::Enter);
+    let pasted = "http://localhost/?code=c&state=s".to_owned();
+    assert_eq!(h.sent(), [Sent::Answered(1, pasted)]);
+
+    h.hear(
+        1,
+        Heard::Code {
+            url: "https://sign.in/device".into(),
+            code: "ABCD-1234".into(),
+        },
+    );
+    assert!(h.screen().contains("code  ABCD-1234"));
+    // A secret answer is hidden like a key.
+    h.hear(1, ask("Client secret:", &[], true));
+    h.keys("hush");
+    let s = h.screen();
+    assert!(s.contains("┃ › ••••") && !s.contains("hush"), "{s}");
+    h.press(KeyCode::Esc);
+    assert_eq!(h.sent(), [Sent::Cancel(1)]);
+    let s = h.screen();
+    assert!(
+        s.contains("Sign in to Both") && !s.contains("ABCD-1234"),
+        "{s}"
+    );
+
+    // F-keys leave at once, and end the sign-in too.
+    h.press(KeyCode::Enter);
+    h.sent();
+    h.press(KeyCode::F(3));
+    assert_eq!(h.sent(), [Sent::Cancel(2)]);
+    assert_eq!(h.tui.view(), View::Thread);
+    let s = h.screen();
+    assert!(!s.contains("Models ›"), "{s}");
+    h.hear(2, Heard::SignInEnded(Ok(())));
+    assert!(!h.screen().contains("Models ›"));
+}
+
+#[test]
+fn a_ready_provider_leads_to_its_models_and_tab_keys_it_anew() {
+    let mut h = models(80, 24, roster());
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Tab);
+    assert!(h.screen().contains("┏━ API key ━"));
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("Which model is `deep`?"));
+    // The provider went away since: the engine refuses, and the way back in is on screen.
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("✗ Gone has no key") && s.contains("┏━ Find a provider ━"),
+        "{s}"
+    );
+    for _ in 0..2 {
+        h.press(KeyCode::Esc);
+    }
+    assert!(!h.screen().contains("Models"));
+}
+
+#[test]
+fn wide_characters_and_small_screens_keep_every_step_whole() {
+    let steps: [&[KeyCode]; 5] = [
+        &[],
+        &[KeyCode::Enter],
+        &[KeyCode::Enter, KeyCode::Down, KeyCode::Enter],
+        &[
+            KeyCode::Enter,
+            KeyCode::Down,
+            KeyCode::Tab,
+            KeyCode::Char('키'),
+        ],
+        &[
+            KeyCode::Enter,
+            KeyCode::Char('p'),
+            KeyCode::Char('l'),
+            KeyCode::Enter,
+        ],
+    ];
+    for (w, hh) in [(40, 12), (80, 24), (120, 40), (200, 50)] {
+        for keys in steps {
+            let mut h = models(w, hh, roster());
+            keys.iter().for_each(|key| h.press(*key));
+            let url = "https://sign.in/".to_owned() + &"x".repeat(900);
+            h.hear(1, Heard::Open { url });
+            h.hear(
+                1,
+                Heard::Asked(Question {
+                    message: "Paste:".into(),
+                    options: Vec::new(),
+                    secret: false,
+                }),
+            );
+            let s = h.screen();
+            for line in s.lines() {
+                assert_eq!(UnicodeWidthStr::width(line), usize::from(w), "{s}");
+            }
+        }
+    }
+    let mut h = models(80, 24, roster());
+    for key in steps[2] {
+        h.press(*key);
+    }
+    let s = h.screen();
+    let row = s.lines().nth(row_of(&s, "깊은-생각-모델")).unwrap();
+    assert!(row.contains('…') && row.contains("200k  $4 / $20"), "{s}");
+}
+
+#[test]
+fn a_list_of_every_model_filters_as_fast_as_one_types() {
+    let mut all = roster();
+    all.models = (0..1752)
+        .map(|n| Model {
+            provider: "hangul".into(),
+            id: format!("vendor-{}/model-{n}", n % 40),
+            name: format!("Model {n}"),
+            context_window: 1_000_000,
+            price: None,
+        })
+        .collect();
+    let mut h = models(120, 40, all);
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let mut took = Vec::new();
+    for ch in "model-1751".chars() {
+        let at = Instant::now();
+        h.press(KeyCode::Char(ch));
+        h.draw();
+        took.push(at.elapsed());
+    }
+    let s = h.screen();
+    assert!(s.contains("vendor-31/model-1751"), "{s}");
+    assert!(!s.contains("model-1750"), "{s}");
+    // Unoptimized and beside other tests, so one press may be starved; a slow filter slows them
+    // all. A key press is felt from about 100 ms.
+    took.sort();
+    assert!(
+        took[took.len() / 2] < Duration::from_millis(100),
+        "{took:?}"
+    );
+}
+
+#[test]
+fn a_key_never_shows_in_debug_output() {
+    let key = Hidden::new("sk-1");
+    assert!(!format!("{key:?}").contains("sk-1"));
+    assert_eq!(key.expose(), "sk-1");
+}
+
+#[test]
+fn the_opening_screen_without_a_model_says_so_and_names_the_way_out() {
+    for (w, ht) in [(80, 24), (200, 60)] {
+        let mut h = knows(w, ht, roster());
+        let buf = h.draw();
+        let s = text(&buf);
+        assert!(s.contains("What shall we work on?"), "{w}x{ht}:\n{s}");
+        assert!(s.contains(&format!("✗ {NO_MODEL}")), "{w}x{ht}:\n{s}");
+        assert_eq!(buf[cell_of(&buf, "✗ no model is")].fg, RED);
+        // what waits for the sovereign is not pushed off, nor the ship, nor the examples
+        assert!(s.contains("⚑ 1 needs you · F4 opens the Deck"), "{s}");
+        assert!(s.contains("Read this project"), "{s}");
+        // the thread still ends in the corner of the box, however many lines stand between
+        let (x, y) = cell_of(&buf, "┢");
+        assert_eq!(buf[(x, y - 1)].symbol(), "│", "{s}");
+        // connected elsewhere, it goes quiet by itself
+        let mut ready = roster();
+        ready.blocked = None;
+        *h.sent.roster.borrow_mut() = Some(ready);
+        h.tui.refresh();
+        assert!(!h.screen().contains("no model is connected"));
+    }
+    // the smallest screen still names the command
+    let s = knows(40, 12, roster()).screen();
+    assert!(s.contains("/models"), "{s}");
+    // and so does the box once something was said, on every view
+    let mut h = knows(80, 24, roster());
+    *h.sent.refuses.borrow_mut() = Some(NO_MODEL.into());
+    h.go(View::Log);
+    assert!(h.screen().contains("/models connects one"));
+}
+
+#[test]
+fn models_is_a_command_like_the_others() {
+    let mut h = knows(120, 40, roster());
+    h.keys("/");
+    let s = h.screen();
+    assert!(row_of(&s, "/models") < row_of(&s, "Talk to Theseus"), "{s}");
+    h.press(KeyCode::Esc);
+    h.keys("/mo");
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("Which one gets a model?"));
+    h.press(KeyCode::Esc);
+    h.keys("/help");
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("/models     Connect a model"));
+    assert!(h.sent().is_empty(), "the bridge never sees it");
+}
+
+#[test]
+fn a_message_no_model_can_answer_waits_in_the_box_while_one_is_connected() {
+    let mut h = knows(80, 24, roster());
+    *h.sent.refuses.borrow_mut() = Some(NO_MODEL.into());
+    h.keys("Sort the notes");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("/models connects one"), "{s}");
+    assert!(s.contains("┃ › Sort the notes"), "{s}");
+    // the way out is typed right behind it, as the refusal says
+    h.keys("/models");
+    assert!(h.screen().contains("Connect a model, or choose another"));
+    h.press(KeyCode::Tab);
+    assert!(h.screen().contains("› Sort the notes/models"));
+    h.press(KeyCode::Enter);
+    h.sent();
+    let s = h.screen();
+    assert!(s.contains("Which one gets a model?"), "{s}");
+    assert!(!s.contains("┃ › Sort the notes"), "{s}");
+    // stepping out brings it back, and so does an F-key
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("┃ › Sort the notes"));
+    h.keys(" /models");
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::F(5));
+    assert_eq!(h.tui.view(), View::Log);
+    assert!(h.screen().contains("┃ › Sort the notes"));
+    // half typed, on any view
+    h.keys(" by si /models");
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Enter);
+    h.keys("hangul");
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("┃ › Sort the notes by si"), "{s}");
+    assert!(matches!(h.sent().as_slice(), [Sent::Alias(..)]));
+}
+
+#[test]
+fn a_path_that_ends_like_the_command_is_a_message_once_theseus_can_answer() {
+    let mut ready = roster();
+    ready.blocked = None;
+    let mut h = knows(80, 24, ready);
+    h.keys("What is in src/models");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent(), [Sent::Submit("What is in src/models".into())]);
+}
+
+#[test]
+fn a_pasted_key_goes_into_its_own_line_or_nowhere() {
+    let mut h = models(80, 24, roster());
+    // no step but one that asks takes it
+    h.tui.paste("sk-9\n");
+    h.press(KeyCode::Enter);
+    h.keys("gone");
+    h.press(KeyCode::Tab);
+    assert!(h.screen().contains("┏━ API key ━"));
+    h.tui.paste("sk-1\n");
+    let s = h.screen();
+    assert!(s.contains("┃ › ••••  "), "a line break is no Enter:\n{s}");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent(),
+        [Sent::Key(1, "gone".into(), "sk-1".into(), Vec::new())]
+    );
+    h.tui.paste("sk-1");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::F(1));
+    let s = h.screen();
+    assert!(s.contains("Type here"), "the box is empty:\n{s}");
+    assert!(!s.contains("sk-"), "{s}");
+    assert_eq!(h.sent(), [Sent::Cancel(1)]);
+}
+
+#[test]
+fn control_keys_work_as_ever_while_models_is_open() {
+    let mut h = models(120, 40, roster());
+    h.ctrl('t');
+    assert!(h.screen().contains("theme "));
+    h.sent.at_sea.set(1);
+    assert!(h.ctrl('c'));
+    let s = h.screen();
+    assert!(s.contains("Ctrl+C again to quit"), "{s}");
+    assert!(s.contains("Which one gets a model?"), "{s}");
+    assert!(!h.ctrl('c'));
+}
+
+#[test]
+fn models_opens_over_a_first_goal_and_gives_it_back() {
+    let mut h = Harness::at_card(110, 40);
+    *h.sent.roster.borrow_mut() = Some(roster());
+    h.tui.refresh();
+    h.sent();
+    let before = h.screen();
+    assert!(before.contains("This is what I understood"), "{before}");
+    h.keys("/models");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Which one gets a model?"), "{s}");
+    assert!(!s.contains("This is what I understood"), "{s}");
+    // its keys are its own: nothing is picked on the card behind it
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Esc);
+    assert_eq!(h.screen(), before);
+    assert!(h.sent().is_empty());
+    assert_eq!(h.first().stage, Stage::Card);
 }

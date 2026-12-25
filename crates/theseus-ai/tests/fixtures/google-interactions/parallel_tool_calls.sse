@@ -1,0 +1,24 @@
+event: step.start
+data: {"event_type":"step.start","index":0,"step":{"type":"function_call","id":"fc_a","name":"run","arguments":{}}}
+
+event: step.start
+data: {"event_type":"step.start","index":1,"step":{"type":"function_call","id":"fc_b","name":"run","arguments":{}}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":"{\"code\":\"1\"}"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"{\"code\":\"2\"}"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":0}
+
+event: step.stop
+data: {"event_type":"step.stop","index":1}
+
+event: interaction.completed
+data: {"event_type":"interaction.completed","interaction":{"id":"int_1","status":"requires_action","usage":{"total_tokens":17,"total_input_tokens":12,"total_cached_tokens":4,"total_output_tokens":3,"total_thought_tokens":2}}}
+
+event: done
+data: [DONE]
+
