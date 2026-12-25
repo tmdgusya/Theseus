@@ -7,6 +7,7 @@
 //! the ledger after a crash. What makes it a conversation is its history, the transcripts of the
 //! replies before it, and its brief, which says what changed since then.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -640,17 +641,23 @@ pub(crate) fn history(
     own: &[Attachment],
 ) -> Result<(Vec<Value>, usize, Vec<Shown>), Failure> {
     let mut exchanges = Vec::new();
+    // asked for once: this is read before every answer, however long the talk is
+    let last = ledger.last_attempts(message.conversation).map_err(fail)?;
+    let mut sent: BTreeMap<MessageId, Vec<Attachment>> = BTreeMap::new();
+    for p in ledger.attachments_in(message.conversation).map_err(fail)? {
+        sent.entry(p.message).or_default().push(p);
+    }
     for m in ledger.talk(message.conversation).map_err(fail)? {
         if m.id >= message.id {
             break;
         }
         if let Some(first) = m.reply {
-            let mut messages = bodies(ledger, ledger.last_attempt(first).map_err(fail)?)?;
+            let mut messages = bodies(ledger, last.get(&first).copied().unwrap_or(first))?;
             if let Some(asked) = messages.first_mut() {
                 without_the_ship(asked);
             }
             let size = serde_json::to_string(&messages).map_err(fail)?.len();
-            exchanges.push((size, messages, ledger.attachments(m.id).map_err(fail)?));
+            exchanges.push((size, messages, sent.remove(&m.id).unwrap_or_default()));
         }
     }
     let sizes: Vec<_> = exchanges.iter().map(|(n, ..)| *n).collect();
@@ -1176,12 +1183,15 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         }
     }
     // Standing Tasks, a conversation or the one dreams run under, are not work.
+    let works = |t: &Task| -> Result<bool, Failure> {
+        let last = ledger.last_run_of(t.id).map_err(fail)?;
+        let dreams = last.is_some_and(|r| r.origin == Origin::Dream);
+        Ok(!dreams && !ledger.is_conversation(t.id).map_err(fail)?)
+    };
     let work = |status| -> Result<Vec<Task>, Failure> {
         let mut tasks = Vec::new();
         for t in ledger.tasks(status).map_err(fail)? {
-            let last = ledger.last_run_of(t.id).map_err(fail)?;
-            let dreams = last.is_some_and(|r| r.origin == Origin::Dream);
-            if !dreams && !ledger.is_conversation(t.id).map_err(fail)? {
+            if works(&t)? {
                 tasks.push(t);
             }
         }
@@ -1260,11 +1270,19 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         TaskStatus::Blocked,
         TaskStatus::Failed,
     ] {
-        ended.extend(work(status)?);
+        ended.extend(ledger.tasks(status).map_err(fail)?);
     }
     ended.sort_by_key(|t| std::cmp::Reverse(t.id));
-    for t in ended.iter().take(4) {
-        out.push(short(&outcome(ledger, t, t.status.as_str())?, 300));
+    // of all that ever ended only the last few are looked into
+    let mut told = 0;
+    for t in &ended {
+        if told == 4 {
+            break;
+        }
+        if works(t)? {
+            out.push(short(&outcome(ledger, t, t.status.as_str())?, 300));
+            told += 1;
+        }
     }
     out.extend(before(ledger, message)?);
     let book = ledger.logbook(None).map_err(fail)?;
@@ -1388,6 +1406,52 @@ mod tests {
         let note = "your last answer did not finish: the sovereign stopped it, \
                     after they had read: \"Pears are sw\"";
         assert!(brief.contains(note), "{brief}");
+    }
+
+    /// This is read before every answer. Counted in what SQLite does, so that it holds on a busy
+    /// machine too.
+    #[test]
+    fn what_was_said_is_read_as_quickly_in_a_long_talk() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let each = |messages: usize| {
+            let dir = tempfile::tempdir().unwrap();
+            let ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+            let talk = ledger.open_conversation(CONVERSATION, "world.md").unwrap();
+            let new = NewRun {
+                task: talk,
+                origin: Origin::Waking,
+                role: VOICE.into(),
+                model: "deep".into(),
+                plank_set: PlankSet::default(),
+                world: None,
+            };
+            for n in 0..messages {
+                let said = ledger.say(talk, &format!("Pear {n}?"), None).unwrap();
+                let run = ledger.create_reply(said, &new, &Attempt::default());
+                let run = run.unwrap();
+                let body =
+                    json!({ "role": "user", "content": [{ "type": "text", "text": "Pear?" }] });
+                let end = json!({ "reason": "stop", "turns": 1 });
+                let entries = [(EntryKind::Message, body), (EntryKind::End, end)];
+                ledger.append_session(run, &entries).unwrap();
+            }
+            let last = ledger.say(talk, "And now?", None).unwrap();
+            let last = ledger.message(last).unwrap();
+            let steps = Arc::new(AtomicUsize::new(0));
+            let count = steps.clone();
+            let note = move || {
+                count.fetch_add(1, Relaxed);
+                false
+            };
+            ledger.reading().progress_handler(10, Some(note));
+            let (before, cut, _) = history(&ledger, &last, &[]).unwrap();
+            assert_eq!((before.len(), cut), (messages, 0));
+            steps.load(Relaxed) * 10 / messages
+        };
+        let (short, long) = (each(20), each(200));
+        assert!(long < short * 2, "{short} steps a message, then {long}");
     }
 
     #[test]

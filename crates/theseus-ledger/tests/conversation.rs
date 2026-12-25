@@ -994,6 +994,8 @@ fn a_retry_answers_the_message_its_first_run_took_up() {
     let second = l.create_run_with(&run(ship.talk), &retry).unwrap();
     assert_eq!(l.message_of(second).unwrap().unwrap().id, said);
     assert_eq!(l.last_attempt(first).unwrap(), second);
+    let all = l.last_attempts(l.message_of(first).unwrap().unwrap().conversation);
+    assert_eq!(all.unwrap().get(&first), Some(&second));
     assert_eq!(l.waiting_message(ship.talk).unwrap(), None);
 }
 

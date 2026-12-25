@@ -33,6 +33,7 @@ use crate::ground::Ground;
 use crate::look::{Aside as LooksAside, Eyes, LEDGER, Look as Seen, Print, fingerprint, load};
 use crate::model::{self, Item, WatchGroup, WorldRow};
 use crate::opener::Opener;
+use crate::pages::{PAGES, Pages};
 use crate::pictures::{Look, Pictures};
 use crate::proposals::{Pick, ProposalSel};
 use crate::questions::Held;
@@ -544,6 +545,11 @@ pub struct Tui {
     pub(crate) sheets: Sheets,
     /// The pieces of work among the open pages.
     pub(crate) sessions: BTreeMap<TaskId, Session>,
+    /// Who reads what they show; `None`: this thread.
+    pub(crate) pages: Option<Pages>,
+    /// Until then the screen stays as it was: a command is about to open a page, and the talk
+    /// that lies between would only flash.
+    pub(crate) still: Option<Instant>,
     /// What each piece of work is at now, and since when.
     pub(crate) doing: BTreeMap<TaskId, (String, i64)>,
 
@@ -685,6 +691,8 @@ impl Tui {
             git: Git::new(opts.world.clone()),
             sheets: Sheets::default(),
             sessions: BTreeMap::new(),
+            pages: None,
+            still: None,
             doing: BTreeMap::new(),
             world_root: opts.world,
             bundle,
@@ -947,7 +955,16 @@ impl Tui {
     /// Whether the screen needs drawing: something changed, something moves, or the clock moved
     /// something on. At rest nothing is drawn.
     pub fn needs_draw(&self) -> bool {
+        if self.stands_still().is_some() {
+            return false;
+        }
         self.dirty || self.flows() || self.steps() != self.drawn_steps
+    }
+
+    /// For how long the screen stays as it was.
+    fn stands_still(&self) -> Option<Duration> {
+        let left = self.still?.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
     }
 
     /// The next frame is drawn whatever happens (the terminal was resized).
@@ -997,6 +1014,7 @@ impl Tui {
             return Duration::ZERO;
         }
         let mut wait = self.pictures.due().unwrap_or(self.poll).min(self.poll);
+        wait = wait.min(self.stands_still().unwrap_or(wait));
         let mut step = |since: Instant, every: Duration| {
             let over = (since.elapsed().as_micros() % every.as_micros()) as u64;
             wait = wait.min(every.saturating_sub(Duration::from_micros(over)));
@@ -1021,6 +1039,7 @@ impl Tui {
             world,
             self.reader.path(),
         );
+        self.pages = Some(Pages::new(self.reader.path(), told.clone())?);
         self.looks = Looks::Aside(LooksAside::new(eyes, told)?);
         Ok(())
     }
@@ -1106,6 +1125,13 @@ impl Tui {
             }
         }
         self.flow();
+    }
+
+    /// How much of the answer that is being given is on screen, if its end is in view.
+    pub(crate) fn says(&self) -> usize {
+        let in_view = self.view == View::Chat && self.chat.top.is_none();
+        let said = self.speaking.as_ref().filter(|_| in_view);
+        said.map_or(0, |s| s.text.len())
     }
 
     /// Shows as much of what was heard as is due by now.
@@ -1221,7 +1247,14 @@ impl Tui {
                 self.bridge.hears(*round);
                 self.outside(Tui::hear_engine);
             }
+            Woke::Page(read) => self.outside(read),
             Woke::Died(LEDGER) => self.blind(),
+            Woke::Died(PAGES) => {
+                // from now on they are read here, which is slower and no worse
+                self.pages = None;
+                self.sessions.values_mut().for_each(Session::forget);
+                self.read_on();
+            }
             Woke::Died(ENGINE) => {
                 self.bridge.broke();
                 self.hear(Err(BROKE.into()));
@@ -1287,7 +1320,6 @@ impl Tui {
             }
         } else if seen.wrote && !self.sessions.is_empty() {
             self.read_on();
-            self.dirty = true;
         }
         self.weigh_rules(seen.rules);
         if self.ending.is_some_and(|look| look <= self.came) {
@@ -2362,7 +2394,14 @@ impl Tui {
         let from = self.view;
         self.chat.top = None;
         self.go(View::Chat);
+        // whoever waits longer than this sees that something goes on
+        const MOST: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 150 });
+        let verb = text.split(' ').next().unwrap_or_default();
+        let opens = ["/changes", "/history", "/proposals", "/read", "/why"].contains(&verb);
+        let passes = command && opens && from != View::Chat;
+        self.still = passes.then(|| Instant::now() + MOST);
         let reply = self.converse(text, from);
+        self.still = None;
         let went = home && !(command && reply == Ok(String::new()));
         self.cast_off = (went && self.motion).then(Instant::now);
         reply

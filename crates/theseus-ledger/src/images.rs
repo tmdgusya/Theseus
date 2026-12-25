@@ -283,6 +283,12 @@ impl Ledger {
         pictures_of(&self.conn, message)
     }
 
+    /// The pictures that went with the messages of `conversation`, oldest first.
+    pub fn attachments_in(&self, conversation: TaskId) -> Result<Vec<Attachment>> {
+        let said = "a.message IN (SELECT id FROM talk WHERE conversation = ?1)";
+        read(&self.conn, said, [conversation.0])
+    }
+
     pub fn attachment(&self, id: AttachmentId) -> Result<Attachment> {
         read(&self.conn, "a.id = ?1", [id.0])?
             .pop()

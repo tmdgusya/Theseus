@@ -72,7 +72,7 @@ The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or g
 
 ## How smooth the bridge is
 
-One thread of the bridge takes in what comes and draws, and waits for nothing else. Keys, the ledger, the engine and the writing of frames have a thread each (`crates/theseus-tui/src/`: `keys.rs`, `look.rs`, `engine.rs`, `screen.rs`), and all of them wake the loop in `lib.rs`. A key that needs the engine is waited for where it was pressed, while the screen goes on and later keys keep their order (`stage.rs`). A key counts for the screen it was pressed on (`aim.rs`).
+One thread of the bridge takes in what comes and draws, and waits for nothing else. Keys, the ledger, what a page shows, the engine and the writing of frames have a thread each (`crates/theseus-tui/src/`: `keys.rs`, `look.rs`, `pages.rs`, `engine.rs`, `screen.rs`), and all of them wake the loop in `lib.rs`. A key that needs the engine, or opens a page of work, is waited for where it was pressed, while the screen goes on and later keys keep their order (`stage.rs`). A key counts for the screen it was pressed on (`aim.rs`).
 
 `examples/smooth.rs` measures it. It plays the real binary in a terminal of its own, on a project, a talk and a ledger made up for it, with a model that it serves itself:
 
@@ -82,9 +82,13 @@ cargo run --release -p theseus-tui --example smooth -- target/release/theseus   
 cargo run --release -p theseus-tui --example smooth -- target/release/theseus talk-3000 crews-typing --size 240x70 --secs 5
 ```
 
-For each situation it prints the time from a key to the frame that shows it, the whole turn of the drawing thread and what of it went into reading, laying out, comparing and writing, how far frames lie apart, their size, and the CPU used. Say the load with the numbers, and compare two binaries one right after the other. `--room <folder>` puts the ledger on a disk of your choice, and `--slow <bytes>` plays a terminal that takes only so many bytes a second.
+For each situation it prints the time from a key to the frame that shows it, the whole turn of the drawing thread and what of it went into reading, laying out, comparing and writing, how far frames lie apart, their size, and the CPU used.
 
-What to hold, in a release build at 120x40 with 3,000 messages: a whole turn 4 ms at most in 99 of 100, a key on screen within 8 ms, and nothing drawn at rest. The tests count work and not time, so that they hold on a busy computer: a frame of a long talk may be no more work than one of a short talk, and a look at the ledger may cost only so many steps of SQLite for each message (`table.rs`).
+While an answer is given, frames a second say little: a model sends some 20 to 60 pieces a second, and a frame that shows nothing new is not drawn. There it prints what a reader sees: the time between two steps of the text ("words apart"), how much each brings ("words a step"), how long after the model sent it a word is on screen ("words behind"), and how long after `Enter` the model was asked. `voice.rs` lets the pieces flow in at one steady speed, so a word waits up to a tenth of a second for the text not to stop.
+
+Say the load with the numbers, and compare two binaries one right after the other. `--room <folder>` puts the ledger on a disk of your choice, and `--slow <bytes>` plays a terminal that takes only so many bytes a second.
+
+What to hold, in a release build at 120x40 with 3,000 messages: a whole turn 4 ms at most in 99 of 100, a key on screen within 8 ms, and nothing drawn at rest. While an answer flows: its steps at most 25 ms apart in 99 of 100, no word more than 120 ms behind the model, and the keys as quick as ever, whatever the length of the answer (`streaming-long` has 200 KB of it) and however many crews write. The tests count work and not time, so that they hold on a busy computer: a frame of a long talk may be no more work than one of a short talk, a step of a long answer no more than one of a short answer (`ui/md.rs`), and a look at the ledger may cost only so many steps of SQLite for each message (`table.rs`).
 
 `THESEUS_FRAMES=<file>` has any bridge write what each turn took; `meter.rs` says what the columns are.
 

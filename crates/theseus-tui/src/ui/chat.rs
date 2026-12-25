@@ -249,7 +249,7 @@ const LONG: usize = 4096;
 /// The rows of the texts of the last frame, so that a key does not lay them all out again. They
 /// are found by a hash of their ends, so that a long text is not read through to look for it.
 #[derive(Default)]
-pub(crate) struct Wrapped(HashMap<u64, Vec<Kept>>);
+pub(crate) struct Wrapped(HashMap<u64, Vec<Kept>>, md::Growing);
 
 struct Kept {
     text: String,
@@ -262,7 +262,7 @@ struct Kept {
 enum Rows {
     Plain(Rc<Vec<String>>),
     /// With all the styles it was drawn in, so that another palette or colour depth is another.
-    Md([Style; 3], Rc<Vec<md::Row>>),
+    Md([Style; 3], md::Pieces),
 }
 
 impl Wrapped {
@@ -304,8 +304,11 @@ impl Wrapped {
     }
 
     /// `text` laid out as Markdown, plain words in `base`.
-    fn md(&mut self, text: &str, base: Style, w: usize, s: Sty) -> Rc<Vec<md::Row>> {
-        let look = [base, s.dim, Style::new().bg(s.surface)];
+    fn md(&mut self, text: &str, base: Style, w: usize, s: Sty) -> md::Pieces {
+        let look = md::looks(base, s);
+        // an answer that was given just now is laid out but for its end
+        let given = self.1.goes_on(text, base, w, s);
+        let given = given.then(|| self.1.lay(text, base, w, s));
         let (kept, same) = self.kept(text, w);
         for k in kept.iter_mut() {
             if let Rows::Md(drawn, rows) = &k.rows
@@ -316,7 +319,7 @@ impl Wrapped {
                 return rows.clone();
             }
         }
-        let rows = Rc::new(md::rows(text, base, w, s));
+        let rows = given.unwrap_or_else(|| Rc::new(vec![Rc::new(md::rows(text, base, w, s))]));
         kept.push(Kept {
             text: text.to_owned(),
             w,
@@ -324,6 +327,11 @@ impl Wrapped {
             used: true,
         });
         rows
+    }
+
+    /// The same for a text that is being written.
+    fn grows(&mut self, text: &str, base: Style, w: usize, s: Sty) -> md::Pieces {
+        self.1.lay(text, base, w, s)
     }
 
     /// Lets go of what the last frame did not show.
@@ -437,14 +445,41 @@ impl Tui {
         w: usize,
         s: Sty,
     ) {
-        let rows = self.wrapped.borrow_mut().md(text, base, w, s);
+        let pieces = self.wrapped.borrow_mut().md(text, base, w, s);
+        self.laid_out(out, knot, &pieces, w, s);
+    }
+
+    /// [`Tui::written`], for what is being written.
+    pub(super) fn being_written(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        text: &str,
+        base: Style,
+        w: usize,
+        s: Sty,
+    ) {
+        let pieces = self.wrapped.borrow_mut().grows(text, base, w, s);
+        self.laid_out(out, knot, &pieces, w, s);
+    }
+
+    fn laid_out(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        pieces: &md::Pieces,
+        w: usize,
+        s: Sty,
+    ) {
         let from = out.len();
-        for (i, row) in rows.iter().enumerate() {
-            match row {
-                md::Row::Text(..) => {
-                    out.push(Said::of(span("│", s.dim), Words::Md(rows.clone(), i)));
+        for rows in pieces.iter() {
+            for (i, row) in rows.iter().enumerate() {
+                match row {
+                    md::Row::Text(..) => {
+                        out.push(Said::of(span("│", s.dim), Words::Md(rows.clone(), i)));
+                    }
+                    md::Row::Picture { lead, src, alt } => self.picture(out, lead, src, alt, w, s),
                 }
-                md::Row::Picture { lead, src, alt } => self.picture(out, lead, src, alt, w, s),
             }
         }
         if let Some(first) = out.get_mut(from) {
@@ -1062,7 +1097,7 @@ impl Tui {
                                 _ => heard,
                             };
                             if !text.is_empty() {
-                                self.written(&mut out, span("│", s.dim), text, s.base, w, s);
+                                self.being_written(&mut out, span("│", s.dim), text, s.base, w, s);
                             }
                             let doing = if self.hushed {
                                 "stopping…"
