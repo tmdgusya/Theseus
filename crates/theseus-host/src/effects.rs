@@ -694,7 +694,7 @@ pub fn canon_why(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> 
 }
 
 /// Parses the `Change` a script passes to `canon.propose`.
-pub(crate) fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
+fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
     let v = v.ok_or_else(|| type_error("canon.propose(change) needs a change"))?;
     Change::from_fields(|name| v.get(name).and_then(Value::as_str)).map_err(type_error)
 }

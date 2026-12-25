@@ -292,7 +292,7 @@ interface ThreadPath { start: ConceptId; hops: { rel: string; to: ConceptId; typ
 interface Task { id: TaskId; title: string; brief: { said: string[]; added: string[]; planned: string[] }; serves: ConceptId; status: string; parent: TaskId | null; role: string | null; after: TaskId[]; run: string; why: ThreadPath | null }
 // What a Task is offered with: all that its crew hears besides the title. `said`: copied word for word from the person's messages in this talk, one condition each. `added`: what you add. A part of your own Task has the brief of the whole already: give it only `added`.
 interface Brief { said?: string[]; added?: string[] }
-// A proposal; nothing is written to the Canon until it is inscribed. Philosophy and Vision changes wait for the sovereign.
+// A proposal changes nothing by itself. It is what the sovereign is asked: they read it and pick, once, so do not ask about it as well, and do not wait for it. Report that you proposed it, never that it is changed.
 type Change = { op: \"create\" | \"update\"; id: ConceptId; text: string } | { op: \"deprecate\"; id: ConceptId; supersededBy: ConceptId };
 interface Edit { old: string; new: string }
 interface ShResult { code: number | null; stdout: string; stderr: string; timedOut: boolean }

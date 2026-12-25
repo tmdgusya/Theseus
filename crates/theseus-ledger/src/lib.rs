@@ -41,7 +41,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -56,6 +56,7 @@ const MIGRATIONS: [&str; 14] = [
     include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
     include_str!("schema_v14.sql"),
+    include_str!("schema_v15.sql"),
 ];
 
 #[derive(Debug)]
@@ -447,27 +448,27 @@ impl Ledger {
             [p.execution.0],
         )?;
         expect_one(n, || format!("{} is not parked", p.execution))?;
-        // Logbook.tla CaptainLogged: the decision reaches the logbook in the same transaction,
-        // signed by the captain. No other path writes a captain entry. Its dream mark comes from
-        // what it cites, as every entry's does.
-        let cites = [Ref::Petition(petition)];
-        let dream = self.origin_of(&cites[0])? == Some(Origin::Dream);
-        conn_tx.execute(
-            "INSERT INTO logbook (watch, kind, text, cites, signer, dream)
-             VALUES ('day', 'decision', ?1, ?2, ?3, ?4)",
-            params![
-                format!(
-                    "Captain's decision on {petition} ({:?}): {answer}",
-                    p.question
-                ),
-                serde_json::to_string(&cites)?,
-                CAPTAIN,
-                dream,
-            ],
-        )?;
+        let text = format!(
+            "Captain's decision on {petition} ({:?}): {answer}",
+            p.question
+        );
+        self.log_captain(&conn_tx, Ref::Petition(petition), &text)?;
         let answered = petition_by_id(&conn_tx, petition)?;
         conn_tx.commit()?;
         Ok(answered)
+    }
+
+    /// Logbook.tla `LogCaptain`: what the sovereign decided reaches the logbook in the transaction
+    /// that records it, signed by the captain. No other path writes a captain entry. Its dream mark
+    /// comes from what it cites, as every entry's does.
+    fn log_captain(&self, tx: &Transaction, decided: Ref, text: &str) -> Result<()> {
+        let dream = self.origin_of(&decided)? == Some(Origin::Dream);
+        tx.execute(
+            "INSERT INTO logbook (watch, kind, text, cites, signer, dream)
+             VALUES ('day', 'decision', ?1, ?2, ?3, ?4)",
+            params![text, serde_json::to_string(&[decided])?, CAPTAIN, dream],
+        )?;
+        Ok(())
     }
 
     /// Petitions still waiting for the sovereign, oldest first. One whose execution was stopped

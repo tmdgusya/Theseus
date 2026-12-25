@@ -78,6 +78,13 @@ impl Concept {
         const IDENTITY: [&str; 5] = ["Principle", "Charter", "Non-Goal", "Philosophy", "World"];
         self.is_vision() || IDENTITY.iter().any(|ty| self.is_type(ty))
     }
+
+    /// It says what the sovereign wants, and is true because they want it (Canon.tla `Wants`): their
+    /// approval verifies it. Everything else claims that something is so, which wanting cannot make
+    /// true.
+    pub fn is_wanted(&self) -> bool {
+        self.is_sovereign() || self.is_type("Goal")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

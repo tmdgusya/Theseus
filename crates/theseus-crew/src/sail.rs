@@ -15,8 +15,8 @@ use theseus_host::ledger::{
     Origin, PlankSet, Run, RunId, RunStatus, Spender, Status, TaskId, TaskStatus, Tokens,
 };
 use theseus_host::{
-    Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
-    elsewhere, host_api_hash, servable,
+    Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Yolo, elsewhere,
+    host_api_hash, servable,
 };
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, Meter, MeterError, RunCall,
@@ -685,23 +685,14 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     engine.planks = planks(setup, &role, &resolved, &rig);
     let cancel = setup.cancel.clone();
     engine.stopped = Box::new(move || cancel.is_cancelled());
-    let then: Box<dyn Policy> = match &canon {
-        Some(canon) => {
-            engine.canon = Some(canon.clone());
-            Box::new(Sovereign {
-                canon: canon.clone(),
-                then: Box::new(Yolo),
-            })
-        }
-        None => Box::new(Yolo),
-    };
+    engine.canon.clone_from(&canon);
     engine.policy = Box::new(CrewPolicy {
         roles: crew
             .names()
             .filter(|n| *n != VOICE)
             .map(str::to_owned)
             .collect(),
-        then,
+        then: Box::new(Yolo),
     });
     let observer = setup.observer.clone();
     engine.subscribe(move |event| {

@@ -23,6 +23,14 @@
 (* files left without a commit (Mend), and finds a commit the Ledger has   *)
 (* not heard of by the mark it carries, so no change is inscribed twice.   *)
 (*                                                                         *)
+(* One pick: what the sovereign wants (Philosophy, the World, a Goal) is   *)
+(* true because they want it, so their approval of it also verifies it, by *)
+(* a second commit (Vouch) before the Ledger is told. It vouches for what  *)
+(* they were shown and nothing else: content that a commit hook or another *)
+(* change made different stays draft (VerifiedAsShown). What is only       *)
+(* claimed to be so, such as an Observation, their approval lets in and    *)
+(* does not verify.                                                        *)
+(*                                                                         *)
 (* Here TLC checks three Proposals, by crew and Captain, each inscribed in *)
 (* one step (Steps = FALSE). CanonCrash.tla checks the steps and the       *)
 (* crashes between them, with two Proposals by any author, and the auditor *)
@@ -39,11 +47,13 @@ CONSTANTS Concepts,     \* concepts in the model
                         \* words (/goal), whose change the Captain approves: no author approves theirs
           Verifiers,    \* who approves and verifies: the auditor, the Captain, the sovereign
           Phil,         \* the Philosophy (identity layer) concepts among them
+          Wants,        \* the concepts that say what the sovereign wants, Phil among them
           Steps,        \* whether inscribing takes the steps below, or is one
           MaxProposals, \* bound on exploration
           MaxCrashes    \* bound on exploration
 
-ASSUME Phil \subseteq Concepts /\ Authors \subseteq {"crew", "captain", "human"}
+ASSUME Phil \subseteq Wants /\ Wants \subseteq Concepts
+ASSUME Authors \subseteq {"crew", "captain", "human"}
 ASSUME Verifiers \subseteq {"auditor", "captain", "human"}
 ASSUME Steps \in BOOLEAN
 
@@ -55,17 +65,19 @@ VARIABLES status,     \* [Concepts -> {"absent","draft","stable","deprecated"}]
           author,     \* author of the current content
           verifiedBy, \* verifiers valid for the current content
           rev,        \* content revision (incremented by each Inscribe)
+          reads,      \* [Concepts -> 0..MaxProposals]: the Proposal whose text, as it was shown to
+                      \* its approver, is the current content; 0: a commit hook changed it
           props,      \* [PIds -> Proposal]
           nextP,
           pen,        \* the Proposal being inscribed by whoever holds the lock; 0: nobody does
-          torn,       \* the Proposal whose files are written but not committed; 0: none
+          torn,       \* the Proposal for which files are written but not committed; 0: none
           git,        \* whether a git process is at work on that commit
           told,       \* [PIds -> {"none","applied","rejected"}] what the Ledger has of the inscription
           crashes
 
-canon == <<status, author, verifiedBy, rev>>
+canon == <<status, author, verifiedBy, rev, reads>>
 desk  == <<pen, torn, git, told, crashes>>
-vars  == <<status, author, verifiedBy, rev, props, nextP, pen, torn, git, told, crashes>>
+vars  == <<status, author, verifiedBy, rev, reads, props, nextP, pen, torn, git, told, crashes>>
 
 NoProp == [target |-> "none", op |-> "none", by |-> "none",
            state |-> "unused", approver |-> "none", base |-> <<0, {}>>]
@@ -88,6 +100,7 @@ Init ==
     /\ author = [c \in Concepts |-> "none"]
     /\ verifiedBy = [c \in Concepts |-> {}]
     /\ rev = [c \in Concepts |-> 0]
+    /\ reads = [c \in Concepts |-> 0]
     /\ props = [p \in PIds |-> NoProp]
     /\ nextP = 1
     /\ pen = 0 /\ torn = 0 /\ git = FALSE /\ crashes = 0
@@ -104,7 +117,8 @@ Propose(c, op, by) ==
     /\ nextP' = nextP + 1
     /\ UNCHANGED <<canon, desk>>
 
-\* Approval: Philosophy only by a human (via Petition); an author cannot approve their own proposal
+\* Approval, on the change as it reads: nothing asks the sovereign about it before. Philosophy only
+\* by a human; an author cannot approve their own proposal
 Approve(p, actor) ==
     /\ props[p].state = "open"
     /\ actor # props[p].by
@@ -138,10 +152,19 @@ Write(p) ==
     /\ torn' = p /\ git' = TRUE
     /\ UNCHANGED <<canon, props, nextP, pen, told, crashes>>
 
-\* What a commit does to the Canon and to its Proposal: the only thing that writes to Canon
-Commit(p) ==
+\* The sovereign's approval of p is to verify it too, and has not yet: they want it, somebody else
+\* wrote it, and it still reads as they were shown
+Due(p) == LET c == props[p].target IN
+    /\ props[p].state = "applied" /\ props[p].approver = "human"
+    /\ c \in Wants /\ props[p].op # "deprecate"
+    /\ status[c] \in {"draft", "stable"} /\ reads[c] = p /\ "human" \notin verifiedBy[c]
+
+\* What a commit does to the Canon and to its Proposal: the only thing that writes content. A commit
+\* hook may have changed the content on the way (asShown = FALSE)
+Commit(p, asShown) ==
     LET c == props[p].target
         op == props[p].op IN
+    /\ reads' = [reads EXCEPT ![c] = IF asShown THEN p ELSE 0]
     /\ status' = [status EXCEPT ![c] =
                      IF op = "deprecate" THEN "deprecated" ELSE "draft"]
     /\ author' = [author EXCEPT ![c] =
@@ -156,16 +179,38 @@ Commit(p) ==
 Inscribe(p) ==
     /\ torn = p /\ git
     /\ props[p].state = "approved"
-    /\ Commit(p)
+    /\ \E asShown \in BOOLEAN : Commit(p, asShown)
     /\ torn' = 0 /\ git' = FALSE
     /\ UNCHANGED <<nextP, pen, told, crashes>>
+
+\* The verification that goes with the sovereign's pick: its files, then its commit
+WriteVouch(p) ==
+    /\ pen = p /\ torn = 0 /\ Due(p)
+    /\ torn' = p /\ git' = TRUE
+    /\ UNCHANGED <<canon, props, nextP, pen, told, crashes>>
+
+Vouched(c) ==
+    /\ verifiedBy' = [verifiedBy EXCEPT ![c] = @ \cup {"human"}]
+    /\ status' = [status EXCEPT ![c] = "stable"]
+
+Vouch(p) ==
+    /\ torn = p /\ git /\ Due(p)
+    /\ Vouched(props[p].target)
+    /\ torn' = 0 /\ git' = FALSE
+    /\ UNCHANGED <<author, rev, reads, props, nextP, pen, told, crashes>>
 
 \* TakePen, Write, Inscribe and Record as one, for a model without crashes
 InscribeAtOnce(p) ==
     /\ props[p].state = "approved" /\ Fits(p)
-    /\ Commit(p)
+    /\ \E asShown \in BOOLEAN : Commit(p, asShown)
     /\ told' = [told EXCEPT ![p] = "applied"]
     /\ UNCHANGED <<nextP, pen, torn, git, crashes>>
+
+\* WriteVouch and Vouch as one
+VouchAtOnce(p) ==
+    /\ Due(p)
+    /\ Vouched(props[p].target)
+    /\ UNCHANGED <<author, rev, reads, props, nextP, desk>>
 
 \* Conflict: the recheck fails, and the Proposal ends there
 Refuse(p) ==
@@ -176,9 +221,10 @@ Refuse(p) ==
     /\ pen' = 0
     /\ UNCHANGED <<canon, nextP, torn, git, crashes>>
 
-\* The Ledger hears of the commit
+\* The Ledger hears of the commit, once nothing more is due on it: until then the Proposal is taken
+\* up again after a crash
 Record(p) ==
-    /\ pen = p /\ props[p].state = "applied"
+    /\ pen = p /\ props[p].state = "applied" /\ torn = 0 /\ ~Due(p)
     /\ told' = [told EXCEPT ![p] = "applied"]
     /\ pen' = 0
     /\ UNCHANGED <<canon, props, nextP, torn, git, crashes>>
@@ -200,8 +246,9 @@ Abandon ==
     /\ UNCHANGED <<canon, props, nextP, pen, torn, told, crashes>>
 
 \* Independent verification: an author cannot verify their own content, and only committed content
-\* can be verified
+\* can be verified. The sovereign verifies by a pick alone (Vouch).
 Verify(c, actor) ==
+    /\ actor # "human"
     /\ torn # 0 => props[torn].target # c
     /\ status[c] \in {"draft", "stable"}
     /\ actor # author[c]
@@ -211,18 +258,19 @@ Verify(c, actor) ==
          /\ status' = [status EXCEPT ![c] =
                 IF (c \in Phil /\ "human" \in vs) \/ (c \notin Phil /\ vs # {})
                   THEN "stable" ELSE @]
-    /\ UNCHANGED <<author, rev, props, nextP, desk>>
+    /\ UNCHANGED <<author, rev, reads, props, nextP, desk>>
 
 Decide == \E p \in PIds : \/ \E a \in Verifiers : Approve(p, a)
                           \/ Reject(p)
 Apply  == IF Steps
           THEN Abandon \/ \E p \in PIds :
-                   TakePen(p) \/ Write(p) \/ Inscribe(p) \/ Refuse(p) \/ Record(p)
-          ELSE \E p \in PIds : InscribeAtOnce(p) \/ Refuse(p)
+                   \/ TakePen(p) \/ Write(p) \/ Inscribe(p) \/ WriteVouch(p) \/ Vouch(p)
+                   \/ Refuse(p) \/ Record(p)
+          ELSE \E p \in PIds : InscribeAtOnce(p) \/ VouchAtOnce(p) \/ Refuse(p)
 
 Done == /\ nextP = MaxProposals + 1
         /\ \A p \in PIds : props[p].state \in {"applied", "rejected"}
-        /\ \A p \in PIds : props[p].state = "applied" => told[p] = "applied"
+        /\ \A p \in PIds : props[p].state = "applied" => told[p] = "applied" /\ ~Due(p)
         /\ UNCHANGED vars
 
 Next ==
@@ -240,7 +288,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Decide) /\ WF_vars(Apply)
 
 TypeOK ==
     /\ status \in [Concepts -> {"absent", "draft", "stable", "deprecated"}]
-    /\ \A c \in Concepts : verifiedBy[c] \subseteq Verifiers
+    /\ \A c \in Concepts : verifiedBy[c] \subseteq Verifiers /\ reads[c] \in {0} \cup PIds
 
 \* Article 4: stable has a currently valid verification by someone other than the author
 StableIsIndependentlyVerified ==
@@ -257,6 +305,19 @@ HumanApprovesPhilosophy ==
     \A p \in PIds : (props[p].target \in Phil /\ props[p].state \in {"approved", "applied"})
                        => props[p].approver = "human"
 
+\* Article 1: what carries the sovereign's name is what they were shown when they approved it, made
+\* by somebody else, and something they can want into being
+VerifiedAsShown ==
+    \A c \in Concepts : "human" \in verifiedBy[c] =>
+        /\ c \in Wants
+        /\ status[c] = "stable" => \E p \in PIds :
+               /\ reads[c] = p /\ props[p].target = c /\ props[p].state = "applied"
+               /\ props[p].approver = "human" /\ props[p].by # "human"
+
+\* One pick is enough: when the Ledger says that it is done, nothing is left to ask about
+PickedOnce ==
+    Steps => \A p \in PIds : told[p] = "applied" => ~Due(p)
+
 \* No self-approval
 NoSelfApproval ==
     \A p \in PIds : props[p].approver # "none" => props[p].approver # props[p].by
@@ -269,13 +330,13 @@ InscribedOnce ==
 
 \* Files are only ever written for a change that still fits, so finishing their commit is safe
 TornFits == /\ git => torn # 0
-            /\ torn # 0 => props[torn].state = "approved" /\ Fits(torn)
+            /\ torn # 0 => (props[torn].state = "approved" /\ Fits(torn)) \/ Due(torn)
 
 \* Article 5: the Ledger says of an inscription only what happened
 ToldTruly == \A p \in PIds : told[p] # "none" => props[p].state = told[p]
 
 Invariants == TypeOK /\ StableIsIndependentlyVerified /\ SovereignPhilosophy
-              /\ HumanApprovesPhilosophy /\ NoSelfApproval
+              /\ HumanApprovesPhilosophy /\ NoSelfApproval /\ VerifiedAsShown /\ PickedOnce
               /\ InscribedOnce /\ TornFits /\ ToldTruly
 
 \* Article 3: no deletion
@@ -307,6 +368,9 @@ DecidedOnce ==
 \* Every approval ends in the Ledger, as inscribed or as refused
 EveryApprovalTold ==
     \A p \in PIds : (props[p].state = "approved") ~> (told[p] # "none")
+
+\* Every pick on what the sovereign wants verifies it, unless it was made different first
+EveryPickVouched == \A p \in PIds : Due(p) ~> ~Due(p)
 
 \* Every Proposal is eventually resolved (applied or rejected)
 EveryProposalResolved ==

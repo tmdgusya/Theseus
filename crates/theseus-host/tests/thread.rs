@@ -1,5 +1,5 @@
 //! The host API that ties an execution to its purpose: `canon.*`, `thread.*`, log placeholders,
-//! `log/N` citations, and the sovereign gate on Philosophy and Vision proposals.
+//! `log/N` citations, and proposals to change Philosophy.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -7,9 +7,9 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    ExecutionId, Ledger, NewRun, NewTask, Origin, PlankSet, Ref, RunId, TaskStatus,
+    ExecutionId, Ledger, NewRun, NewTask, Origin, PlankSet, ProposalId, Ref, RunId, TaskStatus,
 };
-use theseus_host::{Completion, Engine, Launch, RunOutcome, Sovereign, Yolo};
+use theseus_host::{Completion, Engine, Launch, RunOutcome};
 
 fn write(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
@@ -334,14 +334,11 @@ fn log_placeholders_are_filled_from_cited_records_and_log_entries_are_citable() 
     );
 }
 
+/// The change is the question (charter article 1): the script goes on, and nothing is asked twice.
 #[test]
-fn a_proposal_touching_philosophy_waits_for_the_sovereign() {
+fn a_proposal_touching_philosophy_is_asked_about_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = engine(dir.path(), true);
-    e.policy = Box::new(Sovereign {
-        canon: e.canon.clone().unwrap(),
-        then: Box::new(Yolo),
-    });
     let code = r#"
         const note = await canon.propose({ op: "create", id: "notes/new.md", text: "---\ntype: Note\ntitle: New\nstatus: draft\n---\n\nNew.\n" }, "a note");
         const principle = await canon.propose({ op: "update", id: "philosophy/principle.md", text: "---\ntype: Principle\ntitle: Be tidier\nstatus: draft\n---\n\nTidier.\n" }, "sharpen it");
@@ -350,18 +347,11 @@ fn a_proposal_touching_philosophy_waits_for_the_sovereign() {
         return [note, principle, bad];
     "#;
     let id = e.start(launch(code)).unwrap();
-    let RunOutcome::Parked { petition, question } = e.run(id).unwrap() else {
-        panic!("a Philosophy proposal parks");
-    };
-    assert!(question.contains("philosophy/principle.md"), "{question}");
-    e.answer(petition, "approve").unwrap();
     assert_eq!(
         returned(e.run(id).unwrap()),
         json!(["proposal/1", "proposal/2", "Rejected"])
     );
-    // The sovereign's decision is in the logbook, signed by the captain.
-    let book = e.ledger.logbook(None).unwrap();
-    assert_eq!(book.len(), 1);
-    assert_eq!(book[0].signer, "captain");
-    assert_eq!(book[0].cites, vec![Ref::Petition(petition)]);
+    assert!(e.ledger.open_petitions().unwrap().is_empty());
+    let principle = e.ledger.proposal(ProposalId(2)).unwrap();
+    assert!(principle.sovereign && principle.waits());
 }

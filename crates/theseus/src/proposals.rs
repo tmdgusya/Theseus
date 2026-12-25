@@ -5,9 +5,12 @@
 //! commit them, then record the commit. Whoever takes the pen after a crash puts back files that
 //! never got their commit, and finds a commit the ledger has not heard of by the mark it carries.
 //!
-//! What was decided goes into the logbook as a line of the [`OPERATOR`], citing the proposal. The
-//! Captain's own lines cite answered petitions and nothing else (Logbook.tla
-//! `CaptainNotForged`, and the trigger that keeps it), so this is not one.
+//! The sovereign's pick is the only thing asked of them about a change. If the change says what they
+//! want, it also verifies the page, with a second commit before the proposal ends in the ledger, so
+//! a crash between the two is taken up like any other (`Vouch`).
+//!
+//! The ledger writes the decision into the logbook with the captain's signature. What became of an
+//! approved change is a line of the [`OPERATOR`], citing the proposal.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -17,11 +20,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use theseus_host::canon::{
     self, Approver, Author, Bundle, Canon, Change, ConceptId, Error as CanonError, Kept,
-    ProposalState,
+    ProposalState, Verifier,
 };
 use theseus_host::ledger::{
-    ALTERED, Base, Decider, Execution, Hold, Inscription, Ledger, Origin, Proposal, ProposalAuthor,
-    ProposalId, Verdict, content_hash, held, read_older, revealed, waiting,
+    ALTERED, Base, CAPTAIN, Decider, Execution, Hold, Inscription, Ledger, Origin, Proposal,
+    ProposalAuthor, ProposalId, Verdict, content_hash, held, read_older, revealed, waiting,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_tui::Reply;
@@ -32,6 +35,8 @@ use crate::{Shared, lock};
 
 /// [`Scribe::patience`] of a command that somebody waits for at a prompt.
 pub const PATIENCE: Duration = Duration::from_secs(3);
+/// The name the sovereign verifies under, as in [`theseus_genesis`].
+const OWNER: &str = "owner";
 /// How the script that proposes a goal begins.
 const GOAL: &str = "// The sovereign set this goal.";
 /// Longest name of a goal's file, in characters.
@@ -204,18 +209,12 @@ impl Scribe<'_> {
     }
 
     /// Carries out what was decided: an approved change is written into the World, and the logbook
-    /// is told. This takes as long as the hooks of the World's git do.
+    /// is told how that went. This takes as long as the hooks of the World's git do.
     pub fn end(&self, decided: Decided) -> Reply {
-        let mut engine = self.engine()?;
-        let id = decided.id;
         if decided.verdict == Verdict::Approved {
-            return self.carry_out(&mut engine, id);
+            return self.carry_out(&mut self.engine()?, decided.id);
         }
-        // for the logbook line alone; without a git repository there is no pen to take
-        let canon = Canon::open(self.world).ok();
-        let _pen = canon.and_then(|c| c.pen(self.patience).ok());
-        let told = self.tell(&mut engine, id);
-        said(Ok(decided.stands()), told)
+        Ok(decided.stands())
     }
 
     /// Takes up what an earlier process left between a decision and its end. Says how each went.
@@ -421,8 +420,31 @@ impl Scribe<'_> {
             _ => {}
         }
         let decision = p.decision.as_ref().ok_or("it is not decided")?;
-        let record = |commit: String| {
+        let begin = |files: &[(ConceptId, String)]| {
+            let files = files
+                .iter()
+                .map(|(file, text)| (file.to_string(), content_hash(text.as_bytes())))
+                .collect();
+            ledger
+                .record_inscription(id, &Inscription::Begun(files))
+                .map_err(|e| Stop::Ledger(e.to_string()))
+        };
+        // the change is in git: what else is due on it, then the record
+        let record = |canon: &mut Canon, commit: String| {
             self.emit("Inscribe", id);
+            match self.vouch(canon, &p, |files| {
+                begin(files)?;
+                self.emit("WriteVouch", id);
+                Ok(())
+            }) {
+                Ok(()) => {}
+                Err(Stop::Ledger(e)) => return Err(e),
+                Err(Stop::Canon(e)) => {
+                    return Ok(End::Failed(format!(
+                        "it is written there as a draft, and could not be marked as decided by you: {e}"
+                    )));
+                }
+            }
             let applied = Inscription::Applied {
                 commit: commit.clone(),
             };
@@ -431,7 +453,7 @@ impl Scribe<'_> {
             Ok(End::Applied(commit))
         };
         match canon.inscribed(&decision.mark) {
-            Ok(Some(commit)) => return record(commit),
+            Ok(Some(commit)) => return record(canon, commit),
             Ok(None) => {}
             Err(e) => return Ok(End::Failed(e.to_string())),
         }
@@ -460,24 +482,18 @@ impl Scribe<'_> {
             for (file, _) in files {
                 tree.require_clean(file)?;
             }
-            let files = files
-                .iter()
-                .map(|(file, text)| (file.to_string(), content_hash(text.as_bytes())))
-                .collect();
-            ledger
-                .record_inscription(id, &Inscription::Begun(files))
-                .map_err(|e| Stop::Ledger(e.to_string()))?;
+            begin(files)?;
             self.emit("Write", id);
             Ok(())
         });
         let stopped = match written {
-            Ok(commit) => return record(commit),
+            Ok(commit) => return record(canon, commit),
             Err(Stop::Ledger(e)) => return Err(e),
             Err(Stop::Canon(e)) => e,
         };
         // a git that outlived a crash may have finished the commit just now
         if let Ok(Some(commit)) = canon.inscribed(&decision.mark) {
-            return record(commit);
+            return record(canon, commit);
         }
         let why = stopped.to_string();
         let refused = canon
@@ -492,6 +508,29 @@ impl Scribe<'_> {
         Ok(End::Refused(why))
     }
 
+    /// The sovereign approved `p` as it was shown to them; if it says what they want, that verifies
+    /// it too.
+    fn vouch(
+        &self,
+        canon: &mut Canon,
+        p: &Proposal,
+        begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), Stop>,
+    ) -> Result<(), Stop> {
+        let theirs = p.decision.as_ref().is_some_and(|d| d.by == Decider::Human);
+        let change = change(p).map_err(Stop::Ledger)?;
+        if !theirs || matches!(change, Change::Deprecate { .. }) {
+            return Ok(());
+        }
+        let owner = Verifier::Human(OWNER.into());
+        if canon
+            .vouch(change.target(), owner, &change.after(""), begin)?
+            .is_some()
+        {
+            self.emit("Vouch", p.id);
+        }
+        Ok(())
+    }
+
     // ── logbook ─────────────────────────────────────────────────────────────────
 
     /// The logbook has not heard where `p` stands.
@@ -499,7 +538,11 @@ impl Scribe<'_> {
         let Some(at) = p.settled_at() else {
             return Ok(false);
         };
-        let told = ledger.told_of(p.id, OPERATOR).map_err(text)?;
+        let mut told = ledger.told_of(p.id, OPERATOR).map_err(text)?;
+        if told.is_none() && !p.approved() {
+            // a rejection is all there is to tell, and the captain's own line has it
+            told = ledger.told_of(p.id, CAPTAIN).map_err(text)?;
+        }
         Ok(told.is_none_or(|told| told.as_str() < at))
     }
 
@@ -514,13 +557,12 @@ impl Scribe<'_> {
         else {
             return Ok(());
         };
-        let again = engine.ledger.told_of(id, OPERATOR).map_err(text)?.is_some();
         let what = format!("{id}, to {} {{{id}.target}}", p.op());
-        let head = match (decision.verdict, p.author, again) {
-            (_, _, true) => format!("Tried again: {what}"),
-            (Verdict::Rejected, ..) => format!("The sovereign rejected {what}"),
-            (_, ProposalAuthor::Human, _) => format!("The sovereign set a goal: {{{id}.target}}"),
-            _ => format!("The sovereign approved {what}"),
+        let head = match (decision.verdict, p.author) {
+            // from before the ledger wrote the captain's line itself
+            (Verdict::Rejected, _) => format!("The sovereign rejected {what}"),
+            (_, ProposalAuthor::Human) => format!("The goal the sovereign set, {{{id}.target}},"),
+            _ => format!("{what},"),
         };
         let tail = match (&p.inscription, &decision.reason) {
             (Some((Inscription::Applied { commit }, _)), _) => {
@@ -529,13 +571,13 @@ impl Scribe<'_> {
                 // braces would be read as a place to fill in
                 let but = but.map(|b| format!(" {}.", b.replace(['{', '}'], "?")));
                 let but = but.unwrap_or_default();
-                format!(". It is in the World: commit {}.{but}", short(commit))
+                format!(" is in the World: commit {}.{but}", short(commit))
             }
             (Some((Inscription::Refused(_), _)), _) => {
-                format!(". It was not applied: {{{id}.error}}.")
+                format!(" was not applied: {{{id}.error}}.")
             }
             (Some((Inscription::Failed(_), _)), _) => {
-                format!(". It is not in the World yet: {{{id}.error}}.")
+                format!(" is not in the World yet: {{{id}.error}}.")
             }
             (_, Some(_)) => format!(": {{{id}.reason}}"),
             _ => ".".into(),

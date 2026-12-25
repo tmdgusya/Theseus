@@ -512,10 +512,53 @@ impl Canon {
     /// stay draft until a human is among the verifiers of the current content. The content's
     /// author cannot verify it, and each verifier counts once until the content changes.
     pub fn verify(&mut self, id: &ConceptId, by: Verifier) -> Result<String, Error> {
+        let current = Bundle::load(self.root())?;
+        let writes = self.verification(&current, id, &by)?;
+        self.write_and_commit(&current, writes, &verified_by(id, &by))
+    }
+
+    /// Canon.tla `Vouch`: the verification that goes with a pick. The sovereign saw `shown` and
+    /// approved it, so `by` verifies `id` if it says what they want ([`Concept::is_wanted`]) and
+    /// still reads as `shown`. `None`: nothing is due, because it is verified already, or does not
+    /// say what they want, or somebody made it different. `begin` is as in
+    /// [`Canon::inscribe_marked`]. The caller holds the pen.
+    pub fn vouch<E: From<Error>>(
+        &mut self,
+        id: &ConceptId,
+        by: Verifier,
+        shown: &str,
+        begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), E>,
+    ) -> Result<Option<String>, E> {
+        let current = Bundle::load(self.root()).map_err(Error::from)?;
+        let as_shown = |c: &Concept| {
+            // git may give every line the ending this machine uses
+            c.is_wanted() && c.text().replace("\r\n", "\n") == shown.replace("\r\n", "\n")
+        };
+        if !current.read(id.as_str()).is_some_and(as_shown) {
+            return Ok(None);
+        }
+        let writes = match self.verification(&current, id, &by) {
+            Ok(writes) => writes,
+            Err(Error::Uncommitted(_) | Error::AlreadyVerified(..) | Error::Deprecated(_)) => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        begin(&writes)?;
+        let commit = self.write_and_commit(&current, writes, &verified_by(id, &by))?;
+        Ok(Some(commit))
+    }
+
+    /// The files of a verification of `id` by `by`, checked and not yet written.
+    fn verification(
+        &self,
+        current: &Bundle,
+        id: &ConceptId,
+        by: &Verifier,
+    ) -> Result<Vec<(ConceptId, String)>, Error> {
         if !by.is_well_formed() {
             return Err(Error::BadVerifier(by.to_string()));
         }
-        let current = Bundle::load(self.root())?;
         let concept = live(current.read(id.as_str()), id)?;
         let Some(status @ (Status::Draft | Status::Stable)) = concept.status else {
             return Err(Error::NoStatus(id.clone()));
@@ -530,16 +573,16 @@ impl Canon {
         if author.is_some_and(|a| by.wrote(a)) {
             return Err(Error::SelfVerification(id.clone()));
         }
-        if verified_by.contains(&by) {
-            return Err(Error::AlreadyVerified(id.clone(), by));
+        if verified_by.contains(by) {
+            return Err(Error::AlreadyVerified(id.clone(), by.clone()));
         }
         let stable =
             !concept.is_sovereign() || by.is_human() || verified_by.iter().any(Verifier::is_human);
         let promoted = stable && status == Status::Draft;
         let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let text = with_verification(concept.text(), &by, &at, promoted);
+        let text = with_verification(concept.text(), by, &at, promoted);
         let after = current.with(id, text.clone());
-        new_diagnostics(&current, &after)?;
+        new_diagnostics(current, &after)?;
         let recorded = after.read(id.as_str()).is_some_and(|c| {
             c.verified.len() == concept.verified.len() + 1
                 && c.verified
@@ -565,9 +608,7 @@ impl Canon {
             title: &title,
             note: &note,
         };
-        let message = format!("canon: verify {id}\n\nVerified-by: {by}\n");
-        let writes = vec![(id.clone(), text), log_write(&current, &entry)];
-        self.write_and_commit(&current, writes, &message)
+        Ok(vec![(id.clone(), text), log_write(current, &entry)])
     }
 
     /// Seals a day's logbook at `logbook/<date>.md`. A sealed page never reopens: sealing the
@@ -748,6 +789,11 @@ impl Canon {
         self.bundle = Bundle::load(&root)?;
         result
     }
+}
+
+/// The commit message of a verification.
+fn verified_by(id: &ConceptId, by: &Verifier) -> String {
+    format!("canon: verify {id}\n\nVerified-by: {by}\n")
 }
 
 /// One line in `log.md`: `- {verb}: [{title}](path to target){note}`.
