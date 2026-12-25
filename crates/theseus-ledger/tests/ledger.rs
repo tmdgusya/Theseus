@@ -492,6 +492,106 @@ fn a_version_one_ledger_migrates_in_place() {
     assert!(rejected(&conn, "DELETE FROM logbook").contains("never deleted"));
 }
 
+/// The schemas before `version`, and what `rows` adds to them.
+fn old_ledger(path: &Path, version: i64, rows: &str) {
+    let schemas = [
+        include_str!("../src/schema.sql"),
+        include_str!("../src/schema_v2.sql"),
+        include_str!("../src/schema_v3.sql"),
+        include_str!("../src/schema_v4.sql"),
+        include_str!("../src/schema_v5.sql"),
+        include_str!("../src/schema_v6.sql"),
+    ];
+    let conn = Connection::open(path).unwrap();
+    for sql in &schemas[..version as usize] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", version).unwrap();
+    conn.execute_batch(rows).unwrap();
+}
+
+/// A conversation with an answered message, an offer started and worked on, and one that ended.
+const TALKED: &str = r#"
+    INSERT INTO tasks (id, title, serves, status) VALUES (1, 'Conversation', 'world.md', 'active');
+    INSERT INTO conversations (task_id) VALUES (1);
+    INSERT INTO talk (conversation, kind, text) VALUES (1, 'said', 'sort the hold');
+    INSERT INTO tasks (id, title, serves, status, parent) VALUES
+      (2, 'Sort', 'world.md', 'proposed', 1), (3, 'Count', 'world.md', 'proposed', 1);
+    INSERT INTO talk (conversation, kind, offer) VALUES (1, 'started', 2), (1, 'started', 3);
+    UPDATE tasks SET status = 'active' WHERE id IN (2, 3);
+    INSERT INTO runs (id, task_id, origin, role, model, plank_set, status) VALUES
+      (1, 2, 'waking', 'crew', 'deep', '{}', 'running'), (2, 3, 'waking', 'crew', 'deep', '{}', 'running');
+"#;
+
+/// How the released version left a run it stopped: a question nobody answered, in a script that is
+/// over.
+const STOPPED: &str = r#"
+    INSERT INTO stops (task_id, at) VALUES (2, 'then');
+    INSERT INTO executions (id, code, code_hash, status, origin, plank_set, role)
+      VALUES (1, '1', 'h', 'running', 'waking', '{}', 'crew');
+    INSERT INTO petitions (execution_id, seq, question) VALUES (1, 1, 'Which way?');
+    UPDATE executions SET status = 'failed', outcome = '{}' WHERE id = 1;
+"#;
+
+/// The released version 6 has the stops; everything after it fits on top of them, and on top of a
+/// ledger that has none.
+#[test]
+fn released_ledgers_migrate_with_their_work_and_their_stops() {
+    let stopped = format!("{TALKED}{STOPPED}");
+    for (version, rows) in [(5, TALKED), (6, stopped.as_str())] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.db");
+        old_ledger(&path, version, rows);
+        let talk = |conn: &Connection| -> Vec<(String, String)> {
+            let mut all = conn
+                .prepare("SELECT kind, coalesce(text, '') FROM talk ORDER BY id")
+                .unwrap();
+            all.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(|row| row.unwrap())
+                .collect()
+        };
+        let before = talk(&raw(dir.path()));
+        assert_eq!(before.len(), 3, "{before:?}");
+
+        let l = Ledger::open(&path).unwrap();
+        assert_eq!(talk(&raw(dir.path())), before);
+        assert_eq!(l.runs_of(TaskId(2)).unwrap().len(), 1);
+        let (sort, count) = (TaskId(2), TaskId(3));
+        let had = (version == 6).then(|| "then".to_owned());
+        assert_eq!(l.stopped_at(sort).unwrap(), had);
+        assert!(l.open_petitions().unwrap().is_empty());
+        assert_eq!(l.stop_task(sort).unwrap(), version == 5);
+        assert!(!l.is_stopped(count).unwrap());
+        assert!(l.create_run(&new_run(sort, "deep")).is_err());
+        assert!(rejected(&raw(dir.path()), "DELETE FROM stops").contains("final"));
+
+        // The conversation hears that it was stopped, and what was stopped can be tried anew.
+        l.set_task_status(sort, TaskStatus::Failed).unwrap();
+        l.set_task_status(count, TaskStatus::Done).unwrap();
+        let after = talk(&raw(dir.path()));
+        assert_eq!(
+            after[before.len()..],
+            [
+                ("ended".to_owned(), "stopped".to_owned()),
+                ("ended".into(), "done".into())
+            ]
+        );
+        let again = l.try_again(sort).unwrap();
+        l.create_run(&new_run(again, "deep")).unwrap();
+
+        let dreams = l
+            .create_task(&new_task("Dream", TaskStatus::Active, None))
+            .unwrap();
+        l.create_run(&NewRun {
+            origin: Origin::Dream,
+            ..new_run(dreams, "deep")
+        })
+        .unwrap();
+        assert!(l.stop_task(dreams).is_err(), "dreams are not stopped so");
+    }
+}
+
 fn new_task(title: &str, status: TaskStatus, parent: Option<TaskId>) -> NewTask {
     NewTask {
         title: title.into(),
@@ -761,7 +861,7 @@ fn only_work_under_way_is_stopped_and_no_run_follows() {
     };
     let active = task(TaskStatus::Active);
     l.create_run(&run(active)).unwrap();
-    assert_eq!(l.stopped(active).unwrap(), None);
+    assert!(!l.is_stopped(active).unwrap());
     assert!(l.stop_task(active).unwrap());
     assert!(!l.stop_task(active).unwrap(), "once is enough");
     let refused = l.create_run(&run(active)).unwrap_err().to_string();
@@ -769,7 +869,6 @@ fn only_work_under_way_is_stopped_and_no_run_follows() {
         refused.contains("the sovereign stopped this Task"),
         "{refused}"
     );
-
     let talk = l.open_conversation("Talk", "world.md").unwrap();
     let dreams = task(TaskStatus::Active);
     l.create_run(&NewRun {
@@ -788,7 +887,7 @@ fn only_work_under_way_is_stopped_and_no_run_follows() {
     }
 
     let reading = Ledger::open_existing(&path).unwrap().unwrap();
-    assert!(reading.stopped(active).unwrap().is_some());
+    assert!(reading.is_stopped(active).unwrap());
     assert!(reading.create_run(&run(talk)).is_err(), "it only reads");
     let conn = rusqlite::Connection::open(&path).unwrap();
     assert!(conn.execute_batch("DELETE FROM stops").is_err());

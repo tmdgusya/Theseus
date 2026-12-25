@@ -887,7 +887,8 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
 }
 
 /// The dispatcher dies with crews at sea; dispatching again finishes the swarm from the ledger:
-/// no Task is decided twice, no run is started twice, no effect happens twice.
+/// no Task is decided twice, no run is started twice, no effect happens twice. The crew that was in
+/// the middle of a command hears that: the command may have run, so nobody runs it for it again.
 #[test]
 fn a_dispatch_cut_short_is_finished_by_the_next_one() {
     let dir = fixture(&[
@@ -912,7 +913,14 @@ fn a_dispatch_cut_short_is_finished_by_the_next_one() {
         None,
         json!([
             turn(
-                "const t = await thread.task();\nawait sh(`echo ${t.id} >> effects.log`);\nreturn t.id;"
+                "const t = await thread.task();\n\
+                 if (t.title === 'Part A') {\n\
+                   try { await sh('touch began; sleep 600; echo late >> effects.log'); }\n\
+                   catch (e) { await sh(`echo ${e.name} >> told.log`); }\n\
+                 }\n\
+                 if (t.title === 'Part C') await sh('while ! test -e began; do sleep 0.02; done');\n\
+                 await sh(`echo ${t.id} >> effects.log`);\n\
+                 return t.id;"
             ),
             report("done", "made a part"),
         ]),
@@ -928,9 +936,12 @@ fn a_dispatch_cut_short_is_finished_by_the_next_one() {
             "goals/voyage.md",
         ],
     );
-    // Abort right after the first crew's script has run: its run is open, its effect happened.
+    // Abort right after the script of Part C has run, with Part A in the middle of its command:
+    // both runs are open, and only the effect of C has happened.
     let out = crashing(d, &["dispatch", "--max", "2"], Some("ToolExecutionEnd:1"));
     assert!(!out.status.success(), "the crash fired");
+    let log = |name: &str| std::fs::read_to_string(d.join(name)).unwrap();
+    assert_eq!(log("effects.log"), "task/4\n");
     let l = ledger(d);
     assert!(!l.open_runs().unwrap().is_empty(), "a run was cut short");
     ok(d, &["dispatch", "--max", "2"]);
@@ -944,13 +955,8 @@ fn a_dispatch_cut_short_is_finished_by_the_next_one() {
         );
         assert_eq!(report_status(&only_run(&l, t.id)), "done", "{title}");
     }
-    let mut effects: Vec<String> = std::fs::read_to_string(d.join("effects.log"))
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    effects.sort();
-    assert_eq!(effects, ["task/2", "task/3", "task/4"], "each effect once");
+    assert_eq!(log("told.log"), "Interrupted\n", "said once");
+    assert_eq!(log("effects.log"), "task/4\ntask/2\ntask/3\n", "each once");
     assert_eq!(task_titled(&l, "Make three parts").status, TaskStatus::Done);
 }
 

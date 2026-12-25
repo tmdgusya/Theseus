@@ -32,7 +32,7 @@ pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -44,6 +44,7 @@ const MIGRATIONS: [&str; 11] = [
     include_str!("schema_v9.sql"),
     include_str!("schema_v10.sql"),
     include_str!("schema_v11.sql"),
+    include_str!("schema_v12.sql"),
 ];
 
 #[derive(Debug)]
@@ -446,11 +447,13 @@ impl Ledger {
         Ok(answered)
     }
 
-    /// Petitions still waiting for the sovereign, oldest first.
+    /// Petitions still waiting for the sovereign, oldest first. One whose execution was stopped
+    /// waits for nobody.
     pub fn open_petitions(&self) -> Result<Vec<Petition>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
-             WHERE answer IS NULL ORDER BY id",
+            "SELECT p.id, p.execution_id, p.seq, p.question, p.answer, p.answered_at, p.options
+             FROM petitions p JOIN executions e ON e.id = p.execution_id
+             WHERE p.answer IS NULL AND e.status = 'parked' ORDER BY p.id",
         )?;
         let rows = stmt.query_map([], petition_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -182,7 +182,7 @@ impl Tui {
                 },
             },
             TaskStatus::Proposed => shown(Stand::Waits, "▒", "not started"),
-            TaskStatus::Blocked if self.snap.stops.contains(&id) => {
+            TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(id) => {
                 shown(Stand::Stopped, "░", "stopped")
             }
             TaskStatus::Blocked => Shown {

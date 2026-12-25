@@ -231,15 +231,17 @@ fn questions(conn: &Connection, task: TaskId, out: &mut Vec<Told>) {
     } else {
         ""
     };
-    let found: Vec<(String, Option<String>)> = collect(
+    let found: Vec<(String, Option<String>, bool)> = collect(
         conn,
         &format!(
-            "SELECT question, answer FROM petitions WHERE execution_id IN (
+            "SELECT question, answer,
+               EXISTS (SELECT 1 FROM executions e WHERE e.id = execution_id AND e.status = 'parked')
+             FROM petitions WHERE execution_id IN (
                SELECT c.execution_id FROM run_calls c JOIN runs r ON r.id = c.run_id
                WHERE r.task_id = ?1 {gates}) ORDER BY id"
         ),
         [task.0],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
     .unwrap_or_default();
     let earlier = found.len().saturating_sub(QUESTIONS);
@@ -250,12 +252,13 @@ fn questions(conn: &Connection, task: TaskId, out: &mut Vec<Told>) {
             format!("You were asked {earlier} earlier question{s}"),
         ));
     }
-    for (question, answer) in &found[earlier..] {
+    for (question, answer, open) in &found[earlier..] {
         let question = short(question, QUOTE);
         out.push((THESEUS, format!("You were asked: “{question}”")));
         out.push(match answer {
             Some(a) => (YOU, format!("You answered: “{}”", short(a, QUOTE))),
-            None => (GOING, WAITS.into()),
+            None if *open => (GOING, WAITS.into()),
+            None => (ENDED, "It was stopped before you answered".into()),
         });
     }
 }
@@ -339,7 +342,7 @@ fn this_step(conn: &Connection, task: TaskId, e: &Exec) -> Told {
 /// `e` ended because its run was stopped.
 pub(crate) fn aborted(e: &Exec) -> bool {
     let error = e.outcome.as_ref().and_then(|o| o.pointer("/error/name"));
-    error.is_some_and(|name| name == "Aborted")
+    error.is_some_and(|name| name == "Stopped")
 }
 
 /// Somebody is on `e`, a step of `task`, right now, in this process or another.
@@ -368,7 +371,7 @@ pub(crate) fn tries(conn: &Connection, task: TaskId) -> Option<TaskId> {
 
 /// How the work stands, or ended and why.
 fn ending(conn: &Connection, task: &Task) -> Option<Told> {
-    if task.status == TaskStatus::Blocked && stopped(conn, task.id).is_some() {
+    if task.was_stopped() {
         return Some((ENDED, "What it did until then stays".into()));
     }
     let report = talk::report(conn, task.id.0).ok().flatten();

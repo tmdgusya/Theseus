@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
 use theseus_ledger::{
-    EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId,
+    EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId, TaskStatus,
 };
 
 use crate::acts::State;
@@ -141,6 +141,8 @@ pub(crate) enum Choice {
     Later(TaskId),
     /// Go on with work that was cut off.
     Continue(TaskId),
+    /// Work that is under way.
+    Stop(TaskId),
     /// Have work that ended undone tried again.
     Again(TaskId),
     /// Say something about work that ended undone.
@@ -176,6 +178,7 @@ impl Choice {
             Choice::Start(t)
             | Choice::Later(t)
             | Choice::Continue(t)
+            | Choice::Stop(t)
             | Choice::Again(t)
             | Choice::TalkOver(t) => (0, t.0),
             Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) => (1, o.0),
@@ -356,8 +359,8 @@ pub struct Tui {
     pub(crate) hushed: bool,
     /// Who works, as last seen.
     pub(crate) sea: Sea,
-    /// Tasks begun that nobody has, since when; `None`: since before this bridge opened.
-    pub(crate) idle: BTreeMap<TaskId, Option<Instant>>,
+    /// Tasks begun that nobody has, since when.
+    pub(crate) idle: BTreeMap<TaskId, Instant>,
     /// Those of them that were left, and not only between two hands.
     pub(crate) left: BTreeSet<TaskId>,
     /// How the long texts of the conversation break into rows.
@@ -1102,9 +1105,14 @@ impl Tui {
         works.dedup();
         Some(match (crews, works.as_slice()) {
             (0, _) => "If you quit, I stop answering".to_owned(),
-            (1, [title]) => format!("If you quit, “{}” stops where it is", short(title, 30)),
-            (1, _) => "If you quit, the work under way stops where it is".to_owned(),
-            (n, _) => format!("If you quit, {n} pieces of work stop where they are"),
+            (1, [title]) => format!(
+                "If you quit, “{}” pauses until you are back",
+                short(title, 30)
+            ),
+            (1, _) => "If you quit, the work under way pauses until you are back".to_owned(),
+            (n, _) => {
+                format!("If you quit, {n} pieces of work pause until you are back")
+            }
         })
     }
 
@@ -1204,10 +1212,12 @@ impl Tui {
     }
 
     /// Where in `choices` the arrows start: at the words that came back, else on the card the
-    /// newest line put up or is about, else on the one nearest the box. A red card has F3.
+    /// newest line put up or is about, else on the one nearest the box. A red card has F3. Never on
+    /// a stop while there is anything else.
     fn first_choice(&self, choices: &[Choice]) -> usize {
-        let on = |card: (u8, i64)| choices.iter().position(|c| c.card() == card);
-        let nearest = || choices.last().and_then(|c| on(c.card()));
+        let calm = |c: &&Choice| !matches!(c, Choice::Stop(_));
+        let on = |card: (u8, i64)| choices.iter().position(|c| calm(&c) && c.card() == card);
+        let nearest = || choices.iter().rfind(calm).and_then(|c| on(c.card()));
         if self.held.is_some() {
             return nearest().unwrap_or(0);
         }
@@ -1279,8 +1289,8 @@ impl Tui {
             for o in here {
                 if offers.contains(&o.task) && back != Some(o) {
                     start(&mut out, o);
-                } else if self.is_left(o) {
-                    out.push(Choice::Continue(o.task));
+                } else if o.status == TaskStatus::Active {
+                    out.extend(self.under_way(o.task));
                 }
             }
             for a in acts.iter().filter(|a| a.state == State::Open) {
@@ -1302,7 +1312,9 @@ impl Tui {
         if let Some(o) = back {
             start(&mut out, o);
         }
-        out.extend(self.left_elsewhere().into_iter().map(Choice::Continue));
+        for task in self.left_elsewhere() {
+            out.extend(self.under_way(task));
+        }
         for p in self.snap.open_petitions() {
             out.extend(self.question_choices(p.id).into_iter().map(|(c, _)| c));
         }
@@ -1363,6 +1375,7 @@ impl Tui {
         self.chat.top = None;
         let (task, start) = match choice {
             Choice::Continue(t) => return self.order(&format!("/resume {t}")),
+            Choice::Stop(t) => return self.order(&format!("/stop {t}")),
             Choice::Again(t) => return self.order(&format!("/again {t}")),
             Choice::TalkOver(t) => {
                 if let Some(t) = self.snap.task(t) {
@@ -1795,9 +1808,14 @@ impl Tui {
                 let Some(p) = p else {
                     return Err(format!("there is no {id}"));
                 };
-                if p.answer.is_none() {
+                if p.open {
                     self.view = View::Deck;
                     self.deck = Some(DeckKey::Petition(id));
+                } else if p.answer.is_none() {
+                    // stopped with what asked it
+                    let e = self.snap.execs.iter().find(|e| e.id == p.execution);
+                    self.deck = e.map(|e| self.row_of(e));
+                    self.view = View::Deck;
                 } else {
                     let cite = Cite::Ref(Ref::Petition(id));
                     let decision = self.snap.log.iter().find_map(|e| {

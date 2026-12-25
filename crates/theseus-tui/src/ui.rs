@@ -348,8 +348,9 @@ fn status_glyph(c: &Concept) -> &'static str {
     }
 }
 
-fn task_glyph(st: TaskStatus) -> &'static str {
-    match st {
+fn task_glyph(t: &Task) -> &'static str {
+    match t.status {
+        _ if t.was_stopped() => "░",
         TaskStatus::Active => "█",
         TaskStatus::Proposed | TaskStatus::Partial | TaskStatus::Blocked => "▒",
         TaskStatus::Done => "░",
@@ -896,12 +897,12 @@ impl Tui {
                     }
                     Node::Task(id) => match self.snap.task(*id) {
                         Some(t) => {
-                            let gs = if t.status == TaskStatus::Failed {
+                            let gs = if t.status == TaskStatus::Failed && !t.was_stopped() {
                                 s.red
                             } else {
                                 s.base
                             };
-                            spans.push(span(format!("{} ", task_glyph(t.status)), gs));
+                            spans.push(span(format!("{} ", task_glyph(t)), gs));
                             let via = r.via.as_deref().map(via);
                             let room = room.saturating_sub(2 + via.as_deref().map_or(0, width));
                             spans.push(span(fit(self.work_title(t), room), s.base));
@@ -1007,7 +1008,7 @@ impl Tui {
         }
         for t in under {
             out.push(Line::from(vec![
-                span(format!("  {} ", task_glyph(t.status)), s.base),
+                span(format!("  {} ", task_glyph(t)), s.base),
                 span(t.title.clone(), s.base),
                 span(format!(" · {}", t.id), s.dim),
             ]));
@@ -1040,7 +1041,7 @@ impl Tui {
         };
         let mut out = vec![
             Line::from(span(t.title.clone(), s.bold)),
-            Line::from(span(format!("{} · serves {serves}", t.status), s.dim)),
+            Line::from(span(format!("{} · serves {serves}", t.stands()), s.dim)),
             Line::from(span(id.to_string(), s.dim)),
             Line::default(),
         ];

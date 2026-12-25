@@ -38,7 +38,7 @@ fn beside(db: &Path, suffix: &str) -> PathBuf {
 }
 
 fn path_of(db: &Path, what: &impl Display) -> PathBuf {
-    beside(db, ".sailing").join(what.to_string().replace('/', "-"))
+    beside(db, ".crews").join(what.to_string().replace('/', "-"))
 }
 
 /// Whether `file` is still what `path` names.
@@ -82,7 +82,8 @@ impl Hold {
         }
     }
 
-    fn try_take(db: &Path, what: &impl Display) -> io::Result<Result<Hold, String>> {
+    /// [`Hold::take`] without waiting.
+    pub fn try_take(db: &Path, what: &impl Display) -> io::Result<Result<Hold, String>> {
         let path = path_of(db, what);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -103,6 +104,15 @@ impl Hold {
                 }
                 Err(TryLockError::WouldBlock) => return Ok(Err(holder(&mut file))),
                 Err(TryLockError::Error(e)) => return Err(e),
+            }
+        }
+    }
+
+    /// Takes `what` once whoever has it lets go, however long that is.
+    pub fn wait(db: &Path, what: &impl Display) -> io::Result<Hold> {
+        loop {
+            if let Ok(hold) = Hold::take(db, what)? {
+                return Ok(hold);
             }
         }
     }

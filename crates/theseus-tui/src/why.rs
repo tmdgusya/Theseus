@@ -315,7 +315,8 @@ impl Why<'_> {
                 }
                 None => {
                     let held = match reader::petition_at(conn, id, seq) {
-                        Some(p) if p.answer.is_none() => "held until you answer; it has not run",
+                        Some(p) if p.open => "held until you answer; it has not run",
+                        Some(p) if p.answer.is_none() => "never answered; the work was stopped",
                         Some(_) => "answered; it runs when the step goes on",
                         None => "not in the journal yet",
                     };
@@ -450,7 +451,7 @@ impl Why<'_> {
             depth,
             Mark::Task,
             "",
-            format!("Task {} · {} · {}", t.title, t.status, t.id),
+            format!("Task {} · {} · {}", t.title, t.stands(), t.id),
         );
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);

@@ -12,10 +12,10 @@ use theseus_ledger::{
 };
 
 use crate::acts::{Act, State};
-use crate::app::{DeckKey, Tui};
+use crate::app::{Choice, DeckKey, Tui};
 use crate::reader::{Exec, Snapshot};
 use crate::story;
-use crate::talk::{Offer, What};
+use crate::talk::What;
 
 /// Work changes hands between a click and the crew that takes it up: only what nobody has for
 /// this long has been left.
@@ -114,21 +114,12 @@ impl Tui {
             if t.status != TaskStatus::Active || sea.tasks.contains_key(&t.id) || self.asks(t.id) {
                 continue;
             }
-            // Cut off before this bridge opened; what can start by itself is given its moment.
-            let before = !self.opened && self.snap.open_runs.contains(&t.id);
-            let since = match self.idle.get(&t.id) {
-                Some(since) => *since,
-                None if before => None,
-                None => Some(Instant::now()),
-            };
-            idle.insert(t.id, since);
+            let since = self.idle.get(&t.id).copied();
+            idle.insert(t.id, since.unwrap_or_else(Instant::now));
         }
-        let left = |idle: &BTreeMap<TaskId, Option<Instant>>| -> BTreeSet<TaskId> {
-            let past = |s: &Option<Instant>| s.is_none_or(|at| at.elapsed() >= BETWEEN);
-            idle.iter()
-                .filter(|(_, s)| past(s))
-                .map(|(t, _)| *t)
-                .collect()
+        let left = |idle: &BTreeMap<TaskId, Instant>| -> BTreeSet<TaskId> {
+            let past = |(_, since): &(&TaskId, &Instant)| since.elapsed() >= BETWEEN;
+            idle.iter().filter(past).map(|(t, _)| *t).collect()
         };
         let now = left(&idle);
         let changed = sea != self.sea || now != self.left;
@@ -175,19 +166,20 @@ impl Tui {
             }
     }
 
-    /// `e` was cut off: it had not ended, and nobody runs it.
+    /// `e` was cut off: it had not ended, and nobody runs it. A dispatcher's question that was
+    /// answered waits for the next dispatch to read the answer.
     pub(crate) fn cut_off(&self, e: &Exec) -> bool {
         let task = self.snap.exec_task.get(&e.id);
-        working(e) && !self.live(e) && task.is_none_or(|t| self.left.contains(t))
+        working(e) && !self.live(e) && !e.is_gate() && task.is_none_or(|t| self.left.contains(t))
     }
 
     /// The sovereign stopped the work `e` is part of, and it has not come to rest yet.
     pub(crate) fn stopping(&self, e: &Exec) -> bool {
         let task = self.snap.exec_task.get(&e.id);
-        self.live(e) && task.is_some_and(|t| self.snap.stops.contains(t))
+        self.live(e) && task.is_some_and(|t| self.snap.stopped(*t))
     }
 
-    /// Another process works on `task`, and only there can it be stopped.
+    /// Another process works on `task`.
     pub(crate) fn away(&self, task: TaskId) -> Option<&str> {
         let who = self.sea.tasks.get(&task)?;
         (who != "this theseus").then_some(who)
@@ -201,14 +193,14 @@ impl Tui {
     pub(crate) fn was_stopped(&self, e: &Exec) -> bool {
         let task = self.snap.exec_task.get(&e.id);
         e.status == Status::Failed
-            && task.is_some_and(|t| self.snap.stops.contains(t))
+            && task.is_some_and(|t| self.snap.stopped(*t))
             && story::aborted(e)
     }
 
     /// Where `task`, which is under way as far as the ledger knows, stands.
     pub(crate) fn stands(&self, task: TaskId) -> Standing {
         let aboard = self.sea.tasks.contains_key(&task);
-        if self.snap.stops.contains(&task) && aboard {
+        if self.snap.stopped(task) && aboard {
             Standing::Stopping
         } else if self.asks(task) {
             Standing::Asks
@@ -225,11 +217,9 @@ impl Tui {
 
     /// Why nobody works on `task`, which is [`Standing::Left`].
     pub(crate) fn why_left(&self, task: TaskId) -> String {
-        match (self.sea.refused.get(&task), self.idle.get(&task)) {
-            (Some(why), _) => format!("nothing runs now: {why}"),
-            // the only time it is known that Theseus closed on it
-            (_, Some(None)) => "stopped when Theseus closed; nothing runs now".into(),
-            _ => "nobody works on it now".into(),
+        match self.sea.refused.get(&task) {
+            Some(why) => format!("nothing runs now: {why}"),
+            None => "nobody works on it now".into(),
         }
     }
 
@@ -244,9 +234,13 @@ impl Tui {
             .collect()
     }
 
-    /// Offered work that was cut off: it can be gone on with.
-    pub(crate) fn is_left(&self, o: &Offer) -> bool {
-        o.status == TaskStatus::Active && self.stands(o.task) == Standing::Left
+    /// What can be done with `task`, which is under way as far as the ledger knows.
+    pub(crate) fn under_way(&self, task: TaskId) -> Vec<Choice> {
+        match self.stands(task) {
+            Standing::Works | Standing::Asks => vec![Choice::Stop(task)],
+            Standing::Left => vec![Choice::Continue(task), Choice::Stop(task)],
+            Standing::Stopping | Standing::Parts | Standing::Starting => Vec::new(),
+        }
     }
 
     /// The newest work that ended undone and was not tried again since.
@@ -280,12 +274,12 @@ impl Tui {
         self.sea.tasks.len() + self.sea.scripts.len() + usize::from(self.sea.dreaming)
     }
 
-    /// Whether `row` of Work can be stopped: somebody is on it, or it waits for an answer.
+    /// Whether `row` of Work can be stopped: somebody is on it, or it waits.
     pub(crate) fn can_stop(&self, row: DeckKey) -> bool {
         match row {
             DeckKey::Work(t) => {
                 (self.snap.task(t)).is_some_and(|t| t.status == TaskStatus::Active)
-                    && matches!(self.stands(t), Standing::Works | Standing::Asks)
+                    && self.under_way(t).contains(&Choice::Stop(t))
             }
             DeckKey::Talk => self.sea.talking,
             _ => false,
@@ -304,19 +298,15 @@ impl Tui {
                         ("it has ended: there is nothing to stop".into(), false)
                     }
                     Standing::Stopping => ("it is stopping already".into(), false),
-                    Standing::Left => (self.why_left(t), false),
                     Standing::Starting => ("it is only setting out: try again".into(), false),
                     Standing::Parts => (
                         "its own part is done; its other parts stop on rows of their own".into(),
                         false,
                     ),
-                    Standing::Works | Standing::Asks => match self.away(t) {
-                        Some(who) => (format!("{who} works on it; stop it there"), false),
-                        None => (
-                            format!("Enter stops “{title}” · any other key lets it go on"),
-                            true,
-                        ),
-                    },
+                    Standing::Works | Standing::Asks | Standing::Left => (
+                        format!("Enter stops “{title}” · any other key lets it go on"),
+                        true,
+                    ),
                 }
             }
             DeckKey::Talk if self.sea.talking => (

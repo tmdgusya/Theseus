@@ -9,6 +9,7 @@ use theseus_ledger::{
 
 use crate::acts::{self, Act, State};
 use crate::reader::{collect, has_table, json, parse, short};
+use crate::story;
 
 /// Lines of the log shown: the newest. Older ones stay in the ledger.
 const LINES: usize = 200;
@@ -302,12 +303,15 @@ pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
     .ok()
 }
 
-/// `how`: a Task's status, or `stopped`.
+/// `how`: a Task's status, or `stopped`, which older ledgers call `failed`.
 fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
-    let stopped = how == "stopped";
-    let status = match stopped {
-        true => TaskStatus::Blocked,
-        false => parse(2, how)?,
+    let (status, stopped) = match how {
+        "stopped" => (TaskStatus::Failed, true),
+        "failed" => (
+            TaskStatus::Failed,
+            story::stopped(conn, TaskId(task)).is_some(),
+        ),
+        how => (parse(2, how)?, false),
     };
     let again = has_table(conn, "tries")?
         && conn.query_row(

@@ -18,9 +18,10 @@
 (*    covered by an order in force when it was made                        *)
 (*  - how started work ended comes back into the conversation, in the same *)
 (*    commit that ends it (Article 5)                                      *)
-(*  - the sovereign may stop started work, at sea or not; no crew sets out *)
-(*    on it after that, and it comes back as stopped unless its crew had   *)
-(*    finished first (Articles 1 and 5)                                    *)
+(*  - work goes on after a crash without being asked for again, until the  *)
+(*    sovereign stops it, at sea or not; stopped work never sails again,   *)
+(*    and it comes back as stopped unless its crew had finished first      *)
+(*    (Articles 1 and 5)                                                   *)
 (*  - ended work may be tried again, once, at the sovereign's word: a Task *)
 (*    of its own, that serves what the first did (Articles 1 and 2)        *)
 (*  - talking about a petition leaves it open; only the sovereign answers  *)
@@ -205,29 +206,27 @@ NotYet(t) ==
     /\ log' = Append(log, Entry("not_yet", t))
     /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, stopped, told, again, crashes, standing>>
 
-\* The sovereign stops started work that has not ended. It is written down before anything is done
-\* about it, so a process that dies in between leaves it stopped
+\* The sovereign stops started work that has not ended, whether or not a crew is at it now. It is
+\* written down before anything is done about it, so a process that dies in between leaves it
+\* stopped; a crew at sea hears of it and comes back
 Stop(t) ==
     /\ offer[t] \in {"started", "sailing"} /\ t \notin stopped
     /\ Cardinality(stopped) < MaxStops
     /\ stopped' = stopped \cup {t}
     /\ UNCHANGED <<log, reply, offer, from, petition, talking, aboard, told, again, crashes, standing>>
 
-\* A crew takes up a started Task, or takes it up again after a crash; one that was stopped only
-\* to end what it had begun
+\* A crew takes up a started Task, or takes it up again after a crash: nobody has to ask twice
 Sail(t) ==
-    /\ \/ offer[t] = "started" /\ t \notin stopped
-       \/ offer[t] = "sailing"
-    /\ t \notin aboard
+    /\ offer[t] \in {"started", "sailing"} /\ t \notin aboard /\ t \notin stopped
     /\ offer' = [offer EXCEPT ![t] = "sailing"]
     /\ aboard' = aboard \cup {t}
     /\ UNCHANGED <<log, reply, from, petition, talking, stopped, told, again, crashes, standing>>
 
-\* The Task's work ended, whatever its status; the conversation is told in the same commit. One
-\* stopped before a crew set out ends without one
+\* The Task's work ended, whatever its status; the conversation is told in the same commit.
+\* Stopped work ends without a crew too: none will take it up again
 End(t) ==
-    /\ \/ offer[t] = "sailing" /\ t \in aboard
-       \/ offer[t] = "started" /\ t \in stopped
+    /\ offer[t] \in {"started", "sailing"}
+    /\ t \in aboard \/ t \in stopped
     /\ offer' = [offer EXCEPT ![t] = "ended"]
     /\ log' = Append(log, Entry("ended", t))
     /\ aboard' = aboard \ {t}
@@ -302,7 +301,7 @@ TypeOK ==
     /\ \A i \in Entries : reply[i] # "none" => i \in Said(log)
     /\ \A t \in Tasks : offer[t] \in {"none", "offered", "started", "sailing", "ended"}
     /\ talking \in Answerers \cup {"nobody"} /\ giver \in [Tasks -> Answerers \cup {"nobody"}]
-    /\ stopped \subseteq Tasks
+    /\ stopped \subseteq {t \in Tasks : offer[t] \in {"started", "sailing", "ended"}}
     /\ told \in [Tasks -> {"none", "worked", "stopped"}]
     /\ again \in [Tasks -> Tasks \cup {NoTask}]
     /\ \A k \in 1..Len(orders) : orders[k].to \in Modes
@@ -395,6 +394,16 @@ ModeSteps == [][orders' # orders => Crash \/ \E m \in Modes : SetMode(m)]_vars
 
 \* A settled reply is final
 RepliesFinal == [][\A i \in Entries : reply[i] \in Settled => reply'[i] = reply[i]]_vars
+
+\* A stop is final, and no crew takes stopped work up, also after a crash (Article 1)
+StoppedStaysAshore ==
+    [][ /\ stopped \subseteq stopped'
+        /\ \A t \in stopped : t \in aboard' => t \in aboard ]_vars
+
+\* Stopping one Task leaves the others at sea: a crew comes back only when its own work ended
+\* or the process died
+OneStopStopsOne ==
+    [][\A t \in aboard : t \notin aboard' => offer'[t] = "ended" \/ crashes' # crashes]_vars
 
 \* No crew sets out on work the sovereign stopped before one did
 NoSailAfterStop ==

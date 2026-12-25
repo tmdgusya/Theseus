@@ -29,6 +29,10 @@ pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
 pub use theseus_script as script;
 
+/// The name of the error an execution ends with, and a call that was cut short throws, when the run
+/// was stopped. It is the sovereign's doing and no failure of the script's.
+pub const STOPPED: &str = "Stopped";
+
 /// Set for every command a script runs with `sh`, to the execution that ran it. Under it `theseus`
 /// refuses what only the sovereign decides. It stops accidents and plain attempts: a command can
 /// take the variable away, and nothing here is a sandbox.
@@ -193,15 +197,15 @@ pub struct Engine {
     /// Whose words a `canon.propose` carries: a crew's, unless the caller runs a script that only
     /// passes on what the sovereign said.
     pub author: ProposalAuthor,
-    /// Whether the run this engine works for was aborted (AgentLoop.tla `Abort`). Asked before
+    /// Whether the run this engine works for was stopped (AgentLoop.tla `Abort`). Asked before
     /// every call and during long ones: from then on no call starts.
-    pub aborted: Aborted,
+    pub stopped: Stopped,
     subscribers: Vec<Subscriber>,
     /// Ends with the engine, and so with the run it works for.
     background: effects::Background,
 }
 
-pub type Aborted = Box<dyn Fn() -> bool>;
+pub type Stopped = Box<dyn Fn() -> bool>;
 
 impl Engine {
     pub fn new(ledger: Ledger) -> Engine {
@@ -214,7 +218,7 @@ impl Engine {
             canon: None,
             planks: PlankSet::default(),
             author: ProposalAuthor::Crew,
-            aborted: Box::new(|| false),
+            stopped: Box::new(|| false),
             subscribers: Vec::new(),
             background: effects::Background::default(),
         }
@@ -276,7 +280,7 @@ impl Engine {
                 execution.status
             )));
         }
-        if (self.aborted)() {
+        if (self.stopped)() {
             return self.abort(id, Vec::new());
         }
         let dir = elsewhere(self.ledger.execution_dir(id)?)
@@ -295,7 +299,7 @@ impl Engine {
             policy: self.policy.as_ref(),
             grant: &self.grant,
             author: self.author,
-            aborted: self.aborted.as_ref(),
+            stopped: self.stopped.as_ref(),
             dir,
             subscribers: &mut self.subscribers,
             background: &self.background,
@@ -317,7 +321,7 @@ impl Engine {
                 return Ok(RunOutcome::Parked { petition, question });
             }
             Some(Stop::Diverged(outcome)) => return Ok(outcome),
-            Some(Stop::Aborted) => return self.abort(id, run.console),
+            Some(Stop::Stopped) => return self.abort(id, run.console),
             Some(Stop::Report(report)) => RunOutcome::Done {
                 completion: Completion::Report(report),
                 console: run.console,
@@ -335,7 +339,7 @@ impl Engine {
                     error,
                     console: run.console,
                 },
-                Ending::Halted if (self.aborted)() => return self.abort(id, run.console),
+                Ending::Halted if (self.stopped)() => return self.abort(id, run.console),
                 Ending::Halted => {
                     return Err(theseus_ledger::Error::Invalid(format!(
                         "{id}: script halted without a reason"
@@ -371,7 +375,7 @@ impl Engine {
         Ok(finished)
     }
 
-    /// Ends a `running` execution whose run was aborted, without running its code
+    /// Ends a `running` execution whose run was stopped, without running its code
     /// (`ExecutionAborted`): a `once` call a crash cut off is settled as interrupted first.
     pub fn abort(
         &mut self,
@@ -392,7 +396,7 @@ impl Engine {
             }
         }
         let outcome = RunOutcome::Failed {
-            error: ScriptError::new("Aborted", "its run was aborted before the script ended"),
+            error: ScriptError::new(STOPPED, "its run was stopped before the script ended"),
             console,
         };
         self.ledger.finish(
@@ -476,7 +480,7 @@ enum Stop {
         question: String,
     },
     Diverged(RunOutcome),
-    Aborted,
+    Stopped,
     /// The ledger failed: no effect may follow. The execution stays `running` for a later resume.
     Broken(theseus_ledger::Error),
 }
@@ -538,7 +542,7 @@ struct Pass<'e> {
     policy: &'e dyn Policy,
     grant: &'e Grant,
     author: ProposalAuthor,
-    aborted: &'e dyn Fn() -> bool,
+    stopped: &'e dyn Fn() -> bool,
     dir: Option<PathBuf>,
     subscribers: &'e mut Vec<Subscriber>,
     background: &'e effects::Background,
@@ -554,8 +558,8 @@ impl Host for Pass<'_> {
         }
         // Not even a report: a script that goes on after its effect was cut short would report
         // on what did not happen.
-        if (self.aborted)() {
-            self.stop = Some(Stop::Aborted);
+        if (self.stopped)() {
+            self.stop = Some(Stop::Stopped);
             return Reply::Halt;
         }
         match self.step(name, args) {
@@ -568,7 +572,7 @@ impl Host for Pass<'_> {
     }
 
     fn halted(&self) -> bool {
-        (self.aborted)()
+        (self.stopped)()
     }
 }
 
@@ -807,7 +811,7 @@ impl Pass<'_> {
             execution: &self.execution,
             seq,
             author: self.author,
-            aborted: self.aborted,
+            stopped: self.stopped,
             dir: self.dir.as_deref(),
             background: self.background,
         };

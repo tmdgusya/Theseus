@@ -155,6 +155,8 @@ impl Guard {
             .args([
                 "-c",
                 // A command may end its own group politely, and leave some of it running.
+                // The shell's own `kill`: the program of that name in procps takes `-KILL -<group>`
+                // without a word and kills nothing.
                 "trap '' HUP INT QUIT TERM; read -r _ || kill -KILL \"-$1\"",
                 "sh",
             ])
@@ -183,11 +185,7 @@ impl Guard {
 #[cfg(unix)]
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = Command::new("kill")
-            .arg("-KILL")
-            .arg(format!("-{}", self.group))
-            .stderr(Stdio::null())
-            .status();
+        // It reads the end of the pipe, and kills its group and itself.
         drop(self.process.stdin.take());
         let _ = self.process.wait();
     }
@@ -281,21 +279,21 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let mut pause = Duration::from_millis(1);
     let mut ended = None;
     // The shell may be done while something it left in the background still holds the pipes.
-    let (timed_out, aborted) = loop {
+    let (timed_out, stopped) = loop {
         if ended.is_none() {
             ended = child.try_wait().map_err(|e| io_error("sh", e))?;
         }
         if ended.is_some() && stdout.done() && stderr.done() {
             break (false, false);
         }
-        let aborted = (call.aborted)();
-        if aborted || Instant::now() >= deadline {
-            break (!aborted, aborted);
+        let stopped = (call.stopped)();
+        if stopped || Instant::now() >= deadline {
+            break (!stopped, stopped);
         }
         thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(20));
     };
-    if timed_out || aborted {
+    if timed_out || stopped {
         #[cfg(unix)]
         drop(guard);
         let _ = child.kill();
@@ -311,17 +309,17 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     }
     let code = ended.and_then(|status| status.code());
     let (stdout, stderr) = (stdout.text(), stderr.text());
-    if aborted {
+    if stopped {
         // The script never reads this: it is the journal's word on what the command came to.
         let mut said =
-            "the command was killed when its run was aborted; what it did until then stands"
+            "the command was killed when its run was stopped; what it did until then stands"
                 .to_owned();
         for (pipe, text) in [("stdout", stdout), ("stderr", stderr)] {
             if !text.trim().is_empty() {
                 said.push_str(&format!("; {pipe}: {}", text.trim_end()));
             }
         }
-        return Err(ScriptError::new("Aborted", said));
+        return Err(ScriptError::new(crate::STOPPED, said));
     }
     Ok(json!({ "code": code, "stdout": stdout, "stderr": stderr, "timedOut": timed_out }))
 }
@@ -524,10 +522,10 @@ pub fn sleep(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         if left.is_zero() {
             return Ok(Value::Null);
         }
-        if (call.aborted)() {
+        if (call.stopped)() {
             return Err(ScriptError::new(
-                "Aborted",
-                "woken when the run was aborted",
+                crate::STOPPED,
+                "woken when the run was stopped",
             ));
         }
         thread::sleep(left.min(Duration::from_millis(20)));

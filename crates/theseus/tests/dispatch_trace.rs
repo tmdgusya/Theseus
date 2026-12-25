@@ -4,7 +4,8 @@
 //! Navigator run that proposes the children, and `theseus dispatch` sending them out: a swarm with
 //! a dependency under a cap, provider failures that fall back along the chain or run it out, a
 //! Task held because what it waits for failed, the L0/L1/L2 gates with the sovereign answering
-//! between processes, and an independent Auditor that sails on another provider or is held. Each
+//! between processes, an independent Auditor that sails on another provider or is held, and a Task
+//! the sovereign stops (`theseus stop`) after a process died in the middle of it. Each
 //! runs once clean, then once per crew, loop and gate event of each of its dispatch processes with
 //! `THESEUS_CRASH_AT` aborting right after that event, and is dispatched again until it is done.
 //!
@@ -90,6 +91,9 @@ struct Scenario {
     chain: u32,
     /// The sovereign's answer to the gate of each Task, by title.
     answers: Vec<(&'static str, &'static str)>,
+    /// The Task, by title, that the sovereign stops once a dispatch process has died, if it is
+    /// under way then.
+    stops: Option<&'static str>,
 }
 
 /// One trace: what `DispatchTrace.tla` checks, and where a crash can be planned in it.
@@ -297,12 +301,16 @@ fn log(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// How a run ended, as Dispatch's RunEnd has it: a provider failure, a report of done, or no
-/// report or a failed one, which leave the Task failed. A report of partial or blocked is named
-/// as it is; Dispatch has no such end. `stop` is a StopReason, or an `Exit` that ended.
+/// How a run ended, as Dispatch's RunEnd has it: a provider failure, stopped by the sovereign, a
+/// report of done, or no report or a failed one, which leave the Task failed. A report of partial
+/// or blocked is named as it is; Dispatch has no such end. `stop` is a StopReason, or an `Exit`
+/// that ended.
 fn how(stop: &Value) -> &str {
     if stop["reason"] == "error" {
         return "error";
+    }
+    if stop["reason"] == "aborted" {
+        return "stopped";
     }
     match stop.pointer("/value/report/status").and_then(Value::as_str) {
         None | Some("failed") => "failed",
@@ -419,6 +427,27 @@ struct Crash {
     at: String,
 }
 
+/// `theseus stop` with no crew at `task`: the stop, then how the process saw the Task to its end.
+/// Nothing when the Task was not under way, which the binary refuses to stop.
+fn stop(dir: &Path, task: TaskId, ledger: &Ledger, told: &mut Told) -> Vec<Ev> {
+    let read = log(dir).len();
+    let out = Command::new(env!("CARGO_BIN_EXE_theseus"))
+        .args(["stop", &task.to_string()])
+        .args(["--db", "ledger.db", "--events", "events.jsonl"])
+        .current_dir(dir)
+        .env_remove("THESEUS_CRASH_AT")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.success(), ledger.is_stopped(task).unwrap());
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let mut events = vec![ev("Stop", task.0, "", 0, 0)];
+    let after = log(dir).split_off(read);
+    events.extend(after.iter().filter_map(|e| told.event(e, ledger)));
+    events
+}
+
 /// Runs `s` to its end: the Navigator's run, then `theseus dispatch` until a process ends that
 /// leaves the sovereign nothing it has an answer for, answering the gates after each.
 fn sail(s: &Scenario, crash: Option<&Crash>) -> Trace {
@@ -488,6 +517,10 @@ fn sail(s: &Scenario, crash: Option<&Crash>) -> Trace {
         if crashed {
             events.extend(told.restore(&ledger));
             events.push(ev("Crash", 0, "", 0, 0));
+            if let Some(title) = s.stops {
+                let task = children.iter().find(|c| c.title == title).unwrap().id;
+                events.extend(stop(d, task, &ledger, &mut told));
+            }
             continue;
         }
         events.push(ev("Exit", 0, "", 0, 0));
@@ -610,6 +643,7 @@ fn scenarios() -> Vec<Scenario> {
             autonomy: "L1",
             chain: 1,
             answers: vec![],
+            stops: None,
         },
         Scenario {
             name: "fallbacks: a retry after the provider fails mid-run, a chain that runs out, and the Task that waits for it held",
@@ -627,6 +661,7 @@ fn scenarios() -> Vec<Scenario> {
             autonomy: "L1",
             chain: 2,
             answers: vec![],
+            stops: None,
         },
         Scenario {
             name: "L0 asks before every dispatch: approved, declined, and asked once what it waits for is done",
@@ -640,6 +675,7 @@ fn scenarios() -> Vec<Scenario> {
             autonomy: "L0",
             chain: 1,
             answers: vec![("A", "approve"), ("B", "not now"), ("C", "approve")],
+            stops: None,
         },
         Scenario {
             name: "L1 sails inside the Voyage and asks outside it, --max 1",
@@ -656,6 +692,7 @@ fn scenarios() -> Vec<Scenario> {
             autonomy: "L1",
             chain: 1,
             answers: vec![("Outside", "approve")],
+            stops: None,
         },
         Scenario {
             name: "L2 proposes a Voyage for a Task outside one and sails it",
@@ -671,6 +708,7 @@ fn scenarios() -> Vec<Scenario> {
             autonomy: "L2",
             chain: 1,
             answers: vec![],
+            stops: None,
         },
         Scenario {
             name: "an independent Auditor sails on a provider other than the work it reviews",
@@ -690,6 +728,7 @@ fn scenarios() -> Vec<Scenario> {
             autonomy: "L1",
             chain: 1,
             answers: vec![],
+            stops: None,
         },
         Scenario {
             name: "a Task waiting for two is held once both have finished, the quick one failed",
@@ -707,6 +746,7 @@ fn scenarios() -> Vec<Scenario> {
             autonomy: "L1",
             chain: 1,
             answers: vec![],
+            stops: None,
         },
         Scenario {
             name: "an independent Auditor with no other provider is held",
@@ -722,6 +762,25 @@ fn scenarios() -> Vec<Scenario> {
             autonomy: "L1",
             chain: 1,
             answers: vec![],
+            stops: None,
+        },
+        Scenario {
+            name: "a Task stopped after the process died, whatever it was at, and the one waiting for it held",
+            children: vec![
+                child("Sort", "shipwright", &[]),
+                child("Survey", "scout", &[]),
+                child("Check", "auditor", &[0]),
+            ],
+            roles: vec![
+                ("shipwright", &["half.json", "done.json"], ""),
+                ("scout", &["done.json"], ""),
+                ("auditor", &["done.json"], ""),
+            ],
+            max: 1,
+            autonomy: "L1",
+            chain: 2,
+            answers: vec![],
+            stops: Some("Sort"),
         },
     ]
 }
@@ -809,8 +868,8 @@ fn full() -> Vec<Trace> {
 
 /// The traces kept in `spec/DispatchTrace.tla`: the swarm crashed with two crews at sea, the
 /// fallbacks, the L0 gates over three processes crashed as the first parks, the L2 proposal
-/// crashed as its gate ends, a Task held once both it waits for have finished, and the Auditor
-/// held.
+/// crashed as its gate ends, a Task held once both it waits for have finished, the Auditor held,
+/// and a Task stopped after a crash in the middle of its run.
 fn sample() -> Vec<Trace> {
     let crash = |at: &str| Crash {
         process: 0,
@@ -823,6 +882,7 @@ fn sample() -> Vec<Trace> {
         sail(&scenario("L2"), Some(&crash("ExecutionEnd:1"))),
         sail(&scenario("a Task waiting for two"), None),
         sail(&scenario("an independent Auditor with no"), None),
+        sail(&scenario("a Task stopped"), Some(&crash("TurnEnd:1"))),
     ]
 }
 

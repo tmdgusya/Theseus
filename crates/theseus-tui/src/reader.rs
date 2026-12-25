@@ -107,6 +107,10 @@ pub struct Exec {
 }
 
 impl Exec {
+    /// The dispatcher's question whether a Task may start.
+    pub(crate) fn is_gate(&self) -> bool {
+        self.role == "dispatcher"
+    }
     /// Why a failed execution failed, in a few words: the error, or the report's summary.
     pub fn cause(&self) -> Option<String> {
         let o = self.outcome.as_ref()?;
@@ -154,6 +158,8 @@ pub struct Petition {
     pub question: String,
     pub answer: Option<String>,
     pub answered_at: Option<String>,
+    /// It waits for an answer: it has none, and what asked was not stopped.
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +171,24 @@ pub struct Task {
     pub status: TaskStatus,
     pub parent: Option<TaskId>,
     pub created_at: String,
+    /// The sovereign stopped it. Its status follows once its crew is back.
+    pub stopped: bool,
+}
+
+impl Task {
+    /// It ended undone because the sovereign stopped it.
+    pub fn was_stopped(&self) -> bool {
+        self.stopped && matches!(self.status, TaskStatus::Failed | TaskStatus::Blocked)
+    }
+
+    /// Where it stands, in a word.
+    pub fn stands(&self) -> &'static str {
+        match self.status {
+            TaskStatus::Active if self.stopped => "stopping",
+            _ if self.was_stopped() => "stopped",
+            status => status.as_str(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -238,8 +262,6 @@ pub struct Snapshot {
     pub exec_run: BTreeMap<ExecutionId, RunId>,
     /// The changes to the World that wait for the sovereign, oldest first.
     pub proposals: Vec<Proposal>,
-    /// The Tasks the sovereign stopped.
-    pub stops: BTreeSet<TaskId>,
     /// Work begun whose last run has not ended, and work sent out whose crew never began.
     pub open_runs: BTreeSet<TaskId>,
     /// Work whose own run has ended while Tasks it was split into have not.
@@ -276,6 +298,10 @@ impl Snapshot {
     }
     pub fn task(&self, id: TaskId) -> Option<&Task> {
         self.tasks.get(id)
+    }
+    /// The sovereign stopped `task`.
+    pub fn stopped(&self, task: TaskId) -> bool {
+        self.task(task).is_some_and(|t| t.stopped)
     }
     /// The open petition an execution is parked on, if any.
     pub fn asks(&self, exec: ExecutionId) -> Option<&Petition> {
@@ -392,7 +418,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         )?,
         petitions: Table::new(collect(
             &tx,
-            "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions ORDER BY id",
+            &format!("SELECT {PETITION_COLUMNS} FROM petitions ORDER BY id"),
             [],
             petition_row,
         )?),
@@ -502,9 +528,6 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
                AND NOT EXISTS (SELECT 1 FROM runs WHERE task_id = tasks.id)",
         )?;
     }
-    if has_table(&tx, "stops")? {
-        snap.stops = tasks("SELECT task_id FROM stops")?;
-    }
     if has_table(&tx, "spend")? {
         snap.today = Some(Today {
             cap: budgets(&tx).daily,
@@ -528,7 +551,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     }
     snap.talk = talk::read(&tx)?;
     snap.asked = questions::read(&tx, snap.talk.id)?;
-    let open = snap.petitions.iter().filter(|p| p.answer.is_none());
+    let open = snap.petitions.iter().filter(|p| p.open);
     snap.open = open.map(|p| p.id).collect();
     let about = snap.open.iter().filter_map(|p| snap.asked.get(p)?.work);
     snap.asking = about.collect();
@@ -596,6 +619,11 @@ fn exec_row(r: &Row) -> rusqlite::Result<Exec> {
     })
 }
 
+/// The last says whether it still waits: it has no answer, and what asked was not stopped.
+const PETITION_COLUMNS: &str = "id, execution_id, seq, question, answer, answered_at,
+     answer IS NULL AND EXISTS (
+       SELECT 1 FROM executions e WHERE e.id = execution_id AND e.status = 'parked')";
+
 fn petition_row(r: &Row) -> rusqlite::Result<Petition> {
     Ok(Petition {
         id: PetitionId(r.get(0)?),
@@ -604,6 +632,7 @@ fn petition_row(r: &Row) -> rusqlite::Result<Petition> {
         question: r.get(3)?,
         answer: r.get(4)?,
         answered_at: r.get(5)?,
+        open: r.get(6)?,
     })
 }
 
@@ -643,12 +672,19 @@ const TALK: &str = "Our conversation";
 
 /// `tasks`, each under the name people know it by.
 fn called(conn: &Connection, mut tasks: Vec<Task>) -> rusqlite::Result<Vec<Task>> {
-    if has_table(conn, "conversations")? {
-        let talks: BTreeSet<i64> =
-            collect(conn, "SELECT task_id FROM conversations", [], |r| r.get(0))?
-                .into_iter()
-                .collect();
-        for t in tasks.iter_mut().filter(|t| talks.contains(&t.id.0)) {
+    let named_in = |table: &str| -> rusqlite::Result<BTreeSet<i64>> {
+        if !has_table(conn, table)? {
+            return Ok(BTreeSet::new());
+        }
+        let all = collect(conn, &format!("SELECT task_id FROM {table}"), [], |r| {
+            r.get(0)
+        })?;
+        Ok(all.into_iter().collect())
+    };
+    let (talks, stops) = (named_in("conversations")?, named_in("stops")?);
+    for t in &mut tasks {
+        t.stopped = stops.contains(&t.id.0);
+        if talks.contains(&t.id.0) {
             TALK.clone_into(&mut t.title);
         }
     }
@@ -663,6 +699,7 @@ fn task_row(r: &Row) -> rusqlite::Result<Task> {
         status: parse(3, &r.get::<_, String>(3)?)?,
         parent: r.get::<_, Option<i64>>(4)?.map(TaskId),
         created_at: r.get(5)?,
+        stopped: false,
     })
 }
 
@@ -791,7 +828,8 @@ pub fn calls(conn: &Connection, id: ExecutionId) -> Vec<Call> {
 /// Whether execution `id` is parked on a petition nobody has answered yet.
 pub fn waits(conn: &Connection, id: ExecutionId) -> bool {
     conn.query_row(
-        "SELECT 1 FROM petitions WHERE execution_id = ?1 AND answer IS NULL",
+        "SELECT 1 FROM petitions p JOIN executions e ON e.id = p.execution_id
+         WHERE e.id = ?1 AND e.status = 'parked' AND p.answer IS NULL",
         [id.0],
         |_| Ok(()),
     )
@@ -804,8 +842,7 @@ pub fn waits(conn: &Connection, id: ExecutionId) -> bool {
 /// The petition asked at call `seq` of execution `id`, if one was.
 pub fn petition_at(conn: &Connection, id: ExecutionId, seq: Seq) -> Option<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
-         WHERE execution_id = ?1 AND seq = ?2",
+        &format!("SELECT {PETITION_COLUMNS} FROM petitions WHERE execution_id = ?1 AND seq = ?2"),
         params![id.0, seq],
         petition_row,
     )
@@ -816,7 +853,7 @@ pub fn petition_at(conn: &Connection, id: ExecutionId, seq: Seq) -> Option<Petit
 
 pub fn petition(conn: &Connection, id: PetitionId) -> Option<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions WHERE id = ?1",
+        &format!("SELECT {PETITION_COLUMNS} FROM petitions WHERE id = ?1"),
         [id.0],
         petition_row,
     )

@@ -397,14 +397,17 @@ pub fn try_again(
 
 /// Takes up what a process that died left of started offers. One whose last run had ended is
 /// settled, which tells the conversation; the others, not taken up yet or due a retry, are
-/// returned for [`sail_offer`]. A run still open is `theseus resume`'s, like any other.
+/// returned for [`sail_offer`]. A run still open goes on like any other ([`crate::interrupted`]),
+/// and one the sovereign stopped does not ([`crate::put_stopped_ashore`]).
 pub fn left_ashore(setup: &Setup) -> Result<Vec<TaskId>, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let mut ashore = Vec::new();
     for task in ledger.started_idle().map_err(fail)? {
+        if ledger.is_stopped(task).map_err(fail)? {
+            continue;
+        }
         match ledger.runs_of(task).map_err(fail)?.last() {
             Some(last) if !retry_due(&ledger, last)? => settle(setup, &ledger, task)?,
-            None if ledger.stopped(task).map_err(fail)?.is_some() => settle(setup, &ledger, task)?,
             _ => ashore.push(task),
         }
     }
@@ -496,9 +499,9 @@ pub(crate) fn short(text: &str, max: usize) -> String {
 fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure> {
     let last = ledger.runs_of(task.id).map_err(fail)?.pop();
     let report = last.as_ref().and_then(report_of);
-    if report.is_none() && ledger.stopped(task.id).map_err(fail)?.is_some() {
+    if report.is_none() && ledger.is_stopped(task.id).map_err(fail)? {
         return Ok(format!(
-            "{} \"{}\" was stopped by the sovereign before it finished; it is not taken up again unless they ask for it anew",
+            "the sovereign stopped {} \"{}\" before it was finished; what it had done stays, and nobody takes it up again unless they ask for it anew",
             task.id, task.title
         ));
     }
@@ -717,7 +720,7 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
     for t in active {
         let how = if held.contains(&t.id) {
             "waits for the sovereign's answer"
-        } else if ledger.stopped(t.id).map_err(fail)?.is_some() {
+        } else if ledger.is_stopped(t.id).map_err(fail)? {
             "is being stopped, as the sovereign asked"
         } else if ledger::held(&setup.db, &t.id).is_some() {
             "is being worked on"

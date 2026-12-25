@@ -21,8 +21,8 @@ pub struct Call<'a> {
     pub seq: Seq,
     /// Whose words a `canon.propose` carries.
     pub author: ProposalAuthor,
-    /// Whether the run was aborted meanwhile. An effect that takes long asks, and cuts itself short.
-    pub aborted: &'a dyn Fn() -> bool,
+    /// Whether the run was stopped meanwhile. An effect that takes long asks, and cuts itself short.
+    pub stopped: &'a dyn Fn() -> bool,
     /// The folder relative paths are in, when it is not this process's own.
     pub dir: Option<&'a Path>,
     pub(crate) background: &'a effects::Background,

@@ -10,9 +10,9 @@
 //!   most `max` at once, under an autonomy level that says when to ask the sovereign first.
 //! - [`talk`] is the conversation: replies to the sovereign, and the Tasks offered in them, which
 //!   sail only once the sovereign starts them (`spec/Conversation.tla`).
-//! - [`Fleet`] knows which crews of this process are on which Task, and [`stop`] is the
-//!   sovereign stopping one: it is written down, then the crew is aborted, and nothing takes the
-//!   Task up again.
+//! - [`Fleet`] knows which crews of this process are on which Task. [`stop`] is the sovereign
+//!   stopping one: it is written down, its crew hears of it in whatever process, and nothing takes
+//!   the Task up again. What a crew was [`interrupted`] in goes on.
 //! - [`settle`] rolls a Task's status up from its own report and its children's, and says when
 //!   the last Task of a Voyage finished.
 //! - Every crew run carries the rigging in force for its role ([`theseus_night::rigging`]): its
@@ -42,15 +42,14 @@ use theseus_host::ledger::{
 };
 use theseus_loop::{Exit, LoopEvent};
 
-pub use dispatch::{DispatchOptions, Level, Tally, dispatch, dispatch_ours, fixed};
+pub use dispatch::{DispatchOptions, Level, Tally, dispatch, fixed};
 pub use fleet::{Fleet, NoSeat, Seat};
 pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
 pub use sail::{
-    Order, begin, can_start, connected, left_at_sea, model_alias, rollup, sail, settle, start,
-    unreported,
+    Order, begin, can_start, connected, model_alias, rollup, sail, settle, start, unreported,
 };
-pub use stop::{Stopped, stop};
+pub use stop::{Interrupted, Stopped, clear_up, interrupted, put_ashore, stop};
 pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,9 +207,9 @@ pub enum CrewEvent {
         exit: Exit,
         crews: usize,
     },
-    /// The sovereign stopped a Task: it is in the ledger, and its crew, if one is at sea, is
-    /// about to be aborted.
-    TaskStopped { task: TaskId },
+    /// The sovereign stopped a Task: it is in the ledger, and its crew, if one is at sea, comes
+    /// back.
+    Stop { task: TaskId },
     /// A Task's status changed: its own report, or its children's, rolled up.
     TaskSettled { task: TaskId, status: TaskStatus },
     /// That Task was the last of its Voyage to finish: every Task sailing in it is finished.

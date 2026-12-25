@@ -812,16 +812,21 @@ impl Tui {
                     }
                 };
                 let line = match self.stands(o.task) {
-                    Standing::Asks => "waits for your answer".to_owned(),
+                    Standing::Asks => {
+                        let line = span("waits for your answer", s.dim);
+                        out.push(Said::new(span("│", s.dim), line));
+                        return out.push(self.under_way_row(o.task, s));
+                    }
                     Standing::Works => {
                         out.push(Said::new(
                             span("│", s.dim),
                             span(steps(format!("{} at work", self.oars())), s.base),
                         ));
-                        match self.away(o.task) {
-                            Some(who) => format!("{who} does it; it can be stopped there"),
-                            None => format!("/stop {} stops it", o.task),
+                        if let Some(who) = self.away(o.task) {
+                            let line = span(format!("{who} does it"), s.dim);
+                            out.push(Said::new(span("│", s.dim), line));
                         }
+                        return out.push(self.under_way_row(o.task, s));
                     }
                     Standing::Stopping => "stopping…".to_owned(),
                     Standing::Parts => {
@@ -836,7 +841,7 @@ impl Tui {
                 };
                 out.push(Said::new(span("│", s.dim), span(line, s.dim)));
             }
-            TaskStatus::Blocked if self.snap.stops.contains(&o.task) => {
+            TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(o.task) => {
                 out.push(Said::new(span("│", s.dim), span("stopped", s.dim)));
             }
             status => out.push(Said::new(
@@ -859,7 +864,16 @@ impl Tui {
     /// Work nobody is on: why, and what to do about it.
     fn left(&self, out: &mut Vec<Said>, task: TaskId, w: usize, s: Sty) {
         self.block(out, span("│", s.dim), &self.why_left(task), s.base, w, s);
-        out.push(self.choice_row(&[(Choice::Continue(task), "Continue")], s));
+        out.push(self.under_way_row(task, s));
+    }
+
+    fn under_way_row(&self, task: TaskId, s: Sty) -> Said {
+        let word = |c: Choice| match c {
+            Choice::Continue(_) => (c, "Continue"),
+            _ => (c, "Stop it"),
+        };
+        let choices: Vec<_> = self.under_way(task).into_iter().map(word).collect();
+        self.choice_row(&choices, s)
     }
 
     /// A row of choices, the one under the cursor reversed. One that can no longer be chosen
