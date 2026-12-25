@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 
+use crate::ground::patience;
 use crate::hold::keeper;
 use crate::{Error, Result};
 
@@ -98,7 +99,7 @@ pub(crate) fn busy(conn: &Connection) -> Error {
 pub fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     // First of all: whatever follows may have to wait.
-    conn.busy_timeout(PATIENCE)?;
+    conn.busy_timeout(patience())?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
     Ok(conn)
@@ -108,7 +109,7 @@ pub fn connect(path: &Path) -> Result<Connection> {
 /// SQLite does not wait its turn for this change, so when several processes create one ledger
 /// they try until it is done.
 pub(crate) fn use_wal(conn: &Connection) -> Result<()> {
-    let until = Instant::now() + PATIENCE;
+    let until = Instant::now() + patience();
     loop {
         let turned = conn
             .pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))

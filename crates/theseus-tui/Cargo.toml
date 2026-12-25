@@ -6,6 +6,10 @@ version.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# the random walk of `src/walk.rs`, for the tests of other crates
+walk = []
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
@@ -13,9 +17,11 @@ pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 resvg = { version = "0.51", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
-rustix = { version = "1", features = ["event", "process", "stdio"] }
+rustix = { version = "1", features = ["event", "process", "stdio", "time"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
+signal-hook = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 theseus-canon = { path = "../theseus-canon" }
@@ -25,6 +31,8 @@ theseus-ledger = { path = "../theseus-ledger" }
 theseus-pictures = { path = "../theseus-pictures" }
 
 [dev-dependencies]
+rusqlite = { version = "0.37", features = ["hooks"] }
+rustix = { version = "1", features = ["pty", "termios"] }
 tempfile = "3"
 
 [lints]

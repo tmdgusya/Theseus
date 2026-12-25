@@ -1,6 +1,9 @@
 //! Stopping work, going on with it and trying it again, from the bridge.
 
+use std::fs::File;
+use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::Command;
 
 use theseus_host::ledger::{
     Autonomy, DispatchDecision, EntryKind, Hold, NewDispatch, NewRun, NewTask, Orders, PlankSet,
@@ -8,6 +11,8 @@ use theseus_host::ledger::{
 };
 
 use super::*;
+use crate::budget;
+use crate::config::Config;
 
 /// A script that sleeps in a grandchild the first time and is done the second. The process it
 /// waits for is in the file `pid`.
@@ -158,10 +163,7 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
     );
     helm.submit("/task Sort the notes").unwrap();
     quiet(&helm);
-    assert_eq!(
-        helm.submit("/stop all").unwrap(),
-        "No work is under way here."
-    );
+    assert_eq!(helm.submit("/stop all").unwrap(), "No work is under way.");
     helm.submit("/dispatch").unwrap();
     let pids = || -> Vec<PathBuf> {
         std::fs::read_dir(d)
@@ -175,7 +177,7 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
     let said = helm.submit("/stop all").unwrap();
     assert_eq!(
         said,
-        "Stopping “Shelf one” and “Shelf two”. What was done so far stays."
+        "Stopping “Shelf one” and “Shelf two”. What was done so far stays. “Shelf three” had not started: it waits until you start it."
     );
     news(&mut helm).unwrap();
     quiet(&helm);
@@ -327,7 +329,7 @@ fn stopped_work_is_told_in_the_conversation_and_can_be_tried_again_once() {
     helm.submit("Sort my notes").unwrap();
     quiet(&helm);
     let offered = TaskId(2);
-    helm.decide(offered, true).unwrap();
+    helm.decide(offered, true, false).unwrap();
     until("the command runs", || d.join("pid").exists());
     helm.submit("/stop task/2").unwrap();
     quiet(&helm);
@@ -391,6 +393,92 @@ fn budget_and_crew_answer_before_anything_is_started_and_write_nothing() {
     assert!(!d.join("ledger.db").exists(), "looking creates no ledger");
 }
 
+/// Whichever was changed last holds: what was picked here, or the configuration.
+#[test]
+fn the_limit_of_a_day_is_picked_here_and_outlives_the_bridge() {
+    let dir = world(&[("theseus", &plays("voice.json"))]);
+    let d = dir.path();
+    let offer = "return await bridge.offer({ do: 'budget.day', with: 2 });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offer] }, { "text": "Pick it." }]),
+    );
+    let config = Config::alone(d.join("config.toml"));
+    let write = |tokens: u64| {
+        let text = format!("[budget]\ndaily = {{ tokens = {tokens} }}\n");
+        std::fs::write(&config.path, text).unwrap();
+    };
+    write(9_000);
+    let mut helm = helm(d, None, Mode::Yolo).limits(Limits::read(&config));
+    helm.submit("dont spend more than 2 dollars a day").unwrap();
+    quiet(&helm);
+    let l = ledger(d);
+    budget::apply(&l, &config).unwrap();
+    let day = || l.budgets().unwrap().daily;
+    assert_eq!(
+        (day().cost, day().tokens),
+        (None, Some(9_000)),
+        "yolo picks nothing"
+    );
+    let card = card(&l);
+    assert_eq!(card.options[0].says, "Spend at most $2.00 a day");
+    // the same clock as the line on top of the screen
+    let until = format!("until {}, when", theseus_host::bridge::day_begins());
+    let note = &card.options[0].note;
+    assert!(note.contains(&until) && !note.contains("UTC"), "{note}");
+    helm.choose(card.id, Some(0)).unwrap();
+    assert_eq!((day().cost, day().tokens), (Some(2.0), Some(9_000)));
+    assert_eq!(helm.moot("/budget day 2").unwrap(), "it is so already");
+    let said = helm.submit("/budget").unwrap();
+    assert!(
+        said.contains("a day: 9,000 tokens or $2.00\n") && said.contains("You set the limit"),
+        "{said}"
+    );
+    // the next start reads the same configuration again
+    budget::apply(&l, &config).unwrap();
+    assert_eq!(day().cost, Some(2.0));
+    write(5_000);
+    budget::apply(&l, &config).unwrap();
+    assert_eq!((day().cost, day().tokens), (None, Some(5_000)));
+    helm.submit("/budget day $3.5").unwrap();
+    assert_eq!(day().cost, Some(3.5));
+    helm.submit("/budget day none").unwrap();
+    assert_eq!((day().cost, day().tokens), (None, Some(5_000)));
+    for line in ["/budget day lots", "/budget day -1", "/budget day 0"] {
+        assert!(helm.submit(line).is_err(), "{line}");
+    }
+}
+
+/// In a talk a word of the title sends nobody: without a role the work goes to the one who builds.
+#[test]
+fn offered_work_goes_to_the_builder_unless_it_names_a_role() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("shipwright", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = "await thread.propose({ title: 'A report of each kind', brief: { said: ['the report'] } });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offer] }, { "text": "Here." }]),
+    );
+    turns(
+        d,
+        "crew.json",
+        json!([{ "run": ["report({ status: 'done', summary: 'x' });"] }]),
+    );
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("the report. and dont ask so much jeez")
+        .unwrap();
+    quiet(&helm);
+    helm.decide(TaskId(2), true, false).unwrap();
+    quiet(&helm);
+    let l = ledger(d);
+    assert_eq!(l.runs_of(TaskId(2)).unwrap()[0].role, "shipwright");
+}
+
 /// Conversation.tla NoStartAfterStop, Dispatch.tla NoSailAfterStop with a standing order in force:
 /// the sovereign picks "Stop it" on a card, and neither yolo nor a dispatch starts it again.
 #[test]
@@ -437,7 +525,11 @@ fn what_is_stopped_from_a_card_stays_stopped_in_yolo() {
     assert!(gone(&d.join("pid")));
     assert_eq!(status(d, 2), TaskStatus::Failed);
     assert_eq!(helm.moot("/stop task/2").unwrap(), "it is stopped already");
-    assert_eq!(helm.moot("/stop all").unwrap(), "no work is under way");
+    assert_eq!(
+        helm.moot("/stop all"),
+        None,
+        "yolo would start what is offered next"
+    );
     assert_eq!(helm.moot("/resume").unwrap(), "nothing was cut off");
 
     // whatever wakes yolo or a dispatcher now finds nothing to start
@@ -559,13 +651,13 @@ fn yolo_does_not_start_what_a_stopped_answer_offered() {
     quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Proposed);
 
-    helm.decide(TaskId(2), true).unwrap();
+    helm.decide(TaskId(2), true, false).unwrap();
     quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Done, "their own start counts");
 }
 
 /// A script that leaves its Task's name in `out/` and works until there is a file `go`.
-fn until_go(d: &Path) -> String {
+pub(super) fn until_go(d: &Path) -> String {
     let d = d.display();
     format!(
         "const t = await thread.task();\nawait sh(`mkdir -p {d}/out; touch {d}/out/${{t.id.split('/')[1]}}; while ! test -e {d}/go; do sleep 0.05; done`);\nreport({{ status: 'done', summary: 'sorted' }});"
@@ -599,7 +691,7 @@ fn split(d: &Path, n: usize) {
         };
         let orders = Orders {
             role: Some("crew".into()),
-            after: Vec::new(),
+            ..Orders::default()
         };
         l.create_task_with(&task, &orders).unwrap()
     };
@@ -658,7 +750,7 @@ fn leaving_yolo_sends_nobody_after_the_crews_that_are_out() {
 
 /// Three crews of a dispatch were at sea when the process was killed, and one part was not decided
 /// yet. `by`: the standing order that had sent them.
-fn cut_off_dispatch(d: &Path, by: Option<ModeChangeId>) {
+fn cut_off_dispatch(d: &Path, by: Option<theseus_host::ledger::ModeChangeId>) {
     let l = ledger(d);
     // 2 and 3 were being worked on, and 4 had just been decided
     for task in [2, 3, 4].map(TaskId) {
@@ -671,6 +763,8 @@ fn cut_off_dispatch(d: &Path, by: Option<ModeChangeId>) {
             reason: "because".into(),
             gate: None,
             standing: by,
+            pick: None,
+            word: by.is_none().then_some(0),
         })
         .unwrap();
         if task.0 < 4 {
@@ -775,7 +869,7 @@ fn yolo_starts_no_more_offers_than_may_be_out() {
     assert_eq!(out(d).len(), 2);
     // a pick starts one, whatever yolo may
     let next = l.tasks(TaskStatus::Proposed).unwrap()[0].id;
-    helm.decide(next, true).unwrap();
+    helm.decide(next, true, false).unwrap();
     quiet(&helm);
     assert_eq!(out(d).len(), 3);
 }
@@ -862,7 +956,91 @@ fn yolo_starts_only_what_this_bridges_own_answers_offered() {
     assert_eq!(l.started(TaskId(3)).unwrap().unwrap().standing, order);
     assert_eq!(status(d, 2), TaskStatus::Proposed, "still the other's");
     // whichever window it is started from, by hand it starts
-    yolo.decide(TaskId(2), true).unwrap();
+    yolo.decide(TaskId(2), true, false).unwrap();
     quiet(&yolo);
+    assert_eq!(status(d, 2), TaskStatus::Done);
+}
+
+/// Yolo also looks for offers on threads that nobody waits for. Work it starts there counts as
+/// under way from the moment that it has started, so nobody closes Theseus unwarned.
+#[test]
+fn work_that_yolo_starts_is_under_way_as_soon_as_it_has_started() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = "await thread.propose({ title: 'Sort the notes', role: 'crew' });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offer] }, { "text": "Here." }]),
+    );
+    turns(d, "crew.json", json!([{ "run": [until_go(d)] }]));
+    let mut helm = helm_as(
+        d,
+        None,
+        Standing::new(Mode::Yolo, Some("--autonomy".into())),
+    );
+    // the answer itself finds no seat, and leaves the offer to a later look
+    let seats = [TaskId(90), TaskId(91)].map(|t| helm.ctx.setup.fleet.seat(t, 2).unwrap());
+    helm.submit("Sort my notes").unwrap();
+    until("it is offered and the answer is over", || {
+        ledger(d).task(TaskId(2)).is_ok() && helm.at_sea() == 0
+    });
+    drop(seats);
+    until("it has started", || status(d, 2) == TaskStatus::Active);
+    assert!(helm.at_sea() > 0);
+    std::fs::write(d.join("go"), "").unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 2), TaskStatus::Done);
+}
+
+/// What yolo starts by itself counts as at sea from before it is on record: whoever quits then is
+/// told that work pauses.
+#[test]
+fn work_yolo_starts_is_at_sea_before_it_is_under_way() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = "await thread.propose({ title: 'Sort the notes', role: 'crew' });";
+    let answer = json!([{ "run": [offer] }, { "text": "There it is." }]);
+    turns(d, "voice.json", answer);
+    let sorted = json!([{ "run": ["report({ status: 'done', summary: 'sorted' });"] }]);
+    turns(d, "crew.json", sorted);
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/autonomy yolo").unwrap();
+    // the answer leaves the offer to whoever has its seat
+    let seat = helm.ctx.setup.fleet.seat(TaskId(2), 4).ok().unwrap();
+    helm.submit("Sort my notes").unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 2), TaskStatus::Proposed);
+
+    // a crew's model is read before the start is recorded: from a pipe, that lasts until we write
+    let (script, pipe) = (d.join("mocks/crew.json"), d.join("mocks/pipe"));
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let turns = std::fs::read(&script).unwrap();
+    std::fs::rename(&script, d.join("mocks/whole.json")).unwrap();
+    std::fs::rename(&pipe, &script).unwrap();
+    drop(seat);
+    let ctx = helm.ctx.clone();
+    let starts = thread::spawn(move || ctx.yolo(true));
+    let (opened, reads) = std::sync::mpsc::channel();
+    let path = script.clone();
+    thread::spawn(move || opened.send(File::options().write(true).open(path)));
+    let mut pipe = reads
+        .recv_timeout(Duration::from_secs(60))
+        .unwrap()
+        .unwrap();
+    let (at_sea, stands) = (helm.at_sea(), status(d, 2));
+    std::fs::rename(d.join("mocks/whole.json"), &script).unwrap();
+    pipe.write_all(&turns).unwrap();
+    drop(pipe);
+    starts.join().unwrap();
+    assert_eq!((at_sea, stands), (1, TaskStatus::Proposed));
+    quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Done);
 }

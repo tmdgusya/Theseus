@@ -493,7 +493,7 @@ impl Sut {
                     if matches!(op, Op::Approve(_)) {
                         "approve"
                     } else {
-                        "no"
+                        "reject"
                     },
                 );
                 self.yard.store.decide(id, petition).map(|_| ())
@@ -542,7 +542,7 @@ impl Sut {
             Op::SelfSetMode(mode, declined) => {
                 let petition = self.yard.ask_hull_mode(mode, "Theseus wants it.")?;
                 if declined {
-                    self.answer(petition, "no");
+                    self.answer(petition, "reject");
                 }
                 self.yard
                     .store

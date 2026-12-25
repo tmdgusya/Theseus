@@ -340,6 +340,106 @@ fn talking_and_starting_an_offer_without_a_model_name_the_same_commands_and_reco
     assert_eq!(l.task(offer).unwrap().status, TaskStatus::Proposed);
 }
 
+/// A key that landed in the wrong place of a settings file is in nothing that any command says of
+/// the mistake, nor in what it leaves behind.
+#[test]
+fn a_settings_file_with_a_mistake_is_named_and_never_quoted() {
+    const KEYS: [&str; 2] = ["sk-misplaced", "1234567890"];
+    let models = [
+        "[providers.x]\napi_key = 1234567890\n",
+        "[providers.x]\nsk-misplaced = \"k\"\n",
+        "[providers.x]\napi_key = sk-misplaced\n",
+        "[providers.sk-misplaced]\nname = \"X\"\n",
+        "[providers.x]\nheaders = \"Bearer sk-misplaced\"\n",
+        "[providers.x.models.m]\ninput = [\"sk-misplaced\"]\n",
+        "[providers.x.models.m]\nthinking = [\"sk-misplaced\"]\n",
+        "[aliases]\ndeep = \"sk-misplaced\"\n",
+        "[aliases]\nsk-misplaced = 1234567890\n",
+        "sk-misplaced\n",
+    ];
+    let config = [
+        "[budget]\ndaily = \"sk-misplaced\"\n",
+        "[budget]\nsk-misplaced = 1\n",
+        "[budget]\ndaily = { cost = \"sk-misplaced\" }\n",
+        "[dreaming]\ntime = \"sk-misplaced\"\n",
+        "[dreaming]\nexecutions = \"sk-misplaced\"\n",
+        "[bridge]\nautonomy = \"sk-misplaced\"\n",
+        "[bridge]\nautonomy = 1234567890\n",
+        "[bridge]\nsk-misplaced = 1234567890\n",
+        "[dreaming]\nmodel = \"sk-misplaced\"\n",
+        "sk-misplaced\n",
+    ];
+    let auth = [
+        r#"{"anthropic": {"key": 1234567890}}"#,
+        r#"{"anthropic": "sk-misplaced"}"#,
+        r#"{"anthropic": {"sk-misplaced": "x"}}"#,
+        r#"["sk-misplaced"]"#,
+        r#"{"anthropic": {"type": "sk-misplaced", "key": "sk-misplaced"}}"#,
+        "sk-misplaced",
+    ];
+    let files = (models.iter().map(|t| ("models.toml", *t)))
+        .chain(config.iter().map(|t| ("config.toml", *t)))
+        .chain(auth.iter().map(|t| ("auth.json", *t)));
+    for (file, text) in files {
+        let home = Home::new(&[]);
+        home.write_models(&format!(
+            "[aliases]\ndeep = \"{OPUS}\"\nfast = \"{OPUS}\"\n"
+        ));
+        std::fs::write(home.config(file), text).unwrap();
+        let project = home.dir.path();
+        std::fs::create_dir(project.join("world")).unwrap();
+        let world = "---\ntype: World\ntitle: W\nstatus: stable\n---\n\n# W\n";
+        std::fs::write(project.join("world/world.md"), world).unwrap();
+        let mut named = false;
+        for args in [
+            &["models", "opus"][..],
+            &["model", "fast", OPUS],
+            &["say", "hi"],
+            &["run", "world.md"],
+            &["dream", "now"],
+            &["budget"],
+            &["tui"],
+        ] {
+            let out = home.run(args, "");
+            let said = [out.stdout, out.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            named |= said.contains(&format!("{file}, line ")) || said.contains(" (line ");
+            for key in KEYS {
+                assert!(!said.contains(key), "{args:?} on {text}\n{said}");
+            }
+        }
+        // a model's name is well-formed there, whatever it is
+        assert!(
+            named || text.contains("model ="),
+            "no command says where: {text}"
+        );
+        assert_eq!(home.read(file), text, "the file is as it was");
+        for left in left_in(project) {
+            if left.starts_with(home.config("")) {
+                continue;
+            }
+            let bytes = std::fs::read(&left).unwrap();
+            for key in KEYS {
+                let held = bytes.windows(key.len()).any(|w| w == key.as_bytes());
+                assert!(!held, "{key} is in {}: {text}", left.display());
+            }
+        }
+    }
+}
+
+/// Every file under `dir`.
+fn left_in(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => out.extend(left_in(&path)),
+            false => out.push(path),
+        }
+    }
+    out
+}
+
 /// A key goes to the store and to its provider, never to what a run leaves behind.
 #[test]
 fn a_stored_key_is_in_no_event_and_no_ledger() {

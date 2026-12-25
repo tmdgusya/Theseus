@@ -1,14 +1,14 @@
 //! The World on disk and the ledger's Tasks. Every write goes through [`Canon`]: proposed by the
-//! Captain, approved and then verified by the human who agreed to the card, one commit each.
+//! Captain, approved and verified by the human who agreed to the card, in one commit.
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use theseus_canon::{Approver, Author, Bundle, Canon, Change, ConceptId, Verifier};
+use theseus_canon::{Approver, Author, Bundle, Canon, Change, Concept, ConceptId, Verifier, Vouch};
 use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus};
 
-use crate::machine::{Found, Genesis, Plank, World};
+use crate::machine::{Found, Genesis, Line, Plank, World};
 use crate::{Error, Result};
 
 /// The World laid down in the home directory on first run. While `world.md` reads exactly so,
@@ -28,21 +28,27 @@ This World was laid down by `theseus` on first run. Edit the vision above, and a
 ";
 
 const WORLD: &str = "world.md";
-const PRINCIPLE: &str = "philosophy/what-wins.md";
+/// The rule for everything done in the project.
+const PRINCIPLE: &str = "philosophy/what-to-keep-to.md";
+/// The same where nothing said which project it was: the question was what wins.
+const WINS: &str = "philosophy/what-wins.md";
+/// What an agreement writes first, so what there is of a World when it was cut off.
+pub(crate) const RULES: [&str; 2] = [PRINCIPLE, WINS];
 /// The Goal the first Task serves.
 pub const FIRST_GOAL: &str = "goals/first-goal.md";
 
 impl Plank {
-    fn path(self) -> &'static str {
+    fn path(self, g: &Genesis) -> &'static str {
         match self {
+            Plank::Principle if g.project.is_none() => WINS,
             Plank::Principle => PRINCIPLE,
             Plank::World => WORLD,
             Plank::Voyage => FIRST_GOAL,
         }
     }
 
-    fn id(self) -> ConceptId {
-        ConceptId::new(self.path()).expect("a valid path")
+    fn id(self, g: &Genesis) -> ConceptId {
+        ConceptId::new(self.path(g)).expect("a valid path")
     }
 }
 
@@ -89,6 +95,18 @@ impl Ship {
         }
     }
 
+    /// Whether git keeps the folder `world` is in, or will be in. If not, an agreement makes a
+    /// repository of the World's own ([`Ship::moor`]).
+    pub fn in_git(world: &Path) -> bool {
+        let at = world.ancestors().find(|d| d.is_dir());
+        Command::new("git")
+            .arg("-C")
+            .arg(at.unwrap_or(Path::new(".")))
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
     /// Where git has this World when the folder does not: `HEAD` when it was only deleted here,
     /// then the branches, local ones first.
     pub fn elsewhere(world: &Path) -> Vec<String> {
@@ -131,24 +149,31 @@ impl Ship {
     }
 
     /// Clears what a crash left between a file and its commit: a plank that reads as this card's
-    /// but was never committed goes back to what git has, to be written again. Anything else on
-    /// disk is left alone. The caller holds the pen.
+    /// but was never committed goes back to what git has, to be written again. Where a commit hook
+    /// changed what was agreed to, the verification is taken back, if the crash came before that.
+    /// Anything else on disk is left alone. The caller holds the pen.
     pub fn mend(&self, g: &Genesis) -> Result<()> {
         for p in Plank::ALL {
-            if matches!(self.find(g, p)?, Found::Written | Found::Vouched) && self.is_dirty(p)? {
-                self.git(&["reset", "--quiet", "--", p.path()])?;
-                if self.git(&["checkout", "--quiet", "--", p.path()]).is_err() {
-                    std::fs::remove_file(self.world.join(p.path()))?;
+            if matches!(self.find(g, p)?, Found::Written | Found::Vouched)
+                && self.is_dirty(p.path(g))?
+            {
+                self.git(&["reset", "--quiet", "--", p.path(g)])?;
+                if self.git(&["checkout", "--quiet", "--", p.path(g)]).is_err() {
+                    std::fs::remove_file(self.world.join(p.path(g)))?;
                 }
+            }
+        }
+        if g.agreed.is_some() {
+            let mut canon = Canon::open(&self.world)?;
+            if let Some(commit) = canon.inscribed(&mark(g))? {
+                canon.withdraw_altered(&commit, &pages(g))?;
             }
         }
         Ok(())
     }
 
-    fn is_dirty(&self, p: Plank) -> Result<bool> {
-        Ok(!self
-            .git(&["status", "--porcelain", "--", p.path()])?
-            .is_empty())
+    fn is_dirty(&self, page: &str) -> Result<bool> {
+        Ok(!self.git(&["status", "--porcelain", "--", page])?.is_empty())
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
@@ -188,31 +213,13 @@ pub fn identify(repository: &Path) {
 }
 
 fn elsewhere(at: &Path, world: &Path) -> Vec<String> {
-    let git = |args: &[&str]| {
-        let out = Command::new("git").arg("-C").arg(at).args(args).output();
-        out.ok().filter(|o| o.status.success())
-    };
-    let Some(refs) = git(&[
-        "for-each-ref",
-        "--format=%(refname:short)",
-        "refs/heads",
-        "refs/remotes",
-    ]) else {
-        return Vec::new();
-    };
-    let page = world.join(WORLD);
-    let refs = String::from_utf8_lossy(&refs.stdout);
-    ["HEAD"]
-        .into_iter()
-        .chain(refs.lines())
-        .filter(|name| git(&["cat-file", "-e", &format!("{name}:./{}", page.display())]).is_some())
-        .map(str::to_owned)
-        .collect()
+    let found = crate::place::in_git(at, &[world]);
+    found.into_iter().map(|(name, _)| name).collect()
 }
 
 impl World for Ship {
     fn find(&self, g: &Genesis, p: Plank) -> Result<Found> {
-        let text = match std::fs::read_to_string(self.world.join(p.path())) {
+        let text = match std::fs::read_to_string(self.world.join(p.path(g))) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Found::Blank),
             Err(e) => return Err(e.into()),
@@ -224,7 +231,7 @@ impl World for Ship {
             return Ok(Found::Hand);
         }
         let stable = Bundle::load(&self.world)?
-            .read(p.path())
+            .read(p.path(g))
             .is_some_and(|c| c.status == Some(theseus_canon::Status::Stable));
         Ok(if stable {
             Found::Vouched
@@ -233,36 +240,46 @@ impl World for Ship {
         })
     }
 
-    fn write(&mut self, g: &Genesis, p: Plank) -> Result<()> {
+    fn write(&mut self, g: &Genesis) -> Result<()> {
         let mut canon = Canon::open(&self.world)?;
-        let (id, text) = (p.id(), page(g, p));
-        // the starter page is replaced; a project has none
-        let starter = p == Plank::World && canon.bundle().read(WORLD).is_some();
-        let change = if starter {
-            Change::Update { id, text }
-        } else {
-            Change::Create { id, text }
+        // `find` saw the World blank. A hand that wrote it since is seen here, and by the Canon from
+        // here on
+        let starter = match canon.bundle().read(WORLD) {
+            Some(page) if page.text() != STARTER => {
+                return Err(theseus_canon::Error::Conflict(Plank::World.id(g)).into());
+            }
+            page => page.is_some(),
         };
         let card = g.agreed.as_ref().map_or(0, |(card, _)| *card);
         let why = format!("the sovereign agreed to the first goal, version {card} of its card");
-        let proposal = canon.propose(change, why, Author::Captain)?;
-        // `find` saw the World blank; a hand that wrote it since is seen here, and by `inscribe`
-        // from here on
-        if starter
-            && canon
-                .bundle()
-                .read(WORLD)
-                .is_none_or(|c| c.text() != STARTER)
-        {
-            return Err(theseus_canon::Error::Conflict(p.id()).into());
+        let (mut changes, mut vouches) = (Vec::new(), Vec::new());
+        for p in Plank::ALL.into_iter().filter(|p| p.needed(g)) {
+            if self.find(g, p)? != Found::Blank {
+                continue;
+            }
+            let (id, text) = (p.id(g), page(g, p));
+            // their name goes in only with a page that nothing can change on the way
+            let safe = !canon.may_change(&id)?;
+            // the starter page is replaced; a project has none
+            let change = if starter && p == Plank::World {
+                Change::Update { id, text }
+            } else {
+                Change::Create { id, text }
+            };
+            changes.push(change);
+            vouches.push(vouch(g, p).filter(|_| safe));
         }
-        canon.approve(proposal, Approver::Human)?;
-        canon.inscribe(proposal)?;
+        let ids = canon.propose_all(changes, &why, Author::Captain)?;
+        let picks: Vec<_> = ids.into_iter().zip(vouches).collect();
+        for (id, _) in &picks {
+            canon.approve(*id, Approver::Human)?;
+        }
+        canon.inscribe_all(&picks, Some(&mark(g)), |_| Ok::<_, Error>(()))?;
         Ok(())
     }
 
-    fn vouch(&mut self, p: Plank) -> Result<()> {
-        Canon::open(&self.world)?.verify(&p.id(), Verifier::Human("owner".into()))?;
+    fn vouch(&mut self, g: &Genesis, p: Plank) -> Result<()> {
+        Canon::open(&self.world)?.verify(&p.id(g), owner())?;
         Ok(())
     }
 
@@ -301,6 +318,33 @@ impl World for Ship {
     }
 }
 
+fn owner() -> Verifier {
+    Verifier::Human("owner".into())
+}
+
+/// The sovereign's verification of a plank: they gave it when they agreed to the card.
+fn vouch(g: &Genesis, p: Plank) -> Option<Vouch> {
+    let (_, at) = g.agreed.as_ref().filter(|_| p.vouchable(g))?;
+    Some(Vouch {
+        by: owner(),
+        at: at.clone(),
+    })
+}
+
+/// The World as an agreement writes it, page by page: what the record says that nobody can have
+/// changed there.
+pub fn pages(g: &Genesis) -> Vec<(ConceptId, String)> {
+    let needed = Plank::ALL.into_iter().filter(|p| p.needed(g));
+    let text = |p| vouch(g, p).map_or_else(|| page(g, p), |v| v.on(&page(g, p)));
+    needed.map(|p| (p.id(g), text(p))).collect()
+}
+
+/// What marks the commit that wrote this card.
+fn mark(g: &Genesis) -> String {
+    let (card, at) = g.agreed.as_ref().map_or((0, ""), |(c, at)| (*c, at));
+    format!("first-goal-{card}-{at}")
+}
+
 /// `text` without what verification changes: the status and the list of verifiers.
 fn content(text: &str) -> Vec<&str> {
     text.lines()
@@ -329,11 +373,109 @@ fn prose(text: &str) -> String {
     out
 }
 
-/// The whole file of a plank. The same card always gives the same text, which is how a plank is
-/// known again after a crash.
 /// How a vision begins that nobody has put into words yet.
 pub const UNDECIDED: &str = "Not decided yet.";
 
+/// What the page of the first Principle says about it.
+fn about_rule(g: &Genesis) -> &'static str {
+    match g.project {
+        Some(_) => "Holds for everything done here.",
+        None => "What wins when two good things conflict.",
+    }
+}
+
+/// How the line of a World's page begins that says who the project is for.
+const WHO: &str = "Who it is for: ";
+
+/// What the sovereign decided about the project, as far as `world.md` says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Decided {
+    pub vision: Option<String>,
+    pub who: Option<String>,
+}
+
+/// How the lines of a goal's page begin that say what holds for that goal alone.
+const FOR_GOAL: [(Line, &str); 3] = [
+    (Line::Why, "What gets better: "),
+    (Line::Who, WHO),
+    (Line::Rule, "What to keep to: "),
+];
+
+/// What the sovereign said that holds for the goal `id` alone, each line with what it is about.
+pub fn for_goal(bundle: &Bundle, id: &str) -> Vec<String> {
+    let page = bundle.read(id).filter(|c| c.is_type("Goal"));
+    page.map_or_else(Vec::new, of_goal)
+}
+
+fn of_goal(page: &Concept) -> Vec<String> {
+    let lines = page.body().lines();
+    lines
+        .filter(|l| FOR_GOAL.iter().any(|(_, name)| l.starts_with(name)))
+        .map(said)
+        .collect()
+}
+
+/// Reads back what [`page`] wrote, or what somebody wrote in its place. What nobody has decided
+/// yet is left out.
+pub fn decided(bundle: &Bundle) -> Decided {
+    let world = bundle.read(WORLD).filter(|c| c.text() != STARTER);
+    world.map_or_else(Decided::default, told)
+}
+
+fn line(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn told(world: &Concept) -> Decided {
+    let vision = world.vision.as_deref().map(line);
+    let who = world.body().lines().find_map(|l| l.strip_prefix(WHO));
+    Decided {
+        vision: vision.filter(|v| !v.is_empty() && !v.starts_with(UNDECIDED)),
+        who: who.map(|w| line(&said(w))).filter(|w| !w.is_empty()),
+    }
+}
+
+/// What `c` says is what the sovereign agreed to on the card of the first goal. Only the words
+/// that are told as theirs count, so a page that an earlier Theseus laid out otherwise does too.
+pub(crate) fn agreed(g: &Genesis, c: &Concept) -> bool {
+    let is = |now: Option<&String>, agreed: Option<&str>| now.cloned() == agreed.map(line);
+    match c.id.as_str() {
+        _ if g.agreed.is_none() => false,
+        WORLD => {
+            let now = told(c);
+            is(now.vision.as_ref(), g.holds(Line::Why, true))
+                && is(now.who.as_ref(), g.holds(Line::Who, true))
+        }
+        FIRST_GOAL => {
+            let lines = FOR_GOAL.iter().filter_map(|(q, name)| {
+                let said = g.holds(*q, false)?;
+                Some(line(&format!("{name}{said}")))
+            });
+            of_goal(c).iter().map(|l| line(l)).eq(lines)
+        }
+        id if id == Plank::Principle.path(g) => {
+            let rule = g.holds(Line::Rule, true).map(line);
+            rule.is_some()
+                && c.title.as_deref().map(line) == rule
+                && c.description.as_deref() == Some(about_rule(g))
+        }
+        _ => false,
+    }
+}
+
+/// The words that [`prose`] wrote so.
+fn said(prose: &str) -> String {
+    let mut out = String::new();
+    let mut chars = prose.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = chars.next_if(|next| c == '\\' && next.is_ascii_punctuation());
+        out.push(escaped.unwrap_or(c));
+    }
+    out
+}
+
+/// The whole file of a plank. The same card always gives the same text, which is how a plank is
+/// known again after a crash.
 fn page(g: &Genesis, p: Plank) -> String {
     let at = g.agreed.as_ref().map_or("", |(_, at)| at);
     let made = format!("generated: {{by: \"theseus/genesis\", at: \"{at}\"}}");
@@ -341,36 +483,51 @@ fn page(g: &Genesis, p: Plank) -> String {
     match p {
         Plank::Principle => {
             let rule = g.rule.text().unwrap_or_default();
+            let about = about_rule(g);
+            let more = match g.project {
+                Some(_) => "",
+                None => "\nThis wins when two good things conflict.\n",
+            };
             format!(
-                "---\ntype: Principle\ntitle: {}\ndescription: What wins when two good things conflict.\nstatus: draft\n{made}\n---\n\n{}\n\nThis wins when two good things conflict.\n",
+                "---\ntype: Principle\ntitle: {}\ndescription: {about}\nstatus: draft\n{made}\n---\n\n{}\n{more}",
                 yaml(rule),
                 prose(rule),
             )
         }
         Plank::World => {
-            let vision = match g.why.text() {
+            let vision = match g.holds(Line::Why, true) {
                 Some(why) => why.to_owned(),
                 None => format!("{UNDECIDED} The first goal is: {goal}"),
             };
             let mut body = format!("{}\n", prose(&vision));
-            if let Some(who) = g.who.text() {
-                body.push_str(&format!("\nWho it is for: {}\n", prose(who)));
+            if let Some(who) = g.holds(Line::Who, true) {
+                body.push_str(&format!("\n{WHO}{}\n", prose(who)));
             }
-            let grounds = if g.rule.text().is_some() {
-                format!("  relations:\n    - {{rel: grounded_in, to: {PRINCIPLE}}}\n")
+            let grounds = if g.holds(Line::Rule, true).is_some() {
+                format!(
+                    "  relations:\n    - {{rel: grounded_in, to: {}}}\n",
+                    Plank::Principle.path(g)
+                )
             } else {
                 String::new()
             };
             format!(
                 "---\ntype: World\ntitle: {}\nstatus: draft\n{made}\ntheseus:\n  vision: {}\n{grounds}---\n\n{body}",
-                yaml(goal),
+                yaml(g.project.as_ref().unwrap_or(goal)),
                 yaml(&vision),
             )
         }
-        Plank::Voyage => format!(
-            "---\ntype: Goal\ntitle: {}\nstatus: draft\n{made}\ntheseus:\n  horizon: voyage\n  relations:\n    - {{rel: serves, to: ../{WORLD}}}\n---\n\n{}\n",
-            yaml(goal),
-            prose(goal),
-        ),
+        Plank::Voyage => {
+            let mut body = format!("{}\n", prose(goal));
+            for (line, name) in FOR_GOAL {
+                if let Some(said) = g.holds(line, false) {
+                    body.push_str(&format!("\n{name}{}\n", prose(said)));
+                }
+            }
+            format!(
+                "---\ntype: Goal\ntitle: {}\nstatus: draft\n{made}\ntheseus:\n  horizon: voyage\n  relations:\n    - {{rel: serves, to: ../{WORLD}}}\n---\n\n{body}",
+                yaml(goal),
+            )
+        }
     }
 }

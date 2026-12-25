@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 use chrono::{Local, Utc};
 use theseus_crew::{Crew, Harbor, canonical_spec, model_alias, resolve};
 use theseus_dream::spec::Mode;
-use theseus_dream::{Allowance, DreamConfig, DreamKeeper, KeeperHandle, Mind, Order, Stepped};
+use theseus_dream::{
+    Allowance, DreamConfig, DreamError, DreamKeeper, KeeperHandle, Mind, Order, Stepped,
+};
 use theseus_fantasy::Practice;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{Ledger, PlankSet, kept};
@@ -114,8 +116,13 @@ pub fn take(db: &Path, by: &str) -> Result<Result<Helm, String>, String> {
 
 /// The `[dreaming]` table of the configuration; defaults where the file or a key is missing.
 pub fn dream_config(config: &Config) -> Result<DreamConfig, String> {
-    let (table, source) = config.read("dreaming")?;
-    DreamConfig::from_toml(&table.to_string()).map_err(|e| format!("{source}: {e}"))
+    let read = |text: &str| {
+        DreamConfig::from_toml(text).map_err(|e| match e {
+            DreamError::Config(why) => why,
+            e => e.to_string(),
+        })
+    };
+    Ok(config.parse("dreaming", read)?.0)
 }
 
 /// A model, ready for the dream. A mock is named by the provider it stands in for, so two
@@ -132,6 +139,17 @@ fn mind(spec: &str, catalog: Option<&Path>) -> Result<Mind, String> {
         model: r.model,
         alias,
     })
+}
+
+/// Why the model that `[dreaming]` names cannot be used, without the name: what stands in a
+/// settings file may be a key in the wrong place.
+fn unusable(spec: &str, why: &str) -> String {
+    let name = spec.rsplit(['/', ':']).next().unwrap_or(spec);
+    let why = match why.contains(name) && !crate::connect::ALIASES.contains(&spec) {
+        true => "I know no such model",
+        false => why,
+    };
+    format!("the model of [dreaming] in config.toml: {why}")
 }
 
 /// A role's models, in order, each ready for the dream; one that does not resolve is left out
@@ -219,7 +237,7 @@ pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<String>), String> {
             let base = ship.config.path.parent().unwrap_or(Path::new("."));
             canonical_spec(spec, base)
                 .and_then(|spec| mind(&spec, ship.catalog.as_deref()))
-                .map_err(|e| notes.push(format!("dreaming.model {spec}: {e}")))
+                .map_err(|e| notes.push(unusable(spec, &e)))
                 .ok()
         }
         None => minds(&crew, "shipwright", ship, &mut notes)
@@ -513,7 +531,8 @@ pub fn told(ship: &Ship) -> Result<String, String> {
 /// day's dreams may still spend, and the last dream. It only reads.
 pub fn status(ledger: Ledger, db: &Path, config: &Config) -> Result<String, String> {
     let e = |e: theseus_dream::DreamError| e.to_string();
-    let budgets = crate::budget::Limits::read(config)?.budgets;
+    let limits = crate::budget::Limits::read(config)?;
+    let budgets = limits.holding(&ledger)?;
     let config = dream_config(config)?;
     let clock = theseus_dream::clock(db, &config, Utc::now()).map_err(e)?;
     let (v, k) = (&clock.vars, &clock.constants);
@@ -584,6 +603,22 @@ mod tests {
     use theseus_host::{Completion, RunOutcome};
 
     use super::*;
+
+    #[test]
+    fn a_model_that_config_toml_names_in_vain_is_not_quoted() {
+        let none = tempfile::tempdir().unwrap();
+        let catalog = none.path().join("models.toml");
+        std::fs::write(&catalog, "").unwrap();
+        for spec in ["sk-misplaced", "x/sk-misplaced", "mock:sk-misplaced"] {
+            let why = mind(spec, Some(&catalog)).err().unwrap();
+            assert!(why.contains("sk-misplaced"), "{why}");
+            let said = unusable(spec, &why);
+            assert!(said.contains("config.toml: I know no such model"), "{said}");
+            assert!(!said.contains("sk-"), "{said}");
+        }
+        let said = unusable("deep", "models.toml, line 2: `deep` takes text in quotes");
+        assert!(said.contains("line 2: `deep` takes"), "{said}");
+    }
 
     /// A World and a ledger holding `n` finished waking executions.
     fn ship(n: u32) -> (tempfile::TempDir, PathBuf, PathBuf) {

@@ -19,9 +19,9 @@ The TUI has two purposes: let the user **watch the worldview grow**, and **desig
 
 ## Status (build)
 
-`theseus tui` (or a bare `theseus` on a terminal) opens on the conversation, with the Goals, Work, History and Knowledge views behind it, on the real Ledger and World. First built at `83f8488` (2026-12-19); the conversation became the home screen on 2026-12-25.
+`theseus tui` (or a bare `theseus` on a terminal) opens on the conversation, with the Work, History and Knowledge views behind it, on the real Ledger and World. First built at `83f8488` (2026-12-19); the conversation became the home screen on 2026-12-25.
 
-- Built: the opening screen and the conversation (see [First entry](#first-entry)); the box on every view; the list of commands `/` opens; Petition and Proposal cards decided with `←→` and `Enter`; Work with a row for each piece of work; the History view by watch, with `Enter` on a citation; pages of the World and their history from git, read whole; corrections with `Ctrl+E` (see [Logbook §6](logbook.md)); four renderers and five palettes (`Ctrl+T`). The TUI reads the Ledger over a read-only connection and polls it, so it shares no state with the engine.
+- Built: the opening screen and the conversation (see [First entry](#first-entry)); the box on every view; the list of commands `/` opens; Petition and Proposal cards decided with `←→` and `Enter`; Work with a row for each piece of work under the goal it serves, and each row opening as a session; History in one list by day; pages of the World and their history from git, read whole; corrections with `Ctrl+E` (see [Logbook §6](logbook.md)); four renderers and five palettes (`Ctrl+T`). The TUI reads the Ledger over a read-only connection and polls it, so it shares no state with the engine.
 - What is written is drawn (see [What is written](#what-is-written)): Markdown wherever Theseus or its crew wrote it, pictures in the conversation. Pictures the user sends are drawn under the message.
 - What the box takes: a plain line talks with Theseus. The commands do the same, and `/` lists them:
   - Work: `/task <goal>` (without talking first, by the role from `--role`), `/start` and `/later` for an offer, `/stop`, `/stop task/N`, `/stop all`, `/resume`, `/again`, `/dispatch`.
@@ -31,7 +31,7 @@ The TUI has two purposes: let the user **watch the worldview grow**, and **desig
 - A command works in the box of a question that is talked over, too. `Enter` on a half-typed command fills it in, and `Enter` again runs it. A line that starts with a path is talk.
 - Models: `/models` connects one, by the state machine of [`Connect.tla`](../../spec/Connect.tla) (see [Connecting a model](#connecting-a-model)). While no model they may use can be called, a message, an offer's start and `/task` are refused and nothing is recorded; a refused message is kept and sent once a model is connected. With `--model`, the box names that model and says when it cannot be called. A first goal can be talked over without a model, because its questions are fixed; the agreement is refused the same way, and the card stays.
 - The keeper: the TUI keeps the ship while it is open, unless another process holds the keeper lock ([Dreaming](dreaming.md)). The conversation shows a dream's waking and a dream that gave way; `/dream` says in plain words whether it is on, when it runs next, what it has spent and what it goes without; none of that is on the first screen. When another process keeps the ship, `/dream` names it, and `/dream now|off|on` is sent to that keeper as an order. Sending a message, answering a Petition, or asking for a correction tells the keeper that the sovereign is aboard. After 5 minutes with none of these, it hears that they left.
-- The first goal: on a World nobody has written yet, the first message comes back with "Is this your first goal?", and a pick opens three short questions and one card. `Esc` steps back, and "Start over" or `/new` drops the goal until it is agreed to. Without a model the card connects one and goes on by itself ([Genesis](cultivation-loop.md)). `↑↓` and `Enter` pick; a typed line answers the open question, unless it ends in a question mark. At the card a typed change shows on the line it would replace, and a pick puts it there; typing decides nothing: only "Looks right, start" agrees, and only to the version on screen. `/genesis` goes on with an agreement that was interrupted; the next start does so by itself. The opening screen names the project. On a branch without the project's World it says which branch has it, and until the first goal is stated the TUI writes no file.
+- The first goal: on a World nobody has written yet, the first message comes back with "Is this your first goal?", and a pick opens three short questions and one card. `Esc` steps back, and "Start over" or `/new` drops the goal until it is agreed to. Without a model the card connects one and goes on by itself ([Genesis](cultivation-loop.md)). `↑↓` and `Enter` pick; a typed line answers the open question, unless it asks something. People leave the question mark out, so a line that begins or ends like a question counts as one, and where it may be either the bridge asks which. Words typed at the card come back with the card's lines under them as choices; picking a line puts the words into the box, to be trimmed before they go in. Typing decides nothing: only "Looks right, start" agrees, and only to the version on screen. `/genesis` goes on with an agreement that was interrupted; the next start does so by itself. The opening screen names the project. On a branch without the project's World it says which branch has it, and until the first thing is said to Theseus the TUI writes no file. With a model connected, a question or "No, just talking" goes to Theseus and is answered, also while a question of the first goal is open ([Before there is a World](conversation.md#before-there-is-a-world)). On the card each line stands under the question it answers, with what it holds for: all work here from now on, or this goal only. Picking a line changes its words or what it holds for. When an answer is newer than the card and the two do not fit on the screen, the card folds to one line and "Show the card"; nothing can be agreed to while it is folded. The goal, each answer and the agreement stand in the talk where they happened. The card says how many pages an agreement writes, in which folder, and where they are committed.
 - Fonts: when a character the bridge prints has no font on this computer, the opening screen offers once, in the row of the last example, to install D2Coding and Cascadia Mono (pinned by SHA-256, into the user's own font folder, recorded in `fonts.jsonl`). Nothing is written before the pick, and "Not now" is remembered. Over SSH it says that the fonts belong on the other computer; in a container, in WSL and where it cannot be checked it stays quiet. A test reads every character out of the sources, so a new sign without a font fails.
 - Korean letters: a terminal gives each two columns of its own font, which are wider than the letter in most fonts, so another font to fall back on does not close the gap. Theseus makes a copy of D2Coding whose letters are as wide as two columns. The bridge offers it once, on the opening screen for a Korean locale and otherwise after the first message with Korean in it, and changes nothing until the person has seen the exact change and picked it. For foot, kitty and Alacritty that is a fontconfig file only that terminal heeds; for Ghostty, marked lines in its settings, with a copy kept. `/fonts undo` takes it all back. Once it is set, nothing is offered again. A terminal that goes by another name in `TERM` is known by the programs that started Theseus. For other terminals it only says what to do by hand, where that is known.
 - Not built: `/reindex`. The `ui.motion` setting is the `--no-motion` option. Since `d6e5c8b` the header meters today's spend against the daily cap (a bar only when a cap is set; dream spend marked ☾; red only when the cap is reached), and `/why` shows spend per execution, run and Task and why a run stopped for budget.
@@ -39,25 +39,27 @@ The TUI has two purposes: let the user **watch the worldview grow**, and **desig
 ## Layout
 
 ```
-┌ Theseus ─ world: acme-saas ─ L1 Pilot ─ budget 42% ──────────────────────────┐
-│ Chat   Goals   Work   History   Knowledge                      ⚑ 2 need you  │
-├─────────────────────────────────┬────────────────────────────────────────────┤
-│ ▾ Philosophy                    │ Goal: Land the first 10 paying customers   │
-│   ● Simplicity over features    │ horizon: epoch  state: active   due: 03-31 │
-│   ● User data belongs to users  │                                            │
-│ ▾ Thread                        │ serves   ▲ Vision: automate small-team ops │
-│   ◆ Vision                      │ embodies ● Simplicity over features        │
-│   ├ ◇ Epoch: first 10 paying ◀  │ threatened_by ☠ onboarding churn           │
-│   │ ├ ○ Voyage: new onboarding  │                                            │
-│   │ └ ○ Voyage: pricing test    │ measures paying_customers  3 / 10  ▓▓▓░░░░ │
-│   └ ◇ Epoch: …                  │                                            │
-│ ▸ Ontology (14 kinds)           │ Crew Scout×2 running · Shipwright×1 review │
-├─────────────────────────────────┴────────────────────────────────────────────┤
-│ theseus › Two Scouts are researching churn causes in the new onboarding      │
-│           Voyage. One pricing-test option conflicts with the 'Simplicity'    │
-│           principle, so I raised a Petition.                                 │
-│ you ›  _                                                                     │
-└──────────────────────────────────────────────────────────────────────────────┘
+  Theseus · Write the pasta chapter and 1 more        ╱╱╱ 1 working  ⚑ 1 needs you
+   Chat   Work   History   Knowledge
+  ────────────────────────────────────────────────────────────────────────────────
+   Your goals, and what Theseus does for each. Enter opens one to see into it.
+
+  Needs you 1
+   ⚑ Dried pasta only, or fresh as well?
+     Dried   Both   Something else…   Talk it over   Why it asks
+
+   A cookbook anyone can follow
+   ▒ Write the pasta chapter                                      needs you · 8 s
+   █ Add metric units to every recipe                             working · 4 min
+       Running make check
+   ░ Fix the broken links                                         done 14:02
+
+   One layout for every recipe · nothing was started for it yet
+
+  ┏━ Talk to Theseus ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+  ┃ ›  Type a message, or / for commands                                           ┃
+  ┗━ pilot · asks outside your goals · Shift+Tab ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+  Enter open  ↑↓ move  ←→ choose                              Tab views  Ctrl+C quit
 ```
 
 ## First entry
@@ -78,10 +80,14 @@ The conversation is read from the Ledger, so it is there again when the bridge i
 
 - An answer shows as it is given. The oars beside it row while Theseus thinks or looks something up, and `Esc` stops it. A stopped or cut answer keeps its words, marked unfinished; the model is never given them as an answer. When another window answers, the bridge names it.
 - **Choosing works one way on every card**, in the talk and in Work. Nothing is picked at first, so a stray `Enter` decides nothing. `←→` picks, and from then on `↑↓` moves in the card too, until `Esc` leaves it. In the talk the arrows begin at the card the newest answer put up or was about; one that is red has `F3` as well.
-- Work Theseus offers is a card (`◇`) with what it serves and two choices, "Start it" and "Not yet". A started card shows its crew at work, a plank for each step (`█` finished, `▒` under way), and the result comes back below it. While it is at work its choice is "Stop it", which ends that Task and its parts and no other; the first arrow never lands on a stop while there is anything else to choose. `/task` work and the first goal stand in the conversation in the same way, from start to result.
+- Work Theseus offers is a card (`◇`) with what it serves and two choices, "Start it" and "Not yet". Above them it shows `you said: “…”` for each quote and `I add: …` for what Theseus adds. A started card shows its crew at work, a plank for each step (`█` finished, `▒` under way), and the result comes back below it. While it is at work its choice is "Stop it", which ends that Task and its parts and no other; the first arrow never lands on a stop while there is anything else to choose. `/task` work and the first goal stand in the conversation in the same way, from start to result.
+- Beside the box stands only the card of what the answer before offered, once. Other open offers stay where they were made, and are listed under Work with "Start it" and "Not yet". An offer that a newer one replaced is dim, has no buttons, and says what took its place.
+- The card of work for a crew that only plans says "it plans the work, and starts what it plans". While the parts are at work, a line counts them: under way, in line, for you to start. Those for you to start stand on one card near the box, by name, with one button for all ([Parts](conversation.md#parts-of-started-work)). "Show its parts" opens the work with every part by name, and what one that has not started waits for: after "Read the messages", for you to start, for your answer, until a crew is free.
 - Work that was cut off when Theseus was closed goes on when it is opened again, and a line says which. Closing with work under way says so first. A card has Continue only when its work could not go on, with the reason.
 - A Petition that waits is a card too: pick one of its own answers, write another, or talk it over, which leaves it open. A picked answer is final; one you write is shown once more before it is sent.
-- A change to the World that waits is a card as well: the one the newest message is about, else the first. "Read it" opens it in Work.
+- A change to the World that waits is a card as well: the one the newest message is about, else the first. "Read it" opens it.
+- What the user wants to hold from now on goes on a card of its own, with their whole sentence, `I take it as: …` when Theseus adds words, and the button `Always`. Knowledge lists these under `Always` ([Conversation](conversation.md#what-holds-from-now-on)).
+- A rule that only a page says holds nothing: one card names all of them, and the user picks. A rule whose page was changed or taken away goes on as it was picked, and a card offers to put the page back, take its new words, drop the rule or leave the page.
 - Everything here can also be asked for in plain words: Theseus offers it on a card, and only a pick does it. What only shows something opens by itself, and `Esc` goes back.
 
 ### How much Theseus does by itself
@@ -118,21 +124,32 @@ Theseus and its crew write Markdown, and the bridge draws it. What the user type
 
 ## Views
 
+A person who opened Goals and Work could not tell what each tab was for, nor what they could do there. They expected to press a row and see into it, as into a session, and could not. So there is one pattern now, the one people know from everywhere else: a list, `Enter` opens the row, `Esc` goes back to the same place in the list.
+
 | View | What it shows |
 |---|---|
-| **Chat** | Where the TUI opens: what was said, scrolled with `↑↓`, `PgUp` and `PgDn`. The box under it stays on every view |
-| **Goals** | The Vision and the goals that serve it, their progress, the work under each, broken Threads, Risk markers |
-| **Work** | What needs you first: each Petition and each change to the World a card. Then one row for each piece of work, with its state, its role and when. Beside the row under the cursor: what ran for it, run by run and step by step, and why it was done. What Theseus runs for the talk and for its dreams is one quiet row each |
-| **History** | [Logbook](logbook.md): entries by watch (☀ day · ☾ night), with the changes to the World from git between them. Times are on the operator's clock. A watch keeps its UTC day and says when that day begins here. Press `Enter` on a citation to unfold how it came to be |
-| **Knowledge** | Philosophy, Ontology (Kind tree, instances), concept details and relations. Move between concepts by following relations; `PgDn` reads the page |
+| **Chat** (`F1`) | Where the TUI opens: what was said, scrolled with `↑↓`, `PgUp` and `PgDn`. The box under it stays on every view |
+| **Work** (`F2`, `F3`) | What needs you first: each Petition and each change to the World a card. Then the goals, with the work on each under it, work that serves no goal of its own under a plain heading, and last the goals nothing was started for. Under a goal stand its day and the sign that it is reached, if it has them. A goal that is over is dim, says "reached" or "dropped", and stands below those that are not. The state of a row stands beside it in words. What Theseus runs for the talk is no work and has no row |
+| **History** (`F4`) | One list, by day, the newest last: [Logbook](logbook.md) entries, what work ended, and the changes to the World from git. It is headed by the date on the operator's clock; a watch that goes on over the same date has no second heading. A change names its pages, and the commit is on the page it opens. An entry opens to how it came about, work that ended to its session, a change to what it changed. What happened is told by the names of then, read from git off the UI thread; until they are read, the page's path stands there |
+| **Knowledge** (`F5`) | The pages of the World by kind. One opens to its text and to what it goes with, and from there to the next |
 
+- **A view says what it holds** in one plain sentence on top, on a small screen until five pieces of work are done. An empty one says what will stand there and how to begin.
+- **Header, page and box are one column.** There is no pane beside the list: what a row holds is on its own page, whole, on every screen size. The cursor stays on its row when others move.
+- **Opened work reads like the talk.** On top its whole title, its state now, and what it cost. Then what was asked in the user's words and what was agreed, what its crew said, each step in plain words (`read intro.md, b.md`, `changed intro.md +2 -1`, `ran make test: ended with 2`), questions with their answers in place, its parts, and at the end what it does now or what came of it. A step unfolds with `Enter`; a part opens as the work did. It goes on live, and finished work reads the same way. Ids, runs and records are behind "Why".
+- **The page of a proposed change** says who wants it and for which work, and tells its header in sentences. What is unusual there stands out, and what has no words is shown as it is written. Ids and the header itself are behind Why.
+- **What holds others up is listed.** Under a plan in Work, a part that was stopped or failed stands above the parts that wait for it, until it is tried again.
+- **A card does not name the role**; its Why does.
+- **The buttons are the same everywhere**: Start it, Not yet, Stop it, Continue, Try again, Show changes, Why. They stand under the row the cursor is on and at the foot of opened work.
+- **The box of opened work is about that work**, and says so: "About “Write the pasta chapter”". Theseus answers with that work in view, on its page, and what it offers can be picked there. The crew is not told: it goes on with what was agreed, and the page says that. To change work under way, Theseus offers to stop it and to begin it anew with what was said. That words reach a crew while it works is not built.
+- **A page reads only what is on screen.** It opens on the newest 120 entries and reads older ones as one scrolls up, so a session of thousands of steps opens as fast as a short one.
+- **A result names the files its work changed**, with how many lines came and went; "Show changes" opens the lines. Nothing is said when nothing changed. Only recorded writes are shown as the work's own ([What work changed](harness-engine.md#what-work-changed)).
 - **Reading opens whole over the view**, and `Esc` goes back. `/why` tells the story in plain words first, then the records. Changes to the World come from git and are never written into the logbook.
-- **Work shows as under way only while a process holds it.** In Work, `→` then `Enter` stops the work under the cursor.
+- **Work shows as under way only while a process holds it.** In Work, "Stop it" stands under the row of such work and on its page.
 
 ## Interaction
 
-- **Petition** (⚑): a request from Theseus for the user's decision, answered in the talk or in Work: `←→` picks and `Enter` decides, and the same presses pick the same answer in both. In Work, `Enter` with nothing picked shows why it was asked. Everywhere in the TUI a Petition waiting on the user reads "needs you".
-- **Proposal review**: a change that waits is read in Work: its title and text first, line by line, then its header. While it is read, `↑↓` scrolls it. Approve takes one pick. A rejection, with a reason or without, is shown once more before it is sent, because it is final. Theseus can open a change but never decides one, in any mode. The approval is recorded in the Ledger and as `Approved-by: human` in the commit; it does not verify the concept, which [`Canon.tla`](../../spec/Canon.tla) does not allow.
+- **Petition** (⚑): a request from Theseus for the user's decision, answered in the talk or in Work: `←→` picks and `Enter` decides, and the same presses pick the same answer in both. In Work, `Enter` with nothing picked opens the work that asks. Everywhere in the TUI a Petition waiting on the user reads "needs you".
+- **Proposal review**: a change that waits opens on a page of its own: its title and text first, line by line, then its header. While it is read, `↑↓` scrolls it. Approve takes one pick. A rejection, with a reason or without, is shown once more before it is sent, because it is final. Theseus can open a change but never decides one, in any mode. The approval is recorded in the Ledger and as `Approved-by: human` in the commit. If the change says what the user wants (Philosophy, the Vision, a Goal, a rule), the same pick verifies it, as long as the page reads as they were shown ([`Canon.tla`](../../spec/Canon.tla)).
 - **Slash commands**: the list is under [Status](#status-build). `/reindex` is planned.
 - The user may edit the Canon directly in an editor. Theseus detects the change in the Sense step and takes it in.
 
@@ -154,4 +171,5 @@ The face of the TUI is a galley passing in front of a huge moon half sunk below 
 - **Status uses the same grammar.** █ active · ▒ review or waiting · ░ done · ✗ failed. A settled concept carries no mark, so the eye goes to drafts (▒). Progress and budget bars are drawn with block density too.
 - **Motion.** On the opening screen the moonlit ripples, the stars, the oars and the thread move, at no more than 10 frames per second. On the work screens only the oars row, beside `N working` and beside an answer being given, and only while either lasts. At rest nothing is redrawn. A new logbook entry, Petition, or execution status arrives with a brief mark that settles in four steps (`█▓▒░`, about a second); what a key does shows at once. With `ui.motion = false`, still frames are drawn and an arrival keeps a static `•` until it has been seen.
 - **Genesis gathers the World.** The ship is Theseus and is there from the start; what comes to be is the user's World, so Genesis draws a globe. Dots stream in from both sides and become a turning globe, each answer sends another stream and lights the land, and the agreement sends rings of light outward before the globe leaves. It never holds anyone up: `Enter` cuts the show short. The globe has only the rows the talk leaves free, and stands still when nothing happens or motion is off. Mock-up: [docs/tui-chat.html](../../docs/tui-chat.html).
+- **The screen waits for nothing.** Keys, the engine, and reading the ledger, the World and git each have a thread of their own. The drawing thread asks the engine in rounds and shows the last answers, also about how the ground stands: the folder, the disk, the ledger's file, git. After a refusal it asks for that at once.
 - **Implementation.** The `theseus-tui::art` module implements the same field function and renderers in Rust and writes directly to a ratatui `Buffer`. `theseus-tui::pictures` reads pictures on a thread of its own and draws them with `ratatui-image`, or through `art`; `theseus-tui::svg` runs this program again as `theseus draw-svg`, which draws with `resvg`; `theseus-tui::film` plays the ones that move; `ui::md` lays out Markdown, once for as long as the text is on screen. Without truecolor it approximates with 256 colors. On a small terminal the ship gives way first; the greeting and the box stay down to 40×12.

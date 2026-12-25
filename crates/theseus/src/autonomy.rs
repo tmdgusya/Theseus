@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 use theseus_host::ledger::{Autonomy, Ledger, Mode, ModeChangeId, NewModeChange, TaskId};
 
-use crate::config::Config;
+use crate::config::{Config, MODES, typed};
 use crate::lock;
 
 /// The mode of this session, shared by everything on the bridge that decides by it.
@@ -163,7 +163,9 @@ impl Standing {
         }
         out.push_str(
             "\nIn ask, pilot and auto, work I offer here waits until you choose Start it, and \
-             ready work goes out when you say /dispatch.\n\n\
+             ready work goes out when you say /dispatch. In pilot and auto, work that only plans \
+             also starts what it plans for the same goal; its card says so. Other parts wait on one \
+             card.\n\n\
              Yolo covers what I offer from then on; earlier offers keep their choice. It never \
              answers a question that waits for you (a Petition), approves a change to your \
              principles (the Philosophy) or to my own core rules (the keel), or lifts a spending \
@@ -223,30 +225,45 @@ fn name() -> String {
 /// What a mode does, in a line.
 fn means(mode: Mode) -> &'static str {
     match mode {
-        Mode::Ask => "I ask you before each piece of work goes to a crew",
-        Mode::Pilot => "work under a goal you set goes out, and I ask about the rest",
-        Mode::Auto => "all ready work goes out without asking",
-        Mode::Yolo => "as in auto all ready work goes out, and what I offer starts by itself",
+        Mode::Ask => "every piece of work waits until you start it, the parts of a plan too",
+        Mode::Pilot => {
+            "you start what I offer; the parts of its plan for the same goal follow by themselves"
+        }
+        Mode::Auto => "as in pilot, and /dispatch sends out all ready work without a question",
+        Mode::Yolo => "what I offer starts by itself, and so does all other ready work",
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bridge {
-    autonomy: Option<String>,
+    autonomy: Option<Named>,
+}
+
+/// A mode by its name.
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct Named(Mode);
+
+impl TryFrom<String> for Named {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Named, String> {
+        let mode = Mode::named(&name).map_err(|_| MODES.to_owned())?;
+        Ok(Named(mode))
+    }
 }
 
 /// `[bridge] autonomy` of the configuration file at `path`, which need not exist. Its other tables
 /// are other readers'.
 fn configured(path: &Path) -> Result<Option<Mode>, String> {
-    let (mut table, _) = Config::alone(path).read("bridge")?;
-    let Some(bridge) = table.remove("bridge") else {
-        return Ok(None);
-    };
-    let wrong = |e: String| format!("{}: [bridge] {e}", path.display());
-    let bridge: Bridge = bridge.try_into().map_err(|e| wrong(e.to_string()))?;
-    let named = |name: String| Mode::named(&name).map_err(|e| wrong(format!("autonomy: {e}")));
-    bridge.autonomy.map(named).transpose()
+    #[derive(Deserialize)]
+    struct File {
+        bridge: Option<Bridge>,
+    }
+    let (file, _) = Config::alone(path).parse("bridge", typed::<File>)?;
+    let named = file.bridge.and_then(|bridge| bridge.autonomy);
+    Ok(named.map(|Named(mode)| mode))
 }
 
 /// Theseus asks less in `mode` than in `than`.
@@ -322,7 +339,7 @@ mod tests {
         wants(&user, "wild");
         let refused = open(None).err().unwrap();
         assert!(
-            refused.contains("\"wild\" is not one of ask, pilot, auto, yolo")
+            refused.contains("`autonomy` takes ask, pilot, auto or yolo")
                 && refused.contains("home/config.toml"),
             "{refused}"
         );

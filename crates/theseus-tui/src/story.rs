@@ -8,12 +8,15 @@ use std::path::Path;
 use theseus_canon::{Bundle, ThreadEnd};
 use theseus_genesis::Line;
 
-use theseus_ledger::{ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answering, held, kept};
+use theseus_ledger::{
+    ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answering, held, kept, newer_offer,
+};
 
 use crate::genesis::{CARD, label, line};
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
 use crate::when::moment;
-use crate::{talk, why};
+use crate::worlds::{Past, Stood, Worlds, since};
+use crate::{flat, talk, why};
 
 /// One thing that happened: the mark the conversation gives it, and the sentence.
 pub(crate) type Told = (&'static str, String);
@@ -33,6 +36,8 @@ const WAITS: &str = "It waits for your answer";
 
 /// Longest a quote gets.
 const QUOTE: usize = 160;
+/// The same on the page of a piece of work, which begins with it.
+const WHOLE: usize = 4_000;
 /// Most questions told; the records have the rest.
 const QUESTIONS: usize = 6;
 
@@ -46,17 +51,17 @@ pub(crate) struct Decided {
 }
 
 /// The story of `cite`; empty when it is not about work, or not on record.
-pub(crate) fn story(conn: &Connection, bundle: &Bundle, cite: &Cite) -> Vec<Told> {
+pub(crate) fn story(conn: &Connection, worlds: Worlds<'_>, cite: &Cite) -> Vec<Told> {
     match cite {
-        Cite::Task(id) => reader::task(conn, *id).map(|t| of_task(conn, bundle, &t, None)),
-        Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => of_execution(conn, bundle, *id),
+        Cite::Task(id) => reader::task(conn, *id).map(|t| of_task(conn, worlds, &t, None)),
+        Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => of_execution(conn, worlds, *id),
         Cite::Ref(Ref::Petition(id)) => {
-            reader::petition(conn, *id).and_then(|p| of_execution(conn, bundle, p.execution))
+            reader::petition(conn, *id).and_then(|p| of_execution(conn, worlds, p.execution))
         }
         Cite::Ref(Ref::Proposal(id)) => theseus_ledger::proposal(conn, *id)
             .ok()
             .flatten()
-            .and_then(|p| of_execution(conn, bundle, p.execution)),
+            .and_then(|p| of_execution(conn, worlds, p.execution)),
         _ => None,
     }
     .unwrap_or_default()
@@ -79,25 +84,25 @@ pub(crate) fn subject(conn: Option<&Connection>, cite: &Cite) -> String {
     named.unwrap_or_else(|| cite.to_string())
 }
 
-fn of_execution(conn: &Connection, bundle: &Bundle, id: ExecutionId) -> Option<Vec<Told>> {
+fn of_execution(conn: &Connection, worlds: Worlds<'_>, id: ExecutionId) -> Option<Vec<Told>> {
     let (_, task) = reader::run_of(conn, id)?;
     let exec = reader::execution(conn, id)?;
-    Some(of_task(conn, bundle, &task, Some(&exec)))
+    Some(of_task(conn, worlds, &task, Some(&exec)))
 }
 
 /// The story of `task`, or of one step of it.
-fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>) -> Vec<Told> {
+fn of_task(conn: &Connection, worlds: Worlds<'_>, task: &Task, step: Option<&Exec>) -> Vec<Told> {
     let mut out = Vec::new();
     if is_conversation(conn, task.id) {
         // a step of an answer: what was said is its whole beginning
         if let Some(e) = step {
-            asked(conn, e.id, &mut out);
+            asked(conn, e.id, QUOTE, &mut out);
             for title in offered_by(conn, e.id) {
                 out.push((WORK, format!("Theseus offered: “{}”", short(&title, QUOTE))));
             }
         }
     } else {
-        beginning(conn, task, &mut out);
+        beginning(conn, task, QUOTE, &mut out);
         questions(conn, task.id, &mut out);
         if let Some(at) = stopped(conn, task.id) {
             out.push((YOU, format!("You stopped it · {}", moment(&at))));
@@ -123,20 +128,28 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
         out.push((glyph, text));
     }
     out.extend(end);
-    out.push((SERVES, serves(bundle, task)));
+    out.push((SERVES, serves(conn, worlds, task)));
     out
 }
 
-fn asked(conn: &Connection, exec: ExecutionId, out: &mut Vec<Told>) -> bool {
+fn asked(conn: &Connection, exec: ExecutionId, quote: usize, out: &mut Vec<Told>) -> bool {
     let said = reader::run_of(conn, exec).and_then(|(run, _)| talk::message_of(conn, run.id));
     if let Some((_, text)) = &said {
-        out.push((YOU, format!("You said: “{}”", short(text, QUOTE))));
+        out.push((YOU, format!("You said: “{}”", short(text, quote))));
     }
     said.is_some()
 }
 
-/// How the work came to be: from the words that asked for it down to `task`.
-fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
+/// How `task` came to be, with what was said about it whole.
+pub(crate) fn begun(conn: &Connection, task: &Task) -> Vec<Told> {
+    let mut out = Vec::new();
+    beginning(conn, task, WHOLE, &mut out);
+    out
+}
+
+/// How the work came to be: from the words that asked for it down to `task`. `quote`: the most
+/// characters of what was said.
+fn beginning(conn: &Connection, task: &Task, quote: usize, out: &mut Vec<Told>) {
     let mut line = vec![task.clone()];
     let mut offered = false;
     while let Some(parent) = line.last().and_then(|t| t.parent) {
@@ -153,7 +166,7 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     let first = line.pop().unwrap_or_else(|| task.clone());
     let title = short(&first.title, QUOTE);
     let by = creator(conn, first.id);
-    let said = by.is_some_and(|(exec, _)| asked(conn, exec, out));
+    let said = by.is_some_and(|(exec, _)| asked(conn, exec, quote, out));
     if let Some(of) = tries(conn, first.id) {
         let ended = reader::task(conn, of).map_or_else(String::new, |t| match stopped(conn, of) {
             Some(_) => ", which you had stopped".into(),
@@ -162,6 +175,8 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
         let at = decisions(conn, first.id).first().map(|d| moment(&d.at));
         let when = at.map_or_else(String::new, |at| format!(" · {at}"));
         out.push((YOU, format!("You had “{title}” tried again{ended}{when}")));
+    } else if offered && by.is_none() && picked(conn, &first).is_some() {
+        // told with the first goal below
     } else if offered && by.is_none() {
         // no script offered it: it is there because you asked for it by name
         out.push((YOU, format!("You asked for it yourself: “{title}”")));
@@ -208,15 +223,38 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     }
 }
 
+/// The card the first goal was picked on, and the script that put it in the talk, if `task` is the
+/// work on it and the goal came from there.
+fn picked(conn: &Connection, task: &Task) -> Option<(i64, ExecutionId)> {
+    let g = theseus_genesis::recall(conn).filter(|g| g.task == Some(task.id.0))?;
+    let id = g.offer?;
+    let sql = "SELECT execution FROM action_offers WHERE id = ?1";
+    let exec = conn.query_row(sql, [id], |r| r.get(0).map(ExecutionId));
+    Some((id, exec.ok()?))
+}
+
 /// What you said about your first goal, and that you agreed to it, if `task` is the work on it.
 fn first_goal(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     let Some(g) = theseus_genesis::recall(conn).filter(|g| g.task == Some(task.id.0)) else {
         return;
     };
+    if let Some((id, exec)) = picked(conn, task) {
+        asked(conn, exec, QUOTE, out);
+        let goal = short(&g.stated, QUOTE);
+        out.push((
+            THESEUS,
+            format!("Theseus put it on a card: “{goal}” · /why offer/{id}"),
+        ));
+        out.push((YOU, "You picked it as your first goal".into()));
+    }
+    if g.goal != g.stated {
+        let goal = short(&g.goal, QUOTE);
+        out.push((YOU, format!("You changed it to “{goal}”")));
+    }
     for l in CARD.into_iter().filter(|l| *l != Line::Goal) {
         out.push(match line(&g, l) {
-            Some(said) => (YOU, format!("{}: “{}”", label(l), short(said, QUOTE))),
-            None => (THESEUS, format!("{}: you left it open", label(l))),
+            Some(said) => (YOU, format!("{}: “{}”", label(&g, l), short(said, QUOTE))),
+            None => (THESEUS, format!("{}: you left it open", label(&g, l))),
         });
     }
     if let Some((_, at)) = &g.agreed {
@@ -289,11 +327,13 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
             ));
         }
     }
-    let count = |fns: &str| -> i64 {
-        let sql =
-            format!("SELECT count(*) FROM journal WHERE {of} AND state = 'done' AND fn IN ({fns})");
+    let count = |calls: &str| -> i64 {
+        let sql = format!("SELECT count(*) FROM journal WHERE {of} AND state = 'done' AND {calls}");
         conn.query_row(&sql, [id], |r| r.get(0)).unwrap_or(0)
     };
+    const ERROR: &str = "coalesce(json_extract(result, '$.err.name'), '')";
+    let (writes, runs) = ("fn IN ('fs.write', 'fs.edit')", "fn = 'sh'");
+    let refused = format!("{ERROR} IN ('NotGranted', 'Denied')");
     let times = |n: i64, one: &str, many: &str| match n {
         0 => None,
         1 => Some(one.to_owned()),
@@ -301,11 +341,16 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
     };
     let did: Vec<String> = [
         times(
-            count("'fs.write', 'fs.edit'"),
+            count(&format!("{writes} AND json_type(result, '$.err') IS NULL")),
             "wrote to a file once",
             "wrote to files {} times",
         ),
-        times(count("'sh'"), "ran a command", "ran {} commands"),
+        // a command that failed was run all the same
+        times(
+            count(&format!("{runs} AND NOT {refused}")),
+            "ran a command",
+            "ran {} commands",
+        ),
     ]
     .into_iter()
     .flatten()
@@ -313,13 +358,22 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
     if !did.is_empty() {
         out.push((CHANGED, format!("It {}", did.join(" and "))));
     }
+    let kept_from: Vec<&str> = [(writes, "write to a file"), (runs, "run a command")]
+        .into_iter()
+        .filter(|(calls, _)| count(&format!("{calls} AND {refused}")) > 0)
+        .map(|(_, what)| what)
+        .collect();
+    if !kept_from.is_empty() {
+        let what = kept_from.join(" and to ");
+        out.push((THESEUS, format!("It tried to {what}, and was refused")));
+    }
 }
 
 /// What came of one step.
 fn this_step(conn: &Connection, task: TaskId, e: &Exec) -> Told {
     let report = e.outcome.as_ref().and_then(|o| {
         let said = o.pointer("/completion/report/summary")?.as_str()?;
-        (!said.is_empty()).then(|| said.to_owned())
+        (!said.is_empty()).then(|| flat(said))
     });
     let tail = |text: Option<String>| text.map_or_else(String::new, |t| format!(": {t}"));
     match e.status {
@@ -375,9 +429,18 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
         return Some((ENDED, "What it did until then stays".into()));
     }
     let report = talk::report(conn, task.id.0).ok().flatten();
-    let tail = report.map_or_else(String::new, |r| format!(": {r}"));
+    let tail = report.map_or_else(String::new, |r| format!(": {}", flat(&r)));
     Some(match task.status {
         TaskStatus::Proposed => return None,
+        TaskStatus::Replaced => {
+            let newer = newer_offer(conn, task.id).ok().flatten();
+            let newer = newer.and_then(|n| reader::task(conn, n));
+            let newer = newer.map_or_else(
+                || "a newer offer".to_owned(),
+                |t| format!("the newer offer “{}”", t.title),
+            );
+            (ENDED, format!("It never started: {newer} took its place"))
+        }
         TaskStatus::Active => (GOING, format!("{UNFINISHED}{tail}")),
         TaskStatus::Done => (ENDED, format!("The work is done{tail}")),
         TaskStatus::Partial => (ENDED, format!("The work is done in part{tail}")),
@@ -386,10 +449,39 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
     })
 }
 
-/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the Vision`: the way up.
-fn serves(bundle: &Bundle, task: &Task) -> String {
+/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the purpose of this
+/// project`: the way up, by the names of then. What became of the goal since is said after it.
+fn serves(conn: &Connection, worlds: Worlds<'_>, task: &Task) -> String {
+    let id = task.serves.as_str();
+    match worlds.of(Some(conn), task.id) {
+        Stood::Then(Past::World(then)) => {
+            let title = then.read(id).map(why::title);
+            let since = title.and_then(|title| since(worlds.now, id, title));
+            let since = since.map_or_else(String::new, |s| format!(". {}", capital(&s)));
+            format!("{}{since}", way_up(&then, task))
+        }
+        Stood::Then(Past::Reading) => format!("It serves {id}"),
+        Stood::Then(Past::Lost) => {
+            let up = way_up(worlds.now, task);
+            format!("{up}. That is by today's names: git no longer has those of then")
+        }
+        Stood::Now => way_up(worlds.now, task),
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+fn way_up(bundle: &Bundle, task: &Task) -> String {
     let id = task.serves.as_str();
     let Some(first) = bundle.read(id) else {
+        if crate::model::before_a_world(bundle, id) {
+            return "There is no goal yet for it to serve".into();
+        }
         return format!("It serves {id}, which is not in this World");
     };
     let mut text = match why::title(first) {
@@ -410,7 +502,7 @@ fn serves(bundle: &Bundle, task: &Task) -> String {
         }
     }
     text.push_str(match up.end {
-        ThreadEnd::Vision => ", the Vision",
+        ThreadEnd::Vision => ", the purpose of this project",
         _ => ", and nothing says yet what that is for",
     });
     text
@@ -476,4 +568,117 @@ fn first_origin(conn: &Connection, task: TaskId) -> Option<Origin> {
     let sql = "SELECT origin FROM runs WHERE task_id = ?1 ORDER BY id LIMIT 1";
     let origin: String = conn.query_row(sql, [task.0], |r| r.get(0)).ok()?;
     origin.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use theseus_genesis::{Event, Store};
+    use theseus_ledger::{ActOption, Attempt, Ledger, NewExecution, NewRun, NewTask, PlankSet};
+
+    use super::*;
+
+    fn told(conn: &Connection, bundle: &Bundle, task: TaskId) -> Vec<String> {
+        let worlds = Worlds {
+            now: bundle,
+            then: &|_| Past::Lost,
+        };
+        let story = story(conn, worlds, &Cite::Task(task)).into_iter();
+        story.map(|(_, text)| text).collect()
+    }
+
+    /// GenesisTalk.tla `BeginByPick`: the work leads back to the words it came from.
+    #[test]
+    fn a_goal_picked_from_the_talk_says_what_was_said_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.sqlite");
+        let l = Ledger::open(&db).unwrap();
+        let talk = l.open_conversation("Talk", "world.md").unwrap();
+        let said = l.say(talk, "Do that", None).unwrap();
+        let run = NewRun {
+            task: talk,
+            origin: Origin::Waking,
+            role: "theseus".into(),
+            model: "deep".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        };
+        let run = l.create_reply(said, &run, &Attempt::default()).unwrap();
+        let script = NewExecution {
+            run_id: None,
+            code: "1".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "theseus".into(),
+            model: None,
+        };
+        let exec = l.create_call_execution(run, "card", &script).unwrap();
+        let option = ActOption {
+            name: "goal.first".into(),
+            line: "/genesis A dry run".into(),
+            button: "Start with this".into(),
+            says: String::new(),
+            look: false,
+            note: String::new(),
+            keeps: None,
+        };
+        let offer = l.offer_acts(exec, 1, &[option]).unwrap();
+        let conn = Connection::open(&db).unwrap();
+
+        // before there is a World the talk serves nothing, and nothing is broken
+        let world = dir.path().join("world");
+        std::fs::create_dir(&world).unwrap();
+        let bundle = Bundle::load(&world).unwrap();
+        let before = told(&conn, &bundle, talk);
+        assert_eq!(
+            before.last().unwrap(),
+            "There is no goal yet for it to serve"
+        );
+        // a page that is there and cannot be read is another matter
+        std::fs::write(world.join("world.md"), b"\xff\xfe").unwrap();
+        let bundle = Bundle::load(&world).unwrap();
+        let broken = told(&conn, &bundle, talk);
+        assert!(
+            broken.last().unwrap().contains("not in this World"),
+            "{broken:?}"
+        );
+
+        let task = NewTask {
+            title: "A dry run".into(),
+            serves: "goals/first-goal.md".into(),
+            status: TaskStatus::Active,
+            parent: Some(talk),
+            created_by: None,
+        };
+        let task = l.create_task(&task).unwrap();
+        let store = Store::open(&db).unwrap();
+        let goal = "A dry run".into();
+        let offer = Some(offer.0);
+        store
+            .append(&Event::Begun {
+                goal,
+                offer,
+                project: None,
+            })
+            .unwrap();
+        for question in Line::QUESTIONS {
+            let text = None;
+            store.append(&Event::Answered { question, text }).unwrap();
+        }
+        let text = "Run it dry, twice".into();
+        let line = Line::Goal;
+        store.append(&Event::Edited { line, text }).unwrap();
+        store.append(&Event::Agreed { card: 2 }).unwrap();
+        store.append(&Event::Launched { task: task.0 }).unwrap();
+        let story = told(&conn, &bundle, task);
+        assert_eq!(
+            story[..4],
+            [
+                "You said: “Do that”",
+                "Theseus put it on a card: “A dry run” · /why offer/1",
+                "You picked it as your first goal",
+                "You changed it to “Run it dry, twice”",
+            ],
+            "{story:?}"
+        );
+    }
 }

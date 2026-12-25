@@ -248,3 +248,19 @@ fn a_message_sent_again_has_the_same_pictures() {
     assert_eq!(first.len(), 1);
     assert_eq!(said_again(&conn, MessageId(2)).unwrap(), first);
 }
+
+#[test]
+fn asked_after_a_picture_that_never_was_it_says_so() {
+    let dir = blank();
+    let d = dir.path();
+    let mut helm = helm(d, None, Mode::Pilot);
+    std::fs::remove_file(d.join("ledger.db")).unwrap_or(());
+    let mut ask = || helm.trace("picture/1").unwrap().unwrap_err();
+    assert_eq!(
+        ask(),
+        "nothing was said here yet, so there is no picture/1 here"
+    );
+    assert!(!d.join("ledger.db").exists(), "asking keeps nothing");
+    ledger(d);
+    assert_eq!(ask(), "there is no picture/1 here");
+}

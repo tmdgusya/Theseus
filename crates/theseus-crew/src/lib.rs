@@ -23,7 +23,10 @@
 //! with its reason, each attempt's chain and the run it retries. `spec/Dispatch.tla` states the
 //! protocol; event names are its action names.
 
+pub mod briefing;
 mod dispatch;
+mod errand;
+mod first_talk;
 mod fleet;
 mod model;
 mod pictures;
@@ -44,14 +47,17 @@ use theseus_host::ledger::{
 use theseus_loop::{Exit, LoopEvent};
 
 pub use dispatch::{DispatchOptions, Level, Tally, dispatch, fixed};
+pub use errand::{Errand, Sender};
 pub use fleet::{Fleet, NoSeat, Seat};
-pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
+pub use model::{Resolved, canonical_spec, catalog_path, flaw, remedy, resolve};
 pub use pictures::without_bytes;
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
 pub use sail::{
     Order, begin, can_start, connected, model_alias, rollup, sail, settle, start, unreported,
 };
-pub use stop::{Interrupted, Stopped, clear_up, interrupted, put_ashore, stop};
+pub use stop::{
+    Interrupted, Stopped, clear_up, everything, interrupted, put_ashore, stop, stop_all,
+};
 pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

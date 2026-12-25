@@ -32,7 +32,8 @@ As of commit `2d68708` (2026-12-19), `theseus-ai`, `theseus-loop`, `theseus-scri
 - §0 and §4.5 Budget: budgets are not a `Deny` policy on every host call. The loop checks the meter between turns and ends the run with a budget stop (§2.7). Scripts read `budget.remaining()`.
 - §3.4 Session tree: each run's session is one linear chain, because a trigger refuses an entry whose parent is not the run's last entry. A retry on the next model is a new run of the same Task.
 - §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task` and `propose`; `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
-- §4.5 Policies: `Yolo` is the default and `Sovereign` parks a `canon.propose` that touches the Philosophy or the Vision. `Guarded` exists, but no option or setting selects it.
+- `fs.list` leaves out what git and Theseus keep for themselves (`.git`, `.theseus`) and what a `.gitignore` names, unless the glob begins with its path. What was left out is on the script's console, journaled beside the result, so a resumed run is told the same.
+- §4.5 Policies: `Yolo` is the default. `Guarded` exists, but no option or setting selects it.
 - §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator, the Shipwright and the generic `crew` role have `petition.ask`. It takes `{ question, options? }`, with two to six short options the user can pick from.
 - §6 Run modes: there is no `theseus rpc`. `--print` and `--json` are options of `run`, `dispatch` and `resume`. A bare `theseus` on a terminal opens the TUI in the same process as the engine.
 
@@ -55,7 +56,7 @@ The Charter's Articles show up as the shape of the host API.
 
 | Article | host API rule |
 |---|---|
-| Article 1 Sovereignty | Changes that touch the Philosophy or the Vision go only through `petition.ask`. This call **parks** the execution, and when the user's answer enters the journal, it resumes through replay |
+| Article 1 Sovereignty | What only the user can decide goes through `petition.ask`. This call **parks** the execution, and when the user's answer enters the journal, it resumes through replay. A change to the World is asked about by `canon.propose` alone: the script goes on, and the user picks once, with the change in front of them |
 | Article 2 the Thread | There are no orphan executions. An Execution is never created without a Task. Subtasks are registered with `thread.propose` and launched by the Navigator |
 | Article 3 plank | There is no Canon write API. There is only `canon.propose` |
 | Article 4 provenance | Every host call is recorded in the journal (who, which call number in which script, what). A Proposal carries its execution and seq as provenance |
@@ -376,6 +377,16 @@ journal(execution_id, seq, fn, args_hash, grade, state /* intent|done */, result
 When calls go out concurrently, as with `Promise.all`, seq numbers follow **the order the calls were issued**, and the journal also records **the order results arrived**. Replay hands back results in the same order.
 (This concurrency extension is not yet in the spec. [open question F4](../open-questions.md).)
 
+#### What work changed
+
+Crews share one folder with each other, with their commands and with the user, so the folder alone cannot say who changed what. The Ledger says it, in the order of [`spec/Changes.tla`](../../spec/Changes.tla).
+
+- **A write is recorded before it is made.** `fs.write` and `fs.edit` commit what the file holds and what they put there (`file_changes`, with each text kept once by its hash), and only then write. When a write runs again after a crash and finds its own text, the first record stands. Whether the call came to pass is the journal's word: a refused or failed call changed nothing, and one cut off while writing is told as unsure.
+- **What a work changed** is the recorded calls of its Task and its parts, file by file. Calls that follow on each other are one change. When something else changed the file in between, that is said, and its lines are not shown as the work's own.
+- **What a command changed nobody sees.** After `sh`, the files of the folder that changed while it ran are named (`command_looks`), except those that hold what a recorded call put there. A deleted file leaves nothing to see, so the names in the folder are taken before the command as well, and one that is there no more is named as deleted. Nobody is said to have done it.
+- **Not known, and said so:** files that git is told to leave out, what tools fetch or build (`node_modules`, `target` and the like), files outside the folder, commands cut off by a crash, and a folder too large to look over in half a second (a quarter before the command).
+- **Of a file that may hold secrets** (known by its name, such as `.env`) only the name is kept here. The journal still holds what a script read from it, and the code of a script that wrote it: a run that was cut off is taken up from them. Files that are no text, or over 256 KB, are named without their lines.
+
 ### 4.5 Policy hooks
 
 On top of the loop hooks (`transform_context`, `prepare_request`, `finish_turn`), policy applies to **every host call**.
@@ -389,8 +400,7 @@ pub trait Policy: Send + Sync {
 
 | Policy | Behavior |
 |---|---|
-| Sovereignty (Article 1) | A `canon.propose` that touches the Philosophy or the Vision becomes `Park(Petition)` |
-| YOLO (Article 6, default) | Every other call is `Allow`. Nothing is asked |
+| YOLO (Article 6, default) | Every call is `Allow`. Nothing is asked. `canon.propose` changes nothing, so it needs no policy: the Proposal itself waits for the user (Article 1) |
 | guarded (Article 6, optional) | Only the `once` grade becomes `Park(Petition)` |
 | Budget (Article 6) | `Deny` when no budget remains. The script gets an error, and the model ends with `report({status: "partial"})` |
 

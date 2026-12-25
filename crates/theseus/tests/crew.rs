@@ -813,7 +813,14 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert!(why.contains("✓ reaches the Vision"), "{why}");
 
     ok(d, &["answer", &open[0].id.0.to_string(), "approve"]);
-    ok(d, &["answer", &open[1].id.0.to_string(), "not now"]);
+    let other = open[1].id.0.to_string();
+    let unclear = theseus(d, &["answer", &other, "not now"]);
+    let said = String::from_utf8_lossy(&unclear.stderr).into_owned();
+    assert!(
+        !unclear.status.success() && said.contains("`approve` or `reject`"),
+        "{said}"
+    );
+    ok(d, &["answer", &other, "reject: not now"]);
     ok(d, &["dispatch", "--autonomy", "L0"]);
     let last = |t: TaskId| l.dispatches(t).unwrap().pop().unwrap();
     assert_eq!(last(a).decision, DispatchDecision::Dispatched);
@@ -1041,10 +1048,10 @@ fn a_task_decided_when_the_process_died_is_begun_by_resume() {
     assert_eq!(task_titled(&l, "Make three parts").status, TaskStatus::Done);
 }
 
-/// Only roles that plan or build may ask the sovereign; any other role that touches
-/// a sovereign matter is parked by policy, and the sovereign decides all the same.
+/// Only roles that plan or build may ask the sovereign. Any role may propose a change to what the
+/// project is for: its work goes on, and the sovereign is asked once, with the change to read.
 #[test]
-fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
+fn a_change_to_the_vision_is_asked_about_once_and_holds_no_work_up() {
     let dir = fixture(&[("cartographer", role_doc("cartographer.json", &[], ""))]);
     let d = dir.path();
     let vision = "---\ntype: World\ntitle: Notes\nstatus: draft\ntheseus:\n  vision: Keep the notes tidy, sorted and trustworthy.\n---\n\n# Notes\n";
@@ -1075,22 +1082,13 @@ fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
         ],
     );
     assert!(out.contains("NotGranted"), "{out}");
-    assert!(out.contains("waits for the sovereign"), "{out}");
+    assert!(!out.contains("waits for the sovereign"), "{out}");
     let l = ledger(d);
-    let open = l.open_petitions().unwrap();
-    assert_eq!(open.len(), 1);
-    assert!(
-        open[0].question.contains("what this project is for"),
-        "{}",
-        open[0].question
-    );
-    let petitions = ok(d, &["petitions"]);
-    assert!(petitions.contains("Sharpen the Vision"), "{petitions}");
-    ok(d, &["answer", &open[0].id.0.to_string(), "approve"]);
-    let out = ok(d, &["resume"]);
-    assert!(out.contains("reported done"), "{out}");
+    assert!(l.open_petitions().unwrap().is_empty());
     let task = task_titled(&l, "Sharpen the Vision");
     assert_eq!(task.status, TaskStatus::Done);
     let run = only_run(&l, task.id);
+    let waiting = ok(d, &["proposals"]);
+    assert!(waiting.contains("only you may approve it"), "{waiting}");
     assert_eq!(run.role, "cartographer");
 }

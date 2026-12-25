@@ -152,6 +152,19 @@ impl Ledger {
         Ok(saw == Saw::Behind)
     }
 
+    /// The budgets last set by anything else than `source`, or none capped.
+    pub fn budgets_not_from(&self, source: &str) -> Result<Budgets> {
+        let limits: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT limits FROM budgets WHERE source <> ?1 ORDER BY id DESC LIMIT 1",
+                [source],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(limits.map_or(Ok(Budgets::default()), |l| serde_json::from_str(&l))?)
+    }
+
     /// The budgets in force; none capped when none were ever set.
     pub fn budgets(&self) -> Result<Budgets> {
         if let Some(supposed) = self.supposed {

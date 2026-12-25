@@ -95,7 +95,8 @@ Tell(a) ==
     /\ UNCHANGED <<vars, asked, moot, ran, yolo, lit>>
 
 \* The sovereign types "yes" under the newest card: its button is lit, and nothing else happens.
-\* Typed once more it is a message like any other (Say)
+\* Typed once more it is a message like any other (Say). Choose is a pick the sovereign means: the
+\* bridge takes no Enter for one that comes on the heels of the "yes"
 Nod(a) ==
     /\ act[a] = "offered" /\ a \notin moot /\ ~Passed(a) /\ lit # a
     /\ lit' = a

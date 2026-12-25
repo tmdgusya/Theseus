@@ -17,28 +17,34 @@ use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
 use theseus_ledger::{
-    ActOption, Attempt, Budgets, Cap, Decider, EntryId, EntryKind, ExecutionId, Hold, Inscription,
-    Ledger, MessageId, Mode, NewExecution, NewLogEntry, NewModeChange, NewProposal, NewRun,
-    NewTask, OfferId, Orders, Origin, PetitionId, PlankSet, ProposalAuthor, ProposalId, Ref, RunId,
-    TaskId, TaskStatus, Verdict,
+    ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
+    Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, NewChange, NewExecution,
+    NewLogEntry, NewModeChange, NewProposal, NewRun, NewTask, OfferId, Orders, Origin, PetitionId,
+    PlankSet, ProposalAuthor, ProposalId, Quoted, Ref, RunId, TaskId, TaskStatus, Verdict,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
-use theseus_tui::when::{begins, clock, day, moment};
+use theseus_tui::when::{clock, day, moment};
 use theseus_tui::{
     Alias, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
-    Speaking, Tui, TuiOptions, View,
+    Speaking, Tui, TuiOptions, View, WithPictures,
 };
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Sent {
     Submit(String),
+    Talk(String),
     Answer(PetitionId, String),
     Correct(EntryId, String),
     Discuss(PetitionId, String),
     Decide(TaskId, bool),
+    /// Tried again from a card that said that it starts what it plans.
+    AgainPlans(TaskId),
+    /// Started from a card that said that it starts what it plans.
+    StartPlans(TaskId),
     Review(ProposalId, String),
     TalkOver(ProposalId, String),
+    About(TaskId, String),
     Choose(OfferId, Option<usize>),
     Hush,
     SignIn(Job, String),
@@ -77,10 +83,43 @@ impl Bridge for Recorder {
         if let Some(why) = self.refuses.borrow().clone() {
             return Err(why);
         }
-        if self.first.borrow().is_some() && !line.starts_with('/') && !line.ends_with('?') {
-            return self.first_goal(Event::Begun { goal: line.into() });
+        // where something was said before, a plain line is talk
+        if let Some(path) = self
+            .first
+            .borrow()
+            .as_ref()
+            .filter(|_| !line.starts_with('/'))
+        {
+            let l = Ledger::open(path).unwrap();
+            if let Some(talk) = l.conversation().unwrap() {
+                l.say(talk, line, None).unwrap();
+                return Ok(String::new());
+            }
+        }
+        let line = line.strip_prefix("/genesis ").unwrap_or(line);
+        if self.first.borrow().is_some()
+            && !line.starts_with('/')
+            && theseus_genesis::asks(line) != theseus_genesis::Asks::Yes
+        {
+            return self.first_goal(Event::Begun {
+                goal: line.into(),
+                offer: None,
+                project: Some("bakery".into()),
+            });
         }
         Ok(format!("received: {line}"))
+    }
+    /// As the engine does it where there is no World yet: talk is kept, whatever stands open.
+    fn say_with(&mut self, said: WithPictures) -> Reply {
+        let Some(path) = self.first.borrow().clone() else {
+            return self.submit(&said.words);
+        };
+        self.push(Sent::Talk(said.words.clone()));
+        let l = Ledger::open(&path).map_err(|e| e.to_string())?;
+        let talk = l.conversation().unwrap();
+        let talk = talk.unwrap_or_else(|| l.open_conversation("Talk", "world.md").unwrap());
+        l.say(talk, &said.words, None).map_err(|e| e.to_string())?;
+        Ok(String::new())
     }
     fn refused(&self) -> BTreeMap<TaskId, String> {
         self.no_crew.borrow().clone()
@@ -113,16 +152,38 @@ impl Bridge for Recorder {
             ("/dream off", "Stop dreaming"),
         ]
     }
+    fn discuss_work(&mut self, work: TaskId, text: &str) -> Reply {
+        self.push(Sent::About(work, text.to_owned()));
+        Ok(String::new())
+    }
     fn discuss(&mut self, petition: PetitionId, text: &str) -> Reply {
         let sent = Sent::Discuss(petition, text.to_owned());
         self.sent.borrow_mut().push(sent);
         Ok(String::new())
     }
-    fn decide(&mut self, offer: TaskId, start: bool) -> Reply {
-        self.sent.borrow_mut().push(Sent::Decide(offer, start));
+    fn plans(&self, offer: TaskId) -> bool {
+        let ledger = self.ledger.borrow();
+        let l = ledger.as_ref().map(|path| Ledger::open(path).unwrap());
+        l.is_some_and(|l| l.task(offer).unwrap().role.as_deref() == Some("navigator"))
+    }
+    fn again(&mut self, work: TaskId, plans: bool) -> Reply {
+        assert!(plans, "a line does for the rest");
+        self.push(Sent::AgainPlans(work));
+        Ok(String::new())
+    }
+    fn decide(&mut self, offer: TaskId, start: bool, plans: bool) -> Reply {
+        let sent = match plans {
+            true => Sent::StartPlans(offer),
+            false => Sent::Decide(offer, start),
+        };
+        self.sent.borrow_mut().push(sent);
         if let Some(path) = self.ledger.borrow().as_ref() {
             let l = Ledger::open(path).map_err(|e| e.to_string())?;
-            l.decide_offer(offer, start).map_err(|e| e.to_string())?;
+            match plans {
+                true => l.start_with_plans(offer),
+                false => l.decide_offer(offer, start),
+            }
+            .map_err(|e| e.to_string())?;
         }
         Ok(String::new())
     }
@@ -333,7 +394,28 @@ impl Harness {
     }
 
     fn press(&mut self, code: KeyCode) {
+        if code == KeyCode::Enter {
+            // it is for what is on the screen
+            self.draw();
+        }
         assert!(self.tui.key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+
+    /// Goes down a list until the screen says `what`.
+    fn down_to(&mut self, what: &str) -> String {
+        for _ in 0..20 {
+            let s = self.screen();
+            if s.contains(what) {
+                return s;
+            }
+            self.press(KeyCode::Down);
+        }
+        panic!("no {what:?}:\n{}", self.screen());
+    }
+
+    /// Long enough to see that a "yes" lit a button.
+    fn glance(&self) {
+        std::thread::sleep(std::time::Duration::from_millis(520));
     }
 
     /// Writes a night-watch entry for the dream execution, as the engine would.
@@ -382,15 +464,10 @@ fn world_title(world: &Bundle, id: &str) -> String {
     world.read(id).and_then(|c| c.title.clone()).unwrap()
 }
 
-/// The text right of the views' `│` divider, rows joined and spaces collapsed, so a wrapped
-/// line reads as one.
-fn right_pane(screen: &str) -> String {
-    screen
-        .lines()
-        .filter_map(|l| l.split_once('│').map(|(_, r)| r))
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ")
+/// Everything on screen as one line: what is wrapped is whole again.
+fn words(screen: &str) -> String {
+    let all: Vec<&str> = screen.split_whitespace().collect();
+    all.join(" ")
 }
 
 /// The row of the first line containing `needle`.
@@ -426,10 +503,10 @@ fn cell_of(buf: &Buffer, needle: &str) -> (u16, u16) {
 fn the_log_opens_on_the_night_watch_with_the_dream_in_italics() {
     let mut h = harness(120, 40);
     let s = h.screen();
-    assert!(s.contains("☾ night watch · "), "{s}");
+    assert!(s.contains(" · ☾ night"), "{s}");
     // in a night watch a dream is the rule: italics, and no ☾ on every line
     let row = row_of(&s, "Rehearsed triageIssues");
-    let entry = s.lines().nth(row).unwrap().split_once('│').unwrap().1;
+    let entry = s.lines().nth(row).unwrap();
     assert!(!entry.contains('☾'), "{s}");
     let buf = h.draw();
     assert!(
@@ -438,24 +515,24 @@ fn the_log_opens_on_the_night_watch_with_the_dream_in_italics() {
             .contains(Modifier::ITALIC)
     );
     assert!(s.contains("— shipwright · opus-5.5"), "{s}");
-    // both watches are listed by date, with their counts
-    let day = s.lines().nth(row_of(&s, "☀ ")).unwrap();
-    assert!(
-        day.contains(" day ") && day.split('│').next().unwrap().trim_end().ends_with('3'),
-        "{s}"
-    );
+    // the day before it stands over it, in the same list
+    assert!(row_of(&s, " · ☀ day") < row, "{s}");
 }
 
 #[test]
 fn day_watch_shows_the_captain_and_the_correction() {
     let mut h = harness(120, 40);
-    h.press(KeyCode::PageDown);
+    h.press(KeyCode::PageUp);
     let s = h.screen();
-    assert!(s.contains("☀ day watch · "), "{s}");
-    // the captain's line is signed Captain and set off by a bar
-    let cap = row_of(&s, "Captain's decision on petition/1");
-    assert!(s.lines().nth(cap).unwrap().contains("│ ▌"), "{s}");
-    assert!(s.contains("— Theseus"), "{s}");
+    assert!(s.contains(" · ☀ day"), "{s}");
+    // what the user decided is told as theirs and set off by a bar
+    let cap = row_of(&s, "You answered “");
+    assert!(
+        s.lines().nth(cap).unwrap().trim_start().starts_with('▌'),
+        "{s}"
+    );
+    assert!(s.contains("[why]  — you"), "{s}");
+    assert!(!s.contains("Captain"), "{s}");
     // the correction points back, and the wrong line is struck through and linked forward
     assert!(s.contains("correction ↑"), "{s}");
     let link = format!("→ correction {}", h.fx.ids.correction);
@@ -468,9 +545,9 @@ fn day_watch_shows_the_captain_and_the_correction() {
 }
 
 #[test]
-fn enter_on_a_citation_unfolds_the_why_chain_to_the_vision() {
-    let mut h = harness(120, 40);
-    h.press(KeyCode::PageDown); // day watch; its first entry is the failure, citing exec/1#1
+fn enter_on_an_entry_opens_the_why_chain_to_the_vision() {
+    let mut h = harness(120, 60);
+    h.press(KeyCode::PageUp); // day watch; its first entry is the failure, citing exec/1#1
     h.press(KeyCode::Enter);
     let s = h.screen();
     let failed = h.fx.ids.failed;
@@ -490,8 +567,8 @@ fn enter_on_a_citation_unfolds_the_why_chain_to_the_vision() {
         s.contains("procedures.triageIssues@v1"),
         "the planks are on the chain:\n{s}"
     );
-    // Enter again folds it
-    h.press(KeyCode::Enter);
+    // Esc goes back to the entry
+    h.press(KeyCode::Esc);
     assert!(!h.screen().contains("Vision Theseus"));
 }
 
@@ -524,7 +601,7 @@ fn a_new_entry_arrives_marked_until_seen() {
         "Awake. One hull candidate awaits the Captain's approval.",
     );
     assert!(
-        s.lines().nth(row).unwrap().contains("│ •"),
+        s.lines().nth(row).unwrap().trim_start().starts_with('•'),
         "without motion the mark stays until seen:\n{s}"
     );
     // the cursor was on the last entry, so it follows the new one: its citation is reversed
@@ -554,7 +631,8 @@ fn entries_landing_below_the_fold_say_so() {
     // what shows is seen; what landed below the fold is counted
     let below = (3..15)
         .filter(|n| !s.contains(&format!("Rehearsal {n} finished")))
-        .count();
+        .count()
+        + usize::from(!s.contains("Awake."));
     assert!(
         below > 0 && s.contains(&format!("↓ {below} new · End latest")),
         "{s}"
@@ -605,23 +683,11 @@ fn deck_puts_what_needs_you_first_as_a_card() {
     ] {
         assert!(s.contains(&format!(" {choice} ")), "{choice}: {s}");
     }
-    assert!(
-        s.contains("Work   1 needs you") && s.contains("▒ Triage issues · needs you"),
-        "one row for the work, however many scripts ran for it:\n{s}"
-    );
-    assert_eq!(
-        s.matches("Triage issues").count(),
-        3,
-        "header, row, pane: {s}"
-    );
-    assert!(s.contains("☾ Dreams") && !s.contains("exec/"), "{s}");
-    // provenance is folded; Enter opens it
-    let right = right_pane(&s);
-    assert!(
-        right.contains("The navigator asks for Triage issues"),
-        "{s}"
-    );
-    assert!(right.contains("why · how it came to this"), "{s}");
+    // one row for the work, however many scripts ran for it
+    assert_eq!(s.matches("Triage issues").count(), 2, "header, row: {s}");
+    let row = s.lines().nth(row_of(&s, "▒ Triage issues")).unwrap();
+    assert!(row.contains("needs you · "), "{s}");
+    assert!(!s.contains("Dreams") && !s.contains("exec/"), "{s}");
     for slop in [
         "theseus why",
         "budget",
@@ -632,12 +698,14 @@ fn deck_puts_what_needs_you_first_as_a_card() {
     ] {
         assert!(!s.contains(slop), "{slop}:\n{s}");
     }
+    // Enter opens the work that asks, with the question and its answers
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(
-        told(&s).contains("You were asked: “Retry?”") && s.contains("Why · petition/2"),
+        s.contains("Esc back") && words(&s.replace('│', "")).contains(question),
         "{s}"
     );
+    assert!(s.contains(" Go ahead ") && s.contains(" Why "), "{s}");
     // and Esc comes back to the question
     h.press(KeyCode::Esc);
     assert!(h.screen().contains(" Go ahead   Stop the experiment "));
@@ -682,12 +750,11 @@ fn answering_a_petition_leaves_a_receipt_and_wakes_its_execution() {
         "{s}"
     );
     assert!(!s.contains("needs you"), "nothing waits now:\n{s}");
-    // the cursor is on the execution it woke, marked as news
+    // the cursor is on the work it woke, marked as news
     let woke = s.lines().nth(row_of(&s, "▒ Triage issues")).unwrap();
     assert!(woke.trim_start().starts_with('•'), "{s}");
-    let right = right_pane(&s);
-    assert!(right.contains("setting out · navigator"), "{s}");
-    assert!(right.contains("What ran"), "{s}");
+    assert!(woke.contains("setting out"), "{s}");
+    assert!(on_row(&h.draw(), "▒ Triage issues"), "{s}");
 }
 
 /// `approve8` was once the final answer to "8 or 9?": a draft set aside with Esc came back under
@@ -731,7 +798,10 @@ fn an_answer_in_ones_own_words_is_read_once_more_before_it_is_sent() {
     assert_eq!(h.tui.view(), View::Chat);
     let s = h.screen();
     assert!(s.contains("◇  Answer “only for new customers”?"), "{s}");
-    assert!(s.contains(" Send it ") && s.contains(" Change it "), "{s}");
+    assert!(
+        s.contains(" Answer with this ") && s.contains(" Change it "),
+        "{s}"
+    );
     // nothing is picked at first
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty());
@@ -749,18 +819,91 @@ fn an_answer_in_ones_own_words_is_read_once_more_before_it_is_sent() {
     h.press(KeyCode::Enter);
     // a refusal keeps the card
     *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.parent().unwrap().join("gone/none.db"));
-    pick(&mut h, "Send it");
+    pick(&mut h, "Answer with this");
     let s = h.screen();
     assert!(s.contains("Answer “only for new customers in May”?"), "{s}");
     assert!(s.contains('✗'), "{s}");
     *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
-    pick(&mut h, "Send it");
+    pick(&mut h, "Answer with this");
     let said = Sent::Answer(h.fx.ids.open, "only for new customers in May".into());
     assert_eq!(h.sent.sent.borrow().last(), Some(&said));
     let s = h.screen();
     assert!(s.contains("●  only for new customers in May"), "{s}");
-    assert!(!s.contains("Send it"), "{s}");
+    assert!(!s.contains("Answer with this"), "{s}");
     assert!(s.contains("›  Type a message"), "the box is free:\n{s}");
+}
+
+/// "네 좋아요" to a yes or no was sent as it was, and taken for a no.
+#[test]
+fn words_for_a_yes_or_no_go_along_with_a_verdict_that_is_picked() {
+    let said = "네 좋아요, 그렇게 바꿔주세요";
+    for (nth, sent) in [
+        (1, format!("approve: {said}")),
+        (2, "reject".to_owned()),
+        (3, format!("reject: {said}")),
+    ] {
+        let mut h = at_ease(80, 24);
+        let l = Ledger::open(&h.fx.ledger).unwrap();
+        let both = ["approve".to_owned(), "reject".to_owned()];
+        let id = l
+            .park(h.fx.ids.asking, 2, "Change the World?", None, &both)
+            .unwrap();
+        *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+        h.tui.refresh();
+        h.say(said);
+        let s = h.screen();
+        assert!(
+            s.contains("a yes or a no?") && !s.contains("Answer with this"),
+            "{s}"
+        );
+        h.press(KeyCode::Enter); // on nothing
+        assert!(h.sent().is_empty(), "typing decides nothing");
+        for _ in 0..nth {
+            h.press(KeyCode::Right);
+        }
+        h.press(KeyCode::Enter);
+        assert_eq!(h.sent(), [Sent::Answer(id, sent.clone())]);
+        assert!(h.screen().contains(&sent));
+    }
+}
+
+/// A bare yes to a yes or no lights "Approve" on the card it comes back on, and decides nothing.
+#[test]
+fn a_yes_to_a_yes_or_no_lights_approve_and_leaves_the_pick() {
+    for arrow in [false, true] {
+        let mut h = at_ease(80, 24);
+        let l = Ledger::open(&h.fx.ledger).unwrap();
+        let both = ["approve".to_owned(), "reject".to_owned()];
+        let id = l
+            .park(h.fx.ids.asking, 2, "Change the World?", None, &both)
+            .unwrap();
+        *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+        // work under way, which nobody could mean by a yes
+        let talk = Talk::new(&h);
+        let run = talk.answer(talk.say("고쳐 주세요"), "카드로 올렸습니다.");
+        let work = talk.offer(run, "c1", "Fix the prices");
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+        talk.l.decide_offer(work, true).unwrap();
+        talk.l.create_run(&talk.run(work)).unwrap();
+        let _out = Hold::take(&h.fx.ledger, &work).unwrap().unwrap();
+        h.tui.refresh();
+        assert!(h.screen().contains("Stop it"), "{}", h.screen());
+        h.say("네 좋아요");
+        let s = h.screen();
+        assert!(s.contains("Enter picks “Approve” · Esc leaves it"), "{s}");
+        assert!(s.contains("a yes or a no?"), "{s}");
+        h.press(KeyCode::Enter); // the second of two that end a line
+        assert!(h.sent().is_empty(), "out of habit");
+        let answer = if arrow {
+            h.press(KeyCode::Right); // moved by hand: it was seen
+            "reject"
+        } else {
+            h.glance();
+            "approve: 네 좋아요"
+        };
+        h.press(KeyCode::Enter);
+        assert_eq!(h.sent(), [Sent::Answer(id, answer.into())]);
+    }
 }
 
 #[test]
@@ -790,7 +933,7 @@ fn words_typed_while_a_question_waits_come_back_and_talk_is_asked_about_once() {
     h.keys("yes");
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(s.contains("Pick “Send it” with ← →"), "{s}");
+    assert!(s.contains("Pick “Answer with this” with ← →"), "{s}");
     assert!(s.contains("Answer “Lovely weather”?"), "{s}");
     assert_eq!(sent(&h).len(), 1);
     // typing on makes it talk, in the order it was said, and is not asked about again
@@ -800,7 +943,7 @@ fn words_typed_while_a_question_waits_come_back_and_talk_is_asked_about_once() {
         sent(&h)[1..],
         [submit("Lovely weather"), submit("And how are you today")]
     );
-    assert!(!h.screen().contains("Send it"));
+    assert!(!h.screen().contains("Answer with this"));
 
     // an option always comes back, however it is typed
     h.keys("go ahead.");
@@ -939,7 +1082,7 @@ fn a_message_goes_to_the_bridge_from_any_view_and_the_reply_shows_in_the_chat() 
 #[test]
 fn a_correction_request_goes_through_the_bridge_and_a_refusal_keeps_it() {
     let mut h = harness(120, 40);
-    h.press(KeyCode::PageDown);
+    h.press(KeyCode::PageUp);
     h.ctrl('e');
     h.keys("token expired");
     h.press(KeyCode::Enter);
@@ -956,52 +1099,49 @@ fn a_correction_request_goes_through_the_bridge_and_a_refusal_keeps_it() {
 }
 
 #[test]
-fn thread_hangs_tasks_under_goals_and_marks_the_broken_thread() {
+fn work_stands_under_the_goal_it_serves_and_no_talk_among_it() {
     let mut h = harness(120, 40);
-    h.go(View::Thread);
+    h.go(View::Deck);
     let s = h.screen();
-    let vision = row_of(&s, "◆ Vision Theseus");
-    let epoch = row_of(&s, "◇ Halve the maintenance burden");
-    let voyage = row_of(&s, "○ Repo hygiene");
-    let task = row_of(&s, "█ Triage issues");
-    let broken = row_of(&s, "✗ Not under any goal");
+    // what needs you, then the goal of that work, then the rest
+    let needs = row_of(&s, "Needs you");
+    let goal = row_of(&s, "  Repo hygiene");
+    let task = row_of(&s, "▒ Triage issues");
     let polish = row_of(&s, "▒ Polish the Log view");
+    assert!(needs < goal && goal < task && task < polish, "{s}");
+    assert!(row_of(&s, "Other work") > task, "{s}");
+    for no in ["Vision", "Your talk", "├", "└", "via "] {
+        assert!(!s.contains(no), "{no}: {s}");
+    }
+    // a goal opens to what it says and what it is for
+    to_row(&mut h, "Repo hygiene");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
     assert!(
-        vision < epoch && epoch < voyage && voyage < task && task < broken && broken < polish,
+        s.contains("What it is for") && s.contains("Esc back"),
         "{s}"
     );
-    // the polish Task hangs under the goal above the concept it serves, named after that concept
-    let world = Bundle::load(&h.fx.world).unwrap();
-    let logbook = world_title(&world, "architecture/logbook.md");
-    let via = format!("· via {}", logbook.split_whitespace().next().unwrap());
-    assert!(s.lines().nth(polish).unwrap().contains(&via), "{via}:\n{s}");
-    // move to the broken task: its chain says where the thread stops
-    for _ in 0..polish - vision {
-        h.press(KeyCode::Down);
-    }
-    let s = h.screen();
-    assert!(s.contains("the thread breaks"), "{s}");
 }
 
 #[test]
-fn world_lists_the_canon_by_type_and_walks_relations() {
+fn world_lists_the_canon_by_type_and_opens_what_it_goes_with() {
     let mut h = harness(120, 40);
     h.go(View::World);
     let s = h.screen();
-    let world = row_of(&s, "▾ World 1");
-    let charter = row_of(&s, "▾ Charter 1");
-    let principle = row_of(&s, "▾ Principle 3");
-    let design = row_of(&s, "▾ Design");
+    let world = row_of(&s, "  World 1");
+    let charter = row_of(&s, "  Charter 1");
+    let principle = row_of(&s, "  Principle 3");
+    let design = row_of(&s, "  Design");
     assert!(
         world < charter && charter < principle && principle < design,
         "{s}"
     );
-    // into the World concept and its first relation
-    h.press(KeyCode::Down);
-    let s = h.screen();
-    assert!(s.contains("Vision · stable · verified human:owner"), "{s}");
-    assert!(s.contains("→ grounded_in"), "{s}");
+    // Enter opens the first, → goes to what it goes with, and Enter opens that the same way
     h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Vision · settled · confirmed by owner"), "{s}");
+    h.press(KeyCode::Right);
+    assert!(h.screen().contains("→ grounded_in"), "{}", h.screen());
     h.press(KeyCode::Enter);
     let s = h.screen();
     let world = Bundle::load(&h.fx.world).unwrap();
@@ -1010,31 +1150,30 @@ fn world_lists_the_canon_by_type_and_walks_relations() {
         s.contains(ship.split(" — ").next().unwrap()),
         "{ship}:\n{s}"
     );
-    assert!(s.contains("Principle · stable"), "{s}");
-    h.press(KeyCode::Backspace);
-    assert!(h.screen().contains("Vision · stable"));
-    // a key that does nothing says why
-    h.press(KeyCode::Backspace);
-    assert!(h.screen().contains("nothing to go back to"));
+    assert!(s.contains("Principle · settled"), "{s}");
+    // Esc comes back the way one went, to the same row
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("→ grounded_in"));
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(
+        on_row(&h.draw(), "An agent that turns goals"),
+        "{}",
+        h.screen()
+    );
 }
 
 #[test]
-fn a_settled_concept_carries_no_mark_and_a_draft_does() {
-    let mut h = harness(120, 40);
+fn a_settled_concept_carries_no_mark_and_a_draft_says_so() {
+    let mut h = harness(120, 60);
     h.go(View::World);
     let s = h.screen();
     let world = Bundle::load(&h.fx.world).unwrap();
-    assert!(
-        s.lines()
-            .any(|l| l.trim_start().starts_with("▒ Repo hygiene ")),
-        "the Voyage is a draft:\n{s}"
-    );
+    let row = |title: &str| s.lines().nth(row_of(&s, title)).unwrap().trim_end();
+    assert!(row("   Repo hygiene").ends_with(" draft"), "{s}");
     let epoch = world_title(&world, "goals/epoch-maintenance.md");
-    assert!(
-        s.lines()
-            .any(|l| l.trim_start().starts_with(&format!("{epoch} "))),
-        "the Epoch is stable:\n{s}"
-    );
+    let row = row(&format!("   {epoch}"));
+    assert!(!row.ends_with("draft") && !row.ends_with("stable"), "{s}");
 }
 
 const INK: Color = Color::Rgb(0xee, 0xf1, 0xf6);
@@ -1135,7 +1274,7 @@ fn it_opens_on_the_question_that_waits() {
 fn the_box_is_on_every_view_at_every_size() {
     for (w, ht) in [(40, 12), (60, 16), (80, 24), (120, 40), (200, 60)] {
         let mut h = opened(w, ht);
-        for _ in 0..5 {
+        for _ in 0..4 {
             let s = h.screen();
             assert!(s.contains("Talk to Theseus"), "{w}×{ht}:\n{s}");
             h.press(KeyCode::Tab);
@@ -1143,7 +1282,7 @@ fn the_box_is_on_every_view_at_every_size() {
         assert_eq!(h.tui.view(), View::Chat, "Tab comes back around");
         h.keys(&"long words ".repeat(60));
         h.press(KeyCode::Home);
-        for _ in 0..5 {
+        for _ in 0..4 {
             h.screen();
             h.press(KeyCode::Tab);
         }
@@ -1186,9 +1325,11 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
     let mut h = opened(120, 40);
     h.keys("/");
     let s = h.screen();
-    for name in ["/why", "/dispatch", "/help"] {
+    // the few that come first, and how to find the others
+    for name in ["/why", "/open", "/help", "type a letter to find"] {
         assert!(row_of(&s, name) < row_of(&s, "Talk to Theseus"), "{s}");
     }
+    assert!(!s.contains("/dispatch"), "{s}");
     // a command that wants more is filled in, not sent
     h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
@@ -1209,10 +1350,17 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
         h.sent.sent.borrow().as_slice(),
         [Sent::Submit("/dispatch".into())]
     );
-    // help names the same commands, and never reaches the bridge
-    h.keys("/help");
+    // help says the one thing that matters, and the rest when it is asked; it never reaches the
+    // bridge
+    h.say("/help");
+    let s = h.screen();
+    assert!(s.contains("Typing never decides."), "{s}");
+    assert!(!s.contains("/dispatch   Send crews"), "{s}");
+    h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter read it"), "{}", h.screen());
     h.press(KeyCode::Enter);
     let s = h.screen();
+    assert!(!s.contains("Every command, view and key"), "said:\n{s}");
     assert!(s.contains("/dispatch   Send crews"), "{s}");
     assert!(s.contains("/dream      Show the dream: now, off"), "{s}");
     assert_eq!(h.sent.sent.borrow().len(), 1);
@@ -1272,7 +1420,7 @@ fn the_header_carries_state_not_brand() {
         "{header}"
     );
     assert!(
-        header.contains(" Chat   Goals   Work   History   Knowledge "),
+        header.contains(" Chat   Work   History   Knowledge "),
         "{header}"
     );
     // red is for what needs you
@@ -1360,7 +1508,7 @@ fn news_from_the_engine_shows_in_the_chat_and_marks_its_tab() {
 
 #[test]
 fn why_goes_to_the_record_and_never_reaches_the_bridge() {
-    let mut h = harness(120, 40);
+    let mut h = harness(120, 70);
     let ids = h.fx.ids;
     let why = |h: &mut Harness, target: &str| {
         h.keys(&format!("/why {target}"));
@@ -1368,7 +1516,7 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
         h.screen()
     };
 
-    // A log entry: the Log at its watch, its first citation unfolded.
+    // A log entry: what its first citation leads to, over the Log.
     let s = why(&mut h, &ids.wrong.to_string());
     assert_eq!(h.tui.view(), View::Log);
     assert!(
@@ -1382,22 +1530,17 @@ fn why_goes_to_the_record_and_never_reaches_the_bridge() {
     assert_eq!(h.tui.view(), View::Deck);
     assert!(s.contains("✗ This step failed: empty response"), "{s}");
     h.press(KeyCode::Esc);
-    let s = h.screen();
-    let right = right_pane(&s);
-    assert!(right.starts_with("Triage issues needs you"), "{right}");
-    assert!(right.contains("· failed: empty r"), "{right}");
+    assert!(on_row(&h.draw(), "▒ Triage issues"), "{}", h.screen());
 
-    // An answered petition: the Captain's decision in the Log, the petition unfolded.
+    // An answered petition: the user's decision in the Log, the petition unfolded.
     let s = why(&mut h, &ids.answered.to_string());
     assert_eq!(h.tui.view(), View::Log);
-    assert!(
-        s.contains(&format!("Captain's decision on {}", ids.answered)),
-        "{s}"
-    );
-    assert!(right_pane(&s).contains("answered"), "{s}");
+    assert!(s.contains(&format!("{} · answered", ids.answered)), "{s}");
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("You answered “"), "{}", h.screen());
 
     let _ = why(&mut h, &ids.triage.to_string());
-    assert_eq!(h.tui.view(), View::Thread);
+    assert_eq!(h.tui.view(), View::Deck);
     let s = why(&mut h, "architecture/tui.md");
     assert_eq!(h.tui.view(), View::World);
     assert!(
@@ -1470,8 +1613,11 @@ fn budget_row(buf: &Buffer) -> (String, Vec<(String, Color)>) {
 #[test]
 fn with_no_cap_the_header_says_so_in_words_and_draws_no_bar() {
     let mut h = harness(120, 40);
-    let (line, _) = budget_row(&h.draw());
-    assert_eq!(line, "today  nothing spent   no daily cap");
+    let s = h.screen();
+    assert!(
+        !s.contains("today") && !s.contains("cap"),
+        "nothing to tell yet:\n{s}"
+    );
     common::spend(&h.fx, &daily(None), 700_000, 120_000);
     h.tui.refresh();
     let s = h.screen();
@@ -1656,17 +1802,22 @@ impl Harness {
     }
 }
 
+/// [`blank`] with no model connected.
+fn unconnected(w: u16, h: u16) -> Harness {
+    let mut x = blank(w, h);
+    *x.sent.roster.borrow_mut() = Some(roster());
+    x.tui.refresh();
+    x
+}
+
 #[test]
 fn a_first_goal_is_asked_about_and_laid_on_one_card() {
     let mut h = blank(110, 40);
     let s = h.screen();
-    assert!(s.contains("Tell me your first goal"), "{s}");
+    assert!(s.contains("or tell me your first goal"), "{s}");
     h.goal("Build a booking app");
     let s = h.screen();
-    assert!(
-        s.contains("Who will use it first?") && s.contains("My team"),
-        "{s}"
-    );
+    assert!(s.contains("Who is it for?") && s.contains("My team"), "{s}");
     assert_eq!(s.matches("Build a booking app").count(), 1, "{s}");
     assert!(
         s.chars()
@@ -1676,10 +1827,12 @@ fn a_first_goal_is_asked_about_and_laid_on_one_card() {
         "{s}"
     );
     // a question back is talk, and the question stays open under it
+    let mut h = unconnected(110, 40);
+    h.goal("Build a booking app");
     h.say("why?");
     let s = h.screen();
     assert!(
-        row_of(&s, "good enough") < row_of(&s, "Who will use it first?"),
+        row_of(&s, "good enough") < row_of(&s, "Who is it for?"),
         "{s}"
     );
     assert_eq!(h.first().who, theseus_genesis::Answer::None);
@@ -1693,7 +1846,7 @@ fn a_first_goal_is_asked_about_and_laid_on_one_card() {
         s.contains("This is what I understood") && s.contains("Looks right, start"),
         "{s}"
     );
-    assert!(s.contains("What wins       not decided yet"), "{s}");
+    assert_eq!(s.matches("not decided yet").count(), 1, "{s}");
     for word in ["Genesis", "Voyage", "Vision", "Principle"] {
         assert!(!s.contains(word), "{word} on screen:\n{s}");
     }
@@ -1711,24 +1864,34 @@ fn talk_at_the_card_decides_nothing_and_only_the_card_on_screen_is_agreed_to() {
             "{line}"
         );
     }
-    assert!(h.screen().contains("Which line shall say that?"));
+    let s = h.screen();
+    assert!(
+        s.contains("What must it keep to, or never do? · not decided yet"),
+        "{s}"
+    );
     h.press(KeyCode::Up);
     h.press(KeyCode::Enter); // None, just talking
+    assert_eq!(
+        h.sent().pop(),
+        Some(Sent::Talk("Looks right, start".into()))
+    );
     let s = h.screen();
     assert!(
         row_of(&s, "is this saved?") < row_of(&s, "This is what I understood"),
         "{s}"
     );
-    // a line is changed on the card, and the card asks again
-    h.press(KeyCode::Down);
-    h.press(KeyCode::Down);
-    h.press(KeyCode::Enter);
-    h.press(KeyCode::Down);
+    // a line is changed where it stands, and the card asks again
+    for _ in 0..3 {
+        h.press(KeyCode::Up);
+    }
+    let s = h.screen();
+    assert!(s.contains("›  not decided yet"), "{s}");
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("Type the new wording"));
     h.say("Quick to use, always");
     let s = h.screen();
-    assert!(s.contains("What wins       Quick to use, always"), "{s}");
+    let asks = row_of(&s, "What must it keep to");
+    assert_eq!(row_of(&s, "Quick to use, always"), asks + 1, "{s}");
     assert_eq!(h.first().stage, Stage::Card);
     // another screen changes it while this one shows the version before
     let store = Store::open(&h.fx.ledger).unwrap();
@@ -1748,7 +1911,10 @@ fn talk_at_the_card_decides_nothing_and_only_the_card_on_screen_is_agreed_to() {
     h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
     assert_eq!(h.first().agreed.unwrap().0, 3);
-    assert!(h.screen().contains("Agreed. I hold the work to this"));
+    let s = h.screen();
+    assert!(s.contains("Agreed. I hold the work to this"), "{s}");
+    // nobody is at it: it can be tried again, and there is no way back to offer
+    assert!(s.contains("Try again") && !s.contains("Esc back"), "{s}");
 }
 
 fn no_goal(h: &Harness) -> bool {
@@ -1758,20 +1924,15 @@ fn no_goal(h: &Harness) -> bool {
 /// No list of words tells a greeting from a goal in every language: a pick does.
 #[test]
 fn a_first_message_is_a_goal_only_once_it_is_picked() {
-    for line in [
-        "hi",
-        "안녕하세요",
-        "도와줘",
-        "How do I use this program",
-        "Build a till",
-    ] {
-        let mut h = blank(80, 24);
+    for line in ["도와줘", "그냥 둘러보는 중", "Build a till"] {
+        let mut h = unconnected(80, 24);
         h.say(line);
         let s = h.screen();
         assert!(s.contains("Is this your first goal?"), "{line}\n{s}");
         assert!(no_goal(&h), "{line}");
         h.press(KeyCode::Enter); // on nothing
         assert!(no_goal(&h), "{line}");
+        h.press(KeyCode::Up); // Connect a model
         h.press(KeyCode::Up);
         h.press(KeyCode::Enter);
         let s = h.screen();
@@ -1779,14 +1940,321 @@ fn a_first_message_is_a_goal_only_once_it_is_picked() {
         assert!(no_goal(&h) && s.contains("Type your first goal"), "{s}");
         // it did say what else there is, and /new clears the talk
         h.say("/new");
-        assert!(h.screen().contains("I ask a few short questions"));
+        assert!(h.screen().contains("Press Enter to connect one"));
+        assert_eq!(h.sent(), [], "{line}");
     }
     // a question is answered, and leaves the words that wait
     let mut h = blank(80, 24);
     h.say("예약 앱 만들기");
-    h.say("what are you?");
-    assert!(h.screen().contains("예약 앱 만들기"));
-    assert_eq!(h.sent(), [Sent::Submit("what are you?".into())]);
+    // which people who type fast leave without its mark
+    let asked = [
+        "what are you?",
+        "how do i use this program",
+        "이건 무료인가요",
+    ];
+    for line in asked {
+        h.say(line);
+        let s = h.screen();
+        assert!(s.contains("예약 앱 만들기"), "{line}\n{s}");
+    }
+    let mut sent = asked.map(|l| Sent::Submit(l.into()));
+    // the first of them went out with the words before it
+    sent[0] = Sent::Talk(format!("예약 앱 만들기\n{}", asked[0]));
+    assert_eq!(h.sent(), sent);
+}
+
+/// A greeting, and a question that has its asking word in the middle, state no goal.
+#[test]
+fn how_a_newcomer_begins_is_answered_and_not_asked_about() {
+    for line in ["안녕", "ㅎㅇ", "안녕 너 뭐 할 수 있어", "이거 어떻게 써"] {
+        let mut h = blank(80, 24);
+        h.say(line);
+        assert_eq!(h.sent(), [Sent::Submit(line.into())]);
+        assert!(!h.screen().contains("Is this your first goal?"), "{line}");
+    }
+    let mut h = blank(80, 24);
+    h.say("뭐 하나 만들어줘");
+    assert!(h.screen().contains("Is this your first goal?"));
+}
+
+/// Whoever types on without a pick was asked the same for every message, and never answered.
+#[test]
+fn whoever_types_on_is_answered_and_can_still_pick_what_they_said() {
+    let begun = |picks: usize, goal: &str| {
+        let mut h = blank(80, 24);
+        h.say("예약 앱 만들기");
+        h.say("손님이 많은 미용실이야");
+        let said = "예약 앱 만들기\n손님이 많은 미용실이야";
+        assert_eq!(h.sent(), [Sent::Talk(said.into())]);
+        let s = h.screen();
+        let last = row_of(&s, "Start with “손님이 많은 미용실이야”");
+        assert!(row_of(&s, "Start with “예약 앱 만들기”") < last, "{s}");
+        assert!(row_of(&s, "●  예약 앱 만들기") < last, "{s}");
+        // and from then on every line is talk, a yes too
+        for line in ["네", "음 글쎄"] {
+            h.say(line);
+            assert_eq!(h.sent().last(), Some(&Sent::Submit(line.into())));
+        }
+        let s = h.screen();
+        assert!(s.contains("Type a message") && no_goal(&h), "{s}");
+        h.press(KeyCode::Enter); // on nothing
+        assert!(no_goal(&h));
+        for _ in 0..picks {
+            h.press(KeyCode::Down);
+        }
+        h.press(KeyCode::Enter);
+        assert_eq!(h.first().goal, goal);
+        h
+    };
+    begun(1, "예약 앱 만들기");
+    let mut h = begun(2, "손님이 많은 미용실이야");
+    assert_eq!(h.screen().matches("●  손님이 많은 미용실이야").count(), 1);
+    // Esc leaves the offer, and what was said stays said
+    let mut h = blank(80, 24);
+    h.say("예약 앱 만들기");
+    h.say("이게 뭐야");
+    assert_eq!(h.screen().matches("Start with “").count(), 1);
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert!(
+        !s.contains("Start with “") && s.contains("예약 앱 만들기"),
+        "{s}"
+    );
+}
+
+/// Between one question and the next there is a moment without one. What is sent in it was kept in
+/// the box without a word, and what was typed next stuck to it.
+#[test]
+fn an_answer_sent_before_the_question_shows_waits_under_it() {
+    let moving = || {
+        let mut h = blank(110, 60);
+        let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
+        opts.motion = true;
+        opts.splash = false;
+        h.tui = Tui::new(opts).unwrap();
+        h.goal("Build a till");
+        let s = h.screen();
+        assert!(!s.contains("Who is it for?"), "not yet:\n{s}");
+        h
+    };
+    let mut h = moving();
+    h.say("우리 단골");
+    let s = h.screen();
+    assert!(
+        s.contains("Who is it for?") && s.contains("●  우리 단골"),
+        "{s}"
+    );
+    assert!(s.contains("Enter picks “It is my answer”"), "{s}");
+    h.press(KeyCode::Enter); // the second of two that end a line
+    assert_eq!(h.first().asking(), Some(Line::Who));
+    h.glance();
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().who.text(), Some("우리 단골"));
+    // the same before the next question; what is typed after it stays its own
+    h.screen();
+    h.say("돈이 돼");
+    let s = h.screen();
+    assert!(s.contains("What gets better when it is done?"), "{s}");
+    h.say("손님이 다시 온다");
+    assert_eq!(h.first().why.text(), Some("손님이 다시 온다"));
+    assert!(h.screen().contains("●  돈이 돼"));
+    // a question back is a question, also there
+    let mut h = moving();
+    h.say("이거 왜 물어보는거야");
+    assert_eq!(
+        h.sent().last(),
+        Some(&Sent::Talk("이거 왜 물어보는거야".into()))
+    );
+    assert_eq!(h.first().asking(), Some(Line::Who));
+}
+
+/// The first goal lives in Chat. A line about it that was typed on another view did its work
+/// there unseen: the view stayed as it was, and its box spoke of choices it did not have.
+#[test]
+fn what_is_typed_on_another_view_goes_to_the_first_goal_in_chat() {
+    let away = |h: &mut Harness, view: View, hint: &str| {
+        h.go(view);
+        let s = h.screen();
+        assert!(s.contains(hint) && !s.contains("to choose"), "{s}");
+    };
+    let waits = "A question waits for you in Chat";
+    for view in [View::Deck, View::Log, View::World] {
+        for mut h in [blank(80, 24), unconnected(80, 24)] {
+            away(&mut h, view, "Type your first goal");
+            h.say("Build a till");
+            let s = h.screen();
+            assert!(s.contains("Is this your first goal?"), "{s}");
+        }
+        // typed on, from there again
+        let mut h = blank(80, 24);
+        h.say("Build a till");
+        away(&mut h, view, waits);
+        h.say("for a small shop");
+        let s = h.screen();
+        assert!(s.contains("Start with “for a small shop”"), "{s}");
+        away(&mut h, view, "Type a message");
+
+        // an answer waits under its question, which was not on screen
+        let mut h = blank(80, 24);
+        h.goal("Build a till");
+        away(&mut h, view, waits);
+        h.say("my regulars");
+        let s = h.screen();
+        assert!(s.contains("Who is it for?"), "{s}");
+        assert!(s.contains("Enter picks “It is my answer”"), "{s}");
+        assert_eq!(h.first().asking(), Some(Line::Who));
+        // and what came before it is not lost when another follows from there
+        h.go(view);
+        h.say("the neighbours");
+        assert!(h.screen().contains("●  my regulars"));
+        h.glance();
+        h.press(KeyCode::Enter);
+        assert_eq!(h.first().who.text(), Some("the neighbours"));
+        // a choice by its name is no answer
+        h.go(view);
+        h.say("skip");
+        assert!(h.screen().contains("What must it keep to"));
+        assert_eq!(h.first().asking(), Some(Line::Rule));
+        // and a question back is a question
+        h.go(view);
+        h.say("why do you ask?");
+        assert!(h.screen().contains("What must it keep to"));
+        assert_eq!(h.sent().last(), Some(&Sent::Talk("why do you ask?".into())));
+
+        // words about the card
+        let mut h = Harness::at_card(80, 40);
+        away(&mut h, view, "What I understood waits for you in Chat");
+        h.say("Only for the shop");
+        let s = h.screen();
+        assert!(
+            s.contains("Only for the shop") && s.contains("None, just talking"),
+            "{s}"
+        );
+    }
+}
+
+/// A question that comes while another view is open is marked on the tab of Chat.
+#[test]
+fn a_question_that_comes_on_another_view_is_marked_on_chat() {
+    let mut h = blank(80, 24);
+    h.goal("Build a till");
+    h.go(View::Deck);
+    assert!(!h.screen().contains("Chat •"));
+    // answered on another screen, and the next one waits here
+    let store = Store::open(&h.fx.ledger).unwrap();
+    let answer = Event::Answered {
+        question: Line::Who,
+        text: Some("me".into()),
+    };
+    store.append(&answer).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Chat •"), "{s}");
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(
+        !s.contains("Chat •") && s.contains("What gets better"),
+        "{s}"
+    );
+}
+
+/// Nothing that was typed on the way to a goal is lost.
+#[test]
+fn what_was_said_before_the_goal_stays() {
+    let mut h = unconnected(80, 40);
+    h.say("a few ideas");
+    h.say("a little shop");
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert!(s.contains("┃ › a little shop"), "{s}");
+    assert!(s.contains("●  a few ideas"), "it waits again: {s}");
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert_eq!(h.first().goal, "a little shop");
+    assert!(
+        row_of(&s, "a few ideas") < row_of(&s, "a little shop"),
+        "{s}"
+    );
+    // a goal stated by the command leaves what waited in the talk as well
+    let mut h = unconnected(80, 40);
+    h.say("a few ideas");
+    h.say("/genesis Build a till");
+    assert_eq!(h.first().goal, "Build a till");
+    assert!(h.screen().contains("●  a few ideas"));
+}
+
+/// With a model, whatever is no goal is talk, which the engine answers and keeps.
+#[test]
+fn a_project_without_a_goal_is_talked_about_once_a_model_is_connected() {
+    let mut h = blank(80, 24);
+    let said = "이 코드 좀 설명해줘";
+    h.say(said);
+    h.press(KeyCode::Up); // No, just talking
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent(), [Sent::Talk(said.into())]);
+    let s = h.screen();
+    assert!(no_goal(&h) && s.contains("이 코드 좀 설명해줘"), "{s}");
+    assert!(!s.contains("Is this your first goal?"), "{s}");
+    assert!(s.contains("Type a message"), "{s}");
+    // from then on a plain line is talk too, and is not asked about
+    h.say("그렇게 해줘");
+    assert_eq!(h.sent().last(), Some(&Sent::Submit("그렇게 해줘".into())));
+    assert!(!h.screen().contains("Is this your first goal?"));
+    // a new conversation is the engine's to open
+    h.say("/new");
+    assert_eq!(h.sent().last(), Some(&Sent::Submit("/new".into())));
+
+    // a question while the first goal is open is answered above it, and the question stays
+    let mut h = blank(80, 30);
+    h.goal("Build a till");
+    h.say("누가 쓰는지가 왜 중요해?");
+    let said = Sent::Talk("누가 쓰는지가 왜 중요해?".into());
+    assert_eq!(h.sent().last(), Some(&said));
+    let s = h.screen();
+    assert!(
+        row_of(&s, "왜 중요해?") < row_of(&s, "Who is it for?"),
+        "{s}"
+    );
+    assert_eq!(h.first().asking(), Some(Line::Who));
+    // Esc stops the answer before it takes anything back
+    *h.sent.speaking.borrow_mut() = Some(Speaking::default());
+    h.tui.refresh_if_due();
+    h.press(KeyCode::Esc);
+    assert_eq!(h.sent().last(), Some(&Sent::Hush));
+    assert_eq!(h.first().asking(), Some(Line::Who));
+}
+
+#[test]
+fn the_card_says_what_an_agreement_writes() {
+    let mut h = Harness::at_card(110, 40);
+    // the fixture's World is in no repository
+    let s = h.screen();
+    let flat = s.replace('│', "");
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("I write this as 2 short pages"), "{s}");
+    assert!(
+        flat.contains("keep every earlier version of them there, with git"),
+        "{s}"
+    );
+    assert!(flat.contains("Then the work starts."), "{s}");
+    // a line that adds a page is counted
+    for _ in 0..3 {
+        h.press(KeyCode::Up);
+    }
+    h.press(KeyCode::Enter);
+    h.say("Quick to use, always");
+    let s = h.screen();
+    assert!(s.contains("2 short pages"), "it is about this goal: {s}");
+    for _ in 0..3 {
+        h.press(KeyCode::Up);
+    }
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter); // for everything done here
+    let s = h.screen();
+    assert!(s.contains("3 short pages"), "{s}");
 }
 
 #[test]
@@ -1798,6 +2266,8 @@ fn a_word_after_the_first_goal_does_not_lose_it() {
     let s = h.screen();
     assert!(s.contains("Pick “Yes, start with this”"), "{s}");
     assert!(s.contains("●  예약 앱 만들기"), "{s}");
+    let mut h = unconnected(80, 24);
+    h.say("예약 앱 만들기");
     h.say("음");
     let s = h.screen();
     assert!(s.contains("before it: 예약 앱 만들기"), "{s}");
@@ -1834,7 +2304,11 @@ fn the_first_goal_can_be_dropped_and_stepped_back_from_until_it_is_agreed_to() {
             }
             assert!(h.screen().contains("Start over"));
             if how == "pick" {
+                // the last choice; on the card the arrows begin above it
                 h.press(KeyCode::Up);
+                for _ in 0..5 {
+                    h.press(KeyCode::Down);
+                }
                 h.press(KeyCode::Enter);
             } else {
                 h.say(how);
@@ -1874,21 +2348,30 @@ fn the_first_goal_can_be_dropped_and_stepped_back_from_until_it_is_agreed_to() {
 }
 
 #[test]
-fn a_change_typed_on_the_card_shows_where_it_would_stand() {
+fn a_change_typed_on_the_card_is_trimmed_before_it_goes_in() {
     let mut h = Harness::at_card(80, 24);
     h.say("대형 미용실용으로 바꿔줘");
     assert_eq!(h.first().card, 1);
     for _ in 0..3 {
         h.press(KeyCode::Down);
     }
+    // the lines of the card can be picked, and say what they say now
     let s = h.screen();
+    assert!(s.contains("›  Who is it for? · small salons"), "{s}");
     assert!(
-        s.contains("Who it is for   대형 미용실용으로 바꿔줘"),
+        s.contains("What gets better when it is done? · It saves time"),
         "{s}"
     );
-    assert_eq!(h.first().who.text(), Some("small salons"));
     h.press(KeyCode::Enter);
-    assert_eq!(h.first().who.text(), Some("대형 미용실용으로 바꿔줘"));
+    // the words are trimmed before they go in
+    let s = h.screen();
+    assert!(s.contains("┃ › 대형 미용실용으로 바꿔줘"), "{s}");
+    assert_eq!(h.first().who.text(), Some("small salons"));
+    for _ in 0.."으로 바꿔줘".chars().count() {
+        h.press(KeyCode::Backspace);
+    }
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().who.text(), Some("대형 미용실용"));
     assert_eq!((h.first().stage, h.first().card), (Stage::Card, 2));
     // Esc gives the words back, and changes nothing
     h.say("faster");
@@ -1928,6 +2411,9 @@ fn the_card_connects_a_model_and_the_agreement_goes_on_by_itself() {
     assert!(h.screen().contains("Whose model shall I think with?"));
     h.press(KeyCode::Esc);
     assert_eq!(h.first().stage, Stage::Card);
+    // and what was picked before them is picked no more
+    assert!(!h.screen().contains("›  Looks right, connect a model"));
+    h.press(KeyCode::Down);
     assert!(h.screen().contains("›  Looks right, connect a model"));
     to_model(&mut h);
     let mut ready = roster();
@@ -1959,7 +2445,7 @@ fn the_globe_gives_way_to_the_talk_and_rests() {
     h.tui.refresh();
     h.goal("Build a till");
     assert!(h.tui.animating());
-    assert!(!h.screen().contains("Who will use it first?"), "it gathers");
+    assert!(!h.screen().contains("Who is it for?"), "it gathers");
     h.press(KeyCode::Down);
     // while the box settles there is room for the last choices only
     std::thread::sleep(std::time::Duration::from_millis(800));
@@ -1971,13 +2457,196 @@ fn the_globe_gives_way_to_the_talk_and_rests() {
     assert!(!h.tui.animating(), "at rest");
 }
 
+/// Nothing here can tell that a line answers another question, so the card shows which.
+#[test]
+fn a_line_of_the_card_stands_under_its_question_and_is_changed_in_one_step() {
+    let mut h = blank(80, 24);
+    h.goal("단골 손님 문자 만들기");
+    let cry = "영어를 못 읽겠어요. 한국말로 해주세요";
+    for line in ["우리 가게 단골", cry, "짧게"] {
+        h.say(line);
+    }
+    let s = h.screen();
+    let card = row_of(&s, "This is what I understood");
+    assert!(row_of(&s, "Looks right, start") > card, "{s}");
+    let lines: Vec<&str> = s.lines().skip(card).collect();
+    let asks = lines
+        .iter()
+        .position(|l| l.contains("What gets better when it is done?"));
+    assert!(lines[asks.unwrap() + 1].contains(cry), "{s}");
+    // up to it, Enter, and the new words
+    for _ in 0..4 {
+        h.press(KeyCode::Up);
+    }
+    assert!(h.screen().contains(&format!("›  {cry}")));
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Enter); // Change the words
+    h.say("단골이 다시 온다");
+    let g = h.first();
+    assert_eq!(
+        (g.why.text(), g.stage),
+        (Some("단골이 다시 온다"), Stage::Card)
+    );
+    h.press(KeyCode::Down);
+    assert!(h.screen().contains("›  Looks right, start"));
+}
+
+/// The card says what each line holds for, and that can be changed on it.
+#[test]
+fn a_line_of_the_card_holds_for_this_goal_or_for_everything() {
+    let mut h = blank(80, 24);
+    h.goal("사과문 쓰기");
+    for line in ["박 손님", "손님이 다시 온다", "할인 준다는 말은 하지마"] {
+        h.say(line);
+    }
+    let s = h.screen();
+    let under = |s: &str, asks: &str, holds: &str| {
+        let row = row_of(s, asks);
+        let text: Vec<_> = s.lines().skip(row).take(2).collect();
+        assert!(text.join(" ").contains(holds), "{asks} {holds}\n{s}");
+    };
+    let (all, one) = ("for all work here", "for this goal only");
+    under(&s, "What gets better when it is done?", all);
+    under(&s, "What must it keep to, or never do?", one);
+    under(&s, "Who is it for?", one);
+    for _ in 0..3 {
+        h.press(KeyCode::Up);
+    }
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("“What must it keep to, or never do?” What about it?"),
+        "{s}"
+    );
+    // Esc leaves it, with the cursor where it was
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("›  할인 준다는 말은 하지마"));
+    h.press(KeyCode::Enter);
+    // words do what the choice does, too
+    h.say("hold it for all work here from now on");
+    let g = h.first();
+    assert_eq!((g.card, g.is_wide(Line::Rule)), (2, true));
+    under(&h.screen(), "What must it keep to, or never do?", all);
+    // and nothing holds that nobody said
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert_eq!(h.first().asking(), Some(Line::Rule));
+}
+
+/// An answer that came while the card is open is not hidden by it, and the card not by the answer.
+#[test]
+fn the_card_folds_while_an_answer_is_newer() {
+    let mut h = Harness::at_card(80, 24);
+    *h.sent.roster.borrow_mut() = Some(roster());
+    h.tui.refresh();
+    h.say("why is this a card?");
+    let s = h.screen();
+    assert!(s.contains("why is this a card?"), "{s}");
+    assert!(s.contains("These lines guide every choice I make."), "{s}");
+    assert!(
+        s.contains("Show the card") && s.contains("⚑  Your first goal waits"),
+        "{s}"
+    );
+    assert!(
+        !s.contains("│     Looks right"),
+        "nothing to agree to unseen: {s}"
+    );
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("│     Looks right") && !s.contains("Show the card"),
+        "{s}"
+    );
+    assert_eq!(h.first().stage, Stage::Card);
+    // where both have room, both are there
+    let mut h = Harness::at_card(110, 60);
+    *h.sent.roster.borrow_mut() = Some(roster());
+    h.tui.refresh();
+    h.say("why is this a card?");
+    let s = h.screen();
+    assert!(
+        s.contains("│     Looks right") && s.contains("These lines guide"),
+        "{s}"
+    );
+}
+
+/// Where ↑ chooses it brings no dropped words back: Enter would send them.
+#[test]
+fn up_only_chooses_while_there_is_something_to_choose() {
+    let mut h = Harness::at_card(80, 24);
+    h.keys("서비스 준다는 말은 빼줘");
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert!(
+        s.contains("cleared") && !s.contains("brings it back"),
+        "{s}"
+    );
+    h.press(KeyCode::Up);
+    let s = h.screen();
+    assert!(!s.contains("서비스 준다는 말은 빼줘"), "{s}");
+    assert!(s.contains("›  Build a booking app"), "{s}");
+}
+
+/// What may be an answer and may be a question is asked back; a question without its mark is one.
+#[test]
+fn a_question_is_no_answer_with_or_without_its_mark() {
+    let mut h = blank(80, 24);
+    h.goal("Build a till");
+    for line in ["why do u ask", "왜 물어보시나요"] {
+        h.say(line);
+        assert_eq!(h.sent().pop(), Some(Sent::Talk(line.into())));
+        assert_eq!(h.first().asking(), Some(Line::Who), "{line}");
+    }
+    h.say("whoever buys here, 단골 손님이죠");
+    h.screen();
+    assert_eq!(h.first().asking(), Some(Line::Who));
+    let s = h.screen();
+    assert!(s.contains("Is that your answer, or do you ask me"), "{s}");
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let g = h.first();
+    assert_eq!(g.who.text(), Some("whoever buys here, 단골 손님이죠"));
+    h.say("when it rains we sell more");
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Enter);
+    let asked = Sent::Talk("when it rains we sell more".into());
+    assert_eq!(h.sent().pop(), Some(asked));
+    assert_eq!(h.first().asking(), Some(Line::Why));
+    // the words go back into the box as well
+    h.say("when it rains we sell more");
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("┃ › when it rains we sell more"));
+}
+
+/// What was answered and agreed to stands where it was said, after what came before it.
+#[test]
+fn answers_stand_in_the_order_they_were_given() {
+    let mut h = unconnected(80, 60);
+    h.goal("Build a till");
+    h.say("small salons");
+    h.say("why that?");
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter); // It saves time
+    h.say("and why this one?");
+    let s = h.screen();
+    let rows = [
+        "Build a till",
+        "small salons",
+        "why that?",
+        "It saves time",
+        "and why this one?",
+    ]
+    .map(|text| row_of(&s, text));
+    assert!(rows.is_sorted(), "{rows:?}\n{s}");
+}
+
 #[test]
 fn a_first_goal_fits_small_terminals_and_goes_on_after_a_restart() {
     for (w, hh) in [(80, 24), (60, 20), (40, 14), (200, 60)] {
         let mut h = Harness::at_card(w, hh);
         let s = h.screen();
         assert!(
-            s.contains("Looks right, start") && s.contains("Change it…"),
+            s.contains("Looks right, start") && s.contains("Start over"),
             "{w}x{hh}\n{s}"
         );
     }
@@ -2013,6 +2682,7 @@ fn option(line: &str, button: &str, says: &str) -> ActOption {
         says: says.into(),
         note: "What was learned stays.".into(),
         look: line.starts_with("/open"),
+        keeps: None,
     }
 }
 
@@ -2085,6 +2755,16 @@ impl Talk {
         self.l.offer_acts(e, 1, options).unwrap()
     }
 
+    fn work(&self, title: &str, parent: TaskId, by: Option<(ExecutionId, u32)>) -> NewTask {
+        NewTask {
+            title: title.into(),
+            serves: "goals/voyage-hygiene.md".into(),
+            status: TaskStatus::Proposed,
+            parent: Some(parent),
+            created_by: by,
+        }
+    }
+
     fn offer(&self, run: RunId, call: &str, title: &str) -> TaskId {
         let e = self.l.create_call_execution(run, call, &script()).unwrap();
         self.l
@@ -2099,6 +2779,620 @@ impl Talk {
     }
 }
 
+/// Briefing.tla: the card shows whose words are whose before the work is started, and `/why` where
+/// they are from.
+#[test]
+fn a_card_shows_what_was_agreed_and_whose_words_they_are() {
+    let mut h = opened(80, 50);
+    let talk = Talk::new(&h);
+    let message = talk.say("do it again but use the median. dont touch the old file");
+    let run = talk.answer(message, "I offer it.");
+    let exec = talk.script(run, "c1");
+    let quoted = |words: &str| Quoted {
+        words: words.into(),
+        message,
+        pasted: false,
+    };
+    let orders = Orders {
+        brief: Brief {
+            said: vec![quoted("use the median."), quoted("dont touch the old file")],
+            added: vec!["The new report goes to report-2.md, beside the one from yesterday that they liked.".into()],
+        },
+        ..Orders::default()
+    };
+    let new = NewTask {
+        title: "The report uses the median".into(),
+        serves: "goals/voyage-hygiene.md".into(),
+        status: TaskStatus::Proposed,
+        parent: Some(talk.id),
+        created_by: Some((exec, 1)),
+    };
+    let task = talk.l.create_task_with(&new, &orders).unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    let places: Vec<_> = [
+        "◇  The report uses the median",
+        "│  you said: “use the median.”",
+        "│  you said: “dont touch the old file”",
+        "│  I add: The new report goes to report-2.md,",
+        "Start it",
+    ]
+    .iter()
+    .map(|line| s.find(line).unwrap_or_else(|| panic!("{line}\n{s}")))
+    .collect();
+    assert!(places.is_sorted(), "{s}");
+    h.say(&format!("/why {task}"));
+    let s = h.screen();
+    assert!(s.contains(&format!("“use the median.” · {message}")), "{s}");
+}
+
+/// Enter takes the words of a card only once they were on the screen: until then it goes on to
+/// those that were not. Words that need more than a row are not cut on what takes them.
+#[test]
+fn a_pick_takes_no_words_that_were_never_on_the_screen() {
+    let words = |n: usize| -> Vec<String> { (0..n).map(|i| format!("word{i:04}")).collect() };
+    for (w, rows) in [(100, 24), (80, 24)] {
+        for n in [12, 60, 2000] {
+            let long = words(n);
+            let presses = |h: &mut Harness, arrow: KeyCode, arrows: usize, of: &str| {
+                let mut seen = h.screen();
+                h.sent();
+                for _ in 0..arrows {
+                    h.press(arrow);
+                    seen += &h.screen();
+                }
+                let mut sent = Vec::new();
+                for _ in 0..500 {
+                    h.press(KeyCode::Enter);
+                    sent = h.sent();
+                    if !sent.is_empty() {
+                        break;
+                    }
+                    seen += &h.screen();
+                }
+                for word in &long {
+                    assert!(
+                        seen.contains(word),
+                        "{of}, {w}x{rows}, {n}: {word} not drawn"
+                    );
+                }
+                sent
+            };
+
+            // work with a long brief
+            let mut h = at_ease(w, rows);
+            let talk = Talk::new(&h);
+            let run = talk.answer(talk.say("do it"), "I offer it.");
+            let exec = talk.script(run, "c1");
+            let added = long.chunks(n.div_ceil(12)).map(|c| c.join(" ")).collect();
+            let orders = Orders {
+                brief: Brief {
+                    said: Vec::new(),
+                    added,
+                },
+                ..Orders::default()
+            };
+            let new = talk.work("Sort it", talk.id, Some((exec, 1)));
+            let task = talk.l.create_task_with(&new, &orders).unwrap();
+            talk.end(run, serde_json::json!({ "reason": "stop" }));
+            h.tui.refresh();
+            let sent = presses(&mut h, KeyCode::Right, 1, "a brief");
+            assert_eq!(sent, [Sent::Decide(task, true)]);
+
+            // an offer to hold a rule from now on: by itself, beside another with the same name on
+            // its button, and with the words under its button, behind an empty line
+            let says = format!("Hold all work to: {}", long.join(" "));
+            let always = option("/always x", "Always", &says);
+            let other = option("/always y", "Always", "Hold it to y");
+            let noted = ActOption {
+                note: format!("It ends.\n\n{}", long.join(" ")),
+                ..option("/never", "Never", "Hold it to nothing")
+            };
+            for (options, at) in [
+                (vec![always.clone()], 0),
+                (vec![other.clone(), always], 1),
+                (vec![other, noted], 1),
+            ] {
+                let mut h = at_ease(w, rows);
+                let talk = Talk::new(&h);
+                let run = talk.answer(talk.say("always so"), "As a rule?");
+                let card = talk.card(run, &options);
+                talk.end(run, serde_json::json!({ "reason": "stop" }));
+                h.tui.refresh();
+                let sent = presses(&mut h, KeyCode::Right, at + 1, "a rule on offer");
+                assert_eq!(sent, [Sent::Choose(card, Some(at))]);
+            }
+
+            // a first goal, asked about and then offered again under an answer
+            for offered in [false, true] {
+                let mut h = blank(w, rows);
+                h.tui.paste(&long.join(" "));
+                h.press(KeyCode::Enter);
+                if offered {
+                    h.say("what can you do?");
+                    let s = h.screen();
+                    assert!(n > 60 || s.contains("Or just type on."), "{s}");
+                }
+                let sent = presses(&mut h, KeyCode::Down, 1, "a goal");
+                assert_eq!(h.first().goal.split_whitespace().count(), n, "{sent:?}");
+            }
+        }
+    }
+}
+
+/// A plan offered in the talk, for a crew that only plans.
+fn plan(talk: &Talk) -> TaskId {
+    let run = talk.answer(talk.say("Survey the readers"), "I would plan it first.");
+    let exec = talk.script(run, "c1");
+    let new = talk.work("Plan the survey", talk.id, Some((exec, 1)));
+    let orders = Orders {
+        role: Some("navigator".into()),
+        ..Orders::default()
+    };
+    let task = talk.l.create_task_with(&new, &orders).unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    task
+}
+
+/// The name of a role means nothing to who never picked one.
+#[test]
+fn a_card_leaves_the_role_to_its_why() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let task = plan(&talk);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("Plan the survey") && !s.contains("navigator"),
+        "{s}"
+    );
+    h.say(&format!("/why {task}"));
+    assert!(h.screen().contains("navigator"), "{}", h.screen());
+}
+
+/// Two buttons of one name in a row say nothing about which is which.
+#[test]
+fn opened_work_names_the_button_of_a_card_apart_from_its_own() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, _) = under_way(&h);
+    let _hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    let about = Some(Ref::Task(task));
+    let asked = talk.l.say(talk.id, "is it worth it?", about).unwrap();
+    let run = talk.answer(asked, "I would stop it here.");
+    talk.card(
+        run,
+        &[option(&format!("/stop {task}"), "Stop it", "Stop the work")],
+    );
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    let row = s
+        .lines()
+        .find(|l| l.contains("Yes, stop it") && l.contains("Why"));
+    let row = row.unwrap_or_else(|| panic!("{s}"));
+    assert_eq!(row.matches("Stop it").count(), 1, "{s}");
+}
+
+/// Parts.tla `Says`, `WordsAsShown`: the promise is on the card before it counts, and what counts
+/// is what the card said.
+#[test]
+fn the_card_of_a_plan_says_that_it_starts_what_it_plans() {
+    let promise = "it plans the work, and starts what it plans";
+    for (mode, says) in [
+        (Mode::Ask, false),
+        (Mode::Pilot, true),
+        (Mode::Auto, true),
+        (Mode::Yolo, false),
+    ] {
+        let mut h = opened(80, 50);
+        h.sent.mode.set(Some(mode));
+        let talk = Talk::new(&h);
+        let task = plan(&talk);
+        h.tui.refresh();
+        let s = h.screen();
+        assert_eq!(s.contains(promise), says, "{mode}:\n{s}");
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Enter);
+        let sent = h.sent.sent.borrow().clone();
+        let expected = match says {
+            true => Sent::StartPlans(task),
+            false => Sent::Decide(task, true),
+        };
+        assert_eq!(sent, [expected], "{mode}");
+    }
+    let mut h = opened(80, 50);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("Label them"), "I offer it.");
+    talk.offer(run, "c1", "Every issue has a label");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Start it") && !s.contains("plans"), "{s}");
+}
+
+/// Work says the same before its button, also of a plan from an earlier talk.
+#[test]
+fn a_plan_under_work_says_that_it_starts_what_it_plans() {
+    let mut h = opened(120, 60);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let task = plan(&talk);
+    talk.l.open_conversation("Talk", "world.md").unwrap();
+    h.tui.refresh();
+    assert!(!h.screen().contains("Plan the survey"), "{}", h.screen());
+    h.go(View::Deck);
+    let s = h.down_to(" Start it ");
+    assert!(
+        s.contains("it plans the work, and starts what it plans"),
+        "{s}"
+    );
+    // and on its page
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("it plans the work, and starts what it plans"),
+        "{s}"
+    );
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::StartPlans(task)]);
+}
+
+/// Parts.tla `ToAsk`, `StartParts`: one card names every part that waits, and one pick starts
+/// those and no others.
+#[test]
+fn one_card_names_the_parts_that_wait_and_starts_them_with_one_pick() {
+    let mut h = opened(80, 60);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let work = plan(&talk);
+    talk.l.start_with_plans(work).unwrap();
+    let run = talk.l.create_run(&talk.run(work)).unwrap();
+    let near = talk.work("Ask ten readers", work, None);
+    let near = talk.l.create_task(&near).unwrap();
+    let mut far = talk.work("Send the letters", work, None);
+    far.serves = "world.md".into();
+    let far = talk.l.create_task(&far).unwrap();
+    h.tui.refresh();
+    assert!(!h.screen().contains("split up"), "it still plans");
+    let report = serde_json::json!({ "report": { "status": "done", "summary": "Planned." } });
+    let stop = serde_json::json!({ "reason": "concluded", "call": "c", "value": report });
+    talk.end(run, stop);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("it has 2 parts: 1 in line, 1 for you to start"),
+        "{s}"
+    );
+    assert!(
+        s.contains("◇  “Plan the survey” was split up, and one part waits for you"),
+        "{s}"
+    );
+    assert!(s.contains("• Send the letters · for another goal: "), "{s}");
+    assert!(
+        !s.contains("• Ask ten readers"),
+        "its start covers it:\n{s}"
+    );
+    assert_eq!(s.matches("Stop it").count(), 1, "{s}");
+
+    h.sent.mode.set(Some(Mode::Yolo));
+    let s = h.screen();
+    assert!(!s.contains("split up"), "yolo starts them by itself:\n{s}");
+    // whoever wants to be asked is asked about both
+    h.sent.mode.set(Some(Mode::Ask));
+    let s = h.screen();
+    assert!(
+        s.contains("• Ask ten readers") && s.contains("Start its 2 parts"),
+        "{s}"
+    );
+    let line = format!("/start {near} {far}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit(line.clone())]);
+    // asked for in words, the same start stands on the answer's card, and there alone
+    let run = talk.begin(talk.say("go on with it"));
+    let card = talk.card(run, &[option(&line, "Start them", "Start the parts")]);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Start them") && !s.contains("split up"), "{s}");
+    assert_eq!(s.matches("Stop it").count(), 1, "{s}");
+    talk.l.choose_act(card, None).unwrap();
+    h.tui.refresh();
+    assert!(
+        h.screen().contains("Start its 2 parts"),
+        "not now: it waits"
+    );
+
+    talk.l.start_parts(work, &[near, far]).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("split up") && s.contains("Stop it"), "{s}");
+    let line = "it has 2 parts: 2 in line";
+    assert!(s.contains(line), "the pick is seen to count:\n{s}");
+}
+
+/// Dispatch.tla `PickedCanStart`: a part that waits for a stopped one is offered with it, named,
+/// and while that is still being stopped there is no button. Work lists the stopped one.
+#[test]
+fn a_part_after_a_stopped_one_is_offered_from_there() {
+    let mut h = opened(100, 60);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let work = plan(&talk);
+    talk.l.start_with_plans(work).unwrap();
+    let run = talk.l.create_run(&talk.run(work)).unwrap();
+    let ask = talk.work("Ask ten readers", work, None);
+    let ask = talk.l.create_task(&ask).unwrap();
+    let after = Orders {
+        after: vec![ask],
+        ..Orders::default()
+    };
+    let count = talk.work("Count the answers", work, None);
+    let count = talk.l.create_task_with(&count, &after).unwrap();
+    let ended = |run: RunId, status: &str| {
+        let report = serde_json::json!({ "report": { "status": status, "summary": "" } });
+        let stop = serde_json::json!({ "reason": "concluded", "call": "c", "value": report });
+        talk.end(run, stop);
+    };
+    ended(run, "done");
+    talk.l.set_task_status(ask, TaskStatus::Active).unwrap();
+    let crew = talk.l.create_run(&talk.run(ask)).unwrap();
+    talk.l.stop_all(&[ask]).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("• Count the answers · after “Ask ten readers”, which is being stopped"),
+        "{s}"
+    );
+    assert!(
+        !s.contains("Start this part") && s.contains("Show its parts"),
+        "{s}"
+    );
+
+    talk.end(crew, serde_json::json!({ "reason": "aborted" }));
+    talk.l.set_task_status(ask, TaskStatus::Failed).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("• Ask ten readers · was stopped, starts again"),
+        "{s}"
+    );
+    assert!(
+        s.contains("• Count the answers") && !s.contains("Start this part"),
+        "{s}"
+    );
+    h.go(View::Deck);
+    let s = h.screen();
+    let at = |title: &str| {
+        let row = s.lines().position(|l| l.contains(title));
+        row.unwrap_or_else(|| panic!("{title}\n{s}"))
+    };
+    let (stopped, waits) = (at("Ask ten readers"), at("Count the answers"));
+    assert!(stopped < waits, "{s}");
+    let row = s.lines().nth(stopped).unwrap();
+    assert!(row.contains("stopped "), "{s}");
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(s.contains("Start again from “Ask ten readers”"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit(format!("/start {ask} {count}"))]);
+
+    talk.l.start_parts(work, &[ask, count]).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("it has 2 parts: 2 in line"),
+        "one counts once:\n{s}"
+    );
+}
+
+/// Parts.tla `TriedAsSaid`: the card of a plan to be tried again says what that starts, in the
+/// talk, in Work and on its page, and the pick carries it.
+#[test]
+fn a_plan_to_be_tried_again_says_that_it_starts_what_it_plans() {
+    let promise = "it plans the work, and starts what it plans";
+    for (mode, says) in [(Mode::Pilot, true), (Mode::Ask, false)] {
+        let mut h = opened(100, 60);
+        h.sent.mode.set(Some(mode));
+        let talk = Talk::new(&h);
+        let work = plan(&talk);
+        *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+        talk.l.start_with_plans(work).unwrap();
+        talk.l.set_task_status(work, TaskStatus::Failed).unwrap();
+        h.tui.refresh();
+        let s = h.screen();
+        assert!(s.contains("Try again"), "{s}");
+        assert_eq!(s.contains(promise), says, "{mode}:\n{s}");
+        h.go(View::Deck);
+        let s = h.down_to(" Try again ");
+        assert_eq!(s.contains(promise), says, "{mode}:\n{s}");
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert_eq!(s.contains(promise), says, "{mode}:\n{s}");
+        h.press(KeyCode::Esc);
+        h.go(View::Chat);
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Enter);
+        let sent = h.sent.sent.borrow().clone();
+        let expected = match says {
+            true => Sent::AgainPlans(work),
+            false => Sent::Submit(format!("/again {work}")),
+        };
+        assert_eq!(sent, [expected], "{mode}");
+    }
+}
+
+/// Every part is named with what it does or waits for, one choice away from the line that counts
+/// them, and that line stays one line however many there are.
+#[test]
+fn the_parts_of_work_are_shown_by_name_with_what_each_waits_for() {
+    let mut h = opened(80, 24);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let work = plan(&talk);
+    talk.l.start_with_plans(work).unwrap();
+    let run = talk.l.create_run(&talk.run(work)).unwrap();
+    let step = talk.script(run, "split");
+    let seq = std::cell::Cell::new(0);
+    let part = |title: &str, serves: &str, after: &[TaskId]| {
+        seq.set(seq.get() + 1);
+        let mut new = talk.work(title, work, Some((step, seq.get())));
+        new.serves = serves.into();
+        let after = after.to_vec();
+        let orders = Orders {
+            after,
+            ..Orders::default()
+        };
+        talk.l.create_task_with(&new, &orders).unwrap()
+    };
+    let goal = "goals/voyage-hygiene.md";
+    let read = part("Read the messages", goal, &[]);
+    let sort = part("Sort them by topic", goal, &[read]);
+    part("Find ten readers", goal, &[]);
+    part("Send the letters", "world.md", &[read, sort]);
+    let state = |h: &mut Harness, title: &str| {
+        h.say(&format!("/why {work}"));
+        let s = h.screen();
+        assert!(s.contains("Its parts"), "{s}");
+        let row = s.lines().find(|l| l.contains(&format!(" {title} · ")));
+        let row = row.unwrap_or_else(|| panic!("{title}\n{s}")).to_owned();
+        h.press(KeyCode::Esc);
+        row.trim().to_owned()
+    };
+    h.tui.refresh();
+    let planned = "▒ Find ten readers · until the plan is complete";
+    assert_eq!(state(&mut h, "Find ten readers"), planned);
+
+    let done =
+        serde_json::json!({ "outcome": "done", "completion": { "return": 1 }, "console": [] });
+    let ended = theseus_ledger::Status::Done;
+    talk.l.finish(step, ended, &done).unwrap();
+    let report = serde_json::json!({ "report": { "status": "done", "summary": "Planned." } });
+    let stop = serde_json::json!({ "reason": "concluded", "call": "c", "value": report });
+    talk.end(run, stop);
+    talk.l.set_task_status(read, TaskStatus::Active).unwrap();
+    talk.l.create_run(&talk.run(read)).unwrap();
+    let _hold = Hold::take(&h.fx.ledger, &read).unwrap().unwrap();
+    h.tui.refresh();
+    for (title, row) in [
+        ("Read the messages", "█ Read the messages · working"),
+        (
+            "Sort them by topic",
+            "▒ Sort them by topic · after “Read the messages”",
+        ),
+        (
+            "Find ten readers",
+            "▒ Find ten readers · until a crew is free",
+        ),
+        (
+            "Send the letters",
+            "▒ Send the letters · for you to start, after “Read the messages” and 1",
+        ),
+    ] {
+        assert_eq!(state(&mut h, title), row);
+    }
+
+    // from the talk, by hand: the choice stands on the card
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(s.contains("Show its parts"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    for (title, waits) in [
+        ("Sort them by topic", "after “Read the messages”"),
+        ("Find ten readers", "until a crew is free"),
+    ] {
+        let row = s.lines().find(|l| l.contains(&format!("▸ Part  {title}")));
+        assert!(row.is_some_and(|r| r.contains(waits)), "{title}:\n{s}");
+    }
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("Show its parts"), "back in the talk");
+    // and in Work, under the work they are part of
+    h.go(View::Deck);
+    let s = h.screen();
+    let row = s.lines().find(|l| l.contains("▒ Find ten readers"));
+    assert!(
+        row.is_some_and(|r| r.contains("until a crew is free")),
+        "{s}"
+    );
+
+    // many: the card names each one its button starts, and still leaves room
+    h.sent.mode.set(Some(Mode::Ask));
+    for n in 1..=20 {
+        part(&format!("Letter {n}"), goal, &[]);
+    }
+    h.tui.refresh();
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(s.contains("Start its 23 parts"), "{s}");
+    let told = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    for n in 4..=20 {
+        assert!(told.contains(&format!("Letter {n}")), "{n}:\n{s}");
+    }
+    assert!(s.contains("was split up, and 23 parts wait for you"), "{s}");
+}
+
+/// Two buttons with one word on them, as older records hold them, say what each of them does.
+#[test]
+fn two_buttons_never_read_the_same() {
+    let mut h = opened(80, 50);
+    let talk = Talk::new(&h);
+    let run = talk.begin(talk.say("start both"));
+    let options = [
+        option("/start task/8", "Start it", "Start “Count the pears”"),
+        option("/start task/9", "Start it", "Start “Weigh them”"),
+        option("/stop all", "Stop all", "Stop all work"),
+    ];
+    let card = talk.card(run, &options);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("Start it"), "{s}");
+    assert!(
+        s.contains("Stop all work"),
+        "the others keep their word: {s}"
+    );
+    for button in [" Start “Count the pears” ", " Start “Weigh them” "] {
+        assert_eq!(s.matches(button).count(), 1, "{button}:\n{s}");
+    }
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Choose(card, Some(1))]);
+}
+
+/// Asked for in a talk, the models open as if `/models` had been typed.
+#[test]
+fn models_open_at_once_when_they_are_asked_for() {
+    let mut h = opened(100, 50);
+    let talk = Talk::new(&h);
+    let run = talk.begin(talk.say("can u use gpt instead"));
+    h.tui.refresh();
+    let look = ActOption {
+        look: true,
+        keeps: None,
+        ..option("/models", "Open it", "Connect a model")
+    };
+    talk.card(run, &[look]);
+    talk.turn(run, "Pick one here.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Models"), "{s}");
+}
+
 #[test]
 fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     let mut h = opened(120, 50);
@@ -2111,7 +3405,7 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     assert!(s.contains("●  What needs work?"), "{s}");
     assert!(s.contains("│  The issues pile up."), "{s}");
     assert!(s.contains("◇  Every open issue has a label"), "{s}");
-    assert!(s.contains(&format!("{task} · serves Repo hygiene")), "{s}");
+    assert!(s.contains("│  serves Repo hygiene"), "{s}");
     // a stray Enter starts nothing
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty());
@@ -2159,6 +3453,319 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     assert!(s.contains("│  12 labelled"), "{s}");
 }
 
+/// A pick is for the Enter that follows it. What was picked and then typed over is picked no
+/// more, wherever the words went: to Theseus, onto a card, to a command.
+#[test]
+fn after_a_message_is_sent_nothing_is_picked_and_a_stray_enter_starts_nothing() {
+    for (words, waits) in [
+        ("what does it touch?", true),
+        ("Lovely weather", false),
+        ("Lovely weather", true),
+        ("/dream", false),
+        ("/nonsense", false),
+    ] {
+        for from in [View::Chat, View::Log] {
+            let mut h = if waits { opened } else { at_ease }(120, 50);
+            let talk = Talk::new(&h);
+            let run = talk.answer(talk.say("What needs work?"), "The issues pile up.");
+            talk.offer(run, "c1", "Every open issue has a label");
+            talk.end(run, serde_json::json!({ "reason": "stop" }));
+            h.tui.refresh();
+            h.press(KeyCode::Right);
+            let s = h.screen();
+            assert!(s.contains("Enter do it"), "it is picked:\n{s}");
+            h.go(from);
+            h.keys(words);
+            h.press(KeyCode::Enter);
+            if h.screen().contains("Enter again runs") {
+                h.press(KeyCode::Enter);
+            }
+            h.go(View::Chat);
+            let s = h.screen();
+            assert!(!s.contains("Enter do it"), "{words:?} from {from:?}:\n{s}");
+            let before = h.sent.sent.borrow().clone();
+            h.press(KeyCode::Enter);
+            assert_eq!(*h.sent.sent.borrow(), before, "{words:?} from {from:?}");
+            assert!(!before.iter().any(|s| matches!(s, Sent::Decide(..))));
+        }
+    }
+}
+
+#[test]
+fn a_question_at_the_first_goals_card_leaves_nothing_picked_there_either() {
+    let mut h = Harness::at_card(120, 44);
+    h.press(KeyCode::Right);
+    h.keys("what is a principle?");
+    h.press(KeyCode::Enter);
+    let before = h.first().stage;
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().stage, before, "{}", h.screen());
+    assert!(h.screen().contains("pick with ↑ ↓ first"), "{}", h.screen());
+}
+
+/// Why finished work was done is a choice under it, and never where the arrows begin while
+/// something waits.
+#[test]
+fn a_result_offers_why_and_what_waits_still_comes_first() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, crew) = under_way(&h);
+    let report = serde_json::json!({ "status": "done", "summary": "in order" });
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": report } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("│   Why "), "{s}");
+    assert!(!s.contains("/why"), "no command to copy:\n{s}");
+    h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter read it"), "{}", h.screen());
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("The work is done: in order"), "{s}");
+    assert!(h.sent.sent.borrow().is_empty(), "it only shows");
+    h.press(KeyCode::Esc);
+    assert_eq!(h.tui.view(), View::Chat);
+
+    let run = talk.answer(talk.say("And the pears"), "I can.");
+    let pears = talk.offer(run, "c2", "Count the pears");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(pears, true)]);
+}
+
+/// The logbook keeps what the engine wrote; History says it to the user, with the ids beside it.
+#[test]
+fn history_tells_a_decided_change_as_the_users_own() {
+    let mut h = with_proposals(140, 70);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    let id = ProposalId(1);
+    let write = |seq: u32, signer: &str, text: &str| {
+        l.append_log(&NewLogEntry {
+            execution: h.fx.ids.dream,
+            seq,
+            watch: "day".into(),
+            kind: "decision".into(),
+            text: text.into(),
+            template: None,
+            cites: vec![Ref::Proposal(id)],
+            signer: signer.into(),
+            dream: false,
+            corrects: None,
+        })
+        .unwrap()
+    };
+    let world = "It is in the World: commit 0123456789.";
+    let stored = format!("The sovereign approved {id}, to update goals/a.md. {world}");
+    let entry = write(90, "operator", &stored);
+    let no = format!("The sovereign rejected {id}, to update goals/b.md: too long");
+    write(91, "operator", &no);
+    let goal = format!("The sovereign set a goal: goals/c.md. {world}");
+    write(92, "operator", &goal);
+    // a crew's own words are left alone
+    let crew = format!("The sovereign approved {id}, to update goals/d.md");
+    write(93, "scout", &crew);
+    h.tui.refresh();
+    h.keys(&format!("/why {entry}"));
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    for told in [
+        "You agreed to change goals/a.md. It is in the World.",
+        "You said no to changing goals/b.md: too long",
+        "You set a goal: goals/c.md. It is in the World.",
+        crew.as_str(),
+    ] {
+        assert!(s.contains(told), "{told}:\n{s}");
+    }
+    assert!(!s.contains("commit 0123"), "{s}");
+    assert!(s.contains("— you") && s.contains("— scout"), "{s}");
+    assert_eq!(l.log_entry(entry).unwrap().unwrap().text, stored);
+}
+
+/// Nothing writes the end of work in the logbook; the ledger knows it, and History tells it.
+#[test]
+fn history_tells_what_work_ended_and_how() {
+    let mut h = at_ease(100, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("Four things"), "I can do them.");
+    let report = |status: &str, summary: &str| {
+        let report = serde_json::json!({ "status": status, "summary": summary });
+        serde_json::json!({ "reason": "finish", "value": { "report": report } })
+    };
+    let work = [
+        (
+            TaskStatus::Done,
+            "답장 두 통",
+            "Two replies are in `replies/`,\n**not sent**.",
+        ),
+        (TaskStatus::Partial, "The notice", "It has no date yet."),
+        (TaskStatus::Failed, "The sign", "No printer answers."),
+    ];
+    for (i, (status, title, said)) in work.iter().enumerate() {
+        let task = talk.offer(run, &format!("c{i}"), title);
+        talk.l.decide_offer(task, true).unwrap();
+        let crew = talk.l.create_run(&talk.run(task)).unwrap();
+        talk.end(crew, report(status.as_str(), said));
+        talk.l.set_task_status(task, *status).unwrap();
+    }
+    let stopped = talk.offer(run, "c8", "The flyer");
+    talk.l.decide_offer(stopped, true).unwrap();
+    talk.l.stop_task(stopped).unwrap();
+    talk.l.set_task_status(stopped, TaskStatus::Failed).unwrap();
+    let waits = talk.offer(run, "c9", "Not begun");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    h.go(View::Log);
+    let s = h.screen();
+    let mut last = 0;
+    for (told, said) in [
+        (
+            "Finished “답장 두 통”",
+            "Two replies are in replies/, not sent.",
+        ),
+        ("Finished in part: “The notice”", "It has no date yet."),
+        ("Could not finish “The sign”", "No printer answers."),
+        ("You stopped “The flyer”", "What it did until then stays"),
+    ] {
+        let row = row_of(&s, told);
+        assert!(row > last, "{told}:\n{s}");
+        assert_eq!(row_of(&s, said), row + 1, "{said}:\n{s}");
+        last = row;
+    }
+    assert!(!s.contains("Not begun"), "{waits}\n{s}");
+    // the cursor goes over them as over the rest, and Enter opens the work
+    to_row(&mut h, "You stopped “The flyer”");
+    let s = h.screen();
+    assert!(s.contains("Enter open"), "{s}");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("Esc back") && s.contains("  The flyer"), "{s}");
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("You stopped “The flyer”"));
+    h.ctrl('e');
+    assert!(
+        h.screen().contains("this is work that ended"),
+        "{}",
+        h.screen()
+    );
+}
+
+/// A page asked for in the talk is the talk's: another view is not found covered by it.
+#[test]
+fn a_page_of_the_talk_does_not_cover_the_view_it_lay_on() {
+    let mut h = at_ease(100, 40);
+    let (talk, task, crew) = under_way(&h);
+    let report = serde_json::json!({ "status": "done", "summary": "It is in `notes.md`." });
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "finish", "value": { "report": report } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
+    h.tui.refresh();
+    h.say(&format!("/why {task}"));
+    let s = h.screen();
+    assert!(s.contains("Why · "), "{s}");
+    assert!(s.contains("The work is done: It is in notes.md."), "{s}");
+    let on = h.tui.view();
+    assert_ne!(on, View::Chat);
+    h.go(View::Log);
+    h.go(on);
+    assert!(!h.screen().contains("Why · "), "{}", h.screen());
+    // one opened on the view itself stays there
+    h.go(View::Log);
+    h.press(KeyCode::End);
+    h.press(KeyCode::Enter);
+    assert!(h.screen().contains("Esc back"), "{}", h.screen());
+    h.go(View::Chat);
+    h.go(View::Log);
+    assert!(h.screen().contains("Esc back"), "{}", h.screen());
+}
+
+#[test]
+fn the_box_says_what_it_thinks_with_in_plain_words() {
+    let of = |deep: &str, fast: &str| {
+        let mut r = roster();
+        r.blocked = None;
+        for (a, model) in r.aliases.iter_mut().zip([deep, fast]) {
+            a.model = Some(model.into());
+            a.trouble = None;
+        }
+        r
+    };
+    let says = |w: u16, r: Roster| knows(w, 24, r).screen();
+    let s = says(80, of("gone/voice", "gone/voice"));
+    assert!(
+        s.contains(" thinks with voice ") && !s.contains("deep"),
+        "{s}"
+    );
+    let s = says(120, of("gone/voice", "gone/swift"));
+    assert!(
+        s.contains("thinks with voice · swift for short jobs"),
+        "{s}"
+    );
+    // no room for both: what answers comes first
+    let s = says(40, of("gone/voice", "gone/swift"));
+    assert!(
+        s.contains("thinks with voice") && !s.contains("swift"),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_refused_call_is_not_told_as_done() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, _) = under_way(&h);
+    let step = talk.l.resumable().unwrap().pop().unwrap();
+    let call = |seq, name: &str, result: serde_json::Value| {
+        let key = theseus_ledger::CallKey {
+            name: name.into(),
+            args_hash: "0".into(),
+        };
+        let grade = theseus_ledger::Grade::Once;
+        talk.l.commit_intent(step, seq, &key, grade).unwrap();
+        talk.l.commit_done(step, seq, &result).unwrap();
+    };
+    let err = |name: &str| serde_json::json!({ "err": { "name": name, "message": "no" } });
+    call(1, "sh", err("NotGranted"));
+    call(2, "fs.edit", err("Denied"));
+    call(3, "fs.write", err("Error"));
+    let why = |h: &mut Harness| {
+        h.say(&format!("/why {task}"));
+        let s = h.screen();
+        h.press(KeyCode::Esc);
+        s
+    };
+    let s = why(&mut h);
+    let did = s.contains("ran a command") || s.contains("wrote to a file");
+    assert!(!did, "{s}");
+    let kept = "It tried to write to a file and to run a command, and was refused";
+    assert!(s.contains(kept), "{s}");
+    // one that ran and failed did run
+    call(4, "sh", err("Error"));
+    call(5, "fs.write", serde_json::json!({ "ok": null }));
+    let s = why(&mut h);
+    let did = "It wrote to a file once and ran a command";
+    assert!(s.contains(did), "{s}");
+}
+
+#[test]
+fn a_name_keeps_its_underscores() {
+    let mut h = at_ease(120, 50);
+    let talk = Talk::new(&h);
+    let words =
+        "Changed tidy/__main__.py, __init__.py and a/_b_/c. __This stands out__, _so does this_.";
+    let run = talk.answer(talk.say("What changed?"), words);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    let shown = "Changed tidy/__main__.py, __init__.py and a/_b_/c. This stands out, so does this.";
+    assert!(s.contains(shown), "{s}");
+}
+
 /// The mode is beside the box on every view, by name and in its own colour; Shift+Tab goes round
 /// them; in yolo the whole box takes the colour, but not while it takes the user's own decision.
 #[test]
@@ -2200,6 +3807,7 @@ fn the_mode_is_always_beside_the_box_and_shift_tab_goes_round() {
 
 #[test]
 fn what_yolo_started_says_so_on_its_card_and_in_its_why_chain() {
+    let at = "2026-12-25T10:30:00.000Z";
     let mut h = opened(120, 50);
     h.sent.mode.set(Some(Mode::Yolo));
     let talk = Talk::new(&h);
@@ -2212,7 +3820,7 @@ fn what_yolo_started_says_so_on_its_card_and_in_its_why_chain() {
                 was: Some(Mode::Pilot),
                 mode: Mode::Yolo,
                 how: "Shift+Tab".into(),
-                at: "2026-12-25T10:30:00.000Z".into(),
+                at: at.into(),
             },
         )
         .unwrap();
@@ -2233,10 +3841,7 @@ fn what_yolo_started_says_so_on_its_card_and_in_its_why_chain() {
     assert!(s.contains(told), "{s}");
     assert!(!s.contains("You started it"), "{s}");
     assert!(
-        s.contains(&format!(
-            "you set yolo at {} with Shift+Tab",
-            clock("2026-07-12T10:30:00.000Z")
-        )),
+        s.contains(&format!("you set yolo at {} with Shift+Tab", clock(at))),
         "{s}"
     );
     assert!(s.contains(&format!("({order})")), "{s}");
@@ -2285,7 +3890,13 @@ fn work_shows_as_under_way_only_while_somebody_does_it() {
     talk.l
         .finish(first, theseus_ledger::Status::Done, &done)
         .unwrap();
-    talk.script(crew, "s2");
+    // and only if it did what it was to do
+    let second = talk.script(crew, "s2");
+    let failed = serde_json::json!({ "status": "failed", "error": { "name": "Error", "message": "no" }, "console": [] });
+    talk.l
+        .finish(second, theseus_ledger::Status::Failed, &failed)
+        .unwrap();
+    talk.script(crew, "s3");
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("at work · 1 step done █▒"), "{s}");
@@ -2312,7 +3923,7 @@ fn work_shows_as_under_way_only_while_somebody_does_it() {
         s.contains("You stopped it · "),
         "the stop is on record: {s}"
     );
-    assert!(!s.contains("failed"), "{s}");
+    assert!(s.contains("Task Sort the notes · stopped · "), "{s}");
     h.press(KeyCode::Esc);
     h.go(View::Chat);
     h.press(KeyCode::Right);
@@ -2449,7 +4060,7 @@ fn started_work_without_a_crew_says_why_and_blames_no_closing() {
     assert!(s.contains(why) && s.contains("Continue"), "{s}");
     h.go(View::Deck);
     let s = h.screen();
-    assert!(s.contains("Sort the notes · cut off"), "{s}");
+    assert!(s.contains("cut off") && s.contains(why), "{s}");
     h.go(View::Chat);
     h.sent.no_crew.borrow_mut().clear();
     h.tui.refresh();
@@ -2519,7 +4130,7 @@ fn what_the_bridge_writes_down_for_you_is_no_work() {
     };
     let rows = |h: &mut Harness| {
         h.tui.refresh();
-        h.screen().matches("Outside any work").count()
+        h.screen().matches("A script of its own").count()
     };
     h.go(View::Deck);
     let before = rows(&mut h);
@@ -2548,18 +4159,139 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty(), "words are only begun");
-    assert!(h.screen().contains("About “Sort the notes”:"));
+    let s = h.screen();
+    assert!(s.contains(" About “Sort the notes” "), "{s}");
+    assert!(
+        s.contains("You asked for it yourself") || s.contains("did not work out"),
+        "{s}"
+    );
     h.press(KeyCode::Esc);
+    assert!(h.screen().contains("Talk it over"), "back in the talk");
     // the next try shows where it was asked for, and the first offers no other
-    let next = talk.l.try_again(task).unwrap();
+    talk.l.try_again(task, false).unwrap();
     h.tui.refresh();
     let s = h.screen();
     assert!(!s.contains("Try again"), "{s}");
-    assert!(s.contains(&format!("{next} · serves")), "{s}");
+    let (next, failed) = (s.rfind("│  serves "), s.find("Sort the notes · failed"));
+    assert!(next > failed && failed.is_some(), "{s}");
+}
+
+/// A crew's call that wrote `became` to a file which held `was`, as the journal has it.
+fn wrote(l: &Ledger, id: ExecutionId, seq: u32, path: &str, was: Option<&str>, became: &str) {
+    let key = CallKey {
+        name: "fs.write".into(),
+        args_hash: String::new(),
+    };
+    l.commit_intent(id, seq, &key, Grade::Safe).unwrap();
+    let left_out = (path == ".env").then_some(LeftOut::Secret);
+    let change = NewChange {
+        path,
+        new: was.is_none(),
+        was: was.map(str::as_bytes),
+        becomes: became,
+        left_out,
+    };
+    l.record_change(id, seq, &change).unwrap();
+    l.commit_done(id, seq, &serde_json::json!({ "ok": null }))
+        .unwrap();
+}
+
+fn concluded(talk: &Talk, task: TaskId, crew: RunId) {
+    let report = serde_json::json!({ "status": "done", "summary": "All sorted" });
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": report } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
 }
 
 #[test]
-fn a_piece_of_work_is_one_row_with_what_ran_beside_it() {
+fn a_result_names_the_files_it_changed_and_opens_their_lines() {
+    let mut h = at_ease(120, 60);
+    let (talk, task, crew) = under_way(&h);
+    let id = talk.script(crew, "s2");
+    wrote(
+        &talk.l,
+        id,
+        1,
+        "notes/a.md",
+        Some("one\ntwo\n"),
+        "one\nthree\nfour\n",
+    );
+    wrote(&talk.l, id, 2, "b.md", None, "hello\n");
+    wrote(&talk.l, id, 3, ".env", Some("KEY=1\n"), "KEY=hunter2\n");
+    let sh = CallKey {
+        name: "sh".into(),
+        args_hash: String::new(),
+    };
+    talk.l.commit_intent(id, 4, &sh, Grade::Once).unwrap();
+    let look = Look {
+        files: vec!["built.txt".into()],
+        gone: vec!["old.md".into()],
+        ..Look::default()
+    };
+    talk.l.record_look(id, 4, &look).unwrap();
+    talk.l
+        .commit_done(id, 4, &serde_json::json!({ "ok": { "code": 0 } }))
+        .unwrap();
+    concluded(&talk, task, crew);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("notes/a.md  +2 -1"), "{s}");
+    assert!(s.contains("b.md  +1 -0 · new"), "{s}");
+    assert!(s.contains(".env  not shown, it may hold secrets"), "{s}");
+    assert!(
+        s.contains("2 files changed while its commands ran, by them or by something else: old.md"),
+        "{s}"
+    );
+    assert!(s.contains(" Show changes    Why "), "{s}");
+
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("What it changed"), "{s}");
+    for line in [
+        "- two",
+        "+ three",
+        "+ four",
+        "+ hello",
+        "built.txt",
+        "old.md (deleted)",
+    ] {
+        assert!(s.contains(line), "{line}: {s}");
+    }
+    assert!(
+        s.contains("nobody saw who") && !s.contains("hunter2"),
+        "{s}"
+    );
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("Show changes"));
+}
+
+#[test]
+fn a_result_that_changed_nothing_says_nothing_of_it() {
+    let mut h = at_ease(120, 50);
+    let (talk, task, crew) = under_way(&h);
+    let id = talk.script(crew, "s2");
+    // written, and put back as it was
+    wrote(&talk.l, id, 1, "a.md", Some("one\n"), "two\n");
+    wrote(&talk.l, id, 2, "a.md", Some("two\n"), "one\n");
+    concluded(&talk, task, crew);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Sort the notes · done"), "{s}");
+    assert!(!s.contains("Show changes") && !s.contains("a.md"), "{s}");
+    h.keys(&format!("/changes {task}"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("No change to a file is on record for it."),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_piece_of_work_is_one_row_and_what_ran_is_in_its_why() {
     let mut h = at_ease(120, 50);
     let (talk, task, crew) = under_way(&h);
     let step = talk.l.resumable().unwrap().pop().unwrap();
@@ -2589,62 +4321,45 @@ fn a_piece_of_work_is_one_row_with_what_ran_beside_it() {
     h.keys("/open work");
     h.press(KeyCode::Enter);
     let s = h.screen();
-    let left = |s: &str| -> String { s.lines().filter_map(|l| l.split('│').next()).collect() };
-    let rows = left(&s);
-    assert!(rows.contains("1 working · "), "{s}");
-    assert!(rows.contains("█ Count the pears · working"), "{s}");
-    assert!(
-        rows.contains("✗ Sort the notes · failed: no notes there"),
-        "{s}"
-    );
-    assert_eq!(rows.matches("Sort the notes").count(), 1, "{s}");
-    assert!(
-        rows.contains("░ Talking with you"),
-        "Theseus's own is one quiet row:\n{s}"
-    );
-    for word in ["exec", "Execution", "task/"] {
-        assert!(!rows.contains(word), "{word}:\n{s}");
+    assert!(s.contains("█ Count the pears"), "{s}");
+    let row = |s: &str, title: &str| s.lines().nth(row_of(s, title)).unwrap().to_owned();
+    assert!(row(&s, "█ Count the pears").contains("working · "), "{s}");
+    assert!(row(&s, "✗ Sort the notes").contains("failed "), "{s}");
+    assert!(s.contains("no notes there"), "{s}");
+    let under = s.split_once("Your goals, and what").unwrap().1;
+    assert_eq!(under.matches("Sort the notes").count(), 1, "{s}");
+    // what Theseus runs for its talk and its dreams is no work that somebody gave
+    for other in ["Your talk", "Dreams", "exec", "Execution", "task/"] {
+        assert!(!under.contains(other), "{other}:\n{s}");
     }
-    while !h.screen().contains("│ Sort the notes") {
-        h.press(KeyCode::Down);
-    }
-    let right = right_pane(&h.screen());
-    assert!(right.contains("What ran"), "{right}");
-    assert_eq!(right.matches("░ step at").count(), 2, "{right}");
+    // the runs and steps of it are in its records
+    h.submit(&format!("/why {task}"));
+    h.press(KeyCode::End);
+    let s = h.screen();
+    assert!(s.contains("What ran"), "{s}");
+    assert_eq!(s.matches("░ step at").count(), 2, "{s}");
 }
 
 #[test]
-fn running_work_is_stopped_on_the_deck_in_two_steps() {
+fn running_work_is_stopped_from_its_row_in_two_steps() {
     let mut h = opened(120, 50);
     let (_talk, task, _) = under_way(&h);
     let _hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
     h.tui.refresh();
     h.go(View::Deck);
-    // one row for the talk's work, one for the fixture's, one for the dreams
-    let rows = |s: &str| s.matches("Sort the notes").count();
-    assert_eq!(
-        rows(&h.screen()),
-        2,
-        "the header and one row:\n{}",
-        h.screen()
-    );
-    while !h.screen().contains("→ stop it") {
-        h.press(KeyCode::Down);
-    }
-    // Enter alone reads why and stops nothing, nor does → with anything but Enter after it
-    h.press(KeyCode::Enter);
-    h.press(KeyCode::Esc);
-    h.press(KeyCode::Right);
+    to_row(&mut h, "Sort the notes");
     let s = h.screen();
-    assert!(s.contains("Enter stops “Sort the notes”"), "{s}");
-    h.press(KeyCode::Right);
-    h.press(KeyCode::Up);
-    h.press(KeyCode::Down);
+    assert!(s.contains(" Stop it ") && s.contains("Enter open"), "{s}");
+    // Enter alone opens it and stops nothing, nor does a pick that is let go
     h.press(KeyCode::Enter);
-    assert!(h.sent.sent.borrow().is_empty());
     h.press(KeyCode::Esc);
     h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter do it"), "{}", h.screen());
+    h.press(KeyCode::Esc);
     h.press(KeyCode::Enter);
+    h.press(KeyCode::Esc);
+    assert!(h.sent.sent.borrow().is_empty());
+    h.answer(1);
     let sent = h.sent.sent.borrow().clone();
     assert_eq!(sent, [Sent::Submit(format!("/stop {task}"))]);
 }
@@ -2790,7 +4505,7 @@ fn everything_on_every_screen_can_be_read_in_every_palette() {
                         text(&buf)
                     );
                 };
-                for view in [View::Chat, View::Thread, View::Deck, View::Log, View::World] {
+                for view in [View::Chat, View::Deck, View::Log, View::World] {
                     h.go(view);
                     check(&mut h, view.name());
                     for key in [
@@ -2893,7 +4608,7 @@ fn every_card_and_models_can_be_read_in_every_palette() {
 #[test]
 fn the_box_is_the_brightest_thing_on_every_view() {
     let mut h = opened(120, 40);
-    for view in [View::Thread, View::Deck, View::Log, View::World] {
+    for view in [View::Deck, View::Log, View::World] {
         h.go(view);
         let buf = h.draw();
         for y in 0..40 {
@@ -2959,10 +4674,18 @@ fn the_command_list_scrolls_on_a_small_screen_and_covers_what_is_behind() {
         assert!(line.starts_with("  "), "stray letters: {line:?}\n{s}");
     }
     // at every step the command under the cursor is on screen, and says in full what it does
-    for name in ["/why", "/models", "/read", "/history", "/dispatch"] {
+    for name in ["/why", "/models", "/open"] {
         h.press(KeyCode::Down);
         let buf = h.draw();
         assert_eq!(buf[cell_of(&buf, name)].bg, INK, "{}", text(&buf));
+    }
+    h.press(KeyCode::Esc);
+    // and one that a lone `/` leaves out is found by its letters
+    for name in ["/read", "/history", "/dispatch", "/proposals"] {
+        h.keys(&name[..3]);
+        let s = h.screen();
+        assert!(s.contains(&format!("    {name}")), "{s}");
+        h.press(KeyCode::Esc);
     }
 }
 
@@ -2973,7 +4696,6 @@ fn an_empty_view_says_what_will_be_there_and_what_to_say() {
         std::fs::remove_file(h.fx.world.join("world.md")).unwrap();
         h.tui = again(&h);
         for (view, what) in [
-            (View::Thread, "No goals yet."),
             (View::Deck, "No work yet."),
             (View::Log, "Nothing happened yet."),
             (View::World, "Nothing is written down"),
@@ -3005,7 +4727,7 @@ fn the_deck_s_choices_stay_on_screen_when_the_question_does_not_fit() {
     .unwrap();
     h.tui.refresh();
     h.go(View::Deck);
-    for word in ["←→ choose", "Enter answer · it is final"] {
+    for word in ["Enter open", "Enter answer · it is final"] {
         let s = h.screen();
         assert!(s.contains(" approve   reject "), "{s}");
         assert!(s.contains(word), "{s}");
@@ -3075,19 +4797,16 @@ fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
     h.press(KeyCode::Enter);
     assert_eq!(h.tui.view(), View::Deck);
     let s = h.screen();
-    assert!(s.contains("Needs you 2"), "{s}");
-    assert!(s.contains("⚑ Change “Halve the maintenance burden”"), "{s}");
+    assert!(s.contains("Change “Halve the maintenance burden”"), "{s}");
     assert!(s.contains(" Why   Approve   Reject   Say why not… "), "{s}");
-    let right = right_pane(&s);
+    let right = words(&s);
     for has in [
         "goals/epoch-maintenance.md",
         "A goal needs a day it is due",
-        "proposal/1 · proposed by scout",
-        "for Triage issues",
+        "The crew at work on “Triage issues” proposed this",
         "What changes +41 -1",
         "- Halve the human time it takes to look after the repo.",
         "+ Halve it by spring.",
-        "PgDn",
     ] {
         assert!(right.contains(has), "{has}:\n{s}");
     }
@@ -3109,7 +4828,79 @@ fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
     let sent = h.sent.sent.borrow().clone();
     assert!(sent.is_empty(), "a stray Enter decides nothing: {sent:?}");
     h.press(KeyCode::End);
-    assert!(right_pane(&h.screen()).contains("+ - step 39"));
+    assert!(words(&h.screen()).contains("+ - step 39"));
+}
+
+/// Whoever only has to say yes or no reads words, and sees all that would be written; ids and the
+/// header as it is written are behind Why.
+#[test]
+fn a_change_is_told_in_words_and_its_header_too() {
+    let mut h = opened(120, 60);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    l.answer(h.fx.ids.open, "approve", &serde_json::json!("approve"))
+        .unwrap();
+    let cup = "---\ntype: Concept\ntitle: Cup\nstatus: draft\nverified: [{by: 'human:roach', at: 2026-01-01}]\ntheseus:\n  relations:\n    - {rel: part_of, to: ../world.md}\n  sudo: true\n---\n\nHer teacup.\n";
+    let goal = std::fs::read_to_string(h.fx.world.join("goals/epoch-maintenance.md")).unwrap();
+    let settled = goal.replace("theseus:\n", "theseus:\n  due: 2027-03-31\n");
+    assert_ne!(settled, goal);
+    let changes = [
+        ("ontology/cup.md", "create", cup, None),
+        (
+            "goals/epoch-maintenance.md",
+            "update",
+            &*settled,
+            Some(goal.clone()),
+        ),
+    ];
+    for (seq, (target, op, text, base)) in changes.into_iter().enumerate() {
+        l.record_proposal(&NewProposal {
+            execution: h.fx.ids.fix,
+            seq: 20 + seq as u32,
+            target: target.into(),
+            change: serde_json::json!({ "op": op, "id": target, "text": text }),
+            rationale: "Other cards say it too".into(),
+            sovereign: false,
+            author: ProposalAuthor::Crew,
+            base,
+        })
+        .unwrap();
+    }
+    h.tui.refresh();
+    h.keys("/proposals");
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let page = words(&s);
+    for has in [
+        "The crew at work on “Triage issues” proposed this",
+        "About the page It is a Concept. It is a draft. It is part of “",
+        "+ It says that roach, a person, vouched for it at 2026-01-01",
+        "+ It also says sudo: true",
+    ] {
+        assert!(page.contains(has), "{has}:\n{s}");
+    }
+    for code in ["proposal/", "task/", "type:", "theseus:", "rel:"] {
+        assert!(!page.contains(code), "{code}:\n{s}");
+    }
+    for _ in 0..2 {
+        h.press(KeyCode::Enter);
+    }
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let why = words(&s);
+    for has in ["Why · proposal/1", "header type: Concept", "sudo: true"] {
+        assert!(why.contains(has), "{has}:\n{s}");
+    }
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let page = words(&s);
+    assert!(page.contains("What changes +1 -0"), "{s}");
+    assert!(
+        page.contains("About the page + It is due on 2027-03-31"),
+        "{s}"
+    );
 }
 
 /// The sovereign picks "Approve", and that is the decision. Nothing is filled in to be sent again.
@@ -3131,7 +4922,7 @@ fn approving_is_one_pick_and_what_went_wrong_stays_in_sight() {
     let review = |a: &str| Sent::Review(one, a.into());
     assert_eq!(h.sent.sent.borrow().as_slice(), [review("approve")]);
     let s = h.screen();
-    let right = right_pane(&s);
+    let right = words(&s);
     assert!(
         right.contains("Approved, but not in the World yet: log.md has changes"),
         "{s}"
@@ -3147,8 +4938,9 @@ fn approving_is_one_pick_and_what_went_wrong_stays_in_sight() {
     h.answer(2);
     assert_eq!(h.sent.sent.borrow().last(), Some(&review("try again")));
     let s = h.screen();
-    assert!(s.contains("Needs you 1"), "{s}");
-    assert!(s.contains("✓ in the World, commit 0123456789"), "{s}");
+    assert!(s.contains("⚑ 1 needs you"), "{s}");
+    assert!(s.contains("✓ in the World · "), "{s}");
+    assert!(!s.contains("0123456789"), "the hash is behind why:\n{s}");
 }
 
 /// An approved change is written by git, whose hooks may take minutes. Meanwhile it needs nobody,
@@ -3167,8 +4959,7 @@ fn a_change_that_is_being_written_says_so_and_waits_for_nobody() {
     h.keys("/proposals proposal/1");
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(s.contains("◆ Being written into the World"), "{s}");
-    assert!(right_pane(&s).contains("it is being written"), "{s}");
+    assert!(words(&s).contains("it is being written"), "{s}");
     assert!(!s.contains("Try again") && !s.contains("yet:"), "{s}");
     h.press(KeyCode::Right);
 
@@ -3177,7 +4968,7 @@ fn a_change_that_is_being_written_says_so_and_waits_for_nobody() {
     h.tui.refresh();
     let s = h.screen();
     assert!(
-        s.contains(" Why   Try again ") && s.contains("Needs you 2"),
+        s.contains(" Why   Try again ") && s.contains("⚑ 2 need you"),
         "{s}"
     );
     h.press(KeyCode::Enter);
@@ -3194,7 +4985,9 @@ fn a_change_to_the_vision_says_whose_it_is_and_a_rejection_may_say_why() {
     h.press(KeyCode::Esc);
     let s = h.screen();
     assert!(s.contains("⚑ Only you decide · Change"), "{s}");
-    let right = right_pane(&s);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let right = words(&s);
     assert!(right.contains("only you can change it"), "{s}");
     assert!(
         right.contains("The file changed after this was proposed"),
@@ -3277,15 +5070,23 @@ fn the_change_that_was_talked_over_is_the_one_on_the_card() {
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(right_pane(&s).contains("proposal/2"), "{s}");
+    assert!(words(&s).contains("Change “Theseus” world.md"), "{s}");
     assert!(s.contains("↑↓ read") || !s.contains("PgDn"), "{s}");
     h.press(KeyCode::Down);
     let s = h.screen();
-    assert!(right_pane(&s).contains("proposal/2"), "it is read on: {s}");
+    assert!(
+        s.contains("The project stands on this") && !s.contains("Change “Theseus”"),
+        "it is read on: {s}"
+    );
     // back among the cards ↓ and ↑ go from one to the next again
     h.press(KeyCode::Esc);
     h.press(KeyCode::Up);
-    assert!(right_pane(&h.screen()).contains("proposal/1"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("Change “Halve") && s.contains("What changes"),
+        "{s}"
+    );
 
     let run = talk.answer(talk.say("And now?"), "Two wait.");
     talk.end(run, serde_json::json!({ "reason": "stop" }));
@@ -3331,7 +5132,7 @@ fn the_change_an_answer_proposed_is_on_the_card_and_takes_the_arrows() {
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(right_pane(&s).contains("goals/plums.md"), "{s}");
+    assert!(words(&s).contains("goals/plums.md"), "{s}");
 }
 
 /// All four arrows move in a card once one of them went there; before that ↑ and ↓ scroll the
@@ -3466,7 +5267,8 @@ fn talking_a_change_over_does_not_decide_it() {
     let mut h = with_proposals(140, 40);
     h.keys("/proposals");
     h.press(KeyCode::Enter);
-    h.answer(5);
+    h.press(KeyCode::Esc);
+    h.answer(3);
     let s = h.screen();
     assert!(s.contains("Talk it over: Change"), "{s}");
     h.keys("Why by spring?");
@@ -3565,26 +5367,29 @@ fn a_concept_is_read_whole_and_its_relations_stay_a_key_away() {
     assert_eq!(next.lines().nth(4).unwrap(), head, "the head stays");
     h.press(KeyCode::End);
     let end = h.screen();
-    assert!(
-        end.contains("greeting and the box stay down to 40×12."),
-        "{end}"
-    );
+    assert!(end.contains("What it goes with"), "{end}");
     assert!(!end.replace("↑↓", "").contains("↓ "), "{end}");
     h.press(KeyCode::Home);
     assert_eq!(h.screen(), s);
-    // letters still go to the box, and Enter leads to the relations
+    // letters still go to the box, and → leads to what it goes with
     h.keys("x");
     assert!(h.screen().contains("› x"));
     h.press(KeyCode::Backspace);
-    h.press(KeyCode::Enter);
+    h.press(KeyCode::Right);
     let s = h.screen();
-    assert!(s.contains("Relations "), "{s}");
-    assert!(s.contains("Enter go there"), "{s}");
-    // and PgDn reads again from there; Esc goes back
-    h.press(KeyCode::PageDown);
-    assert!(h.screen().contains("PgUp PgDn scroll"));
+    assert!(s.contains("What it goes with"), "{s}");
+    assert!(s.contains("Enter open"), "{s}");
+    // Enter opens that one the same way, and Esc comes back to this
+    h.press(KeyCode::Enter);
+    let other = h.screen();
+    assert_ne!(other.lines().nth(4), Some(head.as_str()), "{other}");
+    assert!(other.contains("Esc back"), "{other}");
     h.press(KeyCode::Esc);
-    assert!(h.screen().contains("Enter go there"));
+    let s = h.screen();
+    assert!(s.contains("Enter open") && s.contains(&head), "{s}");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(h.screen().contains("Enter open  ↑↓ move"), "{}", h.screen());
 }
 
 #[test]
@@ -3616,8 +5421,8 @@ fn a_goal_shows_how_far_it_is_and_a_malformed_measure_is_text() {
     let mut h = harness(120, 40);
     std::fs::write(h.fx.world.join(GOAL), measured(3)).unwrap();
     h.tui.refresh();
-    h.go(View::Thread);
-    h.press(KeyCode::Down);
+    h.submit(&format!("/why {GOAL}"));
+    h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("due       2027-03-31"), "{s}");
     assert!(
@@ -3625,14 +5430,10 @@ fn a_goal_shows_how_far_it_is_and_a_malformed_measure_is_text() {
         "{s}"
     );
     assert!(s.contains("name: calm, current: some"), "{s}");
-    assert!(s.contains("PgDn read"), "{s}");
-    h.press(KeyCode::PageDown);
-    let s = h.screen();
-    assert!(s.contains("– step 1") && s.contains("▓▓▓░░░░░░░"), "{s}");
-    h.press(KeyCode::Esc);
-    h.submit(&format!("/why {GOAL}"));
-    let s = h.screen();
-    assert!(s.contains("▓▓▓░░░░░░░") && s.contains("Relations "), "{s}");
+    assert!(
+        s.contains("– step 1") && s.contains("What it is for"),
+        "{s}"
+    );
 }
 
 #[test]
@@ -3697,7 +5498,7 @@ fn history_lists_the_commits_of_a_concept_and_enter_shows_the_change() {
     h.press(KeyCode::Esc);
     assert!(h.screen().contains("Lay down the World"));
     h.press(KeyCode::Esc);
-    assert!(h.screen().contains("Relations "));
+    assert!(h.screen().contains("Enter open  ↑↓ move"));
 
     // a concept git does not have, and one that never was
     std::fs::write(h.fx.world.join("goals/new.md"), "---\ntype: Goal\n---\n").unwrap();
@@ -3736,23 +5537,25 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
             ),
         ],
     );
-    let s = h.settled("☾ Jan 4");
-    for watch in ["☀ Jan 2 day", "☾ Jan 4 night", "☀ Jan 4 day"] {
-        assert!(s.contains(watch), "{watch}: {s}");
+    let on = |at: &str| theseus_tui::when::label(&day(at));
+    let night = format!("{} · ☾ night", on("2026-01-04T02:30:00Z"));
+    let s = h.settled(&night);
+    for at in ["2026-01-02T10:00:00Z", "2026-01-04T12:00:00Z"] {
+        let watch = format!("{} · ☀ day", on(at));
+        assert!(s.contains(&watch), "{watch}: {s}");
     }
     // the logbook's own newest night is still what it opens on
     assert!(s.contains("Rehearsed triageIssues"), "{s}");
-    while !h.screen().contains("one more hour") {
-        h.press(KeyCode::PageUp);
-    }
+    to_row(&mut h, "one more hour");
     let s = h.screen();
-    assert!(s.contains("☀ day watch · Jan 4"), "{s}");
     let noon = format!("±{}  World one more hour", clock("2026-01-04T12:00:00Z"));
     assert!(s.contains(&noon), "{s}");
-    assert!(s.contains("] goals/epoch-maintenance.md  — Ariadne"), "{s}");
+    assert!(
+        s.contains("        Halve the maintenance burden  — Ariadne"),
+        "{s}"
+    );
     assert!(s.contains("  Added “Halve the maintenance burden”"), "{s}");
-    assert!(s.contains("Enter what changed"), "{s}");
-    assert!(!s.contains("measure it"), "that one was at night: {s}");
+    assert!(s.contains("Enter open"), "{s}");
     h.ctrl('e');
     assert!(h.screen().contains("not an entry of the logbook"));
     h.press(KeyCode::Enter);
@@ -3793,18 +5596,18 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
     let task = talk.offer(run, "c1", "Every open issue has a label");
     talk.end(run, serde_json::json!({ "reason": "stop" }));
     h.submit(&format!("/why {task}"));
-    assert_eq!(h.tui.view(), View::Thread);
+    assert_eq!(h.tui.view(), View::Deck);
     assert!(told(&h.screen()).contains("◇ It waits for you to start it"));
 
     // on the Thread it hangs under the goal it serves, not under the talk
     let hangs = |s: &str| {
-        let goal = row_of(s, "○ Repo hygiene");
+        let goal = row_of(s, "  Repo hygiene");
         s.lines().nth(goal + 1).unwrap().to_owned() + s.lines().nth(goal + 2).unwrap()
     };
     h.press(KeyCode::Esc);
     let s = h.screen();
     assert!(hangs(&s).contains("Every open issue"), "{s}");
-    h.press(KeyCode::PageDown);
+    h.submit(&format!("/why {task}"));
 
     talk.l.decide_offer(task, false).unwrap();
     talk.l.decide_offer(task, true).unwrap();
@@ -3820,7 +5623,13 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
     let step = talk.l.create_call_execution(crew, "c1", &code).unwrap();
     let asked = talk
         .l
-        .park(step, 1, "May I relabel old ones?", None, &[])
+        .park(
+            step,
+            1,
+            "May I relabel old ones?",
+            None,
+            &["all of them".into(), "only this year".into()],
+        )
         .unwrap();
     h.tui.refresh();
     assert!(told(&h.screen()).contains("█ It waits for your answer ◀ It serves"));
@@ -3855,7 +5664,7 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
         "│ You were asked: “May I relabel old ones?”",
         "● You answered: “only this year”",
         "░ The work is done: 12 labelled",
-        "◀ It serves “Repo hygiene”, for “Halve the maintenance burden”, for “Theseus”, the Vision",
+        "◀ It serves “Repo hygiene”, for “Halve the maintenance burden”, for “Theseus”, the purpose of this project",
     ];
     let at: Vec<usize> = parts
         .iter()
@@ -3867,7 +5676,6 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
     assert!(s.contains("asked    talk/1 “What needs work?”"), "{s}");
     assert!(s.contains("started  talk/3 · "), "{s}");
     h.press(KeyCode::Esc);
-    assert!(h.screen().contains("PgDn read why"));
 
     // one step of it tells the same story, and what the step did; planks and calls come last
     h.submit(&format!("/why {step}"));
@@ -3879,10 +5687,6 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
     assert!(row_of(&s, "outcome") < row_of(&s, "planks"), "{s}");
     // and the page scrolls to its end on a small screen, where the pane beside the Deck is cut
     h.term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    h.press(KeyCode::Esc);
-    let s = h.screen();
-    assert!(s.contains("PgDn reads all"), "{s}");
-    h.press(KeyCode::PageDown);
     assert!(!h.screen().contains("Vision Theseus"));
     h.press(KeyCode::End);
     assert!(h.screen().contains("Vision Theseus"), "{}", h.screen());
@@ -3927,6 +5731,8 @@ fn work_that_no_talk_began_says_so() {
 fn times_are_the_operators_and_the_logbooks_day_is_said_where_it_differs() {
     let mut h = harness(120, 40);
     if let Some(from) = theseus_tui::when::today_begins() {
+        common::spend(&h.fx, &daily(None), 700_000, 0);
+        h.tui.refresh();
         assert!(h.screen().contains(&format!("no daily cap  since {from}")));
     }
     h.go(View::Log);
@@ -3937,17 +5743,16 @@ fn times_are_the_operators_and_the_logbooks_day_is_said_where_it_differs() {
     let s = h.screen();
     assert!(s.contains(&clock(&last)), "{last}: {s}");
     let utc_day = &last[..10];
-    match begins(utc_day) {
-        Some(from) => assert!(s.contains(&format!("UTC day, from {from}")), "{s}"),
-        None => assert!(!s.contains("UTC"), "{s}"),
-    }
+    assert!(!s.contains("UTC"), "{s}");
+    // what is said is the operator's date, and no date stands over nothing
+    let label = |day: &str| theseus_tui::when::label(day);
+    assert!(s.contains(&label(&day(&last))), "{s}");
     if day(&last) != utc_day {
-        let date = theseus_tui::when::label(&day(&last));
-        assert!(
-            s.lines()
-                .any(|l| l.trim_end().ends_with(&format!("  {date}"))),
-            "{s}"
-        );
+        let bare = |l: &str| l.contains(&label(utc_day)) && l.contains("day");
+        let rows: Vec<&str> = s.lines().collect();
+        for pair in rows.windows(2).filter(|p| bare(p[0])) {
+            assert!(!pair[1].contains(&label(&day(&last))), "{s}");
+        }
     }
 }
 
@@ -4055,7 +5860,7 @@ fn a_question_and_a_card_stand_together_and_an_answer_sent_from_a_card_shows_onc
 fn a_yes_lights_the_newest_card_and_enter_picks_it() {
     for (yes, picks) in [
         ("좋아", true),
-        ("ㅇㅇ", true),
+        ("네 좋아요", true),
         ("좋아, 근데 기한은?", false),
     ] {
         // no question may wait: it could be what the yes is for
@@ -4085,6 +5890,9 @@ fn a_yes_lights_the_newest_card_and_enter_picks_it() {
             h.sent.sent.borrow().is_empty(),
             "{yes} decided or said something"
         );
+        h.press(KeyCode::Enter); // the second of two that end a line
+        assert!(h.sent.sent.borrow().is_empty(), "{yes}, then out of habit");
+        h.glance();
         h.press(KeyCode::Enter);
         let sent = [Sent::Choose(card, Some(0))];
         assert_eq!(h.sent.sent.borrow().as_slice(), sent, "{yes}");
@@ -4179,6 +5987,75 @@ fn work_offered_stays_beside_the_box_while_the_talk_goes_on() {
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
 }
 
+/// The card at the box is about what was said last: once. After that it stays where it was offered,
+/// and Work has it, with the same buttons.
+#[test]
+fn a_card_nobody_picked_does_not_push_itself_to_the_box_again() {
+    let mut h = opened(120, 60);
+    let talk = Talk::new(&h);
+    let stop = || serde_json::json!({ "reason": "stop" });
+    let run = talk.answer(talk.say("What needs work?"), "The issues.");
+    let task = talk.offer(run, "c1", "Every open issue has a label");
+    talk.end(run, stop());
+    // not while the next answer is still being given: it may change the work
+    let run = talk.answer(talk.say("only the new ones though"), "Hm.");
+    h.tui.refresh();
+    assert!(!h.screen().contains("its card is below"), "{}", h.screen());
+    talk.end(run, stop());
+    h.tui.refresh();
+    assert!(h.screen().contains("its card is below"), "{}", h.screen());
+    let run = talk.answer(talk.say("what is the weather"), "I cannot see it.");
+    talk.end(run, stop());
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("its card is below"), "{s}");
+    assert!(
+        row_of(&s, "serves Repo hygiene") < row_of(&s, "what is the weather"),
+        "{s}"
+    );
+    assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
+
+    h.go(View::Deck);
+    let s = h.down_to(" Start it ");
+    let row = s
+        .lines()
+        .find(|l| l.contains("▒ Every open issue has a label"));
+    assert!(row.is_some_and(|r| r.contains("not started")), "{s}");
+    assert!(s.contains(" Not yet "), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
+}
+
+/// The card whose place another took says so, has no button, and its terms are gone from sight.
+#[test]
+fn a_replaced_card_says_what_took_its_place() {
+    let mut h = opened(120, 60);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("label them"), "Here.");
+    let old = talk.offer(run, "c1", "Every open issue has a label");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    let run = talk.answer(talk.say("only the new ones"), "Changed.");
+    // the same title, written a little differently
+    let new = talk.offer(run, "c2", "every open issue has a label.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
+    assert!(
+        row_of(&s, "replaced by the card below") < row_of(&s, "only the new ones"),
+        "{s}"
+    );
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(new, true)]);
+    assert_eq!(talk.l.newer_offer(old).unwrap(), Some(new));
+    h.go(View::Deck);
+    let s = h.screen();
+    assert!(s.contains("▒ every open issue has a label."), "{s}");
+    assert!(!s.contains("Every open issue has a label"), "{s}");
+}
+
 #[test]
 fn of_a_plan_only_the_step_that_can_start_has_a_button() {
     let mut h = opened(120, 60);
@@ -4215,7 +6092,7 @@ fn of_a_plan_only_the_step_that_can_start_has_a_button() {
 fn the_views_begin_in_the_column_of_the_box() {
     for (w, ht) in [(80, 24), (120, 40), (200, 50)] {
         let mut h = harness(w, ht);
-        for view in [View::Thread, View::Deck, View::Log, View::World] {
+        for view in [View::Deck, View::Log, View::World] {
             h.go(view);
             let s = h.screen();
             let left = column_of(&s, "━ Talk to Theseus") - 1;
@@ -4285,6 +6162,7 @@ fn roster() -> Roster {
         ],
         only: None,
         blocked: Some(NO_MODEL.into()),
+        unread: None,
     }
 }
 
@@ -4520,7 +6398,7 @@ fn a_sign_in_shows_its_page_whole_takes_a_pasted_address_and_can_be_cancelled() 
     h.sent();
     h.press(KeyCode::F(2));
     assert_eq!(h.sent(), [Sent::Cancel(2)]);
-    assert_eq!(h.tui.view(), View::Thread);
+    assert_eq!(h.tui.view(), View::Deck);
     let s = h.screen();
     assert!(!s.contains("Models ›"), "{s}");
     h.hear(2, Heard::SignInEnded(Ok(())));
@@ -4637,6 +6515,118 @@ fn a_key_never_shows_in_debug_output() {
     let key = Hidden::new("sk-1");
     assert!(!format!("{key:?}").contains("sk-1"));
     assert_eq!(key.expose(), "sk-1");
+}
+
+/// A mistake in the file of models is no missing model: the bridge says where it is, offers no
+/// choice that could not be kept, and goes on by itself once it is mended.
+#[test]
+fn a_file_of_models_that_cannot_be_read_is_named_with_its_line() {
+    let why = "/home/me/.config/theseus/models.toml, line 9, column 8: `deep` takes text in quotes";
+    for blocked in [Some(NO_MODEL.to_owned()), None] {
+        for (w, ht) in [(40, 14), (80, 24), (200, 60)] {
+            let broken = Roster {
+                aliases: roster().aliases,
+                blocked: blocked.clone(),
+                unread: Some(why.into()),
+                ..Roster::default()
+            };
+            let mut h = knows(w, ht, broken);
+            let says = |h: &mut Harness| {
+                let s = h.screen();
+                // a long path is broken where the line ends
+                let run: String = s
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && *c != '│')
+                    .collect();
+                let why: String = why.split_whitespace().collect();
+                assert!(run.contains(&format!("✗Ican'tread{why}")), "{w}x{ht}:\n{s}");
+                assert!(run.contains("Menditthere"), "{w}x{ht}:\n{s}");
+                for wrong in [
+                    "to connect one",
+                    "Connect a model",
+                    "connect a model",
+                    "Nothing matches",
+                ] {
+                    assert!(!s.contains(wrong), "{w}x{ht}: {wrong}\n{s}");
+                }
+            };
+            says(&mut h);
+            h.keys("/models");
+            h.press(KeyCode::Enter);
+            says(&mut h);
+            for _ in 0..3 {
+                h.press(KeyCode::Enter);
+            }
+            says(&mut h);
+            assert!(h.sent.sent.borrow().is_empty(), "nothing is chosen or kept");
+            *h.sent.roster.borrow_mut() = Some(roster());
+            h.tui.refresh();
+            let s = h.screen();
+            // there is a choice again: whose model it shall be
+            let mended = !s.contains("can't read") && s.contains("Gone ");
+            assert!(mended, "{w}x{ht}:\n{s}");
+        }
+    }
+}
+
+/// What waited while the file could not be read goes on by itself once it is mended.
+#[test]
+fn a_message_that_waited_for_a_mended_file_is_sent() {
+    let mut ready = roster();
+    ready.blocked = None;
+    ready.aliases[0].model = Some("gone/g".into());
+    let broken = Roster {
+        aliases: roster().aliases,
+        blocked: Some("models.toml, line 9".into()),
+        unread: Some("models.toml, line 9: `deep` takes text in quotes".into()),
+        ..Roster::default()
+    };
+    let waiting = |broken: &Roster| {
+        let mut h = knows(80, 24, broken.clone());
+        *h.sent.refuses.borrow_mut() = Some("it cannot be read".into());
+        h.keys("Sort the notes");
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert!(s.contains("goes out once the file is mended"), "{s}");
+        *h.sent.refuses.borrow_mut() = None;
+        h.sent();
+        h
+    };
+    let becomes = |h: &mut Harness, roster: &Roster| {
+        *h.sent.roster.borrow_mut() = Some(roster.clone());
+        h.tui.refresh();
+    };
+    let sends = |h: &Harness| h.sent() == [Sent::Submit("Sort the notes".into())];
+
+    let mut h = waiting(&broken);
+    becomes(&mut h, &ready);
+    assert!(sends(&h), "{}", h.screen());
+    assert!(
+        !h.screen().contains("Which one gets a model"),
+        "{}",
+        h.screen()
+    );
+    // left before that, it stays in the box
+    let mut h = waiting(&broken);
+    h.press(KeyCode::Esc);
+    becomes(&mut h, &ready);
+    assert!(h.sent().is_empty());
+    assert!(h.screen().contains("› Sort the notes"), "{}", h.screen());
+    // mended, and no model in it: it waits for one to be chosen
+    let mut h = waiting(&broken);
+    becomes(&mut h, &roster());
+    assert!(h.sent().is_empty());
+    assert!(h.screen().contains("Whose model shall I think with?"));
+    h.press(KeyCode::Down); // the first provider is gone
+    h.press(KeyCode::Enter);
+    *h.sent.roster.borrow_mut() = Some(ready.clone());
+    h.press(KeyCode::Enter);
+    let sent = h.sent();
+    assert_eq!(
+        sent.last(),
+        Some(&Sent::Submit("Sort the notes".into())),
+        "{sent:?}"
+    );
 }
 
 #[test]
@@ -4777,8 +6767,8 @@ fn models_is_a_command_like_the_others() {
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("Whose model shall I think with?"));
     h.press(KeyCode::Esc);
-    h.keys("/help");
-    h.press(KeyCode::Enter);
+    h.say("/help all");
+    h.press(KeyCode::Home);
     assert!(h.screen().contains("/models     Connect a model"));
     assert!(h.sent().is_empty(), "the bridge never sees it");
 }
@@ -4891,10 +6881,10 @@ fn models_opens_over_a_first_goal_and_gives_it_back() {
 fn a_long_reply_opens_at_its_beginning() {
     let mut h = at_ease(80, 20);
     h.say("hello");
-    h.say("/help");
+    h.say("/help all");
     let s = h.screen();
     assert!(
-        s.contains("●  /help") && s.contains("Say it in your own words"),
+        s.contains("●  /help all") && s.contains("│  Commands"),
         "{s}"
     );
     assert!(s.contains("more · End latest"), "{s}");
@@ -5038,8 +7028,9 @@ fn an_answer_given_in_another_window_says_so_and_offers_no_stop() {
     let s = h.screen();
     assert!(s.contains(elsewhere) && !s.contains("not finished"), "{s}");
     assert!(!s.contains("Esc stop"), "{s}");
-    // that window died
-    drop(lock);
+    // that window died. Unlocked and not only closed: a process that another test starts just now
+    // has the file open too, until it becomes the program it is for
+    lock.unlock().unwrap();
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("not finished") && !s.contains(elsewhere), "{s}");
@@ -5062,7 +7053,7 @@ fn work_ordered_outright_stays_in_the_conversation() {
     );
     assert!(!s.contains("Start it"), "{s}");
     // it hangs under its goal, not under the conversation
-    h.go(View::Thread);
+    h.go(View::Deck);
     let s = h.screen();
     let tree: String = s.lines().skip(4).map(|l| format!("{l}\n")).collect();
     let (goal, work) = (
@@ -5112,7 +7103,7 @@ fn work_whose_crew_only_planned_is_not_shown_at_work() {
     let hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
     h.tui.refresh();
     let s = h.screen();
-    assert!(s.contains("at work") && !s.contains("it planned"), "{s}");
+    assert!(s.contains("at work") && !s.contains("parts"), "{s}");
     talk.end(
         crew,
         serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": { "status": "done", "summary": "two steps" } } }),
@@ -5122,7 +7113,8 @@ fn work_whose_crew_only_planned_is_not_shown_at_work() {
     let s = h.screen();
     assert!(
         s.contains("│  two steps")
-            && s.contains("it planned 2 more tasks; /dispatch sends crews to them"),
+            && s.contains("it has 2 parts: 2 for you to start")
+            && s.contains("Start its 2 parts"),
         "{s}"
     );
     assert!(!s.contains("at work"), "{s}");
@@ -5361,7 +7353,7 @@ fn a_question_is_drawn_and_a_change_is_shown_as_it_is_written() {
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     let s = h.screen();
-    let pane = right_pane(&s);
+    let pane = words(&s);
     assert!(pane.contains("Pears are ripe⟨U+202E⟩"), "{s}");
     for written in [
         "+ See **this** <!-- and that -->",
@@ -5369,5 +7361,534 @@ fn a_question_is_drawn_and_a_change_is_shown_as_it_is_written() {
         "+ [c]: https://d.e",
     ] {
         assert!(pane.contains(written), "{written}:\n{s}");
+    }
+}
+
+/// A World's page that says nothing any more is told as broken, and no first goal is asked for.
+#[test]
+fn a_world_whose_page_says_nothing_is_no_project_without_a_goal() {
+    let mut h = blank(80, 24);
+    std::fs::write(h.fx.world.join("world.md"), "nothing of the kind\n").unwrap();
+    h.tui.refresh();
+    // where the page is stands in the sentence, so it breaks anywhere
+    let s = h.screen().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        s.contains("it no longer says what this project is for"),
+        "{s}"
+    );
+    assert!(
+        s.contains("bring it back from git") && !s.contains("first goal"),
+        "{s}"
+    );
+}
+
+// ── opened work ─────────────────────────────────────────────────────────────────
+
+/// A call as the engine writes it: what it was asked stands in the journal as a hash.
+fn call(l: &Ledger, id: ExecutionId, seq: u32, name: &str, args: &[serde_json::Value]) {
+    let key = CallKey {
+        name: name.into(),
+        args_hash: theseus_ledger::args_hash(args),
+    };
+    l.commit_intent(id, seq, &key, Grade::Safe).unwrap();
+}
+
+fn step(talk: &Talk, crew: RunId, call: &str, code: &str) -> ExecutionId {
+    let new = NewExecution {
+        code: code.into(),
+        ..script()
+    };
+    talk.l.create_call_execution(crew, call, &new).unwrap()
+}
+
+/// Work with a crew whose first steps are done.
+fn worked(h: &Harness) -> (Talk, TaskId, RunId) {
+    use serde_json::json;
+    let (talk, task, crew) = under_way(h);
+    talk.turn(crew, "I read the notes first.");
+    let code = "for (const f of await fs.list('*.md')) await fs.read(f);\n\
+                await sh('make test', { timeout: 9_000 });";
+    let id = step(&talk, crew, "s2", code);
+    call(&talk.l, id, 1, "fs.list", &[json!("*.md")]);
+    let found = json!({ "ok": ["a.md", "b.md"] });
+    talk.l.commit_done(id, 1, &found).unwrap();
+    for (seq, name) in [(2, "a.md"), (3, "b.md")] {
+        call(&talk.l, id, seq, "fs.read", &[json!(name)]);
+        talk.l.commit_done(id, seq, &json!({ "ok": "x" })).unwrap();
+    }
+    let args = [json!("make test"), json!({ "timeout": 9000 })];
+    call(&talk.l, id, 4, "sh", &args);
+    let came = json!({ "ok": { "code": 2, "stdout": "one\ntwo tests failed\n", "stderr": "", "timedOut": false } });
+    talk.l.commit_done(id, 4, &came).unwrap();
+    talk.l
+        .finish(
+            id,
+            theseus_ledger::Status::Done,
+            &json!({ "completion": { "return": 1 } }),
+        )
+        .unwrap();
+    (talk, task, crew)
+}
+
+/// The cursor is on the row of `title`, whatever the header says.
+fn on_row(buf: &Buffer, title: &str) -> bool {
+    let rows = text(buf);
+    let mut rows = rows.lines().enumerate().skip(4);
+    rows.any(|(y, row)| {
+        let raised = |x: u16| buf[(x, y as u16)].bg != buf[(0, 0)].bg;
+        // the second half of a wide letter has no look of its own
+        row.contains(title) && (0..buf.area.width).filter(|x| raised(*x)).count() > 20
+    })
+}
+
+/// The cursor on the row of `title`, from the top of the list.
+fn to_row(h: &mut Harness, title: &str) {
+    h.press(KeyCode::Home);
+    for _ in 0..60 {
+        if on_row(&h.draw(), title) {
+            return;
+        }
+        h.press(KeyCode::Down);
+    }
+    panic!("the cursor never came to {title}:\n{}", h.screen());
+}
+
+/// The row of `title` in Work, opened.
+fn open_row(h: &mut Harness, title: &str) {
+    h.go(View::Deck);
+    to_row(h, title);
+    h.press(KeyCode::Enter);
+}
+
+#[test]
+fn work_opens_as_a_session_that_says_what_was_asked_and_done() {
+    let mut h = at_ease(100, 40);
+    let (_talk, task, _) = worked(&h);
+    let _aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    for said in [
+        "You said: “Sort my notes”",
+        "You started it",
+        "I read the notes first.",
+        "▸ looked through the files, read a.md, b.md, ran make test: ended with 2",
+        " Stop it ",
+        " Why ",
+        "working",
+    ] {
+        assert!(s.contains(said), "{said}: {s}");
+    }
+    for id in ["task/", "exec/", "run/"] {
+        assert!(!s.contains(id), "{id}: {s}");
+    }
+    assert!(!s.contains("two tests failed"), "{s}");
+
+    // ↑ goes to the step, Enter shows all of it, and folds it again
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("$ make test") && s.contains("two tests failed"),
+        "{s}"
+    );
+    h.press(KeyCode::Enter);
+    assert!(!h.screen().contains("two tests failed"));
+
+    // Esc goes back to the same row
+    h.press(KeyCode::Esc);
+    let buf = h.draw();
+    assert!(!text(&buf).contains("I read the notes first."));
+    assert!(on_row(&buf, "Sort the notes"), "{}", text(&buf));
+}
+
+#[test]
+fn opened_work_goes_on_live_and_ends_with_its_result() {
+    use serde_json::json;
+    let mut h = at_ease(100, 40);
+    let (talk, task, crew) = worked(&h);
+    let aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let id = step(&talk, crew, "s3", "await sh('make book')");
+    call(&talk.l, id, 1, "sh", &[json!("make book")]);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Running make book"), "{s}");
+
+    let came = json!({ "ok": { "code": 0, "stdout": "", "stderr": "", "timedOut": false } });
+    talk.l.commit_done(id, 1, &came).unwrap();
+    talk.l
+        .finish(
+            id,
+            theseus_ledger::Status::Done,
+            &json!({ "completion": { "return": 1 } }),
+        )
+        .unwrap();
+    talk.turn(crew, "The book is built.");
+    concluded(&talk, task, crew);
+    drop(aboard);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("ran make book") && !s.contains("Running"), "{s}");
+    assert!(
+        s.contains("The book is built.") && s.contains("All sorted"),
+        "{s}"
+    );
+    assert!(s.contains("done ") && !s.contains(" Stop it "), "{s}");
+}
+
+#[test]
+fn a_session_of_thousands_of_steps_reads_older_ones_as_one_scrolls() {
+    let mut h = at_ease(100, 30);
+    let (talk, _, crew) = under_way(&h);
+    for n in 0..3000 {
+        talk.turn(crew, &format!("word number {n}."));
+    }
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    assert!(
+        s.contains("word number 2999.") && !s.contains("word number 1."),
+        "{s}"
+    );
+    let mut seen = 3000;
+    for _ in 0..1000 {
+        let s = h.screen();
+        let on: Vec<u32> = s
+            .split("word number ")
+            .skip(1)
+            .filter_map(|w| w.split('.').next()?.parse().ok())
+            .collect();
+        // nothing is jumped over
+        if let (Some(first), Some(last)) = (on.first(), on.last()) {
+            assert!(*last + 1 >= seen, "{last} after {seen}: {s}");
+            seen = *first;
+        }
+        if s.contains("You said: “Sort my notes”") {
+            return;
+        }
+        h.press(KeyCode::PageUp);
+    }
+    panic!("the beginning never came:\n{}", h.screen());
+}
+
+#[test]
+fn every_view_says_what_it_holds_and_opens_its_rows_with_enter() {
+    for (w, ht) in [(80, 24), (120, 40), (200, 55)] {
+        let mut h = opened(w, ht);
+        let (talk, _, _) = under_way(&h);
+        let run = talk.answer(talk.say("And this"), "Yes.");
+        let title =
+            "모든 요리법에 미터법 단위를 더하고 장보기 목록과 색인에도 빠짐없이 똑같이 적기";
+        talk.offer(run, "k1", title);
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+        h.tui.refresh();
+        for (view, holds) in [
+            (View::Deck, "Your goals, and what Theseus does for each"),
+            (View::Log, "What happened, the newest last"),
+            (View::World, "What Theseus knows about this project"),
+        ] {
+            h.go(view);
+            h.press(KeyCode::Down);
+            if view == View::World {
+                // past the heading of the next kind
+                h.press(KeyCode::Down);
+            }
+            let list = h.screen();
+            assert!(list.contains(holds), "{w}×{ht}: {list}");
+            assert!(list.contains("Enter open"), "{w}×{ht}: {list}");
+            // the page is as wide as the header and the box
+            let edge = |has: &str| {
+                let row = list.lines().nth(row_of(&list, has)).unwrap();
+                row.find(|c: char| c != ' ').unwrap()
+            };
+            assert_eq!(edge("────"), edge("┏━"), "{w}×{ht}: {list}");
+            h.press(KeyCode::Enter);
+            let page = h.screen();
+            assert!(page.contains("Esc back"), "{w}×{ht}: {page}");
+            assert!(!page.contains(holds), "{w}×{ht}: {page}");
+            h.press(KeyCode::Esc);
+            // but for the seconds that work goes on, and for what is no news any more
+            let still = |s: &str| {
+                s.replace(|c: char| c.is_ascii_digit(), "")
+                    .replace('•', " ")
+            };
+            assert_eq!(still(&h.screen()), still(&list), "the same place");
+        }
+        // a long title is read whole, and its state stands beside it in words
+        h.go(View::Deck);
+        to_row(&mut h, "모든 요리법에");
+        let s = h.screen();
+        assert!(words(&s).contains("똑같이 적기"), "{w}×{ht}: {s}");
+        let row = s.lines().nth(row_of(&s, "▒ 모든")).unwrap();
+        assert!(row.contains("not started"), "{w}×{ht}: {s}");
+        assert!(s.contains(" Start it   Not yet "), "{w}×{ht}: {s}");
+        assert!(!s.contains("Your talk"), "{w}×{ht}: {s}");
+    }
+}
+
+#[test]
+fn the_cursor_stays_on_its_row_when_other_work_begins() {
+    let mut h = at_ease(120, 40);
+    let (talk, ..) = under_way(&h);
+    h.tui.refresh();
+    h.go(View::Deck);
+    assert!(on_row(&h.draw(), "Sort the notes"), "{}", h.screen());
+    let run = talk.answer(talk.say("Plums"), "Yes.");
+    let other = talk.offer(run, "k1", "Count the plums");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talk.l.decide_offer(other, true).unwrap();
+    let crew = talk.l.create_run(&talk.run(other)).unwrap();
+    talk.script(crew, "s1");
+    let _aboard = Hold::take(&h.fx.ledger, &other).unwrap().unwrap();
+    h.tui.refresh();
+    let buf = h.draw();
+    let s = text(&buf);
+    assert!(
+        row_of(&s, "█ Count the plums") < row_of(&s, "▒ Sort the notes"),
+        "{s}"
+    );
+    assert!(on_row(&buf, "Sort the notes"), "{s}");
+}
+
+/// What happened is told in the words of then: a rule replaced twice, a goal that was renamed and
+/// then dropped, and a page that is gone keep the names they had.
+#[test]
+fn the_past_is_told_by_the_names_of_then() {
+    const RULE: &str = "always/rule-1.md";
+    const SHIP: &str = "goals/ship.md";
+    let mut h = harness(130, 60);
+    let rule = |said: &str| {
+        format!("---\ntype: Way\ntitle: {said}\nstatus: stable\ntheseus:\n  said: {said}\n---\n")
+    };
+    let goal = |title: &str, status: &str| {
+        format!(
+            "---\ntype: Goal\ntitle: {title}\nstatus: {status}\ntheseus:\n  horizon: voyage\n  relations:\n    - {{rel: serves, to: epoch-maintenance.md}}\n---\n"
+        )
+    };
+    std::fs::create_dir_all(h.fx.world.join("always")).unwrap();
+    let day = |hour: u32| format!("2026-02-03T{hour:02}:00:00Z");
+    let changes = [
+        (RULE, rule("only one emoji"), "creation"),
+        (SHIP, goal("Ship it", "stable"), "creation"),
+        (RULE, rule("two are fine"), "update"),
+        (RULE, rule("none at all"), "update"),
+        (SHIP, goal("Sell it", "stable"), "update"),
+        (SHIP, goal("Sell it", "deprecated"), "deprecation"),
+    ];
+    let dates: Vec<_> = (0..6).map(|i| day(8 + i)).collect();
+    let subjects: Vec<_> = (changes.iter())
+        .map(|(page, _, verb)| format!("canon: {verb} {page}"))
+        .collect();
+    let all: Vec<_> = (changes.iter().zip(&dates).zip(&subjects))
+        .map(|(((page, text, _), date), subject)| {
+            (date.as_str(), subject.as_str(), *page, text.as_str())
+        })
+        .collect();
+    keep_in_git(&h, &all);
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let out = git.args(args).current_dir(&h.fx.world).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    // the crew was told what the work is for while the goal had its first name
+    let then = git(&["rev-parse", "HEAD~4"]);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("Sell pears"), "I can.");
+    let mut work = talk.work("Print the boxes", talk.id, None);
+    work.serves = SHIP.into();
+    let e = talk.script(run, "c1");
+    work.created_by = Some((e, 1));
+    let task = talk.l.create_task(&work).unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talk.l.decide_offer(task, true).unwrap();
+    let crew = talk.l.create_run(&talk.run(task)).unwrap();
+    let held = theseus_ledger::Held {
+        commit: Some(then),
+        rules: Vec::new(),
+    };
+    talk.l.hold_to(crew, &held).unwrap();
+    std::fs::remove_file(h.fx.world.join(RULE)).unwrap();
+
+    h.go(View::Log);
+    h.settled("Feb 3 · ☀ day");
+    while !h.screen().contains("Retired") {
+        h.press(KeyCode::PageUp);
+    }
+    let s = h.screen();
+    let lines = [
+        "Added “only one emoji”",
+        "Added “Ship it”",
+        "Changed “two are fine”",
+        "Changed “none at all”",
+        "Changed “Sell it”",
+        "Retired “Sell it”",
+    ];
+    let at: Vec<_> = lines.iter().map(|l| row_of(&s, l)).collect();
+    assert!(at.is_sorted(), "{s}");
+
+    h.submit(&format!("/history {RULE}"));
+    let s = h.settled("Added “only one emoji”");
+    assert!(
+        s.contains("Changed “two are fine”") && s.contains("Changed “none at all”"),
+        "{s}"
+    );
+    for _ in 0..2 {
+        h.press(KeyCode::Down);
+    }
+    h.press(KeyCode::Enter);
+    let s = h.settled("+ title: only one emoji");
+    assert!(s.contains("Added “only one emoji”"), "{s}");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+
+    // the work serves what it was given for, and what became of that is said
+    h.submit(&format!("/why {task}"));
+    let s = h.settled("It serves “Ship it”");
+    let story = told(&s);
+    assert!(
+        story.contains(
+            "◀ It serves “Ship it”, for “Halve the maintenance burden”, for “Theseus”, the purpose of this project. It was dropped since"
+        ),
+        "{story}"
+    );
+    assert!(!s.contains("serves Goal Sell it"), "{s}");
+    h.press(KeyCode::Esc);
+    h.go(View::Chat);
+    h.settled("serves Ship it");
+}
+
+/// The box of opened work is about that work, and what is said and answered stands on its page.
+#[test]
+fn the_box_of_opened_work_talks_about_it() {
+    let mut h = at_ease(100, 44);
+    let (talk, task, _) = worked(&h);
+    let _aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    assert!(s.contains(" About “Sort the notes” "), "{s}");
+    // what is typed about it is not carried into the talk, and is there when one comes back
+    h.keys("half a thou");
+    h.press(KeyCode::F(1));
+    let s = h.screen();
+    assert!(!s.contains("half a thou") && !s.contains(" About “"), "{s}");
+    assert!(s.contains("1 draft set aside"), "{s}");
+    h.press(KeyCode::F(2));
+    let s = h.screen();
+    assert!(
+        s.contains(" About “Sort the notes” ") && s.contains("half a thou"),
+        "{s}"
+    );
+    h.press(KeyCode::Esc);
+    h.say("Leave out the old ones");
+    assert_eq!(
+        h.sent(),
+        [Sent::About(task, "Leave out the old ones".into())]
+    );
+    // the engine writes it down, and Theseus answers with a card
+    let about = Some(theseus_ledger::Ref::Task(task));
+    let said = talk
+        .l
+        .say(talk.id, "Leave out the old ones", about)
+        .unwrap();
+    let run = talk.begin(said);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains(" About “Sort the notes” "), "it stays: {s}");
+    assert!(s.contains("●  You: Leave out the old ones"), "{s}");
+    assert!(
+        s.contains("Theseus answers. The work goes on as it was agreed"),
+        "{s}"
+    );
+    talk.turn(run, "I can begin it anew without them.");
+    let anew = talk.offer(run, "c7", "Sort the new notes");
+    let stop = [option(
+        &format!("/stop {task}"),
+        "Stop it now",
+        "Stop “Sort the notes”",
+    )];
+    let card = talk.card(run, &stop);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    for told in [
+        "I can begin it anew without them.",
+        "◇  “Sort the new notes” · offered",
+        "◇  Stop “Sort the notes”",
+        " Start “Sort the new notes” ",
+        " Stop it now ",
+    ] {
+        assert!(s.contains(told), "{told}: {s}");
+    }
+    h.answer(1);
+    assert!(h.screen().contains("“Sort the new notes” · you started it"));
+    h.answer(1);
+    assert_eq!(
+        h.sent(),
+        [Sent::Decide(anew, true), Sent::Choose(card, Some(0))]
+    );
+    // the talk has it too, and says what it was about; and the box is the talk's again
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::F(1));
+    let s = h.screen();
+    assert!(!s.contains(" About “"), "{s}");
+    assert!(s.contains("about the work: Sort the notes"), "{s}");
+}
+
+/// A goal says by when and by what sign it is reached; one that is over says how it ended, and
+/// stands below the others.
+#[test]
+fn work_says_what_a_goal_aims_for_and_how_it_ended() {
+    for (w, ht) in [(80, 40), (140, 50)] {
+        let mut h = at_ease(w, ht);
+        let goal = |name: &str, title: &str, more: &str| {
+            let text = format!(
+                "---\ntype: Goal\ntitle: {title}\nstatus: stable\ntheseus:\n  horizon: voyage\n{more}  relations:\n    - {{rel: serves, to: epoch-maintenance.md}}\n---\n\n{title}\n"
+            );
+            std::fs::write(h.fx.world.join("goals").join(name), text).unwrap();
+        };
+        let aim = "  due: 2027-01-31\n  measures: [the inbox is empty]\n";
+        goal("a-pears.md", "Pears are sold", "  state: done\n");
+        goal("b-plums.md", "Plums are sold", "  state: abandoned\n");
+        goal("c-notes.md", "The notes are tidy", aim);
+        h.tui.refresh();
+        h.go(View::Deck);
+        h.press(KeyCode::End);
+        let s = h.screen();
+        for told in [
+            "The notes are tidy · nothing was started for it yet",
+            "by 2027-01-31 · done when the inbox is empty",
+            "Pears are sold · reached",
+            "Plums are sold · dropped",
+        ] {
+            assert!(s.contains(told), "{w}×{ht} {told}: {s}");
+        }
+        assert!(
+            row_of(&s, "The notes are tidy") < row_of(&s, "Pears are sold"),
+            "{s}"
+        );
+        to_row(&mut h, "The notes are tidy");
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert!(s.contains("for the next days · under way"), "{s}");
+        // Knowledge says the same of a page that nobody vouched for
+        for page in ["a-pears.md", "b-plums.md"] {
+            let page = h.fx.world.join("goals").join(page);
+            let text = std::fs::read_to_string(&page).unwrap();
+            std::fs::write(&page, text.replace("status: stable", "status: draft")).unwrap();
+        }
+        h.tui.refresh();
+        h.go(View::World);
+        let mut told = String::new();
+        for _ in 0..40 {
+            told.push_str(&h.screen());
+            h.press(KeyCode::Down);
+        }
+        for (title, word) in [("Pears are sold", "reached"), ("Plums are sold", "dropped")] {
+            let row = told.lines().find(|l| l.contains(title)).unwrap_or_default();
+            assert!(row.contains(word) && !row.contains("draft"), "{row}");
+        }
     }
 }

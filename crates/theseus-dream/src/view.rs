@@ -118,7 +118,7 @@ impl LedgerView {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.busy_timeout(theseus_ledger::patience())?;
         conn.pragma_update(None, "query_only", true)?;
         Ok(LedgerView { conn })
     }
@@ -197,7 +197,8 @@ impl LedgerView {
     pub fn declined(&self, execution: &Waking) -> Result<Vec<Declined>, DreamError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, question, answer FROM petitions
-             WHERE execution_id = ?1 AND answer IS NOT NULL AND answer <> 'approve' ORDER BY id",
+             WHERE execution_id = ?1 AND answer IS NOT NULL AND answer <> 'approve'
+               AND answer NOT LIKE 'approve:%' ORDER BY id",
         )?;
         let rows = stmt.query_map([execution.id.0], |r| {
             Ok(Declined {

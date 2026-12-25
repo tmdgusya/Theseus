@@ -105,9 +105,9 @@ impl Ledger {
              JOIN standing_orders o ON o.id = ?1 AND t.id > o.newest_task
              JOIN mode_changes m ON m.id = o.id
              JOIN offer_givers g ON g.task_id = t.id AND g.bridge = m.bridge
-             WHERE t.status = 'proposed'
+             WHERE t.status = 'proposed' AND t.id NOT IN (SELECT task_id FROM replaced_offers)
                AND NOT EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet')
-               AND NOT EXISTS (SELECT 1 FROM task_deps d JOIN tasks a ON a.id = d.after
+               AND NOT EXISTS (SELECT 1 FROM task_waits d JOIN tasks a ON a.id = d.after
                                WHERE d.task_id = t.id AND a.status <> 'done')
                AND t.id NOT IN (SELECT task_id FROM offers_not_settled)
              ORDER BY t.id",
@@ -122,7 +122,7 @@ impl Ledger {
             "SELECT t.id FROM tasks t WHERE t.status = 'proposed' AND t.id > ?1
                AND NOT EXISTS (SELECT 1 FROM conversations WHERE task_id = t.parent)
                AND NOT EXISTS (SELECT 1 FROM dispatches WHERE task_id = t.id)
-               AND NOT EXISTS (SELECT 1 FROM task_deps d JOIN tasks a ON a.id = d.after
+               AND NOT EXISTS (SELECT 1 FROM task_waits d JOIN tasks a ON a.id = d.after
                                WHERE d.task_id = t.id AND a.status IN ('proposed', 'active'))
              ORDER BY t.id",
             0,
@@ -140,7 +140,7 @@ impl Ledger {
     /// Theseus starts an offered Task under the sovereign's standing `order` (Conversation.tla
     /// `StartByOrder`). Refused unless the order is in force and covers the offer.
     pub fn start_by_order(&self, task: TaskId, order: ModeChangeId) -> Result<MessageId> {
-        self.decide(task, TalkKind::Started, Some(order))
+        self.decide(task, TalkKind::Started, Some(order), false)
     }
 
     /// Who started `task`; `None` for one that was not offered in a conversation or not started.

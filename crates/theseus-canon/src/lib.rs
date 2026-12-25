@@ -13,14 +13,17 @@ mod history;
 mod id;
 mod measure;
 mod thread;
+mod way;
 
 pub use bundle::{Bundle, Concept, Diagnostic, Edge, Relation, Status, Verification, Warning};
 pub use canon::{
     Approver, Author, Canon, Change, Checked, Error, Kept, LogDate, Pen, Proposal, ProposalId,
-    ProposalState, Verifier, goal_in_state,
+    ProposalState, Verifier, Vouch, goal_in_state,
 };
-pub use diff::{DiffLine, diff, diff_text};
+pub use diff::{DiffLine, diff, diff_text, tally};
+pub use git::{git_dir, own_repository};
 pub use history::{Commit, Commits, Diff, Head, History};
 pub use id::{ConceptId, InvalidId, Resolved};
 pub use measure::Measure;
 pub use thread::{Hop, ThreadEnd, Why};
+pub use way::{ALL_WORK, Way, prose};

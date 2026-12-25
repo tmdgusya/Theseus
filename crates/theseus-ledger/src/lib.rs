@@ -5,16 +5,22 @@
 //! as triggers.
 
 mod acts;
+mod brief;
+mod changes;
+mod ground;
 mod hold;
 mod images;
 mod mode;
 mod opening;
+mod parts;
 mod proposals;
+mod rules;
 mod spend;
 mod stop;
 mod talk;
 mod text;
 mod types;
+mod verdict;
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -26,6 +32,9 @@ use rusqlite::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use brief::{Agreed, Brief, Quoted, Spoken, agreed, is_own, pasted};
+pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_in, changes_of};
+pub use ground::{Refusal, be_brief, patience, try_write};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};
 pub use images::{
     Attachment, ImageSend, NewAttachment, Original, image_tag, newly_left_out, newly_sent_again,
@@ -33,14 +42,17 @@ pub use images::{
 };
 pub use mode::Start;
 pub use opening::{PATIENCE, Saw, Step, bring_up, bring_up_tables, connect};
+pub use parts::{picked_with, waiting_parts};
 pub use proposals::*;
-pub use talk::CONVERSATION;
+pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
+pub use talk::{CONVERSATION, newer_offer};
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
+pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 13] = [
+const MIGRATIONS: [&str; 24] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -54,6 +66,17 @@ const MIGRATIONS: [&str; 13] = [
     include_str!("schema_v11.sql"),
     include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
+    include_str!("schema_v14.sql"),
+    include_str!("schema_v15.sql"),
+    include_str!("schema_v16.sql"),
+    include_str!("schema_v17.sql"),
+    include_str!("schema_v18.sql"),
+    include_str!("schema_v19.sql"),
+    include_str!("schema_v20.sql"),
+    include_str!("schema_v21.sql"),
+    include_str!("schema_v22.sql"),
+    include_str!("schema_v23.sql"),
+    include_str!("schema_v24.sql"),
 ];
 
 #[derive(Debug)]
@@ -69,8 +92,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Sqlite(e) if opening::is_busy(e) => Error::Busy(None).fmt(f),
-            Error::Sqlite(e) => write!(f, "ledger: {e}"),
+            Error::Sqlite(e) => match self.refusal() {
+                Some(why) => write!(f, "ledger: {why}"),
+                None => write!(f, "ledger: {e}"),
+            },
             Error::Busy(keeper) => {
                 write!(f, "ledger: another process is still writing it")?;
                 if let Some(keeper) = keeper {
@@ -110,12 +135,32 @@ pub fn content_hash(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Hash of a call's arguments, independent of object key order.
+pub fn args_hash(args: &[Value]) -> String {
+    fn canonical(v: &Value) -> Value {
+        match v {
+            Value::Object(m) => {
+                let sorted: std::collections::BTreeMap<_, _> =
+                    m.iter().map(|(k, v)| (k.clone(), canonical(v))).collect();
+                Value::Object(sorted.into_iter().collect())
+            }
+            Value::Array(a) => Value::Array(a.iter().map(canonical).collect()),
+            v => v.clone(),
+        }
+    }
+    content_hash(
+        canonical(&Value::Array(args.to_vec()))
+            .to_string()
+            .as_bytes(),
+    )
+}
+
 /// A connection to the ledger file at `path` that cannot write it, for a crate whose own tables
 /// are there. The file must exist.
 pub fn read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
-    conn.busy_timeout(PATIENCE)?;
+    conn.busy_timeout(patience())?;
     Ok(conn)
 }
 
@@ -188,6 +233,9 @@ impl Ledger {
         if look(&conn)? != Saw::Ahead {
             opening::use_wal(&conn)?;
         }
+        // A migration may make a table anew that others refer to, and SQLite takes the change of
+        // this setting only outside a transaction.
+        conn.pragma_update(None, "foreign_keys", false)?;
         let saw = bring_up(&conn, look, |tx| {
             let found = version(tx)?;
             let applied = usize::try_from(found).map_err(|_| foreign(found))?;
@@ -199,6 +247,7 @@ impl Ledger {
         if saw == Saw::Ahead {
             return Err(foreign(version(&conn)?));
         }
+        conn.pragma_update(None, "foreign_keys", true)?;
         Ok(Ledger {
             conn,
             supposed: None,
@@ -220,6 +269,11 @@ impl Ledger {
             })),
             v => Err(foreign(v)),
         }
+    }
+
+    /// Its connection, for a function elsewhere that only reads.
+    pub fn reading(&self) -> &Connection {
+        &self.conn
     }
 
     /// Reads as if `budgets` were in force: those of a configuration that no work has put on
@@ -309,6 +363,14 @@ impl Ledger {
             .query_map([], |r| r.get(0).map(ExecutionId))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(ids)
+    }
+
+    /// The last execution of `role` whose script begins with `opening`.
+    pub fn begun_with(&self, role: &str, opening: &str) -> Result<Option<ExecutionId>> {
+        let sql = "SELECT max(id) FROM executions
+                   WHERE role = ?1 AND substr(code, 1, length(?2)) = ?2";
+        let id: Option<i64> = (self.conn).query_row(sql, [role, opening], |r| r.get(0))?;
+        Ok(id.map(ExecutionId))
     }
 
     /// Ends an execution. `status` must be terminal.
@@ -425,17 +487,13 @@ impl Ledger {
 
     /// The sovereign answers. In one transaction: the answer is recorded; if the petition is a
     /// `park` call's, the call's journal entry completes with `result`; the execution becomes
-    /// resumable.
+    /// resumable. A yes or no that a program reads takes only a verdict ([`Verdict::said`]).
     pub fn answer(&self, petition: PetitionId, answer: &str, result: &Value) -> Result<Petition> {
         let conn_tx = self.write()?;
         let p = petition_by_id(&conn_tx, petition)?;
         if p.answer.is_some() {
             return Err(Error::Invalid(format!("{petition} is already answered")));
         }
-        conn_tx.execute(
-            "UPDATE petitions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
-            params![petition.0, answer],
-        )?;
         let parked_call = conn_tx
             .query_row(
                 "SELECT grade FROM journal WHERE execution_id = ?1 AND seq = ?2 AND state = 'intent'",
@@ -443,6 +501,22 @@ impl Ledger {
                 |r| r.get::<_, String>(0),
             )
             .optional()?;
+        // a policy asks about a call that is not in the journal yet, and reads a verdict, also
+        // where the petition is from before it offered any
+        let judges = p.asks_verdict() || (p.options.is_empty() && parked_call.is_none());
+        let answer = &match (judges, Verdict::said(answer)) {
+            (true, Some((verdict, words))) => verdict.with(words),
+            (true, None) => {
+                return Err(Error::Invalid(format!(
+                    "{petition} takes a yes or a no: answer `approve` or `reject`. Words may follow a colon, as in `reject: not this week`"
+                )));
+            }
+            (false, _) => answer.to_owned(),
+        };
+        conn_tx.execute(
+            "UPDATE petitions SET answer = ?2, answered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+            params![petition.0, answer],
+        )?;
         if parked_call.as_deref() == Some(Grade::Park.as_str()) {
             complete(&conn_tx, p.execution, p.seq, result)?;
         }
@@ -451,27 +525,27 @@ impl Ledger {
             [p.execution.0],
         )?;
         expect_one(n, || format!("{} is not parked", p.execution))?;
-        // Logbook.tla CaptainLogged: the decision reaches the logbook in the same transaction,
-        // signed by the captain. No other path writes a captain entry. Its dream mark comes from
-        // what it cites, as every entry's does.
-        let cites = [Ref::Petition(petition)];
-        let dream = self.origin_of(&cites[0])? == Some(Origin::Dream);
-        conn_tx.execute(
-            "INSERT INTO logbook (watch, kind, text, cites, signer, dream)
-             VALUES ('day', 'decision', ?1, ?2, ?3, ?4)",
-            params![
-                format!(
-                    "Captain's decision on {petition} ({:?}): {answer}",
-                    p.question
-                ),
-                serde_json::to_string(&cites)?,
-                CAPTAIN,
-                dream,
-            ],
-        )?;
+        let text = format!(
+            "Captain's decision on {petition} ({:?}): {answer}",
+            p.question
+        );
+        self.log_captain(&conn_tx, Ref::Petition(petition), &text)?;
         let answered = petition_by_id(&conn_tx, petition)?;
         conn_tx.commit()?;
         Ok(answered)
+    }
+
+    /// Logbook.tla `LogCaptain`: what the sovereign decided reaches the logbook in the transaction
+    /// that records it, signed by the captain. No other path writes a captain entry. Its dream mark
+    /// comes from what it cites, as every entry's does.
+    fn log_captain(&self, tx: &Transaction, decided: Ref, text: &str) -> Result<()> {
+        let dream = self.origin_of(&decided)? == Some(Origin::Dream);
+        tx.execute(
+            "INSERT INTO logbook (watch, kind, text, cites, signer, dream)
+             VALUES ('day', 'decision', ?1, ?2, ?3, ?4)",
+            params![text, serde_json::to_string(&[decided])?, CAPTAIN, dream],
+        )?;
+        Ok(())
     }
 
     /// Petitions still waiting for the sovereign, oldest first. One whose execution was stopped
@@ -484,6 +558,27 @@ impl Ledger {
         )?;
         let rows = stmt.query_map([], petition_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The verdicts given during `id` that came with words, oldest first.
+    pub fn verdicts_with_words(
+        &self,
+        id: ExecutionId,
+    ) -> Result<Vec<(PetitionId, Verdict, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
+             WHERE execution_id = ?1 AND answer IS NOT NULL ORDER BY id",
+        )?;
+        let all = stmt.query_map([id.0], petition_row)?;
+        let all = all.collect::<rusqlite::Result<Vec<_>>>()?;
+        let given = all
+            .into_iter()
+            .filter(Petition::asks_verdict)
+            .filter_map(|p| {
+                let (verdict, words) = Verdict::said(p.answer.as_deref()?)?;
+                Some((p.id, verdict, words?.to_owned()))
+            });
+        Ok(given.collect())
     }
 
     pub fn petition(&self, id: PetitionId) -> Result<Petition> {
@@ -598,6 +693,8 @@ impl Ledger {
                 id.0,
                 0,
             ),
+            // not a record one cites
+            Ref::Task(_) => return Ok(None),
             // An entry carries its own dream mark, which already covers everything it cites.
             Ref::Log(id) => (
                 "SELECT CASE dream WHEN 1 THEN 'dream' ELSE 'waking' END FROM logbook
@@ -695,6 +792,7 @@ impl Ledger {
                     },
                 })
             }
+            Ref::Task(_) => return Ok(None),
             Ref::Log(id) => {
                 let e = self
                     .log_entry(id)?
@@ -747,7 +845,7 @@ impl Ledger {
     /// Tasks in `status`, oldest first.
     pub fn tasks(&self, status: TaskStatus) -> Result<Vec<Task>> {
         self.task_list(
-            &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE status = ?1 ORDER BY id"),
+            &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE {TASK_STATUS} = ?1 ORDER BY id"),
             status.as_str(),
         )
     }
@@ -770,7 +868,7 @@ impl Ledger {
     fn with_deps(&self, mut task: Task) -> Result<Task> {
         let mut stmt = self
             .conn
-            .prepare("SELECT after FROM task_deps WHERE task_id = ?1 ORDER BY after")?;
+            .prepare("SELECT after FROM task_waits WHERE task_id = ?1 ORDER BY after")?;
         task.after = stmt
             .query_map([task.id.0], |r| r.get(0).map(TaskId))?
             .collect::<rusqlite::Result<_>>()?;
@@ -818,6 +916,21 @@ impl Ledger {
         ))?;
         let rows = stmt.query_map([task.0], |row| Ok(run_row(row)))?;
         rows.map(|r| r?).collect()
+    }
+
+    /// The last of [`Ledger::runs_of`], without reading those before it: a conversation has a run
+    /// for each answer.
+    pub fn last_run_of(&self, task: TaskId) -> Result<Option<Run>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {RUN_COLUMNS} FROM runs WHERE task_id = ?1 ORDER BY id DESC LIMIT 1"
+                ),
+                [task.0],
+                |row| Ok(run_row(row)),
+            )
+            .optional()?
+            .transpose()
     }
 
     /// Runs whose transcript has not ended, oldest first.
@@ -1037,6 +1150,8 @@ fn insert_task(tx: &Connection, t: &NewTask, orders: &Orders) -> Result<TaskId> 
             params![id.0, after.0],
         )?;
     }
+    brief::write_brief(tx, id, &orders.brief)?;
+    talk::replace_offers(tx, id, t, &orders.replaces)?;
     Ok(id)
 }
 
@@ -1119,8 +1234,18 @@ fn log_row(row: &Row) -> Result<LogEntry> {
     })
 }
 
-const TASK_COLUMNS: &str =
-    "id, title, serves, status, parent, created_by_execution, created_by_seq, created_at, role";
+/// How a Task stands: an offer whose place a newer one took has a row for that (schema_v22).
+macro_rules! task_status {
+    () => {
+        "iif(tasks.id IN (SELECT task_id FROM replaced_offers), 'replaced', tasks.status)"
+    };
+}
+const TASK_STATUS: &str = task_status!();
+const TASK_COLUMNS: &str = concat!(
+    "id, title, serves, ",
+    task_status!(),
+    ", parent, created_by_execution, created_by_seq, created_at, role"
+);
 
 /// A Task row; its `after` is filled by [`Ledger::with_deps`].
 fn task_row(row: &Row) -> Result<Task> {
@@ -1142,7 +1267,7 @@ fn task_row(row: &Row) -> Result<Task> {
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
 const DISPATCH_COLUMNS: &str =
-    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing";
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick, word";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1156,6 +1281,8 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
         at: row.get(8)?,
         standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
+        pick: row.get::<_, Option<i64>>(10)?.map(PickId),
+        word: row.get(11)?,
     })
 }
 
@@ -1218,8 +1345,8 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick, word)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             d.task.0,
             d.autonomy.as_str(),
@@ -1228,7 +1355,9 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
             d.decision.as_str(),
             d.reason,
             d.gate.map(|g| g.0),
-            d.standing.map(|o| o.0)
+            d.standing.map(|o| o.0),
+            d.pick.map(|p| p.0),
+            d.word
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());

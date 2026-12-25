@@ -10,7 +10,7 @@ use theseus_host::ledger::{
     Budgets, Cap, Ledger, Overrun, Remaining, Spend, SpendGroup, SpendOf, SpendRow, Spender,
 };
 
-use crate::config::Config;
+use crate::config::{Config, typed};
 
 /// What the configuration says about spending: the budgets and where they were read, and what
 /// dreams may use of them.
@@ -30,29 +30,66 @@ impl Limits {
             dream: crate::keep::dream_config(config)?,
         })
     }
+
+    /// The budgets that hold over the records of `ledger`.
+    pub fn holding(&self, ledger: &Ledger) -> Result<Budgets, String> {
+        Ok(holding(ledger, self.budgets, &self.source)?.0)
+    }
 }
 
 /// The `[budget]` table and where it was read. Without one nothing is capped.
 fn read(config: &Config) -> Result<(Budgets, String), String> {
-    let (table, source) = config.read("budget")?;
-    let budgets = match table.get("budget") {
-        Some(b) => b
-            .clone()
-            .try_into::<Budgets>()
-            .map_err(|e| format!("{source}: {e}"))?,
-        None => Budgets::default(),
-    };
-    Ok((budgets, source))
+    /// The configuration, as far as it is read here.
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(default)]
+        budget: Budgets,
+    }
+    let (file, source) = config.parse("budget", typed::<File>)?;
+    Ok((file.budget, source))
 }
 
-/// Puts the budgets of the configuration in force. The ledger keeps every change and where it
-/// came from.
+/// Where a limit comes from that the user picked on the bridge.
+const PICKED: &str = "you, on the bridge";
+
+/// The budgets that hold, and where they come from: whichever was changed last, the configuration
+/// or what the user picked on the bridge.
+fn holding(ledger: &Ledger, budgets: Budgets, source: &str) -> Result<(Budgets, String), String> {
+    let e = |e: theseus_host::ledger::Error| e.to_string();
+    if let Some(set) = ledger.budgets_set().map_err(e)?
+        && set.source == PICKED
+        && ledger.budgets_not_from(PICKED).map_err(e)? == budgets
+    {
+        return Ok((set.budgets, set.source));
+    }
+    Ok((budgets, source.to_owned()))
+}
+
+/// Puts the budgets that hold in force. The ledger keeps every change and where it came from.
 pub fn apply(ledger: &Ledger, config: &Config) -> Result<(), String> {
-    let (budgets, source) = read(config)?;
+    let (budgets, source) = read(config).map_err(crate::config::mend)?;
+    let (budgets, source) = holding(ledger, budgets, &source)?;
     ledger
         .set_budgets(&budgets, &source)
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The user picked what a day may cost, in dollars; `None`: as much as it takes. The other limits
+/// stay.
+pub fn pick_day(ledger: &Ledger, cost: Option<f64>) -> Result<String, String> {
+    let e = |e: theseus_host::ledger::Error| e.to_string();
+    let mut budgets = ledger.budgets().map_err(e)?;
+    budgets.daily.cost = cost;
+    ledger.set_budgets(&budgets, PICKED).map_err(e)?;
+    let Some(cost) = cost else {
+        return Ok("A day has no limit in dollars now.".into());
+    };
+    let spent = ledger.spend(SpendOf::Day(None)).map_err(e)?;
+    Ok(format!(
+        "The limit is ${cost:.2} a day now. Spent today: {}.",
+        brief(&spent)
+    ))
 }
 
 fn caps(b: &Budgets) -> String {
@@ -65,21 +102,23 @@ fn caps(b: &Budgets) -> String {
 }
 
 /// `theseus budget`: the budgets in force, then a day's spend against them (today's dreams
-/// against their share), by origin, role and model. The budgets are the configuration's: the next
-/// work puts them on record, and until then `ledger` only supposes them. It writes nothing.
+/// against their share), by origin, role and model. The budgets are the configuration's, or what was
+/// picked on the bridge since: the next work puts them on record, and until then `ledger` only
+/// supposes them. It writes nothing.
 pub fn report(ledger: Ledger, day: Option<&str>, limits: &Limits) -> Result<String, String> {
     let e = |e: theseus_host::ledger::Error| e.to_string();
     let set = ledger.budgets_set().map_err(e)?;
-    let ledger = &ledger.supposing(limits.budgets);
+    let (budgets, source) = holding(&ledger, limits.budgets, &limits.source)?;
+    let ledger = &ledger.supposing(budgets);
     let dream = &limits.dream;
     let day = ledger.day(day).map_err(e)?;
     let mut out = String::new();
-    let _ = writeln!(out, "budgets  {}", caps(&limits.budgets));
-    let since = match set.filter(|set| set.budgets == limits.budgets) {
+    let _ = writeln!(out, "budgets  {}", caps(&budgets));
+    let since = match set.filter(|set| set.budgets == budgets) {
         Some(set) => format!("since {}, ", set.at),
         None => String::new(),
     };
-    let _ = writeln!(out, "         {since}from {}", limits.source);
+    let _ = writeln!(out, "         {since}from {source}");
     let spent = ledger.spend(SpendOf::Day(Some(&day))).map_err(e)?;
     let _ = writeln!(out, "{day} (UTC)\n         spent {}", spend(&spent));
     if day == ledger.day(None).map_err(e)? {
@@ -155,8 +194,22 @@ pub fn today(ledger: Option<&Ledger>, limits: &Limits) -> Result<String, String>
         out.push(format!("  {of}: {}", cap(c)));
     }
     out.push(String::new());
-    out.push("A day begins at 00:00 UTC.".to_owned());
+    out.push(format!(
+        "A day begins at {} on your clock.",
+        theseus_host::bridge::day_begins()
+    ));
+    let picked = match ledger {
+        Some(l) => l
+            .budgets_set()
+            .map_err(e)?
+            .is_some_and(|s| s.source == PICKED),
+        None => false,
+    };
+    if picked {
+        out.push("You set the limit of a day here. To change it, say so.".to_owned());
+    }
     let (how, file) = match limits.source.strip_suffix(" does not exist") {
+        Some(file) if picked => ("For a task or a run, write one under [budget] in", file),
         Some(file) => ("To set a limit, write it under [budget] in", file),
         None => ("The limits are under [budget] in", limits.source.as_str()),
     };

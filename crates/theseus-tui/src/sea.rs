@@ -23,7 +23,7 @@ const BETWEEN: Duration = Duration::from_secs(1);
 /// Work that ended undone and can be tried again from the conversation: the newest.
 const UNDONE: usize = 2;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Sea {
     /// Work with somebody on it, and who that is.
     tasks: BTreeMap<TaskId, String>,
@@ -65,9 +65,9 @@ impl Sea {
     /// Looks at the locks beside the ledger at `db` for what `snap` says was begun.
     pub(crate) fn look(db: &Path, snap: &Snapshot) -> Sea {
         let mut sea = Sea::default();
-        for t in snap.tasks.iter().filter(|t| t.status == TaskStatus::Active) {
-            if let Some(who) = held(db, &t.id).filter(|_| !snap.talks.contains(&t.id)) {
-                sea.tasks.insert(t.id, who);
+        for t in &snap.active {
+            if let Some(who) = held(db, t) {
+                sea.tasks.insert(*t, who);
             }
         }
         for e in snap.execs.iter().filter(|e| working(e)) {
@@ -98,9 +98,9 @@ impl Sea {
 }
 
 impl Tui {
-    /// Looks who works; whether the screen shows it differently now.
+    /// Takes in who works; whether the screen shows it differently now.
     pub(crate) fn look_out(&mut self) -> bool {
-        let mut sea = Sea::look(self.reader.path(), &self.snap);
+        let mut sea = self.locks.clone();
         sea.refused = self.bridge.refused();
         sea.dreaming &= self.bridge.dreaming().unwrap_or(true);
         if let Some(DeckKey::Proposal(p)) = self.deck
@@ -110,13 +110,13 @@ impl Tui {
             self.answer = None;
         }
         let mut idle = BTreeMap::new();
-        for t in self.snap.tasks.iter() {
+        for t in &self.snap.active {
             // one that waits for an answer has not been left: its crew comes back for it
-            if t.status != TaskStatus::Active || sea.tasks.contains_key(&t.id) || self.asks(t.id) {
+            if sea.tasks.contains_key(t) || self.asks(*t) {
                 continue;
             }
-            let since = self.idle.get(&t.id).copied();
-            idle.insert(t.id, since.unwrap_or_else(Instant::now));
+            let since = self.idle.get(t).copied();
+            idle.insert(*t, since.unwrap_or_else(Instant::now));
         }
         let left = |idle: &BTreeMap<TaskId, Instant>| -> BTreeSet<TaskId> {
             let past = |(_, since): &(&TaskId, &Instant)| since.elapsed() >= BETWEEN;
@@ -224,6 +224,11 @@ impl Tui {
         }
     }
 
+    /// Why the engine has no crew for `task`, where it knows.
+    pub(crate) fn engine_says(&self, task: TaskId) -> Option<&str> {
+        self.sea.refused.get(&task).map(String::as_str)
+    }
+
     /// Work that was cut off and that the conversation on screen does not show by itself.
     pub(crate) fn left_elsewhere(&self) -> Vec<TaskId> {
         let shown: BTreeSet<TaskId> = self.snap.talk.offers().map(|o| o.task).collect();
@@ -239,8 +244,9 @@ impl Tui {
     pub(crate) fn under_way(&self, task: TaskId) -> Vec<Choice> {
         match self.stands(task) {
             Standing::Works | Standing::Asks => vec![Choice::Stop(task)],
+            Standing::Parts => vec![Choice::ShowParts(task), Choice::Stop(task)],
             Standing::Left => vec![Choice::Continue(task), Choice::Stop(task)],
-            Standing::Stopping | Standing::Parts | Standing::Starting => Vec::new(),
+            Standing::Stopping | Standing::Starting => Vec::new(),
         }
     }
 
@@ -285,62 +291,6 @@ impl Tui {
             DeckKey::Talk => self.sea.talking,
             _ => false,
         }
-    }
-
-    /// The first of two steps to stop what the cursor of Work is on: it says what Enter does now.
-    pub(crate) fn arm(&mut self, row: DeckKey) {
-        let live = |e: &Exec| self.row_of(e) == row && self.live(e);
-        let (say, act) = match row {
-            DeckKey::Work(t) => {
-                let title = (self.snap.task(t)).map_or_else(String::new, |t| t.title.clone());
-                let active = |t: &crate::reader::Task| t.status == TaskStatus::Active;
-                match self.stands(t) {
-                    _ if !self.snap.task(t).is_some_and(active) => {
-                        ("it has ended: there is nothing to stop".into(), false)
-                    }
-                    Standing::Stopping => ("it is stopping already".into(), false),
-                    Standing::Starting => ("it is only setting out: try again".into(), false),
-                    Standing::Parts => (
-                        "its own part is done; its other parts stop on rows of their own".into(),
-                        false,
-                    ),
-                    Standing::Works | Standing::Asks | Standing::Left => (
-                        format!("Enter stops “{title}” · any other key lets it go on"),
-                        true,
-                    ),
-                }
-            }
-            DeckKey::Talk if self.sea.talking => (
-                "Enter stops Theseus's answer · any other key lets it go on".into(),
-                true,
-            ),
-            DeckKey::Dreams if self.sea.dreaming => {
-                ("Theseus is dreaming; /dream off stops it".into(), false)
-            }
-            DeckKey::Exec(_) if self.snap.execs.iter().any(live) => {
-                ("it belongs to no work and ends by itself".into(), false)
-            }
-            _ => ("it has ended: there is nothing to stop".into(), false),
-        };
-        self.armed = act.then_some(row);
-        self.notice = Some((say, act));
-    }
-
-    /// The second step.
-    pub(crate) fn stop_row(&mut self, row: DeckKey) {
-        let reply = match row {
-            DeckKey::Talk => {
-                self.hush();
-                Ok("Stopping the answer.".to_owned())
-            }
-            DeckKey::Work(task) => self.bridge.submit(&format!("/stop {task}")),
-            _ => return,
-        };
-        self.notice = Some(match reply {
-            Ok(said) => (said, false),
-            Err(why) => (format!("✗ {why}"), true),
-        });
-        self.refresh();
     }
 
     /// Stops the answer being given; the screen says so at once.

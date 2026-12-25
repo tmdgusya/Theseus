@@ -5,15 +5,25 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use theseus_canon::{Commit, Commits, Concept, ConceptId, Diff};
 
+use theseus_ledger::TaskId;
+
 use crate::Reply;
 use crate::app::{Tui, View, WorldKey};
+use crate::changed::Seen;
 use crate::git::Read;
-use crate::model::Node;
 use crate::reader::Cite;
 use crate::why;
 
 /// The commands these pages answer, as the list `/` opens shows them.
-pub(crate) const COMMANDS: [(&str, &str); 2] = [
+pub(crate) const COMMANDS: [(&str, &str); 4] = [
+    (
+        "/changes",
+        "Show which files the last work changed, line by line",
+    ),
+    (
+        "/changes ",
+        "The same for other work, such as /changes task/4",
+    ),
     (
         "/read ",
         "Read something Theseus knows, such as /read charter",
@@ -41,8 +51,8 @@ impl<T> From<Result<T, String>> for Loaded<T> {
 }
 
 pub(crate) enum Page {
-    /// A concept, whole.
-    Concept(String),
+    /// A concept, whole, and which of what it goes with is picked.
+    Concept { id: String, rel: Option<usize> },
     /// The commits that changed a concept.
     History {
         id: ConceptId,
@@ -58,6 +68,10 @@ pub(crate) enum Page {
     },
     /// Why a record is there: its story, then the records behind it.
     Why(Cite),
+    /// A piece of work, as it goes (`session.rs`).
+    Work(TaskId),
+    /// The files that work changed.
+    Changes { task: TaskId, seen: Seen },
     /// Where a plank came from.
     Lineage { plank: String, text: String },
 }
@@ -76,6 +90,21 @@ pub(crate) struct Sheet {
 pub(crate) struct Sheets {
     on: Option<View>,
     pages: Vec<Sheet>,
+    /// They were opened from the talk by a choice there, so closing the last goes back to it.
+    from_talk: bool,
+    /// They were asked for in the talk, by a choice or in words: gone once another view is up.
+    passing: bool,
+}
+
+impl Sheets {
+    /// The pieces of work among the open pages.
+    pub(crate) fn open_work(&self) -> Vec<TaskId> {
+        let work = |s: &Sheet| match s.page {
+            Page::Work(task) => Some(task),
+            _ => None,
+        };
+        self.pages.iter().filter_map(work).collect()
+    }
 }
 
 impl Tui {
@@ -92,8 +121,12 @@ impl Tui {
         self.sheets.pages.last_mut().filter(|_| here)
     }
 
+    pub(crate) fn pages_open(&self) -> usize {
+        self.sheet().map_or(0, |_| self.sheets.pages.len())
+    }
+
     /// Puts `page` on top of the pages open on this view.
-    fn open_page(&mut self, page: Page) {
+    pub(crate) fn open_page(&mut self, page: Page) {
         if self.sheets.on != Some(self.view) {
             self.close_pages();
             self.sheets.on = Some(self.view);
@@ -106,12 +139,28 @@ impl Tui {
         });
     }
 
+    /// The open pages were asked for in the talk.
+    pub(crate) fn pages_of_the_talk(&mut self) {
+        self.sheets.from_talk = !self.sheets.pages.is_empty();
+    }
+
+    /// The open pages were asked for in the talk by a typed line: `Esc` shows what they are about.
+    pub(crate) fn passing_pages(&mut self) {
+        self.sheets.passing = !self.sheets.pages.is_empty();
+    }
+
+    pub(crate) fn close_passing_pages(&mut self) {
+        if self.sheets.passing {
+            self.close_pages();
+        }
+    }
+
     pub(crate) fn close_pages(&mut self) {
         self.sheets = Sheets::default();
     }
 
     pub(crate) fn read_concept(&mut self, id: String) {
-        self.open_page(Page::Concept(id));
+        self.open_page(Page::Concept { id, rel: None });
     }
 
     pub(crate) fn read_why(&mut self, cite: Cite) {
@@ -156,7 +205,15 @@ impl Tui {
 
     /// The keys of the page being read. `false`: there is none, and the key is the view's.
     pub(crate) fn sheet_key(&mut self, k: KeyEvent) -> bool {
-        let view = self.view;
+        if let Some(task) = self.work_open() {
+            if !self.session_key(task, k) {
+                self.back();
+            }
+            return true;
+        }
+        if self.concept_key(k) {
+            return true;
+        }
         let Some(sheet) = self.sheet_mut() else {
             return false;
         };
@@ -190,18 +247,7 @@ impl Tui {
             KeyCode::Home => 0,
             KeyCode::End => last,
             KeyCode::Esc | KeyCode::Left => {
-                self.sheets.pages.pop();
-                return true;
-            }
-            KeyCode::Enter | KeyCode::Right => {
-                // in the World, Enter is the way to the relations, from the text too
-                if let Page::Concept(id) = &sheet.page
-                    && view == View::World
-                {
-                    let id = id.clone();
-                    self.close_pages();
-                    self.enter_relations(&id);
-                }
+                self.back();
                 return true;
             }
             _ => return true,
@@ -210,9 +256,55 @@ impl Tui {
         true
     }
 
-    /// `/read` and `/history`, typed on the view `from`; `None` when `line` is neither.
+    /// ← and → on the page of a concept pick one of those it goes with, Enter opens it over this
+    /// page, and Esc lets go of it. `false`: the key is not about them.
+    fn concept_key(&mut self, k: KeyEvent) -> bool {
+        let Some(Page::Concept { id, rel }) = self.sheet().map(|s| &s.page) else {
+            return false;
+        };
+        let (rel, with) = (*rel, self.relations(id));
+        let to = match (k.code, rel) {
+            (KeyCode::Right, _) if !with.is_empty() => {
+                Some(rel.map_or(0, |r| (r + 1).min(with.len() - 1)))
+            }
+            (KeyCode::Left, Some(r)) => Some(r.saturating_sub(1)),
+            (KeyCode::Enter, Some(r)) => {
+                match with.get(r) {
+                    Some((_, to, _)) if self.bundle.read(to).is_some() => {
+                        self.read_concept(to.clone());
+                    }
+                    Some((_, to, _)) => {
+                        let said = format!("{to} is not written down here: nothing to open");
+                        self.notice = Some((said, false));
+                    }
+                    None => {}
+                }
+                return true;
+            }
+            (KeyCode::Left | KeyCode::Right | KeyCode::Enter, _) => return true,
+            (_, Some(_)) => None,
+            _ => return false,
+        };
+        if let Some(Page::Concept { rel, .. }) = self.sheet_mut().map(|s| &mut s.page) {
+            *rel = to;
+        }
+        matches!(k.code, KeyCode::Left | KeyCode::Right | KeyCode::Esc)
+    }
+
+    /// Closes the page on top; from the last one of those the talk opened, back to it.
+    fn back(&mut self) {
+        self.sheets.pages.pop();
+        if self.sheets.pages.is_empty() && std::mem::take(&mut self.sheets.from_talk) {
+            self.go(View::Chat);
+        }
+    }
+
+    /// `/read`, `/history` and `/changes`, typed on the view `from`; `None` when `line` is none.
     pub(crate) fn page_command(&mut self, line: &str, from: View) -> Option<Reply> {
         let (verb, arg) = line.split_once(' ').unwrap_or((line, ""));
+        if verb == "/changes" {
+            return Some(self.open_changes(arg.trim()));
+        }
         let read = match verb {
             "/read" => true,
             "/history" => false,
@@ -230,11 +322,12 @@ impl Tui {
         }
         self.refresh();
         let id = if arg.is_empty() {
-            let chosen = match (&self.thread, &self.world.at) {
-                (Some(Node::Goal(id)), _) if from == View::Thread => Some(id.clone()),
-                (_, Some(WorldKey::Concept(id))) => Some(id.clone()),
+            let goal = self.deck.filter(|_| from == View::Deck);
+            let chosen = match &self.world.at {
+                Some(WorldKey::Concept(id)) => Some(id.clone()),
                 _ => None,
             };
+            let chosen = goal.and_then(|row| self.goal_of(row)).or(chosen);
             chosen.ok_or_else(|| format!("say what, such as {verb} charter, or choose it first"))?
         } else {
             match self.concept_named(arg)? {
@@ -320,7 +413,8 @@ impl Tui {
     /// Where a record came from that the engine keeps and the TUI cannot read by itself: a
     /// plank. `None`: `target` names no such thing.
     pub(crate) fn lineage(&mut self, target: &str) -> Option<Reply> {
-        let text = match self.bridge.trace(target)? {
+        let of = target.to_owned();
+        let text = match self.ask_engine(move |b| b.trace(&of))?? {
             Ok(text) => text,
             Err(e) => return Some(Err(e)),
         };

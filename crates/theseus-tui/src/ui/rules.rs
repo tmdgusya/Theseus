@@ -1,0 +1,162 @@
+//! The cards about pages that say a rule nobody picked, or not in these words.
+
+use theseus_canon::{Concept, ConceptId, Way};
+use theseus_genesis::{HeldRule, Stands};
+
+use super::chat::{Said, bare};
+use super::*;
+use crate::rules::{choices_about, choices_of};
+
+fn says(way: &Way) -> String {
+    match way.for_all_work() {
+        true => format!("in all work: {}", way.line()),
+        false => format!("when {}: {}", way.when, way.line()),
+    }
+}
+
+/// Rows of what else a page says; the rest is on the page.
+const BESIDES: usize = 3;
+
+/// What else a page says, as much as there is room for: the words of the rule are what a card is
+/// about.
+fn besides(page: &ConceptId, says: &str, w: usize) -> Vec<String> {
+    let says = theseus_ledger::revealed(says);
+    if says.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!("Besides the rule, {page} says:")];
+    let mut room = BESIDES;
+    let lines: Vec<&str> = says.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let mut rows = wrap(line, w);
+        if rows.len() <= room {
+            room -= rows.len();
+            out.extend(rows);
+            continue;
+        }
+        let cut = rows.len() > BESIDES;
+        if cut {
+            rows.truncate(room);
+            out.extend(rows);
+        }
+        out.push(match lines.len() - i {
+            _ if cut => format!("… and more in {page}"),
+            1 => format!("… and 1 more line in {page}"),
+            n => format!("… and {n} more lines in {page}"),
+        });
+        break;
+    }
+    out
+}
+
+/// What becomes of all that the page says now.
+fn rest(rule: &HeldRule) -> Option<String> {
+    let kept = "git keeps the page as it is now";
+    match &rule.page {
+        Stands::Otherwise(Some(_)) if rule.besides.is_empty() => {
+            Some(format!("If you put yours back, {kept}."))
+        }
+        Stands::Otherwise(Some(_)) => Some(format!(
+            "If you take the new words, that stays under them. If you put yours back, {kept}."
+        )),
+        Stands::Otherwise(None) => Some(format!("If you put it back or drop the rule, {kept}.")),
+        _ => None,
+    }
+}
+
+impl Tui {
+    /// Some keep the history of their repository themselves.
+    fn commits(&self) -> String {
+        if theseus_canon::own_repository(&self.world_root) {
+            return "A change to its page is kept in git, so it can be undone.".into();
+        }
+        let to = (self.kept.branch.as_ref()).map_or_else(
+            || "what you have checked out".to_owned(),
+            |branch| format!("the branch you are on, {branch}"),
+        );
+        format!("A change to its page is committed to {to}.")
+    }
+
+    pub(super) fn rule_cards(&self, out: &mut Vec<Said>, w: usize, s: Sty) {
+        let loose = &self.kept.loose;
+        if !loose.is_empty() {
+            let head = match loose.len() {
+                1 => "This project has a rule that you did not pick here".to_owned(),
+                n => format!("This project has {n} rules that you did not pick here"),
+            };
+            // the rules stand last, right above what can be done about them
+            let mut known = Vec::new();
+            for l in loose {
+                known.extend(besides(&l.id, &l.besides, w));
+            }
+            if !known.is_empty() {
+                known.push("If you hold work to it, all of that stays on the page.".into());
+            }
+            known.push(
+                "Somebody else may have written this. No work is held to it unless you pick that."
+                    .into(),
+            );
+            known.push(self.commits());
+            known.extend(
+                loose
+                    .iter()
+                    .map(|l| format!("• {} ({})", says(&l.way), l.id)),
+            );
+            let choices = choices_about(loose).map(|(c, word)| (c, word.to_owned()));
+            self.card(out, span("⚑", s.red), &head, &known, &choices, w, s);
+            out.push(bare(s));
+        }
+        for rule in &self.kept.otherwise {
+            self.changed_rule(out, rule, w, s);
+        }
+    }
+
+    /// Whether work is held to the rule on this page, which the page itself cannot say.
+    pub(super) fn rule_note(&self, page: &Concept) -> Option<String> {
+        let said = page.way.as_ref()?;
+        let dropped = page.status == Some(theseus_canon::Status::Deprecated);
+        Some(match self.kept.weighed.rules.get(page.id.as_str()) {
+            Some(rule) if rule.page == Stands::AsDecided => "Work is held to this rule.".into(),
+            Some(rule) => format!(
+                "Somebody changed this page. Work is held to what you picked: {}",
+                says(&rule.way)
+            ),
+            None if dropped => return None,
+            None if self
+                .kept
+                .weighed
+                .rules
+                .held
+                .iter()
+                .any(|h| h.way.line() == said.line()) =>
+            {
+                return None;
+            }
+            None => "You did not pick this rule here, so no work is held to it.".into(),
+        })
+    }
+
+    fn changed_rule(&self, out: &mut Vec<Said>, rule: &HeldRule, w: usize, s: Sty) {
+        let head = match rule.page {
+            Stands::Gone => "The page of a rule you keep is gone",
+            _ => "Somebody changed the page of a rule you keep",
+        };
+        let mut known = besides(&rule.id, &rule.besides, w);
+        known.extend(rest(rule));
+        known.push("Work is still held to what you picked.".into());
+        known.push(self.commits());
+        // the words of both stand last, right above the picks between them
+        known.push(format!("You picked: {}", says(&rule.way)));
+        known.extend(match &rule.page {
+            Stands::Otherwise(Some(way)) => Some(format!("The page says: {}", says(way))),
+            Stands::Otherwise(None) => Some(format!("What it says now is in {}", rule.id)),
+            _ => None,
+        });
+        let choices = choices_of(rule);
+        let choices: Vec<_> = (choices.into_iter())
+            .map(|(c, word)| (c, word.to_owned()))
+            .collect();
+        self.card(out, span("⚑", s.red), head, &known, &choices, w, s);
+        out.push(bare(s));
+    }
+}

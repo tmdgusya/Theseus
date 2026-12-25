@@ -138,6 +138,11 @@ impl Fleet {
         })
     }
 
+    /// `max` crews are out.
+    pub fn full(&self, max: usize) -> bool {
+        lock(&self.0.crews).out() >= max
+    }
+
     /// Waits until fewer than `max` crews are out.
     pub async fn free(&self, max: usize) {
         let mut freed = self.0.freed.subscribe();

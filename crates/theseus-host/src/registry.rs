@@ -1,6 +1,7 @@
 //! The host API as one table: name → grade → handler. The engine dispatches from it and the
 //! `.d.ts` the model sees is generated from it.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -10,7 +11,7 @@ use theseus_canon::Canon;
 use theseus_ledger::{Execution, Grade, Ledger, ProposalAuthor, Seq};
 use theseus_script::ScriptError;
 
-use crate::{bridge, effects};
+use crate::{bridge, effects, listing};
 
 /// What a handler may touch: the ledger, the Canon (when the engine reads a World), and which
 /// call it is.
@@ -26,6 +27,15 @@ pub struct Call<'a> {
     /// The folder relative paths are in, when it is not this process's own.
     pub dir: Option<&'a Path>,
     pub(crate) background: &'a effects::Background,
+    /// What the model is told beside the result.
+    pub(crate) note: Cell<Option<String>>,
+}
+
+impl Call<'_> {
+    /// Tells the model `note` with what the script prints. The script itself gets the result alone.
+    pub(crate) fn note(&self, note: String) {
+        self.note.set(Some(note));
+    }
 }
 
 pub type Handler = fn(&Call<'_>, &[Value]) -> Result<Value, ScriptError>;
@@ -132,7 +142,7 @@ pub static REGISTRY: &[HostFn] = &[
     HostFn {
         name: "thread.propose",
         sig: Some(
-            "(task: { title: string; serves?: ConceptId; role?: string; after?: TaskId[] }): Promise<TaskId>",
+            "(task: { title: string; brief: Brief; serves?: ConceptId; role?: string; after?: TaskId[]; replaces?: TaskId | TaskId[] }): Promise<TaskId>",
         ),
         kind: Kind::Effect(Fixed(Safe), effects::thread_propose),
     },
@@ -149,7 +159,7 @@ pub static REGISTRY: &[HostFn] = &[
     HostFn {
         name: "fs.list",
         sig: Some("(glob: string): Promise<string[]>"),
-        kind: Kind::Effect(Fixed(Pure), effects::fs_list),
+        kind: Kind::Effect(Fixed(Pure), listing::fs_list),
     },
     HostFn {
         name: "fs.write",
@@ -282,15 +292,18 @@ type EntryId = number;
 type LogKind = \"position\" | \"event\" | \"decision\" | \"weather\" | \"note\";
 type ConceptId = string; // a path in the World, \"goals/voyage.md\"
 type TaskId = string; // \"task/3\"
+type RuleId = string; // a rule they keep, as the notes name it
 type ProposalId = string; // \"proposal/2\"
 interface Concept { id: ConceptId; type: string | null; title: string | null; description: string | null; status: string | null; horizon: string | null; state: string | null; relations: { rel: string; to: ConceptId }[]; body: string }
 interface Hit { id: ConceptId; type: string | null; title: string | null; description: string | null }
 interface Edge { from: ConceptId; rel: string; to: ConceptId }
 // Ariadne's thread from a concept up to the Vision. `end` says honestly where it stops.
 interface ThreadPath { start: ConceptId; hops: { rel: string; to: ConceptId; type: string | null; title: string | null }[]; end: \"vision\" | \"unreached\" | \"no_vision\"; reachesVision: boolean }
-// `role`: the crew role the Task asked for. `after`: the Tasks it waits for.
-interface Task { id: TaskId; title: string; serves: ConceptId; status: string; parent: TaskId | null; role: string | null; after: TaskId[]; run: string; why: ThreadPath | null }
-// A proposal; nothing is written to the Canon until it is inscribed. Philosophy and Vision changes wait for the sovereign.
+// `role`: the crew role the Task asked for. `after`: the Tasks it waits for. `brief`: what was agreed about it; `planned`: what the crew added that split it off.
+interface Task { id: TaskId; title: string; brief: { said: string[]; added: string[]; planned: string[] }; serves: ConceptId; status: string; parent: TaskId | null; role: string | null; after: TaskId[]; run: string; why: ThreadPath | null }
+// What a Task is offered with: all that its crew hears besides the title. `said`: copied word for word from the person's messages in this talk, one condition each. `added`: what you add. A part of your own Task has the brief of the whole already: give it only `added`.
+interface Brief { said?: string[]; added?: string[] }
+// A proposal changes nothing by itself. It is what the sovereign is asked: they read it and pick, once, so do not ask about it as well, and do not wait for it. Report that you proposed it, never that it is changed.
 type Change = { op: \"create\" | \"update\"; id: ConceptId; text: string } | { op: \"deprecate\"; id: ConceptId; supersededBy: ConceptId };
 interface Edit { old: string; new: string }
 interface ShResult { code: number | null; stdout: string; stderr: string; timedOut: boolean }
@@ -298,16 +311,17 @@ interface ShResult { code: number | null; stdout: string; stderr: string; timedO
 interface Budget { tokens: number | null; cost: number | null; wallTimeMs: number | null; turns: number | null; hostCalls: number | null }
 ";
 
-/// The host-api plank: a hash of the declarations `grant` shows the model.
-pub fn host_api_hash(grant: &Grant) -> String {
-    theseus_ledger::content_hash(declarations(grant).as_bytes())[..16].into()
+/// The host-api plank: a hash of the declarations `grant` shows the model. `world`: there is one.
+pub fn host_api_hash(grant: &Grant, world: bool) -> String {
+    theseus_ledger::content_hash(declarations(grant, world).as_bytes())[..16].into()
 }
 
-/// The declarations shown to the model: only what `grant` binds.
-pub fn declarations(grant: &Grant) -> String {
+/// The declarations shown to the model: only what `grant` binds, and makes sense with or without
+/// a `world`.
+pub fn declarations(grant: &Grant, world: bool) -> String {
     let mut out = String::from(PREAMBLE);
     if matches!(grant, Grant::Only(names) if names.contains(bridge::OFFER)) {
-        out.push_str(&bridge::declarations());
+        out.push_str(&bridge::declarations(world));
     }
     let mut namespace: Option<&str> = None;
     for f in REGISTRY.iter().filter(|f| !f.is_shim() && grant.allows(f)) {

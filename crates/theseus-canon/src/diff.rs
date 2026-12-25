@@ -45,6 +45,15 @@ pub fn diff_text(before: &str, after: &str) -> String {
     diff(before, after).iter().map(line).collect()
 }
 
+/// How many lines come, and how many go.
+pub fn tally(lines: &[DiffLine<'_>]) -> (usize, usize) {
+    let count = |f: fn(&DiffLine<'_>) -> bool| lines.iter().filter(|l| f(l)).count();
+    (
+        count(|l| matches!(l, DiffLine::New(_))),
+        count(|l| matches!(l, DiffLine::Gone(_))),
+    )
+}
+
 /// The longest common subsequence of `a` and `b`, walked into lines.
 fn middle<'a>(a: &[&'a str], b: &[&'a str], out: &mut Vec<DiffLine<'a>>) {
     let w = b.len() + 1;

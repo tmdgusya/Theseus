@@ -5,6 +5,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::Brief;
+
 macro_rules! id_type {
     ($name:ident, $prefix:literal) => {
         #[derive(
@@ -30,7 +32,9 @@ id_type!(ProposalId, "proposal");
 id_type!(DispatchId, "dispatch");
 id_type!(ModeChangeId, "autonomy");
 id_type!(OfferId, "offer");
+id_type!(RulePickId, "rule-pick");
 id_type!(AttachmentId, "picture");
+id_type!(PickId, "pick");
 
 /// Position of a host call within one execution. The first call is 1.
 pub type Seq = u32;
@@ -88,9 +92,11 @@ string_enum!(Status {
 });
 
 // A Task's state. `proposed`: registered by a script, not yet taken up. `active`: a run serves it.
+// `replaced`: offered, and a newer offer took its place before it was started; it never is.
 // The rest mirror the report that ended the run serving it.
 string_enum!(TaskStatus {
     Proposed = "proposed",
+    Replaced = "replaced",
     Active = "active",
     Done = "done",
     Partial = "partial",
@@ -188,6 +194,8 @@ pub enum Ref {
     Petition(PetitionId),
     Log(EntryId),
     Proposal(ProposalId),
+    /// What a message may be about. Nothing cites a Task, so this is not read from text.
+    Task(TaskId),
 }
 
 impl fmt::Display for Ref {
@@ -198,6 +206,7 @@ impl fmt::Display for Ref {
             Ref::Petition(id) => write!(f, "{id}"),
             Ref::Log(id) => write!(f, "{id}"),
             Ref::Proposal(id) => write!(f, "{id}"),
+            Ref::Task(id) => write!(f, "{id}"),
         }
     }
 }
@@ -350,6 +359,11 @@ pub struct Orders {
     pub role: Option<String>,
     /// Tasks that must be done before this one is dispatched. Only older Tasks can be named.
     pub after: Vec<TaskId>,
+    /// What was agreed about it. A quote is refused if it is not from the talk that offers the work.
+    pub brief: Brief,
+    /// Open offers whose place it takes. One of the same talk with the same title gives way to it
+    /// without being named.
+    pub replaces: Vec<TaskId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -444,6 +458,11 @@ pub struct NewDispatch {
     pub gate: Option<ExecutionId>,
     /// The standing order it was sent under, without a word from the sovereign.
     pub standing: Option<ModeChangeId>,
+    /// The sovereign's pick that covers it, for a part of work they started.
+    pub pick: Option<PickId>,
+    /// The sovereign had said to send whatever is ready: the number of the last time they had
+    /// stopped everything when they said it ([`crate::Ledger::last_all_stop`]).
+    pub word: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -458,6 +477,38 @@ pub struct Dispatch {
     pub gate: Option<ExecutionId>,
     pub at: String,
     pub standing: Option<ModeChangeId>,
+    pub pick: Option<PickId>,
+    /// `None` also where the ledger did not keep it yet.
+    pub word: Option<i64>,
+}
+
+/// What the sovereign picked of the parts of some work (`spec/Parts.tla`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartPick {
+    pub id: PickId,
+    pub work: TaskId,
+    /// A card named the part. Otherwise the card of the work itself said that it starts what it
+    /// plans.
+    pub named: bool,
+    pub at: String,
+}
+
+/// A part of started work that nobody has decided yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub task: TaskId,
+    /// The work offered in a conversation that it is part of, however far down.
+    pub work: TaskId,
+    pub title: String,
+    /// The work was started with the promise that it starts what it plans, and that covers this
+    /// part, unless the sovereign wants to be asked first.
+    pub promised: bool,
+    /// What ended undone and starts again with it, oldest first (Dispatch.tla `AgainWith`): what
+    /// it waits for, and what was held because of that.
+    pub again: Vec<TaskId>,
+    /// It cannot be started now: it waits for this, which is being stopped, or which ended undone
+    /// and is not this work's to start again.
+    pub barred: Option<TaskId>,
 }
 
 // ── spend and budgets ───────────────────────────────────────────────────────────────────────
@@ -663,6 +714,23 @@ pub struct ActOption {
     /// It only shows something.
     #[serde(default)]
     pub look: bool,
+    /// The rule that choosing it keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeps: Option<KeptRule>,
+}
+
+/// A rule on a card, as it is written into the World once the sovereign picks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptRule {
+    /// Their whole sentence.
+    pub said: String,
+    /// The message it stands in.
+    pub said_in: MessageId,
+    /// How Theseus takes it, if the sentence alone does not say it.
+    pub means: Option<String>,
+    pub when: String,
+    /// The page of the rule it takes the place of, and how that read when the card was made.
+    pub replaces: Option<(String, String)>,
 }
 
 /// A card Theseus put in a conversation: something the bridge can do, for the sovereign to choose.

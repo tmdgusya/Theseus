@@ -2,24 +2,39 @@
 //! it came from and what it does, line by line. What comes is bright, what goes is dim: red stays
 //! for what stands in the way.
 
-use theseus_canon::{Change, DiffLine};
-use theseus_ledger::{ALTERED, Base, Inscription, Proposal, ProposalId, Ref, Verdict, revealed};
+use theseus_canon::{Change, ConceptId, DiffLine};
+use theseus_ledger::{
+    ALTERED, Base, Inscription, Origin, Proposal, ProposalAuthor, ProposalId, Ref, Verdict,
+    revealed,
+};
 
 use super::chat::{Said, bare};
 use super::*;
 use crate::app::Choice;
+use crate::header::{Fact, facts, parts};
 use crate::proposals::{Pick, change};
 use crate::reader::Entry;
 
 /// Most rows a card takes: the pane has the whole of it.
 const CARD: usize = 3;
-/// Below this width a change is not read beside the cards but on a page of its own.
-const BESIDE: u16 = 90;
 
 impl Tui {
     /// `Add “Pears”`, `Change “Be tidy”`, `Retire “Old rule”`.
     fn proposal_title(&self, p: &Proposal) -> String {
-        let known = self.bundle.read(&p.target).map(why::title);
+        // a change that is over is named by the page it was made to
+        let was = match &p.base {
+            Base::Text(text) => ConceptId::new(&p.target)
+                .ok()
+                .and_then(|id| Concept::parse(&id, text)?.title),
+            Base::Absent | Base::Unknown => None,
+        };
+        let now = || {
+            self.bundle
+                .read(&p.target)
+                .map(|c| why::title(c).to_owned())
+        };
+        let known = was.or_else(now);
+        let known = known.as_deref();
         let (verb, title) = match p.op() {
             "create" => ("Add", p.title()),
             "deprecate" => ("Retire", known),
@@ -95,13 +110,8 @@ impl Tui {
                 span("⚑ ", s.red)
             };
             let mut lines = wrap(&text, w.saturating_sub(3));
-            let most = if self.proposals.page.get() {
-                CARD - 1
-            } else {
-                CARD
-            };
-            if lines.len() > most {
-                lines.truncate(most);
+            if lines.len() > CARD {
+                lines.truncate(CARD);
                 let last = lines.pop().unwrap_or_default();
                 lines.push(fit(&format!("{last} …"), w.saturating_sub(3)));
             }
@@ -167,14 +177,13 @@ impl Tui {
                 .is_some_and(|d| d.verdict == Verdict::Rejected);
             let (glyph, text) = match &p.inscription {
                 _ if rejected => ("✓", format!("rejected · {title}")),
-                Some((Inscription::Applied { commit }, _)) => {
-                    let commit = commit.get(..10).unwrap_or(commit);
+                Some((Inscription::Applied { .. }, _)) => {
                     let but = if self.altered(&p) {
                         " · not word for word: a git hook or filter changed it"
                     } else {
                         ""
                     };
-                    ("✓", format!("in the World, commit {commit}{but} · {title}"))
+                    ("✓", format!("in the World{but} · {title}"))
                 }
                 Some((Inscription::Refused(why), _)) => {
                     ("✗", format!("not applied: {why} · {title}"))
@@ -196,7 +205,7 @@ impl Tui {
         rows
     }
 
-    /// On a narrow screen an opened proposal takes the whole view, its choices on the last row.
+    /// An opened proposal takes the whole view, its choices on the last row.
     /// Whether this one did.
     pub(super) fn proposal_page(
         &self,
@@ -205,13 +214,11 @@ impl Tui {
         sel: Option<DeckKey>,
         s: Sty,
     ) -> bool {
-        let narrow = area.width < BESIDE;
-        self.proposals.page.set(narrow);
         let open = match sel {
             Some(DeckKey::Proposal(id)) => self.proposal(id),
             _ => None,
         };
-        let Some(p) = open.filter(|p| narrow && self.proposals.read == Some(p.id)) else {
+        let Some(p) = open.filter(|p| self.proposals.read == Some(p.id)) else {
             return false;
         };
         if area.width < 4 || area.height < 2 {
@@ -288,13 +295,7 @@ impl Tui {
             let lines = wrap(text, w).into_iter();
             out.extend(lines.map(|l| Line::from(span(l, style))));
         };
-        let role = self.snap.execs.iter().find(|e| e.id == p.execution);
-        let role = role.map_or("a crew", |e| e.role.as_str());
-        say(&format!("{} · proposed by {role}", p.id), s.dim);
-        let task = self.snap.exec_task.get(&p.execution);
-        if let Some(t) = task.and_then(|t| self.snap.task(*t)) {
-            say(&format!("for {} · {}", t.title, t.id), s.dim);
-        }
+        say(&self.proposer(p), s.dim);
         if self.writing(p.id) {
             say(
                 "You approved it, and it is being written into the World. The hooks of its git may take a while.",
@@ -317,8 +318,31 @@ impl Tui {
                 s.bold,
             );
         }
-        say("why · how it came to this", s.dim);
         out
+    }
+
+    /// Who wants the change, and at which work it came up.
+    fn proposer(&self, p: &Proposal) -> String {
+        let exec = self.snap.execs.iter().find(|e| e.id == p.execution);
+        let task = self.snap.exec_task.get(&p.execution);
+        let task = task.and_then(|t| self.snap.task(*t));
+        match p.author {
+            ProposalAuthor::Human => "You asked for this".into(),
+            ProposalAuthor::Captain => "Theseus proposed this in your talk".into(),
+            ProposalAuthor::Crew if exec.is_some_and(|e| e.origin == Origin::Dream) => {
+                "Theseus thought of this while you were away".into()
+            }
+            ProposalAuthor::Crew => match task {
+                Some(t) => format!("The crew at work on “{}” proposed this", t.title),
+                None => "A crew proposed this".into(),
+            },
+        }
+    }
+
+    /// What `header` of the page a change is about says, on one line for each thing; `None`: it
+    /// cannot be told in words.
+    fn header_facts(&self, p: &Proposal, header: &str) -> Option<Vec<Fact>> {
+        facts(&self.bundle, &p.target, header)
     }
 
     fn proposal_diff(&self, p: &Proposal, w: usize, s: Sty) -> Vec<Line<'static>> {
@@ -332,67 +356,67 @@ impl Tui {
             Base::Unknown => self.bundle.markdown(&p.target).unwrap_or(""),
         };
         let after = change.after(base);
-        // what people read first, then the header the machine reads; what is approved is shown
-        // whole, and a character that cannot be seen is spelled
-        let show = |file: &str| {
-            let (said, header) = parts(file);
-            (revealed(&said), revealed(&header))
-        };
-        let (mut was, mut now) = (show(base), show(&after));
-        if was == now && base != after {
+        // what people read first, then what the header says; what is approved is told whole, and a
+        // character that cannot be seen is spelled
+        let ((said_was, head_was), (said_now, head_now)) = (parts(base), parts(&after));
+        let (mut was, mut now) = (revealed(&said_was), revealed(&said_now));
+        if was == now && head_was == head_now && base != after {
             // only in how the header is written
-            let whole = |file: &str| (revealed(file), String::new());
-            (was, now) = (whole(base), whole(&after));
+            (was, now) = (revealed(base), revealed(&after));
         }
-        let mut lines = theseus_canon::diff(&was.0, &now.0);
-        let texts = lines.len();
-        lines.extend(theseus_canon::diff(&was.1, &now.1));
-        let count = |f: fn(&DiffLine<'_>) -> bool| lines.iter().filter(|l| f(l)).count();
-        let come = count(|l| matches!(l, DiffLine::New(_)));
-        let go = count(|l| matches!(l, DiffLine::Gone(_)));
+        let texts = theseus_canon::diff(&was, &now);
         let whole = if base.is_empty() {
             " · a new file"
         } else {
             ""
         };
+        let told = self
+            .header_facts(p, &head_was)
+            .zip(self.header_facts(p, &head_now));
+        let mut usual = String::new();
+        let (raw_was, raw_now) = (revealed(&head_was), revealed(&head_now));
+        let (facts_was, facts_now);
+        let (title, about) = match told {
+            Some((was, mut now)) => {
+                if base.is_empty() {
+                    // as good as every page says it: on as few rows as it takes
+                    for f in now.iter().filter(|f| f.usual) {
+                        usual.push_str(&format!("{}. ", f.text));
+                    }
+                    now.retain(|f| !f.usual);
+                }
+                let lines = |facts: Vec<Fact>| -> String {
+                    let lines = facts.into_iter().map(|f| f.text + "\n");
+                    lines.collect()
+                };
+                (facts_was, facts_now) = (lines(was), lines(now));
+                if !base.is_empty() && facts_was == facts_now && head_was != head_now {
+                    usual = "It is written differently, and says the same. Why shows how.".into();
+                }
+                let mut differs = theseus_canon::diff(&facts_was, &facts_now);
+                differs.retain(|l| matches!(l, DiffLine::New(_) | DiffLine::Gone(_)));
+                ("About the page", differs)
+            }
+            None => (
+                "Its header, which I cannot put in words",
+                theseus_canon::diff(&raw_was, &raw_now),
+            ),
+        };
+        let (come, go) = theseus_canon::tally(&texts);
+        let (more, less) = theseus_canon::tally(&about);
+        let (come, go) = (come + more, go + less);
         let mut out = vec![Line::from(vec![
             span("What changes ", s.bold),
             span(format!("+{come} -{go}{whole}"), s.dim),
         ])];
-        for (n, line) in lines.into_iter().enumerate() {
-            if n == texts {
-                out.push(Line::default());
-                out.push(Line::from(span("Its header", s.bold)));
-                if base.is_empty() {
-                    // all of it is new: on as few rows as it takes
-                    let mut all = String::new();
-                    for line in now.1.lines().map(str::trim) {
-                        // what stands under a name goes on right behind it
-                        if !all.is_empty() {
-                            all.push_str(if all.ends_with(':') { " " } else { " · " });
-                        }
-                        all.push_str(line);
-                    }
-                    let rows = wrap(&all, w).into_iter();
-                    out.extend(rows.map(|l| Line::from(span(l, s.dim))));
-                    break;
-                }
-            }
-            let (mark, text, style) = match line {
-                DiffLine::Same(l) => ("  ", l.to_owned(), s.dim),
-                DiffLine::New(l) => ("+ ", l.to_owned(), s.base),
-                DiffLine::Gone(l) => (
-                    "- ",
-                    l.to_owned(),
-                    s.dim.add_modifier(Modifier::CROSSED_OUT),
-                ),
-                DiffLine::Skip(n) => ("  ", format!("⋯ {n} lines as they were"), s.dim),
-            };
-            for (k, part) in wrap(&text, w.saturating_sub(2)).into_iter().enumerate() {
-                let lead = if k == 0 { mark } else { "  " };
-                let lead_style = if mark == "+ " { s.bold } else { s.dim };
-                out.push(Line::from(vec![span(lead, lead_style), span(part, style)]));
-            }
+        out.extend(diff_rows(&texts, w, s));
+        if !(usual.is_empty() && about.is_empty()) {
+            out.push(Line::default());
+            out.push(Line::from(span(title, s.bold)));
+            let rows = wrap(usual.trim_end(), w).into_iter();
+            let rows = rows.filter(|r| !r.is_empty());
+            out.extend(rows.map(|l| Line::from(span(l, s.dim))));
+            out.extend(diff_rows(&about, w, s));
         }
         out
     }
@@ -429,9 +453,6 @@ impl Tui {
         }
         if !read && picked.is_none() {
             out.extend(pairs(&[("↑↓", "move")]));
-            if rows > height && !self.proposals.page.get() {
-                out.extend(pairs(&[("PgUp PgDn", "read")]));
-            }
         }
         if rejecting || picked.is_some() {
             out.extend(pairs(&[("Esc", "leave it")]));
@@ -442,57 +463,25 @@ impl Tui {
     }
 }
 
-/// A file as people read it, and its header: its title, its description and the text, then the
-/// other lines of the frontmatter.
-fn parts(file: &str) -> (String, String) {
-    let Some((front, body)) = file
-        .strip_prefix("---\n")
-        .and_then(|rest| rest.split_once("\n---\n"))
-    else {
-        return (file.to_owned(), String::new());
-    };
-    let (mut said, mut header) = (String::new(), String::new());
-    let mut told = false;
-    for line in front.lines() {
-        // a value may go on over the lines below its name
-        let goes_on = line.starts_with([' ', '\t']);
-        let value = ["title:", "description:"]
-            .iter()
-            .find_map(|name| line.strip_prefix(name));
-        if !goes_on {
-            told = value.is_some();
-        }
-        if !told {
-            header.push_str(line);
-            header.push('\n');
-            continue;
-        }
-        let words = value.unwrap_or(line).trim();
-        let bare = ['"', '\'']
-            .iter()
-            .find_map(|q| words.strip_prefix(*q)?.strip_suffix(*q));
-        let words = bare.unwrap_or(words);
-        if !matches!(words, "" | ">" | "|" | ">-" | "|-") {
-            said.push_str(words);
-            said.push('\n');
+/// Lines of a change with their marks: what comes is bright, what goes is struck out.
+fn diff_rows(lines: &[DiffLine], w: usize, s: Sty) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    for line in lines {
+        let (mark, text, style) = match line {
+            DiffLine::Same(l) => ("  ", (*l).to_owned(), s.dim),
+            DiffLine::New(l) => ("+ ", (*l).to_owned(), s.base),
+            DiffLine::Gone(l) => (
+                "- ",
+                (*l).to_owned(),
+                s.dim.add_modifier(Modifier::CROSSED_OUT),
+            ),
+            DiffLine::Skip(n) => ("  ", format!("⋯ {n} lines as they were"), s.dim),
+        };
+        for (k, part) in wrap(&text, w.saturating_sub(2)).into_iter().enumerate() {
+            let lead = if k == 0 { mark } else { "  " };
+            let lead_style = if mark == "+ " { s.bold } else { s.dim };
+            out.push(Line::from(vec![span(lead, lead_style), span(part, style)]));
         }
     }
-    if !said.is_empty() && !body.starts_with('\n') {
-        said.push('\n');
-    }
-    (said + body, header)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parts;
-
-    #[test]
-    fn a_file_reads_as_its_title_and_text_and_no_line_of_its_header_is_lost() {
-        let file = "---\ntype: Goal\ntitle: \"Tidy links\"\ndescription: >-\n  Every link\n  leads somewhere.\ntheseus:\n  horizon: epoch\n---\nWhy.\n";
-        let (said, header) = parts(file);
-        assert_eq!(said, "Tidy links\nEvery link\nleads somewhere.\n\nWhy.\n");
-        assert_eq!(header, "type: Goal\ntheseus:\n  horizon: epoch\n");
-        assert_eq!(parts("Just text\n"), ("Just text\n".into(), String::new()));
-    }
+    out
 }

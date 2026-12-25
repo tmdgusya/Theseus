@@ -10,9 +10,10 @@
 (*           exec/N and exec/N#S carry their execution's origin (gate      *)
 (*           counts as waking); petition/N is the asking execution's       *)
 (*           question until the sovereign answers, and from then on the    *)
-(*           Captain's decision ("captain"). A cite of log/N stands for    *)
-(*           what entry N cites. Every answered petition is a Source, cited *)
-(*           or not, so TraceEndsLogged sees every decision.               *)
+(*           Captain's decision ("captain"). proposal/N is the same: its   *)
+(*           author's until the sovereign decides it. A cite of log/N      *)
+(*           stands for what entry N cites. Every decision is a Source,    *)
+(*           cited or not, so TraceEndsLogged sees them all.               *)
 (*   Entry   a logbook row: its cites as Source numbers, signer "captain"  *)
 (*           or "crew" (any role), and its dream mark, watch and corrected *)
 (*           entry exactly as the ledger stored them.                      *)
@@ -108,7 +109,7 @@ TraceNext ==
   \/ /\ l = Len(Traces[t]) + 1     \* the whole trace matched
      /\ UNCHANGED <<vars, t, l>>
 
-\* CaptainLogged on a finished trace: every decision the Captain made is cited.
+\* CaptainLogged on a finished trace: every decision the Captain made is signed.
 TraceEndsLogged ==
-  l = Len(Traces[t]) + 1 => \A s \in Ids(src) : src[s] = "captain" => s \in Cited
+  l = Len(Traces[t]) + 1 => \A s \in Ids(src) : src[s] = "captain" => s \in Signed
 =============================================================================

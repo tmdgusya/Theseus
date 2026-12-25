@@ -540,6 +540,119 @@ fn a_failed_commit_restores_the_files_and_the_proposal_can_be_retried() {
     assert!(read(&root, target).ends_with("retry\n"));
 }
 
+/// A commit hook runs for minutes, and may write files itself. What somebody wrote on a page in that
+/// time is not lost when the commit fails.
+#[test]
+fn what_is_written_while_a_commit_fails_is_kept_in_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let hook = tmp.path().join(".git/hooks/pre-commit");
+    let script = format!("#!/bin/sh\necho 'My own line' >> world/{target}\nexit 1\n");
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut canon = Canon::open(&root).unwrap();
+    let before = read(&root, target);
+    let text = redraft(&root, target, "new");
+    let change = Change::Update {
+        id: id(target),
+        text: text.clone(),
+    };
+    let p = canon.propose(change, "r", Author::Crew).unwrap();
+    canon.approve(p, Approver::Captain).unwrap();
+    let e = canon.inscribe(p).unwrap_err();
+    let Error::Meanwhile { blob, .. } = &e else {
+        panic!("{e}")
+    };
+    assert!(e.to_string().contains(&format!("cat-file -p {blob}")));
+    let kept = git(tmp.path(), &["cat-file", "-p", blob]);
+    assert_eq!(kept, format!("{text}My own line\n"));
+    git(tmp.path(), &["gc", "--quiet", "--prune=now"]);
+    git(tmp.path(), &["cat-file", "-e", blob]);
+    assert_eq!(read(&root, target), before);
+    assert_eq!(git(tmp.path(), &["status", "--porcelain"]), "");
+}
+
+/// Text that is staged and that the file does not have is in no commit and on no disk.
+#[test]
+fn text_that_is_only_staged_stops_whatever_would_lose_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let (page, new) = (id(target), id("goals/new.md"));
+    let mut canon = Canon::open(&root).unwrap();
+    for (page, rel) in [(&page, target), (&new, "goals/new.md")] {
+        for left in [Some("later"), None] {
+            write(&root, rel, "staged");
+            git(&root, &["add", "--", rel]);
+            match left {
+                Some(text) => write(&root, rel, text),
+                None => fs::remove_file(root.join(rel)).unwrap(),
+            }
+            assert!(matches!(canon.keep_found(page), Err(Error::Staged(_))));
+            assert!(matches!(canon.put_back(page), Err(Error::Staged(_))));
+            assert_eq!(git(&root, &["show", &format!(":./{rel}")]), "staged");
+        }
+    }
+}
+
+/// Git says nothing of a file it was told to take for unchanged, or of a new one it was told not to
+/// name. What stands there is somebody's text all the same.
+#[test]
+fn text_that_git_status_hides_is_kept_and_never_written_over() {
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    for (rel, hides) in [
+        (target, &["update-index", "--assume-unchanged", target][..]),
+        (target, &["update-index", "--skip-worktree", target]),
+        (
+            "goals/new.md",
+            &["config", "status.showUntrackedFiles", "no"],
+        ),
+    ] {
+        for staged in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = world_repo(tmp.path());
+            let page = id(rel);
+            let text = read(&root, target).replacen("title: ", "title: My ", 1);
+            if staged {
+                write(&root, rel, "staged");
+                git(&root, &["add", "--", rel]);
+            }
+            git(&root, hides);
+            write(&root, rel, &text);
+            let mut canon = Canon::open(&root).unwrap();
+            assert!(matches!(canon.require_clean(&page), Err(Error::Dirty(_))));
+            let put = canon.put_right(&page, &text, "2026-12-24T00:00:00Z", "proposal/1", None);
+            assert!(matches!(put, Err(Error::Dirty(_))), "{hides:?}: {put:?}");
+            assert_eq!(read(&root, rel), text);
+            if staged {
+                assert!(matches!(canon.keep_found(&page), Err(Error::Staged(_))));
+                assert_eq!(git(&root, &["show", &format!(":./{rel}")]), "staged");
+                continue;
+            }
+            let found = canon.keep_found(&page).unwrap().expect("a commit has it");
+            assert_eq!(canon.committed(&found, &page).unwrap(), text);
+            canon.require_clean(&page).unwrap();
+            assert_eq!(canon.keep_found(&page).unwrap(), None);
+        }
+    }
+}
+
+/// A file that git writes to disk otherwise than it keeps it is no text of somebody's.
+#[test]
+fn line_ends_that_git_makes_are_not_taken_for_new_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    git(&root, &["config", "core.autocrlf", "true"]);
+    fs::remove_file(root.join(target)).unwrap();
+    git(&root, &["checkout", "--", target]);
+    assert!(read(&root, target).contains("\r\n"));
+    let mut canon = Canon::open(&root).unwrap();
+    canon.require_clean(&id(target)).unwrap();
+    assert_eq!(canon.keep_found(&id(target)).unwrap(), None);
+}
+
 /// What a user's repository does at a commit can neither hold Theseus for ever nor reach its
 /// screen. Whatever goes wrong, nothing is half done, no lock is left, and it can be tried again.
 #[test]

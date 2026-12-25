@@ -7,16 +7,19 @@ use std::collections::BTreeSet;
 
 use rusqlite::Connection;
 use serde_json::Value;
-use theseus_canon::{Bundle, Concept, ThreadEnd};
+use theseus_canon::{ALL_WORK, Bundle, Concept, ThreadEnd};
 use theseus_genesis::UNDECIDED;
 use theseus_ledger::{
-    Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId, Seq,
-    Spend, SpendOf, Verdict,
+    Base, Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId,
+    Seq, Spend, SpendOf, Verdict, revealed,
 };
+
+use theseus_genesis::Rules;
 
 use crate::acts;
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
 use crate::when::{clock, moment};
+use crate::worlds::{Past, Stood, Worlds, since};
 use crate::{story, talk};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,10 +54,11 @@ pub struct Line {
 
 /// The chain for one citation: its story, when it has one, then the records. Without a ledger
 /// connection only the citation itself is known.
-pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Line> {
+pub(crate) fn chain(conn: Option<&Connection>, worlds: Worlds<'_>, cite: &Cite) -> Vec<Line> {
     let mut w = Why {
         conn,
-        bundle,
+        bundle: worlds.now,
+        worlds: Some(worlds),
         seen: BTreeSet::new(),
         out: Vec::new(),
     };
@@ -66,7 +70,7 @@ pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Lin
             format!("{cite} — the records cannot be read"),
         ),
         Some(conn) => {
-            for (glyph, text) in story::story(conn, bundle, cite) {
+            for (glyph, text) in story::story(conn, worlds, cite) {
                 w.push(0, Mark::Told(glyph), "", text);
             }
             if !w.out.is_empty() {
@@ -78,14 +82,21 @@ pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Lin
     w.out
 }
 
-/// The Canon alone: the path from concept `id` up to the Vision, or where it breaks.
-pub fn concept(bundle: &Bundle, id: &str) -> Vec<Line> {
+/// The Canon alone: the path from concept `id` up to the Vision, or where it breaks. A rule says
+/// first what they said when they picked it, by the ledger.
+pub fn concept(bundle: &Bundle, rules: &Rules, id: &str) -> Vec<Line> {
     let mut w = Why {
         conn: None,
         bundle,
+        worlds: None,
         seen: BTreeSet::new(),
         out: Vec::new(),
     };
+    if let Some(way) = rules.get(id).map(|rule| &rule.way) {
+        let from = way.said_in.as_ref();
+        let from = from.map_or_else(String::new, |m| format!(" · {m}"));
+        w.push(0, Mark::Field, "you said", format!("“{}”{from}", way.said));
+    }
     w.thread(id, None, 0);
     w.out
 }
@@ -95,7 +106,15 @@ pub fn kind(c: &Concept) -> String {
     if c.is_vision() {
         return "Vision".into();
     }
-    c.ty.clone().unwrap_or_else(|| "concept".into())
+    called_type(c.ty.as_deref().unwrap_or("concept")).to_owned()
+}
+
+/// A type as people call it: what holds from now on has no name but "Always".
+pub fn called_type(ty: &str) -> &str {
+    match ty {
+        "Way" => "Always",
+        other => other,
+    }
 }
 
 /// Where a goal stands, when it is not simply under way.
@@ -130,6 +149,8 @@ pub(crate) fn called(bundle: &Bundle, c: &Concept) -> String {
 struct Why<'a> {
     conn: Option<&'a Connection>,
     bundle: &'a Bundle,
+    /// The World as it was, for what is told of the past.
+    worlds: Option<Worlds<'a>>,
     /// Records already unfolded, so a shared ancestor appears once.
     seen: BTreeSet<String>,
     out: Vec<Line>,
@@ -168,6 +189,7 @@ impl Why<'_> {
 
     fn reference(&mut self, r: Ref, depth: u16) {
         match r {
+            Ref::Task(id) => self.cite(&Cite::Task(id), depth),
             Ref::Exec(id) => self.execution(id, None, depth),
             Ref::Call(id, seq) => self.execution(id, Some(seq), depth),
             Ref::Petition(id) => {
@@ -272,6 +294,7 @@ impl Why<'_> {
         let head = format!("{} · {} {} · {stands}", p.id, p.op(), p.target);
         self.push(depth, Mark::Head, "", head);
         self.push(depth, Mark::Field, "because", p.rationale.clone());
+        self.header(p, depth);
         if let Some(d) = &p.decision {
             let by = match d.by {
                 Decider::Human => "you",
@@ -292,6 +315,30 @@ impl Why<'_> {
                 self.push(depth, Mark::Field, "stopped", why.clone());
             }
             _ => {}
+        }
+    }
+
+    /// The header of the page as the change writes it, word for word, and as it was if it differs:
+    /// where it is approved it is told in words.
+    fn header(&mut self, p: &Proposal, depth: u16) {
+        let Some(change) = crate::proposals::change(p) else {
+            return;
+        };
+        let base = match &p.base {
+            Base::Text(text) => text.as_str(),
+            Base::Absent | Base::Unknown => "",
+        };
+        let was = crate::header::parts(base).1;
+        let will = crate::header::parts(&change.after(base)).1;
+        let mut show = |label: &str, header: &str| {
+            for (n, line) in header.lines().enumerate() {
+                let label = if n == 0 { label } else { " " };
+                self.push(depth, Mark::Field, label, revealed(line));
+            }
+        };
+        show("header", &will);
+        if !was.is_empty() && was != will {
+            show("before", &was);
         }
     }
 
@@ -465,11 +512,52 @@ impl Why<'_> {
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
             self.origin(conn, t, depth);
+            if let Some(role) = talk::role(conn, t.id) {
+                self.push(depth, Mark::Field, "role", role);
+            }
+            let held = theseus_ledger::held_to(conn, t.id).unwrap_or_default();
+            if let Some(held) = held {
+                for rule in &held.rules {
+                    self.push(depth, Mark::Field, "held to", rule.reason(ALL_WORK));
+                }
+                if let Some(commit) = &held.commit {
+                    let commit = commit.get(..10).unwrap_or(commit);
+                    self.push(
+                        depth,
+                        Mark::Field,
+                        "world",
+                        format!("as of commit {commit}"),
+                    );
+                }
+            }
             if let Some(said) = talk::by_order(conn, t.id) {
                 self.push(depth, Mark::Field, "order", said);
             }
+            if let Some(said) = talk::by_pick(conn, t.id) {
+                self.push(depth, Mark::Field, "started", said);
+            }
         }
-        self.thread(&t.serves, Some("serves"), depth);
+        let stood = self.worlds.map(|worlds| worlds.of(self.conn, t.id));
+        match stood {
+            Some(Stood::Then(Past::World(then))) => {
+                self.thread_in(&then, &t.serves, Some("serves"), depth);
+                let title = then.read(&t.serves).map(title);
+                let since = title.and_then(|title| since(self.bundle, &t.serves, title));
+                if let Some(since) = since {
+                    self.push(depth, Mark::Field, "since", since);
+                }
+            }
+            Some(Stood::Then(Past::Reading)) => {
+                let text = format!("serves {}", t.serves);
+                self.push(depth, Mark::Hop, "", text);
+            }
+            Some(Stood::Then(Past::Lost)) => {
+                self.thread(&t.serves, Some("serves"), depth);
+                let by = "by today's names: git no longer has that commit";
+                self.push(depth, Mark::Field, "names", by);
+            }
+            Some(Stood::Now) | None => self.thread(&t.serves, Some("serves"), depth),
+        }
     }
 
     /// Where a Task came from, by its records: the message, the call that offered it, and what
@@ -483,6 +571,19 @@ impl Why<'_> {
                 self.push(depth, Mark::Field, "asked", said);
             }
             self.push(depth, Mark::Field, "offered", format!("{exec}#{seq}{by}"));
+        }
+        let agreed = theseus_ledger::agreed(conn, t.id).unwrap_or_default();
+        for q in agreed.brief.said {
+            self.push(
+                depth,
+                Mark::Field,
+                "you said",
+                format!("“{}” · {}", q.words, q.message),
+            );
+        }
+        let added = agreed.brief.added.into_iter().map(|l| ("added", l));
+        for (label, line) in added.chain(agreed.planned.into_iter().map(|l| ("planned", l))) {
+            self.push(depth, Mark::Field, label, line);
         }
         for d in story::decisions(conn, t.id) {
             let label = if d.started { "started" } else { "not yet" };
@@ -523,8 +624,14 @@ impl Why<'_> {
     /// The Canon path from `start` to the Vision, or exactly where it fails to get there. With
     /// `rel`, `start` itself is the first knot, reached by `rel`.
     fn thread(&mut self, start: &str, rel: Option<&'static str>, depth: u16) {
-        let bundle = self.bundle;
+        self.thread_in(self.bundle, start, rel, depth);
+    }
+
+    fn thread_in(&mut self, bundle: &Bundle, start: &str, rel: Option<&'static str>, depth: u16) {
         let Some(first) = bundle.read(start) else {
+            if crate::model::before_a_world(bundle, start) {
+                return self.push(depth, Mark::Hop, "", "there is no goal yet");
+            }
             return self.push(
                 depth,
                 Mark::Broken,

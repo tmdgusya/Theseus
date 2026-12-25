@@ -177,6 +177,12 @@ impl Connector {
         }
     }
 
+    /// `text` of the user's file as a catalog; a mistake is named with the file and the line.
+    fn load(&self, text: &str) -> Result<Catalog, String> {
+        let file = self.file.as_deref().unwrap_or(Path::new("models.toml"));
+        Catalog::load_from(&file.display().to_string(), text).map_err(theseus_crew::flaw)
+    }
+
     pub fn catalog(&self) -> Result<Arc<Catalog>, String> {
         let text = self.text()?;
         let mut built = lock(&self.built);
@@ -185,7 +191,7 @@ impl Connector {
         {
             return Ok(catalog.clone());
         }
-        let catalog = Arc::new(Catalog::load(&text).map_err(|e| e.to_string())?);
+        let catalog = Arc::new(self.load(&text)?);
         *built = Some((text, catalog.clone()));
         Ok(catalog)
     }
@@ -267,7 +273,7 @@ impl Connector {
             .as_deref()
             .ok_or_else(|| catalog("no home directory: pass --catalog <file>".into()))?;
         let text = self.text().map_err(catalog)?;
-        let known = Catalog::load(&text).map_err(|e| catalog(e.to_string()))?;
+        let known = self.load(&text).map_err(catalog)?;
         let [deep, fast] = ALIASES;
         let mut set = vec![alias.to_owned()];
         if alias == deep && !ALIASES.iter().any(|a| known.aliases().contains_key(*a)) {
@@ -275,7 +281,7 @@ impl Connector {
         }
         let new = name_model(&text, &set, model).map_err(catalog)?;
         // Never leave a catalog behind that does not load.
-        Catalog::load(&new).map_err(|e| catalog(e.to_string()))?;
+        self.load(&new).map_err(catalog)?;
         replace(file, &new).map_err(|e| catalog(format!("{}: {e}", file.display())))?;
         Ok(set)
     }
@@ -474,11 +480,19 @@ mod tests {
         }
         assert!(!dir.path().join("models.toml").exists());
         // A file that does not load is not written over.
-        std::fs::write(dir.path().join("models.toml"), "[aliases\n").unwrap();
-        let c = connector(dir.path(), KEYED);
-        assert!(c.set_alias("deep", OPUS).is_err());
-        let left = std::fs::read_to_string(dir.path().join("models.toml")).unwrap();
-        assert_eq!(left, "[aliases\n");
+        let file = dir.path().join("models.toml");
+        for (bad, line) in [
+            ("[aliases\n", 1),
+            ("[aliases]\ndeep = [\"fake/voice\"]\n", 2),
+            ("[aliases]\ndeep = \"fake/voice\"\n", 2),
+        ] {
+            std::fs::write(&file, bad).unwrap();
+            let c = connector(dir.path(), KEYED);
+            let why = c.set_alias("deep", OPUS).unwrap_err().to_string();
+            let place = format!("{}, line {line}, column ", file.display());
+            assert!(why.starts_with(&place), "{why}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+        }
     }
 
     #[test]

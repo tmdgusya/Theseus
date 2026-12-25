@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
 use crate::{
-    Decider, Error, ExecutionId, Ledger, ProposalAuthor, ProposalId, Result, Seq, Verdict,
+    Decider, Error, ExecutionId, Ledger, ProposalAuthor, ProposalId, Ref, Result, Seq, Verdict,
 };
 
 /// What the logbook line of a change says, besides where it is, when its commit does not hold the
@@ -82,6 +82,37 @@ pub struct Proposal {
     pub inscription: Option<(Inscription, String)>,
 }
 
+/// The `title:` in the frontmatter of a page.
+fn title_in(page: &str) -> Option<&str> {
+    let title = page
+        .lines()
+        .skip(1)
+        .take_while(|l| l.trim_end() != "---")
+        .find_map(|l| l.strip_prefix("title:"))?;
+    Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
+}
+
+/// The page every proposal is about, and its title at that time: as the change writes it, or as the
+/// page had it when the change writes none.
+pub fn titles(conn: &Connection) -> Result<BTreeMap<ProposalId, (String, Option<String>)>> {
+    if !has_table(conn, "proposals")? {
+        return Ok(BTreeMap::new());
+    }
+    // a title stands at the head of a page: the rest of a long one is not read
+    let text = match has_table(conn, "inscriptions")? {
+        true => "coalesce(change ->> '$.text', base ->> '$')",
+        false => "change ->> '$.text'", // from before the page of then was kept
+    };
+    let sql = format!("SELECT id, target, substr({text}, 1, 4000) FROM proposals");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| {
+        let text: Option<String> = r.get(2)?;
+        let title = text.as_deref().and_then(title_in).map(str::to_owned);
+        Ok((ProposalId(r.get(0)?), (r.get(1)?, title)))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 impl Proposal {
     /// `create`, `update` or `deprecate`.
     pub fn op(&self) -> &str {
@@ -90,16 +121,10 @@ impl Proposal {
 
     /// The `title:` in the frontmatter of the text it would write.
     pub fn title(&self) -> Option<&str> {
-        let title = self.change["text"]
-            .as_str()?
-            .lines()
-            .skip(1)
-            .take_while(|l| l.trim_end() != "---")
-            .find_map(|l| l.strip_prefix("title:"))?;
-        Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
+        title_in(self.change["text"].as_str()?)
     }
 
-    fn approved(&self) -> bool {
+    pub fn approved(&self) -> bool {
         self.decision
             .as_ref()
             .is_some_and(|d| d.verdict == Verdict::Approved)
@@ -134,6 +159,51 @@ impl Proposal {
             _ => Some(&decision.at),
         }
     }
+}
+
+/// A page as the sovereign last decided it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decided {
+    pub proposal: ProposalId,
+    pub page: String,
+    pub change: Value,
+    /// When they approved it.
+    pub at: String,
+}
+
+/// The last change to each page that the sovereign decided, the newest first. A change that was not
+/// theirs to decide does not count, whatever it did to the page.
+pub fn decided(conn: &Connection) -> Result<Vec<Decided>> {
+    if !has_table(conn, "inscriptions")? {
+        return Ok(Vec::new());
+    }
+    // in the order they were begun, each with the pen: a crash may delay when the end of one is told
+    let mut stmt = conn.prepare(
+        "WITH known AS (
+           SELECT p.id, p.target, p.change, d.at, max(b.id) AS place
+           FROM proposals p JOIN proposal_decisions d ON d.proposal = p.id
+           JOIN inscriptions b ON b.proposal = p.id AND b.state = 'begun'
+           WHERE d.decided_by = 'human'
+             AND EXISTS (SELECT 1 FROM inscriptions WHERE proposal = p.id AND state = 'applied')
+           GROUP BY p.id)
+         SELECT id, target, change, at FROM known k
+         WHERE place = (SELECT max(place) FROM known WHERE target = k.target)
+         ORDER BY place DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let row = (r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?);
+        Ok(row)
+    })?;
+    rows.map(|r| {
+        let (id, page, change, at) = r?;
+        Ok(Decided {
+            proposal: ProposalId(id),
+            page,
+            change: serde_json::from_str(&change)?,
+            at,
+        })
+    })
+    .collect()
 }
 
 const COLUMNS: &str =
@@ -261,6 +331,11 @@ impl Ledger {
         Ok(ProposalId(id))
     }
 
+    /// [`decided`].
+    pub fn decided(&self) -> Result<Vec<Decided>> {
+        decided(&self.conn)
+    }
+
     /// Every proposal, oldest first.
     pub fn proposals(&self) -> Result<Vec<Proposal>> {
         read(&self.conn, None, false)
@@ -270,7 +345,8 @@ impl Ledger {
         proposal(&self.conn, id)?.ok_or_else(|| Error::Invalid(format!("no {id}")))
     }
 
-    /// Records the decision on an open proposal: Canon.tla `Approve` or `Reject`. It is final.
+    /// Records the decision on an open proposal: Canon.tla `Approve` or `Reject`. It is final, and
+    /// the sovereign's own goes into the logbook with it.
     pub fn decide_proposal(
         &self,
         id: ProposalId,
@@ -287,6 +363,15 @@ impl Ledger {
             "INSERT INTO proposal_decisions (proposal, verdict, decided_by, reason) VALUES (?1, ?2, ?3, ?4)",
             params![id.0, verdict.as_str(), by.as_str(), reason],
         )?;
+        if by == Decider::Human {
+            let why = reason.map(|r| format!(": {r}")).unwrap_or_default();
+            let text = format!(
+                "Captain's decision on {id} (to {} {}): {verdict}{why}",
+                p.op(),
+                p.target
+            );
+            self.log_captain(&tx, Ref::Proposal(id), &text)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -315,13 +400,12 @@ impl Ledger {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
 
-    /// When the logbook last heard of `id` from a line `role` signed, if it has.
-    pub fn told_of(&self, id: ProposalId, role: &str) -> Result<Option<String>> {
+    /// When the logbook last heard of `id` from a line `signer` signed, if it has.
+    pub fn told_of(&self, id: ProposalId, signer: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row(
-            "SELECT max(l.at) FROM logbook l
-             JOIN executions e ON e.id = l.execution_id
-             WHERE e.role = ?2 AND EXISTS (SELECT 1 FROM json_each(l.cites) WHERE value = ?1)",
-            params![id.to_string(), role],
+            "SELECT max(at) FROM logbook
+             WHERE signer = ?2 AND EXISTS (SELECT 1 FROM json_each(cites) WHERE value = ?1)",
+            params![id.to_string(), signer],
             |r| r.get(0),
         )?)
     }

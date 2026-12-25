@@ -48,7 +48,8 @@ impl Tui {
     pub(super) fn act(&self, out: &mut Vec<Said>, a: &Act, newest: bool, w: usize, s: Sty) {
         let dim = |text: &str| Said::new(span("│", s.dim), span(fit(text, w), s.dim));
         let note = |out: &mut Vec<Said>, text: &str, style: Style| {
-            for row in wrap(text, w) {
+            // a bare row would end the card
+            for row in wrap(text, w).into_iter().filter(|row| !row.is_empty()) {
                 out.push(Said::new(span("│", s.dim), span(row, style)));
             }
         };
@@ -77,10 +78,7 @@ impl Tui {
                         if let Some(why) = moot(0) {
                             return gone(out, &title, why);
                         }
-                        let known: Vec<String> = Some(only.note.clone())
-                            .filter(|note| !note.is_empty())
-                            .into_iter()
-                            .collect();
+                        let known: Vec<String> = only.note.lines().map(str::to_owned).collect();
                         let row = [
                             (Choice::Do(a.id, 0), only.button.clone()),
                             (Choice::NotNow(a.id), "Not now".to_owned()),
@@ -94,9 +92,17 @@ impl Tui {
                                 out.push(dim(&format!("{} · {why}", o.button)));
                                 continue;
                             }
-                            let row = [(Choice::Do(a.id, n), o.button.as_str())];
-                            out.push(self.choice_row(&row, s));
-                            let known = format!("{}. {}", o.says, o.note);
+                            // two buttons with one word on them say nothing: these say what they do
+                            let twin = several.iter().filter(|x| x.button == o.button).count() > 1;
+                            let (button, known) = match twin {
+                                true => (o.says.as_str(), o.note.clone()),
+                                false => (o.button.as_str(), format!("{}. {}", o.says, o.note)),
+                            };
+                            out.extend(self.choice_rows(
+                                &[(Choice::Do(a.id, n), button.to_owned())],
+                                w,
+                                s,
+                            ));
                             note(out, known.trim_end(), s.dim);
                         }
                         out.push(self.choice_row(&[(Choice::NotNow(a.id), "Not now")], s));
@@ -133,10 +139,7 @@ impl Tui {
                 for row in rows {
                     out.push(Said::new(span("│", s.dim), span(row, style)));
                 }
-                let why = format!(" · /why {}", a.id);
-                if let Some(last) = out.last_mut() {
-                    last.append(span(why, s.dim), w);
-                }
+                out.push(self.choice_row(&[(Choice::WhyCard(a.id), "Why")], s));
             }
         }
     }

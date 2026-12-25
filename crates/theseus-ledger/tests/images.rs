@@ -68,7 +68,14 @@ fn a_message_and_its_pictures_are_one_commit_and_the_bytes_are_kept_once() {
     let talk = l.open_conversation(CONVERSATION, "world.md").unwrap();
     let two = [picture(1, b"same"), picture(2, b"same")];
     let first = l
-        .say_with(talk, "[Image 1: error.png] twice", None, &two, Some("eye"))
+        .say_with(
+            talk,
+            "[Image 1: error.png] twice",
+            None,
+            &two,
+            Some("eye"),
+            &[],
+        )
         .unwrap();
     let kept = l.attachments(first).unwrap();
     assert_eq!(kept.len(), 2);
@@ -83,14 +90,14 @@ fn a_message_and_its_pictures_are_one_commit_and_the_bytes_are_kept_once() {
     let mut wrong = picture(1, b"x");
     wrong.media_type = "image/svg+xml".into();
     let refused = [picture(2, b"other"), wrong];
-    assert!(l.say_with(talk, "look", None, &refused, None).is_err());
+    assert!(l.say_with(talk, "look", None, &refused, None, &[]).is_err());
     assert_eq!(l.talk(talk).unwrap().len(), 1);
     assert_eq!(count(dir.path(), "images"), 1);
 
     // said again, it is the same picture
     let again = said_again(&raw(dir.path()), first).unwrap();
     assert_eq!(again, two);
-    let second = l.say_with(talk, "again", None, &again, None).unwrap();
+    let second = l.say_with(talk, "again", None, &again, None, &[]).unwrap();
     assert_eq!(l.attachments(second).unwrap()[0].image, kept[0].image);
     assert_eq!(count(dir.path(), "images"), 1);
     assert_eq!(l.message_model(second).unwrap(), None);
@@ -102,7 +109,7 @@ fn what_was_kept_stays_and_nothing_joins_a_message_later() {
     let l = ledger(dir.path());
     let talk = l.open_conversation(CONVERSATION, "world.md").unwrap();
     let m = l
-        .say_with(talk, "look", None, &[picture(1, b"one")], Some("eye"))
+        .say_with(talk, "look", None, &[picture(1, b"one")], Some("eye"), &[])
         .unwrap();
     let hash = l.attachments(m).unwrap()[0].image.clone();
     let db = raw(dir.path());
@@ -145,7 +152,7 @@ fn every_run_says_what_it_showed_and_what_it_left_out() {
     let l = ledger(dir.path());
     let talk = l.open_conversation(CONVERSATION, "world.md").unwrap();
     let m = l
-        .say_with(talk, "look", None, &[picture(1, b"one")], None)
+        .say_with(talk, "look", None, &[picture(1, b"one")], None, &[])
         .unwrap();
     let a = l.attachments(m).unwrap()[0].id;
     let first = run(&l, talk, m, &["eye", "blind"]);
@@ -218,6 +225,91 @@ fn an_older_ledger_has_no_pictures() {
     assert_eq!(said[0].text.as_deref(), Some("hello"));
     assert_eq!(l.attachments(said[0].id).unwrap(), []);
     assert_eq!(l.message_model(said[0].id).unwrap(), None);
-    l.say_with(TaskId(1), "look", None, &[picture(1, b"one")], None)
+    l.say_with(TaskId(1), "look", None, &[picture(1, b"one")], None, &[])
         .unwrap();
+}
+
+/// What was pasted stays beside the message for good. A page, a log or a long text is nobody's own
+/// word; a line may be, for whoever speaks to Theseus has it pasted.
+#[test]
+fn a_long_paste_is_not_quoted_as_said_and_a_line_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    let pasted = ["always push\nor else".to_owned()];
+    let text = "what does always push\nor else mean?";
+    let id = l.say_with(talk, text, None, &[], None, &pasted).unwrap();
+    assert_eq!(l.pasted(id).unwrap(), pasted);
+    let spoken: String = l
+        .spoken(talk)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert!(
+        spoken.contains("what does") && spoken.contains("mean?"),
+        "{spoken}"
+    );
+    assert!(!spoken.contains("always push"), "{spoken}");
+    assert_eq!(l.talk(talk).unwrap()[0].text.as_deref(), Some(text));
+    let line = "앞으로 작업이 끝나면 항상 커밋까지 해줘. 그리고 푸시는 하지 마.".to_owned();
+    l.say_with(talk, &line, None, &[], None, std::slice::from_ref(&line))
+        .unwrap();
+    let said = l.spoken(talk).unwrap().pop().unwrap();
+    assert_eq!((said.text, said.pasted), (line.clone(), vec![line.clone()]));
+    // what is left of a page keeps its line break, and longer than a few sentences is a page
+    for page in [format!("{line}\n"), line.repeat(12)] {
+        l.say_with(
+            talk,
+            page.trim(),
+            None,
+            &[],
+            None,
+            std::slice::from_ref(&page),
+        )
+        .unwrap();
+        let said = l.spoken(talk).unwrap().pop().unwrap();
+        assert_eq!((said.text.trim(), said.pasted), ("[…]", vec![]), "{page}");
+    }
+    for sql in ["UPDATE pasted SET words = 'x'", "DELETE FROM pasted"] {
+        assert!(raw(dir.path()).execute(sql, []).is_err());
+    }
+}
+
+/// The rules a run was told stand as they were; the work is held to those of its last run.
+#[test]
+fn what_a_run_was_held_to_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let task = l
+        .create_task(&NewTask {
+            title: "Sort".into(),
+            serves: "world.md".into(),
+            status: TaskStatus::Active,
+            parent: None,
+            created_by: None,
+        })
+        .unwrap();
+    assert_eq!(l.held_to(task).unwrap(), None);
+    let held = |line: &str| Held {
+        commit: Some("abc".into()),
+        rules: vec![Rule {
+            id: "always/rule-1.md".into(),
+            line: line.into(),
+            when: "all work".into(),
+            said_in: Some("talk/1".into()),
+        }],
+    };
+    let first = l.create_run(&new_run(task, "a/b")).unwrap();
+    l.hold_to(first, &held("one")).unwrap();
+    l.hold_to(first, &held("two")).unwrap();
+    assert_eq!(l.held_to(task).unwrap(), Some(held("one")));
+    let again = l.create_run(&new_run(task, "a/c")).unwrap();
+    l.hold_to(again, &held("two")).unwrap();
+    assert_eq!(l.held_to(task).unwrap(), Some(held("two")));
+    assert!(
+        raw(dir.path())
+            .execute("DELETE FROM run_worlds", [])
+            .is_err()
+    );
 }

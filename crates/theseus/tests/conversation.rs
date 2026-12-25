@@ -30,8 +30,8 @@ fn fixture() -> tempfile::TempDir {
     );
     write(d, "world/crew/theseus.md", &role("voice.json", ""));
     write(d, "world/crew/scout.md", &role("scout.json", ""));
-    let offer =
-        "const t = await thread.propose({ title: 'Count the pears', role: 'scout' });\nreturn t;";
+    let offer = "const brief = { said: ['how many PEARS'], added: ['Count the red ones too.'] };
+        const t = await thread.propose({ title: 'Count the pears', role: 'scout', brief });\nreturn t;";
     write(
         d,
         "mocks/voice.json",
@@ -82,7 +82,7 @@ fn a_question_an_offer_the_work_and_a_word_of_thanks() {
     let said = ok(d, &["say", "How many pears?"]);
     assert_eq!(
         said,
-        "I will look.\n\nA scout can count them.\n\n◇ task/2 \"Count the pears\"\n  start it with: theseus start task/2\n"
+        "I will look.\n\nA scout can count them.\n\n◇ task/2 \"Count the pears\"\n  you said: “How many pears?”\n  I add: Count the red ones too.\n  start it with: theseus start task/2\n"
     );
     ok(d, &["dispatch", "--autonomy", "L2"]);
     ok(d, &["resume"]);
@@ -96,11 +96,54 @@ fn a_question_an_offer_the_work_and_a_word_of_thanks() {
     assert!(done.contains("four pears"), "{done}");
     let why = ok(d, &["why", "exec/2"]);
     assert!(why.contains("answers  talk/1 \"How many pears?\""), "{why}");
+    let why = ok(d, &["why", "task/2"]);
+    for part in ["task/2", "started", "run/", "exec/", "◀ part of task/1"] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    let none = theseus(d, &["why", "task/99"], None);
+    let said = String::from_utf8_lossy(&none.stderr).into_owned();
+    assert!(
+        !none.status.success() && said.contains("task/99 does not exist"),
+        "{said}"
+    );
     assert!(!theseus(d, &["start", "2"], None).status.success());
     assert_eq!(ok(d, &["say", "thanks"]), "You are welcome.\n");
     let kinds: Vec<TalkKind> = l.talk(TaskId(1)).unwrap().iter().map(|t| t.kind).collect();
     use TalkKind::{Ended, Said, Started};
     assert_eq!(kinds, [Said, Started, Ended, Said]);
+}
+
+#[test]
+fn the_talk_hears_which_files_the_work_changed() {
+    let dir = fixture();
+    let d = dir.path();
+    let grant = "    fallback: []\n    grant: all\n";
+    let scout = role("scout.json", "").replace("    fallback: []\n", grant);
+    assert!(scout.contains(grant), "{scout}");
+    write(d, "world/crew/scout.md", &scout);
+    let work = "await fs.write('pears.md', 'four\\n');
+        await sh('echo x > made.txt');
+        report({ status: 'done', summary: 'four pears' });";
+    write(
+        d,
+        "mocks/scout.json",
+        &json!([{ "run": [work] }]).to_string(),
+    );
+    ok(d, &["say", "How many pears?"]);
+    ok(d, &["start", "task/2"]);
+    ok(d, &["say", "thanks"]);
+    let l = ledger(d);
+    let last = l.runs_of(TaskId(1)).unwrap().pop().unwrap();
+    let heard = serde_json::to_string(&l.session(last.id).unwrap()[0].body).unwrap();
+    assert!(
+        heard.contains("; files it wrote: pears.md (+1 -0)"),
+        "{heard}"
+    );
+    // `--events` writes beside it; the ledger's own files are not told
+    assert!(
+        heard.contains("by whom nobody saw: events.jsonl, made.txt\\n"),
+        "{heard}"
+    );
 }
 
 /// Killed after any event of the answer, or of the work, the ledger goes on where it stood: one
@@ -144,10 +187,20 @@ fn a_crash_anywhere_loses_nothing_and_repeats_nothing() {
                     assert_eq!(offers[0].status, TaskStatus::Done, "{at}");
                     let answer = theseus_crew::talk::answer(&l, &talk[0]).unwrap();
                     assert_eq!(answer, "I will look.\n\nA scout can count them.", "{at}");
+                    assert_agreed_is_told(&l, TaskId(2), &at);
                 }
             });
         }
     });
+}
+
+/// Briefing.tla `AgreedIsTold`, read from what the crew's model was sent.
+fn assert_agreed_is_told(l: &Ledger, task: TaskId, at: &str) {
+    let run = l.runs_of(task).unwrap().remove(0);
+    let first = l.session(run.id).unwrap()[0].body.to_string();
+    for line in [r#"- \"How many pears?\""#, "- Count the red ones too."] {
+        assert_eq!(first.matches(line).count(), 1, "{at}: {first}");
+    }
 }
 
 #[test]

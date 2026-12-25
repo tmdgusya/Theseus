@@ -102,6 +102,37 @@ fn philosophy_needs_the_sovereign_and_nobody_approves_their_own() {
     approve(own, Decider::Captain).unwrap();
 }
 
+/// Logbook.tla `CaptainLogged`: a decision is in the logbook with its row, signed by the captain. The
+/// signature covers what the sovereign decided and nothing else.
+#[test]
+fn the_sovereigns_decision_is_signed_and_nothing_else_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let crews = propose(&l, 1, "update", ProposalAuthor::Crew, false);
+    let own = propose(&l, 2, "create", ProposalAuthor::Human, false);
+    let open = propose(&l, 3, "update", ProposalAuthor::Crew, false);
+    l.decide_proposal(crews, Verdict::Rejected, Decider::Human, Some("too long"))
+        .unwrap();
+    l.decide_proposal(own, Verdict::Approved, Decider::Captain, None)
+        .unwrap();
+    let book = l.logbook(None).unwrap();
+    assert_eq!(book.len(), 1, "{book:?}");
+    assert_eq!((book[0].signer.as_str(), book[0].dream), (CAPTAIN, false));
+    assert_eq!(book[0].cites, [Ref::Proposal(crews)]);
+    assert!(book[0].text.ends_with("rejected: too long"), "{book:?}");
+    let forge = |cites: String| {
+        raw(dir.path()).execute(
+            "INSERT INTO logbook (watch, kind, text, cites, signer, dream)
+             VALUES ('day', 'decision', 'x', ?1, 'captain', 0)",
+            [format!("[\"{cites}\"]")],
+        )
+    };
+    for not_theirs in [own.to_string(), open.to_string(), "exec/1".into()] {
+        assert!(forge(not_theirs.clone()).is_err(), "{not_theirs}");
+    }
+    forge(crews.to_string()).unwrap();
+}
+
 /// The query and [`Proposal::waits`] agree on every place a proposal can stand.
 #[test]
 fn what_waits_for_the_sovereign_is_what_the_query_finds() {
@@ -144,6 +175,77 @@ fn what_waits_for_the_sovereign_is_what_the_query_finds() {
 }
 
 /// A decided proposal is the sovereign's word, not a dream any more; a cite can fill from it.
+/// What the sovereign decided about a page is the last change they approved, by the order in which
+/// the changes were written, though a crash may delay when the end of one is told.
+#[test]
+fn the_last_change_they_decided_is_the_one_written_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let begun = Inscription::Begun(BTreeMap::new());
+    let applied = Inscription::Applied {
+        commit: "c0ffee".into(),
+    };
+    let [first, second, captains, open] = [1, 2, 3, 4].map(|seq| {
+        let p = propose(&l, seq, "update", ProposalAuthor::Crew, false);
+        let decider = if seq == 3 {
+            Decider::Captain
+        } else {
+            Decider::Human
+        };
+        l.decide_proposal(p, Verdict::Approved, decider, None)
+            .unwrap();
+        l.record_inscription(p, &begun).unwrap();
+        p
+    });
+    let decided = || {
+        let found = l.decided().unwrap();
+        found.into_iter().map(|d| d.proposal).collect::<Vec<_>>()
+    };
+    assert!(decided().is_empty(), "none is known as written: {open}");
+    l.record_inscription(captains, &applied).unwrap();
+    assert!(decided().is_empty(), "the Captain's word is not theirs");
+    l.record_inscription(second, &applied).unwrap();
+    l.record_inscription(first, &applied).unwrap();
+    assert_eq!(decided(), [second]);
+}
+
+#[test]
+fn what_they_pick_about_a_page_is_kept_as_it_was_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let seen = |page: &str| Seen {
+        page: page.into(),
+        hash: "abc".into(),
+        decided: None,
+    };
+    let words = RuleWords {
+        said: "always test".into(),
+        means: None,
+        when: "all work".into(),
+    };
+    let hold = (seen("always/rule-1.md"), RulePick::Hold(words));
+    let drop = (seen("always/rule-2.md"), RulePick::Drop);
+    let both = l.pick_rules(&[hold.clone(), drop]);
+    assert!(
+        both.is_err(),
+        "nobody picked rule-2, so there is none to drop"
+    );
+    assert!(
+        l.rule_picks().unwrap().is_empty(),
+        "all of a card or nothing"
+    );
+    l.pick_rules(std::slice::from_ref(&hold)).unwrap();
+    let kept = l.rule_picks().unwrap();
+    assert_eq!((&kept[0].seen, &kept[0].pick), (&hold.0, &hold.1));
+    for sql in [
+        "UPDATE rule_picks SET pick = 'leave'",
+        "DELETE FROM rule_picks",
+    ] {
+        let refused = raw(dir.path()).execute(sql, []).unwrap_err().to_string();
+        assert!(refused.contains("append-only"), "{refused}");
+    }
+}
+
 #[test]
 fn a_proposal_is_a_record_the_logbook_can_cite() {
     let dir = tempfile::tempdir().unwrap();
@@ -221,4 +323,42 @@ fn reading_makes_no_ledger() {
     let path = dir.path().join("ledger.db");
     assert!(Ledger::open_existing(&path).unwrap().is_none());
     assert!(!path.exists());
+}
+
+/// A change is told by the name its page had, also when it writes none.
+#[test]
+fn a_change_knows_what_its_page_was_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let page = |title: &str| format!("---\ntype: Goal\ntitle: {title}\n---\n");
+    let e = l
+        .create_execution(&NewExecution {
+            run_id: None,
+            code: "return 1".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "scout".into(),
+            model: None,
+        })
+        .unwrap();
+    let changes = [
+        json!({ "op": "update", "text": page("Sell it") }),
+        json!({ "op": "deprecate", "supersededBy": "world.md" }),
+    ];
+    for (seq, (change, base)) in changes.into_iter().zip(["Ship it", "Sell it"]).enumerate() {
+        l.record_proposal(&NewProposal {
+            execution: e,
+            seq: seq as Seq + 1,
+            target: "goals/x.md".into(),
+            change,
+            rationale: "r".into(),
+            sovereign: false,
+            author: ProposalAuthor::Crew,
+            base: Some(page(base)),
+        })
+        .unwrap();
+    }
+    let titles = theseus_ledger::titles(&raw(dir.path())).unwrap();
+    let titles: Vec<_> = titles.into_values().map(|(_, title)| title).collect();
+    assert_eq!(titles, [Some("Sell it".into()), Some("Sell it".into())]);
 }

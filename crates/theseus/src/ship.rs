@@ -10,14 +10,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use theseus_genesis::place::{self, WORLDS};
 use theseus_genesis::{STARTER, identify};
 use theseus_host::ledger::Ledger;
 
 use crate::budget;
 use crate::config::Config;
 
-/// Where a project's World goes; the second when the first name is taken by something else.
-const WORLDS: [&str; 2] = ["world", "theseus-world"];
 const LEDGER: &str = ".theseus/ledger.sqlite";
 
 /// Where the ship lies.
@@ -39,7 +38,7 @@ pub fn locate(world: Option<PathBuf>, db: Option<PathBuf>) -> Result<Berth, Stri
             db: db.unwrap_or_else(|| LEDGER.into()),
         });
     }
-    let cwd = std::env::current_dir().map_err(|e| format!("the working directory: {e}"))?;
+    let cwd = std::env::current_dir().map_err(nowhere)?;
     let user = var("HOME").and_then(|h| h.canonicalize().ok());
     if let Some((project, world)) = project(&cwd, user.as_deref()) {
         return Ok(Berth {
@@ -62,22 +61,18 @@ pub fn locate(world: Option<PathBuf>, db: Option<PathBuf>) -> Result<Berth, Stri
 
 /// The project `cwd` is in, and the name of its World's folder there. `None`: `cwd` is the
 /// user's home directory or the root of the file system.
-fn project(cwd: &Path, user: Option<&Path>) -> Option<(PathBuf, &'static str)> {
+fn project(cwd: &Path, user: Option<&Path>) -> Option<(PathBuf, String)> {
     let not_one = |d: &Path| Some(d) == user || d.parent().is_none();
     if not_one(cwd) {
         return None;
     }
     let mut top = cwd;
     for d in cwd.ancestors().take_while(|d| !not_one(d)) {
-        let whole = WORLDS.into_iter().find(|n| is_world(&d.join(n)));
-        // Beside a ship's ledger, a page that no longer says it is a World is a damaged one, and
-        // not a project without a World. Only Theseus gives a folder the second name.
-        let damaged = || {
-            let page = |n: &&str| d.join(n).join("world.md").is_file();
-            let ship = d.join(LEDGER).is_file();
-            WORLDS.into_iter().rev().find(page).filter(|_| ship)
-        };
-        if let Some(name) = whole.or_else(damaged) {
+        let whole = WORLDS.into_iter().find(|n| place::is_world(&d.join(n)));
+        // A page that no longer says it is a World is a damaged one where there was a World, and
+        // somebody else's file where there never was.
+        let damaged = || place::kept(&d.join(LEDGER), d);
+        if let Some(name) = whole.map(str::to_owned).or_else(damaged) {
             return Some((d.to_path_buf(), name));
         }
         if d.join(".git").exists() {
@@ -85,25 +80,43 @@ fn project(cwd: &Path, user: Option<&Path>) -> Option<(PathBuf, &'static str)> {
             break;
         }
     }
-    // a folder that merely has the name is not to be written into
-    let taken = std::fs::read_dir(top.join(WORLDS[0])).is_ok_and(|mut d| d.next().is_some())
-        || top.join(WORLDS[0]).is_file();
-    Some((top.to_path_buf(), WORLDS[usize::from(taken)]))
+    let name = place::committed(top).unwrap_or_else(|| {
+        // a folder that merely has the name is not to be written into
+        let free = WORLDS
+            .into_iter()
+            .find(|n| place::room(&top.join(n)).is_ok());
+        free.unwrap_or(WORLDS[1])
+    });
+    Some((top.to_path_buf(), name.to_owned()))
 }
 
-/// The folder holds a World: a `world.md` that says it is one.
-fn is_world(dir: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(dir.join("world.md")) else {
-        return false;
-    };
-    // a page that is not all UTF-8 still says what it is
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines();
-    lines.next().is_some_and(|l| l.trim_end() == "---")
-        && lines
-            .take_while(|l| l.trim_end() != "---")
-            .filter_map(|l| l.strip_prefix("type:"))
-            .any(|ty| ty.trim().trim_matches(['"', '\'']) == "World")
+/// Why there is no telling where Theseus was started.
+pub fn nowhere(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            "the folder you are in is not there any more. Go to one that is, and start again".into()
+        }
+        _ => format!("the working directory: {e}"),
+    }
+}
+
+/// Why nothing can start in a project whose World is not in its folder now, when git has it
+/// somewhere, or the ledger at `db` knows of one, or one was `agreed` on.
+pub fn gone(world: &Path, db: &Path, agreed: bool) -> Option<String> {
+    let shown = world.display();
+    match theseus_genesis::Ship::elsewhere(world).first() {
+        Some(head) if head == "HEAD" => Some(format!(
+            "What this project is for was deleted from {shown}. Restore it from git."
+        )),
+        // one line of an 80-column screen, for a short name
+        Some(branch) => Some(format!(
+            "What this project is for is on branch {branch}. Switch to it or merge it."
+        )),
+        None if agreed || place::kept(db, Path::new("")).is_some() => Some(format!(
+            "What we agreed on is gone from {shown}, and no branch has it. Bring it back."
+        )),
+        None => None,
+    }
 }
 
 fn var(k: &str) -> Option<PathBuf> {
@@ -173,7 +186,7 @@ mod tests {
             let at = project(&home.join(cwd), Some(&home));
             at.map(|(p, w)| (p.strip_prefix(&home).unwrap().display().to_string(), w))
         };
-        let is = |p: &str, w| Some((p.to_owned(), w));
+        let is = |p: &str, w: &str| Some((p.to_owned(), w.to_owned()));
         make("shop/packages/pay/src");
         make("shop/.git");
         assert_eq!(found("shop/packages/pay/src"), is("shop", "world"));

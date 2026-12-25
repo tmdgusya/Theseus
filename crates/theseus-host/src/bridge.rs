@@ -12,10 +12,13 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use theseus_ledger::{ActOption, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
+use theseus_ledger::{ActOption, KeptRule, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
 use theseus_script::ScriptError;
 
+use theseus_canon::Status;
+
 use crate::goal::GoalOrder;
+use crate::keep;
 use crate::registry::Call;
 
 /// The one function that puts a card in the conversation. Only the role that talks with the
@@ -28,15 +31,21 @@ const OPTIONS: usize = 4;
 const TEXT: usize = 300;
 
 /// An argument as it goes in the command, and as people call it.
-struct Arg {
-    typed: String,
-    called: String,
+#[derive(Default)]
+pub(crate) struct Arg {
+    pub typed: String,
+    pub called: String,
+    /// What to know before choosing, in place of the action's own note.
+    pub note: Option<String>,
+    pub keeps: Option<KeptRule>,
 }
 
 /// What an action needs to be told in `with`.
 pub struct Wants {
-    /// Its TypeScript type.
+    /// Its TypeScript type; for one that takes `fields`, all of them.
     ts: &'static str,
+    /// It takes fields of its own beside `do`, and no `with`.
+    fields: bool,
     /// Reads it, and refuses what does not exist or cannot be chosen now.
     read: fn(&Call<'_>, &Value) -> Result<Arg, String>,
 }
@@ -76,12 +85,21 @@ fn named(t: &Task) -> Arg {
     Arg {
         typed: t.id.to_string(),
         called: format!("“{}”", t.title),
+        ..Arg::default()
     }
+}
+
+/// Why nothing is done with an offer whose place a newer one took.
+fn replaced(call: &Call<'_>, t: &Task) -> String {
+    let newer = call.ledger.newer_offer(t.id).ok().flatten();
+    let newer = newer.map_or_else(|| "a newer offer".to_owned(), |n| n.to_string());
+    format!("{newer} took the place of {}, which never starts", t.id)
 }
 
 /// Work that has started. Whether it can still be stopped is weighed when the card is shown.
 pub static WORK: Wants = Wants {
     ts: "TaskId",
+    fields: false,
     read: |call, v| {
         let t = task(call, v)?;
         if call.ledger.is_conversation(t.id).unwrap_or(false) {
@@ -90,6 +108,9 @@ pub static WORK: Wants = Wants {
         if t.status == TaskStatus::Proposed {
             return Err(format!("{} has not started", t.id));
         }
+        if t.status == TaskStatus::Replaced {
+            return Err(replaced(call, &t));
+        }
         Ok(named(&t))
     },
 };
@@ -97,6 +118,7 @@ pub static WORK: Wants = Wants {
 /// Work offered in a conversation that ended undone and was not tried again.
 pub static UNDONE: Wants = Wants {
     ts: "TaskId",
+    fields: false,
     read: |call, v| {
         let t = task(call, v)?;
         let e = |e: theseus_ledger::Error| e.to_string();
@@ -107,6 +129,7 @@ pub static UNDONE: Wants = Wants {
         let why = match t.status {
             _ if !offered => "was not offered in a conversation; offer the work anew instead",
             TaskStatus::Proposed => "has not started",
+            TaskStatus::Replaced => return Err(replaced(call, &t)),
             TaskStatus::Active => "is under way",
             TaskStatus::Done => "is done; offer new work instead",
             _ if call.ledger.tried(t.id).map_err(e)? => "was tried again already",
@@ -116,49 +139,125 @@ pub static UNDONE: Wants = Wants {
     },
 };
 
+/// The work whose card is brought to the box, unless this answer puts something else there: the
+/// newest that the answer before offered, while it can start (`Conversation::brought_back` in the
+/// terminal). A card from before that stays where it is in the talk.
+fn in_front(call: &Call<'_>, talk: TaskId) -> Result<Option<TaskId>, theseus_ledger::Error> {
+    let run = call.ledger.run_of(call.execution.id)?;
+    let message = run
+        .map(|r| call.ledger.message_of(r))
+        .transpose()?
+        .flatten();
+    let Some(message) = message.filter(|m| m.conversation == talk) else {
+        return Ok(None);
+    };
+    let log = call.ledger.talk(talk)?;
+    let said = log.iter().filter(|l| l.kind == TalkKind::Said);
+    let Some(before) = said.take_while(|l| l.id < message.id).last() else {
+        return Ok(None);
+    };
+    let put_off = |t: &Task| {
+        let mut said = log.iter();
+        said.any(|l| l.kind == TalkKind::NotYet && l.offer == Some(t.id))
+    };
+    let done = |id: &TaskId| {
+        let task = call.ledger.task(*id);
+        task.is_ok_and(|t| t.status == TaskStatus::Done)
+    };
+    let mut offers = call.ledger.offers(before.id)?.into_iter().rev();
+    Ok(offers
+        .find(|t| t.status == TaskStatus::Proposed && !put_off(t) && t.after.iter().all(done))
+        .map(|t| t.id))
+}
+
 /// Work offered in a conversation and not started: put off, or offered in an earlier one.
 pub static OFFERED: Wants = Wants {
     ts: "TaskId",
+    fields: false,
     read: |call, v| {
         let t = task(call, v)?;
-        let open = |t: &Task| t.status == TaskStatus::Proposed;
+        if t.status == TaskStatus::Replaced {
+            return Err(replaced(call, &t));
+        }
         let talk = t
             .parent
             .filter(|p| call.ledger.is_conversation(*p).unwrap_or(false));
-        let Some(talk) = talk.filter(|_| open(&t)) else {
+        let Some(talk) = talk.filter(|_| t.status == TaskStatus::Proposed) else {
             return Err(format!(
                 "{} is {}; only work offered in a conversation and not started can be started here",
                 t.id, t.status
             ));
         };
-        let e = |e: theseus_ledger::Error| e.to_string();
-        if Some(talk) == call.ledger.conversation().map_err(e)? {
-            let log = call.ledger.talk(talk).map_err(e)?;
-            let put_off = |t: &Task| {
-                log.iter()
-                    .any(|l| l.kind == TalkKind::NotYet && l.offer == Some(t.id))
-            };
-            let mut waiting = call.ledger.children(talk).map_err(e)?;
-            let done = |id: &TaskId| {
-                call.ledger
-                    .task(*id)
-                    .is_ok_and(|t| t.status == TaskStatus::Done)
-            };
-            waiting.retain(|c| open(c) && !put_off(c) && c.after.iter().all(done));
-            if waiting.last().map(|c| c.id) == Some(t.id) {
+        for before in &t.after {
+            let before = call.ledger.task(*before).map_err(|e| e.to_string())?;
+            if before.status != TaskStatus::Done {
                 return Err(format!(
-                    "the card of {} is already in front of them, just above the box; tell them to pick “Start it” there",
-                    t.id
+                    "{} comes after {} \"{}\", which is {}, so it cannot start yet; its card offers it once that is done",
+                    t.id, before.id, before.title, before.status
                 ));
             }
         }
+        if in_front(call, talk).map_err(|e| e.to_string())? == Some(t.id) {
+            return Err(format!(
+                "the card of {} is already in front of them, just above the box; tell them to pick “Start it” there",
+                t.id
+            ));
+        }
         Ok(named(&t))
+    },
+};
+
+/// Started work with parts that wait for the sovereign. The command names every one of them, so
+/// the card starts what it shows and no more (Parts.tla `StartParts`).
+pub static SPLIT: Wants = Wants {
+    ts: "TaskId",
+    fields: false,
+    read: |call, v| {
+        let t = task(call, v)?;
+        let waiting = call.ledger.waiting_parts().map_err(|e| e.to_string())?;
+        let parts: Vec<_> = waiting.iter().filter(|p| p.work == t.id).collect();
+        let all = theseus_ledger::picked_with(parts.iter().copied());
+        if all.is_empty() {
+            return Err(match parts.iter().find_map(|p| p.barred) {
+                Some(bar) => format!(
+                    "what waits of {} comes after {bar}, which has to be over and done first",
+                    t.id
+                ),
+                None => format!("no part of {} waits to be started", t.id),
+            });
+        }
+        let ids: Vec<_> = all.iter().map(ToString::to_string).collect();
+        let mut titles = Vec::new();
+        for id in &all {
+            let part = call.ledger.task(*id).map_err(|e| e.to_string())?;
+            let mut about = Vec::new();
+            if !parts.iter().any(|p| p.task == *id) {
+                about.push("once more".to_owned());
+            }
+            if part.serves != t.serves {
+                let goal = call.canon.and_then(|c| c.bundle().read(&part.serves));
+                let goal = goal
+                    .and_then(|g| g.title.as_deref())
+                    .unwrap_or(&part.serves);
+                about.push(format!("for another goal: {goal}"));
+            }
+            titles.push(match about.is_empty() {
+                true => format!("“{}”", part.title),
+                false => format!("“{}” ({})", part.title, about.join(", ")),
+            });
+        }
+        Ok(Arg {
+            typed: ids.join(" "),
+            called: format!("“{}”: {}", t.title, titles.join(", ")),
+            ..Arg::default()
+        })
     },
 };
 
 /// Another conversation than this one.
 pub static TALK: Wants = Wants {
     ts: "TaskId",
+    fields: false,
     read: |call, v| {
         let t = task(call, v)?;
         let earlier = call
@@ -182,6 +281,7 @@ pub static TALK: Wants = Wants {
         Ok(Arg {
             typed: t.id.to_string(),
             called: format!("“{called}”"),
+            ..Arg::default()
         })
     },
 };
@@ -189,6 +289,7 @@ pub static TALK: Wants = Wants {
 /// Anything that has a reason behind it: a record, a Task, or something the World holds.
 pub static RECORD: Wants = Wants {
     ts: "Ref | TaskId | ConceptId",
+    fields: false,
     read: |call, v| {
         let s = text(v)?;
         if s.starts_with("task/") {
@@ -204,6 +305,7 @@ pub static RECORD: Wants = Wants {
         Ok(Arg {
             typed: s.to_owned(),
             called: s.to_owned(),
+            ..Arg::default()
         })
     },
 };
@@ -211,6 +313,7 @@ pub static RECORD: Wants = Wants {
 /// Something the World holds, by its ConceptId.
 pub static CONCEPT: Wants = Wants {
     ts: "ConceptId",
+    fields: false,
     read: |call, v| {
         let s = text(v)?;
         let held = call.canon.and_then(|c| c.bundle().read(s));
@@ -218,6 +321,28 @@ pub static CONCEPT: Wants = Wants {
         Ok(Arg {
             typed: s.to_owned(),
             called: format!("“{}”", concept.title.as_deref().unwrap_or(s)),
+            ..Arg::default()
+        })
+    },
+};
+
+/// Dollars, as the user or the model writes them: `2`, `$2.50`.
+pub fn dollars(text: &str) -> Result<f64, String> {
+    let n = text.trim().trim_start_matches('$').parse::<f64>().ok();
+    n.filter(|n| n.is_finite() && *n >= 0.01 && *n <= 1e6)
+        .ok_or_else(|| format!("{text:?} is not a number of dollars, such as 2 or 2.50"))
+}
+
+/// What a day may cost.
+pub static DOLLARS: Wants = Wants {
+    ts: "number /* US dollars */",
+    fields: false,
+    read: |_, v| {
+        let n = dollars(&v.as_str().map_or_else(|| v.to_string(), str::to_owned))?;
+        Ok(Arg {
+            typed: format!("{n:.2}"),
+            called: format!("${n:.2}"),
+            ..Arg::default()
         })
     },
 };
@@ -225,6 +350,7 @@ pub static CONCEPT: Wants = Wants {
 /// Words of the sovereign's, on one line.
 pub static WORDS: Wants = Wants {
     ts: "string",
+    fields: false,
     read: |_, v| {
         let text = text(v)?.split_whitespace().collect::<Vec<_>>().join(" ");
         if text.is_empty() || text.chars().count() > TEXT {
@@ -233,6 +359,7 @@ pub static WORDS: Wants = Wants {
         Ok(Arg {
             called: format!("“{text}”"),
             typed: text,
+            ..Arg::default()
         })
     },
 };
@@ -267,6 +394,7 @@ fn goal(v: &Value, soon: bool) -> Result<Arg, String> {
     Ok(Arg {
         called: order.called(),
         typed,
+        ..Arg::default()
     })
 }
 
@@ -275,12 +403,14 @@ const GOAL: &str = "string | { goal: string; by?: string /* YYYY-MM-DD */; doneW
 /// A goal in the sovereign's words, and what they said about when and how it is reached.
 pub static AIM: Wants = Wants {
     ts: GOAL,
+    fields: false,
     read: |_, v| goal(v, false),
 };
 
 /// The same, for the next days or weeks.
 pub static AIM_SOON: Wants = Wants {
     ts: GOAL,
+    fields: false,
     read: |_, v| goal(v, true),
 };
 
@@ -299,27 +429,34 @@ fn set_goal(call: &Call<'_>, v: &Value, over: bool) -> Result<Arg, String> {
         };
         return Err(format!("{s} {how}"));
     }
+    if over && c.status == Some(Status::Deprecated) {
+        return Err(format!("{s} was dropped for good; offer it as a new goal"));
+    }
     Ok(Arg {
         typed: s.to_owned(),
         called: format!("“{}”", c.title.as_deref().unwrap_or(s)),
+        ..Arg::default()
     })
 }
 
 /// A goal that is under way.
 pub static UNDER_WAY: Wants = Wants {
     ts: "ConceptId",
+    fields: false,
     read: |call, v| set_goal(call, v, false),
 };
 
 /// A goal that was reached or dropped.
 pub static OVER: Wants = Wants {
     ts: "ConceptId",
+    fields: false,
     read: |call, v| set_goal(call, v, true),
 };
 
 /// `petition/N` and an answer to it that the sovereign gave: their own words, never the model's.
 pub static ANSWER: Wants = Wants {
     ts: "string /* \"petition/N their words\" */",
+    fields: false,
     read: |call, v| {
         let line = text(v)?.split_whitespace().collect::<Vec<_>>().join(" ");
         let (id, answer) = line
@@ -332,6 +469,11 @@ pub static ANSWER: Wants = Wants {
         if p.answer.is_some() {
             return Err(format!("{id} is answered already"));
         }
+        if p.asks_verdict() {
+            return Err(format!(
+                "{id} takes a yes or a no, which they pick on its own card: say where it is, and offer nothing"
+            ));
+        }
         let run = call.ledger.run_of(call.execution.id).map_err(e)?;
         let run = run.ok_or("only in a conversation")?;
         let message = call.ledger.message_of(run).map_err(e)?;
@@ -342,9 +484,17 @@ pub static ANSWER: Wants = Wants {
                 "the answer must be words of theirs, copied from their last message".into(),
             );
         }
+        // unlike a choice of the question's own, what the work makes of these is open
+        let own = |o: &String| o.to_lowercase() == answer.to_lowercase();
+        let note = (!p.options.is_empty() && !p.options.iter().any(own)).then(|| {
+            "These words are none of its choices. The work gets them as they are. An answer stays."
+                .into()
+        });
         Ok(Arg {
             called: format!("“{answer}” to “{}”", p.question),
             typed: line,
+            note,
+            ..Arg::default()
         })
     },
 };
@@ -352,6 +502,7 @@ pub static ANSWER: Wants = Wants {
 /// A change to the World that waits for the sovereign.
 pub static PROPOSAL: Wants = Wants {
     ts: "string /* \"proposal/N\" */",
+    fields: false,
     read: |call, v| {
         let s = text(v)?;
         let n = s.strip_prefix("proposal/").and_then(|n| n.parse().ok());
@@ -365,6 +516,7 @@ pub static PROPOSAL: Wants = Wants {
         Ok(Arg {
             typed: id.to_string(),
             called: format!("“{}”", title.or(p.title()).unwrap_or(&p.target)),
+            ..Arg::default()
         })
     },
 };
@@ -373,9 +525,74 @@ pub static PROPOSAL: Wants = Wants {
 pub const YOLO: &str = "I still ask when work has a question, and before changing what the project \
     knows or is for, my core rules, or a spending limit. To leave: Shift+Tab, or /autonomy pilot.";
 
+/// A rule for how work is done, in words of theirs that the host looks up ([`keep`]).
+pub static RULE: Wants = Wants {
+    ts: "said: string; when: \"all work\" | string; means?: string; replaces?: RuleId",
+    fields: true,
+    read: keep::keep,
+};
+
+/// A rule they keep.
+pub static KEPT: Wants = Wants {
+    ts: "RuleId",
+    fields: false,
+    read: keep::rule,
+};
+
+/// The first goal, which only a project without a World can be offered.
+const FIRST: &str = "goal.first";
+
+/// What makes no sense before there is a World: there is no work, and nothing is known yet.
+const NEEDS_WORLD: [&str; 27] = [
+    "goal.soon",
+    "goal.done",
+    "goal.drop",
+    "goal.reopen",
+    "keep",
+    "forget",
+    "goal",
+    "open.proposal",
+    "open.proposals",
+    "answer",
+    "dispatch",
+    "start",
+    "start.parts",
+    "task",
+    "stop",
+    "stop.all",
+    "resume",
+    "again",
+    "dream.now",
+    "dream.off",
+    "dream.on",
+    "log.seal",
+    "open.knowledge",
+    "open.goals",
+    "open.work",
+    "read",
+    "history",
+];
+
+/// What can be offered now. `world`: the project has one.
+fn actions(world: bool) -> impl Iterator<Item = &'static Action> {
+    ACTIONS.iter().filter(move |a| match world {
+        true => a.name != FIRST,
+        false => !NEEDS_WORLD.contains(&a.name),
+    })
+}
+
 // There is no entry for `/approve` or `/reject`: a change to the World is decided where it can be
 // read, so Theseus opens it and leaves the rest to the sovereign.
 pub static ACTIONS: &[Action] = &[
+    Action {
+        name: FIRST,
+        wants: Some(&WORDS),
+        line: "/genesis {}",
+        button: "Start with this",
+        says: "Your first goal: {}",
+        note: "Three short questions come first. Nothing is written into the project, and no work starts, until you agree to what I understood.",
+        look: false,
+    },
     Action {
         name: "goal",
         wants: Some(&AIM),
@@ -407,7 +624,7 @@ pub static ACTIONS: &[Action] = &[
         name: "goal.drop",
         wants: Some(&UNDER_WAY),
         line: "/goal drop {}",
-        button: "Drop it",
+        button: "Drop the goal",
         says: "Drop the goal {}",
         note: "Work under way goes on, and no new work is for it. It stays on record, and can be taken up again.",
         look: false,
@@ -419,6 +636,24 @@ pub static ACTIONS: &[Action] = &[
         button: "Take it up",
         says: "Take up the goal {} again",
         note: "Work can serve it again.",
+        look: false,
+    },
+    Action {
+        name: "keep",
+        wants: Some(&RULE),
+        line: "/always {}",
+        button: "Always",
+        says: "Always, {}",
+        note: keep::NOTE,
+        look: false,
+    },
+    Action {
+        name: "forget",
+        wants: Some(&KEPT),
+        line: "/forget {}",
+        button: "Drop it",
+        says: "No longer hold work to {}",
+        note: keep::DROPS,
         look: false,
     },
     Action {
@@ -443,7 +678,7 @@ pub static ACTIONS: &[Action] = &[
         name: "answer",
         wants: Some(&ANSWER),
         line: "/answer {}",
-        button: "Send it",
+        button: "Answer with this",
         says: "Answer {}",
         note: "The work that asked goes on with it. An answer stays as it is.",
         look: false,
@@ -464,6 +699,15 @@ pub static ACTIONS: &[Action] = &[
         button: "Start it",
         says: "Start {}",
         note: "A crew takes it up at once, and tells you here how it went.",
+        look: false,
+    },
+    Action {
+        name: "start.parts",
+        wants: Some(&SPLIT),
+        line: "/start {}",
+        button: "Start them",
+        says: "Start the parts of {}",
+        note: "Crews take them up at once, as many as may work side by side.",
         look: false,
     },
     Action {
@@ -489,8 +733,8 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/stop all",
         button: "Stop all",
-        says: "Stop all work under way",
-        note: "What was done so far stays. It cannot go on later, only start again. If yolo is on, it ends too, or the next work would start by itself.",
+        says: "Stop all work, also what waits for an answer",
+        note: "Nothing goes on until you say so. What was done so far stays. Work that had begun cannot go on later, only start again; the rest waits for you to start it. If yolo is on, it ends too.",
         look: false,
     },
     Action {
@@ -521,6 +765,33 @@ pub static ACTIONS: &[Action] = &[
         look: true,
     },
     Action {
+        name: "budget.day",
+        wants: Some(&DOLLARS),
+        line: "/budget day {}",
+        button: "Set the limit",
+        says: "Spend at most {} a day",
+        note: "At the limit all work stops, and my answers too, until {midnight}, when a new day is counted, or until you set a higher one with /budget day. A model whose price I do not know is not counted.",
+        look: false,
+    },
+    Action {
+        name: "budget.none",
+        wants: None,
+        line: "/budget day none",
+        button: "No limit",
+        says: "Spend as many dollars a day as the work takes",
+        note: "",
+        look: false,
+    },
+    Action {
+        name: "open.models",
+        wants: None,
+        line: "/models",
+        button: "Open it",
+        says: "Connect a model or an account, or choose another model",
+        note: "",
+        look: true,
+    },
+    Action {
         name: "show.crew",
         wants: None,
         line: "/crew",
@@ -534,7 +805,7 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/autonomy ask",
         button: "Switch to ask",
-        says: "Ask you before each piece of work",
+        says: "Wait until you start each piece of work, the parts of a plan too",
         note: "Work under way goes on.",
         look: false,
     },
@@ -543,8 +814,8 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/autonomy pilot",
         button: "Switch to pilot",
-        says: "Start work that serves an agreed goal without asking you",
-        note: "I still ask about any other work.",
+        says: "Wait until you start what I offer; the parts of its plan for the same goal follow by themselves",
+        note: "Parts for another goal wait for you.",
         look: false,
     },
     Action {
@@ -552,8 +823,8 @@ pub static ACTIONS: &[Action] = &[
         wants: None,
         line: "/autonomy auto",
         button: "Switch to auto",
-        says: "Start all work that is ready without asking you",
-        note: "It uses the model without asking again, within the limits set for it.",
+        says: "As in pilot, and /dispatch sends out all ready work without a question",
+        note: "What I offer still waits for you. The limits on what it may use stay.",
         look: false,
     },
     Action {
@@ -746,15 +1017,35 @@ pub static ACTIONS: &[Action] = &[
         look: false,
     },
     Action {
+        name: "changes",
+        wants: Some(&WORK),
+        line: "/changes {}",
+        button: "Show changes",
+        says: "The files {} changed, line by line",
+        note: "",
+        look: true,
+    },
+    Action {
         name: "why",
         wants: Some(&RECORD),
         line: "/why {}",
         button: "Open it",
         says: "The reason behind {}",
-        note: "",
+        note: "Work that was split up also shows its parts, and what each one waits for.",
         look: true,
     },
 ];
+
+/// Stands in a note for the time at which the ledger's next day begins.
+const MIDNIGHT: &str = "{midnight}";
+
+/// When a day of the ledger (UTC) begins on the clock of whoever reads it: `09:00`.
+pub fn day_begins() -> String {
+    let tomorrow = chrono::Utc::now().date_naive() + chrono::Days::new(1);
+    let begins = tomorrow.and_time(chrono::NaiveTime::MIN).and_utc();
+    let here = begins.with_timezone(&chrono::Local);
+    here.format("%H:%M").to_string()
+}
 
 impl Action {
     fn option(&self, with: Option<&Arg>) -> ActOption {
@@ -767,24 +1058,38 @@ impl Action {
             line: fill(self.line, |a| &a.typed),
             button: self.button.to_owned(),
             says: fill(self.says, |a| &a.called),
-            note: self.note.to_owned(),
+            note: with
+                .and_then(|a| a.note.clone())
+                .unwrap_or_else(|| self.note.replace(MIDNIGHT, &day_begins())),
             look: self.look,
+            keeps: with.and_then(|a| a.keeps.clone()),
         }
     }
 }
+
+/// What is done to one piece of work: never a choice between two of them, so each is on a card of
+/// its own and picking one leaves the other open.
+const APART: [&str; 4] = ["start", "start.parts", "stop", "again"];
 
 fn read(call: &Call<'_>, asked: &Value) -> Result<ActOption, String> {
     let name = asked["do"]
         .as_str()
         .ok_or("each action is { do: string, with?: string }")?;
-    let action = ACTIONS.iter().find(|a| a.name == name).ok_or_else(|| {
-        let names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
+    let mut can = actions(call.canon.is_some());
+    let action = can.find(|a| a.name == name).ok_or_else(|| {
+        let names: Vec<&str> = actions(call.canon.is_some()).map(|a| a.name).collect();
         format!(
-            "{name:?} is not something the bridge can do; it can do {}",
+            "{name:?} is not something the bridge can do now; it can do {}",
             names.join(", ")
         )
     })?;
     let with = match (&asked["with"], action.wants) {
+        (Value::Null, Some(wants)) if wants.fields => {
+            Some((wants.read)(call, asked).map_err(|e| format!("{name}: {e}"))?)
+        }
+        (_, Some(wants)) if wants.fields => {
+            return Err(format!("{name} takes no `with`, but {{ {} }}", wants.ts));
+        }
         (Value::Null, None) => None,
         (_, None) => return Err(format!("{name} takes no `with`")),
         (Value::Null, Some(wants)) => {
@@ -819,7 +1124,16 @@ pub(crate) fn offer(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErro
         }
         options.push(option);
     }
+    let twice = |name: &str| options.iter().filter(|o| o.name == name).count() > 1;
+    if let Some(name) = APART.iter().find(|name| twice(name)) {
+        return Err(bad(format!(
+            "one pick closes a card, so {name} takes a card for each piece of work, in a call of its own"
+        )));
+    }
     let look = options.iter().any(|o| o.look);
+    if options.len() > 1 && options.iter().any(|o| o.keeps.is_some()) {
+        return Err(bad("a rule goes on a card of its own".into()));
+    }
     if look && options.len() > 1 {
         return Err(bad(
             "what only opens something goes on its own, in a call of its own".into(),
@@ -828,28 +1142,37 @@ pub(crate) fn offer(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErro
     call.ledger
         .offer_acts(call.execution.id, call.seq, &options)
         .map_err(|e| ScriptError::new("LedgerError", e.to_string()))?;
-    Ok(json!(if look {
-        "The bridge opens it once you have answered; Esc brings them back."
-    } else {
-        "On a card under your answer. Nothing has happened: only their choice on the card does it."
-    }))
+    if look {
+        return Ok(json!(
+            "The bridge opens it once you have answered; Esc brings them back."
+        ));
+    }
+    let buttons: Vec<_> = options.iter().map(|o| format!("“{}”", o.button)).collect();
+    Ok(json!(format!(
+        "On a card under your answer, with the buttons {} and “Not now”. Nothing has happened: only their pick does it.",
+        buttons.join(", ")
+    )))
 }
 
-/// The table as the model sees it.
-pub(crate) fn declarations() -> String {
+/// The table as the model sees it. `world`: the project has one.
+pub(crate) fn declarations(world: bool) -> String {
     let mut out = String::from(
         "// What the bridge can do for the sovereign, on a card they choose from.\ntype Action =\n",
     );
-    for (i, a) in ACTIONS.iter().enumerate() {
-        let with = a
-            .wants
-            .map_or_else(String::new, |w| format!("; with: {}", w.ts));
-        let end = if i + 1 == ACTIONS.len() { ";" } else { "" };
+    let last = actions(world).last().map(|a| a.name);
+    for a in actions(world) {
+        let with = a.wants.map_or_else(String::new, |w| match w.fields {
+            true => format!("; {}", w.ts),
+            false => format!("; with: {}", w.ts),
+        });
+        let end = if Some(a.name) == last { ";" } else { "" };
         let look = if a.look { "opens at once: " } else { "" };
         let _ = writeln!(
             out,
             "  | {{ do: \"{}\"{with} }}{end} // {look}{}. {}",
-            a.name, a.says, a.note
+            a.name,
+            a.says,
+            a.note.replace(MIDNIGHT, &day_begins())
         );
     }
     out
@@ -860,6 +1183,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn before_there_is_a_world_no_work_can_be_offered() {
+        let names = |world| actions(world).map(|a| a.name).collect::<Vec<_>>();
+        for name in NEEDS_WORLD {
+            assert!(names(true).contains(&name), "{name} is not in the table");
+            assert!(!names(false).contains(&name), "{name}");
+        }
+        assert!(names(false).contains(&FIRST) && !names(true).contains(&FIRST));
+        assert!(declarations(false).trim_end().contains("}; //"));
+        assert!(!declarations(false).contains("do: \"task\""));
+    }
+
+    #[test]
     fn every_entry_is_whole() {
         for (i, a) in ACTIONS.iter().enumerate() {
             let n = a.name;
@@ -867,7 +1202,7 @@ mod tests {
             assert!(a.line.starts_with('/'), "{n}");
             assert_eq!(a.line.contains("{}"), a.wants.is_some(), "{n}");
             assert!(a.wants.is_some() || !a.says.contains("{}"), "{n}");
-            assert!(a.button.chars().count() <= 15, "{n}: a long button");
+            assert!(a.button.chars().count() <= 16, "{n}: a long button");
             // the words are for people who never read the docs
             let words = format!("{} {} {}", a.button, a.says, a.note).to_lowercase();
             for jargon in [

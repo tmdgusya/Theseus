@@ -15,7 +15,46 @@ struct Asks {
     hidden: bool,
 }
 
+/// What helps when the file of models cannot be read.
+pub(super) const MEND: &str = "Mend it there and I go on. I never write over a file I can't read.";
+
+/// `why` names the file and the line.
+pub(super) fn unreadable(why: &str) -> String {
+    format!("✗ I can't read {why}")
+}
+
+/// What it thinks with, in at most `room` columns, while nothing is wrong with that. Two models
+/// are told apart by what each is for: `deep` and `fast` are names for who sets them.
+fn thinks_with(roster: &roster::Roster, room: usize) -> Option<String> {
+    let id = |a: &roster::Alias| {
+        let model = a.model.as_deref().filter(|_| a.trouble.is_none())?;
+        Some(model.split_once('/').map_or(model, |(_, id)| id).to_owned())
+    };
+    let (deep, fast) = match (&roster.only, roster.aliases.as_slice()) {
+        (Some(only), _) => (id(only)?, None),
+        (None, [deep, fast, ..]) => (id(deep)?, Some(id(fast)?)),
+        (None, [deep]) => (id(deep)?, None),
+        (None, []) => return None,
+    };
+    let alone = format!("thinks with {}", fit(&deep, room.saturating_sub(12)));
+    let both = fast.filter(|fast| *fast != deep);
+    Some(
+        match both.map(|fast| format!("{alone} · {fast} for short jobs")) {
+            Some(both) if width(&both) <= room => both,
+            _ => alone,
+        },
+    )
+}
+
 impl Tui {
+    /// What Enter does while Theseus cannot answer.
+    pub(super) fn connects(&self) -> &'static str {
+        match self.unread() {
+            Some(_) => "see what is wrong",
+            None => "connect a model",
+        }
+    }
+
     /// What will answer, for the lower edge of the box: the model the bridge was given, else which
     /// `deep` and `fast` are. Quiet, and red with the reason for one that cannot be called now.
     /// While none names a model there is nothing to say: the screen says what to do about that.
@@ -23,6 +62,13 @@ impl Tui {
         let Some(roster) = &self.roster else {
             return Line::default();
         };
+        if roster.unread.is_some() {
+            let words = span(" ✗ models.toml unreadable ", s.red);
+            return clip(vec![words], w.saturating_sub(4));
+        }
+        if let Some(words) = thinks_with(roster, w.saturating_sub(6)) {
+            return Line::from(span(format!(" {words} "), s.dim));
+        }
         // ` ✗ deep … · ✗ fast … ` and the troubles share what the names leave
         let room = (w.saturating_sub(24) / 2).clamp(8, 32);
         let mut spans = vec![span(" ", s.dim)];
@@ -62,7 +108,11 @@ impl Tui {
     /// work), the rows to pick from, and the box. Returns the cursor.
     pub(super) fn models(&mut self, buf: &mut Buffer, area: Rect, s: Sty) -> Position {
         let connect = &self.connect;
-        let asks = asks(&connect.step);
+        let mut asks = asks(&connect.step);
+        if self.unread().is_some() && self.listed().is_empty() {
+            asks.title = " Models ".into();
+            asks.hint = "Nothing to choose from yet";
+        }
         let text = if asks.hidden {
             "•".repeat(connect.typed.text.chars().count())
         } else {
@@ -113,6 +163,7 @@ impl Tui {
             ..body
         };
         let w = usize::from(text.width);
+        let h = usize::from(body.height);
         let (at, wants) = place(&connect.step, self.no_model());
         // `true`: from the left edge of the screen
         let mut lines = vec![(
@@ -123,13 +174,20 @@ impl Tui {
             }),
             false,
         )];
-        let (words, style) = match &connect.note {
-            Some(why) => (format!("✗ {why}"), s.red),
-            None => (wants, s.dim),
+        let (words, style) = match (&connect.note, self.unread()) {
+            (_, Some(why)) => (unreadable(why), s.red),
+            (Some(why), _) => (format!("✗ {why}"), s.red),
+            (None, _) => (wants, s.dim),
         };
         if !words.is_empty() {
-            let words = wrap(&words, w).into_iter().take(3);
+            // where nothing can be picked, all of it has room
+            let most = if self.unread().is_some() { h } else { 3 };
+            let words = wrap(&words, w).into_iter().take(most);
             lines.extend(words.map(|l| (Line::from(span(l, style)), false)));
+        }
+        if self.unread().is_some() {
+            let help = wrap(MEND, w).into_iter();
+            lines.extend(help.map(|l| (Line::from(span(l, s.dim)), false)));
         }
         if let Step::SigningIn { shown, .. } = &connect.step {
             sign_in_lines(&mut lines, shown, usize::from(body.width), w, s);
@@ -150,7 +208,6 @@ impl Tui {
             }
         }
         // What the keys act on is never pushed off a short screen by what is above it.
-        let h = usize::from(body.height);
         let rows = listed.len().min(2);
         let cut = lines.len().saturating_sub(h.saturating_sub(rows).max(1));
         lines.drain(1..1 + cut.min(lines.len() - 1));

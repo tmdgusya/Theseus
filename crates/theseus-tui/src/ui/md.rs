@@ -121,7 +121,10 @@ fn lay(text: &str, base: Style, w: usize, page: bool, s: Sty) -> Vec<Row> {
         .iter()
         .map(|(name, def)| (name.to_owned(), def.span.clone()))
         .collect();
-    let mut events = parser.into_offset_iter().peekable();
+    let mut events = parser
+        .into_offset_iter()
+        .map(|(event, at)| as_named(text, event, at))
+        .peekable();
     while let Some((mut event, mut at)) = events.next() {
         // the parser cuts text at each mark it weighed; a mark that was escaped stays apart
         if let Event::Text(t) = &event {
@@ -160,6 +163,38 @@ fn lay(text: &str, base: Style, w: usize, page: bool, s: Sty) -> Vec<Row> {
     writer.out
 }
 
+/// Underscores that belong to a name, as in `tidy/__main__.py`, are not marks: they stay. `at`
+/// is where the event is in `src`; that of one end of a mark spans the whole of it.
+fn as_named<'a>(src: &str, event: Event<'a>, at: Range<usize>) -> (Event<'a>, Range<usize>) {
+    let (begins, mark) = match event {
+        Event::Start(Tag::Emphasis) => (true, "_"),
+        Event::Start(Tag::Strong) => (true, "__"),
+        Event::End(TagEnd::Emphasis) => (false, "_"),
+        Event::End(TagEnd::Strong) => (false, "__"),
+        _ => return (event, at),
+    };
+    let whole = &src[at.clone()];
+    if !whole.starts_with(mark) {
+        return (event, at);
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let inside = whole.trim_matches('_');
+    let path = |c: char| matches!(c, '/' | '\\' | '.' | '-');
+    let before = src[..at.start].chars().next_back();
+    let mut after = src[at.end..].chars();
+    let named = mark == "__" && inside.chars().all(word)
+        || before.is_some_and(path)
+        || after.next().is_some_and(path) && after.next().is_some_and(word);
+    if !named {
+        return (event, at);
+    }
+    let at = match begins {
+        true => at.start..at.start + mark.len(),
+        false => at.end - mark.len()..at.end,
+    };
+    (Event::Text(mark.into()), at)
+}
+
 /// Like [`rows`], where there is no room for pictures: each is named instead.
 pub(super) fn lines(text: &str, base: Style, w: usize, s: Sty) -> Vec<Line<'static>> {
     named_rows(rows(text, base, w, s), w, s)
@@ -172,10 +207,11 @@ pub(super) fn page(text: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
 
 /// The words of `text` in one line, without the marks: for where there is a line and no more,
 /// and the whole of it is read elsewhere.
-pub(super) fn flat(text: &str) -> String {
+pub fn flat(text: &str) -> String {
     let text = theseus_ledger::plain(text);
     let mut out = String::new();
-    for event in Parser::new_ext(&text, OPTIONS) {
+    let events = Parser::new_ext(&text, OPTIONS).into_offset_iter();
+    for (event, _) in events.map(|(event, at)| as_named(&text, event, at)) {
         match event {
             Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
                 out.push_str(&t);

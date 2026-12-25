@@ -4,6 +4,8 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
+use theseus_ai::toml_flaw;
 use toml::{Table, Value};
 
 #[derive(Debug, Clone)]
@@ -53,14 +55,64 @@ impl Config {
         };
         Ok((all, from))
     }
+
+    /// What `read` makes of both files, which it gets as one text, and where `table` was found.
+    /// For a mistake `read` made out, the message names the file that has it, and the line.
+    pub fn parse<T>(
+        &self,
+        table: &str,
+        read: impl Fn(&str) -> Result<T, String>,
+    ) -> Result<(T, String), String> {
+        let (all, from) = self.read(table)?;
+        let why = match read(&all.to_string()) {
+            Ok(value) => return Ok((value, from)),
+            Err(why) => why,
+        };
+        // The lines of both files as one are nobody's: the file that has the mistake alone is asked.
+        let reason = |why: &str| {
+            let line = why.strip_prefix("line ").and_then(|w| w.split_once(": "));
+            line.map_or(why, |(_, reason)| reason).to_owned()
+        };
+        for path in [Some(&self.path), self.user.as_ref()].into_iter().flatten() {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            if let Err(own) = read(&text)
+                && reason(&own) == reason(&why)
+            {
+                return Err(at(path, &own));
+            }
+        }
+        Err(format!("{from}: {}", reason(&why)))
+    }
+}
+
+/// What a mistake in the configuration stops, and what helps. What may be spent and done without
+/// asking is set there, so nothing goes on with a guess.
+pub fn mend(why: String) -> String {
+    format!("I can't read {why}\nMend it there, then try again.")
+}
+
+pub const MODES: &str = "takes ask, pilot, auto or yolo";
+
+/// The names in the tables read here, and what is said of a mode: all of a file that is ever told
+/// in a message. (`[dreaming]` has its own.)
+const SETTINGS: &[&str] = &[
+    "budget", "daily", "task", "run", "tokens", "cost", "bridge", "autonomy", "dreaming", MODES,
+];
+
+/// `text` as TOML; a mistake comes with its line.
+pub fn typed<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    toml::from_str(text).map_err(|e| toml_flaw(text, &e, SETTINGS))
+}
+
+/// `why` as [`toml_flaw`] says it, with the file it is in.
+fn at(path: &Path, why: &str) -> String {
+    let sep = if why.starts_with("line ") { "," } else { ":" };
+    format!("{}{sep} {why}", path.display())
 }
 
 fn file(path: &Path) -> Result<Option<Table>, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => text
-            .parse()
-            .map(Some)
-            .map_err(|e| format!("{}: {e}", path.display())),
+        Ok(text) => typed(&text).map(Some).map_err(|why| at(path, &why)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
@@ -111,5 +163,72 @@ mod tests {
         );
         std::fs::write(&own, "budget = [").unwrap();
         assert!(config.read("budget").is_err());
+    }
+
+    #[test]
+    fn a_mistake_names_the_file_that_has_it_and_the_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (user, own) = (dir.path().join("user.toml"), dir.path().join("own.toml"));
+        let config = Config {
+            path: own.clone(),
+            user: Some(user.clone()),
+        };
+        let good = "[budget]\n# mine\ndaily = { tokens = 9 }\n";
+        for (bad, place, why) in [
+            ("[budget", "line 1, column 8", "a `[` has no `]`"),
+            (
+                "[budget]\ndaily = \"sk-1\"",
+                "line 2, column 9",
+                "`daily` takes a table of names and values",
+            ),
+            (
+                "[budget]\ndaily = { cost = \"sk-1\" }",
+                "line 2, column 18",
+                "`cost` takes a number",
+            ),
+            (
+                "[budget]\nsk-1 = 5",
+                "line 2, column 1",
+                "there is no such setting here; there are daily, task, run",
+            ),
+            (
+                "[dreaming]\nexecutions = \"sk-1\"",
+                "line 2, column 14",
+                "`executions` takes a whole number from 0 up",
+            ),
+            (
+                "[dreaming]\nsk-1 = 1",
+                "line 2, column 1",
+                "there is no such setting here; there are time, idle_minutes",
+            ),
+            (
+                "\n[dreaming]\ntime = \"sk-1\"",
+                "line 3, column 8",
+                "`time` takes a time as HH:MM",
+            ),
+            (
+                "[bridge]\nautonomy = \"sk-1\"",
+                "line 2, column 12",
+                "`autonomy` takes ask, pilot, auto or yolo",
+            ),
+            (
+                "[bridge]\nautonomy = sk-1",
+                "line 2, column 12",
+                "text needs quotes",
+            ),
+        ] {
+            for (broken, other) in [(&user, &own), (&own, &user)] {
+                std::fs::write(broken, bad).unwrap();
+                std::fs::write(other, good.replace("budget", "other")).unwrap();
+                let said = [
+                    crate::budget::Limits::read(&config).err(),
+                    crate::autonomy::Standing::open(None, &config).err(),
+                ];
+                let said = said.into_iter().flatten().next().expect(bad);
+                let said_at = format!("{}, {place}: {why}", broken.display());
+                assert!(said.starts_with(&said_at), "{said}");
+                assert!(!said.contains('\n') && !said.contains("sk-1"), "{said}");
+            }
+        }
     }
 }

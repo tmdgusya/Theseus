@@ -6,18 +6,19 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use theseus_crew::{Crew, NoSeat, talk};
+use theseus_crew::{Crew, NoSeat, Sender, talk};
+use theseus_host::bridge;
 use theseus_host::canon::Canon;
-use theseus_host::ledger::{ExecutionId, Hold, Ledger, Mode, TaskId, TaskStatus, held};
+use theseus_host::ledger::{Autonomy, ExecutionId, Hold, Ledger, Mode, TaskId, TaskStatus, held};
 use theseus_tui::Reply;
 
-use super::{Aboard, Context, Flight, Helm, Sender, Voyage, block_on, text};
+use super::{Aboard, Context, Flight, Helm, Voyage, block_on, text};
 use crate::resume::Left;
 use crate::words::{self, named};
 use crate::{budget, lock, print};
 
 /// What a line asks of the crews.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum Ask<'a> {
     Stop(TaskId),
     StopAll,
@@ -25,6 +26,8 @@ pub(super) enum Ask<'a> {
     Resume(Option<TaskId>),
     Again(TaskId),
     Budget,
+    /// What a day may cost, in dollars; `None`: as much as it takes.
+    Day(Option<f64>),
     /// `None`: every role.
     Crew(Option<&'a str>),
 }
@@ -42,6 +45,8 @@ impl<'a> Ask<'a> {
             ["resume", t] => Ask::Resume(Some(task(t)?)),
             ["again", t] => Ask::Again(task(t)?),
             ["budget"] => Ask::Budget,
+            ["budget", "day", "none"] => Ask::Day(None),
+            ["budget", "day", dollars] => Ask::Day(Some(bridge::dollars(dollars).ok()?)),
             ["crew"] => Ask::Crew(None),
             ["crew", role] => Ask::Crew(Some(role)),
             _ => return None,
@@ -71,6 +76,14 @@ fn listed(all: &[String]) -> String {
     }
 }
 
+/// `task` waits, and nobody has decided to send it.
+fn undecided(ledger: &Ledger, task: TaskId) -> Result<bool, String> {
+    Ok(
+        ledger.task(task).map_err(text)?.status == TaskStatus::Proposed
+            && ledger.dispatches(task).map_err(text)?.is_empty(),
+    )
+}
+
 /// Work that waits for a seat, while it does.
 struct Queued<'a>(&'a Context, TaskId);
 
@@ -96,8 +109,9 @@ impl Helm {
             Ask::Stop(task) => self.stop(task),
             Ask::StopAll => self.stop_all(),
             Ask::Resume(only) => self.resume(only),
-            Ask::Again(task) => self.again(task),
+            Ask::Again(task) => self.again(task, false),
             Ask::Budget => self.budget(),
+            Ask::Day(cost) => budget::pick_day(&self.ctx.ledger()?, cost),
             Ask::Crew(role) => self.crew(role),
         }
     }
@@ -131,45 +145,57 @@ impl Helm {
         Ok(said)
     }
 
+    /// Nothing goes on until the sovereign says so (`spec/Dispatch.tla` `StopAll`): what is under
+    /// way is stopped, wherever, and what would have been sent next waits to be started anew.
     fn stop_all(&self) -> Reply {
-        // Yolo would send the next ready work out as soon as this has stopped.
-        let standing = &self.ctx.orders.autonomy;
+        let ctx = &self.ctx;
+        // Looked at first, for with this it all loses what it would have been sent for.
+        let next = ctx.would_go();
+        // Yolo would start what I offer next.
+        let standing = &ctx.orders.autonomy;
         let mut also = "";
         if standing.mode() == Mode::Yolo {
-            standing.set(&self.ctx.setup.db, Mode::Pilot, "/stop all")?;
+            standing.set(&ctx.setup.db, Mode::Pilot, "/stop all")?;
             also = " This is pilot mode now, so that nothing I offer starts by itself.";
         }
-        let fleet = &self.ctx.setup.fleet;
-        fleet.halt();
-        lock(&self.ctx.held).clear();
-        lock(&self.ctx.queued).clear();
-        {
-            let mut flight = lock(&self.ctx.flight);
-            if matches!(*flight, Flight::Again(_)) {
-                *flight = Flight::Out;
+        if let Flight::Out(errand) = &*lock(&ctx.flight) {
+            errand.forget();
+        }
+        ctx.setup.fleet.halt();
+        lock(&ctx.held).clear();
+        lock(&ctx.queued).clear();
+        if !ctx.setup.db.exists() {
+            return Ok(format!("No work is under way.{also}"));
+        }
+        let level = standing.level();
+        let stopped = block_on(theseus_crew::stop_all(&ctx.setup, &ctx.world, level))?;
+        let stopped = stopped.map_err(text)?;
+        let ledger = ctx.ledger()?;
+        let mut waits = Vec::new();
+        for task in next? {
+            if undecided(&ledger, task)? {
+                waits.push(task);
             }
         }
-        let mut stopping = Vec::new();
-        let mut refused = Vec::new();
-        for task in fleet.aboard() {
-            match self.stop(task) {
-                Ok(_) => stopping.push(task),
-                // it went with the work it is part of, or came home by itself meanwhile
-                Err(_) if !fleet.aboard().contains(&task) => {}
-                Err(_) if self.ctx.ledger()?.is_stopped(task).map_err(text)? => {}
-                Err(e) => refused.push(e),
-            }
+        let mut said = match stopped.is_empty() {
+            true => "No work is under way.".to_owned(),
+            false => format!(
+                "Stopping {}. What was done so far stays.",
+                names(&ledger, &stopped)
+            ),
+        };
+        match waits.len() {
+            0 => {}
+            1 => said.push_str(&format!(
+                " {} had not started: it waits until you start it.",
+                names(&ledger, &waits)
+            )),
+            _ => said.push_str(&format!(
+                " {} had not started: they wait until you start them.",
+                names(&ledger, &waits)
+            )),
         }
-        if !refused.is_empty() {
-            return Err(refused.join("; "));
-        }
-        if stopping.is_empty() {
-            return Ok(format!("No work is under way here.{also}"));
-        }
-        Ok(format!(
-            "Stopping {}. What was done so far stays.{also}",
-            names(&self.ctx.ledger()?, &stopping)
-        ))
+        Ok(said + also)
     }
 
     /// Goes on with what was cut off, a few at a time, as a dispatch would.
@@ -205,6 +231,9 @@ impl Helm {
                         Err(_) => format!("there is no {task}"),
                         Ok(t) if t.status == TaskStatus::Proposed => {
                             format!("{what} has not started yet; /start {task} starts it")
+                        }
+                        Ok(t) if t.status == TaskStatus::Replaced => {
+                            format!("{what} never started: a newer card took its place")
                         }
                         Ok(t) if t.status == TaskStatus::Active => {
                             format!("{what} was not cut off; it waits for other work")
@@ -286,7 +315,7 @@ impl Helm {
                 loop {
                     let next = lock(&queue).pop_front();
                     let Some(voyage) = next else {
-                        return ctx.yolo(true);
+                        return ctx.crew_is_back();
                     };
                     let waits = voyage.task().map(|task| Queued(&ctx, task));
                     let fleet = &ctx.setup.fleet;
@@ -322,12 +351,16 @@ impl Helm {
         }
     }
 
-    fn again(&self, task: TaskId) -> Reply {
+    /// `plans`: the card said that the new try starts what it plans.
+    pub(super) fn again(&self, task: TaskId, plans: bool) -> Reply {
         let ctx = &self.ctx;
         let model = ctx.orders.model.as_deref();
-        let new = talk::try_again(&ctx.setup, &ctx.world, task, model).map_err(text)?;
+        let new = talk::try_again(&ctx.setup, &ctx.world, task, model, plans).map_err(text)?;
         self.ctx.go(Voyage::Offer(new));
-        Ok(String::new())
+        Ok(match plans {
+            true => String::new(),
+            false => ctx.parts_will_wait(new),
+        })
     }
 
     fn budget(&self) -> Reply {
@@ -353,8 +386,8 @@ impl Helm {
 
     /// Goes on with the work a process left in the middle that `mine` holds for, in every mode, and
     /// says which; what was stopped there is seen to its end and does not go on. Work that somebody
-    /// is at, here or in another window, stays with them.
-    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool) -> Result<(), String> {
+    /// is at, here or in another window, stays with them. `then`: when it was cut off.
+    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool, then: &str) -> Result<(), String> {
         let ctx = &self.ctx;
         block_on(theseus_crew::clear_up(&ctx.setup))?.map_err(text)?;
         let ledger = ctx.ledger()?;
@@ -374,25 +407,34 @@ impl Helm {
                 _ => ("were", "They go on from where they stopped."),
             };
             ctx.tell(Ok(format!(
-                "{} {was} cut off when Theseus last closed. {goes}",
+                "{} {was} cut off {then}. {goes}",
                 names(&ledger, &on)
             )));
         }
         // A dispatch the sovereign asked for goes on as one: with what it sent out, and with what
-        // waited for that.
+        // waited for that. A crew that was out for a pick, an answer or an order goes on alone.
         let mut dispatch = false;
         let mut jobs: Vec<Voyage> = ashore.iter().map(|t| Voyage::Offer(*t)).collect();
         for task in on {
             lock(&ctx.refused).remove(&task);
             match ledger.dispatches(task).map_err(text)?.pop() {
-                Some(d) if d.standing.is_none() => dispatch = true,
+                Some(d) if ledger.word_holds(&d).map_err(text)? => dispatch = true,
                 _ => jobs.push(Voyage::Sail(task)),
+            }
+        }
+        // it was about to ask whether something may start
+        for id in &left.scripts {
+            if let Some(d) = ledger.dispatch_by_gate(*id).map_err(text)?
+                && mine(d.task)
+            {
+                dispatch |= ledger.word_holds(&d).map_err(text)?;
             }
         }
         if dispatch {
             ctx.go(Voyage::Dispatch(Sender::Word));
         }
         self.send(jobs);
+        ctx.send_picked();
         let model = ctx.orders.model.as_deref();
         if !left.talks.is_empty() && talk::ready(&ctx.setup, &ctx.world, model).is_ok() {
             self.answer_waiting();
@@ -406,7 +448,7 @@ impl Helm {
             return;
         }
         let waits: Vec<TaskId> = lock(&self.ctx.refused).keys().copied().collect();
-        if let Err(e) = self.go_on(|task| waits.contains(&task)) {
+        if let Err(e) = self.go_on(|task| waits.contains(&task), "when Theseus last closed") {
             self.ctx.tell(Err(e));
         }
     }
@@ -431,6 +473,32 @@ impl Helm {
 }
 
 impl Context {
+    /// Work that nobody has decided yet and that goes out by itself when its turn comes: a pick
+    /// covers it, or a dispatcher is out, or about to go, for whatever is ready.
+    fn would_go(&self) -> Result<Vec<TaskId>, String> {
+        if !self.setup.db.exists() {
+            return Ok(Vec::new());
+        }
+        let ledger = self.ledger()?;
+        let any = |sender: Sender| sender != Sender::Picks;
+        let ready = self.orders.autonomy.mode() == Mode::Yolo
+            || matches!(&*lock(&self.flight), Flight::Out(errand) if any(errand.sender()))
+            || (lock(&self.held).iter()).any(|v| matches!(v, Voyage::Dispatch(s) if any(*s)));
+        let mut out = Vec::new();
+        for t in ledger.tasks(TaskStatus::Proposed).map_err(text)? {
+            // the level at which a promise holds, for it may be set again
+            let picked = ledger.pick_for(t.id, Autonomy::L1).map_err(text)?.is_some();
+            let offer = match t.parent {
+                Some(parent) => ledger.is_conversation(parent).map_err(text)?,
+                None => false,
+            };
+            if (picked || (ready && !offer)) && undecided(&ledger, t.id)? {
+                out.push(t.id);
+            }
+        }
+        Ok(out)
+    }
+
     /// Why what `ask` asks for makes no sense now, for a card that offers it.
     pub(super) fn crews_moot(&self, ask: &Ask<'_>) -> Option<String> {
         let ledger = self.ledger().ok()?;
@@ -440,9 +508,17 @@ impl Context {
             Ask::Stop(t) => match status(t)? {
                 TaskStatus::Active => return None,
                 TaskStatus::Proposed => "it has not started",
+                TaskStatus::Replaced => "a newer card took its place",
                 _ => "it is over already",
             },
-            Ask::StopAll if self.setup.fleet.aboard().is_empty() => "no work is under way",
+            Ask::Day(cost) if ledger.budgets().ok()?.daily.cost == *cost => "it is so already",
+            Ask::StopAll
+                if self.orders.autonomy.mode() != Mode::Yolo
+                    && theseus_crew::everything(&ledger).ok()?.is_empty()
+                    && self.would_go().ok()?.is_empty() =>
+            {
+                "no work is under way"
+            }
             Ask::Resume(None) => {
                 let left = Left::read(&self.setup, &ledger).ok()?;
                 let ashore = ledger.started_idle().ok()?;
@@ -457,6 +533,7 @@ impl Context {
             Ask::Again(t) => match status(t)? {
                 TaskStatus::Active => "it is under way",
                 TaskStatus::Proposed => "it has not started",
+                TaskStatus::Replaced => "a newer card took its place",
                 TaskStatus::Done => "it is done",
                 _ => return None,
             },

@@ -19,7 +19,7 @@ use std::thread;
 use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
-use theseus_ledger::{MessageId, NewAttachment, Original, Ref, content_hash, image_tag};
+use theseus_ledger::{MessageId, NewAttachment, Original, Ref, content_hash, image_tag, is_own};
 use theseus_pictures::{BYTES_PER_REQUEST, FILE, PER_REQUEST, Ready, is_picture};
 
 use crate::Reply;
@@ -36,7 +36,7 @@ const NAME: usize = 40;
 const PATIENCE: Duration = Duration::from_millis(1500);
 const ENDINGS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"];
 
-/// A message as the sovereign sends it, with its pictures.
+/// A message as the sovereign sends it, with its pictures and with what of it they pasted.
 #[derive(Debug, Clone, Default)]
 pub struct WithPictures {
     /// With the tag of each picture in them.
@@ -45,6 +45,8 @@ pub struct WithPictures {
     pub pictures: Vec<NewAttachment>,
     /// The one model picked for this message, of [`Eyes::others`].
     pub model: Option<String>,
+    /// The pieces of `words` that were pasted, not typed: they count as read, not said.
+    pub pasted: Vec<String>,
 }
 
 /// Whether the model that would answer now takes pictures.
@@ -404,6 +406,31 @@ impl Attachments {
     }
 }
 
+/// What of `piece` stands in `words` as it was pasted: all of it, or else its lines, or else the
+/// sentences of a line. A single word of it counts only as a line of its own: anywhere else they may
+/// well have typed it.
+fn left_of<'p>(piece: &'p str, words: &str) -> Vec<&'p str> {
+    let has_words = |s: &str| s.contains(char::is_alphanumeric);
+    if has_words(piece) && words.contains(piece) {
+        return vec![piece];
+    }
+    let stands = |s: &str| {
+        let several = s.split_whitespace().nth(1).is_some();
+        has_words(s) && (several && words.contains(s) || words.lines().any(|l| l.trim() == s))
+    };
+    let mut left = Vec::new();
+    for line in piece.lines().map(str::trim) {
+        match stands(line) {
+            true => left.push(line),
+            false => {
+                let sentences = line.split_inclusive(['.', '!', '?']).map(str::trim);
+                left.extend(sentences.filter(|s| *s != line && stands(s)));
+            }
+        }
+    }
+    left
+}
+
 impl Tui {
     /// Puts a picture in the box, where the cursor is. `Err`: why not.
     fn attach(
@@ -473,15 +500,17 @@ impl Tui {
             && !self.before_the_goal()
     }
 
-    /// The project has no goal yet: what is typed goes to that talk, which is all words.
+    /// What is typed goes to the first goal, which is all words. Before one is stated a model that
+    /// is connected answers, pictures too.
     fn before_the_goal(&self) -> bool {
-        self.is_blank() || self.first_goal.as_ref().is_some_and(|f| !f.g.is_over())
+        (self.is_blank() && self.blocked().is_some())
+            || self.first_goal.as_ref().is_some_and(|f| !f.g.is_over())
     }
 
     fn told_of(&mut self, why: Option<String>, what: &str) {
         self.notice = Some(match why {
             Some(why) => (format!("✗ {why}"), true),
-            None => match self.bridge.eyes() {
+            None => match self.eyes() {
                 Some(eyes) if !eyes.sees => {
                     let model = eyes.model;
                     let line = format!("{model} takes no pictures · Enter shows what you can do");
@@ -667,7 +696,7 @@ impl Tui {
         if self.attached.model.is_some() {
             return false;
         }
-        let Some(eyes) = self.bridge.eyes().filter(|e| !e.sees) else {
+        let Some(eyes) = self.eyes().filter(|e| !e.sees) else {
             return false;
         };
         if self.attached.waits() {
@@ -687,6 +716,11 @@ impl Tui {
         true
     }
 
+    /// Which model would answer now ([`crate::Bridge::eyes`]).
+    fn eyes(&mut self) -> Option<Eyes> {
+        self.ask_engine(|b| b.eyes()).flatten()
+    }
+
     /// Sends a message, with the pictures whose tags are in it, numbered in its order.
     pub(crate) fn deliver(&mut self, words: &str, about: Option<Ref>) -> Reply {
         let mut words = words.to_owned();
@@ -701,27 +735,50 @@ impl Tui {
             words = words.replacen(&a.tag, &p.tag(), 1).replace(&a.tag, "");
             pictures.push(p);
         }
-        if pictures.is_empty() {
+        let pasted = self.pasted_in(&words);
+        if pictures.is_empty() && pasted.is_empty() {
             return match about {
-                Some(Ref::Petition(p)) => self.bridge.discuss(p, &words),
-                Some(Ref::Proposal(p)) => self.bridge.discuss_proposal(p, &words),
-                _ => self.bridge.submit(&words),
+                Some(Ref::Petition(p)) => self.has_engine(move |b| b.discuss(p, &words)),
+                Some(Ref::Proposal(p)) => self.has_engine(move |b| b.discuss_proposal(p, &words)),
+                Some(Ref::Task(t)) => self.has_engine(move |b| b.discuss_work(t, &words)),
+                _ => self.submits(&words),
             };
         }
         let model = self.attached.model.take();
-        let reply = self.bridge.say_with(WithPictures {
+        let said = WithPictures {
             words,
             about,
             pictures,
             model,
-        });
+            pasted,
+        };
+        let reply = self.has_engine(move |b| b.say_with(said));
         if reply.is_ok() {
             self.attached.declined.clear();
         }
         reply
     }
 
-    /// Forgets the pictures no words mention any more.
+    /// What of `words` was pasted into the box. Of a piece that was changed since, it is what still
+    /// reads as it did; and what is left of a page is still a page's, so it keeps a line break
+    /// ([`is_own`]).
+    pub(crate) fn pasted_in(&self, words: &str) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        for piece in &self.pasted {
+            let left = left_of(piece.trim(), words);
+            match left.as_slice() {
+                [] => {}
+                [all] if *all == piece.trim() => found.push(piece.clone()),
+                _ if is_own(piece) => found.extend(left.iter().map(|&l| l.to_owned())),
+                _ => found.push(left.join("\n") + "\n"),
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    /// Forgets the pictures no words mention any more, and what was pasted into none.
     pub(crate) fn drop_pictures(&mut self) {
         let mut texts: Vec<&str> = self.drafts.values().map(String::as_str).collect();
         texts.push(&self.console.line.text);
@@ -730,6 +787,13 @@ impl Tui {
         self.attached
             .all
             .retain(|a| texts.iter().any(|t| t.contains(&a.tag)));
+        texts.extend(self.held.as_ref().map(|h| &*h.words));
+        if let Some(o) = &self.opener {
+            texts.push(&o.words);
+            texts.extend(o.before.as_deref());
+        }
+        self.pasted
+            .retain(|p| texts.iter().any(|t| !left_of(p.trim(), t).is_empty()));
     }
 
     /// Hears of pictures made ready, and sends the message that waited for them.
@@ -764,8 +828,11 @@ impl Tui {
     }
 
     /// `text`, a message of the ledger, as the box takes it: its pictures are attached again.
-    pub(crate) fn pictures_again(&mut self, message: MessageId, text: &str) -> String {
+    pub(crate) fn attached_again(&mut self, message: MessageId, text: &str) -> String {
         let again = (self.reader.conn()).map(|conn| theseus_ledger::said_again(conn, message));
+        let pasted = (self.reader.conn()).map(|conn| theseus_ledger::pasted(conn, message));
+        self.pasted
+            .extend(pasted.and_then(Result::ok).unwrap_or_default());
         let mut text = text.to_owned();
         for p in again.and_then(Result::ok).unwrap_or_default() {
             let tag = self.attached.tag("", &p.name);

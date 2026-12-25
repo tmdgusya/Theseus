@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use theseus_host::GoalStep;
 use theseus_host::canon::History;
-use theseus_host::ledger::{Hold, OfferId};
+use theseus_host::ledger::{Hold, OfferId, PickedPage};
 use theseus_tui::Reply;
 
 use super::{Aboard, Context, Said, text};
@@ -22,6 +22,12 @@ pub(super) enum Writing {
     Goal(String),
     /// A goal's page, and what was decided about it.
     Step(String, GoalStep),
+    /// The rule the sovereign picked on this card holds from now on.
+    Keep(OfferId),
+    /// What the sovereign picked about pages that say a rule they did not decide.
+    Pages(Vec<PickedPage>),
+    /// The rule of this page holds no more.
+    Forget(String),
     /// `None`: the newest day in the logbook.
     Seal(Option<String>),
 }
@@ -32,6 +38,7 @@ impl Writing {
         match said {
             Said::SetGoal(words) => Some(Writing::Goal((*words).to_owned())),
             Said::Step(step, id) => Some(Writing::Step((*id).to_owned(), *step)),
+            Said::Forget(id) => Some(Writing::Forget((*id).to_owned())),
             Said::Seal(date) => Some(Writing::Seal(date.map(str::to_owned))),
             _ => None,
         }
@@ -63,12 +70,27 @@ impl Context {
         now
     }
 
+    fn settle_page(&self, picked: &PickedPage) -> Reply {
+        let _hold = Hold::take(&self.setup.db, &picked.id)
+            .map_err(text)?
+            .map_err(|who| format!("{who} is at it already"))?;
+        self.scribe().settle_page(picked)
+    }
+
     /// Writes `writing`. What comes of it is told on the card it was picked on, or in the talk.
     pub(super) fn write(&self, writing: Writing, card: Option<(OfferId, Hold)>) -> String {
         self.apart(move |ctx| {
             let came = match writing {
                 Writing::Goal(words) => ctx.scribe().goal(&words),
                 Writing::Step(id, step) => ctx.scribe().step(&id, step),
+                Writing::Keep(offer) => ctx.scribe().keep(offer),
+                Writing::Forget(id) => ctx.scribe().forget(&id),
+                Writing::Pages(picked) => {
+                    let mut came: Vec<_> = picked.iter().map(|p| ctx.settle_page(p)).collect();
+                    // the same is said once
+                    came.dedup();
+                    return came.into_iter().for_each(|c| ctx.tell(c));
+                }
                 Writing::Seal(date) => ctx.seal(date),
             };
             let Some((offer, hold)) = card else {

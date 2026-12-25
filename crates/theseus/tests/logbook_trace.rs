@@ -16,9 +16,15 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use theseus_host::ledger::{CAPTAIN, ExecutionId, Ledger, LogEntry, Origin, PetitionId, Ref, Seq};
+use theseus_host::ledger::{
+    CAPTAIN, Decider, ExecutionId, Ledger, LogEntry, Origin, PetitionId, ProposalId, Ref, Seq,
+};
 
 enum Step {
+    /// A World in git, for a scenario that proposes a change to it.
+    World,
+    /// `theseus approve` or `theseus reject` with these arguments.
+    Decide(&'static [&'static str]),
     /// `theseus exec` of this code with this origin.
     Exec(&'static str, &'static str),
     /// The same, aborted by `THESEUS_CRASH_AT` at this point.
@@ -34,7 +40,12 @@ struct Scenario {
     steps: Vec<Step>,
 }
 
-use Step::{Answer, Exec, ExecCrash, Resume, Run};
+use Step::{Answer, Decide, Exec, ExecCrash, Resume, Run, World};
+
+const CHANGE: &str = r#"await canon.propose({ op: "create", id: "notes/a.md", text: "---\ntype: Note\ntitle: A\nstatus: draft\n---\n\nA.\n" }, "it was missing");
+report({ status: "done", summary: "proposed" });"#;
+const CHANGE_BY_DREAM: &str = r#"await canon.propose({ op: "create", id: "notes/b.md", text: "---\ntype: Note\ntitle: B\nstatus: draft\n---\n\nB.\n" }, "a dream saw it");
+report({ status: "done", summary: "proposed" });"#;
 
 /// Kept in `spec/LogbookTrace.tla`: waking cites, dreams, corrections, the captain.
 fn sample() -> Vec<Scenario> {
@@ -173,6 +184,27 @@ report({ status: "done", summary: "logged" });"#,
             ],
         },
         Scenario {
+            // One is approved, one rejected, and a dream's is cited before and after.
+            name: "a change to the World is decided and what became of it is told",
+            steps: vec![
+                World,
+                Exec("waking", CHANGE),
+                Exec("dream", CHANGE_BY_DREAM),
+                Exec(
+                    "waking",
+                    r#"await log.write({ kind: "note", text: "Two changes wait.", cites: ["proposal/1", "proposal/2"] });
+report({ status: "done", summary: "logged" });"#,
+                ),
+                Decide(&["approve", "proposal/1"]),
+                Decide(&["reject", "proposal/2", "not", "now"]),
+                Exec(
+                    "waking",
+                    r#"await log.write({ kind: "note", text: "Both are decided.", cites: ["proposal/1", "proposal/2"] });
+report({ status: "done", summary: "logged" });"#,
+                ),
+            ],
+        },
+        Scenario {
             // The dream's open question is a dream; the answer to it is the Captain's, cited
             // awake or in the dream.
             name: "a dream asks the captain; the answer is cited awake, then in the dream",
@@ -303,6 +335,8 @@ fn play(s: &Scenario) -> tempfile::TempDir {
                 );
             }
             Answer(petition, text) => theseus(d, &["answer", petition, text], None),
+            World => world(d),
+            Decide(args) => theseus(d, args, None),
             Resume => theseus(d, &["resume"], None),
         }
     }
@@ -319,6 +353,9 @@ enum Source {
     Call(ExecutionId, Seq),
     Question(PetitionId),
     Decision(PetitionId),
+    /// A change to the World, its author's until it is decided.
+    Proposed(ProposalId),
+    Decided(ProposalId),
 }
 
 /// The spec's origin of a record: waking, dream or captain. A gate execution is waking work.
@@ -350,7 +387,15 @@ impl Exporter<'_> {
                 }
             }
             Ref::Log(id) => self.cited[&id.0].clone(),
-            Ref::Proposal(id) => unreachable!("no scenario here cites {id}"),
+            Ref::Task(id) => panic!("an entry cites {id}"),
+            Ref::Proposal(id) => {
+                let p = self.ledger.proposal(id).unwrap();
+                if p.decision.is_some_and(|d| d.at.as_str() <= at) {
+                    [Source::Decided(id)].into()
+                } else {
+                    [Source::Proposed(id)].into()
+                }
+            }
         }
     }
 
@@ -380,6 +425,18 @@ impl Exporter<'_> {
                 self.ledger.petition(id).unwrap().answered_at.unwrap(),
                 "captain",
             ),
+            Source::Proposed(id) => {
+                let p = self.ledger.proposal(id).unwrap();
+                (p.at, origin(exec(p.execution).origin))
+            }
+            Source::Decided(id) => {
+                let d = self.ledger.proposal(id).unwrap().decision.unwrap();
+                let by = match d.by {
+                    Decider::Human => "captain",
+                    Decider::Captain => "waking",
+                };
+                (d.at, by)
+            }
         }
     }
 }
@@ -390,6 +447,8 @@ fn label(s: Source) -> String {
         Source::Call(id, seq) => format!("{id}#{seq}"),
         Source::Question(id) => format!("{id} asked"),
         Source::Decision(id) => format!("{id} answered"),
+        Source::Proposed(id) => format!("{id} made"),
+        Source::Decided(id) => format!("{id} decided"),
     }
 }
 
@@ -417,6 +476,11 @@ fn export(ledger: &Ledger) -> (Vec<String>, usize, usize) {
             sources.insert(Source::Decision(petition.id));
         }
         p += 1;
+    }
+    for p in ledger.proposals().unwrap() {
+        if p.decision.is_some() {
+            sources.insert(Source::Decided(p.id));
+        }
     }
 
     // Commit order. A record commits before the entry that cites it, so on a tie in the clock

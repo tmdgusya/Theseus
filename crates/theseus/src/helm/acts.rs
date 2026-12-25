@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use theseus_crew::Standing;
 use theseus_dream::{Order as DreamOrder, Store};
-use theseus_host::canon::Canon;
+use theseus_genesis::{Rules, Store as Goals};
+use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
 use theseus_improve::Store as Improvements;
 use theseus_tui::{Bridge, Reply};
@@ -26,11 +27,9 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
         return Ok(String::new());
     };
     let card = ledger.act_offer(offer).map_err(text)?;
-    let line = &card
-        .options
-        .get(n)
-        .ok_or("that is not on the card any more")?
-        .line;
+    let picked = card.options.get(n);
+    let picked = picked.ok_or("that is not on the card any more")?;
+    let line = &picked.line;
     if let Some(why) = helm.moot(line) {
         return Err(why);
     }
@@ -38,7 +37,11 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
     let ready = helm.elsewhere().is_none()
         && !helm.is_blank()
         && helm.genesis().is_none_or(|g| g.is_over());
-    if let Some(writing) = Writing::of(&Said::parse(line)).filter(|_| ready) {
+    let writing = match picked.keeps {
+        Some(_) => Some(Writing::Keep(offer)),
+        None => Writing::of(&Said::parse(line)),
+    };
+    if let Some(writing) = writing.filter(|_| ready) {
         // Whoever looks at the card sees by this that it is under way.
         let hold = Hold::take(&helm.ctx.setup.db, &offer)
             .map_err(text)?
@@ -49,10 +52,15 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
         return Ok(String::new());
     }
     ledger.choose_act(offer, Some(n)).map_err(text)?;
-    let mut came = helm.submit(line);
+    let mut came = match Said::parse(line) {
+        Said::Begin(goal) => helm
+            .begin(goal, Some(offer.0))
+            .map(|_| "its three questions came next".into()),
+        _ => helm.submit(line),
+    };
     let sends = matches!(
         Said::parse(line),
-        Said::Decide(..) | Said::Goal(_) | Said::Crews(Ask::Again(_))
+        Said::Decide(..) | Said::Parts(_) | Said::Goal(_) | Said::Crews(Ask::Again(_))
     );
     if came.as_ref().is_ok_and(String::is_empty) && sends {
         came = Ok("a crew is on it".into());
@@ -101,22 +109,51 @@ impl Context {
                     || active.iter().any(|t| sent(t.id));
                 (!some).then(|| "no task is ready for a crew".into())
             }
+            Said::Parts(parts) => self.parts_moot(parts),
             Said::Decide(task, true) => {
-                let status = self.ledger().ok()?.task(*task).ok()?.status;
-                match status {
-                    TaskStatus::Proposed => None,
+                let ledger = self.ledger().ok()?;
+                let task = ledger.task(*task).ok()?;
+                match task.status {
+                    TaskStatus::Proposed if self.is_part(task.id).ok()? => {
+                        self.parts_moot(&[task.id])
+                    }
+                    TaskStatus::Proposed => {
+                        let before = task.after.iter().filter_map(|t| ledger.task(*t).ok());
+                        let mut before = before.filter(|t| t.status != TaskStatus::Done);
+                        let first = before.next()?;
+                        Some(format!(
+                            "it comes after “{}”, which is not done",
+                            first.title
+                        ))
+                    }
                     TaskStatus::Active => Some("it has started already".into()),
+                    TaskStatus::Replaced => Some("a newer card took its place".into()),
                     _ => Some("it is over already".into()),
                 }
             }
             Said::Step(step, id) => {
-                let canon = Canon::open(&self.world).ok()?;
-                no_step(canon.bundle(), id, *step)
+                let world = Bundle::load(&self.world).ok()?;
+                no_step(&world, id, *step)
             }
             Said::Crews(ask) => self.crews_moot(ask),
+            Said::Begin(_) => {
+                let goal = Goals::open(&self.setup.db).and_then(|s| s.load());
+                let begun = goal.is_ok_and(|g| g.is_some());
+                (begun || !theseus_genesis::Ship::is_blank(&self.world))
+                    .then(|| "you have a first goal already".into())
+                    .or_else(|| theseus_genesis::place::berth(&self.world).err())
+            }
             Said::Answer(petition, _) => {
                 let asked = self.ledger().ok()?.petition(*petition).ok()?;
                 (asked.answer.is_some()).then(|| "it is answered already".into())
+            }
+            Said::Forget(id) => {
+                let world = Bundle::load(&self.world).ok()?;
+                let rules = Rules::read(self.ledger().ok()?.reading(), &world).ok()?;
+                rules
+                    .get(id)
+                    .is_none()
+                    .then(|| "it does not hold any more".into())
             }
             Said::Back(Some(talk)) => (self.ledger().ok()?.conversation().ok()? == Some(*talk))
                 .then(|| "you are in it now".into()),
@@ -137,12 +174,12 @@ impl Context {
         Arc::new(move || {
             let mut out = vec![
                 match ctx.orders.autonomy.mode() {
-                    Mode::Ask => "Theseus asks before each task goes to a crew (mode ask)",
+                    Mode::Ask => "work you offer waits for their pick, and so does each part of a plan; /dispatch asks before each ready task (mode ask)",
                     Mode::Pilot => {
-                        "tasks that serve an agreed goal go to a crew without asking; Theseus asks about any other (mode pilot)"
+                        "work you offer waits for their pick; the parts of a started plan for the same goal follow by themselves, other parts wait for a pick; /dispatch sends ready tasks, and asks about those outside an agreed goal (mode pilot)"
                     }
                     Mode::Auto => {
-                        "ready tasks go to a crew without asking, and Theseus sets goals for them itself (mode auto)"
+                        "work you offer waits for their pick; the parts of a started plan for the same goal follow by themselves, other parts wait for a pick; /dispatch sends all ready tasks without asking, and Theseus sets goals for them itself (mode auto)"
                     }
                     Mode::Yolo => {
                         "ready tasks go to a crew without asking, and a task Theseus offers now starts by itself (mode yolo); a card with an action still waits for their pick"
@@ -152,7 +189,7 @@ impl Context {
             ];
             if let Some(on) = ctx.dreams() {
                 out.push(format!(
-                    "looking back over finished work while the sovereign is away (dreaming) is {}",
+                    "looking back over finished work while the user is away (dreaming) is {}",
                     if on { "on" } else { "off" }
                 ));
             }

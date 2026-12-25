@@ -1,7 +1,11 @@
 //! A crew's question (a petition) in the conversation: the options it can be answered with, and
 //! what becomes of words typed while it waits (`spec/ConversationAnswers.tla`).
 //!
-//! Only a pick answers a question: one of its options, or "Send it" under words that were typed.
+//! Only a pick answers a question: one of its options, or "Answer with this" under words
+//! that were typed. A yes or no that a program reads takes no words as its answer: its card offers
+//! the verdicts, and the words only go along with the one that is picked. A typed yes lights
+//! "Approve" there, as it lights the button of an offer, and the pick is still theirs to make.
+//!
 //! Which typed words come back to be asked about is [`Tui::hold`]'s rule. It is there so that an
 //! answer is never lost in the talk, and so that talk is not asked about over and over:
 //!
@@ -9,12 +13,14 @@
 //! - other words come back once for each question. After "Just talking", or when the sovereign
 //!   simply types on, they are talk, and the footer says that the question still waits;
 //! - a line that ends in a question mark, and a command, never do: neither is an answer. Nor does
-//!   a bare "yes" while another card is open: it may be meant for that one.
+//!   a bare "yes" while another card has something to do on it: it may be meant for that one.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
-use theseus_ledger::{PetitionId, Ref, TaskId};
+use theseus_genesis::{Asks, asks};
+use theseus_ledger::{PetitionId, Ref, TaskId, VERDICTS, Verdict};
 
 use crate::Reply;
 use crate::app::{Choice, Prompt, Speaker, Tui, View};
@@ -111,6 +117,10 @@ impl Snapshot {
     }
 }
 
+/// How long a button that a "yes" lit takes no `Enter`: some send a line with two, and the second
+/// must decide nothing the person has not seen.
+const GLANCE: Duration = Duration::from_millis(500);
+
 /// Words that may be the answer to a question, until the sovereign says what they are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Held {
@@ -128,10 +138,19 @@ pub(crate) fn plain(text: &str) -> String {
         .to_lowercase()
 }
 
-/// Agreement with what is on screen, which is no answer of its own.
+/// Agreement with what is on screen, which is no answer of its own: one such word, or several,
+/// such as "네 좋아요".
 pub(crate) fn agrees(text: &str) -> bool {
+    let text = plain(text);
+    is_yes(&text)
+        || text
+            .split_once([' ', ','])
+            .is_some_and(|(first, rest)| is_yes(first) && agrees(rest))
+}
+
+fn is_yes(text: &str) -> bool {
     matches!(
-        plain(text).as_str(),
+        text,
         "yes"
             | "y"
             | "ok"
@@ -143,6 +162,7 @@ pub(crate) fn agrees(text: &str) -> bool {
             | "send"
             | "send it"
             | "yes, send it"
+            | "answer with this"
             | "go ahead"
             | "sounds good"
             | "네"
@@ -175,10 +195,10 @@ impl Tui {
     /// What can be picked about a question: its own options, words of one's own, a talk.
     pub(crate) fn question_choices(&self, p: PetitionId) -> Vec<(Choice, String)> {
         let options = self.snap.options(p);
-        let other = if options.is_empty() {
-            "Write an answer…"
-        } else {
-            "Something else…"
+        let other = match options {
+            [] => "Write an answer…",
+            some if some == VERDICTS => "Answer in words…",
+            _ => "Something else…",
         };
         options
             .iter()
@@ -209,10 +229,23 @@ impl Tui {
         } else {
             (Choice::JustTalk, "Just talking")
         };
-        let mut out = vec![back];
-        if self.snap.waits(h.petition) {
-            out.insert(0, (Choice::Send, "Send it"));
+        let options = self.snap.options(h.petition);
+        let named = options.iter().any(|o| plain(o) == plain(&h.words));
+        let mut out = match self.snap.waits(h.petition) {
+            true if options == VERDICTS => vec![
+                (Choice::Verdict(Verdict::Approved, !named), "Approve"),
+                (Choice::Verdict(Verdict::Rejected, false), "Reject"),
+            ],
+            true => vec![(Choice::Send, "Answer with this")],
+            false => Vec::new(),
+        };
+        if options == VERDICTS && !named && !out.is_empty() {
+            out.push((
+                Choice::Verdict(Verdict::Rejected, true),
+                "Reject, and say this",
+            ));
         }
+        out.push(back);
         out.into_iter().map(|(c, w)| (c, w.to_owned())).collect()
     }
 
@@ -227,16 +260,28 @@ impl Tui {
         if let Some(p) = open.iter().rev().find(is_option) {
             return Some(*p);
         }
-        if text.ends_with(['?', '？']) {
+        if asks(text) == Asks::Yes {
             return None;
         }
         // agreement with something else on offer: Theseus says how to pick it
-        let is_question =
-            |c: &Choice| matches!(c, Choice::Reply(..) | Choice::Other(_) | Choice::Discuss(_));
-        if agrees(text) && !self.choices().iter().all(is_question) {
+        if agrees(text) && self.choices().iter().any(|c| c.proposes()) {
             return None;
         }
         open.into_iter().rev().find(|p| !self.talked.contains(p))
+    }
+
+    /// Lights a button because of a typed "yes". `Enter` picks it, but not the `Enter` that only
+    /// follows the one after "yes" out of habit ([`GLANCE`]).
+    fn light(&mut self, choice: Choice, button: &str) {
+        self.chat.pick = Some(choice);
+        self.chat.reveal = true;
+        self.lit = Some(Instant::now());
+        self.notice = Some((format!("Enter picks “{button}” · Esc leaves it"), false));
+    }
+
+    /// Whether an `Enter` on what is lit is a pick: a "yes" did not light it only just now.
+    pub(crate) fn seen_lit(&self) -> bool {
+        self.lit.is_none_or(|at| at.elapsed() >= GLANCE)
     }
 
     /// A bare "yes" typed right under the card of the newest answer: its first button is lit, so
@@ -258,9 +303,7 @@ impl Tui {
             return false;
         };
         self.clear_box();
-        self.chat.pick = Some(card);
-        self.chat.reveal = true;
-        self.notice = Some((format!("Enter picks “{button}” · Esc leaves it"), false));
+        self.light(card, &button);
         true
     }
 
@@ -331,18 +374,23 @@ impl Tui {
             return false;
         };
         self.put_on_card(p, text, false);
+        if agrees(text) && self.snap.options(p) == VERDICTS {
+            let (approve, button) = self.held_choices().swap_remove(0);
+            self.light(approve, &button);
+        }
         true
     }
 
     /// `words` wait on a card for the sovereign's pick.
     pub(crate) fn put_on_card(&mut self, petition: PetitionId, words: &str, meant: bool) {
         self.type_on();
+        self.chat.read.changes(Choice::Send.card());
         self.held = Some(Held {
             petition,
             words: words.to_owned(),
             meant,
         });
-        if self.console.prompt == Prompt::Say {
+        if self.console.prompt.is_open() {
             self.clear_box();
         } else {
             self.console.line = Typed::default();
@@ -408,6 +456,14 @@ impl Tui {
                     self.held = Some(h);
                 }
             }
+            Choice::Verdict(verdict, with) => {
+                if let Some(h) = self.held.take() {
+                    let words = with.then_some(h.words.as_str());
+                    if !self.answer_with(h.petition, &verdict.with(words)) {
+                        self.held = Some(h);
+                    }
+                }
+            }
             Choice::Reword => {
                 if let Some(h) = self.held.take() {
                     self.ask(Prompt::Answer(h.petition), Some(&h.words));
@@ -426,7 +482,8 @@ impl Tui {
     /// The sovereign's answer. `false`: it was refused, and the question still waits.
     fn answer_with(&mut self, p: PetitionId, answer: &str) -> bool {
         let question = self.snap.petition(p).map(|p| p.question.clone());
-        let reply: Reply = self.bridge.answer_petition(p, answer);
+        let says = answer.to_owned();
+        let reply: Reply = self.has_engine(move |b| b.answer_petition(p, &says));
         let given = reply.is_ok();
         if self.view != View::Chat {
             self.notice = match &reply {
@@ -470,6 +527,30 @@ impl Tui {
                 false,
             ));
         }
+        self.return_draft();
+    }
+
+    /// The same for a draft: what it was for is over, and nothing would lead back to it.
+    pub(crate) fn return_draft(&mut self) {
+        if self.typing() || self.reader.health != crate::reader::Health::Ok {
+            return;
+        }
+        let over = |prompt: &Prompt| match prompt {
+            Prompt::Answer(p) | Prompt::Discuss(p) => !self.snap.waits(*p),
+            Prompt::Reject(p) | Prompt::DiscussChange(p) => self.proposal(*p).is_none(),
+            Prompt::Change(_) => self.first_goal_open().is_none(),
+            Prompt::Say | Prompt::About(_) | Prompt::Correct(_) => false,
+        };
+        let Some(prompt) = self.drafts.keys().copied().find(over) else {
+            return;
+        };
+        if let Some(words) = self.drafts.remove(&prompt) {
+            self.console.line = Typed::new(words);
+            self.notice = Some((
+                "What your draft was for is settled · your words are back in the box".into(),
+                false,
+            ));
+        }
     }
 }
 
@@ -482,7 +563,8 @@ mod tests {
         assert_eq!(plain(" “Keep it.” "), plain("keep it"));
         assert_ne!(plain("8"), plain("9"));
         assert!(agrees("Yes!") && agrees("send it") && agrees("좋아요!") && agrees("ㅇㅇ"));
-        assert!(!agrees("좋아, 근데 기한은?") && !agrees("네?"));
+        assert!(agrees("네 좋아요") && agrees("네, 그렇게 해줘!") && agrees("ok, do it"));
+        assert!(!agrees("좋아, 근데 기한은?") && !agrees("네?") && !agrees("네 다음"));
         assert!(!agrees("8") && !agrees("yes, but blue"));
     }
 }

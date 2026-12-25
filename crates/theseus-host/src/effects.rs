@@ -11,10 +11,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
-    EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, Ref, TaskId, TaskStatus,
+    Brief, EntryId, Ledger, NewChange, NewLogEntry, NewProposal, NewTask, Orders, Origin,
+    ProposalAuthor, Quoted, Ref, Task, TaskId, TaskStatus,
 };
 use theseus_script::ScriptError;
 
+use crate::folder;
+use crate::quote;
 use crate::registry::Call;
 
 const SH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -22,7 +25,7 @@ const SLEEP_CAP: Duration = Duration::from_secs(600);
 const RANDOM_BYTES_CAP: usize = 65_536;
 const LOG_KINDS: [&str; 5] = ["position", "event", "decision", "weather", "note"];
 
-fn type_error(message: impl Into<String>) -> ScriptError {
+pub(crate) fn type_error(message: impl Into<String>) -> ScriptError {
     ScriptError::new("TypeError", message)
 }
 
@@ -34,7 +37,7 @@ fn io_error(path: &str, e: std::io::Error) -> ScriptError {
     ScriptError::new("IoError", format!("{path}: {e}"))
 }
 
-fn str_arg<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a str, ScriptError> {
+pub(crate) fn str_arg<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a str, ScriptError> {
     args.get(i)
         .and_then(Value::as_str)
         .ok_or_else(|| type_error(format!("{what} must be a string")))
@@ -48,12 +51,30 @@ fn at(call: &Call<'_>, path: &str) -> PathBuf {
     }
 }
 
-/// Write to a sibling temp file, then rename: a crash leaves the old file or the new one.
-fn write_atomically(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptError> {
+/// Puts `text` in the file. What it held and what comes are on record first (Changes.tla
+/// `ChangeRecord`); then a sibling temp file is written and renamed, so a crash leaves the old
+/// file or the new one.
+fn write_recorded(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptError> {
     let target = &at(call, path);
     let name = target
         .file_name()
         .ok_or_else(|| type_error(format!("{path} is not a file path")))?;
+    let meta = std::fs::metadata(target);
+    let size = meta.as_ref().map_or(0, |m| m.len());
+    // nothing is read of a pipe or a device, nor all of a file too big to be kept
+    let small = size <= folder::TEXT || size == text.len() as u64;
+    let was = (small && meta.as_ref().is_ok_and(|m| m.is_file())).then(|| std::fs::read(target));
+    let was = was.and_then(Result::ok);
+    let change = NewChange {
+        path: &folder::called(&home(call), Path::new(path)),
+        new: meta.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        was: was.as_deref(),
+        becomes: text,
+        left_out: folder::left_out(target, size, text),
+    };
+    call.ledger
+        .record_change(call.execution.id, call.seq, &change)
+        .map_err(ledger_error)?;
     let tmp = target.with_file_name(format!(
         ".{}.theseus-{}-{}.tmp",
         name.to_string_lossy(),
@@ -64,6 +85,12 @@ fn write_atomically(path: &str, text: &str, call: &Call<'_>) -> Result<(), Scrip
     std::fs::rename(&tmp, target).map_err(|e| io_error(path, e))
 }
 
+/// The folder its work is in.
+fn home(call: &Call<'_>) -> PathBuf {
+    let here = || std::env::current_dir().unwrap_or_default();
+    call.dir.map_or_else(here, Path::to_path_buf)
+}
+
 pub fn fs_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let path = str_arg(args, 0, "fs.read(path)")?;
     std::fs::read_to_string(at(call, path))
@@ -71,35 +98,10 @@ pub fn fs_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .map_err(|e| io_error(path, e))
 }
 
-pub fn fs_list(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
-    let pattern = str_arg(args, 0, "fs.list(glob)")?;
-    let whole = match call.dir {
-        Some(dir) if !Path::new(pattern).is_absolute() => {
-            format!(
-                "{}/{pattern}",
-                glob::Pattern::escape(&dir.to_string_lossy())
-            )
-        }
-        _ => pattern.to_owned(),
-    };
-    let paths = glob::glob(&whole).map_err(|e| type_error(format!("bad glob {pattern:?}: {e}")))?;
-    let mut found: Vec<String> = paths
-        .filter_map(Result::ok)
-        .map(|p| {
-            // named as they would be there
-            let near = call.dir.filter(|_| whole != pattern);
-            let shown = near.and_then(|dir| p.strip_prefix(dir).ok()).unwrap_or(&p);
-            shown.to_string_lossy().into_owned()
-        })
-        .collect();
-    found.sort();
-    Ok(json!(found))
-}
-
 pub fn fs_write(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let path = str_arg(args, 0, "fs.write(path)")?;
     let text = str_arg(args, 1, "fs.write(_, text)")?;
-    write_atomically(path, text, call)?;
+    write_recorded(path, text, call)?;
     Ok(Value::Null)
 }
 
@@ -129,7 +131,7 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
             }
         }
     }
-    write_atomically(path, &text, call)?;
+    write_recorded(path, &text, call)?;
     Ok(Value::Null)
 }
 
@@ -263,6 +265,7 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let before = folder::Before::of(&home(call));
     let mut child = command.spawn().map_err(|e| io_error("sh", e))?;
     #[cfg(unix)]
     let guard = match Guard::over(child.id()) {
@@ -307,6 +310,11 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         #[cfg(unix)]
         call.background.left.borrow_mut().extend(guard.dismiss());
     }
+    // nobody saw what it changed: the files that changed or went meanwhile are named (CommandBack)
+    let look = before.look(call.ledger, &home(call));
+    call.ledger
+        .record_look(call.execution.id, call.seq, &look)
+        .map_err(ledger_error)?;
     let code = ended.and_then(|status| status.code());
     let (stdout, stderr) = (stdout.text(), stderr.text());
     if stopped {
@@ -602,7 +610,7 @@ fn hit(c: &Concept) -> Value {
 
 /// A concept a Task may serve: a Goal, or the Vision itself (charter article 2).
 pub fn servable(c: &Concept) -> bool {
-    c.is_type("Goal") || c.is_vision()
+    (c.is_type("Goal") || c.is_vision()) && c.status != Some(Status::Deprecated)
 }
 
 /// The thread from a concept up to the Vision, as the script and `theseus why` see it.
@@ -693,7 +701,7 @@ pub fn canon_why(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> 
 }
 
 /// Parses the `Change` a script passes to `canon.propose`.
-pub(crate) fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
+fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
     let v = v.ok_or_else(|| type_error("canon.propose(change) needs a change"))?;
     Change::from_fields(|name| v.get(name).and_then(Value::as_str)).map_err(type_error)
 }
@@ -705,6 +713,15 @@ pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErr
     let checked = canon
         .check(&change)
         .map_err(|e| ScriptError::new("Rejected", e.to_string()))?;
+    // by the record too: a page that no longer reads as a rule is still the page of one
+    let rules = crate::keep::rules(call).map_err(|e| ScriptError::new("Rejected", e))?;
+    let way = checked.way || rules.is_some_and(|r| r.get(change.target().as_str()).is_some());
+    if way && call.author != ProposalAuthor::Captain {
+        return Err(ScriptError::new(
+            "Rejected",
+            "how work is to be done from now on is for the person to say: only their own pick in a talk makes or drops a rule. Say in your report what you would keep",
+        ));
+    }
     let id = call
         .ledger
         .record_proposal(&NewProposal {
@@ -755,9 +772,12 @@ pub fn thread_task(call: &Call<'_>, _: &[Value]) -> Result<Value, ScriptError> {
             .why(&task.serves)
             .map(|why| thread_path(bundle, &why))
     });
+    let agreed = call.ledger.agreed(task.id).map_err(ledger_error)?;
+    let said: Vec<_> = agreed.brief.said.into_iter().map(|q| q.words).collect();
     Ok(json!({
         "id": task.id.to_string(),
         "title": task.title,
+        "brief": { "said": said, "added": agreed.brief.added, "planned": agreed.planned },
         "serves": task.serves,
         "status": task.status.as_str(),
         "parent": task.parent.map(|p| p.to_string()),
@@ -773,6 +793,134 @@ fn task_ref(v: &Value) -> Option<TaskId> {
     v.as_str()?.strip_prefix("task/")?.parse().ok().map(TaskId)
 }
 
+/// Longest brief a Task may be offered with, in characters. Its crew is told all of it, so what
+/// does not fit is refused here and never cut there.
+pub const MAX_BRIEF: usize = 6_000;
+
+/// The `brief` of a Task offered by a run of `parent` (Briefing.tla `Offer` and `Split`).
+fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, ScriptError> {
+    let shape = || type_error("brief must be { said?: string[], added?: string[] }");
+    if given.is_null() {
+        return Ok(Brief::default());
+    }
+    let given = given.as_object().ok_or_else(shape)?;
+    if given.keys().any(|k| k != "said" && k != "added") {
+        return Err(shape());
+    }
+    let list = |key: &str| -> Result<Vec<String>, ScriptError> {
+        let mut out = Vec::new();
+        match given.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(lines)) => {
+                for line in lines {
+                    let line = line.as_str().ok_or_else(shape)?;
+                    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !line.is_empty() && !out.contains(&line) {
+                        out.push(line);
+                    }
+                }
+            }
+            Some(_) => return Err(shape()),
+        }
+        Ok(out)
+    };
+    let (quotes, added) = (list("said")?, list("added")?);
+    let too_long = |size: usize| {
+        type_error(format!(
+            "the brief is {size} characters long, and at most {MAX_BRIEF} fit: keep the conditions and leave the rest out. A quote brings the whole sentence or list it stands in; when that is too long, ask them to say it by itself"
+        ))
+    };
+    let size = |lines: &[String]| lines.iter().map(|l| l.chars().count()).sum::<usize>();
+    // before anything is looked up, however much a script sends
+    let given = size(&quotes) + size(&added);
+    if given > MAX_BRIEF {
+        return Err(too_long(given));
+    }
+    let mut said: Vec<quote::Quote> = Vec::new();
+    if !quotes.is_empty() {
+        if !call.ledger.is_conversation(parent).map_err(ledger_error)? {
+            return Err(type_error(
+                "brief.said: you did not hear the talk, and what the person said goes along with every part by itself; put what you add in brief.added",
+            ));
+        }
+        let spoken = call.ledger.spoken(parent).map_err(ledger_error)?;
+        for words in quotes {
+            let q = quote::find(&spoken, &words).ok_or_else(|| {
+                let near = quote::nearest(&spoken, &words)
+                    .map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
+                type_error(format!(
+                    "brief.said: the person did not say {words:?} in this talk.{near} Copy their words exactly, one piece each, or put it in brief.added as yours"
+                ))
+            })?;
+            // One line for each sentence or list, whole: a part of it may say the opposite.
+            let within = |a: &quote::Quote, b: &quote::Quote| {
+                a.message == b.message && b.at.0 <= a.at.0 && a.at.1 <= b.at.1
+            };
+            if !said.iter().any(|s| within(&q, s)) {
+                said.retain(|s| !within(s, &q));
+                said.push(q);
+            }
+        }
+    }
+    let said: Vec<Quoted> = said
+        .into_iter()
+        .map(|q| Quoted {
+            pasted: q.pasted.is_some(),
+            words: q.sentence,
+            message: q.message,
+        })
+        .collect();
+    let all = said.iter().map(|q| q.words.chars().count()).sum::<usize>() + size(&added);
+    if all > MAX_BRIEF {
+        return Err(too_long(all));
+    }
+    Ok(Brief { said, added })
+}
+
+/// What the model is told of the other cards, once `new` is offered in the conversation `talk`: those
+/// it replaced, and those of earlier answers that are still open. A person who had work changed
+/// starts the wrong one, or both, if the model forgets that the first is there.
+fn other_offers(
+    call: &Call<'_>,
+    talk: TaskId,
+    new: TaskId,
+) -> Result<Option<String>, theseus_ledger::Error> {
+    if !call.ledger.is_conversation(talk)? {
+        return Ok(None);
+    }
+    let run = call.ledger.run_of(call.execution.id)?;
+    let message = run
+        .map(|r| call.ledger.message_of(r))
+        .transpose()?
+        .flatten();
+    let here: Vec<TaskId> = match message {
+        Some(m) => call.ledger.offers(m.id)?.iter().map(|t| t.id).collect(),
+        None => Vec::new(),
+    };
+    let named = |t: &Task| format!("{} “{}”", t.id, t.title);
+    let mut note = Vec::new();
+    for old in call.ledger.replaced_by(new)? {
+        let old = named(&call.ledger.task(old)?);
+        note.push(format!(
+            "{new} took the place of {old}, whose card is closed."
+        ));
+    }
+    let open: Vec<String> = call
+        .ledger
+        .children(talk)?
+        .iter()
+        .filter(|t| t.status == TaskStatus::Proposed && !here.contains(&t.id))
+        .map(named)
+        .collect();
+    if !open.is_empty() {
+        note.push(format!(
+            "Still open on earlier cards: {}. If {new} is one of these changed, offer it once more with `replaces: [that one, \"{new}\"]`, or they may start both.",
+            open.join(", ")
+        ));
+    }
+    Ok((!note.is_empty()).then(|| note.join(" ")))
+}
+
 pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let new = args.first().cloned().unwrap_or(Value::Null);
     let title = new
@@ -781,7 +929,7 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| {
             type_error(
-                "thread.propose needs { title: string, serves?: ConceptId, role?: string, after?: TaskId[] }",
+                "thread.propose needs { title: string, brief: { said?: string[], added?: string[] }, serves?: ConceptId, role?: string, after?: TaskId[], replaces?: TaskId | TaskId[] }",
             )
         })?;
     let role = match new.get("role") {
@@ -793,21 +941,25 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
                 .to_owned(),
         ),
     };
-    let after = match new.get("after") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(ids)) => ids
-            .iter()
+    let tasks = |field: &str| -> Result<Vec<TaskId>, ScriptError> {
+        let ids = match new.get(field) {
+            None | Some(Value::Null) => return Ok(Vec::new()),
+            Some(Value::Array(ids)) => ids.iter().collect(),
+            Some(one) if field == "replaces" => vec![one],
+            Some(_) => return Err(type_error(format!("{field} must be an array of TaskIds"))),
+        };
+        ids.into_iter()
             .map(|v| {
                 let id = task_ref(v).ok_or_else(|| {
-                    type_error(format!("after: {v} is not a TaskId (\"task/N\")"))
+                    type_error(format!("{field}: {v} is not a TaskId (\"task/N\")"))
                 })?;
                 call.ledger.task(id).map(|_| id).map_err(|_| {
-                    ScriptError::new("NotFound", format!("after: {id} does not exist"))
+                    ScriptError::new("NotFound", format!("{field}: {id} does not exist"))
                 })
             })
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(type_error("after must be an array of TaskIds")),
+            .collect()
     };
+    let (after, replaces) = (tasks("after")?, tasks("replaces")?);
     let (_, parent) = current_task(call)?;
     let serves = match new.get("serves") {
         None | Some(Value::Null) => parent.serves.clone(),
@@ -833,6 +985,7 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
             ));
         }
     }
+    let brief = brief(call, parent.id, new.get("brief").unwrap_or(&Value::Null))?;
     let id = call
         .ledger
         .create_task_with(
@@ -843,8 +996,16 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
                 parent: Some(parent.id),
                 created_by: Some((call.execution.id, call.seq)),
             },
-            &Orders { role, after },
+            &Orders {
+                role,
+                after,
+                brief,
+                replaces,
+            },
         )
         .map_err(ledger_error)?;
+    if let Some(note) = other_offers(call, parent.id, id).map_err(ledger_error)? {
+        call.note(note);
+    }
     Ok(json!(id.to_string()))
 }

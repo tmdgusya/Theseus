@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use theseus_ledger::plain;
+
 /// Columns between tab stops.
 pub(crate) const TAB: usize = 4;
 
@@ -18,13 +20,11 @@ pub fn is_command(line: &str) -> bool {
 }
 
 /// A paste as the box takes it: its lines and their indentation, without what a terminal would
-/// act on. Terminals send a line break as a carriage return.
+/// act on or a person cannot see. Terminals send a line break as a carriage return, and some
+/// programs copy it as a line separator.
 pub(crate) fn pasted(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .chars()
-        .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
-        .collect()
+    let text = text.replace("\r\n", "\n");
+    plain(&text.replace(['\r', '\u{2028}', '\u{2029}'], "\n"))
 }
 
 /// What is sent of `typed`: no blank lines or spaces around it, but the indentation of several
@@ -57,6 +57,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_paste_brings_nothing_that_cannot_be_seen() {
+        let web = "\u{feff}sk\u{200b}-1\u{2028}two\u{202e}\r\n\tthree\r";
+        assert_eq!(pasted(web), "sk-1\ntwo\n\tthree\n");
+        assert_eq!(pasted("\u{1b}[31mred\u{1b}[0m"), "red");
+        // these belong to the letters around them
+        for text in ["\u{1f468}\u{200d}\u{1f469}", "\u{645}\u{200c}\u{6cc}"] {
+            assert_eq!(pasted(text), text);
+        }
+    }
+
+    #[test]
     fn a_sentence_that_begins_with_a_path_is_no_command() {
         for line in [
             "/task",
@@ -81,7 +92,7 @@ mod tests {
     fn a_message_keeps_its_lines_and_their_indentation() {
         assert_eq!(
             pasted("if x:\r\ty()\r\n\u{1b}[31mz\u{7}"),
-            "if x:\n\ty()\n[31mz"
+            "if x:\n\ty()\nz"
         );
         assert_eq!(message("  hello  "), "hello");
         assert_eq!(message("\n\n    a\n  b\n\n"), "    a\n  b");

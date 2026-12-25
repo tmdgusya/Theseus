@@ -27,11 +27,17 @@ impl Tui {
             return;
         };
         let waits = self.snap.waits(h.petition);
-        let head = if waits {
+        let head = if waits && self.snap.options(h.petition) == theseus_ledger::VERDICTS {
+            format!("Is “{}” a yes or a no?", h.words)
+        } else if waits {
             format!("Answer “{}”?", h.words)
         } else {
             format!("“{}” was not sent", h.words)
         };
+        let options = self.snap.options(h.petition);
+        let named = options
+            .iter()
+            .any(|o| crate::questions::plain(o) == crate::questions::plain(&h.words));
         let question = self
             .snap
             .petition(h.petition)
@@ -42,8 +48,14 @@ impl Tui {
             "This question has its answer: "
         };
         let about = fit(&format!("{about}{}", md::flat(question)), w);
+        let mut lines = vec![about];
+        if waits && !options.is_empty() && !named {
+            lines.push(
+                "These words are none of its choices. The work gets them as they are.".into(),
+            );
+        }
         let choices = self.held_choices();
-        self.card(out, span("◇", s.red), &head, &[about], &choices, w, s);
+        self.card(out, span("◇", s.red), &head, &lines, &choices, w, s);
         out.push(super::chat::bare(s));
     }
 
@@ -62,15 +74,25 @@ impl Tui {
     pub(super) fn answers_told(
         &self,
         out: &mut Vec<Said>,
-        answered: &[(i64, &reader::Petition)],
         from: i64,
         before: i64,
         w: usize,
         s: Sty,
     ) {
-        for (after, p) in answered {
-            let here = (from..before).contains(after) && !self.given.contains(&p.id);
-            let Some(answer) = p.answer.as_ref().filter(|_| here) else {
+        let answered = &self.snap.answered;
+        let begins = answered.partition_point(|(after, _)| *after < from);
+        for (_, p) in answered[begins..]
+            .iter()
+            .take_while(|(after, _)| *after < before)
+        {
+            let Some(p) = self
+                .snap
+                .petition(*p)
+                .filter(|p| !self.given.contains(&p.id))
+            else {
+                continue;
+            };
+            let Some(answer) = &p.answer else {
                 continue;
             };
             // a card that offered to send it says so itself

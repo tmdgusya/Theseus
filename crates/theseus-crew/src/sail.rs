@@ -9,14 +9,16 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use theseus_ai::{AiError, CancellationToken, Message};
-use theseus_host::canon::Canon;
+use theseus_genesis::{HeldRule, Rules};
+use theseus_host::canon::{Bundle, Canon, History};
 use theseus_host::ledger::{
-    Attempt, EntryKind, ExecutionId, Grade, Ledger, MessageId, NewRun, NewSpend, NewTask, Orders,
-    Origin, PlankSet, Run, RunId, RunStatus, Spender, Status, Task, TaskId, TaskStatus, Tokens,
+    Attachment, Attempt, EntryKind, ExecutionId, Grade, Held, Ledger, MessageId, NewRun, NewSpend,
+    NewTask, Orders, Origin, PlankSet, Rule, Run, RunId, RunStatus, Spender, Status, TaskId,
+    TaskStatus, Tokens,
 };
 use theseus_host::{
-    Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Sovereign, Yolo,
-    elsewhere, host_api_hash, servable,
+    Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Yolo, elsewhere,
+    host_api_hash, servable,
 };
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, Meter, MeterError, RunCall,
@@ -24,7 +26,9 @@ use theseus_loop::{
 };
 use theseus_night::Rigging;
 
+use crate::briefing::briefing;
 use crate::dispatch::{closed_voyage, dispatched_plan};
+use crate::first_talk::{self, company};
 use crate::fleet::Aboard;
 use crate::model::{Resolved, canonical_spec, resolve};
 use crate::pictures::Sight;
@@ -50,11 +54,34 @@ would be content to see replayed.
 - Log what matters with `log.write`, citing the records you speak of. Put numbers and ids in \
   `{ref.field}` placeholders; the engine fills them from the cited record.
 - Finish by calling `report({ status, summary })` with `done`, `partial`, `blocked` or `failed`. \
-  Report what happened, not what you hoped.";
+  Report what happened, not what you hoped.
+- The person whose project this is reads your summary, your questions and the reasons you give, just \
+  as you write them. Write to them, as *you*, in the language of the Task's title and of what they \
+  said, in short everyday sentences, without our words (sovereign, Canon, Vision, Task, crew) or \
+  ids.";
 
-/// Before the briefing of a crew that was given pictures.
-const WITH_PICTURES: &str =
-    "The sovereign sent the pictures above with the message that led to this Task.\n";
+/// Most of an earlier message that is told with its pictures, in characters.
+const WORDS_WITH_PICTURES: usize = 200;
+
+/// Before the briefing of a crew that was given pictures: which message they came with. Pictures of
+/// an earlier one may be about something else.
+fn with_pictures(ledger: &Ledger, task: TaskId, shown: &Attachment) -> Result<String, Failure> {
+    if ledger.asked_in(task).map_err(fail)? == Some(shown.message) {
+        return Ok(
+            "The person sent the pictures above with the message that led to this Task.\n".into(),
+        );
+    }
+    let words = ledger.message(shown.message).map_err(fail)?.text;
+    let words = words.unwrap_or_default();
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut said: String = words.chars().take(WORDS_WITH_PICTURES).collect();
+    if said.len() < words.len() {
+        said.push('…');
+    }
+    Ok(format!(
+        "The person sent the pictures above earlier in the talk, not with the message that led to this Task, and said then: {said:?}. They may be about something else.\n"
+    ))
+}
 
 /// `theseus run`: a new Task, worked by a crew run of `role`.
 pub struct Order {
@@ -161,7 +188,7 @@ pub(crate) fn open_world(world: &Path) -> Result<Canon, Failure> {
 }
 
 /// The page a World states its Vision on, unless it says otherwise.
-const WORLD: &str = "world.md";
+pub(crate) const WORLD: &str = "world.md";
 
 /// The concept that holds the World's Vision.
 pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
@@ -172,10 +199,7 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
         .or_else(|| bundle.concepts().find(|c| c.is_vision()))
         .map(|c| c.id.to_string())
         // the page is there and cannot be read now: what serves it still does
-        .or_else(|| {
-            let broken = bundle.unreadable().any(|(id, _)| id.as_str() == WORLD);
-            broken.then(|| WORLD.to_owned())
-        })
+        .or_else(|| bundle.broken_page().map(|_| WORLD.to_owned()))
         .ok_or_else(|| {
             Failure(format!(
                 "{} has no Vision; pass --serves <goal>",
@@ -243,7 +267,7 @@ pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId,
             },
             &Orders {
                 role: Some(plan.role.clone()),
-                after: Vec::new(),
+                ..Orders::default()
             },
         )
         .map_err(fail)?;
@@ -464,8 +488,14 @@ pub(crate) fn attempt(
     let spec = chain
         .get(n)
         .ok_or_else(|| Failure(format!("{task}: the chain has no model #{}", n + 1)))?;
-    let canon = open_world(Path::new(world))?;
-    let crew = Crew::load(Some(canon.bundle()));
+    let (canon, crew) = match ledger.is_conversation(task).map_err(fail)? {
+        true => company(Path::new(world))?,
+        false => {
+            let canon = open_world(Path::new(world))?;
+            let crew = Crew::load(Some(canon.bundle()));
+            (Some(canon), crew)
+        }
+    };
     let role = crew.role(role)?;
     let resolved = resolve(spec, setup.catalog.as_deref(), 0).map_err(Failure)?;
     let new = NewRun {
@@ -473,7 +503,13 @@ pub(crate) fn attempt(
         origin: Origin::Waking,
         role: role.name.clone(),
         model: spec.clone(),
-        plank_set: planks(setup, role, &resolved, &rigging(setup, &role.name)?),
+        plank_set: planks(
+            setup,
+            role,
+            &resolved,
+            &rigging(setup, &role.name)?,
+            canon.is_some(),
+        ),
         world: Some(world.to_owned()),
     };
     let at = Attempt {
@@ -503,8 +539,8 @@ fn rigging(setup: &Setup, role: &str) -> Result<Rigging, Failure> {
 }
 
 /// The planks every execution of a run carries, beside the engine's own: the binary's, the
-/// role's and the model's, and the rigging it runs with.
-fn planks(setup: &Setup, role: &Role, model: &Resolved, rig: &Rigging) -> PlankSet {
+/// role's and the model's, and the rigging it runs with. `world`: there is one.
+fn planks(setup: &Setup, role: &Role, model: &Resolved, rig: &Rigging, world: bool) -> PlankSet {
     let mut planks = setup.planks.clone();
     planks.0.extend(rig.planks.0.clone());
     planks
@@ -514,7 +550,11 @@ fn planks(setup: &Setup, role: &Role, model: &Resolved, rig: &Rigging) -> PlankS
     planks.0.insert("role-spec".into(), role.digest());
     planks
         .0
-        .insert("host-api".into(), host_api_hash(&role.grant));
+        .insert("host-api".into(), host_api_hash(&role.grant, world));
+    if !world {
+        // by this the ledger knows later that no World was read ([`theseus_genesis::place::kept`])
+        planks.0.insert("world".into(), "none".into());
+    }
     planks.0.insert("model".into(), model.reference.clone());
     if let Some(hash) = &model.turns_hash {
         planks.0.insert("mock-turns".into(), hash.clone());
@@ -540,6 +580,20 @@ pub(crate) fn report_of(run: &Run) -> Option<(String, String)> {
     ))
 }
 
+/// The last thing the crew of `run` said.
+pub(crate) fn last_words(ledger: &Ledger, run: RunId) -> Option<String> {
+    let entries = ledger.session(run).ok()?;
+    let messages = entries
+        .into_iter()
+        .rev()
+        .filter(|e| e.kind == EntryKind::Message);
+    let mut texts = messages.filter_map(|e| match serde_json::from_value(e.body) {
+        Ok(theseus_ai::Message::Assistant(m)) => Some(m.text().trim().to_owned()),
+        _ => None,
+    });
+    texts.find(|t| !t.is_empty())
+}
+
 /// How a run ended that made no report, to follow "ended": what stopped it, or its last words.
 pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     let stop = run.stop.as_ref();
@@ -551,17 +605,7 @@ pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     if let Some(error) = error {
         return format!("without a report: {error}");
     }
-    let said = ledger.session(run.id).ok().and_then(|entries| {
-        let messages = entries
-            .into_iter()
-            .rev()
-            .filter(|e| e.kind == EntryKind::Message);
-        let mut texts = messages.filter_map(|e| match serde_json::from_value(e.body) {
-            Ok(theseus_ai::Message::Assistant(m)) => Some(m.text().trim().to_owned()),
-            _ => None,
-        });
-        texts.find(|t| !t.is_empty())
-    });
+    let said = last_words(ledger, run.id);
     match said {
         Some(said) => format!(
             "without a report. Its last words: “{}”",
@@ -571,61 +615,19 @@ pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     }
 }
 
-/// The first user message: the Task, its thread, its parent, and what the Tasks it waited for
-/// reported.
-fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<String, Failure> {
-    let mut out = format!("Your Task is {} \"{}\".\n", task.id, task.title);
-    match canon {
-        Some(canon) => {
-            let bundle = canon.bundle();
-            let title = bundle
-                .read(&task.serves)
-                .and_then(|c| c.title.clone())
-                .unwrap_or_default();
-            out.push_str(&format!("It serves {} \"{title}\".\n", task.serves));
-            if let Some(why) = bundle.why(&task.serves) {
-                out.push_str(&format!("The thread to the Vision: {why}\n"));
-            }
-        }
-        None => out.push_str(&format!(
-            "It serves {} (the World is not loaded).\n",
-            task.serves
-        )),
-    }
-    if let Some(parent) = task.parent {
-        let p = ledger.task(parent).map_err(fail)?;
-        out.push_str(&format!("It is part of {parent} \"{}\".\n", p.title));
-    }
-    if let Some(of) = ledger.tries(task.id).map_err(fail)? {
-        let last = ledger.runs_of(of).map_err(fail)?.pop();
-        out.push_str(&match last.as_ref().and_then(report_of) {
-            Some((status, summary)) => {
-                format!("It tries again what {of} reported {status}: {summary:?}\n")
-            }
-            None => {
-                let ended = last.map_or_else(|| "without a run".into(), |r| unreported(ledger, &r));
-                format!("It tries again {of}, which ended {ended}\n")
-            }
-        });
-    }
-    for &dep in &task.after {
-        let d = ledger.task(dep).map_err(fail)?;
-        let last = ledger.runs_of(dep).map_err(fail)?.pop();
-        match last.as_ref().and_then(report_of) {
-            Some((status, summary)) => out.push_str(&format!(
-                "It follows {dep} \"{}\", which reported {status}: {summary:?}\n",
-                d.title
-            )),
-            None => out.push_str(&format!(
-                "It follows {dep} \"{}\", which is {}.\n",
-                d.title, d.status
-            )),
-        }
-    }
-    out.push_str(
-        "Read more with thread.task() and canon.*, do the work with run, and end with report.",
-    );
-    Ok(out)
+/// The rules the user picked, and where the World stands.
+fn held_to(ledger: &Ledger, world: &Bundle) -> Result<Held, Failure> {
+    let rule = |h: HeldRule| Rule {
+        id: h.id.to_string(),
+        line: h.way.line(),
+        when: h.way.when,
+        said_in: h.way.said_in,
+    };
+    let rules = Rules::read(ledger.reading(), world).map_err(fail)?;
+    Ok(Held {
+        commit: History::new(world.root()).commit(),
+        rules: rules.held.into_iter().map(rule).collect(),
+    })
 }
 
 /// Refuses a `thread.propose` that asks for a role the crew does not have, before it is
@@ -713,11 +715,17 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     if run.origin == Origin::Waking && !ledger.is_conversation(task.id).map_err(fail)? {
         elsewhere(ledger.run_dir(run_id).map_err(fail)?).map_err(Failure)?;
     }
-    let canon = match &run.world {
-        Some(world) => Some(Rc::new(open_world(Path::new(world))?)),
-        None => None,
+    let talks = ledger.is_conversation(task.id).map_err(fail)?;
+    let (canon, crew) = match &run.world {
+        Some(world) if talks => company(Path::new(world))?,
+        Some(world) => {
+            let canon = open_world(Path::new(world))?;
+            let crew = Crew::load(Some(canon.bundle()));
+            (Some(canon), crew)
+        }
+        None => (None, Crew::load(None)),
     };
-    let crew = Crew::load(canon.as_ref().map(|c| c.bundle()));
+    let canon = canon.map(Rc::new);
     let role = crew.role(&run.role)?.clone();
     // A run taken up again may find its model gone. It stays open until that is there again, rather
     // than end by a failure it could have waited out.
@@ -740,29 +748,24 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     };
     let resolved = resolve(&run.model, setup.catalog.as_deref(), answered).map_err(Failure)?;
 
-    let rig = rigging(setup, &role.name)?;
+    let mut rig = rigging(setup, &role.name)?;
+    if talks && canon.is_none() {
+        // what was learned to say is about offering work
+        rig.prompt = None;
+    }
     let mut engine = Engine::new(Ledger::open(&setup.db).map_err(fail)?);
     engine.grant = role.grant.clone();
-    engine.planks = planks(setup, &role, &resolved, &rig);
+    engine.planks = planks(setup, &role, &resolved, &rig, canon.is_some());
     let cancel = setup.cancel.clone();
     engine.stopped = Box::new(move || cancel.is_cancelled());
-    let then: Box<dyn Policy> = match &canon {
-        Some(canon) => {
-            engine.canon = Some(canon.clone());
-            Box::new(Sovereign {
-                canon: canon.clone(),
-                then: Box::new(Yolo),
-            })
-        }
-        None => Box::new(Yolo),
-    };
+    engine.canon.clone_from(&canon);
     engine.policy = Box::new(CrewPolicy {
         roles: crew
             .names()
             .filter(|n| *n != VOICE)
             .map(str::to_owned)
             .collect(),
-        then,
+        then: Box::new(Yolo),
     });
     let observer = setup.observer.clone();
     engine.subscribe(move |event| {
@@ -779,6 +782,7 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             rig.prelude
         ));
     }
+    let begun = !ledger.session(run_id).map_err(fail)?.is_empty();
     let sees = resolved.model.accepts_images();
     let (articles, before, prompt, own, mut pictures) = match &message {
         Some(m) => {
@@ -787,20 +791,29 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                 return blind(setup, &ledger, run_id, &resolved.model.name);
             }
             let (before, cut, pictures) = talk::history(&ledger, m, &own)?;
-            let mut articles = talk::ARTICLES.to_owned();
+            let mut articles = match canon {
+                Some(_) => talk::ARTICLES.replace(talk::ROLES, crew.to_offer().trim_end()),
+                None => first_talk::ARTICLES.to_owned(),
+            };
             if cut > 0 {
                 articles.push_str(&format!(
                     "\n- The oldest {cut} messages of this conversation and their answers are no longer shown to you. Say so when they matter."
                 ));
             }
-            let brief = talk::brief(setup, &ledger, m, canon.as_deref())?;
+            let bundle = canon.as_deref().map(Canon::bundle);
+            let brief = talk::brief(setup, &ledger, m, bundle, run.world.as_deref())?;
             (articles, before, brief, own, pictures)
         }
         None => {
             let along = pictures::taken_along(&ledger, task.id, &resolved.reference)?;
-            let mut briefing = briefing(&ledger, &task, canon.as_deref())?;
-            if !along.is_empty() {
-                briefing.insert_str(0, WITH_PICTURES);
+            let world = canon.as_deref().map(Canon::bundle);
+            let mut briefing = briefing(&ledger, &task, world)?;
+            if !begun && let Some(world) = world {
+                let held = held_to(&ledger, world)?;
+                ledger.hold_to(run_id, &held).map_err(fail)?;
+            }
+            if let Some((shown, _)) = along.first() {
+                briefing.insert_str(0, &with_pictures(&ledger, task.id, shown)?);
             }
             let own = along.iter().map(|(p, _)| p.clone()).collect();
             (ARTICLES.to_owned(), Vec::new(), briefing, own, along)
@@ -844,7 +857,6 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
         role: run.role.clone(),
         model: run.model.clone(),
     };
-    let begun = !ledger.session(run_id).map_err(fail)?.is_empty();
     let mut transcript = LedgerTranscript {
         ledger: &ledger,
         run: run_id,
@@ -934,12 +946,13 @@ pub fn settle(setup: &Setup, ledger: &Ledger, task: TaskId) -> Result<(), Failur
     while let Some(id) = at {
         let t = ledger.task(id).map_err(fail)?;
         if let Some(own) = own(ledger, id)? {
-            let children: Vec<TaskStatus> = ledger
-                .children(id)
-                .map_err(fail)?
-                .iter()
-                .map(|c| c.status)
-                .collect();
+            let mut children = Vec::new();
+            for c in ledger.children(id).map_err(fail)? {
+                // its new try counts in its place
+                if !ledger.tried(c.id).map_err(fail)? {
+                    children.push(c.status);
+                }
+            }
             let status = rollup(own, &children);
             if status != t.status {
                 ledger.set_task_status(id, status).map_err(fail)?;

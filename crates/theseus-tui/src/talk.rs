@@ -1,16 +1,19 @@
 //! The conversation as the ledger holds it: what was said, what Theseus answered, the work it
 //! offered and what became of it (`spec/Conversation.tla`).
 
+use std::collections::BTreeSet;
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    Attachment, MessageId, ModeChangeId, PetitionId, ProposalId, Ref, RunId, TalkKind, TaskId,
-    TaskStatus, newly_left_out, newly_sent_again, pictures_of, pictures_offered, pictures_shown,
+    Attachment, Brief, MessageId, ModeChangeId, PetitionId, ProposalId, Ref, RunId, TalkKind,
+    TaskId, TaskStatus, agreed, newer_offer, newly_left_out, newly_sent_again, pictures_of,
+    pictures_offered, pictures_shown,
 };
 
 use theseus_pictures::LATER;
 
-use crate::acts::{self, Act, State};
+use crate::acts::{self, Act};
 use crate::reader::{collect, has_table, json, parse, short};
 use crate::story;
 
@@ -84,11 +87,10 @@ pub struct Offer {
     pub task: TaskId,
     pub title: String,
     pub serves: String,
-    pub role: Option<String>,
     pub status: TaskStatus,
     /// The sovereign said not yet, and has not started it since.
     pub put_off: bool,
-    /// Scripts its crew has run to their end.
+    /// Scripts of its crew that did what they were to do; not those that failed or were cut off.
     pub steps: usize,
     /// One more has begun and not ended.
     pub under_way: bool,
@@ -96,10 +98,17 @@ pub struct Offer {
     pub by_order: bool,
     /// The work it follows, while that is not done: it cannot start before.
     pub follows: Option<String>,
+    /// A newer offer took its place, so it never starts: that one's title, and whether its card
+    /// stands further down in the same talk.
+    pub replaced: Option<(String, bool)>,
     /// While it is not done: what its crew said when it came back.
     pub said: Option<String>,
+    /// What was agreed about it. Its crew is told these lines.
+    pub brief: Brief,
     /// The pictures its crew is shown, and those it is not, a line each.
     pub pictures: Vec<String>,
+    /// Where the World stood when its crew was last told what it is for.
+    pub told_at: Option<String>,
 }
 
 impl Conversation {
@@ -169,18 +178,34 @@ impl Conversation {
         changes.iter().rev().copied().chain(about).collect()
     }
 
-    /// Work offered and not decided whose card the talk has moved on from: the newest, which is
-    /// shown again beside the box, so that a "yes" typed there still finds its button. Not while
-    /// a newer answer has something else to choose.
+    /// The work whose card is shown again beside the box, so that a "yes" typed there still finds
+    /// its button: the newest that the answer before offered, once the newest answer is there and
+    /// offered nothing itself. What was offered before that stays where it is in the talk, and under
+    /// Work: a card that nobody picked does not come back after everything they say or start.
     pub fn brought_back(&self) -> Option<&Offer> {
-        let newest = self
-            .open_offers()
-            .find(|o| !o.put_off && o.follows.is_none())?;
-        let last = self.lines.last()?;
-        let there = matches!(&last.what, What::Said { offers, .. } if offers.contains(newest));
-        let (_, _, acts) = self.newest()?;
-        let other = acts.iter().any(|a| !a.look && a.state == State::Open);
-        (!there && !other).then_some(newest)
+        let mut said = self.lines.iter().rev().filter_map(|l| match &l.what {
+            What::Said {
+                reply,
+                offers,
+                acts,
+                changes,
+                ..
+            } => Some((reply, offers, acts, changes)),
+            _ => None,
+        });
+        let (reply, offers, acts, changes) = said.next()?;
+        let own = !offers.is_empty() || !changes.is_empty() || acts.iter().any(|a| !a.look);
+        if own || !matches!(reply, Reply::Given { .. }) {
+            return None;
+        }
+        // nor when something came back since: that is what they look at now
+        if !matches!(self.lines.last()?.what, What::Said { .. }) {
+            return None;
+        }
+        let (_, before, ..) = said.next()?;
+        let waits =
+            |o: &&Offer| o.status == TaskStatus::Proposed && !o.put_off && o.follows.is_none();
+        before.iter().rev().find(waits)
     }
 
     pub fn last(&self) -> i64 {
@@ -204,7 +229,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     let Some(id) = id else {
         return Ok(Conversation::default());
     };
-    // a ledger older than the talk about changes
+    // a ledger older than the talk about changes, or about work
     let (change, why, changes) = match conn.prepare("SELECT proposal FROM talk LIMIT 0") {
         Ok(_) => (
             "t.proposal",
@@ -213,11 +238,15 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
         ),
         Err(_) => ("NULL", "NULL", ""),
     };
+    let (work, title, works) = match talks_of_work(conn) {
+        true => ("t.work", "w.title", "LEFT JOIN tasks w ON w.id = t.work"),
+        false => ("NULL", "NULL", ""),
+    };
     let rows = collect(
         conn,
         &format!(
-            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}), t.offer, r.run_id, {change}
-             FROM talk t LEFT JOIN petitions p ON p.id = t.about {changes}
+            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}, {title}), t.offer, r.run_id, {change}, {work}
+             FROM talk t LEFT JOIN petitions p ON p.id = t.about {changes} {works}
              LEFT JOIN replies r ON r.message = t.id
              LEFT JOIN tasks k ON k.id = t.offer
              WHERE t.conversation = ?1 AND (t.kind IN ('said', 'ended')
@@ -235,34 +264,30 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                     .or(r
                         .get::<_, Option<i64>>(7)?
                         .map(|p| Ref::Proposal(ProposalId(p))))
+                    .or(r.get::<_, Option<i64>>(8)?.map(|t| Ref::Task(TaskId(t))))
                     .zip(r.get::<_, Option<String>>(4)?),
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, Option<i64>>(6)?,
             ))
         },
     )?;
+    let retried = "SELECT DISTINCT retry_of FROM runs WHERE retry_of IS NOT NULL";
+    let retried: BTreeSet<i64> = collect(conn, retried, [], |r| r.get(0))?
+        .into_iter()
+        .collect();
     let mut lines = Vec::new();
     for (id, kind, text, about, offer, run) in rows.into_iter().rev() {
+        // Nothing leads from a run to its retries, so whoever asks for them walks through all runs.
+        // Few have any.
+        let runs = match run.is_some_and(|run| retried.contains(&run)) {
+            true => RUNS,
+            false => ONE,
+        };
         let what = match (kind, offer) {
             (TalkKind::Ended, Some(task)) => ended(conn, task, &text)?,
             (_, Some(task)) if tries(conn, task)? => What::Again(offer_of(conn, task)?),
             (_, Some(task)) => What::Ordered(offer_of(conn, task)?),
-            _ => {
-                let (reply, offers, changes) = match run {
-                    Some(run) => (reply(conn, run)?, offers(conn, run)?, proposed(conn, run)?),
-                    None => (Reply::Waiting, Vec::new(), Vec::new()),
-                };
-                What::Said {
-                    text,
-                    about,
-                    reply,
-                    offers,
-                    acts: acts::read(conn, id)?,
-                    changes,
-                    pictures: pictures_of(conn, MessageId(id)).unwrap_or_default(),
-                    earlier: run.map_or_else(Vec::new, |run| earlier_pictures(conn, run)),
-                }
-            }
+            _ => said(conn, id, text, about, run.map(|run| (runs, run)))?,
         };
         lines.push(Line { id, what });
     }
@@ -272,13 +297,56 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     })
 }
 
+/// A message, and what came of it. `run`: the first run of its answer, and how to find its retries
+/// ([`RUNS`] or [`ONE`]).
+fn said(
+    conn: &Connection,
+    id: i64,
+    text: String,
+    about: Option<(Ref, String)>,
+    run: Option<(&str, i64)>,
+) -> rusqlite::Result<What> {
+    let (reply, offers, changes) = match run {
+        Some((runs, run)) => (
+            reply(conn, runs, run)?,
+            offers(conn, runs, run)?,
+            proposed(conn, runs, run)?,
+        ),
+        None => (Reply::Waiting, Vec::new(), Vec::new()),
+    };
+    Ok(What::Said {
+        text,
+        about,
+        reply,
+        offers,
+        acts: acts::read(conn, id)?,
+        changes,
+        pictures: pictures_of(conn, MessageId(id)).unwrap_or_default(),
+        earlier: run.map_or_else(Vec::new, |(runs, run)| earlier_pictures(conn, runs, run)),
+    })
+}
+
+/// The message `id`, as the conversation it is in tells it.
+pub(crate) fn message(conn: &Connection, id: i64) -> rusqlite::Result<What> {
+    let (text, run) = conn.query_row(
+        "SELECT t.text, r.run_id FROM talk t LEFT JOIN replies r ON r.message = t.id WHERE t.id = ?1",
+        [id],
+        |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?)),
+    )?;
+    let run = run.map(|run| (RUNS, run));
+    said(conn, id, text.unwrap_or_default(), None, run)
+}
+
+/// Whether messages about a piece of work are on record as such.
+pub(crate) fn talks_of_work(conn: &Connection) -> bool {
+    conn.prepare_cached("SELECT work FROM talk LIMIT 0").is_ok()
+}
+
 /// What is news about the pictures sent before a message, from the attempts at its answer, `first`
 /// and its retries: that they go along, which is paid for again, or that they no longer do.
-fn earlier_pictures(conn: &Connection, first: i64) -> Vec<String> {
-    let last = "WITH RECURSIVE line(id) AS (SELECT ?1 UNION ALL
-                  SELECT r.id FROM runs r JOIN line l ON r.retry_of = l.id)
-                SELECT id FROM line ORDER BY id";
-    let runs = collect(conn, last, [first], |r| r.get(0).map(RunId)).unwrap_or_default();
+fn earlier_pictures(conn: &Connection, runs: &str, first: i64) -> Vec<String> {
+    let last = format!("{runs} SELECT id FROM line ORDER BY id");
+    let runs = collect(conn, &last, [first], |r| r.get(0).map(RunId)).unwrap_or_default();
     let again = runs
         .iter()
         .flat_map(|run| newly_sent_again(conn, *run).unwrap_or_default());
@@ -392,6 +460,26 @@ pub fn by_order(conn: &Connection, task: TaskId) -> Option<String> {
     .ok()
 }
 
+/// The pick that a part of started work was sent out under, and when. `None`: it was not.
+pub fn by_pick(conn: &Connection, task: TaskId) -> Option<String> {
+    if !has_table(conn, "part_picks").ok()? {
+        return None;
+    }
+    conn.query_row(
+        "SELECT p.part IS NOT NULL, p.work, p.at FROM dispatches d JOIN part_picks p ON p.id = d.pick
+         WHERE d.task_id = ?1 LIMIT 1",
+        [task.0],
+        |r| {
+            let (work, at) = (TaskId(r.get(1)?), crate::when::clock(&r.get::<_, String>(2)?));
+            Ok(match r.get(0)? {
+                true => format!("you started this part of {work} at {at}"),
+                false => format!("you started {work} and what it plans at {at}"),
+            })
+        },
+    )
+    .ok()
+}
+
 /// `how`: a Task's status, or `stopped`, which older ledgers call `failed`.
 fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
     let (status, stopped) = match how {
@@ -491,11 +579,13 @@ const LAST_WORDS: usize = 600;
 /// The runs of a reply: the first, and its retries down the model chain.
 const RUNS: &str = "WITH RECURSIVE line(id) AS (
     SELECT ?1 UNION ALL SELECT r.id FROM runs r JOIN line l ON r.retry_of = l.id)";
+/// The same for a run without retries.
+const ONE: &str = "WITH line(id) AS (SELECT ?1)";
 
-fn reply(conn: &Connection, first: i64) -> rusqlite::Result<Reply> {
+fn reply(conn: &Connection, runs: &str, first: i64) -> rusqlite::Result<Reply> {
     let (stop, left): (Option<String>, bool) = conn.query_row(
         &format!(
-            "{RUNS} SELECT stop, coalesce(json_array_length(chain), 0) > (SELECT count(*) FROM line)
+            "{runs} SELECT stop, coalesce(json_array_length(chain), 0) > (SELECT count(*) FROM line)
              FROM runs WHERE id = (SELECT max(id) FROM line)"
         ),
         [first],
@@ -504,7 +594,7 @@ fn reply(conn: &Connection, first: i64) -> rusqlite::Result<Reply> {
     let said: Vec<String> = collect(
         conn,
         &format!(
-            "{RUNS} SELECT body FROM session_entries
+            "{runs} SELECT body FROM session_entries
              WHERE run_id IN (SELECT id FROM line) AND kind = 'message' ORDER BY id"
         ),
         [first],
@@ -542,7 +632,7 @@ fn reply(conn: &Connection, first: i64) -> rusqlite::Result<Reply> {
     })
 }
 
-fn assistant_text(message: &Value) -> String {
+pub(crate) fn assistant_text(message: &Value) -> String {
     if message["role"] != "assistant" {
         return String::new();
     }
@@ -556,7 +646,7 @@ fn assistant_text(message: &Value) -> String {
 }
 
 /// Why a run ended without what was asked of it, in words.
-fn failure(stop: &Value) -> Option<String> {
+pub(crate) fn failure(stop: &Value) -> Option<String> {
     match stop["reason"].as_str()? {
         "error" => {
             let e = &stop["error"];
@@ -574,48 +664,100 @@ fn failure(stop: &Value) -> Option<String> {
     }
 }
 
-/// What an [`Offer`] is read from.
-const OFFER: &str = "t.id, t.title, t.serves, t.role, t.status,
+/// The status of Task `t`; an offer whose place a newer one took keeps `proposed` in its own row.
+pub(crate) fn status_of(conn: &Connection, t: &str) -> rusqlite::Result<String> {
+    Ok(match has_table(conn, "replaced_offers")? {
+        true => {
+            format!("iif({t}.id IN (SELECT task_id FROM replaced_offers), 'replaced', {t}.status)")
+        }
+        false => format!("{t}.status"),
+    })
+}
+
+/// What an [`Offer`] is read from, after its status.
+const OFFER: &str = "t.id, t.title, t.serves,
     EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
-    (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id
+    (SELECT count(*) FROM runs r CROSS JOIN run_calls c ON c.run_id = r.id
      JOIN executions e ON e.id = c.execution_id
-     WHERE r.task_id = t.id AND e.status NOT IN ('running', 'parked')),
-    EXISTS (SELECT 1 FROM run_calls c JOIN runs r ON r.id = c.run_id
+     WHERE r.task_id = t.id AND e.status = 'done'),
+    EXISTS (SELECT 1 FROM runs r CROSS JOIN run_calls c ON c.run_id = r.id
      JOIN executions e ON e.id = c.execution_id
      WHERE r.task_id = t.id AND e.status = 'running'),
     EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND standing IS NOT NULL),
-    (SELECT d.title FROM task_deps e JOIN tasks d ON d.id = e.after
+    (SELECT d.title FROM task_waits e JOIN tasks d ON d.id = e.after
      WHERE e.task_id = t.id AND d.status <> 'done' ORDER BY d.id LIMIT 1)";
 
 fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
-    let status: TaskStatus = parse(4, &r.get::<_, String>(4)?)?;
+    let status: TaskStatus = parse(8, &r.get::<_, String>(8)?)?;
     Ok(Offer {
         task: TaskId(r.get(0)?),
         title: r.get(1)?,
         serves: r.get(2)?,
-        role: r.get(3)?,
-        put_off: status == TaskStatus::Proposed && r.get::<_, bool>(5)?,
+        put_off: status == TaskStatus::Proposed && r.get::<_, bool>(3)?,
         status,
-        steps: r.get::<_, i64>(6)?.max(0) as usize,
-        under_way: r.get(7)?,
-        by_order: r.get(8)?,
-        follows: r.get(9)?,
+        steps: r.get::<_, i64>(4)?.max(0) as usize,
+        under_way: r.get(5)?,
+        by_order: r.get(6)?,
+        follows: r.get(7)?,
+        replaced: None,
         said: None,
+        brief: Brief::default(),
         pictures: Vec::new(),
+        told_at: None,
     })
 }
 
 /// The Tasks that `which` picks, for `of`.
 fn works(conn: &Connection, with: &str, which: &str, of: i64) -> rusqlite::Result<Vec<Offer>> {
-    let sql = format!("{with} SELECT {OFFER} FROM tasks t WHERE {which} ORDER BY t.id");
+    // a ledger older than offers that replace each other
+    let waits = has_table(conn, "replaced_offers")?;
+    let offer = match waits {
+        true => OFFER.to_owned(),
+        false => OFFER.replace("task_waits", "task_deps"),
+    };
+    let status = status_of(conn, "t")?;
+    let sql = format!("{with} SELECT {offer}, {status} FROM tasks t WHERE {which} ORDER BY t.id");
     let mut works = collect(conn, &sql, params![of], offer_row)?;
     for work in &mut works {
+        if work.status == TaskStatus::Replaced {
+            work.replaced = replaced(conn, work.task)?;
+        }
         work.pictures = pictures_with(conn, work.task);
+        let held = theseus_ledger::held_to(conn, work.task).ok().flatten();
+        work.told_at = held.and_then(|h| h.commit);
+        work.brief = agreed(conn, work.task).map(|a| a.brief).unwrap_or_default();
         if work.status == TaskStatus::Active {
             work.said = report(conn, work.task.0)?;
         }
     }
     Ok(works)
+}
+
+/// The offer that took the place of `task` in the end, for [`Offer::replaced`].
+fn replaced(conn: &Connection, task: TaskId) -> rusqlite::Result<Option<(String, bool)>> {
+    let Some(newer) = newer_offer(conn, task).ok().flatten() else {
+        return Ok(None);
+    };
+    let sql =
+        "SELECT n.title, n.parent = o.parent FROM tasks n, tasks o WHERE n.id = ?1 AND o.id = ?2";
+    let row = conn.query_row(sql, [newer.0, task.0], |r| Ok((r.get(0)?, r.get(1)?)));
+    row.optional()
+}
+
+/// Every offer that waits to be started, of any talk, the newest first.
+pub(crate) fn waiting(conn: &Connection) -> rusqlite::Result<Vec<Offer>> {
+    let which = "t.id > ?1 AND t.status = 'proposed'
+        AND t.parent IN (SELECT task_id FROM conversations)";
+    let mut all = works(conn, "", which, 0)?;
+    all.retain(|o| o.status == TaskStatus::Proposed);
+    all.reverse();
+    Ok(all)
+}
+
+/// The role whose crew does the work, where one was named.
+pub fn role(conn: &Connection, task: TaskId) -> Option<String> {
+    let sql = "SELECT role FROM tasks WHERE id = ?1";
+    conn.query_row(sql, [task.0], |r| r.get(0)).ok()?
 }
 
 fn offer_of(conn: &Connection, task: i64) -> rusqlite::Result<Offer> {
@@ -630,19 +772,19 @@ fn tries(conn: &Connection, task: i64) -> rusqlite::Result<bool> {
 }
 
 /// The changes to the World proposed in the reply that began with run `first`.
-fn proposed(conn: &Connection, first: i64) -> rusqlite::Result<Vec<ProposalId>> {
+fn proposed(conn: &Connection, runs: &str, first: i64) -> rusqlite::Result<Vec<ProposalId>> {
     if !has_table(conn, "proposals")? {
         return Ok(Vec::new());
     }
     let sql = format!(
-        "{RUNS} SELECT id FROM proposals WHERE execution_id IN (
+        "{runs} SELECT id FROM proposals WHERE execution_id IN (
             SELECT execution_id FROM run_calls WHERE run_id IN (SELECT id FROM line)) ORDER BY id"
     );
     collect(conn, &sql, params![first], |r| Ok(ProposalId(r.get(0)?)))
 }
 
-fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
+fn offers(conn: &Connection, runs: &str, first: i64) -> rusqlite::Result<Vec<Offer>> {
     let offered = "t.created_by_execution IN (
         SELECT execution_id FROM run_calls WHERE run_id IN (SELECT id FROM line))";
-    works(conn, RUNS, offered, first)
+    works(conn, runs, offered, first)
 }

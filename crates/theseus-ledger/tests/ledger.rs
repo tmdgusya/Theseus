@@ -300,7 +300,7 @@ fn the_captain_signature_cannot_be_forged() {
             "INSERT INTO logbook (watch, kind, text, cites, signer, dream) VALUES ('day', 'decision', 'x', '{cites}', 'captain', 0)"
         );
         assert!(
-            rejected(&conn, &sql).contains("only answered petitions"),
+            rejected(&conn, &sql).contains("only what the sovereign decided"),
             "{sql}"
         );
     }
@@ -501,6 +501,18 @@ fn old_ledger(path: &Path, version: i64, rows: &str) {
         include_str!("../src/schema_v4.sql"),
         include_str!("../src/schema_v5.sql"),
         include_str!("../src/schema_v6.sql"),
+        include_str!("../src/schema_v7.sql"),
+        include_str!("../src/schema_v8.sql"),
+        include_str!("../src/schema_v9.sql"),
+        include_str!("../src/schema_v10.sql"),
+        include_str!("../src/schema_v11.sql"),
+        include_str!("../src/schema_v12.sql"),
+        include_str!("../src/schema_v13.sql"),
+        include_str!("../src/schema_v14.sql"),
+        include_str!("../src/schema_v15.sql"),
+        include_str!("../src/schema_v16.sql"),
+        include_str!("../src/schema_v17.sql"),
+        include_str!("../src/schema_v18.sql"),
     ];
     let conn = Connection::open(path).unwrap();
     for sql in &schemas[..version as usize] {
@@ -577,7 +589,7 @@ fn released_ledgers_migrate_with_their_work_and_their_stops() {
                 ("ended".into(), "done".into())
             ]
         );
-        let again = l.try_again(sort).unwrap();
+        let again = l.try_again(sort, false).unwrap();
         l.create_run(&new_run(again, "deep")).unwrap();
 
         let dreams = l
@@ -590,6 +602,44 @@ fn released_ledgers_migrate_with_their_work_and_their_stops() {
         .unwrap();
         assert!(l.stop_task(dreams).is_err(), "dreams are not stopped so");
     }
+}
+
+/// The table of picks is made anew for a later version, while the dispatches that name them stay.
+#[test]
+fn picks_and_what_was_sent_under_them_survive_the_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let picked = r#"
+        INSERT INTO tasks (id, title, serves, status, parent) VALUES
+          (4, 'Ask ten', 'world.md', 'proposed', 2), (5, 'Ask more', 'world.md', 'proposed', 2);
+        INSERT INTO part_picks (work, part) VALUES (2, 4), (2, 5);
+        INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, pick)
+          VALUES (4, 'L1', 'crew', 'default', 'dispatched', 'picked', 1);
+    "#;
+    old_ledger(&path, 18, &format!("{TALKED}{picked}"));
+    let l = Ledger::open(&path).unwrap();
+    let sent = l.dispatches(TaskId(4)).unwrap().pop().unwrap();
+    assert_eq!((sent.pick, sent.word), (Some(PickId(1)), None));
+    assert!(
+        !l.word_holds(&sent).unwrap(),
+        "nobody can say that a word sent it"
+    );
+    assert_eq!(l.part_pick(PickId(1)).unwrap().work, TaskId(2));
+    let holds = l.pick_for(TaskId(5), Autonomy::L0).unwrap().unwrap();
+    assert_eq!(holds.id, PickId(2));
+    let conn = raw(dir.path());
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let broken = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+        r.get::<_, i64>(0)
+    });
+    assert_eq!(broken.unwrap(), 0);
+    assert!(
+        rejected(
+            &conn,
+            "INSERT INTO part_picks (work, part, after_stop) VALUES (2, 99, 0)"
+        )
+        .contains("part_picks")
+    );
 }
 
 fn new_task(title: &str, status: TaskStatus, parent: Option<TaskId>) -> NewTask {
@@ -629,6 +679,7 @@ fn a_task_keeps_its_orders_and_waits_only_for_older_tasks() {
             &Orders {
                 role: Some("auditor".into()),
                 after: vec![first],
+                ..Orders::default()
             },
         )
         .unwrap();
@@ -653,6 +704,7 @@ fn a_task_keeps_its_orders_and_waits_only_for_older_tasks() {
         &Orders {
             role: None,
             after: vec![TaskId(99)],
+            ..Orders::default()
         },
     );
     assert!(
@@ -733,6 +785,8 @@ fn a_retry_continues_the_retried_transcript_on_a_new_branch() {
     assert_eq!(branch[0].run, first);
     assert_eq!(l.session(first).unwrap(), trunk, "the trunk is unchanged");
     let attempts: Vec<RunId> = l.runs_of(task).unwrap().iter().map(|r| r.id).collect();
+    assert_eq!(l.last_run_of(task).unwrap(), l.runs_of(task).unwrap().pop());
+    assert_eq!(l.last_run_of(TaskId(99)).unwrap(), None);
     assert_eq!(attempts, [first, second]);
 
     let conn = raw(dir.path());
@@ -765,6 +819,8 @@ fn a_dispatch_decision_moves_its_task_and_stays_written() {
         reason: "because".into(),
         gate,
         standing: None,
+        pick: None,
+        word: None,
     };
     l.record_dispatch(&decide(sent, DispatchDecision::Asked, Some(gate)))
         .unwrap();
@@ -923,6 +979,8 @@ fn no_part_of_stopped_work_is_sent_out() {
         reason: "because".into(),
         gate: None,
         standing: None,
+        pick: None,
+        word: None,
     };
     let refused = l
         .record_dispatch(&decide(deep, DispatchDecision::Dispatched))
@@ -937,4 +995,57 @@ fn no_part_of_stopped_work_is_sent_out() {
         .unwrap();
     l.record_dispatch(&decide(other, DispatchDecision::Dispatched))
         .unwrap();
+}
+
+/// Two processes that start at the same moment in a new folder both create its ledger.
+#[test]
+fn a_new_ledger_can_be_opened_by_many_at_once() {
+    for _ in 0..40 {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("ledger.db");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    start.wait();
+                    Ledger::open(&db).unwrap();
+                });
+            }
+        });
+    }
+}
+
+#[test]
+fn what_a_call_changed_is_told_before_it_and_never_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+    let id = execution(&l, Origin::Waking);
+    let key = key("fs.write");
+    let put = |becomes: &'static str| NewChange {
+        path: "a.md",
+        new: false,
+        was: Some(b"before"),
+        becomes,
+        left_out: None,
+    };
+    assert!(l.record_change(id, 1, &put("x")).is_err(), "no such call");
+    l.commit_intent(id, 1, &key, Grade::Safe).unwrap();
+    l.record_change(id, 1, &put("x")).unwrap();
+    // nothing was written yet, so a second look at the file counts
+    l.record_change(id, 1, &put("y")).unwrap();
+    l.commit_done(id, 1, &json!({ "ok": null })).unwrap();
+    assert!(l.record_change(id, 1, &put("z")).is_err());
+    let conn = raw(dir.path());
+    for sql in [
+        "UPDATE file_changes SET path = 'b.md'",
+        "DELETE FROM file_changes",
+        "UPDATE texts SET text = ''",
+        "DELETE FROM texts",
+    ] {
+        rejected(&conn, sql);
+    }
+    assert_eq!(
+        l.last_put("a.md").unwrap(),
+        Some(theseus_ledger::content_hash(b"y"))
+    );
 }

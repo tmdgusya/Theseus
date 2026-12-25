@@ -4,10 +4,10 @@ Tell Theseus a goal, and it puts AI agents to work on it in your project. It can
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/opening-light.gif">
-  <img src="docs/images/opening-dark.gif" alt="The opening screen. A thread runs from a black-sailed ship down to the box you type in. Theseus says: What shall we work on in cookbook? Tell me your first goal.">
+  <img src="docs/images/opening-dark.gif" alt="The opening screen. A thread runs from a black-sailed ship down to the box you type in. Theseus says: What shall we work on in cookbook? Ask me anything about this project, or tell me your first goal.">
 </picture>
 
-You say what you want, answer three short questions, and agree on one card: why it matters, what wins, who it is for. That card begins your project's **World**, the plain text files in which Theseus keeps what the project is for and what it has learned.
+You say what you want, answer three short questions, and agree on one card: who it is for, what gets better, and what to keep to. That card begins your project's **World**, the plain text files in which Theseus keeps what the project is for and what it has learned.
 
 All work starts from there, so all of it can be followed back to why. Any part may be replaced in time, as on the [ship of Theseus](world/philosophy/ship-of-theseus.md), but what was replaced, and the reason, stays on record. And only you decide: what the project is for, and what it knows, changes when you approve it.
 
@@ -17,25 +17,30 @@ All work starts from there, so all of it can be followed back to why. Any part m
 
 Somebody has a box of their grandmother's recipe cards. They open `theseus` in the folder where they typed them up.
 
-**Say what you want.** Theseus asks who it is for, what gets better, and what wins when you can't have both. Pick an answer, or type your own.
+**Say what you want.** Ask it anything first, if you like. When you name a goal, Theseus asks who it is for, what gets better when it is done, and what it must keep to or never do. Pick an answer, or type your own.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/goal-light.png">
-  <img src="docs/images/goal-dark.png" alt="The goal, Turn my grandmother's recipe cards into a little cookbook, and under it the second question: What gets better when it works? Three answers to pick from, or Skip.">
+  <img src="docs/images/goal-dark.png" alt="The goal, Turn my grandmother's recipe cards into a little cookbook, and under it the second question: What gets better when it is done? Three answers to pick from, or Skip.">
 </picture>
 
-**Agree on one card.** Theseus says back what it understood. If something is off, say what to change. Nothing starts before you pick "Looks right, start".
+**Agree on one card.** Theseus says back what it understood, in your words, and whether each line holds for this goal only or for all work here. If something is off, say what to change. Nothing starts before you pick "Looks right, start".
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/card-light.png">
-  <img src="docs/images/card-dark.png" alt="The card, This is what I understood: why it matters, what wins, who it is for, and the first goal. The choice Looks right, start is selected.">
+  <img src="docs/images/card-dark.png" alt="The card, This is what I understood: what gets better, what to keep to, who it is for, and what to work on. The choice Looks right, start is selected.">
 </picture>
 
-**Watch it work, and stop it when you like.** You can go on talking meanwhile. "Stop it" stops the work, and what was done stays.
+**Watch it work, and stop it when you like.** Open any piece of work, and it reads like a session: what you asked, what it says and does, what it asks you, what came of it. You can go on talking meanwhile. "Stop it" stops the work, and what was done stays.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/work-light.png">
   <img src="docs/images/work-dark.png" alt="Under the agreed card, the work is under way, one step done, with a way to stop it.">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/opened-light.png">
+  <img src="docs/images/opened-dark.png" alt="The same work, opened: what was asked and agreed, what it says, and the steps it took. The box below says About Turn my grandmother's recipe cards into a little cookbook.">
 </picture>
 
 **Answer with a pick.** What only you can know, Theseus asks. The work waits, and the question stands in the talk with its answers. You can type about it as long as you like; only a pick decides.
@@ -56,21 +61,21 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/change-light.png">
-  <img src="docs/images/change-dark.png" alt="The proposed change in full: a cup on her cards is her teacup, 150 ml. The choices are Why, Approve, Reject, Say why not, and Talk it over. Approve is selected.">
+  <img src="docs/images/change-dark.png" alt="The proposed change in full: a cup on her cards is her teacup, 150 ml. The choices are Why, Approve, Reject, and Say why not. Approve is selected.">
 </picture>
 
 **Ask why.** Every piece of work, every answer and every change leads back to what you said at the start.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-light.png">
-  <img src="docs/images/why-dark.png" alt="The way back from the change: you asked for it, why it matters, what wins, who it is for, the question you were asked, your answer, and what the work did.">
+  <img src="docs/images/why-dark.png" alt="The way back from the change: you asked for it, why it matters, what to keep to, who it is for, the question you were asked, your answer, and what the work did.">
 </picture>
 
 <sub>These are real screens of a scripted session: the project is made up, and the model's words come from [a script](scripts/pictures.py), not from a model.</sub>
 
 ### How much it asks
 
-At first, Theseus starts work that serves a goal you agreed on, and asks about any other. Say "ask me less", or press `Shift+Tab`, to change that:
+At first, Theseus offers work, and you start it. Large work may come in parts; once you start it, its parts follow. Say "ask me less", or press `Shift+Tab`, to change that:
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/ask-less-light.png">
@@ -110,9 +115,9 @@ cd my-project
 theseus
 ```
 
-**Connect a model.** Theseus needs one to think with, from a provider of your choice or on your own computer. Until there is one, the opening screen says so, and `Enter` connects it: find the provider, paste a key or sign in, pick the model. You can say and shape your goal before that, but no work starts. Theseus knows [43 providers](docs/reference.md#models). Yours will charge you as usual; what today has cost stands at the top of the screen, and you can [set a limit](docs/reference.md#spending-limits).
+**Connect a model.** Theseus needs one to think with, from a provider of your choice or on your own computer. Until there is one, the opening screen says so, and `Enter` connects it: find the provider, paste a key or sign in, pick the model. You can say and shape your goal before that, but no work starts. Theseus knows [43 providers](docs/reference.md#models). Yours will charge you as usual; what today has cost stands near the top of the screen, and you can [set a limit](docs/reference.md#spending-limits).
 
-Opening a project writes nothing to it. Your first goal does, and [the reference](docs/reference.md#your-project-and-its-world) says what and where.
+Opening a project writes nothing to it. Your first message starts a record of the talk in `.theseus/`, which git skips, and your first goal writes the World. [The reference](docs/reference.md#your-project-and-its-world) says what goes where.
 
 ## Everyday use
 
@@ -123,17 +128,22 @@ Just talk. There are commands, and `/` lists them, but almost all they do you ca
 - "Make the photos bigger, on every page."
 - "Why did we decide this?"
 - "What has today cost?"
+- "From now on, never use more than one exclamation mark."
+- "We are done with that goal."
 - "Stop dreaming."
 
-What would change something comes on a card, and happens when you pick it.
+What would start or change something comes on a card, and happens when you pick it. A card for work shows your own words and what Theseus adds, and the agents are told exactly that. Change your mind before you start it, and Theseus offers it again; the earlier card closes.
+
+What you say "from now on" can hold for all work to come: pick Always on its card, and every agent is told your sentence as you wrote it.
 
 - **Show it something.** Drop a picture on the terminal, or paste one with `Ctrl+V`.
-- **Look around.** `Tab` goes from the talk to your goals, the work, the history and what the project knows.
+- **Look around.** `Tab` goes from Chat to Work, your goals and what is done for each; History, what happened and why; and Knowledge, what the project knows. `Enter` opens what is selected, `Esc` goes back.
+- **See what changed.** Work that is done names the files it changed, and "Show changes" shows them line by line.
 - **Close it when you like.** Work under way waits, and goes on when you open Theseus there again.
 
 ## Before you rely on it
 
-- **There is no sandbox.** Work runs commands and writes files with your rights, and does not ask before each one. Keep the project in git, and give Theseus no access that you would not give a new colleague.
+- **There is no sandbox.** Work runs commands and writes files with your rights, and does not ask before each one. That reaches Theseus's own records too: your rules are safe from a page or a commit an agent writes, not from one that sets out to forge the records. Keep the project in git, and give Theseus no access that you would not give a new colleague.
 - **It dreams.** While it is open and you are away, it goes over past work with the model and leaves you a report. That may cost up to a tenth of the daily limit, or 200,000 tokens a day if you set none. "Stop dreaming" ends it.
 - **Not built yet.** Theseus does not look for new goals by itself; you say what comes next. Nobody but you reviews what it wants to add to the World. Its agents have no web search of their own. The [full list](docs/development.md#not-built-yet) is longer.
 

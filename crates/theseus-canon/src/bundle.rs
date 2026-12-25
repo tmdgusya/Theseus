@@ -7,6 +7,7 @@ use serde_yaml_ng::Value;
 
 use crate::id::{ConceptId, Resolved};
 use crate::measure::{self, Measure};
+use crate::way::{ALL_WORK, Way};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,17 +43,29 @@ pub struct Concept {
     pub superseded_by: Option<ConceptId>,
     /// `theseus.horizon` on a Goal: `vision | epoch | voyage`.
     pub horizon: Option<String>,
+    /// `theseus.vision` on a World, in one sentence.
+    pub vision: Option<String>,
     /// `theseus.state` on a Goal: `active`, `done`, `abandoned` and so on; absent, it is active.
     pub state: Option<String>,
     /// `theseus.due` on a Goal, as written: a date.
     pub due: Option<String>,
     /// `theseus.measures` on a Goal.
     pub measures: Vec<Measure>,
+    /// The rule a `Way` says. Whether work is held to it only the ledger knows.
+    pub way: Option<Way>,
     text: String,
     body_start: usize,
 }
 
 impl Concept {
+    /// `text` as the page `id`; `None` when it is no concept.
+    pub fn parse(id: &ConceptId, text: &str) -> Option<Concept> {
+        match parse(id, text.to_owned(), &mut Vec::new()) {
+            Parsed::Concept(c) => Some(*c),
+            _ => None,
+        }
+    }
+
     /// The whole file as it sits on disk.
     pub fn text(&self) -> &str {
         &self.text
@@ -73,15 +86,30 @@ impl Concept {
             || (self.is_type("Goal") && self.horizon.as_deref() == Some("vision"))
     }
 
-    /// A Goal that was reached or dropped: no new work is for it (Goals.tla).
+    /// A Goal that was reached or dropped: no new work is for it (Goals.tla). One whose page was
+    /// retired was dropped for good, as `/goal drop` did before a goal had a state.
     pub fn is_over(&self) -> bool {
-        self.is_type("Goal") && matches!(self.state.as_deref(), Some("done" | "abandoned"))
+        let over = matches!(self.state.as_deref(), Some("done" | "abandoned"));
+        self.is_type("Goal") && (over || self.status == Some(Status::Deprecated))
     }
 
-    /// Charter article 1: the identity layer and the Vision change only with a human's approval.
+    /// Charter article 1: the identity layer, the Vision and the rules the user keeps change only
+    /// with a human's approval (Canon.tla `HumanOnly`).
     pub fn is_sovereign(&self) -> bool {
         const IDENTITY: [&str; 5] = ["Principle", "Charter", "Non-Goal", "Philosophy", "World"];
-        self.is_vision() || IDENTITY.iter().any(|ty| self.is_type(ty))
+        self.is_vision() || self.is_way() || IDENTITY.iter().any(|ty| self.is_type(ty))
+    }
+
+    /// A rule for how work is done, which only the user's own pick makes.
+    pub fn is_way(&self) -> bool {
+        self.is_type("Way")
+    }
+
+    /// It says what the sovereign wants, and is true because they want it (Canon.tla `Wants`): their
+    /// approval verifies it. Everything else claims that something is so, which wanting cannot make
+    /// true.
+    pub fn is_wanted(&self) -> bool {
+        self.is_sovereign() || self.is_type("Goal")
     }
 }
 
@@ -103,6 +131,10 @@ pub enum Diagnostic {
         id: ConceptId,
         target: String,
     },
+    /// A `Way` without the words that are the rule.
+    WordlessWay {
+        id: ConceptId,
+    },
 }
 
 impl fmt::Display for Diagnostic {
@@ -113,6 +145,7 @@ impl fmt::Display for Diagnostic {
             Self::DanglingRelation { id, rel, to } => {
                 write!(f, "{id}: {rel} -> {to} does not exist")
             }
+            Self::WordlessWay { id } => write!(f, "{id}: a Way needs `theseus.said`"),
             Self::BrokenLink { id, target } => write!(f, "{id}: link {target} does not resolve"),
         }
     }
@@ -229,13 +262,25 @@ impl Bundle {
         })
     }
 
+    /// What is wrong with the World's own page, `world.md`, when it is there and nothing in the
+    /// bundle says what the World is for.
+    pub fn broken_page(&self) -> Option<&str> {
+        let page = |id: &ConceptId| id.as_str() == "world.md";
+        if let Some((_, why)) = self.unreadable().find(|(id, _)| page(id)) {
+            return Some(why);
+        }
+        let said = |c: &Concept| c.is_type("World") || c.is_vision();
+        (self.files.iter().any(page) && !self.concepts().any(said))
+            .then_some("it no longer says what this project is for")
+    }
+
     /// The bundle of a World nobody has written yet: `root` need not exist.
     pub fn empty(root: impl Into<PathBuf>) -> Self {
         Self::build(root.into(), BTreeSet::new(), BTreeMap::new())
     }
 
     /// Builds a bundle from file contents alone; `root` is only consulted for links that leave it.
-    fn build(
+    pub(crate) fn build(
         root: PathBuf,
         files: BTreeSet<ConceptId>,
         markdown: BTreeMap<ConceptId, String>,
@@ -337,6 +382,9 @@ impl Bundle {
         for c in self.concepts.values() {
             if c.ty.is_none() && !c.id.is_reserved() {
                 out.push(Diagnostic::MissingType { id: c.id.clone() });
+            }
+            if c.is_way() && c.way.is_none() {
+                out.push(Diagnostic::WordlessWay { id: c.id.clone() });
             }
         }
         for edge in &self.edges {
@@ -513,6 +561,9 @@ struct TheseusKeys {
     #[serde(default)]
     relations: Vec<RawRelation>,
     horizon: Option<String>,
+    // whatever is written in these, the concept stays readable
+    #[serde(default)]
+    vision: Value,
     // whatever is written in these three, the concept stays readable
     #[serde(default)]
     state: Value,
@@ -520,6 +571,14 @@ struct TheseusKeys {
     due: Value,
     #[serde(default)]
     measures: Value,
+    #[serde(default)]
+    said: Value,
+    #[serde(default)]
+    means: Value,
+    #[serde(default)]
+    when: Value,
+    #[serde(default)]
+    said_in: Value,
 }
 
 #[derive(Deserialize)]
@@ -578,6 +637,14 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         .superseded_by
         .as_deref()
         .and_then(|to| target("superseded_by", to));
+    let keys = &front.theseus;
+    let way = measure::text(&keys.said).filter(|_| front.ty.as_deref() == Some("Way"));
+    let way = way.map(|said| Way {
+        said,
+        means: measure::text(&keys.means),
+        when: measure::text(&keys.when).unwrap_or_else(|| ALL_WORK.to_owned()),
+        said_in: measure::text(&keys.said_in),
+    });
     Parsed::Concept(Box::new(Concept {
         id: id.clone(),
         ty: front.ty,
@@ -588,9 +655,11 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         relations,
         superseded_by,
         horizon: front.theseus.horizon,
+        vision: measure::text(&front.theseus.vision),
         state: measure::text(&front.theseus.state),
         due: measure::text(&front.theseus.due),
         measures: measure::measures(&front.theseus.measures),
+        way,
         text,
         body_start,
     }))
@@ -685,5 +754,22 @@ mod tests {
             checked_links(body),
             ["a.md", "../b.html#x", "d e.md", "f.tla"]
         );
+    }
+
+    #[test]
+    fn a_world_page_that_says_nothing_is_broken_and_an_absent_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("world.md");
+        let broken = || {
+            let bundle = Bundle::load(dir.path()).unwrap();
+            bundle.broken_page().map(str::to_owned)
+        };
+        assert_eq!(broken(), None);
+        fs::write(&page, "nothing of the kind\n").unwrap();
+        assert!(broken().unwrap().contains("no longer says"));
+        fs::write(&page, b"---\ntype: World\n\xff").unwrap();
+        assert!(broken().unwrap().contains("UTF-8"));
+        fs::write(&page, "---\ntype: World\ntitle: Shop\n---\n").unwrap();
+        assert_eq!(broken(), None);
     }
 }

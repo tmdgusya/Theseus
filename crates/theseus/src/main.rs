@@ -3,8 +3,10 @@ mod budget;
 mod config;
 mod connect;
 mod fonts;
+mod ground;
 mod helm;
 mod keep;
+mod literals;
 mod logbook;
 mod pictures;
 mod print;
@@ -29,7 +31,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use theseus_crew::talk::{self, Talker};
 use theseus_crew::{
-    CancellationToken, Crew, DispatchOptions, Fleet, Observer, Order, Setup, Signal,
+    CancellationToken, Crew, DispatchOptions, Errand, Fleet, Observer, Order, Sender, Setup, Signal,
 };
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
@@ -192,6 +194,7 @@ enum Command {
         output: Output,
     },
     /// Answer a petition as the sovereign. The decision goes into the logbook, signed `captain`.
+    /// A yes or no takes `approve` or `reject`, with words after a colon if you like.
     Answer { petition: String, text: String },
     /// List the petitions waiting for the sovereign.
     Petitions,
@@ -210,7 +213,7 @@ enum Command {
         /// Why, for whoever proposed it.
         reason: Vec<String>,
     },
-    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N, log/N, proposal/N or offer/N; or a plank
+    /// Follow a record back to its purpose: task/N, exec/N, exec/N#SEQ, petition/N, log/N, proposal/N or offer/N; or a plank
     /// the night applied, `<plank>@v<N>` (such as procedure/guard@v1), back to the waking runs
     /// that motivated it.
     Why { target: String },
@@ -448,7 +451,7 @@ impl Cli {
         self.project = project
             .file_name()
             .map(|n| n.to_string_lossy().into_owned());
-        let from = std::env::current_dir().map_err(|e| e.to_string())?;
+        let from = std::env::current_dir().map_err(ship::nowhere)?;
         if from == project {
             return Ok(());
         }
@@ -496,8 +499,10 @@ fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<
         | Command::Crew { .. }
         | Command::Exec { .. }
         | Command::Fonts { .. }
-        | Command::Connect(_) => Ok(None),
-        Command::Run { .. } | Command::Say { .. } | Command::Watch { .. } => {
+        | Command::Connect(_)
+        // answered also where there is no World yet, and told why when it cannot be
+        | Command::Say { .. } => Ok(None),
+        Command::Run { .. } | Command::Watch { .. } => {
             if theseus_genesis::Ship::is_blank(world) {
                 return Err(format!(
                     "{nothing}: run `theseus` there and state the first goal"
@@ -677,7 +682,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Approve { .. } | Command::Reject { .. } if !cli.db.exists() => {
             return Err("nothing was proposed yet".into());
         }
-        Command::Tui(_) if !cli.db.exists() => {}
+        // it makes one once it is sure of an answer
+        Command::Tui(_) | Command::Say { .. } if !cli.db.exists() => {}
         _ => ship::moor(&cli.db, &config)?,
     }
     let ship = |catalog: Option<PathBuf>| keep::Ship {
@@ -743,7 +749,17 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let show = output.show(false);
             let setup = connected(setup(&cli.db, models, observer(&sink, Show::Nothing)));
             let model = model.as_deref();
+            let blank = theseus_genesis::Ship::is_blank(&cli.world);
+            if blank
+                && !cli.world.join("world.md").exists()
+                && let Some(why) = ship::gone(&cli.world, &cli.db, false)
+            {
+                return Err(why.into());
+            }
             talk::ready(&setup, &cli.world, model)?;
+            if !cli.db.exists() {
+                ship::moor(&cli.db, &config)?;
+            }
             let conversation = if new {
                 talk::open(&setup, &cli.world)?
             } else {
@@ -825,7 +841,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let options = DispatchOptions {
                 max,
                 autonomy: theseus_crew::fixed(autonomy),
-                standing: None,
+                errand: Errand::new(Sender::Word),
                 world: cli.world.clone(),
             };
             let tally = runtime.block_on(theseus_crew::dispatch(&setup, &options))?;
@@ -988,7 +1004,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let options = DispatchOptions {
                 max,
                 autonomy: theseus_crew::fixed(autonomy),
-                standing: None,
+                errand: Errand::new(Sender::Word),
                 world: cli.world.clone(),
             };
             say!(
@@ -1027,9 +1043,13 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Tui(args) => {
+            // it draws the screen, and must not stand still
+            theseus_host::ledger::be_brief();
             let connector = connect::Connector::new(args.models.catalog.as_deref());
             let ship = ship(args.models.catalog.clone());
-            let autonomy = autonomy::Standing::open(args.autonomy, &config)?;
+            let limits = budget::Limits::read(&config).map_err(config::mend)?;
+            let autonomy =
+                autonomy::Standing::open(args.autonomy, &config).map_err(config::mend)?;
             autonomy.record(&cli.db)?;
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             // Before there is a World there is nothing to keep; the bridge takes the keeper's
@@ -1052,12 +1072,12 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 },
                 connector,
             )
-            .limits(budget::Limits::read(&config))
+            .limits(Ok(limits))
             .with_fonts(fonts::Machine::this())
             .keep(ship, keeping)
             .take_up();
             let aboard = helm.aboard();
-            let mut opts = TuiOptions::new(&cli.db, &cli.world, Box::new(helm));
+            let mut opts = TuiOptions::aside(&cli.db, &cli.world, Box::new(helm));
             opts.palette = args.palette.unwrap_or(opts.palette);
             opts.renderer = args.renderer.unwrap_or(opts.renderer);
             opts.project = cli.project;
@@ -1120,8 +1140,19 @@ fn watch(
         Ok(s) => say!("{} {s}", stamp()),
         Err(s) => complain!("{} {s}", stamp()),
     };
+    // Starting it was the word to send what is ready. That ends when they stop everything.
+    let stops = || Ledger::open(&setup.db)?.last_all_stop();
+    let (began, mut told) = (stops()?, false);
     loop {
         kept.news().into_iter().for_each(say);
+        if stops()? != began {
+            if !told {
+                say(Ok("everything was stopped, so nothing is dispatched any more; start `theseus watch` again to go on".into()));
+                told = true;
+            }
+            pause(kept, every, say);
+            continue;
+        }
         match runtime.block_on(theseus_crew::dispatch(setup, options)) {
             Ok(tally)
                 if tally.decided.is_empty()
@@ -1138,11 +1169,16 @@ fn watch(
             }
             Err(e) => say(Err(format!("dispatch: {e}"))),
         }
-        let until = Instant::now() + every;
-        while Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(250).min(every));
-            kept.news().into_iter().for_each(say);
-        }
+        pause(kept, every, say);
+    }
+}
+
+/// Waits for `every`, and says what the keeper has to tell meanwhile.
+fn pause(kept: &keep::Kept, every: Duration, say: impl Fn(theseus_tui::Reply)) {
+    let until = Instant::now() + every;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(250).min(every));
+        kept.news().into_iter().for_each(&say);
     }
 }
 

@@ -8,6 +8,7 @@
 //! reports it used.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -137,7 +138,8 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
         Some(p) if catalog.is_some() => return Err(format!("{}: no such catalog", p.display())),
         _ => String::new(),
     };
-    let catalog = Catalog::load(&user).map_err(|e| e.to_string())?;
+    let name = path.map_or_else(String::new, |p| p.display().to_string());
+    let catalog = catalog_of(&name, &user)?;
     let model = catalog
         .resolve(spec)
         .map_err(|e| format!("{e}; {}", remedy(spec)))?;
@@ -147,6 +149,29 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
         model: model.clone(),
         turns_hash: None,
     })
+}
+
+/// The catalog with the user's file `name`, which holds `user`. A message asks for it several
+/// times over, and it is thousands of models, so the last one is kept.
+fn catalog_of(name: &str, user: &str) -> Result<Arc<Catalog>, String> {
+    static LAST: Mutex<Option<([String; 2], Arc<Catalog>)>> = Mutex::new(None);
+    // the file may hold a key, which is not kept twice
+    let of = [name.to_owned(), content_hash(user.as_bytes())];
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, catalog)) = last.as_ref().filter(|(last, _)| *last == of) {
+        return Ok(catalog.clone());
+    }
+    let catalog = Arc::new(Catalog::load_from(name, user).map_err(flaw)?);
+    *last = Some((of, catalog.clone()));
+    Ok(catalog)
+}
+
+/// What is wrong with a catalog, as its reader words it.
+pub fn flaw(e: AiError) -> String {
+    match e {
+        AiError::Config { message } => message,
+        e => e.to_string(),
+    }
 }
 
 /// What helps when no model goes by `name`, on the command line.

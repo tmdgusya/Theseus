@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use theseus_host::ledger::{Ledger, OfferId, Ref};
+use theseus_host::ledger::{Ledger, OfferId, Ref, TaskId};
 
 use crate::config::Config;
 use crate::print::{inline, show, under};
@@ -31,7 +31,9 @@ pub fn read(
             action: DreamAction::Status,
         } if !named && !db.exists() => Ok("nothing has been started here yet\n".into()),
         Command::Proposals if !db.exists() => Err(missing(db)),
-        Command::Proposals => proposals::list(db).map_err(|e| format!("{}: {e}", db.display())),
+        Command::Proposals => {
+            proposals::list(db, world).map_err(|e| format!("{}: {e}", db.display()))
+        }
         Command::Petitions => open().and_then(|l| petitions(&l)),
         Command::Why { target } => open().and_then(|l| trace(&l, db, world, target)),
         Command::Budget { date } => budget::Limits::read(config)
@@ -94,6 +96,9 @@ fn trace(ledger: &Ledger, db: &Path, world: &Path, target: &str) -> Result<Strin
     }
     if let Some(id) = pictures::target(target) {
         return pictures::why(ledger, id).map_err(|e| e.to_string());
+    }
+    if let Some(task) = target.strip_prefix("task/").and_then(|n| n.parse().ok()) {
+        return why::task(ledger, db, world, TaskId(task)).map_err(|e| e.to_string());
     }
     // a card leads to the call that offered it
     let card = target.strip_prefix("offer/").and_then(|n| n.parse().ok());
