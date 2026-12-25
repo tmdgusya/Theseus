@@ -159,6 +159,31 @@ fn finished(status: TaskStatus) -> bool {
     !matches!(status, TaskStatus::Proposed | TaskStatus::Active)
 }
 
+/// `task` was offered in a conversation (Conversation.tla `Propose`).
+fn offered(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
+    match task.parent {
+        Some(parent) => ledger.is_conversation(parent).map_err(fail),
+        None => Ok(false),
+    }
+}
+
+/// The plan the dispatcher would give `task`: the role it names or its title asks for, on the
+/// models that role may use.
+pub(crate) fn plan_for(setup: &Setup, world: &Path, task: &Task) -> Result<Plan, Failure> {
+    let canon = Rc::new(open_world(world)?);
+    let d = Dispatcher {
+        setup,
+        autonomy: Autonomy::L1,
+        crew: Crew::load(Some(canon.bundle()))?,
+        canon,
+        world: world.to_path_buf(),
+        ledger: Ledger::open(&setup.db).map_err(fail)?,
+        tally: Tally::default(),
+    };
+    let (role, _) = d.crew.assign(task);
+    d.plan(task, &role).map(|(plan, _)| plan).map_err(Failure)
+}
+
 /// The Voyage a concept sails in: itself, or the first voyage-horizon Goal on its thread.
 fn voyage_of(bundle: &Bundle, serves: &str) -> Option<ConceptId> {
     let voyage = |id: &str| {
@@ -198,7 +223,9 @@ pub(crate) fn closed_voyage(ledger: &Ledger, task: TaskId) -> Result<Option<Stri
     };
     for status in [TaskStatus::Proposed, TaskStatus::Active] {
         for other in ledger.tasks(status).map_err(fail)? {
-            if voyage_of(bundle, &other.serves).as_ref() == Some(&voyage) {
+            if voyage_of(bundle, &other.serves).as_ref() == Some(&voyage)
+                && !(status == TaskStatus::Proposed && offered(ledger, &other)?)
+            {
                 return Ok(None);
             }
         }
@@ -273,7 +300,8 @@ impl Dispatcher<'_> {
                 out.push((t.id, d.role, plan));
             }
             for t in self.ledger.tasks(TaskStatus::Proposed).map_err(fail)? {
-                if taken.contains(&t.id) {
+                // an offer made in a conversation is the sovereign's to start
+                if taken.contains(&t.id) || offered(&self.ledger, &t)? {
                     continue;
                 }
                 let sail = match self.last_decision(t.id)? {

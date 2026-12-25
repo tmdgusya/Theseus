@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Creation: [Conversation](architecture/conversation.md) (draft). A plain line now talks with Theseus instead of setting a goal. Theseus answers, looks things up and offers work, and only the sovereign starts it. `spec/Conversation.tla` passes TLC, 10 mutations detected. [TUI](architecture/tui.md) and [Formal foundation](architecture/formal-foundation.md) updated.
+
 - Update: [TUI](architecture/tui.md). The TUI opens on the conversation, and Ariadne's thread runs from the ship to the box the user types in. Letters always go to that box, so the single-letter keys are gone and Petitions are answered with `←→` and `Enter`. The departure splash and the header emblem are replaced. The user approved the direction from the mock-up [docs/tui-chat.html](../docs/tui-chat.html).
 
 ## 2026-12-19

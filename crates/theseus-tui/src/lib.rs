@@ -26,6 +26,7 @@ mod app;
 pub mod art;
 mod model;
 mod reader;
+mod talk;
 mod ui;
 mod why;
 
@@ -37,7 +38,7 @@ use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
-use theseus_ledger::{EntryId, PetitionId};
+use theseus_ledger::{EntryId, PetitionId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
@@ -46,13 +47,40 @@ pub use art::{ColorMode, Palette, Renderer};
 /// failure, shown in the thread colour.
 pub type Reply = Result<String, String>;
 
+/// An answer as it is being given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Speaking {
+    /// The text so far.
+    pub text: String,
+    /// It is running a script to look something up.
+    pub looking: bool,
+}
+
 /// The actions the TUI triggers. The TUI never writes the ledger or the Canon itself.
 ///
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A message: a goal, or a slash command other than `/why` and `/help`.
+    /// A message, or a slash command other than `/why` and `/help`. A message the engine took
+    /// shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
+    /// The sovereign talks an open petition over. It is a message like any other: the petition
+    /// stays open.
+    fn discuss(&mut self, _petition: PetitionId, _text: &str) -> Reply {
+        Err("nothing answers here".into())
+    }
+    /// The sovereign starts a Task offered in the conversation, or (`false`) not yet.
+    fn decide(&mut self, _offer: TaskId, _start: bool) -> Reply {
+        Err("nothing starts here".into())
+    }
+    /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
+    fn speaking(&self) -> Option<Speaking> {
+        None
+    }
+    /// Stops the answer being given. `false`: there was none.
+    fn hush(&mut self) -> bool {
+        false
+    }
     /// The slash commands [`Bridge::submit`] takes, each with what it does, for the list `/`
     /// opens. A name that ends in a space wants an argument.
     fn commands(&self) -> &'static [(&'static str, &'static str)] {

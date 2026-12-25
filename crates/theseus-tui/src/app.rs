@@ -15,7 +15,7 @@ use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::model::{self, Node, WatchGroup, WorldRow};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
 use crate::why;
-use crate::{Bridge, Reply, TuiOptions};
+use crate::{Bridge, Reply, Speaking, TuiOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -51,6 +51,8 @@ pub(crate) const ANSWERS: [&str; 5] = ["why", "approve", "reject", "amend", "dis
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Prompt {
     Say,
+    /// Talking a petition over, which leaves it open.
+    Discuss(PetitionId),
     Answer(PetitionId),
     Correct(EntryId),
 }
@@ -62,12 +64,33 @@ pub(crate) enum Speaker {
     Refused,
 }
 
+/// Something said on this screen that the ledger does not hold: a command and what came of it,
+/// news from the engine, a message that was refused.
+pub(crate) struct Aside {
+    /// The line of the conversation it came after.
+    pub after: i64,
+    pub who: Speaker,
+    pub text: String,
+}
+
+/// What can be chosen in the conversation while the box is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Start(TaskId),
+    Later(TaskId),
+    Answer(PetitionId),
+    Discuss(PetitionId),
+}
+
+/// Offers with a choice in the conversation: the newest. `/start` takes any.
+const OFFERS: usize = 3;
+
 pub(crate) struct Console {
     pub input: String,
     /// Cursor position in chars.
     pub cursor: usize,
     pub prompt: Prompt,
-    pub transcript: Vec<(Speaker, String)>,
+    pub asides: Vec<Aside>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +151,9 @@ pub(crate) struct ChatScroll {
     pub at: usize,
     pub height: usize,
     pub rows: usize,
+    /// The choice under the cursor, and whether the next frame must bring it into sight.
+    pub pick: Option<Choice>,
+    pub reveal: bool,
     /// The row of the box on the opening screen: where it starts from when the ship sails off.
     pub home_box: u16,
 }
@@ -190,6 +216,8 @@ pub struct Tui {
     /// The command under the cursor in the list `/` opens.
     pub(crate) command: usize,
     pub(crate) chat: ChatScroll,
+    /// The answer being given, as last heard.
+    pub(crate) speaking: Option<Speaking>,
     /// The engine said something while another view was open.
     pub(crate) unread: bool,
     pub(crate) world: WorldSel,
@@ -243,11 +271,12 @@ impl Tui {
                 input: String::new(),
                 cursor: 0,
                 prompt: Prompt::Say,
-                transcript: Vec::new(),
+                asides: Vec::new(),
             },
             example: None,
             command: 0,
             chat: ChatScroll::default(),
+            speaking: None,
             unread: false,
             world: WorldSel::default(),
             thread: None,
@@ -281,7 +310,7 @@ impl Tui {
 
     /// The oars beside what is running: they row only while a crew does.
     pub(crate) fn oars(&self) -> &'static str {
-        if !(self.motion && self.rowing()) {
+        if !(self.motion && (self.rowing() || self.speaking.is_some())) {
             return "│││";
         }
         let beat = self.started.elapsed().as_millis() / 250 % 4;
@@ -290,7 +319,7 @@ impl Tui {
 
     /// The opening screen: nothing has been said yet.
     pub(crate) fn at_home(&self) -> bool {
-        self.view == View::Chat && self.console.transcript.is_empty()
+        self.view == View::Chat && self.console.asides.is_empty() && self.snap.talk.lines.is_empty()
     }
 
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
@@ -344,6 +373,7 @@ impl Tui {
                     .cast_off
                     .is_some_and(|at| at.elapsed() < CAST_OFF + FRAME)
                 || self.rowing()
+                || self.speaking.is_some()
                 || self.fresh.values().any(|at| at.elapsed() < SETTLE + FRAME))
     }
 
@@ -388,7 +418,7 @@ impl Tui {
         let next_poll = self
             .last_poll
             .map_or(Duration::ZERO, |at| self.poll.saturating_sub(at.elapsed()));
-        if self.animating() {
+        if self.animating() || self.speaking.is_some() {
             next_poll.min(FRAME)
         } else {
             next_poll
@@ -396,7 +426,16 @@ impl Tui {
     }
 
     pub fn refresh_if_due(&mut self) {
-        if self.last_poll.is_none_or(|at| at.elapsed() >= self.poll) {
+        let heard = self.bridge.speaking();
+        let mut over = false;
+        if heard != self.speaking {
+            // an answer that ends is in the ledger: read it now, so that it never blinks out
+            let len = |s: &Option<Speaking>| s.as_ref().map_or(0, |s| s.text.len());
+            over = heard.is_none() || len(&heard) < len(&self.speaking);
+            self.speaking = heard;
+            self.dirty = true;
+        }
+        if over || self.last_poll.is_none_or(|at| at.elapsed() >= self.poll) {
             self.refresh();
         }
     }
@@ -424,6 +463,14 @@ impl Tui {
                 self.arrivals(&snap);
             }
             let tail = self.log_tail();
+            if self.loaded && snap.talk != self.snap.talk {
+                self.unread |= self.view != View::Chat && !snap.talk.lines.is_empty();
+                if snap.talk.id != self.snap.talk.id && self.snap.talk.id.is_some() {
+                    // a new conversation: what was said beside the last one goes with it
+                    self.console.asides.clear();
+                    self.chat = ChatScroll::default();
+                }
+            }
             self.snap = snap;
             if let Some(group) = tail {
                 self.follow(&group);
@@ -436,6 +483,9 @@ impl Tui {
             self.dirty = true;
         }
         for news in self.bridge.news() {
+            if news.as_ref().is_ok_and(String::is_empty) {
+                continue;
+            }
             self.hear(news);
             self.unread |= self.view != View::Chat;
             self.dirty = true;
@@ -629,6 +679,33 @@ impl Tui {
             }
             return;
         }
+        let choices = self.choices();
+        let at = self
+            .chat
+            .pick
+            .and_then(|p| choices.iter().position(|c| *c == p));
+        match k.code {
+            KeyCode::Left | KeyCode::Right if !choices.is_empty() => {
+                let to = match (at, k.code) {
+                    (None, _) => 0,
+                    (Some(i), KeyCode::Left) => i.saturating_sub(1),
+                    (Some(i), _) => (i + 1).min(choices.len() - 1),
+                };
+                self.chat.pick = Some(choices[to]);
+                self.chat.reveal = true;
+                return;
+            }
+            KeyCode::Enter if at.is_some() => return self.choose(choices[at.unwrap_or(0)]),
+            KeyCode::Esc if at.is_some() => {
+                self.chat.pick = None;
+                return;
+            }
+            KeyCode::Esc if self.speaking.is_some() => {
+                self.bridge.hush();
+                return;
+            }
+            _ => {}
+        }
         let c = &mut self.chat;
         let page = c.height.saturating_sub(2).max(1);
         c.top = match k.code {
@@ -648,6 +725,42 @@ impl Tui {
         let last = c.rows.saturating_sub(c.height);
         c.top = c.top.filter(|top| *top < last);
         c.at = c.top.unwrap_or(last);
+    }
+
+    /// What the conversation lets the sovereign choose now: the offers not started, then the
+    /// petitions that wait.
+    pub(crate) fn choices(&self) -> Vec<Choice> {
+        let mut offers: Vec<_> = self.snap.talk.open_offers().take(OFFERS).collect();
+        offers.reverse();
+        let mut out = Vec::new();
+        for o in offers {
+            out.push(Choice::Start(o.task));
+            if !o.put_off {
+                out.push(Choice::Later(o.task));
+            }
+        }
+        for p in self.snap.open_petitions() {
+            out.extend([Choice::Answer(p.id), Choice::Discuss(p.id)]);
+        }
+        out
+    }
+
+    fn choose(&mut self, choice: Choice) {
+        self.chat.pick = None;
+        self.chat.top = None;
+        let (task, start) = match choice {
+            Choice::Answer(p) => {
+                self.go(View::Deck);
+                self.deck_to(DeckKey::Petition(p));
+                return;
+            }
+            Choice::Discuss(p) => return self.ask(Prompt::Discuss(p), None),
+            Choice::Start(t) => (t, true),
+            Choice::Later(t) => (t, false),
+        };
+        let reply = self.bridge.decide(task, start);
+        self.hear(reply);
+        self.refresh();
     }
 
     /// Opens the box on `prompt`: with `prefill`, else with what was set aside for it.
@@ -746,19 +859,25 @@ impl Tui {
         let prompt = self.console.prompt;
         let reply = match prompt {
             Prompt::Say => {
-                if self.at_home() && self.motion {
-                    self.cast_off = Some(Instant::now());
-                }
-                self.console.transcript.push((Speaker::You, text.clone()));
+                let home = self.at_home();
                 self.chat.top = None;
                 self.go(View::Chat);
-                self.say(&text)
+                let reply = self.say(&text);
+                // what the engine took without a word shows through the ledger
+                if reply.as_ref().map_or(true, |said| !said.is_empty()) {
+                    self.aside(Speaker::You, text.clone());
+                }
+                let went = home && !(text.starts_with('/') && reply == Ok(String::new()));
+                self.cast_off = (went && self.motion).then(Instant::now);
+                reply
             }
+            Prompt::Discuss(p) => self.bridge.discuss(p, &text),
             Prompt::Answer(p) => self.bridge.answer_petition(p, &text),
             Prompt::Correct(e) => self.bridge.request_correction(e, &text),
         };
         let sent = reply.is_ok();
-        if prompt != Prompt::Say {
+        let talk = matches!(prompt, Prompt::Say | Prompt::Discuss(_));
+        if !talk {
             self.notice = match &reply {
                 Ok(said) if said.is_empty() => None,
                 Ok(said) => Some((said.clone(), false)),
@@ -795,17 +914,25 @@ impl Tui {
                     self.log.cite = 0;
                 }
             }
+            Prompt::Discuss(_) => {
+                self.chat.top = None;
+                self.go(View::Chat);
+            }
             Prompt::Say => {}
         }
     }
 
     fn hear(&mut self, reply: Reply) {
-        let t = &mut self.console.transcript;
         match reply {
             Ok(r) if r.is_empty() => {}
-            Ok(r) => t.push((Speaker::Theseus, r)),
-            Err(e) => t.push((Speaker::Refused, e)),
+            Ok(r) => self.aside(Speaker::Theseus, r),
+            Err(e) => self.aside(Speaker::Refused, e),
         }
+    }
+
+    fn aside(&mut self, who: Speaker, text: String) {
+        let after = self.snap.talk.last();
+        self.console.asides.push(Aside { after, who, text });
     }
 
     /// `/why` the TUI answers itself, by going to the record, and `/help` too; every other line
@@ -822,8 +949,9 @@ impl Tui {
 
     fn help(&self) -> String {
         let mut out = String::from(
-            "Type what you want done and press Enter. It becomes a task, and a crew sets to work on it. \
-             What they do shows on the Deck, and how it ended shows here.\n\nCommands\n",
+            "Type and press Enter: ask something, or say what you want done. Theseus answers here. \
+             When it sees work to do it offers a task, and nothing starts until you choose Start it \
+             with ← → and Enter. How the work ended comes back here.\n\nCommands\n",
         );
         for (name, what) in self.all_commands() {
             out.push_str(&format!("{name:<11} {what}\n"));
@@ -1086,6 +1214,9 @@ impl Tui {
             (KeyCode::Enter, DeckKey::Petition(p)) => {
                 // choosing starts an answer; one set aside comes back instead, whole
                 let kept = self.drafts.contains_key(&Prompt::Answer(p));
+                if ANSWERS[self.answer] == "discuss" {
+                    return self.ask(Prompt::Discuss(p), None);
+                }
                 let prefill = match ANSWERS[self.answer] {
                     "why" => {
                         self.deck_open = (self.deck_open != Some(p)).then_some(p);
@@ -1093,7 +1224,6 @@ impl Tui {
                     }
                     _ if kept => None,
                     "amend" => Some("amend: "),
-                    "discuss" => Some("discuss: "),
                     word => Some(word),
                 };
                 self.ask(Prompt::Answer(p), prefill);

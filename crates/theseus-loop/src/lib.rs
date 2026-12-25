@@ -50,6 +50,9 @@ pub struct Config {
     /// Console output beyond this many bytes is cut in the middle before the model sees it.
     pub console_limit: usize,
     pub options: Options,
+    /// What the model saw and said before this run, sent ahead of the transcript. It is not part
+    /// of it: these turns count toward no budget here and are committed nowhere again.
+    pub history: Vec<Message>,
 }
 
 impl Config {
@@ -60,6 +63,7 @@ impl Config {
             max_turns: 50,
             console_limit: 8 * 1024,
             options: Options::default(),
+            history: Vec::new(),
         }
     }
 
@@ -429,6 +433,11 @@ impl Agent {
         self.cancel.clone()
     }
 
+    /// Makes `token` the one that aborts the loop, for a caller that already handed it out.
+    pub fn cancel_with(&mut self, token: CancellationToken) {
+        self.cancel = token;
+    }
+
     /// Subscribers run synchronously, in order; a commit event follows its durable write.
     pub fn subscribe(&mut self, subscriber: impl FnMut(&LoopEvent) + 'static) {
         self.subscribers.push(Box::new(subscriber));
@@ -546,12 +555,15 @@ impl Agent {
         self.emit(LoopEvent::MessageStart { turn });
         let context = Context {
             system: self.config.system_prompt(),
-            messages: entries
+            messages: self
+                .config
+                .history
                 .iter()
-                .filter_map(|e| match e {
-                    Entry::Message(m) => Some(m.clone()),
+                .chain(entries.iter().filter_map(|e| match e {
+                    Entry::Message(m) => Some(m),
                     Entry::End(_) => None,
-                })
+                }))
+                .cloned()
                 .collect(),
             tools: vec![run_tool()],
         };

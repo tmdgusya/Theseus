@@ -278,6 +278,13 @@ impl Why<'_> {
                 short_model(&run.model)
             ),
         );
+        if let Some(m) = self.ledger.message_of(run_id).map_err(err)? {
+            self.field(
+                depth,
+                "answers",
+                format!("{} \"{}\"", m.id, m.text.unwrap_or_default()),
+            );
+        }
         self.spend(depth, SpendOf::Run(run_id), &run_id.to_string())?;
         let spec = run
             .plank_set

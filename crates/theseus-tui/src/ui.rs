@@ -16,7 +16,7 @@ use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
-    self, ANSWERS, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
+    self, ANSWERS, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
 };
 use crate::art::{self, Ink};
 use crate::model::{self, Node, ThreadRow, WorldRow};
@@ -1421,7 +1421,8 @@ impl Tui {
                 Prompt::Say if self.console.input.starts_with('/') => {
                     &[("Enter", "run"), ("Esc", "clear")]
                 }
-                Prompt::Say => &[("Enter", "send · it becomes a task"), ("Esc", "clear")],
+                Prompt::Say => &[("Enter", "send"), ("Esc", "clear")],
+                Prompt::Discuss(_) => &[("Enter", "send · it stays open"), ("Esc", "set aside")],
                 Prompt::Answer(_) => {
                     &[("Enter", "send · an answer is final"), ("Esc", "set aside")]
                 }
@@ -1436,7 +1437,14 @@ impl Tui {
                 pairs(&[("Enter", "send"), ("↑↓", "examples"), ("/", "commands")])
             }
             View::Chat => {
-                let mut out = pairs(&[("Enter", "send"), ("/", "commands")]);
+                let mut out = match self.chat.pick {
+                    Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
+                    None if self.speaking.is_some() => pairs(&[("Esc", "stop"), ("/", "commands")]),
+                    None => pairs(&[("Enter", "send"), ("/", "commands")]),
+                };
+                if self.chat.pick.is_none() && !self.choices().is_empty() {
+                    out.extend(pairs(&[("←→", "choose")]));
+                }
                 if self.chat.rows > self.chat.height {
                     out.extend(pairs(&[("↑↓", "scroll")]));
                 }

@@ -5,6 +5,7 @@
 //! as triggers.
 
 mod spend;
+mod talk;
 mod types;
 
 use std::fmt;
@@ -18,11 +19,12 @@ pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
+    include_str!("schema_v5.sql"),
 ];
 
 #[derive(Debug)]
@@ -526,42 +528,7 @@ impl Ledger {
     /// without the Tasks it waits for.
     pub fn create_task_with(&self, t: &NewTask, orders: &Orders) -> Result<TaskId> {
         let tx = self.write()?;
-        if let Some((e, s)) = t.created_by {
-            let first: Option<i64> = tx
-                .query_row(
-                    "SELECT id FROM tasks WHERE created_by_execution = ?1 AND created_by_seq = ?2",
-                    params![e.0, s],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(id) = first {
-                return Ok(TaskId(id));
-            }
-        }
-        let (by, seq) = t
-            .created_by
-            .map_or((None, None), |(e, s)| (Some(e.0), Some(s)));
-        tx.execute(
-            "INSERT INTO tasks (title, serves, status, parent, created_by_execution, created_by_seq, role)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![t.title, t.serves, t.status.as_str(), t.parent.map(|p| p.0), by, seq, orders.role],
-        )?;
-        let id = TaskId(tx.last_insert_rowid());
-        for after in &orders.after {
-            if tx
-                .query_row("SELECT 1 FROM tasks WHERE id = ?1", [after.0], |_| Ok(()))
-                .optional()?
-                .is_none()
-            {
-                return Err(Error::Invalid(format!(
-                    "{id} cannot wait for {after}: no such Task"
-                )));
-            }
-            tx.execute(
-                "INSERT OR IGNORE INTO task_deps (task_id, after) VALUES (?1, ?2)",
-                params![id.0, after.0],
-            )?;
-        }
+        let id = insert_task(&tx, t, orders)?;
         tx.commit()?;
         Ok(id)
     }
@@ -630,54 +597,7 @@ impl Ledger {
     /// run it retries: its transcript is that run's, minus its end, plus its own entries.
     pub fn create_run_with(&self, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
         let tx = self.write()?;
-        let branch_from: Option<i64> = match attempt.retry_of {
-            None => None,
-            Some(of) => {
-                let (task, status): (i64, String) = tx
-                    .query_row(
-                        "SELECT task_id, status FROM runs WHERE id = ?1",
-                        [of.0],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?
-                    .ok_or_else(|| Error::Invalid(format!("no {of} to retry")))?;
-                if task != r.task.0 || status != RunStatus::Ended.as_str() {
-                    return Err(Error::Invalid(format!(
-                        "{of} is not an ended run of {}; only that can be retried",
-                        r.task
-                    )));
-                }
-                let end: Option<i64> = tx.query_row(
-                    "SELECT max(id) FROM session_entries WHERE run_id = ?1 AND kind = 'end'",
-                    [of.0],
-                    |r| r.get(0),
-                )?;
-                // The end entry's parent: the last message of the retried run's transcript.
-                tx.query_row(
-                    "SELECT parent FROM session_entries WHERE id = ?1",
-                    [end],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten()
-            }
-        };
-        tx.execute(
-            "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
-            params![
-                r.task.0,
-                r.origin.as_str(),
-                r.role,
-                r.model,
-                serde_json::to_string(&r.plank_set)?,
-                r.world,
-                serde_json::to_string(&attempt.chain)?,
-                attempt.retry_of.map(|of| of.0),
-                branch_from,
-            ],
-        )?;
-        let id = RunId(tx.last_insert_rowid());
+        let id = insert_run(&tx, r, attempt)?;
         tx.commit()?;
         Ok(id)
     }
@@ -896,6 +816,99 @@ impl Ledger {
         )?;
         Ok(ProposalId(id))
     }
+}
+
+/// [`Ledger::create_task_with`] in the caller's transaction.
+fn insert_task(tx: &Connection, t: &NewTask, orders: &Orders) -> Result<TaskId> {
+    if let Some((e, s)) = t.created_by {
+        let first: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM tasks WHERE created_by_execution = ?1 AND created_by_seq = ?2",
+                params![e.0, s],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = first {
+            return Ok(TaskId(id));
+        }
+    }
+    let (by, seq) = t
+        .created_by
+        .map_or((None, None), |(e, s)| (Some(e.0), Some(s)));
+    tx.execute(
+        "INSERT INTO tasks (title, serves, status, parent, created_by_execution, created_by_seq, role)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![t.title, t.serves, t.status.as_str(), t.parent.map(|p| p.0), by, seq, orders.role],
+    )?;
+    let id = TaskId(tx.last_insert_rowid());
+    for after in &orders.after {
+        if tx
+            .query_row("SELECT 1 FROM tasks WHERE id = ?1", [after.0], |_| Ok(()))
+            .optional()?
+            .is_none()
+        {
+            return Err(Error::Invalid(format!(
+                "{id} cannot wait for {after}: no such Task"
+            )));
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO task_deps (task_id, after) VALUES (?1, ?2)",
+            params![id.0, after.0],
+        )?;
+    }
+    Ok(id)
+}
+
+/// [`Ledger::create_run_with`] in the caller's transaction.
+fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
+    let branch_from: Option<i64> = match attempt.retry_of {
+        None => None,
+        Some(of) => {
+            let (task, status): (i64, String) = tx
+                .query_row(
+                    "SELECT task_id, status FROM runs WHERE id = ?1",
+                    [of.0],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::Invalid(format!("no {of} to retry")))?;
+            if task != r.task.0 || status != RunStatus::Ended.as_str() {
+                return Err(Error::Invalid(format!(
+                    "{of} is not an ended run of {}; only that can be retried",
+                    r.task
+                )));
+            }
+            let end: Option<i64> = tx.query_row(
+                "SELECT max(id) FROM session_entries WHERE run_id = ?1 AND kind = 'end'",
+                [of.0],
+                |r| r.get(0),
+            )?;
+            // The end entry's parent: the last message of the retried run's transcript.
+            tx.query_row(
+                "SELECT parent FROM session_entries WHERE id = ?1",
+                [end],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten()
+        }
+    };
+    tx.execute(
+        "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
+        params![
+            r.task.0,
+            r.origin.as_str(),
+            r.role,
+            r.model,
+            serde_json::to_string(&r.plank_set)?,
+            r.world,
+            serde_json::to_string(&attempt.chain)?,
+            attempt.retry_of.map(|of| of.0),
+            branch_from,
+        ],
+    )?;
+    Ok(RunId(tx.last_insert_rowid()))
 }
 
 const LOG_COLUMNS: &str =

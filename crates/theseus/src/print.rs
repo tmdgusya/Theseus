@@ -6,7 +6,7 @@ use std::path::Path;
 
 use theseus_ai::{Message, ToolCallId};
 use theseus_crew::{Crew, CrewEvent, Role, Tally};
-use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, TaskId};
+use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId};
 use theseus_host::{declarations, host_api_hash};
 use theseus_loop::{Exit, LoopEvent, StopReason};
 
@@ -161,6 +161,34 @@ pub fn waiting(ledger: &Ledger, task: TaskId, call: &ToolCallId) -> Option<Petit
 }
 
 /// The end of `theseus run` or of one run resumed: how the Task's last run ended.
+/// Theseus's answer to a message, and the Tasks it offered in it.
+pub fn reply(
+    ledger: &Ledger,
+    message: &Talk,
+    exit: &Exit,
+) -> Result<String, theseus_crew::Failure> {
+    let mut out = theseus_crew::talk::answer(ledger, message)?;
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    if !matches!(
+        exit,
+        Exit::Ended(StopReason::Stop | StopReason::Concluded { .. })
+    ) {
+        out.push_str(&format!("✗ no answer: {}\n", ending(exit)));
+    }
+    for task in ledger
+        .offers(message.id)
+        .map_err(|e| theseus_crew::Failure(e.to_string()))?
+    {
+        out.push_str(&format!(
+            "\n◇ {} {:?}\n  start it with: theseus start {}\n",
+            task.id, task.title, task.id
+        ));
+    }
+    Ok(out)
+}
+
 pub fn run_exit(ledger: &Ledger, task: TaskId, exit: &Exit) {
     let Some(run) = ledger.runs_of(task).ok().and_then(|mut r| r.pop()) else {
         return;
