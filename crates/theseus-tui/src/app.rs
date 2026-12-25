@@ -1627,6 +1627,7 @@ impl Tui {
             self.notice = Some(("nothing to send yet".into(), false));
             return;
         }
+        self.unpick();
         if self.pictures_wait(command) {
             return;
         }
@@ -1718,6 +1719,18 @@ impl Tui {
             | Prompt::DiscussChange(_)
             | Prompt::Answer(_)
             | Prompt::Reject(_) => {}
+        }
+    }
+
+    /// A pick is for the Enter that follows it, not for one that comes after a message.
+    fn unpick(&mut self) {
+        self.chat.pick = None;
+        self.answer = None;
+        if let Some(o) = &mut self.opener {
+            o.pick = None;
+        }
+        if let Some(f) = &mut self.first_goal {
+            f.pick = None;
         }
     }
 
