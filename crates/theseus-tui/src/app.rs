@@ -192,6 +192,19 @@ impl Choice {
     }
 }
 
+/// The arrows that put the cursor on a card's choices.
+fn across(code: KeyCode) -> bool {
+    matches!(code, KeyCode::Left | KeyCode::Right)
+}
+
+/// Where an arrow takes the cursor from choice `at`.
+fn step(at: usize, code: KeyCode) -> usize {
+    match code {
+        KeyCode::Left | KeyCode::Up => at.saturating_sub(1),
+        _ => at + 1,
+    }
+}
+
 /// Offers with a choice in the conversation: the newest. `/start` takes any.
 const OFFERS: usize = 6;
 
@@ -199,6 +212,8 @@ pub(crate) struct Console {
     /// A line that was refused and is still in the box: the reason shows, not the list.
     pub refused: Option<String>,
     pub line: Typed,
+    /// What Esc just took out of the box: ↑ as the next key brings it back.
+    pub wiped: Option<String>,
     pub prompt: Prompt,
     pub asides: Vec<Aside>,
 }
@@ -348,6 +363,8 @@ pub struct Tui {
     pub(crate) idle: BTreeMap<TaskId, Option<Instant>>,
     /// Those of them that were left, and not only between two hands.
     pub(crate) left: BTreeSet<TaskId>,
+    /// How the long texts of the conversation break into rows.
+    pub(crate) wrapped: RefCell<crate::ui::chat::Wrapped>,
 
     world_root: PathBuf,
     world_print: (usize, u64, Option<SystemTime>),
@@ -390,8 +407,8 @@ pub struct Tui {
     pub(crate) world: WorldSel,
     pub(crate) thread: Option<Node>,
     pub(crate) deck: Option<DeckKey>,
-    /// Which of the question's choices is under the cursor on the Deck.
-    pub(crate) answer: usize,
+    /// The choice picked on the card under the Deck's cursor. `None`: nothing yet, as in the talk.
+    pub(crate) answer: Option<Choice>,
     /// Petitions answered from this Deck: they stay as receipts until the Deck is left.
     pub(crate) answered: Vec<PetitionId>,
     pub(crate) proposals: ProposalSel,
@@ -454,6 +471,7 @@ impl Tui {
             sea: Sea::default(),
             idle: BTreeMap::new(),
             left: BTreeSet::new(),
+            wrapped: RefCell::default(),
             world_print: fingerprint(&opts.world),
             git: Git::new(opts.world.clone()),
             sheets: Sheets::default(),
@@ -470,6 +488,7 @@ impl Tui {
             console: Console {
                 refused: None,
                 line: Typed::default(),
+                wiped: None,
                 prompt: Prompt::Say,
                 asides: Vec::new(),
             },
@@ -485,7 +504,7 @@ impl Tui {
             world: WorldSel::default(),
             thread: None,
             deck: None,
-            answer: 0,
+            answer: None,
             answered: Vec::new(),
             proposals: ProposalSel::default(),
             given: BTreeSet::new(),
@@ -695,6 +714,7 @@ impl Tui {
         if let Some(roster) = self.bridge.roster() {
             self.searched = roster.models.iter().map(Model::searched).collect();
             self.roster = Some(roster);
+            self.provider_first();
             self.dirty = true;
         }
         for (job, heard) in self.bridge.heard() {
@@ -833,7 +853,6 @@ impl Tui {
         let now = Instant::now();
         let old = &self.snap;
         let logged: BTreeSet<EntryId> = old.log.iter().map(|e| e.id).collect();
-        let asked: BTreeSet<PetitionId> = old.petitions.iter().map(|p| p.id).collect();
         let mut fresh = Vec::new();
         for e in snap.log.iter().filter(|e| !logged.contains(&e.id)) {
             fresh.push(Fresh::Entry(e.id));
@@ -849,7 +868,10 @@ impl Tui {
                 fresh.push(Fresh::Run(r.id));
             }
         }
-        for p in snap.open_petitions().filter(|p| !asked.contains(&p.id)) {
+        for p in snap
+            .open_petitions()
+            .filter(|p| old.petition(p.id).is_none())
+        {
             fresh.push(Fresh::Petition(p.id));
         }
         for p in &snap.proposals {
@@ -897,6 +919,16 @@ impl Tui {
         let quitting = std::mem::take(&mut self.quitting);
         let armed = self.armed.take();
         self.opening = None;
+        if let Some(wiped) = self.console.wiped.take() {
+            match k.code {
+                KeyCode::Up if !self.typing() => {
+                    self.console.line = Typed::new(wiped);
+                    return true;
+                }
+                KeyCode::Esc => self.console.wiped = Some(wiped),
+                _ => {}
+            }
+        }
         if k.modifiers.contains(KeyModifiers::CONTROL) {
             match k.code {
                 KeyCode::Char('c') => return self.quit(quitting),
@@ -990,6 +1022,9 @@ impl Tui {
             self.unread = false;
         }
         if view != View::Deck {
+            self.answer = None;
+            self.proposals.read = None;
+            self.proposals.no = None;
             self.answered.clear();
             self.proposals.decided.clear();
         }
@@ -1097,10 +1132,12 @@ impl Tui {
             let last = self.home_rows().saturating_sub(1);
             match k.code {
                 code if self.font_key(code) => {}
-                KeyCode::Down if self.home_rows() > 0 => {
-                    self.example = Some(self.example.map_or(0, |i| (i + 1).min(last)))
+                KeyCode::Down | KeyCode::Right if self.home_rows() > 0 => {
+                    self.example = Some(self.example.map_or(0, |i| (i + 1).min(last)));
                 }
-                KeyCode::Up => self.example = self.example.and_then(|i| i.checked_sub(1)),
+                KeyCode::Up | KeyCode::Left => {
+                    self.example = self.example.and_then(|i| i.checked_sub(1));
+                }
                 KeyCode::Esc => self.example = None,
                 KeyCode::Enter => match self.example.take() {
                     Some(i) => {
@@ -1122,18 +1159,12 @@ impl Tui {
             .pick
             .and_then(|p| choices.iter().position(|c| *c == p));
         match k.code {
-            KeyCode::Left | KeyCode::Right if !choices.is_empty() => {
-                // the card nearest the box first
-                let nearest = choices.last().map(|c| c.card());
-                let to = match (at, k.code) {
-                    (None, _) => choices
-                        .iter()
-                        .position(|c| Some(c.card()) == nearest)
-                        .unwrap_or(0),
-                    (Some(i), KeyCode::Left) => i.saturating_sub(1),
-                    (Some(i), _) => (i + 1).min(choices.len() - 1),
-                };
-                self.chat.pick = Some(choices[to]);
+            // once a card has the arrows, all four of them move there
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
+                if at.is_some() || across(k.code) && !choices.is_empty() =>
+            {
+                let to = at.map_or_else(|| self.first_choice(&choices), |i| step(i, k.code));
+                self.chat.pick = Some(choices[to.min(choices.len() - 1)]);
                 self.chat.reveal = true;
                 return;
             }
@@ -1173,6 +1204,46 @@ impl Tui {
         let last = c.rows.saturating_sub(c.height);
         c.top = c.top.filter(|top| *top < last);
         c.at = c.top.unwrap_or(last);
+    }
+
+    /// Where in `choices` the arrows start: at the words that came back, else on the card the
+    /// newest line put up or is about, else on the one nearest the box. A red card has F3.
+    fn first_choice(&self, choices: &[Choice]) -> usize {
+        let on = |card: (u8, i64)| choices.iter().position(|c| c.card() == card);
+        let nearest = || choices.last().and_then(|c| on(c.card()));
+        if self.held.is_some() {
+            return nearest().unwrap_or(0);
+        }
+        let mut cards = Vec::new();
+        for line in self.snap.talk.lines.iter().rev() {
+            match &line.what {
+                What::Said {
+                    about,
+                    offers,
+                    acts,
+                    changes,
+                    ..
+                } => {
+                    let changes = changes.iter().rev();
+                    cards.extend(changes.map(|p| Choice::Change(*p, Pick::Open)));
+                    cards.extend(acts.iter().rev().map(|a| Choice::NotNow(a.id)));
+                    cards.extend(offers.iter().rev().map(|o| Choice::Start(o.task)));
+                    cards.push(Choice::Resend);
+                    cards.extend(about.as_ref().and_then(|(of, _)| match of {
+                        Ref::Petition(p) => Some(Choice::Other(*p)),
+                        Ref::Proposal(p) => Some(Choice::Change(*p, Pick::Open)),
+                        _ => None,
+                    }));
+                    break;
+                }
+                What::Again(o) | What::Ordered(o) => cards.push(Choice::Start(o.task)),
+                What::Ended { task, .. } => cards.push(Choice::Again(*task)),
+            }
+        }
+        let back = self.snap.talk.brought_back();
+        cards.extend(back.map(|o| Choice::Start(o.task)));
+        let newest = cards.iter().find_map(|c| on(c.card()));
+        newest.or_else(nearest).unwrap_or(0)
     }
 
     /// What the conversation lets the sovereign choose now, in the order it stands on the screen:
@@ -1411,7 +1482,13 @@ impl Tui {
         let c = &mut self.console;
         match k.code {
             KeyCode::Esc if c.prompt != Prompt::Say => self.set_aside(),
-            KeyCode::Esc => c.line = Typed::default(),
+            KeyCode::Esc => {
+                let wiped = std::mem::take(&mut c.line).text;
+                if !wiped.trim().is_empty() {
+                    c.wiped = Some(wiped);
+                    self.notice = Some(("cleared · ↑ brings it back".into(), false));
+                }
+            }
             KeyCode::Enter => self.submit(),
             KeyCode::Backspace | KeyCode::Delete => {
                 if c.line.edit(k.code) {
@@ -1552,7 +1629,7 @@ impl Tui {
             }
             Prompt::Change(_) => self.card_changed(),
             Prompt::Discuss(_) | Prompt::DiscussChange(_) if !command => {
-                self.answer = 0;
+                self.answer = None;
                 self.chat.top = None;
                 self.go(View::Chat);
             }
@@ -1720,7 +1797,7 @@ impl Tui {
                 self.read_why(cite);
             }
             Cite::Ref(Ref::Petition(id)) => {
-                let p = self.snap.petitions.iter().find(|p| p.id == id);
+                let p = self.snap.petition(id);
                 let Some(p) = p else {
                     return Err(format!("there is no {id}"));
                 };
@@ -1875,6 +1952,18 @@ impl Tui {
         self.unsent = false;
         self.go(View::Chat);
         self.drive(Did::Open);
+        self.provider_first();
+    }
+
+    /// Whoever has no model yet is asked whose they want, not which of two names gets it: the
+    /// first model is both.
+    fn provider_first(&mut self) {
+        if self.connect.step == Step::Aliases && self.no_model() {
+            let first = self.roster.as_ref().and_then(|r| r.aliases.first());
+            if let Some(alias) = first.map(|a| a.name.clone()) {
+                self.drive(Did::AliasChosen(alias));
+            }
+        }
     }
 
     /// Whether Theseus cannot answer because no model was ever chosen: nothing is broken then,
@@ -1898,6 +1987,12 @@ impl Tui {
         let last = listed.len().saturating_sub(1);
         let at = self.connect.pick.min(last);
         let event = match k.code {
+            // there was no step before it
+            KeyCode::Esc
+                if matches!(self.connect.step, Step::Providers { .. }) && self.no_model() =>
+            {
+                Did::Cancel
+            }
             KeyCode::Esc => Did::Back,
             KeyCode::Up => Did::Moved(at.saturating_sub(1)),
             KeyCode::Down => Did::Moved((at + 1).min(last)),
@@ -2110,7 +2205,7 @@ impl Tui {
 
     fn deck_key(&mut self, k: KeyEvent) {
         if k.code == KeyCode::Esc {
-            if self.close_proposal() {
+            if self.keep_waiting() || self.answer.take().is_some() || self.close_proposal() {
                 return;
             }
             return self.go(View::Chat);
@@ -2126,24 +2221,33 @@ impl Tui {
         }
         let choices = match rows[i] {
             DeckKey::Petition(p) => self.deck_choices(p),
+            DeckKey::Proposal(p) => self
+                .proposal(p)
+                .map_or_else(Vec::new, |p| self.change_choices(p)),
             _ => Vec::new(),
         };
+        let at = self
+            .answer
+            .and_then(|picked| choices.iter().position(|(c, _)| *c == picked));
+        // ↑ ↓ read on in a change that is open, and move in a card that has the arrows
+        let reads = matches!(rows[i], DeckKey::Proposal(p) if self.proposals.read == Some(p));
         match (k.code, rows[i]) {
-            (KeyCode::PageDown, DeckKey::Petition(p)) => {
-                self.read_why(Cite::Ref(Ref::Petition(p)));
+            (KeyCode::Up | KeyCode::Down, DeckKey::Proposal(p)) if reads => {
+                self.proposal_key(p, k.code);
             }
+            (KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down, _)
+                if at.is_some() || across(k.code) && !choices.is_empty() =>
+            {
+                let to = at.map_or(0, |i| step(i, k.code)).min(choices.len() - 1);
+                self.answer = Some(choices[to].0);
+            }
+            (KeyCode::Enter, _) if at.is_some() => match choices[at.unwrap_or(0)].0 {
+                Choice::Change(p, pick) => self.pick_change(p, pick),
+                choice => self.choose_answer(choice),
+            },
             (KeyCode::Up, _) => self.deck_to(rows[i.saturating_sub(1)]),
             (KeyCode::Down, _) => self.deck_to(rows[(i + 1).min(rows.len() - 1)]),
             (code, DeckKey::Proposal(p)) => self.proposal_key(p, code),
-            (KeyCode::Left, DeckKey::Petition(_)) => self.answer = self.answer.saturating_sub(1),
-            (KeyCode::Right, DeckKey::Petition(_)) => {
-                self.answer = (self.answer + 1).min(choices.len() - 1);
-            }
-            (KeyCode::Enter, DeckKey::Petition(_)) => {
-                if let Some((choice, _)) = choices.get(self.answer) {
-                    self.choose_answer(*choice);
-                }
-            }
             (KeyCode::PageDown | KeyCode::Enter, row) => {
                 if let Some(cite) = self.cite_of(row) {
                     self.read_why(cite);
@@ -2159,7 +2263,8 @@ impl Tui {
             self.deck = Some(key);
             self.proposals.scroll = 0;
             self.proposals.read = None;
-            self.answer = 0;
+            self.proposals.no = None;
+            self.answer = None;
         }
     }
 

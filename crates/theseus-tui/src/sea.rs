@@ -116,10 +116,10 @@ impl Tui {
             && sea.changes.contains(&p) != self.writing(p)
         {
             // its choices are others now, and an Enter was meant for what was there
-            self.answer = 0;
+            self.answer = None;
         }
         let mut idle = BTreeMap::new();
-        for t in &self.snap.tasks {
+        for t in self.snap.tasks.iter() {
             // one that waits for an answer has not been left: its crew comes back for it
             let seen_to =
                 sea.tasks.contains_key(&t.id) || sea.ashore.get(&t.id) == Some(&Ashore::Dream);
@@ -165,9 +165,14 @@ impl Tui {
         self.snap.needs_you() - self.sea.changes.len().min(self.snap.proposals.len())
     }
 
-    /// The change the conversation has a card for: the first that waits, else one under way.
+    /// The change the conversation has a card for: one the newest message brought up, else the
+    /// first that waits, else one under way.
     pub(crate) fn change_shown(&self) -> Option<&Proposal> {
         let all = &self.snap.proposals;
+        let find = |id: &ProposalId| all.iter().find(|p| p.id == *id);
+        if let Some(p) = self.snap.talk.changes().iter().find_map(find) {
+            return Some(p);
+        }
         all.iter().find(|p| !self.writing(p.id)).or(all.first())
     }
 
@@ -201,8 +206,7 @@ impl Tui {
     }
 
     fn asks(&self, task: TaskId) -> bool {
-        let mut open = self.snap.open_petitions();
-        open.any(|p| self.snap.work_of(p.id).is_some_and(|t| t.id == task))
+        self.snap.asking.contains(&task)
     }
 
     /// `e` ended because the sovereign stopped its work: no failure to act on.
@@ -236,6 +240,14 @@ impl Tui {
     /// `task` starts by itself when a dream is over.
     pub(crate) fn waits(&self, task: TaskId) -> bool {
         self.sea.ashore.get(&task) == Some(&Ashore::Dream)
+    }
+
+    /// The work that starts by itself when a dream is over.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = TaskId> + '_ {
+        let ashore = self.sea.ashore.iter();
+        ashore
+            .filter(|(_, why)| **why == Ashore::Dream)
+            .map(|(t, _)| *t)
     }
 
     /// Why nobody works on `task`, which is [`Standing::Left`].

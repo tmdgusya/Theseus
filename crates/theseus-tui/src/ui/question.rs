@@ -4,6 +4,7 @@
 use super::chat::Said;
 use super::*;
 use crate::acts::State;
+use crate::app::Choice;
 use crate::talk::What;
 
 impl Tui {
@@ -50,14 +51,15 @@ impl Tui {
     pub(super) fn answers_told(
         &self,
         out: &mut Vec<Said>,
+        answered: &[(i64, &reader::Petition)],
         from: i64,
         before: i64,
         w: usize,
         s: Sty,
     ) {
-        for p in &self.snap.petitions {
-            let after = self.snap.asked.get(&p.id).and_then(|a| a.after);
-            let (Some(answer), Some(after)) = (&p.answer, after) else {
+        for (after, p) in answered {
+            let here = (from..before).contains(after) && !self.given.contains(&p.id);
+            let Some(answer) = p.answer.as_ref().filter(|_| here) else {
                 continue;
             };
             // a card that offered to send it says so itself
@@ -68,12 +70,12 @@ impl Tui {
                         if a.options.get(*n).is_some_and(|o| o.line.starts_with(&on_card)))
                 }))
             });
-            if sent || after < from || after >= before || self.given.contains(&p.id) {
+            if sent {
                 continue;
             }
-            super::chat::block(out, span("│", s.dim), &p.question, s.base, w, s);
+            self.block(out, span("│", s.dim), &p.question, s.base, w, s);
             out.push(super::chat::bare(s));
-            super::chat::block(out, span("●", s.base), answer, s.bold, w, s);
+            self.block(out, span("●", s.base), answer, s.bold, w, s);
             out.push(super::chat::bare(s));
         }
     }
@@ -85,13 +87,13 @@ impl Tui {
         w: usize,
         s: Sty,
     ) -> Vec<Line<'static>> {
-        let words: Vec<String> = choices.into_iter().map(|(_, word)| word).collect();
+        let (picks, words): (Vec<Choice>, Vec<String>) = choices.into_iter().unzip();
         rows_of(&words, w.saturating_sub(2), 1)
             .into_iter()
             .map(|row| {
                 let mut line = vec![span("  ", s.base)];
                 for i in row {
-                    let style = if i == self.answer {
+                    let style = if Some(picks[i]) == self.answer {
                         self.cursor(s)
                     } else {
                         s.button

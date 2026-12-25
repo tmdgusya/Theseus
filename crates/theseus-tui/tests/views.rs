@@ -593,11 +593,11 @@ fn deck_puts_what_needs_you_first_as_a_card() {
         .collect();
     assert!(left.join(" ").contains(question), "{s}");
     for choice in [
-        "Why it asks",
         "Go ahead",
         "Stop the experiment",
         "Something else…",
         "Talk it over",
+        "Why it asks",
     ] {
         assert!(s.contains(&format!(" {choice} ")), "{choice}: {s}");
     }
@@ -636,7 +636,7 @@ fn deck_puts_what_needs_you_first_as_a_card() {
     );
     // and Esc comes back to the question
     h.press(KeyCode::Esc);
-    assert!(h.screen().contains(" Why it asks   Go ahead "));
+    assert!(h.screen().contains(" Go ahead   Stop the experiment "));
 }
 
 #[test]
@@ -1896,7 +1896,6 @@ fn a_change_typed_on_the_card_shows_where_it_would_stand() {
 fn the_card_connects_a_model_and_the_agreement_goes_on_by_itself() {
     let to_model = |h: &mut Harness| {
         h.press(KeyCode::Enter); // connect a model and start
-        h.press(KeyCode::Enter); // deep
         h.press(KeyCode::Down);
         h.press(KeyCode::Enter);
     };
@@ -1917,7 +1916,7 @@ fn the_card_connects_a_model_and_the_agreement_goes_on_by_itself() {
     assert_eq!(h.first().stage, Stage::Card);
     // words lead there too, and agree to nothing
     h.say("connect a model");
-    assert!(h.screen().contains("Which one gets a model?"));
+    assert!(h.screen().contains("Whose model shall I think with?"));
     h.press(KeyCode::Esc);
     assert_eq!(h.first().stage, Stage::Card);
     assert!(h.screen().contains("›  Looks right, connect a model"));
@@ -2105,15 +2104,14 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     // a stray Enter starts nothing
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty());
-    // the arrows begin at the card nearest the box, here a question; the offer is before it
+    // the arrows begin at the card the answer put up, though a question is nearer the box
     // not yet: written down, and it can still be started
     h.press(KeyCode::Right);
-    h.press(KeyCode::Left);
+    h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("you said not yet"), "{s}");
     assert!(!s.contains("Not yet"), "said once is enough:\n{s}");
-    h.press(KeyCode::Right);
     h.press(KeyCode::Left);
     assert!(h.screen().contains("Enter do it"));
     h.press(KeyCode::Enter);
@@ -2909,10 +2907,10 @@ fn the_deck_s_choices_stay_on_screen_when_the_question_does_not_fit() {
     .unwrap();
     h.tui.refresh();
     h.go(View::Deck);
-    for word in ["why", "answer · it is final"] {
+    for word in ["←→ choose", "Enter answer · it is final"] {
         let s = h.screen();
         assert!(s.contains(" approve   reject "), "{s}");
-        assert!(s.contains(&format!("Enter {word}")), "{s}");
+        assert!(s.contains(word), "{s}");
         h.press(KeyCode::Right);
     }
 }
@@ -2989,8 +2987,8 @@ fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
         "proposal/1 · proposed by scout",
         "for Triage issues",
         "What changes +41 -1",
-        "- description: Halve the human time it takes to look after the repo.",
-        "+ description: Halve it by spring.",
+        "- Halve the human time it takes to look after the repo.",
+        "+ Halve it by spring.",
         "PgDn",
     ] {
         assert!(right.contains(has), "{has}:\n{s}");
@@ -2998,7 +2996,7 @@ fn a_proposed_change_is_read_on_the_deck_and_enter_alone_decides_nothing() {
     assert!(!right.contains("The project stands"), "{s}");
     // nothing here is red but the flag: what goes is struck out
     let buf = h.draw();
-    let gone = buf[cell_of(&buf, "description: Halve the human")].clone();
+    let gone = buf[cell_of(&buf, "Halve the human time")].clone();
     assert!(gone.modifier.contains(Modifier::CROSSED_OUT));
     assert_ne!(gone.fg, Color::Rgb(0xe8, 0x35, 0x2f));
 
@@ -3023,6 +3021,11 @@ fn approving_is_one_pick_and_what_went_wrong_stays_in_sight() {
     h.keys("/proposals");
     h.press(KeyCode::Enter);
     h.press(KeyCode::Right);
+    assert!(
+        h.screen().contains("Enter why"),
+        "the first decides nothing"
+    );
+    h.press(KeyCode::Right);
     assert!(h.screen().contains("Enter approve · it is final"));
     assert!(h.sent.sent.borrow().is_empty());
     h.press(KeyCode::Enter);
@@ -3037,12 +3040,13 @@ fn approving_is_one_pick_and_what_went_wrong_stays_in_sight() {
     );
     assert!(s.contains(" Why   Try again "), "{s}");
     assert!(s.contains("Talk to Theseus"), "the box talks:\n{s}");
-    // the cursor is back on the choice that decides nothing
+    // nothing is picked again: Enter only reads
+    h.press(KeyCode::Enter);
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("Why · proposal/1"));
     h.press(KeyCode::Esc);
 
-    h.answer(1);
+    h.answer(2);
     assert_eq!(h.sent.sent.borrow().last(), Some(&review("try again")));
     let s = h.screen();
     assert!(s.contains("Needs you 1"), "{s}");
@@ -3099,7 +3103,7 @@ fn a_change_to_the_vision_says_whose_it_is_and_a_rejection_may_say_why() {
         "{s}"
     );
     // a reason half typed is kept, and decides nothing
-    h.answer(3);
+    h.answer(4);
     assert!(h.screen().contains("⚑ Why not: Change"), "{}", h.screen());
     h.keys("not");
     h.press(KeyCode::Esc);
@@ -3107,6 +3111,31 @@ fn a_change_to_the_vision_says_whose_it_is_and_a_rejection_may_say_why() {
     h.press(KeyCode::Enter);
     h.keys(" yet");
     h.press(KeyCode::Enter);
+    // it is read once more, with nothing picked
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("Reject it, because “not yet”? It is final."),
+        "{s}"
+    );
+    assert!(
+        s.contains(" Reject it   Change it   Keep it waiting "),
+        "{s}"
+    );
+    assert!(h.sent.sent.borrow().is_empty(), "{s}");
+    h.answer(2);
+    assert!(h.screen().contains("› not yet"), "{}", h.screen());
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Esc);
+    assert!(
+        h.screen()
+            .contains(" Why   Approve   Reject   Say why not… ")
+    );
+    assert!(h.sent.sent.borrow().is_empty());
+    h.answer(4);
+    assert!(h.screen().contains("› not yet"), "the reason is a draft");
+    h.press(KeyCode::Enter);
+    h.answer(1);
     let two = Sent::Review(ProposalId(2), "reject not yet".into());
     assert_eq!(h.sent.sent.borrow().as_slice(), std::slice::from_ref(&two));
     let s = h.screen();
@@ -3117,13 +3146,139 @@ fn a_change_to_the_vision_says_whose_it_is_and_a_rejection_may_say_why() {
     // and the reason is optional
     h.keys("/proposals proposal/1");
     h.press(KeyCode::Enter);
-    h.answer(2);
+    h.answer(3);
+    let s = h.screen();
+    assert!(
+        s.contains("Reject it, without a reason? It is final."),
+        "{s}"
+    );
+    assert_eq!(h.sent.sent.borrow().len(), 1, "one press does not reject");
+    h.answer(1);
     let one = Sent::Review(ProposalId(1), "reject".into());
     assert_eq!(h.sent.sent.borrow().as_slice(), [two, one]);
     assert!(!h.screen().contains("Needs you"), "{}", h.screen());
     h.keys("/proposals");
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("No changes are waiting for you."));
+}
+
+/// The change talked over has the card under the reply, and the arrows go to it; then the first
+/// has it again. Read, ↓ reads on; its text comes before its header.
+#[test]
+fn the_change_that_was_talked_over_is_the_one_on_the_card() {
+    let mut h = with_proposals(140, 50);
+    let talk = Talk::new(&h);
+    let two = Some(Ref::Proposal(ProposalId(2)));
+    let said = talk.l.say(talk.id, "What is this?", two).unwrap();
+    let run = talk.answer(said, "More of the Vision.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("⚑  Change “Halve"), "{s}");
+    assert!(s.contains("1 more change waits"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(right_pane(&s).contains("proposal/2"), "{s}");
+    assert!(s.contains("↑↓ read") || !s.contains("PgDn"), "{s}");
+    h.press(KeyCode::Down);
+    let s = h.screen();
+    assert!(right_pane(&s).contains("proposal/2"), "it is read on: {s}");
+    // back among the cards ↓ and ↑ go from one to the next again
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Up);
+    assert!(right_pane(&h.screen()).contains("proposal/1"));
+
+    let run = talk.answer(talk.say("And now?"), "Two wait.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    h.go(View::Chat);
+    assert!(h.screen().contains("⚑  Change “Halve"), "{}", h.screen());
+}
+
+/// An answer that proposed a change has that one on the card, not the first that waits, and the
+/// arrows begin there though work it offered earlier and a question wait too.
+#[test]
+fn the_change_an_answer_proposed_is_on_the_card_and_takes_the_arrows() {
+    let mut h = opened(140, 60);
+    let talk = Talk::new(&h);
+    let propose = |run: RunId, call: &str, id: &str| {
+        let e = talk.l.create_call_execution(run, call, &script()).unwrap();
+        let text = format!("---\ntype: Goal\ntitle: {id}\n---\n\nWhy.\n");
+        let target = format!("goals/{id}.md");
+        talk.l
+            .record_proposal(&NewProposal {
+                execution: e,
+                seq: 1,
+                target: target.clone(),
+                change: serde_json::json!({ "op": "create", "id": target, "text": text }),
+                rationale: "You asked for it".into(),
+                sovereign: false,
+                author: ProposalAuthor::Crew,
+                base: None,
+            })
+            .unwrap();
+    };
+    let run = talk.answer(talk.say("What needs work?"), "The issues.");
+    talk.offer(run, "c1", "Every open issue has a label");
+    propose(run, "c2", "pears");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    let run = talk.answer(talk.say("Plums too"), "Here.");
+    propose(run, "c1", "plums");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("⚑  Add “plums”"), "{s}");
+    assert!(!s.contains("⚑  Add “pears”"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(right_pane(&s).contains("goals/plums.md"), "{s}");
+}
+
+/// All four arrows move in a card once one of them went there; before that ↑ and ↓ scroll the
+/// talk, or go from row to row in Work.
+#[test]
+fn the_arrows_stay_in_the_card_they_went_to() {
+    let mut h = harness(120, 40);
+    for view in [View::Chat, View::Deck] {
+        h.go(view);
+        let pick = |h: &mut Harness| {
+            let buf = h.draw();
+            let at = cell_of(&buf, " Stop the experiment ");
+            let first = cell_of(&buf, " Go ahead ");
+            (buf[first].bg, buf[at].bg)
+        };
+        let none = pick(&mut h);
+        assert_eq!(none.0, none.1, "nothing is picked at first");
+        h.press(KeyCode::Right);
+        let one = pick(&mut h);
+        assert_ne!(one.0, one.1);
+        h.press(KeyCode::Down);
+        assert_eq!(pick(&mut h), (one.1, one.0));
+        h.press(KeyCode::Up);
+        assert_eq!(pick(&mut h), one);
+        h.press(KeyCode::Esc);
+        assert_eq!(pick(&mut h), none, "Esc leaves the card alone");
+        assert_eq!(h.tui.view(), view);
+    }
+    assert!(h.sent.sent.borrow().is_empty());
+}
+
+#[test]
+fn what_esc_cleared_comes_back_with_up_and_only_then() {
+    let mut h = opened(120, 40);
+    h.keys("half a thought");
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert!(!s.contains("half a thought"), "{s}");
+    assert!(s.contains("cleared · ↑ brings it back"), "{s}");
+    h.press(KeyCode::Up);
+    assert!(h.screen().contains("› half a thought"));
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Up);
+    assert!(!h.screen().contains("half a thought"));
 }
 
 /// One that is decided is shown at the line of the log that tells of it.
@@ -3213,7 +3368,7 @@ fn talking_a_change_over_does_not_decide_it() {
     let mut h = with_proposals(140, 40);
     h.keys("/proposals");
     h.press(KeyCode::Enter);
-    h.answer(4);
+    h.answer(5);
     let s = h.screen();
     assert!(s.contains("Talk it over: Change"), "{s}");
     h.keys("Why by spring?");
@@ -3475,6 +3630,12 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
                 &measured(3),
             ),
             ("2026-01-04T12:00:00Z", "one more hour", GOAL, &measured(4)),
+            (
+                "2026-01-04T12:30:00Z",
+                "canon: creation goals/epoch-maintenance.md",
+                GOAL,
+                &measured(5),
+            ),
         ],
     );
     let s = h.settled("☾ Jan 4");
@@ -3491,6 +3652,7 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
     let noon = format!("±{}  World one more hour", clock("2026-01-04T12:00:00Z"));
     assert!(s.contains(&noon), "{s}");
     assert!(s.contains("] goals/epoch-maintenance.md  — Ariadne"), "{s}");
+    assert!(s.contains("  Added “Halve the maintenance burden”"), "{s}");
     assert!(s.contains("Enter what changed"), "{s}");
     assert!(!s.contains("measure it"), "that one was at night: {s}");
     h.ctrl('e');
@@ -3704,7 +3866,7 @@ fn a_card_waits_for_a_pick_and_shrinks_to_what_came_of_it() {
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("◇  Stop looking back over work"), "{s}");
-    assert!(s.contains("What was learned stays. · /dream off"), "{s}");
+    assert!(s.contains("What was learned stays.") && !s.contains("/dream off"));
     assert!(
         s.contains(" Stop dreaming ") && s.contains(" Not now "),
         "{s}"
@@ -3720,7 +3882,7 @@ fn a_card_waits_for_a_pick_and_shrinks_to_what_came_of_it() {
     );
     // not now closes it
     h.press(KeyCode::Right);
-    h.press(KeyCode::Left);
+    h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("you said not now"), "{s}");
@@ -3739,10 +3901,9 @@ fn a_card_waits_for_a_pick_and_shrinks_to_what_came_of_it() {
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("Go ahead · it is so already"), "{s}");
-    // the fixture's question is nearest the box: back over Not now and Never ask
-    for _ in 0..3 {
-        h.press(KeyCode::Left);
-    }
+    // they are stacked, and ↓ goes on where → began
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
     let sent = [
         typed,
@@ -3846,8 +4007,7 @@ fn what_was_asked_for_opens_by_itself_unless_the_box_is_in_use() {
     talk.end(run, serde_json::json!({ "reason": "stop" }));
     h.tui.refresh();
     assert_eq!(h.tui.view(), View::Chat);
-    h.press(KeyCode::Left);
-    h.press(KeyCode::Left);
+    h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     assert_eq!(h.tui.view(), View::Log);
 }
@@ -3875,9 +4035,7 @@ fn work_offered_stays_beside_the_box_while_the_talk_goes_on() {
         row_of(&s, "Pick Start it") < row_of(&s, "serves Repo hygiene"),
         "{s}"
     );
-    h.press(KeyCode::Left);
-    h.press(KeyCode::Left);
-    h.press(KeyCode::Left);
+    h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
 }
@@ -3999,8 +4157,9 @@ fn knows(w: u16, h: u16, roster: Roster) -> Harness {
     h
 }
 
-/// The same, with `/models` open.
-fn models(w: u16, h: u16, roster: Roster) -> Harness {
+/// The same with a model for `fast` alone, and `/models` open.
+fn models(w: u16, h: u16, mut roster: Roster) -> Harness {
+    roster.aliases[1].model = Some("gone/g".into());
     let mut h = knows(w, h, roster);
     h.keys("/models");
     h.press(KeyCode::Enter);
@@ -4364,7 +4523,10 @@ fn without_a_model_the_opening_screen_says_once_what_to_do_next() {
         }
         h.press(KeyCode::Enter);
         let s = h.screen();
-        assert!(s.contains("Which one gets a model?"), "{w}x{ht}:\n{s}");
+        assert!(
+            s.contains("Whose model shall I think with?"),
+            "{w}x{ht}:\n{s}"
+        );
         h.press(KeyCode::Esc);
         // connected elsewhere, it goes quiet by itself
         let mut ready = roster();
@@ -4423,7 +4585,6 @@ fn the_box_names_the_one_model_the_bridge_was_given() {
 #[test]
 fn a_message_that_needs_a_model_is_sent_once_one_is_connected() {
     let connect = |h: &mut Harness| {
-        h.press(KeyCode::Enter); // deep
         h.press(KeyCode::Down); // the first provider is gone
         h.press(KeyCode::Enter);
         h.press(KeyCode::Enter); // its first model
@@ -4433,7 +4594,7 @@ fn a_message_that_needs_a_model_is_sent_once_one_is_connected() {
     h.keys("Sort the notes");
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(s.contains("Which one gets a model?"), "{s}");
+    assert!(s.contains("Whose model shall I think with?"), "{s}");
     assert!(s.contains("Your message waits until you quit"), "{s}");
     h.sent();
     // a model that does not help sends nothing
@@ -4441,7 +4602,7 @@ fn a_message_that_needs_a_model_is_sent_once_one_is_connected() {
     assert!(matches!(h.sent().as_slice(), [Sent::Alias(..)]));
     let s = h.screen();
     assert!(s.contains("┃ › Sort the notes"), "{s}");
-    // stepping out sends nothing either
+    // stepping out sends nothing either, and one Esc is enough
     h.press(KeyCode::Enter);
     h.sent();
     h.press(KeyCode::Esc);
@@ -4452,7 +4613,6 @@ fn a_message_that_needs_a_model_is_sent_once_one_is_connected() {
     h.sent();
     let mut ready = roster();
     ready.blocked = None;
-    h.press(KeyCode::Enter);
     h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
     *h.sent.refuses.borrow_mut() = None;
@@ -4476,7 +4636,7 @@ fn models_is_a_command_like_the_others() {
     h.keys("/mo");
     h.press(KeyCode::Enter); // fills it in
     h.press(KeyCode::Enter);
-    assert!(h.screen().contains("Which one gets a model?"));
+    assert!(h.screen().contains("Whose model shall I think with?"));
     h.press(KeyCode::Esc);
     h.keys("/help");
     h.press(KeyCode::Enter);
@@ -4497,7 +4657,7 @@ fn a_message_no_model_can_answer_waits_in_the_box_while_one_is_connected() {
     h.press(KeyCode::Enter);
     h.sent();
     let s = h.screen();
-    assert!(s.contains("Which one gets a model?"), "{s}");
+    assert!(s.contains("Whose model shall I think with?"), "{s}");
     assert!(!s.contains("┃ › Sort the notes"), "{s}");
     // stepping out brings it back, and so does an F-key
     h.press(KeyCode::Esc);
@@ -4509,7 +4669,6 @@ fn a_message_no_model_can_answer_waits_in_the_box_while_one_is_connected() {
     assert!(h.screen().contains("┃ › Sort the notes"));
     // half typed, on any view
     h.keys(" by si /models");
-    h.press(KeyCode::Enter);
     h.press(KeyCode::Enter);
     h.keys("hangul");
     h.press(KeyCode::Enter);
@@ -4579,7 +4738,7 @@ fn models_opens_over_a_first_goal_and_gives_it_back() {
     h.keys("/models");
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(s.contains("Which one gets a model?"), "{s}");
+    assert!(s.contains("Whose model shall I think with?"), "{s}");
     assert!(!s.contains("This is what I understood"), "{s}");
     // its keys are its own: nothing is picked on the card behind it
     h.press(KeyCode::Down);
@@ -4699,9 +4858,9 @@ fn a_message_whose_answer_never_finished_can_be_sent_again() {
         1,
         "only the newest:\n{s}"
     );
-    // back in the box as it was; the question that waits is nearer the box
+    // back in the box as it was, though a question waits nearer the box
     h.press(KeyCode::Right);
-    h.press(KeyCode::Left);
+    h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty());
     let s = h.screen();
@@ -4709,8 +4868,6 @@ fn a_message_whose_answer_never_finished_can_be_sent_again() {
     h.press(KeyCode::Esc);
     // or sent as it was
     h.press(KeyCode::Right);
-    h.press(KeyCode::Left);
-    h.press(KeyCode::Left);
     h.press(KeyCode::Enter);
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Submit(text.into())]);
     // an answer in full leaves nothing to send again

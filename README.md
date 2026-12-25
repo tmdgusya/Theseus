@@ -49,7 +49,7 @@ By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in t
 
 ### Connect a model
 
-Theseus knows the 1,752 chat models of 43 providers that the [pi coding agent](https://github.com/badlogic/pi-mono) supports, plus a local Ollama. Roles ask for the aliases `deep` and `fast`; connecting means giving a provider a credential and an alias a model. On the bridge, `/models` does both: pick the alias, find the provider, type or paste its key (hidden) or sign in, find the model. It works from any view, also behind a message you have half written, which waits in the box meanwhile. The lower edge of the box always says which models answer: `deep` and `fast`, or the one `--model` names. One that cannot be called is red, with the reason. A message that needs a model waits, and is sent once one is connected.
+Theseus knows the 1,752 chat models of 43 providers that the [pi coding agent](https://github.com/badlogic/pi-mono) supports, plus a local Ollama. Roles ask for the aliases `deep` and `fast`; connecting means giving a provider a credential and an alias a model. On the bridge, `/models` does both: find the provider (once there is a model, pick the alias first), type or paste its key (hidden) or sign in, find the model. It works from any view, also behind a message you have half written, which waits in the box meanwhile. The lower edge of the box always says which models answer: `deep` and `fast`, or the one `--model` names. One that cannot be called is red, with the reason. A message that needs a model waits, and is sent once one is connected.
 
 On the command line:
 

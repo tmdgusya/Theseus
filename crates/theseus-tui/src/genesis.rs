@@ -426,7 +426,7 @@ impl Tui {
         match (k.code, *pick) {
             (Down | Right, at) => *pick = Some(at.map_or(0, |i| (i + 1).min(last))),
             (Up | Left, at) => *pick = Some(at.map_or(last, |i| i.saturating_sub(1))),
-            (Enter, None) => self.notice = Some(("pick with ↑ ↓ first".into(), false)),
+            (Enter, None) => self.notice = Some(("pick with ← → first".into(), false)),
             (Enter, Some(i)) if self.opener.is_some() => self.choose_opener(choices[i.min(last)]),
             (Enter, Some(i)) => self.choose_goal(choices[i.min(last)]),
             _ => self.step_back(),
@@ -579,7 +579,7 @@ impl Tui {
         } else if agrees(text) && !choices.is_empty() && !self.asks_first_goal() {
             self.clear_box();
             let how = format!(
-                "Pick “{}” with ↑ ↓ and Enter: words alone decide nothing",
+                "Pick “{}” with ← → and Enter: words alone decide nothing",
                 choices[0]
             );
             self.notice = Some((how, false));

@@ -7,7 +7,7 @@ use super::*;
 use crate::git::Change;
 use crate::sheet::{Loaded, Page};
 use crate::story;
-use theseus_canon::{Commit, Commits, ConceptId, Measure};
+use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
 
 /// A number as a person writes it: `1,200`, `3.5`.
 fn number(n: f64) -> String {
@@ -86,22 +86,43 @@ pub(super) fn abbrev(hash: &str) -> &str {
     hash.get(..7).unwrap_or(hash)
 }
 
+/// What a commit of Theseus's own did, in plain words. `None`: its subject is someone's own.
+fn told(bundle: &Bundle, subject: &str) -> Option<String> {
+    let (verb, what) = subject.strip_prefix("canon: ")?.split_once(' ')?;
+    let done = match verb {
+        "creation" => "Added",
+        "update" => "Changed",
+        "deprecation" => "Retired",
+        "verify" => "Confirmed",
+        "seal" => return Some(format!("Closed the {what}")),
+        _ => return None,
+    };
+    let title = bundle.read(what).map_or(what, why::title);
+    Some(format!("{done} “{title}”"))
+}
+
 /// A change of the World as the Log shows it among the logbook's entries: set off by `±` and its
 /// name, and led to by its commit, which takes `cursor` as an entry's citation would.
 pub(super) fn change_rows(
+    bundle: &Bundle,
     change: &Change,
     cursor: Option<Style>,
     w: usize,
     s: Sty,
 ) -> Vec<Line<'static>> {
     let c = &change.commit;
-    let subject = clean(c.subject.strip_prefix("canon: ").unwrap_or(&c.subject));
     let time = span(
         format!("{}  ", change.time()),
         if cursor.is_some() { s.bold } else { s.dim },
     );
     let lead = [span("±", s.bold), time];
-    let text = [("World ".to_owned(), s.bold), (subject, s.base)];
+    let text = match told(bundle, &c.subject) {
+        Some(done) => vec![(clean(&done), s.base)],
+        None => {
+            let own = c.subject.strip_prefix("canon: ").unwrap_or(&c.subject);
+            vec![("World ".to_owned(), s.bold), (clean(own), s.base)]
+        }
+    };
     let mut out = flow(&text, &lead, &[span(" ".repeat(8), s.base)], w);
     // the page and the index follow every change; what they follow says more
     let kept = |p: &&String| !p.ends_with("log.md") && !p.ends_with("index.md");

@@ -6,7 +6,7 @@ use super::*;
 use crate::acts::{Act, State};
 use crate::app::Choice;
 
-use super::chat::{Said, block};
+use super::chat::Said;
 
 /// Rows of what came of a choice; the rest is on record.
 const CAME: usize = 4;
@@ -25,7 +25,7 @@ impl Tui {
         w: usize,
         s: Sty,
     ) {
-        block(out, knot, head, s.bold, w, s);
+        self.block(out, knot, head, s.bold, w, s);
         for row in known.iter().flat_map(|text| wrap(text, w)) {
             out.push(Said::new(span("│", s.dim), span(row, s.dim)));
         }
@@ -52,7 +52,7 @@ impl Tui {
         match &a.state {
             State::Open if a.look => {
                 if newest {
-                    block(out, span("◇", s.dim), &title, s.base, w, s);
+                    self.block(out, span("◇", s.dim), &title, s.base, w, s);
                     out.push(self.choice_row(&[(Choice::Look(a.id), "Open it")], s));
                 } else {
                     out.push(Said::new(span("◇", s.dim), span(fit(&title, w), s.dim)));
@@ -65,14 +65,10 @@ impl Tui {
                         if let Some(why) = moot(0) {
                             return gone(out, &title, why);
                         }
-                        let known = format!("{} · {}", only.note, only.line);
-                        let known = if only.note.is_empty() {
-                            vec![only.line.clone()]
-                        } else if width(&known) > w {
-                            vec![only.note.clone(), only.line.clone()]
-                        } else {
-                            vec![known]
-                        };
+                        let known: Vec<String> = Some(only.note.clone())
+                            .filter(|note| !note.is_empty())
+                            .into_iter()
+                            .collect();
                         let row = [
                             (Choice::Do(a.id, 0), only.button.clone()),
                             (Choice::NotNow(a.id), "Not now".to_owned()),
@@ -120,16 +116,14 @@ impl Tui {
                         "you chose this, but I stopped before I could say how it went. Look before you choose it again",
                     ),
                 };
-                block(out, knot, title, s.bold, w, s);
+                self.block(out, knot, title, s.bold, w, s);
                 let rows = wrap(came, w).into_iter().take(CAME);
                 for row in rows {
                     out.push(Said::new(span("│", s.dim), span(row, style)));
                 }
                 let why = format!(" · /why {}", a.id);
-                if let Some(last) = out.last_mut()
-                    && last.line.width() + width(&why) <= w
-                {
-                    last.line.push_span(span(why, s.dim));
+                if let Some(last) = out.last_mut() {
+                    last.append(span(why, s.dim), w);
                 }
             }
         }

@@ -3,6 +3,7 @@
 //! the opening screen it comes from the ship. The thread is red there, where the first message
 //! is what to do next, and dim once the talk is under way.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use super::*;
@@ -122,21 +123,87 @@ pub(super) struct Field<'a> {
 /// One row of the conversation: what hangs on the thread, and what was said.
 pub(super) struct Said {
     pub knot: Span<'static>,
-    pub line: Line<'static>,
+    line: Words,
     /// It holds the choice under the cursor.
     picked: bool,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
 }
 
+enum Words {
+    Line(Line<'static>),
+    /// The row at this place of a long text, which is copied only once it is drawn.
+    Of(Rc<Vec<String>>, usize, Style),
+}
+
 impl Said {
     pub fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
+        Said::of(knot, Words::Line(line.into()))
+    }
+
+    fn of(knot: Span<'static>, line: Words) -> Said {
         Said {
             knot,
-            line: line.into(),
+            line,
             picked: false,
             begins: false,
         }
+    }
+
+    fn line(&self) -> Line<'static> {
+        match &self.line {
+            Words::Line(line) => line.clone(),
+            Words::Of(rows, i, style) => Line::from(span(rows[*i].clone(), *style)),
+        }
+    }
+
+    /// Puts `more` at the end of the row, where it still fits `w` columns.
+    pub fn append(&mut self, more: Span<'static>, w: usize) {
+        let mut line = self.line();
+        if line.width() + more.width() <= w {
+            line.push_span(more);
+            self.line = Words::Line(line);
+        }
+    }
+}
+
+/// From this many bytes on, the rows of a text are kept from one frame to the next.
+const LONG: usize = 4096;
+
+/// The rows of the long texts of the last frame, so that a key does not wrap them all again.
+#[derive(Default)]
+pub(crate) struct Wrapped(Vec<Kept>);
+
+struct Kept {
+    text: String,
+    w: usize,
+    rows: Rc<Vec<String>>,
+    /// Asked for since [`Wrapped::sweep`].
+    used: bool,
+}
+
+impl Wrapped {
+    fn rows(&mut self, text: &str, w: usize) -> Rc<Vec<String>> {
+        if text.len() < LONG {
+            return Rc::new(wrap(text, w));
+        }
+        if let Some(k) = self.0.iter_mut().find(|k| k.w == w && k.text == text) {
+            k.used = true;
+            return k.rows.clone();
+        }
+        let rows = Rc::new(wrap(text, w));
+        self.0.push(Kept {
+            text: text.to_owned(),
+            w,
+            rows: rows.clone(),
+            used: true,
+        });
+        rows
+    }
+
+    /// Lets go of what the last frame did not show.
+    fn sweep(&mut self) {
+        self.0.retain_mut(|k| std::mem::take(&mut k.used));
     }
 }
 
@@ -145,26 +212,24 @@ pub(super) fn bare(s: Sty) -> Said {
     Said::new(span("│", s.dim), Line::default())
 }
 
-/// `text` wrapped, its first row hung on `knot`.
-pub(super) fn block(
-    out: &mut Vec<Said>,
-    knot: Span<'static>,
-    text: &str,
-    style: Style,
-    w: usize,
-    s: Sty,
-) {
-    for (i, part) in wrap(text, w).into_iter().enumerate() {
-        let knot = if i == 0 {
-            knot.clone()
-        } else {
-            span("│", s.dim)
-        };
-        out.push(Said::new(knot, span(part, style)));
-    }
-}
-
 impl Tui {
+    /// `text` wrapped, its first row hung on `knot`.
+    pub(super) fn block(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        text: &str,
+        style: Style,
+        w: usize,
+        s: Sty,
+    ) {
+        let rows = self.wrapped.borrow_mut().rows(text, w);
+        let from = out.len();
+        let row = |i| Said::of(span("│", s.dim), Words::Of(rows.clone(), i, style));
+        out.extend((0..rows.len()).map(row));
+        out[from].knot = knot;
+    }
+
     /// How many rows the box takes, its frame included.
     pub(super) fn box_height(&self, area: Rect) -> u16 {
         let line = &self.console.line;
@@ -400,7 +465,7 @@ impl Tui {
                 width: col.width.saturating_sub(4),
                 height: 1,
             };
-            put(buf, line, 0, &said.line);
+            put(buf, line, 0, &said.line());
         }
         if at < last {
             // it has a row of its own, so that no line is cut in half
@@ -471,7 +536,7 @@ impl Tui {
                     Speaker::Refused => (span("✗", s.red), s.red),
                 };
                 let first = out.len();
-                block(out, knot, &a.text, style, w, s);
+                self.block(out, knot, &a.text, style, w, s);
                 out[first].begins = self.chat.from == Some(told);
                 out.push(bare(s));
                 told += 1;
@@ -484,8 +549,11 @@ impl Tui {
         let mut from = self.snap.talk.lines.first().map_or(i64::MAX, |l| l.id);
         let newest = self.snap.talk.newest().map(|(id, ..)| id);
         let back = self.snap.talk.brought_back();
+        let answered: Vec<(i64, &reader::Petition)> = (self.snap.petitions.iter())
+            .filter_map(|p| Some((self.snap.asked.get(&p.id)?.after?, p)))
+            .collect();
         for line in &self.snap.talk.lines {
-            self.answers_told(&mut out, from, line.id, w, s);
+            self.answers_told(&mut out, &answered, from, line.id, w, s);
             from = line.id;
             aside(&mut out, line.id);
             match &line.what {
@@ -495,8 +563,9 @@ impl Tui {
                     reply,
                     offers,
                     acts,
+                    ..
                 } => {
-                    block(&mut out, span("●", s.base), text, s.bold, w, s);
+                    self.block(&mut out, span("●", s.base), text, s.bold, w, s);
                     if let Some((of, words)) = about {
                         let what = match of {
                             Ref::Proposal(_) => "change",
@@ -513,7 +582,7 @@ impl Tui {
                             stopped,
                         } => {
                             if !text.is_empty() {
-                                block(&mut out, span("│", s.dim), text, s.base, w, s);
+                                self.block(&mut out, span("│", s.dim), text, s.base, w, s);
                                 out.push(bare(s));
                             }
                             if text.is_empty()
@@ -534,7 +603,7 @@ impl Tui {
                                     "The answer broke off here"
                                 };
                                 let why = format!("{what}: {why}");
-                                block(&mut out, span("✗", s.red), &why, s.red, w, s);
+                                self.block(&mut out, span("✗", s.red), &why, s.red, w, s);
                                 out.push(bare(s));
                             }
                             if *stopped {
@@ -556,7 +625,7 @@ impl Tui {
                                 _ => heard,
                             };
                             if !text.is_empty() {
-                                block(&mut out, span("│", s.dim), text, s.base, w, s);
+                                self.block(&mut out, span("│", s.dim), text, s.base, w, s);
                             }
                             let doing = if self.hushed {
                                 "stopping…"
@@ -572,7 +641,7 @@ impl Tui {
                             out.push(bare(s));
                         }
                         Reply::Open(text) => {
-                            block(&mut out, span("│", s.dim), text, s.base, w, s);
+                            self.block(&mut out, span("│", s.dim), text, s.base, w, s);
                             let line = if self.elsewhere {
                                 ELSEWHERE
                             } else {
@@ -639,9 +708,9 @@ impl Tui {
                         true => format!("{title} · stopped"),
                         false => format!("{title} · {status}"),
                     };
-                    block(&mut out, knot, &head, style.patch(s.bold), w, s);
+                    self.block(&mut out, knot, &head, style.patch(s.bold), w, s);
                     if let Some(report) = report {
-                        block(&mut out, span("│", s.dim), report, s.base, w, s);
+                        self.block(&mut out, span("│", s.dim), report, s.base, w, s);
                     }
                     if *stopped {
                         let line = "you stopped it; what it did until then stays";
@@ -669,7 +738,7 @@ impl Tui {
                 }
             }
         }
-        self.answers_told(&mut out, from, i64::MAX, w, s);
+        self.answers_told(&mut out, &answered, from, i64::MAX, w, s);
         aside(&mut out, i64::MAX);
         if let Some(o) = back {
             self.offer(&mut out, o, w, s);
@@ -680,7 +749,7 @@ impl Tui {
         }
         for t in self.left_elsewhere() {
             if let Some(task) = self.snap.task(t) {
-                block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
+                self.block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
                 self.left(&mut out, t, w, s);
                 out.push(bare(s));
             }
@@ -689,6 +758,7 @@ impl Tui {
             self.question(&mut out, p, w, s);
         }
         self.held_card(&mut out, w, s);
+        self.wrapped.borrow_mut().sweep();
         out
     }
 
@@ -700,7 +770,7 @@ impl Tui {
             TaskStatus::Active => span("◆", s.base),
             _ => span("◆", s.dim),
         };
-        block(out, knot, &o.title, s.bold, w, s);
+        self.block(out, knot, &o.title, s.bold, w, s);
         let goal = self
             .bundle
             .read(&o.serves)
@@ -760,7 +830,7 @@ impl Tui {
                     Standing::Parts => {
                         // its end is told only with theirs, so what it said shows here
                         if let Some(said) = &o.said {
-                            block(out, span("│", s.dim), said, s.base, w, s);
+                            self.block(out, span("│", s.dim), said, s.base, w, s);
                         }
                         self.parts(o.task)
                     }
@@ -799,7 +869,7 @@ impl Tui {
 
     /// Work nobody is on: why, and what to do about it.
     fn left(&self, out: &mut Vec<Said>, task: TaskId, w: usize, s: Sty) {
-        block(out, span("│", s.dim), &self.why_left(task), s.base, w, s);
+        self.block(out, span("│", s.dim), &self.why_left(task), s.base, w, s);
         out.push(self.choice_row(&[(Choice::Continue(task), "Continue")], s));
     }
 
@@ -1132,5 +1202,22 @@ mod tests {
         let (rows, at) = typed(&long, 50, 5);
         assert_eq!((rows.len(), at), (BOX_ROWS, (BOX_ROWS - 1, 0)));
         assert_eq!(typed(&long, 0, 5).1, (0, 0));
+    }
+
+    #[test]
+    fn a_long_text_is_wrapped_once_while_it_is_on_screen() {
+        let mut kept = Wrapped::default();
+        let text = "The issues pile up. ".repeat(1000);
+        let first = kept.rows(&text, 80);
+        assert_eq!(*first, wrap(&text, 80));
+        kept.sweep();
+        assert!(Rc::ptr_eq(&first, &kept.rows(&text, 80)));
+        assert_eq!(*kept.rows(&text, 40), wrap(&text, 40));
+        kept.sweep();
+        kept.rows(&text, 40);
+        kept.sweep();
+        assert_eq!(kept.0.len(), 1, "the width before is let go");
+        kept.rows("Short", 40);
+        assert_eq!(kept.0.len(), 1);
     }
 }

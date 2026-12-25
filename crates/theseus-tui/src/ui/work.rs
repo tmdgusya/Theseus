@@ -106,10 +106,13 @@ impl Tui {
             }
         }
         // started or about to be, and nothing ran for it yet
-        for t in &self.snap.tasks {
-            let started = self.snap.unbegun.contains(&t.id) || self.waits(t.id);
-            if started && !self.snap.talks.contains(&t.id) {
-                let i = piece(&mut out, DeckKey::Work(t.id));
+        for id in self.snap.unbegun.iter().copied().chain(self.waiting()) {
+            if let Some(t) = self
+                .snap
+                .task(id)
+                .filter(|_| !self.snap.talks.contains(&id))
+            {
+                let i = piece(&mut out, DeckKey::Work(id));
                 out[i].made = &t.created_at;
             }
         }

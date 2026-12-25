@@ -288,6 +288,10 @@ pub static PROPOSAL: Wants = Wants {
     },
 };
 
+/// What yolo leaves to the sovereign, and the way out: on its card, and again once it is picked.
+pub const YOLO: &str = "I still ask when work has a question, and before changing what the project \
+    knows or is for, my core rules, or a spending limit. To leave: Shift+Tab, or /autonomy pilot.";
+
 // There is no entry for `/approve` or `/reject`: a change to the World is decided where it can be
 // read, so Theseus opens it and leaves the rest to the sovereign.
 pub static ACTIONS: &[Action] = &[
@@ -412,7 +416,7 @@ pub static ACTIONS: &[Action] = &[
         name: "autonomy.ask",
         wants: None,
         line: "/autonomy ask",
-        button: "Ask me first",
+        button: "Switch to ask",
         says: "Ask you before each piece of work",
         note: "Work under way goes on.",
         look: false,
@@ -421,7 +425,7 @@ pub static ACTIONS: &[Action] = &[
         name: "autonomy.pilot",
         wants: None,
         line: "/autonomy pilot",
-        button: "Within goals",
+        button: "Switch to pilot",
         says: "Start work that serves an agreed goal without asking you",
         note: "I still ask about any other work.",
         look: false,
@@ -430,7 +434,7 @@ pub static ACTIONS: &[Action] = &[
         name: "autonomy.auto",
         wants: None,
         line: "/autonomy auto",
-        button: "Go ahead",
+        button: "Switch to auto",
         says: "Start all work that is ready without asking you",
         note: "It uses the model without asking again, within the limits set for it.",
         look: false,
@@ -441,7 +445,7 @@ pub static ACTIONS: &[Action] = &[
         line: "/autonomy yolo",
         button: "Switch to yolo",
         says: "Start all work, also whatever I offer in a talk, without asking you",
-        note: "I still ask when work has a question for you, and before anything changes what the project knows or is for, my own core rules, or a spending limit. To leave: Shift+Tab, or /autonomy pilot.",
+        note: YOLO,
         look: false,
     },
     Action {
@@ -728,7 +732,7 @@ mod tests {
             assert!(a.line.starts_with('/'), "{n}");
             assert_eq!(a.line.contains("{}"), a.wants.is_some(), "{n}");
             assert!(a.wants.is_some() || !a.says.contains("{}"), "{n}");
-            assert!(a.button.chars().count() <= 14, "{n}: a long button");
+            assert!(a.button.chars().count() <= 15, "{n}: a long button");
             // the words are for people who never read the docs
             let words = format!("{} {} {}", a.button, a.says, a.note).to_lowercase();
             for jargon in [

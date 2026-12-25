@@ -272,9 +272,12 @@ fn ignored(config: &Config, asked: Mode, level: Mode) -> String {
 
 /// The answer to switching to yolo by name or on a card: what goes unasked, what does not, and the
 /// way out. A card shows four lines of it.
-pub const YOLO: &str = "yolo · I now start what I offer you here, and all work that is ready, \
-    without asking. I still ask when work has a question for you, and before changing what the \
-    project is for, my core rules or a spending limit. To leave: Shift+Tab, or /autonomy pilot.";
+pub fn yolo_begins() -> String {
+    format!(
+        "yolo · I now start what I offer you here, and all ready work, without asking. {}",
+        theseus_host::bridge::YOLO
+    )
+}
 
 /// `--autonomy` of `theseus dispatch` and `theseus watch`: a level, or the mode that names it.
 pub fn level(s: &str) -> Result<Autonomy, String> {

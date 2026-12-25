@@ -1,7 +1,7 @@
 //! Drawing the first goal: the globe over the conversation, what was answered, and the question
 //! or the card that is open, which always comes last.
 
-use super::chat::{Said, block, column};
+use super::chat::{Said, column};
 use super::*;
 use crate::genesis::{CARD, label, line, question};
 use crate::globe::{self, Look};
@@ -179,7 +179,7 @@ impl Tui {
                 let text = format!("before it: {before}");
                 out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
             }
-            block(&mut out, span("●", s.base), &o.words, s.bold, w, s);
+            self.block(&mut out, span("●", s.base), &o.words, s.bold, w, s);
             out.push(Said::new(span("│", s.dim), ""));
             let ask = "Is this your first goal?";
             out.push(Said::new(span("│", s.dim), span(ask, s.bold)));
@@ -202,7 +202,7 @@ impl Tui {
                 ));
                 out.extend(card(&f.g, f.preview(), w, s));
                 if let Some(words) = &f.reworded {
-                    block(&mut out, span("●", s.base), words, s.bold, w, s);
+                    self.block(&mut out, span("●", s.base), words, s.bold, w, s);
                     let ask = "Which line shall say that?";
                     out.push(Said::new(span("│", s.dim), span(ask, s.base)));
                 }
