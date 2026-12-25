@@ -10,9 +10,6 @@ use theseus_host::ledger::plain;
 use super::fetch::sha256;
 use super::*;
 
-/// Shown nowhere on the bridge, and in neither font: `theseus run` prints it when a run waits.
-const NOT_YET: &[char] = &['⏸'];
-
 /// Every character outside ASCII in the string and character literals of `source`, up to its
 /// tests.
 fn printed(source: &str) -> BTreeSet<char> {
@@ -101,7 +98,7 @@ fn every_character_theseus_prints_has_a_font() {
             let korean = ('가'..='힣').contains(&c);
             // a question mark people type; it is never drawn
             let known = SIGNS.contains(c) || LINES.contains(c) || dots || korean || c == '？';
-            if !known && !NOT_YET.contains(&c) {
+            if !known {
                 without.push(format!(
                     "{c} (U+{:04X}) in {}",
                     u32::from(c),
@@ -114,11 +111,7 @@ fn every_character_theseus_prints_has_a_font() {
         without.is_empty(),
         "in no font Theseus installs: {without:#?}\nUse one of {SIGNS}, or see whether D2Coding has it"
     );
-    for c in SIGNS
-        .chars()
-        .chain(LINES.chars())
-        .chain(NOT_YET.iter().copied())
-    {
+    for c in SIGNS.chars().chain(LINES.chars()) {
         assert!(seen.contains(&c), "nothing prints {c} any more");
     }
 }
