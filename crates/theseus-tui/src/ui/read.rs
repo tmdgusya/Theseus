@@ -40,6 +40,7 @@ pub(super) fn cards(rows: &[Said], goal: Option<(usize, (u8, i64))>) -> Vec<Card
 }
 
 /// The rows of the card with the choice in row `picked`.
+#[cfg(any(test, feature = "walk"))]
 pub(super) fn card_of(cards: &[Card], picked: usize) -> Option<Range<usize>> {
     let card = cards.iter().find(|c| c.rows.contains(&picked));
     card.map(|c| c.rows.clone())
