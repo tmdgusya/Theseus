@@ -1,0 +1,135 @@
+# Reference
+
+What the [README](../README.md) leaves out: models, spending limits, the bridge in detail, and every command. Most of it can also be had by asking Theseus in your own words.
+
+- [Your project and its World](#your-project-and-its-world)
+- [Fonts](#fonts)
+- [Models](#models)
+- [Spending limits](#spending-limits)
+- [The bridge](#the-bridge)
+- [Dreaming](#dreaming)
+- [Commands](#commands)
+
+## Your project and its World
+
+Run `theseus` in a project folder, or any folder inside it. Each project has its own World:
+
+- Opening a project writes nothing. Your first goal creates `.theseus/`, which git ignores. Once you agree to what Theseus understood, the World is committed to the branch you are on, in `world/`, or in `theseus-world/` if the project already uses that name for something else.
+- The World follows the branch. On a branch without it, Theseus tells you which branch has it.
+- Outside git, `world/` becomes a small git repository of its own.
+- In your home directory itself, Theseus uses a personal World in `~/.local/share/theseus` (or `$THESEUS_HOME`).
+
+By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in the project: the nearest folder with a World, from the current one up to the top of its git repository. Change them with `--world` and `--db`.
+
+
+## Fonts
+
+`install.sh` also adds the fonts your computer lacks for what Theseus shows, Korean included: D2Coding and Cascadia Mono, at most 5 MB, into your own font folder. `THESEUS_NO_FONTS=1 ./install.sh` leaves your fonts alone. If you see boxes instead of letters, run `theseus fonts`. Over SSH, the fonts belong on the computer you sit at.
+
+If Korean letters stand too far apart in your terminal, `theseus fonts set` shows what mends it and `theseus fonts set --yes` does it; `theseus fonts undo` takes it back. It works in foot, kitty, Ghostty and Alacritty. The bridge offers it too, and changes nothing until you have seen the change and picked it.
+
+## Models
+
+Theseus knows the 1,752 chat models of 43 providers that the [pi coding agent](https://github.com/badlogic/pi-mono) supports, plus a local Ollama. Roles ask for the aliases `deep` and `fast`; connecting means giving a provider a credential and an alias a model. On the bridge, `/models` does both: find the provider (once there is a model, pick the alias first), type or paste its key (hidden) or sign in, find the model. It works from any view, also behind a message you have half written, which waits in the box meanwhile. The lower edge of the box always says which models answer: `deep` and `fast`, or the one `--model` names. One that cannot be called is red, with the reason. A message that needs a model waits, and is sent once one is connected.
+
+On the command line:
+
+```bash
+theseus login                                       # lists the providers
+theseus login anthropic                             # asks for a key, typed hidden
+theseus models opus --provider anthropic            # finds a model
+theseus model deep anthropic/claude-opus-5-5        # and gives it to an alias
+```
+
+- **Keys.** A provider's usual variable works too (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, an AWS profile, Google's default credentials, ...). A credential stored by `theseus login` wins over the environment. It is kept in `~/.config/theseus/auth.json`, readable by you alone.
+- **Sign-ins.** `theseus login` signs in to `openai-codex` (a ChatGPT plan), `github-copilot`, `kimi-coding`, `meta`, `xai`, `openrouter`, `radius` and `google-ai-ultra` (which needs an OAuth client of your own). The first five present Theseus with an OAuth client made for the vendor's own app, as pi does. Check the vendor's terms before you use one.
+- **Not supported.** Claude subscriptions (Anthropic takes an API key here), AWS SSO and assumed roles, and pi's image and classifier models.
+
+`~/.config/theseus/models.toml` holds the aliases, and can add providers and models or change any field of a bundled one:
+
+```toml
+[providers.local]
+api = "openai-completions"
+base_url = "http://localhost:8080/v1"
+
+[providers.local.models."qwen3"]
+context_window = 32000
+max_output = 8000
+
+[aliases]
+deep = "anthropic/claude-opus-5-5"
+fast = "local/qwen3"
+```
+
+A provider of yours that needs a key names its variable with `api_key_env`.
+
+## Spending limits
+
+There is no limit until you set one. To cap spend, add a `[budget]` table to `.theseus/config.toml` (beside the Ledger, or pass `--config`). Each cap takes `tokens`, `cost` in USD, or both:
+
+```toml
+[budget]
+daily = { tokens = 2000000, cost = 20.0 }
+task = { cost = 5.0 }
+run = { tokens = 400000 }
+```
+
+Caps for every project go in `~/.config/theseus/config.toml`. A project's own file overrides them key by key. The daily cap counts each project on its own.
+
+## The bridge
+
+The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it".
+
+- **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands, which do the same.
+- **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
+- **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.
+- **Stop work** with "Stop it" under it, `/stop task/N` or `/stop all`. What it had done stays, and nothing takes it up again unless you start it again. `Esc` stops only the answer, and what you have read stays.
+- **If Theseus closes while work is under way, that work waits.** It goes on by itself when you open Theseus there again, and a line says which. Work you stopped does not go on.
+- **Read more.** `/read <thing>` reads something Theseus knows, `/history <thing>` shows how it changed, and `/why` tells how work came to be. `/budget` shows today's spend and the limits, `/crew` who does the work.
+- **To send a picture**, drop its file on the terminal, paste it with `Ctrl+V`, or type its path. Position, camera and other metadata are removed before it is sent. If the model takes no pictures, Theseus says so first and offers another connected model that does. A picture goes along with your next 3 messages too, and Theseus says when that begins and ends.
+- **Longer messages.** `Alt+Enter` starts a new line. Pasted text keeps its lines and is never sent by itself.
+- **A World file that cannot be read** is named at the top and left out; Theseus opens without it.
+- **Colours.** `Ctrl+T` goes through the five palettes; `--palette` opens in one: `aegean` (the usual one), `labyrinth`, `minotaur`, `ariadne` (light) or `athena`.
+
+## Dreaming
+
+While `theseus` is open, or `theseus watch` runs, Theseus goes over past work when you are away: around 03:00, or after 30 idle minutes once 20 or more runs of code have piled up, and at most every 6 hours. It uses the model for this. It looks for what went wrong more than once and for what it keeps doing, proposes what it learned as changes that wait for you, and leaves a morning report. When you come back it stops at once and goes on another time.
+
+The dreams of a day may use 10% of the daily limit, or of 2,000,000 tokens where no daily limit is set. Say "stop dreaming", type `/dream off` or run `theseus dream off` to end it. To have it off from the start:
+
+```toml
+[dreaming]
+enabled = false
+```
+
+in `.theseus/config.toml`. [Dreaming](../world/architecture/dreaming.md) is the design.
+
+## Commands
+
+Every command takes `--world`, `--db`, `--config` and `--events <file>` (every event as a JSON line). Run `theseus <command> --help` for the rest.
+
+| Command | What it does |
+|---|---|
+| `theseus tui` | Opens the bridge, as a bare `theseus` on a terminal does: a conversation, its answers drawn as Markdown with the pictures of your project in them, with Goals, Work, History and Knowledge behind it (`Tab`, or `F1` to `F5`). See [The bridge](#the-bridge). |
+| `theseus fonts` | Shows whether every character Theseus prints has a font here, and what to set in your terminal. `theseus fonts install` adds the missing ones; `set` brings Korean letters closer together and `undo` takes that back. |
+| `theseus say <message>` | One message of the same conversation from the command line, and its answer. `--new` begins a new conversation, `--model` picks the model. |
+| `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |
+| `theseus stop task/N` | Stops one Task that is being worked on, in whatever process, with the commands it runs, and waits until its crew is back. What it had done stays, the other Tasks go on, and nothing takes it up again. |
+| `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
+| `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy ask\|pilot\|auto` (or L0, L1, L2; default pilot). |
+| `theseus crew [role]` | Lists the roles: what each may call, its models, its turn budget, and where it is defined. |
+| `theseus models [filter]` | Lists the models Theseus knows and whether each can be called now. `--provider`, `--ready`, `--json`. |
+| `theseus model [alias provider/id]` | Shows the aliases and how they stand, or gives one a model. |
+| `theseus login [provider]` | Signs in, or stores an API key (`--key`). Without a provider, lists them. `theseus logout <provider>` forgets what was stored. |
+| `theseus petitions` | Lists the Petitions waiting for you, with the answers each one offers. |
+| `theseus answer <petition> <text>` | Answers a Petition. The decision goes into the logbook, signed `captain`. |
+| `theseus proposals` | Lists the changes to the World that wait for you. |
+| `theseus approve <proposal>` | Writes the change into the World as one git commit. Run it again if it could not be written. |
+| `theseus reject <proposal> [reason]` | Turns the change down. Nothing in the World changes. |
+| `theseus resume` | Continues every run that has not ended, that you did not stop and that no other process is working on, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
+| `theseus exec <file>` | Runs a TypeScript file as one execution, outside any run. |
+| `theseus why <ref>` | Follows `exec/N`, `exec/N#SEQ`, `petition/N`, `log/N`, `proposal/N` or `offer/N` back to its purpose; `<plank>@vN` (e.g. `procedure/honestSh@v1`) traces an applied plank back through its improvement, gates and rehearsals to the waking runs that motivated it. |
+| `theseus budget` | Prints the budgets in force and a day's spend (`--date`) by origin, role and model. |
+| `theseus log` | Prints the logbook (`--date`). `theseus log seal --date <YYYY-MM-DD>` seals that day into `<world>/logbook/<date>.md`. |
+| `theseus dream now\|off\|on\|status` | Orders the dream keeper: sleep now (and wait for the morning report), stop or resume dreaming, or show its state, pressure and dream budget. If another process keeps the ship, the order goes to it through the ledger. |
+| `theseus watch` | Keeps the ship headless: runs the dream keeper and a dispatch round every `--every` seconds (default 600), and takes `theseus dream` orders from other processes. |
