@@ -101,6 +101,8 @@ pub enum SessionFormat {
     /// As `OpenAi`, without the `session_id` header.
     #[serde(rename = "openai-nosession")]
     OpenAiNoSession,
+    /// `x-session-affinity` alone.
+    Affinity,
     #[serde(rename = "openrouter")]
     OpenRouter,
     #[serde(rename = "opencode")]

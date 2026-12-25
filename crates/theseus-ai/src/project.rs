@@ -130,6 +130,19 @@ pub(crate) fn thinking_level(
     Some(nearest)
 }
 
+/// Thinking tokens for a level, where a provider takes a number.
+pub(crate) fn thinking_budget(level: ThinkingLevel) -> u32 {
+    match level {
+        ThinkingLevel::Off => 0,
+        ThinkingLevel::Minimal => 1024,
+        ThinkingLevel::Low => 2048,
+        ThinkingLevel::Medium => 8192,
+        ThinkingLevel::High => 16384,
+        ThinkingLevel::XHigh => 32768,
+        ThinkingLevel::Max => 65536,
+    }
+}
+
 /// Merges `options.extra[api]` into the request body. It must be a JSON object.
 pub(crate) fn apply_extra(
     body: &mut Value,

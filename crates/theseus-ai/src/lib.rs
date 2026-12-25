@@ -33,6 +33,7 @@ mod catalog;
 mod error;
 mod event;
 mod google;
+mod headers;
 mod http;
 mod json;
 mod mistral;

@@ -248,6 +248,23 @@ impl Assembler {
         }
     }
 
+    /// Sets the data of the latest thinking block, closed or not: some providers send what they
+    /// want back only after the text.
+    pub(crate) fn set_last_thinking_opaque(&mut self, value: Value) {
+        let last = self
+            .message
+            .content
+            .iter_mut()
+            .rev()
+            .find_map(|block| match block {
+                AssistantContent::Thinking { opaque, .. } => Some(opaque),
+                _ => None,
+            });
+        if let Some(opaque) = last {
+            *opaque = Some(value);
+        }
+    }
+
     pub(crate) fn end(&mut self, key: u64) {
         let Some(position) = self.open.iter().position(|open| open.key == key) else {
             return;

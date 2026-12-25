@@ -8,11 +8,12 @@ use crate::adapter::{Adapter, Request};
 use crate::api::Options;
 use crate::error::AiError;
 use crate::event::{Assembler, BlockKind, Finish};
-use crate::http::{HttpCall, SseEvent, Wire};
-use crate::model::{Model, ThinkingFormat, ThinkingLevel};
+use crate::headers;
+use crate::http::{HttpCall, SseEvent, Wire, bearer};
+use crate::model::{Model, SessionFormat, ThinkingFormat, ThinkingLevel};
 use crate::project::{
-    Replay, apply_extra, assistant_blocks, normalize_tool_id, replayable, thinking_level,
-    user_blocks,
+    Replay, apply_extra, assistant_blocks, normalize_tool_id, replayable, thinking_budget,
+    thinking_level, user_blocks,
 };
 use crate::types::{ApiId, Context, Message, ToolCallId, UserContent};
 
@@ -27,13 +28,19 @@ impl Adapter for AnthropicMessages {
 
     fn call(&self, r: &Request<'_>, warnings: &mut Vec<String>) -> Result<HttpCall, AiError> {
         let body = request_body(r.model, r.context, r.options, warnings);
-        HttpCall::new(
-            r.access,
-            "/v1/messages",
-            |key| ("x-api-key", key.to_owned()),
-            &[("anthropic-version", VERSION)],
-            &body,
-        )
+        let mut defaults = vec![("anthropic-version", VERSION.to_owned())];
+        defaults.extend(headers::session(
+            r.model,
+            r.options,
+            SessionFormat::Affinity,
+        ));
+        defaults.extend(headers::copilot(r.model, r.context));
+        let key = if r.model.provider.0 == "github-copilot" {
+            bearer
+        } else {
+            |key: &str| ("x-api-key", key.to_owned())
+        };
+        HttpCall::new(r.access, "/v1/messages", key, &defaults, &body)
     }
 
     fn wire(&self, _: &Model) -> AnthropicWire {
@@ -69,6 +76,14 @@ fn request_body(
                     .into_iter()
                     .map(|block| match block {
                         Replay::Text(text) => json!({"type": "text", "text": text}),
+                        // A block without a signature proves nothing; only some hosts take it back.
+                        Replay::Thinking { text, opaque }
+                            if opaque["signature"] == ""
+                                && !text.trim().is_empty()
+                                && !model.compat.allow_empty_signature =>
+                        {
+                            json!({"type": "text", "text": text})
+                        }
                         Replay::Thinking { opaque, .. } => opaque.clone(),
                         Replay::ToolCall { id, call, .. } => {
                             let input = if call.arguments.is_object() {
@@ -135,7 +150,7 @@ fn request_body(
             ThinkingLevel::Off if budget => {}
             ThinkingLevel::Off => body["thinking"] = json!({"type": "disabled"}),
             level if budget => {
-                let budget = budget_tokens(level).min(max_tokens.saturating_sub(1));
+                let budget = thinking_budget(level).min(max_tokens.saturating_sub(1));
                 if budget >= 1024 {
                     body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
                 } else {
@@ -152,18 +167,6 @@ fn request_body(
     }
     apply_extra(&mut body, options, &ApiId::ANTHROPIC_MESSAGES, warnings);
     body
-}
-
-fn budget_tokens(level: ThinkingLevel) -> u32 {
-    match level {
-        ThinkingLevel::Off => 0,
-        ThinkingLevel::Minimal => 1024,
-        ThinkingLevel::Low => 2048,
-        ThinkingLevel::Medium => 8192,
-        ThinkingLevel::High => 16384,
-        ThinkingLevel::XHigh => 32768,
-        ThinkingLevel::Max => 65536,
-    }
 }
 
 fn content_blocks(
@@ -284,7 +287,7 @@ impl Wire for AnthropicWire {
                         "end_turn" | "stop_sequence" | "pause_turn" => Finish::Stop,
                         "max_tokens" | "model_context_window_exceeded" => Finish::Length,
                         "tool_use" => Finish::ToolUse,
-                        "refusal" => Finish::Refusal,
+                        "refusal" | "sensitive" => Finish::Refusal,
                         other => {
                             asm.warn(format!(
                                 "unknown stop_reason `{other}` read as a normal stop"

@@ -169,7 +169,7 @@ impl HttpCall {
         access: &Access,
         path: &str,
         key: fn(&str) -> (&'static str, String),
-        defaults: &[(&'static str, &str)],
+        defaults: &[(&'static str, String)],
         body: &Value,
     ) -> Result<Self, AiError> {
         let mut headers = HeaderMap::new();
@@ -184,8 +184,9 @@ impl HttpCall {
         let configured = access
             .headers
             .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()));
-        for (name, value) in defaults.iter().copied().chain(configured) {
+            .map(|(name, value)| (name.as_str(), value));
+        let defaults = defaults.iter().map(|(name, value)| (*name, value));
+        for (name, value) in defaults.chain(configured) {
             let name = HeaderName::try_from(name)
                 .map_err(|_| AiError::config(format!("invalid header name {name}")))?;
             let value = HeaderValue::try_from(value)

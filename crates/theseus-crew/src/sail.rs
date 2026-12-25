@@ -458,10 +458,12 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             rig.prelude
         ));
     }
-    let config = Config {
+    let mut config = Config {
         max_turns: setup.max_turns.unwrap_or(role.turns),
         ..Config::new(system(&role, &rig), declarations)
     };
+    // The run is the conversation, also after a resume: hosts that route by it find its cache.
+    config.options.session = Some(run_id.to_string());
     let mut agent = Agent::new(resolved.client, resolved.model, config);
     let observer = setup.observer.clone();
     agent.subscribe(move |event| observer(Signal::Loop { run: run_id, event }));
