@@ -10,7 +10,7 @@ use support::{
     run_tool,
 };
 use theseus_ai::{
-    AiError, ApiId, AssistantContent, AssistantMessage, Client, Context, Message, MockApi, MockEnd,
+    AiError, ApiId, AssistantContent, AssistantMessage, Context, Message, MockApi, MockEnd,
     MockTurn, ModelRef, Options, ProviderId, StopReason, StreamEvent, ToolCall, ToolCallId, Usage,
 };
 
@@ -396,7 +396,7 @@ async fn run_http(
     let server = Server::start(vec![reply]).await;
     let model = model(&server.base_url, alias);
     let events = collect(
-        &Client::new(),
+        &support::client(),
         &model,
         &scenario.context,
         &no_retries(),
@@ -408,7 +408,7 @@ async fn run_http(
 
 async fn run_mock(scenario: &Scenario) -> (Vec<StreamEvent>, Vec<Context>) {
     let mock = MockApi::new([scenario.mock.clone()]);
-    let client = Client::new().with(mock.clone());
+    let client = support::client().with(mock.clone());
     let model = model("http://unused", "mock");
     let events = collect(
         &client,
@@ -557,7 +557,7 @@ async fn rate_limits_are_retried_before_streaming() {
             max_retries: Some(1),
             ..Options::default()
         };
-        let events = collect(&Client::new(), &model, &text.context, &options, None).await;
+        let events = collect(&support::client(), &model, &text.context, &options, None).await;
         let events: Vec<StreamEvent> = events.into_iter().map(normalize).collect();
         assert_eq!(events, text.expected, "{alias}");
         assert_eq!(server.requests().len(), 2, "{alias}");
@@ -571,7 +571,7 @@ async fn a_missing_key_fails_before_any_request() {
         let mut model = model(&server.base_url, alias);
         model.endpoint.auth =
             theseus_ai::Auth::Env(vec!["THESEUS_AI_TEST_VARIABLE_THAT_IS_NEVER_SET".into()]);
-        let events = collect(&Client::new(), &model, &ask("hi"), &no_retries(), None).await;
+        let events = collect(&support::client(), &model, &ask("hi"), &no_retries(), None).await;
         assert!(
             matches!(
                 events.as_slice(),

@@ -849,22 +849,25 @@ fn vertex_stands_ready_with_a_key_or_with_a_file_project_and_location() {
     let files = Files::new();
     let path = files.write("user.json", &user_file("http://unused").to_string());
     let bundled = Catalog::load("").unwrap();
-    let endpoint = &bundled
-        .resolve("google-vertex/gemini-4-argon")
-        .unwrap()
-        .endpoint;
+    let vertex = bundled
+        .providers()
+        .find(|provider| provider.id.0 == "google-vertex")
+        .unwrap();
     let file = ("GOOGLE_APPLICATION_CREDENTIALS", path.as_str());
     let project = ("GOOGLE_CLOUD_PROJECT", "p1");
     let location = ("GOOGLE_CLOUD_LOCATION", "global");
-    let ready = |source: &str| Standing::Ready {
-        source: source.into(),
+    let ready = |source: &str| {
+        Ok(Standing::Ready {
+            source: source.into(),
+            stored: false,
+        })
     };
     assert_eq!(
-        keyring(&[("GOOGLE_CLOUD_API_KEY", "k")]).standing(endpoint),
+        keyring(&[("GOOGLE_CLOUD_API_KEY", "k")]).standing(vertex),
         ready("GOOGLE_CLOUD_API_KEY")
     );
     assert_eq!(
-        keyring(&[file, project, location]).standing(endpoint),
+        keyring(&[file, project, location]).standing(vertex),
         ready("GOOGLE_APPLICATION_CREDENTIALS")
     );
     for env in [
@@ -873,7 +876,7 @@ fn vertex_stands_ready_with_a_key_or_with_a_file_project_and_location() {
         &[project, location],
     ] {
         assert!(
-            matches!(keyring(env).standing(endpoint), Standing::Missing { .. }),
+            matches!(keyring(env).standing(vertex), Ok(Standing::Missing { .. })),
             "{env:?}"
         );
     }

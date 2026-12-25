@@ -47,7 +47,7 @@ mod project;
 mod types;
 
 pub use api::{Api, Client, Options};
-pub use auth::{Access, Auth, Credential, Keyring, Secret, Standing};
+pub use auth::{Access, Auth, Credential, Keyring, Question, Secret, SignInEvent, Standing};
 pub use catalog::{Catalog, Provider};
 pub use error::AiError;
 pub use event::{EventStream, StreamEvent};

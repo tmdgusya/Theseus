@@ -7,7 +7,7 @@ use support::{
     Recorded, Reply, Server, ask, collect, final_message, fixture, no_retries, run_tool,
 };
 use theseus_ai::{
-    AiError, AssistantContent, AssistantMessage, Catalog, Client, Context, Message, Model, Options,
+    AiError, AssistantContent, AssistantMessage, Catalog, Context, Message, Model, Options,
     StopReason, StreamEvent, ThinkingLevel, ToolCall, ToolCallId,
 };
 
@@ -30,7 +30,7 @@ async fn exchange(
 ) -> (Vec<StreamEvent>, Recorded) {
     let server = Server::start(vec![reply]).await;
     let model = model(&server.base_url, id);
-    let events = collect(&Client::new(), &model, context, options, cancel_after).await;
+    let events = collect(&support::client(), &model, context, options, cancel_after).await;
     (events, server.requests().remove(0))
 }
 

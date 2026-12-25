@@ -25,6 +25,7 @@ The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get on
 | [Fantasy.tla](Fantasy.tla) | Fantasy tasks and lineage: run origin, anchors, admission, gate grounds | `AnchorIsReal`, `DreamNeverConsolidated`, `AdmittedDiscriminates`, `AttemptOnlyAdmitted`, `FantasyNeverGates`, `MotivatedByReality`, `AppliedIsTraceable`, `LineageAppendOnly` | 659,749 |
 | [Dreaming.tla](Dreaming.tla) | Dreaming: when Theseus sleeps and wakes, dream phases and budget, when planks are replaced | `SailingMeansAwake`, `NoSwapWhileSailing`, `DreamWithinBudget`, `WakeOnlyAfterReport`, `PressureIsDigested`, `StagedIsApplied` | 1,078 |
 | [SelfImprove.tla](SelfImprove.tla) | Self-improvement: rigging through the gate, hull in sovereign or auto mode, keel by the sovereign only (Charter Article 8) | `KeelOnlyBySovereign`, `HullSovereignWhileGuarded`, `GatesBeforeApply`, `ModeOnlyByHuman`, `ChangesAppendOnly`, `RegressionHealed` | 104,120 |
+| [Connection.tla](Connection.tla) | How a request gets its credential: one refresh at a time across processes, a rotated token is stored, a stored credential owns its provider | `OneRefresh`, `StoredIsValid`, `LogoutSticks`, `StoredOwnsProvider`, `OnlyFreshIsUsed`, `RefreshOnlyStale`, `Settles` | 26,447 |
 | [Dispatch.tla](Dispatch.tla) | The crew dispatcher: deciding proposed subtasks under an autonomy level, at most Max crews at sea, attempts down a model chain, statuses rolling up to the parent, a crash mid-swarm (Charter Articles 1, 5) | `AtMostMax`, `DepsFirst`, `SailOnlyDispatched`, `AskedFirst`, `HeldForGood`, `AttemptsBounded`, `SailingIsActive`, `ParentHonest`, `DecidedOnce`, `RetryOnlyOnError`, `Terminates` | 84,742 |
 | [Canon.tla](Canon.tla) | Canon governance: Proposal, approval, Inscribe, verification (Charter Articles 1, 3, 4) | `SovereignPhilosophy`, `StableIsIndependentlyVerified`, `NoDeletion`, `DeprecationIsFinal`, `OnlyInscribeWrites`, `EveryProposalResolved` | 113,940 |
 | [JournalTrace.tla](JournalTrace.tla) | Journal bound to 4 recorded crash scenarios, one per way a call is settled on resume | The Journal invariants, along each trace | 96 |
@@ -48,6 +49,8 @@ Each check also keeps a list of known gaps: scenarios in which the binary is kno
 CI runs `spec/check.sh` and all four trace checks on every push.
 
 The night specs are tied to code by model-based tests instead of trace checks. In `theseus-dream`, a BFS of the Rust scheduler reaches exactly TLC's 1,078 `Dreaming.tla` states. In `theseus-fantasy`, a model test drives all ten `Fantasy.tla` actions through the implementation. In `theseus-improve`, a 10,000-step refinement test checks that the store accepts a step exactly when `SelfImprove.tla` enables it, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+
+In `theseus-ai`, the steps of a request in `Connection.tla` are a pure state machine (`src/auth/machine.rs`) that the credential store runs. A BFS of that same machine in the spec's world reaches exactly TLC's 26,447 states and 134,822 labelled edges, and four broken variants of it are caught.
 
 ## Rules
 

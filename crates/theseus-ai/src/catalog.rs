@@ -87,7 +87,13 @@ static BUNDLED: LazyLock<Value> = LazyLock::new(|| {
 });
 
 fn layer(text: &str, name: &str) -> Result<Value, AiError> {
-    toml::from_str(text).map_err(|e| AiError::config(format!("{name}: {e}")))
+    toml::from_str(text).map_err(|e: toml::de::Error| {
+        // The error's own text quotes the line, and that line may hold a key.
+        let line = e
+            .span()
+            .map_or(1, |at| text[..at.start].matches('\n').count() + 1);
+        AiError::config(format!("{name}, line {line}: {}", e.message()))
+    })
 }
 
 fn merge(base: &mut Value, overlay: Value) {
@@ -354,6 +360,14 @@ mod tests {
         let mut expected = bundled.resolve(name).unwrap().clone();
         expected.max_output = 5;
         assert_eq!(patched.resolve(name).unwrap(), &expected);
+    }
+
+    #[test]
+    fn a_syntax_error_names_its_line_and_never_quotes_a_key() {
+        let error = Catalog::load("[providers.x]\napi_key = \"sk-very-secret\" oops").unwrap_err();
+        let said = error.to_string();
+        assert!(said.contains("models.toml, line 2"), "{said}");
+        assert!(!said.contains("sk-very"), "{said}");
     }
 
     #[test]

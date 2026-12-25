@@ -5,7 +5,7 @@ mod support;
 
 use serde_json::{Value, json};
 use support::{Recorded, Reply, Server, ask, collect, final_message, no_retries};
-use theseus_ai::{AiError, Auth, Catalog, Client, Message, Model, Options, Secret, StopReason};
+use theseus_ai::{AiError, Auth, Catalog, Message, Model, Options, Secret, StopReason};
 
 /// A bundled model, moved to the local server with a made-up key.
 fn bundled(name: &str, base_url: &str) -> Model {
@@ -54,7 +54,7 @@ async fn round_trip(first: Reply, name: &str, others: &[&str]) -> Vec<Recorded> 
         .chain((0..=others.len()).map(|_| text_reply()))
         .collect();
     let server = Server::start(replies).await;
-    let client = Client::new();
+    let client = support::client();
     let model = bundled(name, &server.base_url);
     let mut context = ask("add");
     let events = collect(&client, &model, &context, &no_retries(), None).await;
@@ -146,7 +146,7 @@ async fn cloudflares_gateway_keeps_its_key_apart_from_the_providers() {
     ] {
         let server = Server::start(vec![text_reply()]).await;
         let model = bundled(&any_of("cloudflare-ai-gateway", api), &server.base_url);
-        collect(&Client::new(), &model, &ask("x"), &no_retries(), None).await;
+        collect(&support::client(), &model, &ask("x"), &no_retries(), None).await;
         let sent = &server.requests()[0];
         assert_eq!(
             sent.header("cf-aig-authorization"),
@@ -182,7 +182,7 @@ async fn cache_hits_are_counted_wherever_the_host_puts_them() {
         ])])
         .await;
         let model = bundled(&any_of("groq", "openai-completions"), &server.base_url);
-        let events = collect(&Client::new(), &model, &ask("x"), &no_retries(), None).await;
+        let events = collect(&support::client(), &model, &ask("x"), &no_retries(), None).await;
         let usage = &final_message(&events).usage;
         let written = if i == 0 { 3 } else { 0 };
         assert_eq!(
@@ -200,7 +200,7 @@ async fn a_turn_the_network_cut_is_a_provider_error() {
     ])])
     .await;
     let model = bundled(&any_of("groq", "openai-completions"), &server.base_url);
-    let events = collect(&Client::new(), &model, &ask("x"), &no_retries(), None).await;
+    let events = collect(&support::client(), &model, &ask("x"), &no_retries(), None).await;
     assert!(matches!(
         final_message(&events).stop_reason,
         StopReason::Failed(AiError::Provider { .. })
@@ -230,7 +230,7 @@ async fn a_conversation_names_itself_only_where_the_host_asks() {
             session: Some("run-7".into()),
             ..no_retries()
         };
-        collect(&Client::new(), &model, &ask("x"), &options, None).await;
+        collect(&support::client(), &model, &ask("x"), &options, None).await;
         let sent = &server.requests()[0];
         let named: Vec<&str> = all
             .into_iter()
@@ -282,7 +282,7 @@ async fn an_unsigned_thought_goes_back_as_a_thought_only_where_it_is_taken() {
 #[tokio::test]
 async fn every_bundled_model_of_both_protocols_reaches_its_host() {
     let catalog = Catalog::load("").unwrap();
-    let client = Client::new();
+    let client = support::client();
     let mut sent = 0;
     for (api, path) in [
         ("openai-completions", "/chat/completions"),

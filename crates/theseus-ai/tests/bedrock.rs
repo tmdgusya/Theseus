@@ -146,7 +146,7 @@ struct Exchange {
 async fn exchange(id: &str, body: Vec<u8>, context: &Context, options: &Options) -> Exchange {
     let (base_url, log) = serve(200, body, Then::Close).await;
     let events = collect(
-        &Client::new(),
+        &support::client(),
         &model(&base_url, id),
         context,
         options,
@@ -412,7 +412,14 @@ async fn turns_that_fail_keep_what_arrived() {
 async fn cancelling_keeps_the_partial_text() {
     let (base_url, _) = serve(200, frames("abort.jsonl"), Then::Wait).await;
     let model = model(&base_url, CLAUDE);
-    let mut events = collect(&Client::new(), &model, &ask("Go."), &no_retries(), Some(3)).await;
+    let mut events = collect(
+        &support::client(),
+        &model,
+        &ask("Go."),
+        &no_retries(),
+        Some(3),
+    )
+    .await;
     let Some(StreamEvent::Error { error, partial }) = events.pop() else {
         panic!("{events:?}")
     };
