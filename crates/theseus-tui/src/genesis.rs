@@ -9,6 +9,9 @@ use theseus_genesis::{Event, Genesis, Line, STARTER, Stage};
 
 use crate::app::{CAST_OFF, Prompt, Speaker, Tui};
 use crate::connect::Typed;
+use crate::opener::Opener;
+use crate::questions::agrees;
+pub(crate) use crate::questions::plain;
 use crate::talk::What;
 
 /// How long the globe has the screen before the first question, and an answer's stream before
@@ -20,12 +23,19 @@ const TURN: Duration = Duration::from_millis(800);
 /// How long the globe stays after the agreement, and how long it takes to leave.
 const FAREWELL: Duration = Duration::from_millis(4200);
 const LEAVE: Duration = Duration::from_millis(900);
+/// How long a stream of dots is on its way, with the frame after it that clears the last one.
+const FLIGHT: Duration = Duration::from_millis(2600);
 
 const AGREE: &str = "Looks right, start";
 const CHANGE: &str = "Change it…";
 const BACK: &str = "Back";
 const SKIP: &str = "Skip";
 const AGAIN: &str = "Try again";
+const OVER: &str = "Start over";
+pub(crate) const CONNECT: &str = "Connect a model";
+/// The agreement while no model could take the work: it waits for one, and then goes on by itself.
+const CONNECT_FIRST: &str = "Looks right, connect a model and start";
+const TALK: &str = "None, just talking";
 
 pub(crate) fn question(q: Line) -> &'static str {
     match q {
@@ -88,6 +98,8 @@ pub(crate) struct Show {
     /// How big, 0 (beside a question) to 1 (the whole sky): from, to, since.
     size: (f64, f64, Instant),
     pub agreed: Option<Instant>,
+    /// The last frame had room for it.
+    pub seen: bool,
 }
 
 fn eased(since: Instant, of: Duration) -> f64 {
@@ -103,6 +115,7 @@ impl Show {
             lit: (0.0, 0.0, born),
             size: (size, size, born),
             agreed: None,
+            seen: true,
         }
     }
 
@@ -132,7 +145,21 @@ impl Show {
     pub fn spin(&self) -> f64 {
         let whirl = 4.5 * eased(self.born, GATHER);
         let last = self.agreed.map_or(0.0, |at| 5.0 * eased(at, FAREWELL));
-        5.6 - self.born.elapsed().as_secs_f64() * 0.4 - whirl - last
+        let streams = self
+            .streams
+            .iter()
+            .map(|at| eased(*at, FLIGHT))
+            .sum::<f64>();
+        5.6 - whirl - 0.8 * streams - last
+    }
+
+    /// Something of it is on its way. Once all has settled it stands still.
+    fn moves(&self) -> bool {
+        self.agreed.is_some()
+            || Instant::now() < self.born + GATHER
+            || self.streams.last().is_some_and(|at| at.elapsed() < FLIGHT)
+            || self.size.2.elapsed() < TURN * 2
+            || self.lit.2.elapsed() < TURN * 3
     }
 
     /// How far it has left, 0 to 1.
@@ -159,15 +186,40 @@ pub(crate) struct FirstGoal {
     pub changing: bool,
     /// The version of the card the last frame drew: the only one that can be agreed to.
     pub shown: u32,
+    /// Words typed on the card, which may be the new wording of one of its lines.
+    pub reworded: Option<String>,
+    /// The version of the card that is agreed to as soon as a model is connected.
+    agreeing: Option<u32>,
 }
 
 impl FirstGoal {
+    fn new(g: Genesis, since: usize, after: i64) -> FirstGoal {
+        FirstGoal {
+            g,
+            since,
+            after,
+            globe: None,
+            held: None,
+            pick: None,
+            changing: false,
+            shown: 0,
+            reworded: None,
+            agreeing: None,
+        }
+    }
+
+    /// The line of the card under the cursor, with the words that would stand there.
+    pub fn preview(&self) -> Option<(Line, &str)> {
+        let words = self.reworded.as_deref()?;
+        Some((*CARD.get(self.pick?)?, words))
+    }
+
     pub fn holds(&self) -> bool {
         self.held.is_some_and(|until| Instant::now() < until)
     }
 
     pub fn moves(&self) -> bool {
-        self.globe.is_some()
+        self.holds() || self.globe.as_ref().is_some_and(Show::moves)
     }
 }
 
@@ -190,8 +242,12 @@ impl Tui {
             f.globe = None;
         }
         let Some(g) = self.bridge.genesis() else {
+            if self.first_goal.as_ref().is_some_and(|f| f.g.is_open()) {
+                self.dropped();
+            }
             return;
         };
+        self.opener = None;
         let now = Instant::now();
         let Some(f) = &mut self.first_goal else {
             if g.is_over() {
@@ -203,14 +259,9 @@ impl Tui {
             let mut show = Show::new(born, if typed { 1.0 } else { 0.0 });
             show.lit = (0.0, brightness(&g), now);
             self.first_goal = Some(FirstGoal {
-                since: self.console.asides.len(),
-                after: self.snap.talk.last(),
                 globe: Some(show),
                 held: (typed && self.motion).then(|| born + GATHER),
-                pick: None,
-                changing: false,
-                shown: 0,
-                g,
+                ..FirstGoal::new(g, self.console.asides.len(), self.snap.talk.last())
             });
             self.dirty();
             return;
@@ -236,18 +287,25 @@ impl Tui {
                     show.light(1.0);
                     show.resize(1.0);
                 }
-            } else if answered {
+            } else if answered && brightness(&g) > brightness(&f.g) {
                 show.light(brightness(&g));
-                f.held = self.motion.then(|| now + STREAM);
+                // a stream nobody sees is not waited for
+                f.held = (self.motion && show.seen).then(|| now + STREAM);
+            } else if answered {
+                show.lit = (show.lit(), brightness(&g), now);
             }
         }
-        if is == Stage::Yielded || (is != Stage::Card && !self.motion && is != Stage::Asking) {
+        // it had no room beside the talk, and does not come back over what is said now
+        let agreed = matches!(is, Stage::Agreed | Stage::Launched);
+        let hidden = f.globe.as_ref().is_some_and(|show| !show.seen);
+        if is == Stage::Yielded || (agreed && (hidden || !self.motion)) {
             f.globe = None;
         }
         // a card that changed is picked on afresh: Enter must not land on what was read before
         if was != is || answered || f.g.card != g.card {
             f.pick = None;
             f.changing = false;
+            f.reworded = None;
         }
         f.g = g;
         if is == Stage::Yielded {
@@ -269,21 +327,32 @@ impl Tui {
             _ => None,
         });
         let Some(at) = at else { return };
-        self.first_goal = Some(FirstGoal {
-            g,
-            since: 0,
-            after: at - 1,
-            globe: None,
-            held: None,
-            pick: None,
-            changing: false,
-            shown: 0,
-        });
+        self.first_goal = Some(FirstGoal::new(g, 0, at - 1));
         self.dirty();
     }
 
     fn dirty(&mut self) {
         self.touch();
+    }
+
+    /// The goal was dropped, here or on another screen: nothing is left of it.
+    fn dropped(&mut self) {
+        self.first_goal = None;
+        self.console.asides.clear();
+        for line in CARD {
+            self.drafts.remove(&Prompt::Change(line));
+        }
+        if matches!(self.console.prompt, Prompt::Change(_)) {
+            self.talk_again();
+        }
+        self.chat.top = None;
+        // after a step back from the first question it waits to be confirmed again
+        if self.opener.is_none() {
+            let text =
+                "I dropped it, and nothing is saved in your project. Tell me your first goal.";
+            self.hear(Ok(text.into()));
+        }
+        self.dirty();
     }
 
     /// The question that waits for an answer, or the card for an agreement, is on screen.
@@ -294,13 +363,23 @@ impl Tui {
 
     /// What can be picked now.
     pub(crate) fn goal_choices(&self) -> Vec<&'static str> {
+        if self.opener.is_some() {
+            return self.opener_choices();
+        }
         let Some(f) = self.first_goal_open() else {
             return Vec::new();
         };
         match (f.g.stage, f.g.asking()) {
-            (Stage::Asking, Some(q)) => suggestions(q).iter().copied().chain([SKIP]).collect(),
+            (Stage::Asking, Some(q)) => {
+                let own = suggestions(q).iter().copied();
+                own.chain([SKIP, OVER]).collect()
+            }
+            (Stage::Card, _) if f.reworded.is_some() => {
+                CARD.map(label).into_iter().chain([TALK]).collect()
+            }
             (Stage::Card, _) if f.changing => CARD.map(label).into_iter().chain([BACK]).collect(),
-            (Stage::Card, _) => vec![AGREE, CHANGE],
+            (Stage::Card, _) if self.blocked().is_some() => vec![CONNECT_FIRST, CHANGE, OVER],
+            (Stage::Card, _) => vec![AGREE, CHANGE, OVER],
             // agreed, and nobody is at it: what went wrong was said above
             (Stage::Agreed, _) if self.bridge.at_sea() == 0 => vec![AGAIN],
             _ => Vec::new(),
@@ -308,44 +387,89 @@ impl Tui {
     }
 
     pub(crate) fn first_goal_hint(&self) -> Option<&'static str> {
+        if self.opener.is_some() {
+            return Some("↑ ↓ to choose, or say it another way");
+        }
         let f = self.first_goal.as_ref()?;
         match f.g.stage {
             _ if f.g.is_over() => None,
             _ if f.holds() => Some("Type a message"),
             Stage::Asking => Some("↑ ↓ to choose, or type your own"),
-            Stage::Card => Some("↑ ↓ to choose, or ask about it"),
+            Stage::Card => Some("↑ ↓ to choose, or say what to change"),
             _ => None,
         }
     }
 
     /// A key the first goal takes while nothing is typed. `false`: it is the conversation's.
     pub(crate) fn first_goal_key(&mut self, k: KeyEvent) -> bool {
-        let choices = self.goal_choices();
-        let Some(f) = &mut self.first_goal else {
+        use KeyCode::{Down, Enter, Esc, Left, Right, Up};
+        if !matches!(k.code, Down | Enter | Esc | Left | Right | Up) {
             return false;
-        };
-        if k.code == KeyCode::Enter && f.holds() {
-            self.release();
-            return true;
         }
+        // a key pressed before the question came brings it, and an arrow is its first one
+        if self.first_goal.as_ref().is_some_and(FirstGoal::holds) {
+            self.release();
+            if matches!(k.code, Enter | Esc) {
+                return true;
+            }
+        }
+        let choices = self.goal_choices();
         if choices.is_empty() {
             return false;
         }
+        let pick = match (&mut self.opener, &mut self.first_goal) {
+            (Some(o), _) => &mut o.pick,
+            (None, Some(f)) => &mut f.pick,
+            (None, None) => return false,
+        };
         let last = choices.len() - 1;
-        match k.code {
-            KeyCode::Down => f.pick = Some(f.pick.map_or(0, |i| (i + 1).min(last))),
-            KeyCode::Up => f.pick = Some(f.pick.map_or(last, |i| i.saturating_sub(1))),
-            KeyCode::Esc => {
-                f.pick = None;
-                f.changing = false;
-            }
-            KeyCode::Enter => match f.pick {
-                Some(i) => self.choose_goal(choices[i.min(last)]),
-                None => self.notice = Some(("pick with ↑ ↓ first".into(), false)),
-            },
-            _ => return false,
+        match (k.code, *pick) {
+            (Down | Right, at) => *pick = Some(at.map_or(0, |i| (i + 1).min(last))),
+            (Up | Left, at) => *pick = Some(at.map_or(last, |i| i.saturating_sub(1))),
+            (Enter, None) => self.notice = Some(("pick with ← → first".into(), false)),
+            (Enter, Some(i)) if self.opener.is_some() => self.choose_opener(choices[i.min(last)]),
+            (Enter, Some(i)) => self.choose_goal(choices[i.min(last)]),
+            _ => self.step_back(),
         }
         true
+    }
+
+    /// Esc: back to what was on screen before this one.
+    fn step_back(&mut self) {
+        if self.opener.is_some() {
+            return self.unsay();
+        }
+        let Some(f) = &mut self.first_goal else {
+            return;
+        };
+        if let Some(words) = f.reworded.take() {
+            f.pick = None;
+            self.console.line = Typed::new(words);
+            return;
+        }
+        if f.changing || !f.g.is_open() {
+            return self.card_changed();
+        }
+        let Some(last) = f.g.last_answered() else {
+            self.opener = Some(Opener::new(f.g.goal.clone()));
+            return self.tell(Event::StartedOver);
+        };
+        let answer = f.g.answer(last).clone();
+        self.tell(Event::SteppedBack);
+        // the answer taken back is under the cursor, or in the box
+        let choices = self.goal_choices();
+        let Some(f) = self
+            .first_goal
+            .as_mut()
+            .filter(|f| f.g.asking() == Some(last))
+        else {
+            return;
+        };
+        let was = answer.text().unwrap_or(SKIP);
+        f.pick = choices.iter().position(|c| *c == was);
+        if f.pick.is_none() {
+            self.console.line = Typed::new(was.to_owned());
+        }
     }
 
     /// The question comes at once.
@@ -362,6 +486,21 @@ impl Tui {
         };
         let event = match (choice, f.g.asking()) {
             (AGREE, _) => Event::Agreed { card: f.shown },
+            (CONNECT_FIRST, _) => {
+                let card = f.shown;
+                self.connect_one();
+                if let Some(f) = &mut self.first_goal {
+                    f.agreeing = Some(card);
+                }
+                return;
+            }
+            (OVER, _) => Event::StartedOver,
+            (TALK, _) => {
+                let words = f.reworded.take().unwrap_or_default();
+                f.pick = None;
+                self.aside(Speaker::You, words);
+                return self.hear(Ok(self.how_to_agree()));
+            }
             (CHANGE, _) => {
                 f.changing = true;
                 f.pick = Some(0);
@@ -382,10 +521,13 @@ impl Tui {
                 text: Some(text.into()),
             },
             (text, None) => {
-                if let Some(line) = CARD.into_iter().find(|l| label(*l) == text) {
-                    self.ask(Prompt::Change(line), None);
-                }
-                return;
+                let Some(line) = CARD.into_iter().find(|l| label(*l) == text) else {
+                    return;
+                };
+                let Some(words) = f.reworded.clone() else {
+                    return self.ask(Prompt::Change(line), None);
+                };
+                Event::Edited { line, text: words }
             }
         };
         self.tell(event);
@@ -398,17 +540,75 @@ impl Tui {
         self.refresh();
     }
 
+    fn how_to_agree(&self) -> String {
+        let agree = match self.blocked() {
+            Some(_) => CONNECT_FIRST,
+            None => AGREE,
+        };
+        format!(
+            "Nothing is saved yet. Pick “{agree}” to agree, “{CHANGE}” to change a line, or \
+             “{OVER}” to drop it."
+        )
+    }
+
+    /// `/models` closed. The agreement that waited for a model goes on, if there is one now.
+    pub(crate) fn connected(&mut self, chosen: bool) {
+        let agreeing = self.first_goal.as_mut().and_then(|f| f.agreeing.take());
+        if let Some(card) = agreeing
+            && chosen
+            && self.blocked().is_none()
+        {
+            self.tell(Event::Agreed { card });
+        }
+    }
+
+    /// Typed words that name a choice which decides nothing for good do what it does. An
+    /// agreement is never typed.
+    pub(crate) fn names_a_choice(&mut self, text: &str) -> bool {
+        let says = |choice: &str| plain(text) == plain(choice);
+        let choices = self.goal_choices();
+        if self.blocked().is_some() && says(CONNECT) {
+            self.clear_box();
+            self.connect_one();
+        } else if let Some(choice) = [SKIP, OVER, BACK]
+            .into_iter()
+            .find(|c| says(c) && choices.contains(c))
+        {
+            self.clear_box();
+            self.choose_goal(choice);
+        } else if agrees(text) && !choices.is_empty() && !self.asks_first_goal() {
+            self.clear_box();
+            let how = format!(
+                "Pick “{}” with ← → and Enter: words alone decide nothing",
+                choices[0]
+            );
+            self.notice = Some((how, false));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// A question is open, which takes what is typed as its answer.
+    fn asks_first_goal(&self) -> bool {
+        self.opener.is_none()
+            && self
+                .first_goal_open()
+                .is_some_and(|f| f.g.stage == Stage::Asking)
+    }
+
     /// The card shows again what it offers.
     pub(crate) fn card_changed(&mut self) {
         if let Some(f) = &mut self.first_goal {
             f.changing = false;
+            f.reworded = None;
             f.pick = None;
         }
     }
 
     /// A line typed while the first goal is open. An open question takes it as the answer, unless
-    /// it asks something back. On the card it is talk, and decides nothing. `false`: the first
-    /// goal is not open.
+    /// it asks something back. On the card it comes back as a line that may change, and decides
+    /// nothing. `false`: the first goal is not open.
     pub(crate) fn first_goal_said(&mut self, text: &str) -> bool {
         let Some(f) = self.first_goal.as_ref().filter(|f| !f.g.is_over()) else {
             return false;
@@ -418,6 +618,12 @@ impl Tui {
             self.release();
             return true;
         }
+        if self.names_a_choice(text) {
+            return true;
+        }
+        let Some(f) = &mut self.first_goal else {
+            return true;
+        };
         let asks = text.ends_with(['?', '？']);
         let reply = match (f.g.stage, f.g.asking()) {
             (Stage::Asking, Some(question)) if !asks => {
@@ -429,12 +635,24 @@ impl Tui {
                 return true;
             }
             (Stage::Asking, Some(q)) => format!("{} You can also skip it.", reason(q)),
-            (Stage::Card, _) if asks => format!(
-                "These lines guide every choice I make. Nothing is saved until you pick \"{AGREE}\"."
-            ),
-            (Stage::Card, _) => format!(
-                "Nothing is saved yet. Pick \"{AGREE}\" to agree, or \"{CHANGE}\" to change a line."
-            ),
+            (Stage::Card, _) if asks => {
+                format!(
+                    "These lines guide every choice I make. {}",
+                    self.how_to_agree()
+                )
+            }
+            (Stage::Card, _) => {
+                // the sovereign typed on: what came back before was talk
+                let earlier = f.reworded.replace(text.to_owned());
+                f.pick = None;
+                f.changing = false;
+                self.clear_box();
+                if let Some(earlier) = earlier {
+                    self.aside(Speaker::You, earlier);
+                }
+                self.chat.top = None;
+                return true;
+            }
             _ => "I am writing down what we agreed on. Tell me again in a moment.".into(),
         };
         self.clear_box();

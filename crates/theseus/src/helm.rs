@@ -1102,7 +1102,7 @@ impl Bridge for Helm {
         let ready = starts
             || matches!(
                 said,
-                Said::Autonomy(_) | Said::Improve(None) | Said::Fonts(_)
+                Said::New | Said::Autonomy(_) | Said::Improve(None) | Said::Fonts(_)
             )
             || matches!(&said, Said::Crews(ask) if ask.only_reads());
         if !ready && !self.ctx.setup.db.exists() {
@@ -1118,9 +1118,19 @@ impl Bridge for Helm {
             }
             Said::Stop => Err("Theseus is not answering anything now".into()),
             Said::Short(what) => Err(what.into()),
-            Said::New => talk::open(&self.ctx.setup, &self.ctx.world)
-                .map(|_| String::new())
-                .map_err(text),
+            Said::New => match self.genesis() {
+                // the talk so far is about a goal that is not agreed on: it goes with the talk
+                Some(g) if g.is_open() => self.first_goal(Event::StartedOver),
+                Some(g) if !g.is_over() => {
+                    Err("I am starting what we agreed on. Try again in a moment.".into())
+                }
+                None if self.is_blank() => {
+                    Ok("This is a new conversation. Tell me your first goal.".into())
+                }
+                _ => talk::open(&self.ctx.setup, &self.ctx.world)
+                    .map(|_| String::new())
+                    .map_err(text),
+            },
             Said::Back(to) => self.ctx.back(to),
             Said::Goal(goal) => self.task(goal),
             Said::Review(proposal, verb, words) => {
@@ -1673,11 +1683,11 @@ mod tests {
             "/dream",
             "/dream now",
             "/log seal 2026-01-01",
-            "/new",
         ] {
             assert!(helm.submit(command).is_err(), "{command}");
         }
         assert!(helm.submit("/launch the boats").is_err());
+        assert!(helm.submit("/new").unwrap().contains("first goal"));
         // the mode can be looked at and set, and is written down with the first goal
         helm.set_mode(Mode::Yolo, "Shift+Tab").unwrap();
         assert!(helm.submit("/autonomy").unwrap().contains("in yolo mode"));
@@ -1687,8 +1697,15 @@ mod tests {
         talk_over(&mut helm);
         let l = Ledger::open(&helm.ctx.setup.db).unwrap();
         assert_eq!(l.mode_changes().unwrap().len(), 1);
-        // yolo does not agree to the card
+        // yolo does not agree to the card, and /new drops it: nothing but the record is left
         assert_eq!(helm.genesis().unwrap().stage, Stage::Card);
+        assert_eq!(helm.submit("/new").unwrap(), "");
+        assert!(helm.genesis().is_none() && !d.join("world").exists());
+        talk_over(&mut helm);
+        assert!(
+            helm.first_goal(Event::Agreed { card: 1 }).is_err(),
+            "the card before"
+        );
         assert!(!d.join("world").exists(), "not before the agreement");
         assert_eq!(
             status(d),
@@ -1696,7 +1713,7 @@ mod tests {
                 .replace("!! mocks/\n!! .theseus/\n", "!! .theseus/\n!! mocks/\n")
         );
         assert!(helm.news().is_empty() && helm.keeper.is_none());
-        helm.first_goal(Event::Agreed { card: 1 }).unwrap();
+        helm.first_goal(Event::Agreed { card: 2 }).unwrap();
         // with a World there is something to keep
         let deadline = Instant::now() + Duration::from_secs(30);
         while helm.keeper.is_none() {
@@ -3303,7 +3320,10 @@ mod tests {
         assert!(screen.contains("What shall we work on?"), "{screen}");
         bridge.say("How do I sort the notes?");
         let screen = bridge.until("Whose model shall I think with?");
-        assert!(screen.contains("I kept your message"), "{screen}");
+        assert!(
+            screen.contains("Your message waits until you quit"),
+            "{screen}"
+        );
         assert_eq!(ledger(d).conversation().unwrap(), None);
         bridge.say("harb");
         bridge.until("━ HARBOR_ACCOUNT ━");
@@ -3467,29 +3487,26 @@ mod tests {
         let screen = bridge.until("I need a model to think with. Press Enter to connect one.");
         assert!(screen.contains("Or tell me your first goal"), "{screen}");
         bridge.say("Build a booking app");
-        for question in ["Who will use it first?", "What gets better", "which wins"] {
-            bridge.until(question);
-            bridge.press(KeyCode::Up); // the last choice: Skip
-            bridge.press(KeyCode::Enter);
-        }
-        bridge.until("Looks right, start");
+        bridge.until("Is this your first goal?");
         bridge.press(KeyCode::Down);
         bridge.press(KeyCode::Enter);
-        let screen = bridge.until("✗  no model is connected yet; /models connects one");
-        assert!(screen.contains("Looks right, start"), "{screen}");
-        assert!(!d.join("world").exists(), "nothing was agreed to");
-
-        bridge.say("/models");
+        for question in ["Who will use it first?", "What gets better", "which wins"] {
+            bridge.until(question);
+            bridge.press(KeyCode::Up); // the last choice: Start over
+            bridge.press(KeyCode::Up); // Skip
+            bridge.press(KeyCode::Enter);
+        }
+        bridge.until("Looks right, connect a model and start");
+        bridge.press(KeyCode::Down);
+        bridge.press(KeyCode::Enter);
         bridge.until("Whose model shall I think with?");
+        assert!(!d.join("world").exists(), "nothing was agreed to");
         bridge.say("dock");
         bridge.until("━ API key ━");
         bridge.say("sk-1");
         bridge.until("It takes both jobs");
         bridge.press(KeyCode::Enter);
-        // The card is there again with the same choice under the cursor, and now it starts.
-        let screen = bridge.until("deep mini · fast mini");
-        assert!(screen.contains("›  Looks right, start"), "{screen}");
-        bridge.press(KeyCode::Enter);
+        // the same agreement goes on, without another key
         bridge.until("· done");
         assert_eq!(lock(&hits).len(), 1);
         assert!(d.join("world/world.md").exists());

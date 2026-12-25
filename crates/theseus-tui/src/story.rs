@@ -6,9 +6,11 @@
 use rusqlite::{Connection, OptionalExtension};
 use std::path::Path;
 use theseus_canon::{Bundle, ThreadEnd};
+use theseus_genesis::Line;
 
 use theseus_ledger::{ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answering, held, kept};
 
+use crate::genesis::{CARD, label, line};
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
 use crate::when::moment;
 use crate::{talk, why};
@@ -121,7 +123,7 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
         out.push((glyph, text));
     }
     out.extend(end);
-    out.push((SERVES, serves(bundle, &task.serves)));
+    out.push((SERVES, serves(bundle, task)));
     out
 }
 
@@ -199,9 +201,26 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
             ),
         });
     }
+    first_goal(conn, &first, out);
     for part in line.iter().rev() {
         let title = short(&part.title, QUOTE);
         out.push((WORK, format!("“{title}” was split off as a part of it")));
+    }
+}
+
+/// What you said about your first goal, and that you agreed to it, if `task` is the work on it.
+fn first_goal(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
+    let Some(g) = theseus_genesis::recall(conn).filter(|g| g.task == Some(task.id.0)) else {
+        return;
+    };
+    for l in CARD.into_iter().filter(|l| *l != Line::Goal) {
+        out.push(match line(&g, l) {
+            Some(said) => (YOU, format!("{}: “{}”", label(l), short(said, QUOTE))),
+            None => (THESEUS, format!("{}: you left it open", label(l))),
+        });
+    }
+    if let Some((_, at)) = &g.agreed {
+        out.push((YOU, format!("You agreed to start it · {}", moment(at))));
     }
 }
 
@@ -365,17 +384,26 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
 }
 
 /// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the Vision`: the way up.
-fn serves(bundle: &Bundle, id: &str) -> String {
+fn serves(bundle: &Bundle, task: &Task) -> String {
+    let id = task.serves.as_str();
     let Some(first) = bundle.read(id) else {
         return format!("It serves {id}, which is not in this World");
     };
-    let mut text = format!("It serves “{}”", why::title(first));
+    let mut text = match why::title(first) {
+        title if title == task.title => "It serves the goal of the same name".to_owned(),
+        title => format!("It serves “{title}”"),
+    };
     let Some(up) = bundle.why(id) else {
         return text;
     };
     for hop in &up.hops {
         if let Some(c) = bundle.read(hop.to.as_str()) {
-            text.push_str(&format!(", for “{}”", why::title(c)));
+            let name = why::called(bundle, c);
+            if name == why::OPEN {
+                text.push_str("; what that is for is not decided yet");
+                return text;
+            }
+            text.push_str(&format!(", for “{}”", short(&name, QUOTE)));
         }
     }
     text.push_str(match up.end {

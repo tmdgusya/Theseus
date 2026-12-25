@@ -120,7 +120,7 @@ pub(crate) struct Held {
 }
 
 /// `text` without what does not change its meaning, to compare it with an option.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.trim()
         .trim_matches(['"', '\'', '`', '“', '”', '.', '!'])
         .trim()
@@ -128,7 +128,7 @@ fn plain(text: &str) -> String {
 }
 
 /// Agreement with what is on screen, which is no answer of its own.
-fn agrees(text: &str) -> bool {
+pub(crate) fn agrees(text: &str) -> bool {
     matches!(
         plain(text).as_str(),
         "yes"
