@@ -20,7 +20,8 @@
 (*  - only dispatched Tasks sail; a decision is made once (SailOnly-       *)
 (*    Dispatched, DecidedOnce)                                             *)
 (*  - outside its autonomy, a Task sails only if the sovereign approved    *)
-(*    it (AskedFirst; Charter Article 1)                                   *)
+(*    it (AskedFirst; Charter Article 1). The sovereign may change the     *)
+(*    level while crews are at sea; it holds from the next decision on     *)
 (*  - a Task is held only for a cause that cannot change (HeldForGood)     *)
 (*  - a retry follows only a provider failure, within the chain, and       *)
 (*    nothing settles a Task while one is due (RetryOnlyOnError,           *)
@@ -40,7 +41,8 @@ CONSTANTS P,          \* the parent Task, whose own run already reported done
           Deps,       \* <<a, b>>: b waits for a
           Max,        \* crews at sea at once (--max)
           Chain,      \* models in each role's chain: first attempt + fallbacks
-          Autonomy,   \* "L0" | "L1" | "L2"
+          Autonomy,   \* the level it starts under: "L0" | "L1" | "L2"
+          MaxChanges, \* times the sovereign may change the level
           InVoyage,   \* the children that serve inside a Voyage
           MaxCrashes  \* times the dispatcher process may die
 
@@ -57,9 +59,13 @@ VARIABLES status,    \* [Tasks -> "proposed" | "active" | Finished]
           runs,      \* [Children -> attempts started]
           open,      \* [Children -> the latest run has not ended]
           ended,     \* [Children -> how the latest run ended: "none" | "error" | "done" | "failed"]
-          crashes
+          crashes,
+          level,     \* the autonomy level in force
+          under,     \* [Children -> the level t was decided under, "none" before]
+          changes
 
-vars == <<status, decision, asked, atSea, runs, open, ended, crashes>>
+vars == <<status, decision, asked, atSea, runs, open, ended, crashes, level, under, changes>>
+levels == <<level, under, changes>>
 
 DepsOf(t) == {a \in Children : <<a, t>> \in Deps}
 
@@ -90,7 +96,7 @@ Rollup(t) ==
     ELSE "partial"
 
 \* The autonomy level lets the dispatcher send t without asking.
-Free(t) == Autonomy = "L2" \/ (Autonomy = "L1" /\ t \in InVoyage)
+Free(t) == level = "L2" \/ (level = "L1" /\ t \in InVoyage)
 
 ---------------------------------------------------------------------------
 Init ==
@@ -102,6 +108,16 @@ Init ==
     /\ open = [t \in Children |-> FALSE]
     /\ ended = [t \in Children |-> "none"]
     /\ crashes = 0
+    /\ level = Autonomy
+    /\ under = [t \in Children |-> "none"]
+    /\ changes = 0
+
+\* The sovereign sets the autonomy level. What was decided stays; the next decision follows it.
+SetLevel(v) ==
+    /\ changes < MaxChanges /\ v # level
+    /\ level' = v
+    /\ changes' = changes + 1
+    /\ UNCHANGED <<status, decision, asked, atSea, runs, open, ended, crashes, under>>
 
 \* Decide a Task whose dependencies have all finished.
 TaskDecided(t) ==
@@ -123,7 +139,8 @@ TaskDecided(t) ==
              \/ /\ decision' = [decision EXCEPT ![t] = "held"]    \* no independent provider
                 /\ status' = [status EXCEPT ![t] = "blocked"]
                 /\ UNCHANGED asked
-    /\ UNCHANGED <<atSea, runs, open, ended, crashes>>
+    /\ under' = [under EXCEPT ![t] = level]
+    /\ UNCHANGED <<atSea, runs, open, ended, crashes, level, changes>>
 
 \* The sovereign answers the gate's petition; the next dispatch reads the answer.
 Answer(t) ==
@@ -132,7 +149,7 @@ Answer(t) ==
           /\ status' = [status EXCEPT ![t] = "active"]
        \/ /\ decision' = [decision EXCEPT ![t] = "declined"]
           /\ status' = [status EXCEPT ![t] = "blocked"]
-    /\ UNCHANGED <<asked, atSea, runs, open, ended, crashes>>
+    /\ UNCHANGED <<asked, atSea, runs, open, ended, crashes, levels>>
 
 \* A crew takes up a dispatched Task with work left, if a permit is free.
 CrewStart(t) ==
@@ -141,7 +158,7 @@ CrewStart(t) ==
     /\ WorkLeft(t)
     /\ Cardinality(atSea) < Max
     /\ atSea' = atSea \cup {t}
-    /\ UNCHANGED <<status, decision, asked, runs, open, ended, crashes>>
+    /\ UNCHANGED <<status, decision, asked, runs, open, ended, crashes, levels>>
 
 \* An attempt: the first model of the chain, or the next one after a provider failure.
 RunStart(t) ==
@@ -151,7 +168,7 @@ RunStart(t) ==
     /\ runs' = [runs EXCEPT ![t] = @ + 1]
     /\ open' = [open EXCEPT ![t] = TRUE]
     /\ ended' = [ended EXCEPT ![t] = "none"]
-    /\ UNCHANGED <<status, decision, asked, atSea, crashes>>
+    /\ UNCHANGED <<status, decision, asked, atSea, crashes, levels>>
 
 \* The run ends: a report, or a provider failure (error or refusal).
 RunEnd(t) ==
@@ -159,7 +176,7 @@ RunEnd(t) ==
     /\ open[t]
     /\ \E how \in {"error", "done", "failed"} : ended' = [ended EXCEPT ![t] = how]
     /\ open' = [open EXCEPT ![t] = FALSE]
-    /\ UNCHANGED <<status, decision, asked, atSea, runs, crashes>>
+    /\ UNCHANGED <<status, decision, asked, atSea, runs, crashes, levels>>
 
 \* The crew comes back once its last attempt ended and no retry is due.
 CrewEnd(t) ==
@@ -168,7 +185,7 @@ CrewEnd(t) ==
     /\ runs[t] > 0
     /\ ~RetryLeft(t)
     /\ atSea' = atSea \ {t}
-    /\ UNCHANGED <<status, decision, asked, runs, open, ended, crashes>>
+    /\ UNCHANGED <<status, decision, asked, runs, open, ended, crashes, levels>>
 
 \* A Task's status follows its own work and its children's (on the dispatcher's thread only).
 TaskSettled(t) ==
@@ -176,7 +193,7 @@ TaskSettled(t) ==
     /\ HasOwn(t)
     /\ status[t] # Rollup(t)
     /\ status' = [status EXCEPT ![t] = Rollup(t)]
-    /\ UNCHANGED <<decision, asked, atSea, runs, open, ended, crashes>>
+    /\ UNCHANGED <<decision, asked, atSea, runs, open, ended, crashes, levels>>
 
 \* The process dies: its crews die with it; the ledger (runs, decisions) stays.
 Crash ==
@@ -184,7 +201,7 @@ Crash ==
     /\ atSea # {}
     /\ atSea' = {}
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<status, decision, asked, runs, open, ended>>
+    /\ UNCHANGED <<status, decision, asked, runs, open, ended, levels>>
 
 \* Nothing left to do: every crew is back, every child decided and answered, every
 \* dispatched one worked through, every status settled.
@@ -199,6 +216,7 @@ Done == Quiet /\ UNCHANGED vars
 Next ==
     \/ Done
     \/ Crash
+    \/ \E v \in {"L0", "L1", "L2"} : SetLevel(v)
     \/ \E t \in Children :
         TaskDecided(t) \/ Answer(t) \/ CrewStart(t) \/ RunStart(t) \/ RunEnd(t) \/ CrewEnd(t)
     \/ \E t \in Tasks : TaskSettled(t)
@@ -220,6 +238,8 @@ TypeOK ==
     /\ runs \in [Children -> 0..Chain]
     /\ open \in [Children -> BOOLEAN]
     /\ ended \in [Children -> {"none", "error", "done", "failed"}]
+    /\ level \in {"L0", "L1", "L2"}
+    /\ under \in [Children -> {"none", "L0", "L1", "L2"}]
 
 AtMostMax == Cardinality(atSea) <= Max
 
@@ -228,12 +248,14 @@ DepsFirst == \A <<a, b>> \in Deps : runs[b] > 0 => status[a] = "done"
 SailOnlyDispatched ==
     \A t \in Children : (t \in atSea \/ runs[t] > 0) => decision[t] = "dispatched"
 
-\* Charter Article 1: what the autonomy level does not cover, the sovereign approves. (Stated
+\* Charter Article 1: what the autonomy level in force when a Task was decided does not cover, the
+\* sovereign approves. (Stated
 \* from the levels' definitions, not from Free, so that a wrong Free is caught.)
 AskedFirst ==
     \A t \in Children :
-        /\ Autonomy = "L0" /\ decision[t] = "dispatched" => t \in asked
-        /\ Autonomy = "L1" /\ decision[t] = "dispatched" /\ t \notin InVoyage => t \in asked
+        /\ decision[t] # "none" => under[t] # "none"
+        /\ under[t] = "L0" /\ decision[t] = "dispatched" => t \in asked
+        /\ under[t] = "L1" /\ decision[t] = "dispatched" /\ t \notin InVoyage => t \in asked
 
 \* Charter Article 5: a Task is held only for a cause that cannot change any more.
 HeldForGood == \A t \in Children : decision[t] = "held" => \A a \in DepsOf(t) : status[a] \in Finished
@@ -253,6 +275,12 @@ Invariants ==
 DecidedOnce ==
     [][\A t \in Children :
         decision[t] \in {"dispatched", "held", "declined"} => decision'[t] = decision[t]]_vars
+
+\* A decision keeps the level it was made under, and only the sovereign's step changes the level.
+LevelStands ==
+    [][ /\ \A t \in Children : under[t] # "none" => under'[t] = under[t]
+        /\ \A t \in Children : under'[t] # under[t] => under'[t] = level
+        /\ level' # level => \E v \in {"L0", "L1", "L2"} : SetLevel(v) ]_vars
 
 RetryOnlyOnError ==
     [][\A t \in Children : runs'[t] > runs[t] /\ runs[t] > 0 => ended[t] = "error"]_vars
