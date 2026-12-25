@@ -13,6 +13,9 @@
 //!   simply types on, they are talk, and the footer says that the question still waits;
 //! - a line that ends in a question mark, and a command, never do: neither is an answer. Nor does
 //!   a bare "yes" while another card is open: it may be meant for that one.
+//!
+//! In the box of opened work the same holds for the questions of that work, and what is no answer
+//! goes to its crew.
 
 use std::collections::BTreeMap;
 
@@ -120,6 +123,8 @@ pub(crate) struct Held {
     pub words: String,
     /// They were typed as an answer, after "Something else…".
     pub meant: bool,
+    /// They were typed in the box of this work, and go there when they are no answer.
+    pub to: Option<TaskId>,
 }
 
 /// `text` without what does not change its meaning, to compare it with an option.
@@ -207,9 +212,12 @@ impl Tui {
     }
 
     /// The question `text` may answer (the rule is at the top of this file).
-    fn meant_for(&self, text: &str) -> Option<PetitionId> {
+    fn meant_for(&self, text: &str, to: Option<TaskId>) -> Option<PetitionId> {
         // the one nearest the box first
-        let open: Vec<PetitionId> = self.snap.open_petitions().map(|p| p.id).collect();
+        let open: Vec<PetitionId> = match to {
+            Some(work) => self.asked_by(work),
+            None => self.snap.open_petitions().map(|p| p.id).collect(),
+        };
         let is_option = |p: &&PetitionId| {
             let options = self.snap.options(**p);
             options.iter().any(|o| plain(o) == plain(text))
@@ -223,7 +231,11 @@ impl Tui {
         // agreement with something else on offer: Theseus says how to pick it
         let is_question =
             |c: &Choice| matches!(c, Choice::Reply(..) | Choice::Other(_) | Choice::Discuss(_));
-        if agrees(text) && !self.choices().iter().all(is_question) {
+        let others = match to {
+            Some(work) => !self.offered_here(work).is_empty(),
+            None => !self.choices().iter().all(is_question),
+        };
+        if agrees(text) && others {
             return None;
         }
         open.into_iter().rev().find(|p| !self.talked.contains(p))
@@ -232,6 +244,7 @@ impl Tui {
     /// A line typed in the box while a question waits. `true`: it came back on a card, and
     /// nothing was sent.
     pub(crate) fn hold(&mut self, text: &str) -> bool {
+        let to = self.work_open();
         if let Some(h) = &self.held {
             let options = self.snap.options(h.petition);
             if agrees(text) && !options.iter().any(|o| plain(o) == plain(text)) {
@@ -245,7 +258,7 @@ impl Tui {
             }
             self.type_on();
         }
-        let Some(p) = self.meant_for(text) else {
+        let Some(p) = self.meant_for(text, to) else {
             return false;
         };
         self.put_on_card(p, text, false);
@@ -255,16 +268,24 @@ impl Tui {
     /// `words` wait on a card for the sovereign's pick.
     pub(crate) fn put_on_card(&mut self, petition: PetitionId, words: &str, meant: bool) {
         self.type_on();
+        // on the page of the work that asks, the card stands there
+        let asks = self.snap.work_of(petition).map(|t| t.id);
+        let to = self.work_open().filter(|t| Some(*t) == asks);
         self.held = Some(Held {
             petition,
             words: words.to_owned(),
             meant,
+            to,
         });
         if self.console.prompt.is_open() {
             self.clear_box();
         } else {
             self.console.line = Typed::default();
             self.talk_again();
+        }
+        if let Some(s) = to.and_then(|t| self.sessions.get_mut(&t)) {
+            s.pick = None;
+            return s.follow();
         }
         self.chat.top = None;
         self.chat.pick = None;
@@ -278,19 +299,32 @@ impl Tui {
             Some(h) if h.meant => {
                 self.drafts.insert(Prompt::Answer(h.petition), h.words);
             }
-            Some(h) => self.just_talk(&h.words),
+            Some(h) => self.just_talk(&h.words, h.to),
             None => {}
         }
     }
 
     /// Words that came back, or could have, are talk after all; the questions that wait now are
     /// not asked about again.
-    fn just_talk(&mut self, words: &str) {
-        self.talked.extend(self.snap.open_petitions().map(|p| p.id));
-        let reply = self.converse(words, View::Chat);
+    fn just_talk(&mut self, words: &str, to: Option<TaskId>) {
+        let reply = match to {
+            Some(work) => {
+                self.talked.extend(self.asked_by(work));
+                self.deliver(words, Some(Ref::Task(work)))
+            }
+            None => {
+                self.talked.extend(self.snap.open_petitions().map(|p| p.id));
+                self.converse(words, View::Chat)
+            }
+        };
         // refused, such as for want of a model: they go back where a refused line stays
         if reply.is_err() && !self.typing() {
             self.console.line = Typed::new(words.to_owned());
+        }
+        if to.is_some()
+            && let Err(why) = &reply
+        {
+            self.notice = Some((format!("✗ {why}"), true));
         }
         self.hear(reply);
     }
@@ -341,7 +375,7 @@ impl Tui {
             }
             Choice::JustTalk => {
                 if let Some(h) = self.held.take() {
-                    self.just_talk(&h.words);
+                    self.just_talk(&h.words, h.to);
                     self.refresh();
                 }
             }

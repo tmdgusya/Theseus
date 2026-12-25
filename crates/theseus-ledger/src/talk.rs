@@ -8,14 +8,14 @@ use crate::proposals::has_table;
 use crate::{
     Attempt, Error, Ledger, MessageId, ModeChangeId, NewRun, NewTask, Orders, PetitionId,
     ProposalId, Ref, Result, RunId, TASK_COLUMNS, TASK_STATUS, Talk, TalkKind, Task, TaskId,
-    TaskStatus,
+    TaskStatus, WordId,
 };
 
 /// What a conversation's Task is called.
 pub const CONVERSATION: &str = "Talk with the sovereign";
 
 const COLUMNS: &str = "t.id, t.conversation, t.kind, t.text, t.about, t.offer, t.at,
-    (SELECT run_id FROM replies WHERE message = t.id), t.standing, t.proposal, t.work";
+    (SELECT run_id FROM replies WHERE message = t.id), t.standing, t.proposal, t.work, t.word";
 
 impl Ledger {
     /// Opens a conversation that serves the concept `serves`: a Task that stands as long as the
@@ -531,6 +531,7 @@ fn talk_row(r: &Row) -> Result<Talk> {
             (None, Some(p)) => Some(Ref::Proposal(ProposalId(p))),
             (None, None) => r.get::<_, Option<i64>>(10)?.map(|t| Ref::Task(TaskId(t))),
         },
+        word: r.get::<_, Option<i64>>(11)?.map(WordId),
         offer: r.get::<_, Option<i64>>(5)?.map(TaskId),
         at: r.get(6)?,
         reply: r.get::<_, Option<i64>>(7)?.map(RunId),

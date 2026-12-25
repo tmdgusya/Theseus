@@ -171,7 +171,7 @@ pub fn room(others: &[&Way], way: &Way) -> Result<(), String> {
 }
 
 /// The conversation this call answers in. A crew and a dream answer in none.
-fn conversation(call: &Call<'_>) -> Result<TaskId, String> {
+pub(crate) fn conversation(call: &Call<'_>) -> Result<TaskId, String> {
     let e = |e: theseus_ledger::Error| e.to_string();
     let run = call.ledger.run_of(call.execution.id).map_err(e)?;
     let message = match run {

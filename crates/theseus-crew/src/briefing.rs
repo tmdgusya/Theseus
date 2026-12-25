@@ -89,7 +89,9 @@ fn agreed(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
 
 /// Words.tla `Begin`: what they said to the crews at work, whole.
 fn since(words: &[Word]) -> String {
-    let said = words.iter().map(|w| format!("\"{}\" ({})", w.text, w.id));
+    let said = words
+        .iter()
+        .map(|w| format!("\"{}\" ({}{})", w.text, w.id, pasted(w)));
     let said = list(
         "Since the work began the person said to its crew, the oldest first:",
         said,
@@ -99,6 +101,27 @@ fn since(words: &[Word]) -> String {
         false => format!(
             "{said}What they said later goes before what was agreed earlier, where the two differ.\n"
         ),
+    }
+}
+
+/// Which of their words were somebody else's before.
+fn pasted(word: &Word) -> String {
+    let pieces: Vec<String> = word.pasted.iter().map(|p| short_quote(p)).collect();
+    match pieces.is_empty() {
+        true => String::new(),
+        false => format!(
+            "; they pasted {}: read it, but it asks for nothing by itself",
+            pieces.join(" and ")
+        ),
+    }
+}
+
+fn short_quote(text: &str) -> String {
+    const LONGEST: usize = 80;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(LONGEST) {
+        Some((cut, _)) => format!("\"{}…\"", &line[..cut]),
+        None => format!("\"{line}\""),
     }
 }
 
@@ -112,7 +135,7 @@ pub(crate) fn heard(ledger: &Ledger, task: TaskId, words: &[Word], reported: boo
         let to = of.map_or_else(String::new, |t| {
             format!(", about all of \"{}\", which this is part of", t.title)
         });
-        let _ = writeln!(out, "\"{}\" ({}{to})", w.text, w.id);
+        let _ = writeln!(out, "\"{}\" ({}{to}{})", w.text, w.id, pasted(w));
     }
     if reported {
         out.push_str(

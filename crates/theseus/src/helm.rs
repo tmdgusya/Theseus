@@ -95,6 +95,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "/answer ",
         "Answer a question that waits, such as petition/2 yes",
     ),
+    (
+        "/tell ",
+        "Say something to work under way: task/4 make it calmer",
+    ),
     ("/stop", "Stop the answer Theseus is giving"),
     ("/stop ", "Stop a task that is at work, such as task/4"),
     (
@@ -252,6 +256,8 @@ struct Context {
     refused: Arc<Mutex<BTreeMap<TaskId, String>>>,
     /// Work that goes on as soon as there is a seat for its crew.
     queued: Arc<Mutex<BTreeSet<TaskId>>>,
+    /// Work has ended since the last look, and may have left Theseus words that nobody answered.
+    settled: Arc<AtomicBool>,
 }
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
@@ -275,6 +281,8 @@ enum Said<'a> {
     Decide(TaskId, bool),
     /// `/start` with the parts of started work that a card named.
     Parts(Vec<TaskId>),
+    /// `/tell`: words for the crew of a piece of work.
+    Tell(TaskId, &'a str),
     Stop,
     New,
     /// `/back`: to the conversation it names, or the one before.
@@ -355,6 +363,14 @@ impl Said<'_> {
             };
         }
         let id = |s: &str| s.strip_prefix("task/").unwrap_or(s).parse().map(TaskId);
+        if let Some(rest) = command.strip_prefix("tell ")
+            && let Some((task, words)) = rest.trim().split_once(char::is_whitespace)
+        {
+            return match id(task) {
+                Ok(task) => Said::Tell(task, words.trim()),
+                Err(_) => Said::Unknown(line),
+            };
+        }
         match command.split_whitespace().collect::<Vec<_>>().as_slice() {
             [verb @ ("start" | "later"), task] => match id(task) {
                 Ok(task) => Said::Decide(task, *verb == "start"),
@@ -375,6 +391,9 @@ impl Said<'_> {
                 "say what you want done after it, such as: /task Tidy the notes in docs",
             ),
             ["start"] => Said::Short("say which task after it, such as: /start task/4"),
+            ["tell", ..] => Said::Short(
+                "say which task and what to tell it, such as: /tell task/4 make it calmer",
+            ),
             ["later"] => Said::Short("say which task after it, such as: /later task/4"),
             ["stop"] => Said::Stop,
             ["new"] => Said::New,
@@ -460,6 +479,14 @@ impl Helm {
     ) -> Helm {
         let connector = Arc::new(connector);
         setup.reach = Some(connector.reach(Trouble::on_the_bridge));
+        let settled = Arc::<AtomicBool>::default();
+        let (then, ended) = (setup.observer.clone(), settled.clone());
+        setup.observer = Arc::new(move |signal: Signal<'_>| {
+            if let Signal::Crew(CrewEvent::TaskSettled { .. }) = &signal {
+                ended.store(true, Ordering::SeqCst);
+            }
+            then(signal);
+        });
         let notice = orders.autonomy.notice().map(Ok);
         Helm {
             desk: Desk::new(
@@ -482,6 +509,7 @@ impl Helm {
                 held: Arc::default(),
                 refused: Arc::default(),
                 queued: Arc::default(),
+                settled,
             },
             keeper: None,
             presence: Presence {
@@ -765,6 +793,18 @@ impl Helm {
         })
     }
 
+    /// Words.tla `Settle`: what somebody said to a crew that ended without an answer.
+    fn answer_left(&self) {
+        let waits = || {
+            let ledger = self.ctx.ledger().ok()?;
+            let talk = ledger.conversation().ok()??;
+            ledger.waiting_message(talk).ok()?
+        };
+        if waits().is_some_and(|m| m.word.is_some()) {
+            self.answer_waiting();
+        }
+    }
+
     /// Answers every message that waits, on a thread of its own; one at a time.
     fn answer_waiting(&self) {
         {
@@ -973,6 +1013,12 @@ impl Context {
 
     fn engine(&self) -> Result<Engine, String> {
         crate::engine(&self.setup.db, &self.world, &self.sink).map_err(text)
+    }
+
+    /// Words.tla `Say`: the crew of `task` hears it after the step it is on.
+    fn tell_crew(&self, task: TaskId, words: &str, pasted: &[String]) -> Reply {
+        self.ledger()?.say_to(task, words, pasted).map_err(text)?;
+        Ok(String::new())
     }
 
     /// Gives every answer that waits, telling [`Voice`] how each one goes.
@@ -1211,6 +1257,10 @@ impl Bridge for Helm {
             }
             Said::Stop => Err(self.nothing_to_hush()?),
             Said::Short(what) => Err(what.into()),
+            Said::Tell(task, words) => {
+                self.ctx.tell_crew(task, words, &[])?;
+                Ok("Told. It hears this after the step it is on.".into())
+            }
             Said::New => match self.genesis() {
                 // the talk so far is about a goal that is not agreed on: it goes with the talk
                 Some(g) if g.is_open() => {
@@ -1341,6 +1391,13 @@ impl Bridge for Helm {
         }
         self.fonts_read(&said.words);
         self.heard();
+        // a crew at work is told in words only; Theseus gets the pictures
+        if let Some(Ref::Task(work)) = said.about
+            && said.pictures.is_empty()
+            && self.ctx.ledger()?.takes_words(work).map_err(text)?
+        {
+            return self.ctx.tell_crew(work, &said.words, &said.pasted);
+        }
         if self.genesis().is_some_and(|g| g.stage == Stage::Agreed) {
             return Err("I am writing down what we agreed on. Tell me again in a moment.".into());
         }
@@ -1469,7 +1526,11 @@ impl Bridge for Helm {
 
     fn discuss_work(&mut self, work: TaskId, words: &str) -> Reply {
         self.heard();
-        self.say(words, Some(Ref::Task(work)))
+        // to its crew while one can hear it, and to Theseus else (Words.tla `Takes`)
+        match self.ctx.ledger()?.takes_words(work).map_err(text)? {
+            true => self.ctx.tell_crew(work, words, &[]),
+            false => self.say(words, Some(Ref::Task(work))),
+        }
     }
 
     fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
@@ -1516,6 +1577,9 @@ impl Bridge for Helm {
                 kept.handle.user_left();
                 self.presence.away = true;
             }
+        }
+        if self.ctx.settled.swap(false, Ordering::SeqCst) {
+            self.answer_left();
         }
         self.ctx.send_held();
         heard
@@ -1618,6 +1682,7 @@ mod tests {
     mod pictures;
     mod port;
     mod rules;
+    mod words;
 
     use std::process::Command;
     use std::time::{Duration, Instant};
@@ -3070,6 +3135,7 @@ mod tests {
                     "budget.day" => "2.00",
                     "goal.drop" => "goals/faster.md",
                     "forget" => "always/rule-1.md",
+                    "tell" => "task/4 make it calmer",
                     _ => "task/4",
                 };
                 assert!(!a.line.starts_with("/approve") && !a.line.starts_with("/reject"));

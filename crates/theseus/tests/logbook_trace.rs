@@ -387,7 +387,7 @@ impl Exporter<'_> {
                 }
             }
             Ref::Log(id) => self.cited[&id.0].clone(),
-            Ref::Task(id) => panic!("an entry cites {id}"),
+            Ref::Task(_) | Ref::Word(_) => panic!("an entry cites {r}"),
             Ref::Proposal(id) => {
                 let p = self.ledger.proposal(id).unwrap();
                 if p.decision.is_some_and(|d| d.at.as_str() <= at) {

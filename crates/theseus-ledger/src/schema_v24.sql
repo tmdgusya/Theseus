@@ -7,6 +7,8 @@ CREATE TABLE words (
   id       INTEGER PRIMARY KEY,
   task_id  INTEGER NOT NULL REFERENCES tasks (id),
   text     TEXT NOT NULL CHECK (length(text) > 0),
+  -- what of it they pasted: a list of strings
+  pasted   TEXT NOT NULL DEFAULT '[]' CHECK (json_type(pasted) = 'array'),
   at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX words_by_task ON words (task_id, id);
@@ -90,4 +92,8 @@ BEGIN
     AND w.id NOT IN (SELECT word FROM answered_words)
     AND w.id NOT IN (SELECT word FROM talk WHERE word IS NOT NULL)
   ORDER BY w.id;
+  INSERT INTO pasted (message, words)
+  SELECT t.id, p.value
+  FROM words w JOIN talk t ON t.word = w.id JOIN json_each(w.pasted) p
+  WHERE w.task_id = NEW.id AND t.id NOT IN (SELECT message FROM pasted);
 END;

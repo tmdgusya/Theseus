@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use rusqlite::{Connection, params};
-use theseus_ledger::{Agreed, ExecutionId, PetitionId, Spend, SpendOf, Status, TaskId, TaskStatus};
+use theseus_ledger::{
+    Agreed, ExecutionId, PetitionId, Spend, SpendOf, Status, TaskId, TaskStatus, Told as Word,
+    WordId,
+};
 
 use crate::acts::State;
 use crate::app::{Choice, Tui};
@@ -36,6 +39,8 @@ pub(crate) enum What {
     Step(Box<Step>, Vec<PetitionId>, Vec<TaskId>),
     /// What was said about the work, with what Theseus answered. Its crew does not hear it.
     Asked(Box<talk::What>),
+    /// What the user said to the crew, or to the work above it, by its title.
+    Told(Box<Word>, Option<String>),
     /// Another run took over, and why.
     Turned(String),
     /// Nothing to show: what a tool sent back.
@@ -74,6 +79,8 @@ pub(crate) struct Session {
     pub older: bool,
     pub spend: Spend,
     pub changed: Option<Brief>,
+    /// What is typed here goes to its crew.
+    pub takes: bool,
     /// Grows with what is on record about its files.
     mark: i64,
     /// What it reported, or what ended it.
@@ -98,7 +105,8 @@ pub(crate) struct Session {
 }
 
 /// The entries of the runs of a Task: what was said (0) and what was run (1), and that a run
-/// followed another (-1). With them what the user said about it (2).
+/// followed another (-1). With them what the user said about it (2) and to its crew (3), and what
+/// its runs heard of what was said to the work above it (4).
 const STREAM: &str = "WITH own (id, started_at, first) AS (
       SELECT id, started_at, id = min(id) OVER () FROM runs WHERE task_id = ?1),
     stream (at, kind, id) AS (
@@ -107,9 +115,12 @@ const STREAM: &str = "WITH own (id, started_at, first) AS (
       UNION ALL SELECT e.started_at, 1, e.id FROM own o JOIN run_calls c ON c.run_id = o.id
         JOIN executions e ON e.id = c.execution_id
       UNION ALL SELECT started_at, -1, id FROM own WHERE NOT first
-      {asked})
+      {asked} {told})
     SELECT at, kind, id FROM stream";
 const ASKED: &str = "UNION ALL SELECT at, 2, id FROM talk WHERE work = ?1";
+const TOLD: &str = "UNION ALL SELECT at, 3, id FROM words WHERE task_id = ?1
+      UNION ALL SELECT min(h.at), 4, h.word FROM own o JOIN heard h ON h.run_id = o.id
+        JOIN words w ON w.id = h.word WHERE w.task_id <> ?1 GROUP BY h.word";
 
 impl Session {
     pub fn read(conn: &Connection, task: &Task) -> rusqlite::Result<Session> {
@@ -121,6 +132,7 @@ impl Session {
             older: false,
             spend: Spend::default(),
             changed: None,
+            takes: false,
             mark: 0,
             report: None,
             ran: None,
@@ -176,11 +188,16 @@ impl Session {
         }
         let parts = parts(conn, self.task)?;
         for e in &mut self.entries {
-            if let What::Asked(said) = &mut e.what
-                && !settled(said)
-            {
-                **said = talk::message(conn, e.place.2)?;
-                e.rows = None;
+            match &mut e.what {
+                What::Asked(said) if !settled(said) => {
+                    **said = talk::message(conn, e.place.2)?;
+                    e.rows = None;
+                }
+                What::Told(word, None) if !word.answered && word.passed.is_none() => {
+                    **word = told(conn, e.place.2)?;
+                    e.rows = None;
+                }
+                _ => {}
             }
             let What::Step(step, asked, split) = &mut e.what else {
                 continue;
@@ -200,6 +217,7 @@ impl Session {
                 e.rows = None;
             }
         }
+        self.takes = theseus_ledger::takes_words(conn, self.task).unwrap_or(false);
         self.spend = reader::spend(conn, SpendOf::Task(self.task));
         let mark = changed::mark(conn, self.task).unwrap_or(0);
         if mark != self.mark {
@@ -304,7 +322,11 @@ fn places(
     from: &Place,
 ) -> rusqlite::Result<Vec<Place>> {
     let asked = if talk::talks_of_work(conn) { ASKED } else { "" };
-    let stream = STREAM.replace("{asked}", asked);
+    let told = match reader::has_table(conn, "words")? {
+        true => TOLD,
+        false => "",
+    };
+    let stream = STREAM.replace("{asked}", asked).replace("{told}", told);
     let mut stmt = conn.prepare_cached(&format!("{stream} {which} LIMIT {PAGE}"))?;
     let rows = stmt.query_map(params![task.0, from.0, from.1, from.2], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -368,11 +390,26 @@ fn entries(conn: &Connection, task: TaskId, places: Vec<Place>) -> rusqlite::Res
                 What::Step(step, questions(conn, id)?, split_off(&parts, id))
             }
             2 => What::Asked(Box::new(talk::message(conn, place.2)?)),
+            3 => What::Told(Box::new(told(conn, place.2)?), None),
+            4 => {
+                let mut word = told(conn, place.2)?;
+                word.heard.retain(|h| h.task == task);
+                let to = reader::task(conn, word.word.task).map(|t| t.title);
+                What::Told(Box::new(word), Some(to.unwrap_or_default()))
+            }
             _ => What::Turned(turned(conn, task, place.2)?),
         };
         out.push(Entry::new(place, what));
     }
     Ok(out)
+}
+
+/// The word `id`, and how far it came.
+fn told(conn: &Connection, id: i64) -> rusqlite::Result<Word> {
+    let word = theseus_ledger::told_word(conn, WordId(id));
+    word.ok()
+        .flatten()
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)
 }
 
 /// Nothing more comes of a message: it was answered, and nothing in the answer waits for a pick.
@@ -471,7 +508,8 @@ impl Tui {
         };
         match t.status {
             TaskStatus::Proposed => {
-                let offer = self.snap.talk.open_offers().find(|o| o.task == task);
+                // offered in any talk
+                let offer = self.snap.offered.iter().find(|o| o.task == task);
                 if let Some(o) = offer.filter(|o| o.follows.is_none()) {
                     put(Choice::Start(task), "Start it");
                     if !o.put_off {
@@ -543,7 +581,7 @@ impl Tui {
     }
 
     /// What waits for a pick in the newest answer about `task`.
-    fn offered_here(&self, task: TaskId) -> Vec<(Choice, String)> {
+    pub(crate) fn offered_here(&self, task: TaskId) -> Vec<(Choice, String)> {
         let asked = self.sessions.get(&task).and_then(Session::asked);
         let Some(talk::What::Said { offers, acts, .. }) = asked else {
             return Vec::new();

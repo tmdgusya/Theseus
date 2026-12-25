@@ -18,7 +18,7 @@ use theseus_host::canon::{ALL_WORK, Bundle, Change, Way, diff, diff_text, tally}
 use theseus_host::ledger::{
     self, ActOffer, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger, MessageId,
     ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
-    TaskStatus, held,
+    TaskStatus, WordId, held,
 };
 use theseus_loop::Exit;
 use theseus_pictures::LATER;
@@ -96,7 +96,12 @@ journaled. You may call only the host functions declared below.
   want it, with the whole brief, and name the offer it changes: `replaces: \"task/N\"`, or a list when \
   it takes the place of several. That closes the earlier card, so they cannot start the old one by \
   mistake. Leave `replaces` out when it is other work: the earlier card stays open for them. Work \
-  that has started is not replaced: offer to stop it, and offer the work anew once it is stopped.
+  that has started is not replaced: its crew is told (below), or it is stopped and offered anew.
+- While a crew works, it can be told something: offer `tell` with the task and their words in \
+  `said`, copied from their messages. It hears them after the step it is on, holds to them and \
+  answers them on the page of that work, where they can also type to it themselves. When what they \
+  say changes most of the work, offer to stop it instead, and the work anew. What the notes say was \
+  told to a crew it knows: do not offer it again.
 - A crew's question (a petition) waits on a card in the talk, with its options. Only the sovereign \
   answers it, by a pick. When they talk one over with you, help them decide; you cannot decide it. \
   When their last message gives the answer in words of their own, offer `answer` with those words, but not to a \
@@ -727,11 +732,36 @@ fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure
         (None, None) => "without a report".to_owned(),
     };
     Ok(format!(
-        "{} \"{}\" ended {status}, {said}{}",
+        "{} \"{}\" ended {status}, {said}{}{}",
         task.id,
         task.title,
-        changed(ledger, task.id)?
+        changed(ledger, task.id)?,
+        told_crew(ledger, task.id)?
     ))
+}
+
+/// What the sovereign said to the crew of `task` last, and whether it answered.
+fn told_crew(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
+    const LAST: usize = 3;
+    let told = ledger.told(task).map_err(fail)?;
+    let mut out = String::new();
+    for w in &told[told.len().saturating_sub(LAST)..] {
+        let words = short(&w.word.text, 200);
+        let came = match (w.answered, w.heard.is_empty()) {
+            (true, _) => {
+                let said = ledger.answer_to(w.word.id).map_err(fail)?.said;
+                let said = said.unwrap_or_else(|| "its report".into());
+                format!("it answered: \"{}\"", short(&said, 200))
+            }
+            (_, false) => "it has heard that".into(),
+            (_, true) if w.passed.is_some() => "it ended before it heard that".into(),
+            _ => "it hears that after the step it is on".into(),
+        };
+        out.push_str(&format!(
+            "; the sovereign told its crew: \"{words}\", and {came}"
+        ));
+    }
+    Ok(out)
 }
 
 /// The files `task` changed, as far as is on record; empty when none are.
@@ -861,7 +891,7 @@ pub(crate) fn brief(
         Some(Ref::Proposal(id)) => {
             out.push_str(&change_note(&ledger.proposal(id).map_err(fail)?));
         }
-        Some(Ref::Task(id)) => out.push_str(&work_note(setup, ledger, id)?),
+        Some(Ref::Task(id)) => out.push_str(&work_note(setup, ledger, id, message.word)?),
         _ => {}
     }
     out.push_str(message.text.as_deref().unwrap_or_default());
@@ -891,7 +921,12 @@ fn cut_off(ledger: &Ledger, message: &Talk) -> Result<Option<String>, Failure> {
 }
 
 /// The piece of work they are talking about: how it stands, what was agreed and what its crew said.
-fn work_note(setup: &Setup, ledger: &Ledger, id: TaskId) -> Result<String, Failure> {
+fn work_note(
+    setup: &Setup,
+    ledger: &Ledger,
+    id: TaskId,
+    word: Option<WordId>,
+) -> Result<String, Failure> {
     const LAST: usize = 1200;
     let task = ledger.task(id).map_err(fail)?;
     let mut out = format!(
@@ -928,11 +963,22 @@ fn work_note(setup: &Setup, ledger: &Ledger, id: TaskId) -> Result<String, Failu
         let files = changed(ledger, id)?;
         out.push_str(files.trim_start_matches(';'));
     }
-    if underway {
+    if let Some(word) = word {
+        let heard = ledger.told_word(word).map_err(fail)?;
+        let how = match heard.is_some_and(|w| !w.heard.is_empty()) {
+            true => "had heard it, but ended without a word about it",
+            false => "had ended before it could hear it",
+        };
+        out.push_str(&format!(
+            "\nThey said this to the crew of that work, which {how}. Tell them so in a few words, and \
+             answer it yourself. When they want something changed or done, offer what fits: `again` \
+             for work that did not end well, whose next crew is told this too; else new work with \
+             it in the brief.",
+        ));
+    } else if underway {
         out.push_str(
-            "\nIts crew hears nothing of this and goes on with what was agreed. When they want it \
-             otherwise, say so, and offer what brings it about: to stop it, and the work anew with \
-             what they want in its brief; or further work for when this has ended.",
+            "\nIts crew does not hear this message. When they want something of it, offer `tell` with \
+             their words.",
         );
     }
     out.push_str("]\n");
@@ -1099,7 +1145,8 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
     }
     for t in active {
         let how = going(setup, ledger, t.id, held.contains(&t.id))?;
-        out.push(format!("{} \"{}\" {how}", t.id, t.title));
+        let told = told_crew(ledger, t.id)?;
+        out.push(format!("{} \"{}\" {how}{told}", t.id, t.title));
     }
     let parts = ledger.waiting_parts().map_err(fail)?;
     for t in work(TaskStatus::Proposed)? {

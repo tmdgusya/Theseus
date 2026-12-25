@@ -687,6 +687,8 @@ pub struct Talk {
     pub text: Option<String>,
     /// `Said`: the petition or the proposal talked over.
     pub about: Option<Ref>,
+    /// `Said`: it was said to the crew of the work it is about, and no crew answered.
+    pub word: Option<WordId>,
     /// The Task the other kinds are about.
     pub offer: Option<TaskId>,
     /// `Started`: the standing order it was started under; `None`: the sovereign started it.

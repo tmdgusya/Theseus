@@ -906,6 +906,11 @@ impl Tui {
         let health = self.reader.health.clone();
         let read = self.reader.poll();
         weigh |= read.is_some();
+        if read.as_ref() == Some(&self.snap) && !self.sessions.is_empty() {
+            // what is said in opened work is on its page only
+            self.read_on();
+            self.dirty = true;
+        }
         if let Some(snap) = read
             && snap != self.snap
         {
@@ -1830,7 +1835,8 @@ impl Tui {
             return;
         }
         let words = prompt == Prompt::Say && !command;
-        if words && !self.attached.mentioned(&text) && self.hold(&text) {
+        let holds = prompt.is_open() && !command && !self.attached.mentioned(&text);
+        if holds && self.hold(&text) {
             return;
         }
         let asides = self.console.asides.len();
@@ -1858,7 +1864,9 @@ impl Tui {
             }),
         };
         let sent = reply.is_ok();
-        if !prompt.talks() {
+        // on the page of work the talk is out of sight
+        let unseen = matches!(prompt, Prompt::About(_)) && !sent;
+        if !prompt.talks() || unseen {
             self.notice = match &reply {
                 Ok(said) if said.is_empty() => None,
                 Ok(said) => Some((said.clone(), false)),
@@ -1917,6 +1925,10 @@ impl Tui {
             Prompt::About(task) if !command => {
                 if let Some(s) = self.sessions.get_mut(&task) {
                     s.follow();
+                }
+                if !self.asked_by(task).is_empty() {
+                    let waits = "Sent · its question still waits for your pick";
+                    self.notice = Some((waits.into(), false));
                 }
             }
             Prompt::Say if words => self.still_waits(),

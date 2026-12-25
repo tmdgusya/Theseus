@@ -24,6 +24,8 @@ pub struct Word {
     /// The work they said it to.
     pub task: TaskId,
     pub text: String,
+    /// What of `text` they pasted, the longest piece first.
+    pub pasted: Vec<String>,
     pub at: String,
 }
 
@@ -57,7 +59,7 @@ const LINE: &str = "line (id) AS (
     FROM line JOIN tasks t USING (id)
     WHERE EXISTS (SELECT 1 FROM tries WHERE task_id = t.id) OR t.parent IS NOT NULL)";
 
-const COLUMNS: &str = "w.id, w.task_id, w.text, w.at";
+const COLUMNS: &str = "w.id, w.task_id, w.text, w.at, w.pasted";
 
 fn word_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Word> {
     Ok(Word {
@@ -65,6 +67,9 @@ fn word_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Word> {
         task: TaskId(r.get(1)?),
         text: r.get(2)?,
         at: r.get(3)?,
+        pasted: r
+            .get::<_, String>(4)
+            .map(|p| serde_json::from_str(&p).unwrap_or_default())?,
     })
 }
 
@@ -236,8 +241,9 @@ fn hear(
 }
 
 impl Ledger {
-    /// Words.tla `Say`: the sovereign says `text` to `task`. An error says why no crew will hear it.
-    pub fn say_to(&self, task: TaskId, text: &str) -> Result<WordId> {
+    /// Words.tla `Say`: the sovereign says `text` to `task`, `pasted` being the pieces of it that
+    /// they pasted. An error says why no crew will hear it.
+    pub fn say_to(&self, task: TaskId, text: &str, pasted: &[String]) -> Result<WordId> {
         let text = text.trim();
         let no = |why: String| Err(Error::Invalid(why));
         if text.is_empty() {
@@ -268,13 +274,21 @@ impl Ledger {
                 t.title
             ));
         }
+        let mut pasted: Vec<&str> = pasted.iter().map(|p| p.trim()).collect();
+        pasted.retain(|p| !p.is_empty() && text.contains(p));
+        pasted.sort_by_key(|p| std::cmp::Reverse(p.len()));
         tx.execute(
-            "INSERT INTO words (task_id, text) VALUES (?1, ?2)",
-            params![task.0, text],
+            "INSERT INTO words (task_id, text, pasted) VALUES (?1, ?2, ?3)",
+            params![task.0, text, serde_json::to_string(&pasted)?],
         )?;
         let id = WordId(tx.last_insert_rowid());
         tx.commit()?;
         Ok(id)
+    }
+
+    /// [`takes_words`].
+    pub fn takes_words(&self, task: TaskId) -> Result<bool> {
+        takes_words(&self.conn, task)
     }
 
     /// [`words_to`].

@@ -881,6 +881,7 @@ impl Tui {
                 What::Said {
                     text,
                     about,
+                    passed,
                     reply,
                     offers,
                     acts,
@@ -896,7 +897,13 @@ impl Tui {
                             Ref::Task(_) => "work",
                             _ => "question",
                         };
-                        let text = format!("about the {what}: {}", md::flat(words));
+                        let text = match passed {
+                            true => format!(
+                                "to the crew of “{}”, which ended before it answered",
+                                md::flat(words)
+                            ),
+                            false => format!("about the {what}: {}", md::flat(words)),
+                        };
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
                     }
                     for line in earlier {
@@ -1356,7 +1363,8 @@ impl Tui {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
             Prompt::About(task) => {
                 let title = self.snap.task(task).map_or("", |t| t.title.as_str());
-                (format!(" About “{title}” "), s.bold)
+                let room = usize::from(area.width).saturating_sub(4);
+                (self.crew_title(task, &md::flat(title), room), s.bold)
             }
             Prompt::Discuss(p) => (format!(" Talk it over: {} ", asked(p)), s.bold),
             Prompt::Answer(p) => (format!(" ⚑ Your answer to: {} ", asked(p)), s.red),

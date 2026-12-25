@@ -109,6 +109,10 @@ impl Context {
                 (!some).then(|| "no task is ready for a crew".into())
             }
             Said::Parts(parts) => self.parts_moot(parts),
+            Said::Tell(task, _) => {
+                let takes = self.ledger().ok()?.takes_words(*task).ok()?;
+                (!takes).then(|| "nobody works on it any more".into())
+            }
             Said::Decide(task, true) => {
                 let status = self.ledger().ok()?.task(*task).ok()?.status;
                 match status {

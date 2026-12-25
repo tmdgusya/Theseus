@@ -191,7 +191,8 @@ pub trait Bridge {
     fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
         Err("nothing can be talked over here".into())
     }
-    /// The sovereign talks about a piece of work. Theseus answers; the crew is not told.
+    /// The sovereign says something to a piece of work: to its crew while one can hear it
+    /// ([`theseus_ledger::takes_words`]), else to Theseus, who answers.
     fn discuss_work(&mut self, _work: TaskId, _text: &str) -> Reply {
         Err("nothing answers here".into())
     }

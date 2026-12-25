@@ -812,7 +812,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         }
         Command::Tell { task, words } => {
             let ledger = Ledger::open(&cli.db)?;
-            let word = ledger.say_to(task_id(&task)?, &words)?;
+            let word = ledger.say_to(task_id(&task)?, &words, &[])?;
             say!("said ({word}); its crew hears it after the step it is on: theseus why {word}");
             Ok(ExitCode::SUCCESS)
         }

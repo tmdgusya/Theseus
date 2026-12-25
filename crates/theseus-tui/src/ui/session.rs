@@ -4,7 +4,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use theseus_ledger::TaskId;
+use theseus_ledger::{TaskId, Told as Word};
 
 use super::chat::{Said, bare, lead_to};
 use super::question::rows_of;
@@ -158,6 +158,7 @@ impl Tui {
             let moves = match &session.entries[i].what {
                 What::Words(text) => text.contains("!["),
                 What::Asked(said) => still_answers(said),
+                What::Told(word, _) => word.heard.is_empty(),
                 _ => false,
             };
             if session.entries[i].rows.is_none() || moves {
@@ -298,6 +299,16 @@ impl Tui {
                     (self.snap.task(session.task)).is_some_and(|t| t.status == TaskStatus::Active);
                 self.asked_here(out, said, e.place.2, crew, w, s);
             }
+            What::Told(word, to) => {
+                out.push(bare(s));
+                let you = match to {
+                    Some(title) => format!("You, to all of “{title}”: "),
+                    None => "You: ".to_owned(),
+                };
+                let text = format!("{you}{}", word.word.text);
+                self.block(out, span("●", s.base), &text, s.bold, w, s);
+                self.block(out, thread(), &self.word_stands(session, word), s.dim, w, s);
+            }
             What::Turned(text) => {
                 out.push(bare(s));
                 self.block(out, thread(), text, s.dim, w, s);
@@ -353,6 +364,66 @@ impl Tui {
         }
     }
 
+    /// How far a word to the crew came.
+    fn word_stands(&self, session: &Session, word: &Word) -> String {
+        let task = session.task;
+        let own = word.heard.iter().find(|h| h.task == task);
+        if let Some(h) = own.or(word.heard.first()) {
+            let title = self.snap.task(h.task).map_or("", |t| t.title.as_str());
+            let by = match h.task == task {
+                true => "heard".to_owned(),
+                false => format!("heard by “{title}”"),
+            };
+            let when = match h.briefed {
+                true => "when it began".to_owned(),
+                false => format!("at step {}", h.step),
+            };
+            let end = match word.passed {
+                Some(_) => " · it ended without an answer, so Theseus answers",
+                None => "",
+            };
+            return format!("{by} {when}{end}");
+        }
+        if word.passed.is_some() || !session.takes {
+            let ended = match self.snap.stopped(task) {
+                true => "you had stopped it",
+                false => "it had finished",
+            };
+            let next = match word.passed {
+                Some(_) => ". Theseus answers",
+                None => "",
+            };
+            return format!("not heard: {ended}{next}");
+        }
+        format!("sent · {}", self.hears_when(task))
+    }
+
+    /// When the crew of `task` hears what is said to it now.
+    fn hears_when(&self, task: TaskId) -> &'static str {
+        match self.stands(task) {
+            Standing::Asks => "it hears this once you have answered its question",
+            Standing::Parts => "its parts hear this, each after the step it is on",
+            Standing::Left | Standing::Starting => "it hears this when it goes on",
+            Standing::Works | Standing::Stopping => "it hears this after the step it is on",
+        }
+    }
+
+    /// Whom the box of opened work talks to, in `w` columns.
+    pub(super) fn crew_title(&self, task: TaskId, title: &str, w: usize) -> String {
+        const LEAST: usize = 12;
+        let (to, end) = match self.sessions.get(&task).is_some_and(|x| x.takes) {
+            true => ("To the crew of", format!("· {} ", self.hears_when(task))),
+            false => ("To Theseus, about", String::new()),
+        };
+        let room = w.saturating_sub(width(to) + 5);
+        let end = match room >= width(&end) + LEAST.min(width(title)) {
+            true => end,
+            false => String::new(),
+        };
+        let title = fit(title, room.saturating_sub(width(&end)));
+        format!(" {to} “{title}” {end}")
+    }
+
     /// What was said about the work, what Theseus answered and what it offers. The buttons stand at
     /// the foot of the page. `crew`: somebody is at work who does not hear it.
     fn asked_here(
@@ -366,6 +437,7 @@ impl Tui {
     ) {
         let talk::What::Said {
             text,
+            passed,
             reply,
             offers,
             acts,
@@ -376,10 +448,16 @@ impl Tui {
         };
         let thread = || span("│", s.dim);
         out.push(bare(s));
-        let text = format!("You: {text}");
-        self.block(out, span("●", s.base), &text, s.bold, w, s);
+        if *passed {
+            // the words stand further up, where they were said to the crew
+            let line = format!("Theseus, to “{}”", md::flat(text));
+            out.push(Said::new(thread(), span(fit(&line, w), s.dim)));
+        } else {
+            let text = format!("You: {text}");
+            self.block(out, span("●", s.base), &text, s.bold, w, s);
+        }
         if crew {
-            let note = "Theseus answers. The work goes on as it was agreed";
+            let note = "Theseus answers. Its crew does not hear this";
             out.push(Said::new(thread(), span(fit(note, w), s.dim)));
         }
         let (told, now) = match reply {
