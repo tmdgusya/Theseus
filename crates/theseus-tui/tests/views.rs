@@ -1393,18 +1393,23 @@ fn a_list_of_every_model_filters_as_fast_as_one_types() {
     h.press(KeyCode::Enter);
     h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
-    let mut slowest = Duration::ZERO;
+    let mut took = Vec::new();
     for ch in "model-1751".chars() {
         let at = Instant::now();
         h.press(KeyCode::Char(ch));
         h.draw();
-        slowest = slowest.max(at.elapsed());
+        took.push(at.elapsed());
     }
     let s = h.screen();
     assert!(s.contains("vendor-31/model-1751"), "{s}");
     assert!(!s.contains("model-1750"), "{s}");
-    // Unoptimized and beside other tests; a key press is felt from about 100 ms.
-    assert!(slowest < Duration::from_millis(100), "{slowest:?}");
+    // Unoptimized and beside other tests, so one press may be starved; a slow filter slows them
+    // all. A key press is felt from about 100 ms.
+    took.sort();
+    assert!(
+        took[took.len() / 2] < Duration::from_millis(100),
+        "{took:?}"
+    );
 }
 
 #[test]

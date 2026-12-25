@@ -75,25 +75,31 @@ impl fmt::Debug for Hidden {
 
 /// What is typed to narrow a list: a row stays if each word is somewhere in its id or its name,
 /// whatever the case.
-pub struct Filter(Vec<String>);
+pub struct Filter {
+    words: Vec<String>,
+    /// The words side by side, as an id and as a name would have them.
+    runs: [String; 2],
+}
 
 impl Filter {
     pub fn new(typed: &str) -> Filter {
         let typed = typed.to_lowercase();
-        Filter(typed.split_whitespace().map(str::to_owned).collect())
+        let words: Vec<String> = typed.split_whitespace().map(str::to_owned).collect();
+        Filter {
+            runs: [words.join("-"), words.join(" ")],
+            words,
+        }
     }
 
     /// `text` is a row's [`Provider::searched`] or [`Model::searched`].
     pub fn keeps(&self, text: &str) -> bool {
-        self.0.iter().all(|word| text.contains(word.as_str()))
+        self.words.iter().all(|word| text.contains(word.as_str()))
     }
 
     /// Whether the words stand in `text` side by side, as typed: "opus 5" is in `claude-opus-5-5`,
     /// and only scattered over `claude-opus-4-5`. Such rows belong first.
     pub fn exact(&self, text: &str) -> bool {
-        ["-", " "]
-            .iter()
-            .any(|gap| text.contains(&self.0.join(gap)))
+        self.runs.iter().any(|run| text.contains(run.as_str()))
     }
 }
 
