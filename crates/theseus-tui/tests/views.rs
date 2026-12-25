@@ -68,6 +68,7 @@ struct Recorder {
     /// Why every message is refused.
     refuses: Rc<RefCell<Option<String>>>,
     no_crew: Rc<RefCell<BTreeMap<TaskId, String>>>,
+    dreaming: Rc<Cell<Option<bool>>>,
 }
 
 impl Bridge for Recorder {
@@ -83,6 +84,9 @@ impl Bridge for Recorder {
     }
     fn refused(&self) -> BTreeMap<TaskId, String> {
         self.no_crew.borrow().clone()
+    }
+    fn dreaming(&self) -> Option<bool> {
+        self.dreaming.get()
     }
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         self.sent
@@ -2365,6 +2369,31 @@ fn started_work_without_a_crew_says_why_and_blames_no_closing() {
     let s = h.screen();
     assert!(s.contains("nobody works on it now"), "{s}");
     assert!(!s.contains("Theseus closed"), "{s}");
+}
+
+#[test]
+fn a_dream_that_gave_way_is_not_shown_as_working() {
+    let mut h = at_ease(120, 50);
+    // past the first screen, which has no header
+    let talk = Talk::new(&h);
+    talk.say("Good night");
+    let dream = NewExecution {
+        origin: Origin::Dream,
+        ..script()
+    };
+    talk.l.create_execution(&dream).unwrap();
+    // somebody keeps the ship
+    let keeper = std::fs::File::create(format!("{}.keeper", h.fx.ledger.display())).unwrap();
+    keeper.lock().unwrap();
+    for (knows, shown) in [(None, true), (Some(true), true), (Some(false), false)] {
+        h.sent.dreaming.set(knows);
+        h.tui.refresh();
+        for view in [View::Chat, View::Deck] {
+            h.go(view);
+            let s = h.screen();
+            assert_eq!(s.contains("1 working"), shown, "{knows:?}\n{s}");
+        }
+    }
 }
 
 #[test]

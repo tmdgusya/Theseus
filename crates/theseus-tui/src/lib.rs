@@ -193,6 +193,11 @@ pub trait Bridge {
     fn refused(&self) -> BTreeMap<TaskId, String> {
         BTreeMap::new()
     }
+    /// Whether Theseus dreams right now: in the ledger a dream that gave way looks the same.
+    /// `None`: this engine does not know.
+    fn dreaming(&self) -> Option<bool> {
+        None
+    }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.
     fn at_sea(&self) -> usize {

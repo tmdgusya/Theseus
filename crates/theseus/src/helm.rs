@@ -1376,6 +1376,13 @@ impl Bridge for Helm {
         lock(&self.ctx.refused).clone()
     }
 
+    fn dreaming(&self) -> Option<bool> {
+        let Some((_, Keeping::Here(kept))) = &self.keeper else {
+            return None;
+        };
+        Some(kept.handle.clock().vars.mode == theseus_dream::spec::Mode::Dreaming)
+    }
+
     fn at_sea(&self) -> usize {
         self.ctx.aboard.load(Ordering::SeqCst)
     }
@@ -3046,6 +3053,7 @@ mod tests {
         // What the keeper goes without, `/dream` says, not the first screen: this World's
         // repository has no exam set.
         assert!(helm.news().is_empty());
+        assert_eq!(helm.dreaming(), Some(false));
         let status = helm.submit("/dream").unwrap();
         assert!(
             status.contains("\nNote: no change to my own program is tried: no exam set"),
@@ -3080,6 +3088,7 @@ mod tests {
         let mut visitor = self::helm(d, None, Mode::Pilot)
             .keep(ship.clone(), Some(Keeping::Elsewhere("theseus tui".into())));
         assert!(visitor.news().is_empty());
+        assert_eq!(visitor.dreaming(), None);
         assert_eq!(
             visitor.submit("/dream off").unwrap(),
             "I passed it on to theseus tui, which looks after this."
