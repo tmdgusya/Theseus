@@ -27,15 +27,18 @@
 mod acts;
 mod app;
 pub mod art;
+mod ask;
 mod connect;
 mod entry;
 mod fonts;
 mod genesis;
 mod git;
 mod globe;
+mod keys;
 mod mode;
 mod model;
 mod opener;
+mod pictures;
 mod proposals;
 mod questions;
 mod reader;
@@ -193,6 +196,11 @@ pub trait Bridge {
     fn refused(&self) -> BTreeMap<TaskId, String> {
         BTreeMap::new()
     }
+    /// Whether Theseus dreams right now: in the ledger a dream that gave way looks the same.
+    /// `None`: this engine does not know.
+    fn dreaming(&self) -> Option<bool> {
+        None
+    }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.
     fn at_sea(&self) -> usize {
@@ -290,17 +298,33 @@ impl TuiOptions {
 pub fn run(opts: TuiOptions) -> io::Result<()> {
     let mut tui = Tui::new(opts)?;
     let mut terminal = ratatui::try_init()?;
+    // asked before any key is read: the terminal answers where keys come from
+    let mut typed = Vec::new();
+    if let Some(mut asked) = ask::Asked::new() {
+        // most answer at once; where none comes, there is something to look at meanwhile
+        if !asked.listen(Duration::from_millis(150)) {
+            tui.refresh_if_due();
+            terminal.draw(|f| tui.render(f))?;
+            asked.listen(Duration::from_secs(2));
+        }
+        let (picker, early) = asked.end();
+        typed = early;
+        if let Some(picker) = picker {
+            tui.draw_with(picker);
+        }
+    }
     execute!(io::stdout(), EnableBracketedPaste)?;
+    let mut keys = keys::Keys::after(&typed);
     let result = (|| -> io::Result<()> {
         loop {
             tui.refresh_if_due();
             if tui.needs_draw() {
                 terminal.draw(|f| tui.render(f))?;
             }
-            if !event::poll(tui.wait())? {
+            let Some(event) = keys.next(tui.wait())? else {
                 continue;
-            }
-            match event::read()? {
+            };
+            match event {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     if !tui.key(k) {
                         return Ok(());

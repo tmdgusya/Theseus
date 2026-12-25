@@ -3,15 +3,25 @@
 //! the opening screen it comes from the ship. The thread is red there, where the first message
 //! is what to do next, and dim once the talk is under way.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU16;
 use std::rc::Rc;
 use std::time::Instant;
 
+use ratatui::buffer::CellDiffOption;
+use ratatui::widgets::Widget;
+use ratatui_image::Image;
+use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
+
+use super::md::{self, Link};
 use super::*;
 use theseus_ledger::{Mode, TaskId, TaskStatus};
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
 use crate::mode;
+use crate::pictures::Shown;
 use crate::sea::Standing;
 use crate::talk::{Offer, Reply, What};
 
@@ -128,12 +138,18 @@ pub(super) struct Said {
     picked: bool,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
+    /// The picture it is a row of, which of them it is, and the column the picture begins at.
+    picture: Option<(Rc<SlicedProtocol>, u16, u16)>,
 }
 
 enum Words {
     Line(Line<'static>),
     /// The row at this place of a long text, which is copied only once it is drawn.
     Of(Rc<Vec<String>>, usize, Style),
+    /// The same of a text laid out as Markdown.
+    Md(Rc<Vec<md::Row>>, usize),
+    /// A line that leads somewhere.
+    Link(Line<'static>, Link),
 }
 
 impl Said {
@@ -147,6 +163,7 @@ impl Said {
             line,
             picked: false,
             begins: false,
+            picture: None,
         }
     }
 
@@ -154,6 +171,22 @@ impl Said {
         match &self.line {
             Words::Line(line) => line.clone(),
             Words::Of(rows, i, style) => Line::from(span(rows[*i].clone(), *style)),
+            Words::Md(rows, i) => match &rows[*i] {
+                md::Row::Text(line, _) => line.clone(),
+                md::Row::Picture { .. } => Line::default(),
+            },
+            Words::Link(line, _) => line.clone(),
+        }
+    }
+
+    fn links(&self) -> &[Link] {
+        match &self.line {
+            Words::Md(rows, i) => match &rows[*i] {
+                md::Row::Text(_, links) => links,
+                md::Row::Picture { .. } => &[],
+            },
+            Words::Link(_, link) => std::slice::from_ref(link),
+            _ => &[],
         }
     }
 
@@ -167,35 +200,85 @@ impl Said {
     }
 }
 
-/// From this many bytes on, the rows of a text are kept from one frame to the next.
+/// From this many bytes on, the rows of a plain text are kept from one frame to the next. Those of
+/// Markdown always are: it takes longer.
 const LONG: usize = 4096;
 
-/// The rows of the long texts of the last frame, so that a key does not wrap them all again.
+/// The rows of the texts of the last frame, so that a key does not lay them all out again. They
+/// are found by a hash of their ends, so that a long text is not read through to look for it.
 #[derive(Default)]
-pub(crate) struct Wrapped(Vec<Kept>);
+pub(crate) struct Wrapped(HashMap<u64, Vec<Kept>>);
 
 struct Kept {
     text: String,
     w: usize,
-    rows: Rc<Vec<String>>,
+    rows: Rows,
     /// Asked for since [`Wrapped::sweep`].
     used: bool,
 }
 
+enum Rows {
+    Plain(Rc<Vec<String>>),
+    /// With all the styles it was drawn in, so that another palette or colour depth is another.
+    Md([Style; 3], Rc<Vec<md::Row>>),
+}
+
 impl Wrapped {
+    /// What is kept of `text` in this width.
+    fn kept(&mut self, text: &str, w: usize) -> (&mut Vec<Kept>, impl Fn(&Kept) -> bool) {
+        const END: usize = 64;
+        let bytes = text.as_bytes();
+        let mut hash = DefaultHasher::new();
+        let ends = (
+            &bytes[..bytes.len().min(END)],
+            &bytes[bytes.len().saturating_sub(END)..],
+        );
+        (bytes.len(), ends, w).hash(&mut hash);
+        let same = move |k: &Kept| k.w == w && k.text == text;
+        (self.0.entry(hash.finish()).or_default(), same)
+    }
+
     fn rows(&mut self, text: &str, w: usize) -> Rc<Vec<String>> {
         if text.len() < LONG {
             return Rc::new(wrap(text, w));
         }
-        if let Some(k) = self.0.iter_mut().find(|k| k.w == w && k.text == text) {
-            k.used = true;
-            return k.rows.clone();
+        let (kept, same) = self.kept(text, w);
+        for k in kept.iter_mut() {
+            if let Rows::Plain(rows) = &k.rows
+                && same(k)
+            {
+                k.used = true;
+                return rows.clone();
+            }
         }
         let rows = Rc::new(wrap(text, w));
-        self.0.push(Kept {
+        kept.push(Kept {
             text: text.to_owned(),
             w,
-            rows: rows.clone(),
+            rows: Rows::Plain(rows.clone()),
+            used: true,
+        });
+        rows
+    }
+
+    /// `text` laid out as Markdown, plain words in `base`.
+    fn md(&mut self, text: &str, base: Style, w: usize, s: Sty) -> Rc<Vec<md::Row>> {
+        let look = [base, s.dim, Style::new().bg(s.surface)];
+        let (kept, same) = self.kept(text, w);
+        for k in kept.iter_mut() {
+            if let Rows::Md(drawn, rows) = &k.rows
+                && *drawn == look
+                && same(k)
+            {
+                k.used = true;
+                return rows.clone();
+            }
+        }
+        let rows = Rc::new(md::rows(text, base, w, s));
+        kept.push(Kept {
+            text: text.to_owned(),
+            w,
+            rows: Rows::Md(look, rows.clone()),
             used: true,
         });
         rows
@@ -203,7 +286,33 @@ impl Wrapped {
 
     /// Lets go of what the last frame did not show.
     fn sweep(&mut self) {
-        self.0.retain_mut(|k| std::mem::take(&mut k.used));
+        self.0.retain(|_, kept| {
+            kept.retain_mut(|k| std::mem::take(&mut k.used));
+            !kept.is_empty()
+        });
+    }
+}
+
+/// The columns the names of `list` take, with the room around them.
+fn name_columns(list: &[(&str, &str)]) -> usize {
+    list.iter().map(|(n, _)| width(n)).max().unwrap_or(0) + 4
+}
+
+/// Lets the terminal open what the `cols` cells from `(x, y)` lead to. Each cell carries the
+/// whole address, because only the cells that change are sent.
+fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
+    let mut at = x;
+    while at < (x + cols).min(buf.area.right()) {
+        let Some(cell) = buf.cell_mut((at, y)) else {
+            return;
+        };
+        let w = (width(cell.symbol()) as u16).max(1);
+        let symbol = format!("\x1b]8;;{to}\x1b\\{}\x1b]8;;\x1b\\", cell.symbol());
+        cell.set_symbol(&symbol);
+        if let Some(w) = NonZeroU16::new(w) {
+            cell.set_diff_option(CellDiffOption::ForcedWidth(w));
+        }
+        at += w;
     }
 }
 
@@ -228,6 +337,90 @@ impl Tui {
         let row = |i| Said::of(span("│", s.dim), Words::Of(rows.clone(), i, style));
         out.extend((0..rows.len()).map(row));
         out[from].knot = knot;
+    }
+
+    /// What Theseus or its crew wrote, as Markdown, its first row hung on `knot`.
+    pub(super) fn written(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        text: &str,
+        base: Style,
+        w: usize,
+        s: Sty,
+    ) {
+        let rows = self.wrapped.borrow_mut().md(text, base, w, s);
+        let from = out.len();
+        for (i, row) in rows.iter().enumerate() {
+            match row {
+                md::Row::Text(..) => {
+                    out.push(Said::of(span("│", s.dim), Words::Md(rows.clone(), i)));
+                }
+                md::Row::Picture { lead, src, alt } => self.picture(out, lead, src, alt, w, s),
+            }
+        }
+        if let Some(first) = out.get_mut(from) {
+            first.knot = knot;
+        }
+    }
+
+    /// A picture and, under it, what it shows; or why it is not there.
+    fn picture(
+        &self,
+        out: &mut Vec<Said>,
+        lead: &[Span<'static>],
+        src: &str,
+        alt: &str,
+        w: usize,
+        s: Sty,
+    ) {
+        let used: usize = lead.iter().map(|l| width(&l.content)).sum();
+        let room = w.saturating_sub(used);
+        let mut lead = lead.to_vec();
+        // a list's mark stands beside the first row only
+        let mut hang = |line: Line<'static>| {
+            let mut spans = lead.clone();
+            spans.extend(line.spans);
+            for l in &mut lead {
+                if l.content != "┆ " {
+                    l.content = " ".repeat(width(&l.content)).into();
+                }
+            }
+            Said::new(span("│", s.dim), spans)
+        };
+        let web = src.contains("://") && !src.starts_with("file://");
+        let shown = match web {
+            true => Shown::Not("on the web".into()),
+            false => {
+                let file = md::file(src);
+                self.pictures.show(&file, room as u16, self.look())
+            }
+        };
+        match shown {
+            Shown::Not(why) => {
+                let text = format!("{} · {why}", md::named(alt, src));
+                let mut said = hang(span(fit(&text, room), s.dim).into());
+                if let Some(to) = md::address(src) {
+                    let cols = width(&text).min(room) as u16;
+                    said.line = Words::Link(said.line(), (used as u16, cols, to));
+                }
+                out.push(said);
+                return;
+            }
+            Shown::Waiting(rows) => {
+                out.push(hang(span("drawing…", s.dim).into()));
+                out.extend((1..rows).map(|_| hang(Line::default())));
+            }
+            Shown::Ink(rows) => out.extend(rows.iter().map(|r| hang(r.clone()))),
+            Shown::Pixels(p) => out.extend((0..p.size().height).map(|i| Said {
+                picture: Some((p.clone(), i, used as u16)),
+                ..hang(Line::default())
+            })),
+        }
+        let alt = theseus_ledger::plain(alt.trim());
+        if !alt.is_empty() {
+            out.push(hang(span(fit(&alt, room), s.dim).into()));
+        }
     }
 
     /// How many rows the box takes, its frame included.
@@ -466,7 +659,16 @@ impl Tui {
                 height: 1,
             };
             put(buf, line, 0, &said.line());
+            for (from, cols, to) in said.links() {
+                lead_to(buf, (line.x + from, y), *cols, to);
+            }
         }
+        // What is written over a picture would stay on it, so it ends above the list of commands
+        // and above the count of rows below.
+        let list = self.command_rows(usize::from(col.width)).len();
+        let over = list.max(usize::from(at < last));
+        let free = shown.saturating_sub(over);
+        self.draw_pictures(buf, &rows[at..at + free], (col.x + 3, first));
         if at < last {
             // it has a row of its own, so that no line is cut in half
             let (x, w) = (col.x + 1, usize::from(col.width) - 1);
@@ -489,6 +691,45 @@ impl Tui {
             shown > 0,
             s,
         )
+    }
+
+    /// Draws the pictures among `rows`, the first of which is at `(x, y)`: of each, the part
+    /// that is in sight.
+    fn draw_pictures(&self, buf: &mut Buffer, rows: &[Said], (x, y): (u16, u16)) {
+        let mut i = 0;
+        while i < rows.len() {
+            let Some((picture, skip, from)) = &rows[i].picture else {
+                i += 1;
+                continue;
+            };
+            let left = usize::from(picture.size().height - skip);
+            let n = left.min(rows.len() - i) as u16;
+            let area = Rect {
+                x: x + from,
+                y: y + i as u16,
+                width: picture.size().width,
+                height: n,
+            };
+            match picture.as_ref() {
+                // one picture for each row
+                SlicedProtocol::Sliced(slices) => {
+                    let rows = slices.iter().skip(usize::from(*skip)).take(usize::from(n));
+                    for (dy, slice) in (0..).zip(rows) {
+                        let row = Rect {
+                            y: area.y + dy,
+                            height: 1,
+                            ..area
+                        };
+                        Image::new(slice).render(row, buf);
+                    }
+                }
+                whole => {
+                    let up = SignedPosition::from((0, -(*skip as i16)));
+                    SlicedImage::new(whole, up).render(area, buf);
+                }
+            }
+            i += usize::from(n);
+        }
     }
 
     /// The opening scene, moved up by how far the ship is gone.
@@ -571,7 +812,7 @@ impl Tui {
                             Ref::Proposal(_) => "change",
                             _ => "question",
                         };
-                        let text = format!("about the {what}: {words}");
+                        let text = format!("about the {what}: {}", md::flat(words));
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
                     }
                     out.push(bare(s));
@@ -582,7 +823,7 @@ impl Tui {
                             stopped,
                         } => {
                             if !text.is_empty() {
-                                self.block(&mut out, span("│", s.dim), text, s.base, w, s);
+                                self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                                 out.push(bare(s));
                             }
                             if text.is_empty()
@@ -625,7 +866,7 @@ impl Tui {
                                 _ => heard,
                             };
                             if !text.is_empty() {
-                                self.block(&mut out, span("│", s.dim), text, s.base, w, s);
+                                self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                             }
                             let doing = if self.hushed {
                                 "stopping…"
@@ -641,7 +882,7 @@ impl Tui {
                             out.push(bare(s));
                         }
                         Reply::Open(text) => {
-                            self.block(&mut out, span("│", s.dim), text, s.base, w, s);
+                            self.written(&mut out, span("│", s.dim), text, s.base, w, s);
                             let line = if self.elsewhere {
                                 ELSEWHERE
                             } else {
@@ -710,7 +951,7 @@ impl Tui {
                     };
                     self.block(&mut out, knot, &head, style.patch(s.bold), w, s);
                     if let Some(report) = report {
-                        self.block(&mut out, span("│", s.dim), report, s.base, w, s);
+                        self.written(&mut out, span("│", s.dim), report, s.base, w, s);
                     }
                     if *stopped {
                         let line = "you stopped it; what it did until then stays";
@@ -832,7 +1073,7 @@ impl Tui {
                     Standing::Parts => {
                         // its end is told only with theirs, so what it said shows here
                         if let Some(said) = &o.said {
-                            self.block(out, span("│", s.dim), said, s.base, w, s);
+                            self.written(out, span("│", s.dim), said, s.base, w, s);
                         }
                         self.parts(o.task)
                     }
@@ -941,7 +1182,7 @@ impl Tui {
         let c = &self.console;
         let asked = |p| {
             let question = self.snap.petition(p).map_or("", |p| p.question.as_str());
-            question.split_whitespace().collect::<Vec<_>>().join(" ")
+            md::flat(question)
         };
         let (title, frame) = match c.prompt {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
@@ -1088,23 +1329,14 @@ impl Tui {
         }
     }
 
-    /// The commands that match what is typed, on top of the box. What lies behind their rows is
-    /// blanked, so that nothing sticks out beside them. When there is no room for all, the last
-    /// row says how many more there are.
-    fn command_list(&self, buf: &mut Buffer, below: Rect, s: Sty) {
+    /// The commands that match what is typed, as rows of `w` columns: which of them it is, its
+    /// name and what it does. The one under the cursor says that in full.
+    fn command_rows(&self, w: usize) -> Vec<(usize, &str, String)> {
         let list = self.commands();
-        let room = usize::from(below.y - buf.area.y);
-        if list.is_empty() || room == 0 {
-            return;
-        }
-        let at = self.command.min(list.len() - 1);
-        let names = list.iter().map(|(n, _)| width(n)).max().unwrap_or(0) + 4;
-        let w = usize::from(below.width);
-        let bg = self.ink().surface;
-        // the row of the cursor says what it does in full
-        let mut rows: Vec<(usize, &str, String)> = Vec::new();
-        for (i, (name, what)) in list.iter().enumerate() {
-            let max = w.saturating_sub(names + 1);
+        let at = self.command.min(list.len().saturating_sub(1));
+        let max = w.saturating_sub(name_columns(&list) + 1);
+        let mut rows = Vec::new();
+        for (i, (name, what)) in list.into_iter().enumerate() {
             let parts = if i == at {
                 wrap(what, max)
             } else {
@@ -1114,6 +1346,23 @@ impl Tui {
                 rows.push((i, if k == 0 { name } else { "" }, part));
             }
         }
+        rows
+    }
+
+    /// The list of those commands, on top of the box. What lies behind their rows is blanked, so
+    /// that nothing sticks out beside them. When there is no room for all, the last row says how
+    /// many more there are.
+    fn command_list(&self, buf: &mut Buffer, below: Rect, s: Sty) {
+        let list = self.commands();
+        let room = usize::from(below.y - buf.area.y);
+        if list.is_empty() || room == 0 {
+            return;
+        }
+        let at = self.command.min(list.len() - 1);
+        let names = name_columns(&list);
+        let w = usize::from(below.width);
+        let bg = self.ink().surface;
+        let rows = self.command_rows(w);
         let cut = rows.len() > room && room > 1;
         let h = rows.len().min(if cut { room - 1 } else { room });
         let end = rows.iter().rposition(|r| r.0 == at).unwrap_or(0) + 1;
@@ -1219,8 +1468,12 @@ mod tests {
         kept.sweep();
         kept.rows(&text, 40);
         kept.sweep();
-        assert_eq!(kept.0.len(), 1, "the width before is let go");
+        assert_eq!(
+            kept.0.values().map(Vec::len).sum::<usize>(),
+            1,
+            "the width before is let go"
+        );
         kept.rows("Short", 40);
-        assert_eq!(kept.0.len(), 1);
+        assert_eq!(kept.0.values().map(Vec::len).sum::<usize>(), 1);
     }
 }

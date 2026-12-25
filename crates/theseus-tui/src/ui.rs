@@ -4,13 +4,14 @@
 //! and a settled concept carries no mark. The box is the brightest thing on every screen, so the
 //! row under the cursor is only raised and bold; reverse video is for what is as small as a word:
 //! the button, the command or the citation Enter acts on. What is chosen but not under the
-//! cursor sits on the surface colour.
+//! cursor sits on the surface colour, bold; code lies on it too, plain.
 
 mod acts;
 pub(crate) mod chat;
+mod code;
 mod first_goal;
 mod fonts;
-mod markdown;
+mod md;
 mod models;
 mod proposals;
 mod question;
@@ -56,6 +57,7 @@ struct Sty {
     /// The header flag while a petition is new.
     flash: Style,
     thread: Color,
+    surface: Color,
 }
 
 impl Sty {
@@ -78,6 +80,7 @@ impl Sty {
                 .bg(ink.thread)
                 .add_modifier(Modifier::BOLD),
             thread: ink.thread,
+            surface: ink.surface,
         }
     }
 }
@@ -795,12 +798,7 @@ impl Tui {
         out.push((Line::from(span(c.id.to_string(), s.dim)), false));
         if let Some(d) = &c.description {
             out.push((Line::default(), false));
-            out.extend(plain(
-                wrap(d, w)
-                    .into_iter()
-                    .map(|l| Line::from(span(l, s.base)))
-                    .collect(),
-            ));
+            out.extend(plain(md::lines(d, s.base, w, s)));
         }
         let standing = sheet::standing(c, w, s);
         if !standing.is_empty() {
@@ -984,7 +982,7 @@ impl Tui {
         ];
         if let Some(d) = &c.description {
             out.push(Line::default());
-            out.extend(wrap(d, w).into_iter().map(|l| Line::from(span(l, s.base))));
+            out.extend(md::lines(d, s.base, w, s));
         }
         let standing = sheet::standing(c, w, s);
         if !standing.is_empty() {
@@ -1118,7 +1116,7 @@ impl Tui {
             let gutter = self
                 .mark(Fresh::Petition(p.id))
                 .map_or_else(|| " ".to_owned(), String::from);
-            let mut question = wrap(&p.question, w.saturating_sub(3));
+            let mut question = md::lines(&p.question, s.base, w.saturating_sub(3), s);
             // on a small screen the choices stay in sight, and the end of a long question gives way
             let room = usize::from(area.height)
                 .saturating_sub(choices.len())
@@ -1126,7 +1124,8 @@ impl Tui {
             if here && question.len() > room {
                 question.truncate(room);
                 if let Some(last) = question.last_mut() {
-                    *last = format!("{} … F1 shows all", fit(last, w.saturating_sub(18)));
+                    let said = fit(&last.to_string(), w.saturating_sub(18));
+                    *last = span(format!("{said} … F1 shows all"), s.base).into();
                 }
             }
             for (k, text) in question.into_iter().enumerate() {
@@ -1135,7 +1134,7 @@ impl Tui {
                 } else {
                     vec![span("   ", s.base)]
                 };
-                line.push(span(text, s.base));
+                line.extend(text.spans);
                 rows.push((Line::from(line), here));
             }
             rows.extend(choices.into_iter().map(|line| (line, false)));
@@ -1334,19 +1333,26 @@ impl Tui {
             }
             let lead_w: usize = lead.iter().map(|sp| width(&sp.content)).sum();
             let room = w.saturating_sub(8);
-            let mut text_lines = wrap(&format!("{}{}", " ".repeat(lead_w), e.text), room);
+            // spaces that are not Markdown's keep the room of what leads the first row
+            let text = format!("{}{}", "\u{a0}".repeat(lead_w), e.text);
+            let mut text_lines = md::lines(&text, text_style, room, s);
             // the forward link to the correction goes on the last line, or on a line of its own
             let link = struck.map(|by| {
                 let ids: Vec<String> = by.iter().map(ToString::to_string).collect();
                 format!("  → correction {}", ids.join(", "))
             });
             if let (Some(link), Some(last)) = (&link, text_lines.last())
-                && width(last) + width(link) > room
+                && last.width() + width(link) > room
             {
-                text_lines.push(String::new());
+                text_lines.push(Line::default());
             }
-            if let Some(first) = text_lines.first_mut() {
-                *first = first.chars().skip(lead_w).collect();
+            if let Some(first) = text_lines.first_mut().and_then(|l| l.spans.first_mut()) {
+                first.content = first
+                    .content
+                    .chars()
+                    .skip(lead_w)
+                    .collect::<String>()
+                    .into();
             }
             let n = text_lines.len();
             for (k, t) in text_lines.into_iter().enumerate() {
@@ -1359,7 +1365,7 @@ impl Tui {
                 if k == 0 {
                     spans.extend(lead.iter().cloned());
                 }
-                spans.push(span(t, text_style));
+                spans.extend(t.spans);
                 if k + 1 == n
                     && let Some(link) = &link
                 {

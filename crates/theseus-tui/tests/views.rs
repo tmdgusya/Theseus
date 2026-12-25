@@ -68,6 +68,7 @@ struct Recorder {
     /// Why every message is refused.
     refuses: Rc<RefCell<Option<String>>>,
     no_crew: Rc<RefCell<BTreeMap<TaskId, String>>>,
+    dreaming: Rc<Cell<Option<bool>>>,
 }
 
 impl Bridge for Recorder {
@@ -83,6 +84,9 @@ impl Bridge for Recorder {
     }
     fn refused(&self) -> BTreeMap<TaskId, String> {
         self.no_crew.borrow().clone()
+    }
+    fn dreaming(&self) -> Option<bool> {
+        self.dreaming.get()
     }
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         self.sent
@@ -2448,6 +2452,31 @@ fn started_work_without_a_crew_says_why_and_blames_no_closing() {
 }
 
 #[test]
+fn a_dream_that_gave_way_is_not_shown_as_working() {
+    let mut h = at_ease(120, 50);
+    // past the first screen, which has no header
+    let talk = Talk::new(&h);
+    talk.say("Good night");
+    let dream = NewExecution {
+        origin: Origin::Dream,
+        ..script()
+    };
+    talk.l.create_execution(&dream).unwrap();
+    // somebody keeps the ship
+    let keeper = std::fs::File::create(format!("{}.keeper", h.fx.ledger.display())).unwrap();
+    keeper.lock().unwrap();
+    for (knows, shown) in [(None, true), (Some(true), true), (Some(false), false)] {
+        h.sent.dreaming.set(knows);
+        h.tui.refresh();
+        for view in [View::Chat, View::Deck] {
+            h.go(view);
+            let s = h.screen();
+            assert_eq!(s.contains("1 working"), shown, "{knows:?}\n{s}");
+        }
+    }
+}
+
+#[test]
 fn work_that_ended_without_a_report_says_so_with_its_last_words() {
     let mut h = at_ease(120, 50);
     let (talk, task, crew) = under_way(&h);
@@ -3520,7 +3549,7 @@ fn a_concept_is_read_whole_and_its_relations_stay_a_key_away() {
     assert_eq!(h.tui.view(), View::World);
     let s = h.screen();
     assert!(s.contains("architecture/tui.md"), "{s}");
-    assert!(s.contains("Status (build) ───"), "{s}");
+    assert!(s.contains("      Status (build)  "), "{s}");
     assert!(s.contains("↓ ") && s.contains("PgUp PgDn scroll"), "{s}");
     let head = s.lines().nth(4).unwrap().to_owned();
     h.press(KeyCode::PageDown);
@@ -3592,7 +3621,7 @@ fn a_goal_shows_how_far_it_is_and_a_malformed_measure_is_text() {
     assert!(s.contains("PgDn read"), "{s}");
     h.press(KeyCode::PageDown);
     let s = h.screen();
-    assert!(s.contains("· step 1") && s.contains("▓▓▓░░░░░░░"), "{s}");
+    assert!(s.contains("– step 1") && s.contains("▓▓▓░░░░░░░"), "{s}");
     h.press(KeyCode::Esc);
     h.submit(&format!("/why {GOAL}"));
     let s = h.screen();
@@ -5152,4 +5181,145 @@ fn a_command_typed_while_a_question_is_talked_over_is_a_command() {
     h.press(KeyCode::Enter);
     assert_eq!(h.tui.view(), View::Deck);
     assert!(!h.screen().contains(over));
+}
+
+/// The buffer as text, without the addresses its cells lead to.
+fn text_without_links(buf: &Buffer) -> String {
+    let mut bare = buf.clone();
+    for c in &mut bare.content {
+        if let Some((_, rest)) = c.symbol().split_once("\x1b\\") {
+            let symbol = rest.split('\x1b').next().unwrap_or_default().to_owned();
+            c.set_symbol(&symbol);
+        }
+    }
+    text(&bare)
+}
+
+#[test]
+fn an_answer_is_drawn_as_markdown_in_the_three_colours() {
+    let mut h = opened(100, 50);
+    let talk = Talk::new(&h);
+    let text = "## Models\n\n`deep` is **an alias**, see [here](https://a.b).\n\n\
+                | a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 1; // y\n```";
+    let run = talk.answer(talk.say("what is `deep`"), text);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let buf = h.draw();
+    let s = text_without_links(&buf);
+    // what was typed stays as it was typed
+    assert!(s.contains("●  what is `deep`"), "{s}");
+    assert!(
+        s.contains("│  deep is an alias, see here (https://a.b)."),
+        "{s}"
+    );
+    assert!(s.contains("a │ b") && s.contains("──┼──"), "{s}");
+    for mark in ["**", "##", "```", "|--"] {
+        assert!(!s.contains(mark), "{mark} is left:\n{s}");
+    }
+    // red stays with what asks for an act
+    let red = Color::Rgb(0xe8, 0x35, 0x2f);
+    for y in cell_of(&buf, "Models").1..=cell_of(&buf, "let x").1 {
+        assert!((0..100).all(|x| buf[(x, y)].fg != red), "red on row {y}");
+    }
+    let linked = |t: &str| buf.content.iter().any(|c| c.symbol().contains(t));
+    assert!(linked("\x1b]8;;https://a.b\x1b\\h\x1b]8;;"));
+}
+
+#[test]
+fn a_picture_is_drawn_in_ink_and_keeps_its_place_while_it_is_read() {
+    let mut h = opened(100, 50);
+    let talk = Talk::new(&h);
+    // a white square: a bitmap of 40×40 pixels, 24 bits, not compressed
+    let mut bmp = b"BM".to_vec();
+    for n in [
+        54 + 4800u32,
+        0,
+        54,
+        40,
+        40,
+        40,
+        1 | 24 << 16,
+        0,
+        4800,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        bmp.extend(n.to_le_bytes());
+    }
+    bmp.extend([255; 4800]);
+    let path = h.fx.world.join("white moon.bmp");
+    std::fs::write(&path, bmp).unwrap();
+    let text = format!(
+        "Look:\n\n- ![A moon]({})\n\n![Gone](gone.png)\n\n![Far](https://a.b/c.png)\n\nEnd",
+        path.display().to_string().replace(' ', "%20")
+    );
+    let run = talk.answer(talk.say("show me"), &text);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let before = text_without_links(&h.draw());
+    assert!(before.contains("– drawing…"), "{before}");
+    let since = Instant::now();
+    let after = loop {
+        h.tui.refresh_if_due();
+        let s = text_without_links(&h.draw());
+        if s.contains('⣿') {
+            break s;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "{s}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(after.contains("│  – ⣿⣿⣿⣿ "), "{after}");
+    assert_eq!(after.matches("⣿⣿⣿⣿").count(), 2, "{after}");
+    for s in [&before, &after] {
+        assert_eq!(row_of(s, "A moon"), row_of(s, "Look:") + 4, "{s}");
+        assert!(s.contains("Gone · gone.png · no such file"), "{s}");
+        assert!(s.contains("Far · https://a.b/c.png · on the web"), "{s}");
+    }
+    assert_eq!(row_of(&before, "End"), row_of(&after, "End"));
+}
+
+/// A question is Markdown like an answer. What a change would write is shown letter by letter:
+/// nothing that is approved may hide behind how it is drawn.
+#[test]
+fn a_question_is_drawn_and_a_change_is_shown_as_it_is_written() {
+    let mut h = opened(140, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("What needs work?"), "This.");
+    let e = talk.l.create_call_execution(run, "c1", &script()).unwrap();
+    let body = "See **this** <!-- and that --> [here](https://a.b)\u{202e}.\n\n[c]: https://d.e\n";
+    let text = format!("---\ntype: Goal\ntitle: Pears\n---\n\n{body}");
+    talk.l
+        .record_proposal(&NewProposal {
+            execution: e,
+            seq: 1,
+            target: "goals/pears.md".into(),
+            change: serde_json::json!({ "op": "create", "id": "goals/pears.md", "text": text }),
+            rationale: "Pears are **ripe**\u{202e}".into(),
+            sovereign: false,
+            author: ProposalAuthor::Crew,
+            base: None,
+        })
+        .unwrap();
+    talk.l
+        .park(e, 2, "Drop the `old` ones, **all** of them?", None, &[])
+        .unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("⚑  Drop the old ones, all of them?"), "{s}");
+    assert!(s.contains("│  Pears are ripe"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    let pane = right_pane(&s);
+    assert!(pane.contains("Pears are ripe⟨U+202E⟩"), "{s}");
+    for written in [
+        "+ See **this** <!-- and that -->",
+        "[here](https://a.b)⟨U+202E⟩.",
+        "+ [c]: https://d.e",
+    ] {
+        assert!(pane.contains(written), "{written}:\n{s}");
+    }
 }

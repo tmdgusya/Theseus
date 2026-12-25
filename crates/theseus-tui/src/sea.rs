@@ -102,6 +102,7 @@ impl Tui {
     pub(crate) fn look_out(&mut self) -> bool {
         let mut sea = Sea::look(self.reader.path(), &self.snap);
         sea.refused = self.bridge.refused();
+        sea.dreaming &= self.bridge.dreaming().unwrap_or(true);
         if let Some(DeckKey::Proposal(p)) = self.deck
             && sea.changes.contains(&p) != self.writing(p)
         {

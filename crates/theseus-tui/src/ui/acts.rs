@@ -26,6 +26,18 @@ impl Tui {
         s: Sty,
     ) {
         self.block(out, knot, head, s.bold, w, s);
+        self.under_head(out, known, choices, w, s);
+    }
+
+    /// What stands on a card below its head.
+    pub(super) fn under_head(
+        &self,
+        out: &mut Vec<Said>,
+        known: &[String],
+        choices: &[(Choice, String)],
+        w: usize,
+        s: Sty,
+    ) {
         for row in known.iter().flat_map(|text| wrap(text, w)) {
             out.push(Said::new(span("│", s.dim), span(row, s.dim)));
         }

@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: the [TUI](architecture/tui.md#what-is-written) draws what Theseus writes. Markdown is laid out in the three colors, with weight in place of syntax colors, and pictures of the project are shown as pictures, or in ink by the scene's renderers where the terminal cannot. Nothing is fetched from the web. The role `theseus` now knows that it can show a picture.
+
 - Update: the [TUI](architecture/tui.md) has one way to choose on every card, reads a rejection back before it is sent, shows a change by its text first, and asks for the first model by its provider.
 
 - Update: the first goal is confirmed before the questions, and can be stepped back from or dropped until the agreement ([Genesis](architecture/cultivation-loop.md)). `spec/Genesis.tla` passes TLC (43,140 states), 17 mutations detected. `install.sh` and the opening screen add the fonts a computer lacks ([TUI](architecture/tui.md)).

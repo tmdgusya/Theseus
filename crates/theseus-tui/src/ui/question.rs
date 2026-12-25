@@ -16,7 +16,8 @@ impl Tui {
             .into_iter()
             .collect();
         let choices = self.question_choices(p.id);
-        self.card(out, span("⚑", s.red), &p.question, &known, &choices, w, s);
+        self.written(out, span("⚑", s.red), &p.question, s.bold, w, s);
+        self.under_head(out, &known, &choices, w, s);
         out.push(super::chat::bare(s));
     }
 
@@ -40,7 +41,7 @@ impl Tui {
         } else {
             "This question has its answer: "
         };
-        let about = fit(&format!("{about}{question}"), w);
+        let about = fit(&format!("{about}{}", md::flat(question)), w);
         let choices = self.held_choices();
         self.card(out, span("◇", s.red), &head, &[about], &choices, w, s);
         out.push(super::chat::bare(s));
@@ -73,7 +74,7 @@ impl Tui {
             if sent {
                 continue;
             }
-            self.block(out, span("│", s.dim), &p.question, s.base, w, s);
+            self.written(out, span("│", s.dim), &p.question, s.base, w, s);
             out.push(super::chat::bare(s));
             self.block(out, span("●", s.base), answer, s.bold, w, s);
             out.push(super::chat::bare(s));
