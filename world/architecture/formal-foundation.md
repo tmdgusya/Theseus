@@ -29,6 +29,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 - `Thread.tla`, `Petition.tla` and `Ledger.tla` are still planned. The Logician role exists, but no World has used it to attach `verified: process:tlc` yet.
 
 - Added on 2026-12-25: `Genesis.tla`. A model-based test ties it to `theseus-genesis`.
+- Added on 2026-12-25: `Opening.tla`. A model-based test ties it to `theseus-ledger`.
 
 ## 1. Spec catalog
 
@@ -48,6 +49,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checked 12 models: 8 of the
 | `ConversationActs.tla` | [Conversation](conversation.md): what the bridge can do, offered on a card; it runs only after the sovereign picked it, once at most, whatever the settings | Articles 1·2·5·8 | ✅ TLC passed (53,060 states, 12 mutations caught) |
 | `Connection.tla` | A request's credential: one stored sign-in shared by crews in several processes, rotation, crash, logout | Articles 1·6 | ✅ TLC passed (26,447 states, 7 mutations caught) |
 | `Connect.tla` | `/models` on the bridge: provider, key or sign-in, model; leaving ends a sign-in, late outcomes change nothing | Articles 1·5 | ✅ TLC passed (80,912 states, 13 mutations caught) |
+| `Opening.tla` | Opening the ledger while others write it: only a process with something to write waits for the lock, and it says so when it waited in vain; crash, older and newer builds | Articles 3·5 | ✅ TLC passed (35,919 states, 11 mutations caught) |
 | `Petition.tla` | Pause and resume while awaiting approval, crash recovery, no lost responses | Article 1 | Planned |
 | `Ledger.tla` | Event persistence barrier, no re-execution after a crash (especially important under YOLO) | Articles 3·5 | Planned |
 

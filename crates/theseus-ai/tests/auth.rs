@@ -1080,8 +1080,10 @@ async fn a_claude_subscription_signs_in_and_the_call_carries_that_sign_in() {
         max_retries: Some(0),
         ..Options::default()
     };
-    let mut context = Context::default();
-    context.system = "Be brief.".into();
+    let context = Context {
+        system: "Be brief.".into(),
+        ..Default::default()
+    };
     Client::with_keyring(Arc::new(keyring))
         .complete(&model, &context, &options, CancellationToken::new())
         .await;
