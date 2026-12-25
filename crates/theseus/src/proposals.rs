@@ -465,13 +465,16 @@ impl Scribe<'_> {
             RulePick::Restore => {
                 let cleared = self.clear(id, true, Some(&mark))?;
                 // a page that was only taken away takes no commit
-                let to = match cleared.restored {
-                    true => committed_to(&Canon::open(self.world).map_err(text)?),
-                    false => String::new(),
+                let canon = Canon::open(self.world).map_err(text)?;
+                let (to, but) = match cleared.restored {
+                    true => (committed_to(&canon), adrift(&canon)),
+                    false => (String::new(), None),
                 };
+                let but = but.map_or_else(String::new, |but| format!(". {but}"));
                 let told = self.tell_restored(picked);
-                let reply =
-                    format!("The page reads as you decided it again{to}. The rule held all along");
+                let reply = format!(
+                    "The page reads as you decided it again{to}. The rule held all along{but}"
+                );
                 said(cleared.told(Ok(reply)), told)
             }
             RulePick::Drop => self.drop_rule(id, Some(&mark)),
@@ -784,7 +787,10 @@ impl Scribe<'_> {
         let told = self.tell(engine, id);
         let own = p.author == ProposalAuthor::Human;
         let but = altered(&engine.ledger, &canon, id).map(|but| format!(". {but}"));
-        let but = but.unwrap_or_default();
+        let mut but = but.unwrap_or_default();
+        if let (End::Applied, Some(adrift)) = (&end, adrift(&canon)) {
+            but.push_str(&format!(". {adrift}"));
+        }
         let rules = Rules::read(engine.ledger.reading(), canon.bundle()).map_err(text)?;
         let about_a_rule = is_picked(&engine.ledger.execution(p.execution).map_err(text)?);
         let reply = match end {
@@ -1130,7 +1136,17 @@ fn committed_to(world: &Canon) -> String {
     if canon::own_repository(world.bundle().root()) {
         return String::new();
     }
-    (world.branch()).map_or_else(String::new, |to| format!(", and committed to {to}"))
+    world.branch().map_or_else(
+        || ", and committed, but on no branch".to_owned(),
+        |to| format!(", and committed to {to}"),
+    )
+}
+
+/// What to do about a commit that no branch has: git shows it nowhere once something else is checked
+/// out.
+fn adrift(world: &Canon) -> Option<&'static str> {
+    let kept = canon::own_repository(world.bundle().root()) || world.branch().is_some();
+    (!kept).then_some("You have a single commit checked out here, so no branch has what I just committed; `git switch -c <name>` makes one that does")
 }
 
 fn short(commit: &str) -> &str {

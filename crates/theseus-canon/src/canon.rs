@@ -1020,7 +1020,8 @@ impl Canon {
         Ok(!filters.lines().all(none))
     }
 
-    /// The branch that is checked out, which a commit goes to.
+    /// The branch that is checked out, which a commit goes to. `None`: a commit is, by itself, and
+    /// what goes on top of it is on no branch.
     pub fn branch(&self) -> Option<String> {
         let branch = git(self.root(), &["symbolic-ref", "--short", "--quiet", "HEAD"]).ok()?;
         Some(branch.trim().to_owned()).filter(|b| !b.is_empty())

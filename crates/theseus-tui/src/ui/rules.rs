@@ -94,10 +94,11 @@ impl Tui {
         if theseus_canon::own_repository(&self.world_root) {
             return "A change to its page is kept in git, so it can be undone.".into();
         }
-        let to = (self.kept.branch.as_ref()).map_or_else(
-            || "what you have checked out".to_owned(),
-            |branch| format!("the branch you are on, {branch}"),
-        );
+        let to = match &self.kept.branch {
+            Some(branch) => format!("the branch you are on, {branch}"),
+            None if self.git.kept() => "no branch: you have a single commit checked out".to_owned(),
+            None => "what you have checked out".to_owned(),
+        };
         format!("A change to its page is committed to {to}.")
     }
 

@@ -36,7 +36,7 @@ fn commits(call: &Call<'_>) -> Option<String> {
         ));
     }
     let to = canon.branch().map_or_else(
-        || "what you have checked out".to_owned(),
+        || "no branch: you have a single commit checked out".to_owned(),
         |branch| format!("the branch you are on, {branch}"),
     );
     Some(format!(
