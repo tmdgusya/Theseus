@@ -223,8 +223,8 @@ line() {{ printf '%s\t%s\t0\t%s\n' "$1" "$2" "$3"; }}
 wide() {{ line 'Wide Mono' '{d}/fonts/wide.ttf' 20-7e; }}
 noto() {{ line 'Noto Sans CJK' '{d}/fonts/noto.ttf' '20-7e ac00-d7a3'; }}
 made='{d}/home/.local/share/fonts/theseus/TheseusKorean-WideMono-Regular.ttf'
-ours() {{ line 'Theseus Korean for Wide Mono' "$made" '20-7e ac00-d7a3'; }}
-rules='{d}/home/.config/fontconfig/conf.d/60-theseus-korean-'
+ours() {{ line 'Theseus Korean for Wide' "$made" '20-7e ac00-d7a3'; }}
+rules='{d}/home/.config/fontconfig/conf.d/99-theseus-korean-'
 [ -e '{d}/deaf' ] && rules=/nowhere
 ruled() {{ [ -f "$rules${{asked##*prgname=}}.conf" ] && [ -f "$made" ]; }}
 case "$asked" in
@@ -232,7 +232,7 @@ case "$asked" in
   *:charset=*:prgname=*) if ruled; then ours; else noto; fi;;
   *:prgname=*) wide; ruled && ours; noto;;
   'Half Mono') line 'Half Mono' '{d}/fonts/half.ttf' 20-7e;;
-  'Theseus Korean for Wide Mono') if [ -f "$made" ]; then ours; else wide; fi;;
+  'Theseus Korean for Wide') if [ -f "$made" ]; then ours; else wide; fi;;
   *charset*|'Noto Sans CJK') noto;;
   *) wide;;
 esac
@@ -430,7 +430,7 @@ fn it_is_set_as_shown_and_taken_back_to_the_letter() {
         assert!(said.starts_with("Korean is set for "), "{said}");
         assert_eq!(loose(&d.machine).unwrap(), None);
         let rule = d.config(&format!(
-            "fontconfig/conf.d/60-theseus-korean-{program}.conf"
+            "fontconfig/conf.d/99-theseus-korean-{program}.conf"
         ));
         let rule = std::fs::read_to_string(rule).unwrap();
         for line in rule.lines() {
@@ -481,7 +481,7 @@ fn a_file_of_the_user_gets_marked_lines_through_its_link_and_a_copy() {
     let now = std::fs::read_to_string(&real).unwrap();
     let added = now.strip_prefix(&format!("{text}\n")).unwrap();
     assert_eq!(added.lines().count(), 3, "{now}");
-    assert!(added.contains("\nfont-family = \"Theseus Korean for Wide Mono\"\n"));
+    assert!(added.contains("\nfont-family = \"Theseus Korean for Wide\"\n"));
     assert!(added.lines().all(|l| shown.contains(l)), "{shown}");
     assert!(link.is_symlink());
     let mode = std::fs::metadata(&real).unwrap().permissions().mode();
@@ -540,5 +540,79 @@ fn what_cannot_be_set_leaves_everything_as_it_was() {
     if let Err(why) = why {
         assert!(why.text.contains("cannot be written to"), "{why}");
         assert_eq!(d.home(), before);
+    }
+}
+
+/// With the real fontconfig, where there is one, and rules of the person's own that put their
+/// font and another Korean one before all else.
+#[test]
+fn it_comes_before_what_the_person_put_behind_their_font() {
+    let Some(real) =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).find(|dir| {
+            ["fc-match", "fc-list"]
+                .iter()
+                .all(|p| dir.join(p).is_file())
+        })
+    else {
+        return;
+    };
+    for (term, rel, text) in [
+        ("foot", FOOT, "font=Wide Mono"),
+        ("foot", FOOT, "font=monospace"),
+        (
+            "alacritty",
+            "alacritty/alacritty.toml",
+            "font.normal.family = \"Wide Mono\"",
+        ),
+        ("xterm-kitty", "kitty/kitty.conf", "font_family Wide Mono"),
+        ("xterm-kitty", "kitty/kitty.conf", "# as it comes"),
+        ("xterm-ghostty", GHOSTTY, "font-family = Wide Mono"),
+    ] {
+        let mut d = desk(term);
+        d.write(rel, text);
+        for (file, name) in [("wide", "Wide Mono"), ("noto", "Other Korean")] {
+            let path = d.dir.path().join(format!("fonts/{file}.ttf"));
+            let as_is = Fit {
+                wide: 1.0,
+                high: 1.0,
+                lift: 0.0,
+            };
+            let named = made_over(&std::fs::read(&path).unwrap(), &as_is, name).unwrap();
+            std::fs::write(&path, named).unwrap();
+        }
+        std::fs::remove_file(d.dir.path().join("fonts/half.ttf")).unwrap();
+        d.write(
+            "fontconfig/conf.d/60-mine.conf",
+            r#"<fontconfig>
+  <alias binding="strong"><family>Wide Mono</family>
+    <accept><family>Other Korean</family></accept></alias>
+  <alias binding="strong"><family>monospace</family>
+    <prefer><family>Wide Mono</family><family>Other Korean</family></prefer></alias>
+</fontconfig>"#,
+        );
+        // what comes with fontconfig, as far as it matters here
+        let conf = d.dir.path().join("fonts.conf");
+        let rules = format!(
+            r#"<fontconfig><dir>{0}/fonts</dir><dir prefix="xdg">fonts</dir>
+<cachedir>{0}/cache</cachedir>
+<match target="pattern"><test name="family" compare="contains"><string>mono</string></test>
+  <edit name="family" mode="append_last"><string>monospace</string></edit></match>
+<include ignore_missing="yes" prefix="xdg">fontconfig/conf.d</include>
+<match target="pattern"><test name="family"><string>monospace</string></test>
+  <edit name="family" mode="prepend_first" binding="strong"><string>Wide Mono</string></edit>
+</match></fontconfig>"#,
+            d.dir.path().display()
+        );
+        std::fs::write(&conf, rules).unwrap();
+        let source = d.source();
+        d.machine.env.insert("PATH".into(), real.clone().into());
+        d.machine.env.insert("FONTCONFIG_FILE".into(), conf.into());
+        let found = loose(&d.machine).unwrap().expect("loose before");
+        assert_eq!(found.korean, "Other Korean", "{term} {text}");
+        let said = set_from(&d.machine, "a test", &source);
+        assert!(said.is_ok(), "{term} {rel}: {said:?}");
+        assert_eq!(loose(&d.machine).unwrap(), None);
+        undo(&d.machine, "a test").unwrap();
+        assert!(loose(&d.machine).unwrap().is_some());
     }
 }

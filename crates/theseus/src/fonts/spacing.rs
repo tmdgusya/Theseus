@@ -164,9 +164,21 @@ pub(super) fn measured(m: &Machine) -> Result<Option<Loose>, Why> {
 }
 
 impl Loose {
-    /// The font that is made for it.
+    /// The font that is made for it. fontconfig takes a name with `mono`, `sans` or `serif` in
+    /// it for another word for monospace and the like, and a person's settings may well put a
+    /// font of theirs before those, so the name goes without.
     pub(super) fn family(&self) -> String {
-        format!("Theseus Korean for {}", self.main)
+        let mut name = self.main.clone();
+        for guessed in ["mono", "sans", "serif"] {
+            while let Some(at) = name.to_ascii_lowercase().find(guessed) {
+                name.replace_range(at..at + guessed.len(), " ");
+            }
+        }
+        let words: Vec<&str> = name.split_whitespace().collect();
+        match words.is_empty() {
+            true => "Theseus Korean".into(),
+            false => format!("Theseus Korean for {}", words.join(" ")),
+        }
     }
 
     /// What is wrong, in a sentence or two.

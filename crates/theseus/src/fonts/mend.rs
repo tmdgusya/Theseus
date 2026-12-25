@@ -25,7 +25,8 @@ const BEGIN: &str = "# >>> Theseus: Korean letters (`theseus fonts undo` takes t
 const END: &str = "# <<< Theseus";
 /// What the names of the fonts and files made here begin with.
 const FONTS: &str = "TheseusKorean-";
-const RULES: &str = "60-theseus-korean-";
+/// Late among the person's settings, so that what they put behind their font stays behind this.
+const RULES: &str = "99-theseus-korean-";
 /// What is noted when [`undo`] took something back.
 pub const TOOK_BACK: &str = "took Korean back";
 
@@ -55,7 +56,10 @@ pub fn plan(m: &Machine, loose: Loose) -> Result<Plan, Why> {
             loose.terminal, loose.korean
         )));
     }
-    if family.contains(['"', '\n', '<', '&']) {
+    if [&family, &loose.main, &loose.set]
+        .iter()
+        .any(|n| n.contains(['"', '\n', '<', '&']))
+    {
         return Err(Why::never(format!("I cannot write down {}", loose.main)));
     }
     let change = match loose.kind {
@@ -70,30 +74,43 @@ pub fn plan(m: &Machine, loose: Loose) -> Result<Plan, Why> {
                 .config()
                 .ok_or_else(|| Why::again("there is no home folder"))?;
             let program = kind.program();
-            // what the terminal asks for when a letter is missing
+            // what the terminal asks for when a letter is missing, and the font that is: right
+            // behind that one, it comes before what the person's own rules put there
             let asked = match kind {
                 Kind::Kitty => "monospace",
                 _ => loose.set.as_str(),
             };
+            let mut after = vec![asked];
+            if !asked.eq_ignore_ascii_case(&loose.main) {
+                after.push(&loose.main);
+            }
             let file = format!("fontconfig/conf.d/{RULES}{program}.conf");
-            Change::File(dir.join(file), rule(program, asked, &family))
+            Change::File(dir.join(file), rule(program, &after, &family))
         }
     };
     Ok(Plan { loose, change })
 }
 
-fn rule(program: &str, asked: &str, family: &str) -> String {
-    format!(
-        r#"<?xml version="1.0"?>
-<!-- Made by Theseus. `theseus fonts undo` takes it away. -->
-<fontconfig><match target="pattern">
+fn rule(program: &str, after: &[&str], family: &str) -> String {
+    let each = after.iter().map(|name| {
+        format!(
+            r#"<match target="pattern">
   <test name="prgname"><string>{program}</string></test>
-  <test name="family"><string>{asked}</string></test>
+  <test name="family"><string>{name}</string></test>
   <edit name="family" mode="append" binding="strong">
     <string>{family}</string>
   </edit>
-</match></fontconfig>
+</match>
 "#
+        )
+    });
+    format!(
+        r#"<?xml version="1.0"?>
+<!-- Made by Theseus. `theseus fonts undo` takes it away. -->
+<fontconfig>
+{}</fontconfig>
+"#,
+        each.collect::<String>()
     )
 }
 

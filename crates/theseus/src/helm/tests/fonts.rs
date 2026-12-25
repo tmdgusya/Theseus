@@ -222,7 +222,7 @@ fn korean_is_brought_up_by_korean_and_changed_only_once_the_change_was_seen() {
         panic!("not a card");
     };
     assert_eq!(yes, "Set it for me");
-    assert!(more.contains("60-theseus-korean-foot.conf"), "{more}");
+    assert!(more.contains("99-theseus-korean-foot.conf"), "{more}");
     assert!(more.contains("<string>Wide Mono</string>"), "{more}");
     assert!(more.contains("/fonts undo takes it all back"), "{more}");
     assert!(!config.exists(), "seeing it changes nothing");
