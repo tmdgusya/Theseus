@@ -573,6 +573,8 @@ impl<S: Ship> Walker<S> {
         out.extend(tui.held.iter().map(|h| ("a card", h.words.clone())));
         let reworded = tui.first_goal.as_ref().and_then(|f| f.reworded.clone());
         out.extend(reworded.map(|w| ("a new wording", w)));
+        let doubt = tui.first_goal.as_ref().and_then(|f| f.doubt.clone());
+        out.extend(doubt.map(|w| ("words that may be an answer", w)));
         out.extend(tui.unseen().map(|(w, _)| ("a message with a picture", w)));
         out
     }

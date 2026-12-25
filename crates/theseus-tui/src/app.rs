@@ -342,7 +342,7 @@ pub(crate) struct WorldSel {
     pub closed: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum DeckKey {
     Petition(PetitionId),
     Proposal(ProposalId),

@@ -2,6 +2,8 @@
 //! Enter opens a row (`session.rs`). What Theseus runs for its own talk and its dreams is no work
 //! that somebody gave, and is not listed.
 
+use std::cmp::Ordering;
+
 use theseus_canon::Measure;
 use theseus_ledger::TaskId;
 
@@ -34,6 +36,11 @@ impl Piece<'_> {
         let run = self.runs.first().map(|r| r.started_at.as_str());
         let step = self.steps.first().map(|e| e.started_at.as_str());
         run.max(step).unwrap_or(self.made)
+    }
+
+    /// Newest first; what began in the same moment keeps its order from draw to draw.
+    fn newest(a: &Self, b: &Self) -> Ordering {
+        (b.began(), b.key).cmp(&(a.began(), a.key))
     }
 }
 
@@ -138,7 +145,7 @@ impl Tui {
                 out[i].made = &t.created_at;
             }
         }
-        out.sort_by(|a, b| b.began().cmp(a.began()));
+        out.sort_by(Piece::newest);
         out
     }
 
@@ -253,7 +260,7 @@ impl Tui {
             other => other,
         };
         works.sort_by(|(_, a, x), (_, b, y)| {
-            (rank(x).cmp(&rank(y))).then_with(|| b.began().cmp(a.began()))
+            (rank(x).cmp(&rank(y))).then_with(|| Piece::newest(a, b))
         });
         older |= snap.runs.len() == reader::EXEC_LIMIT;
 

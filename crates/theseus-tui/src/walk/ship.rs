@@ -286,7 +286,7 @@ impl Bridge for Engine {
         // the words of an answer stand on its button, or were typed and then sent
         let words = [
             answer,
-            "Send it",
+            "Answer with this",
             "Approve",
             "Reject",
             "Reject, and say this",
