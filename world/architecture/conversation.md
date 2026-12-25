@@ -66,6 +66,7 @@ While a question waits, a typed line is held in these cases:
 | Any other words | Come back once for each question. After that they are talk, and the bridge says that the question still waits. |
 | Ends in `?`, or is a command | Never comes back. |
 | "yes" or "do it" while another card is open too | Goes to the talk. It may be meant for that card, and Theseus says which button to pick. |
+| "yes", "do it" or "좋아" right under the card of the newest answer, and no question waits | Lights the first button of that card. `Enter` picks it, `Esc` leaves it. Nothing is sent or decided; said once more, it goes to the talk. |
 
 An option typed in full is almost never small talk, so asking each time costs little. Other words may be an answer or may not, so one card is enough to show how answers are given. Typing on past the card means "Just talking": the held words are sent first, in the order they were said.
 
@@ -74,6 +75,7 @@ An option typed in full is almost never small talk, so asking each time costs li
 A user who says "stop dreaming" or "show me what happened" must not be sent to a command. Theseus calls `bridge.offer({ do, with? })`, and a card appears under its answer: what will happen, what to know first, and a button that names the act beside "Not now".
 
 - **A closed table.** What can be offered is `ACTIONS` in `crates/theseus-host/src/bridge.rs`: a name, the command line it stands for, the words on the card, and what its argument must be. The model writes a name from the table, never a command. The host checks that what the argument names exists. The types the model sees are generated from the table, so one entry adds a command.
+- **A goal lives by the same cards.** "This week, let us get the tables right" gives a card that sets a goal for the next days (a Voyage), with a day and a way to tell that it is reached if the user gave them. A longer aim is an Epoch. "That is done" and "let us drop it" give cards too, and an ended goal can be taken up again. Its page stays, with `state: done` or `abandoned`, and each step is a commit in the user's name. No new work can serve an ended goal, none goes out for it by itself, and work under way goes on ([`spec/Goals.tla`](../../spec/Goals.tla)). By hand it is `/goal <words> | soon | by 2027-01-31 | done when <words>`, and `/goal done|drop|reopen goals/x.md`.
 - **Only the role that talks has it.** A World cannot grant `bridge.offer` to a crew role, and `grant: all` does not include it.
 - **No setting runs an offer.** The bridge carries one out only when the user picks it, whatever the autonomy. Otherwise a model could raise its own autonomy, or approve its own change. The cards are in tables of their own, which nothing that starts Tasks reads.
 - **On record first, and once.** The choice is in the Ledger before anything is done. The bridge then does what typing the command would do, and records what came of it. If the process dies in between, the card says that nobody knows how it went, and nothing is done again.

@@ -5,6 +5,7 @@
 use std::thread;
 use std::time::Duration;
 
+use theseus_host::GoalStep;
 use theseus_host::canon::History;
 use theseus_host::ledger::{Hold, OfferId};
 use theseus_tui::Reply;
@@ -19,6 +20,8 @@ pub(super) const WRITING: Duration = Duration::from_secs(660);
 /// Something that is not about a proposal.
 pub(super) enum Writing {
     Goal(String),
+    /// A goal's page, and what was decided about it.
+    Step(String, GoalStep),
     /// `None`: the newest day in the logbook.
     Seal(Option<String>),
 }
@@ -28,6 +31,7 @@ impl Writing {
     pub(super) fn of(said: &Said<'_>) -> Option<Writing> {
         match said {
             Said::SetGoal(words) => Some(Writing::Goal((*words).to_owned())),
+            Said::Step(step, id) => Some(Writing::Step((*id).to_owned(), *step)),
             Said::Seal(date) => Some(Writing::Seal(date.map(str::to_owned))),
             _ => None,
         }
@@ -64,6 +68,7 @@ impl Context {
         self.apart(move |ctx| {
             let came = match writing {
                 Writing::Goal(words) => ctx.scribe().goal(&words),
+                Writing::Step(id, step) => ctx.scribe().step(&id, step),
                 Writing::Seal(date) => ctx.seal(date),
             };
             let Some((offer, hold)) = card else {

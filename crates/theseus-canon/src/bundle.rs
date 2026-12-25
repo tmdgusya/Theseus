@@ -42,6 +42,8 @@ pub struct Concept {
     pub superseded_by: Option<ConceptId>,
     /// `theseus.horizon` on a Goal: `vision | epoch | voyage`.
     pub horizon: Option<String>,
+    /// `theseus.state` on a Goal: `active`, `done`, `abandoned` and so on; absent, it is active.
+    pub state: Option<String>,
     /// `theseus.due` on a Goal, as written: a date.
     pub due: Option<String>,
     /// `theseus.measures` on a Goal.
@@ -69,6 +71,11 @@ impl Concept {
         self.is_type("World")
             || self.is_type("Vision")
             || (self.is_type("Goal") && self.horizon.as_deref() == Some("vision"))
+    }
+
+    /// A Goal that was reached or dropped: no new work is for it (Goals.tla).
+    pub fn is_over(&self) -> bool {
+        self.is_type("Goal") && matches!(self.state.as_deref(), Some("done" | "abandoned"))
     }
 
     /// Charter article 1: the identity layer and the Vision change only with a human's approval.
@@ -506,7 +513,9 @@ struct TheseusKeys {
     #[serde(default)]
     relations: Vec<RawRelation>,
     horizon: Option<String>,
-    // whatever is written in these two, the concept stays readable
+    // whatever is written in these three, the concept stays readable
+    #[serde(default)]
+    state: Value,
     #[serde(default)]
     due: Value,
     #[serde(default)]
@@ -579,6 +588,7 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         relations,
         superseded_by,
         horizon: front.theseus.horizon,
+        state: measure::text(&front.theseus.state),
         due: measure::text(&front.theseus.due),
         measures: measure::measures(&front.theseus.measures),
         text,

@@ -934,6 +934,49 @@ fn deprecated(text: &str, id: &ConceptId, successor: &ConceptId) -> String {
     front.text()
 }
 
+/// The page of Goal `id` with `theseus.state` set to `state`, every other line as written. New
+/// content is unverified, so it is a draft again. `None`: there is no such Goal, or its
+/// frontmatter is written in a way that cannot be changed line by line.
+pub fn goal_in_state(bundle: &Bundle, id: &ConceptId, state: &str) -> Option<String> {
+    let goal = bundle.read(id.as_str()).filter(|c| c.is_type("Goal"))?;
+    let mut front = Front::new(goal.text());
+    front.set("status", vec!["status: draft".into()], Some("title"));
+    let line = |indent: &str| format!("{indent}state: {state}");
+    let lines = match front.field("theseus") {
+        None => vec!["theseus:".into(), line("  ")],
+        Some(range) => {
+            let mut lines = front.lines[range].to_vec();
+            let indent = |l: &str| l[..l.len() - l.trim_start().len()].to_owned();
+            let children = |l: &&String| !l.trim().is_empty() && !l.trim_start().starts_with('#');
+            let own = lines[1..]
+                .iter()
+                .find(children)
+                .map_or("  ".into(), |l| indent(l));
+            let at = |key: &str| {
+                lines
+                    .iter()
+                    .position(|l| l.starts_with(&format!("{own}{key}:")))
+            };
+            let after = at("horizon").unwrap_or(0) + 1;
+            match at("state") {
+                Some(i) => lines[i] = line(&own),
+                None => lines.insert(after, line(&own)),
+            }
+            lines
+        }
+    };
+    front.set("theseus", lines, None);
+    let text = front.text();
+    // read back: nothing but the state and the draft may have changed
+    let after = bundle.with(id, text.clone());
+    let read = after.read(id.as_str())?;
+    let same = read.title == goal.title
+        && read.horizon == goal.horizon
+        && read.relations == goal.relations
+        && read.body() == goal.body();
+    (same && read.state.as_deref() == Some(state)).then_some(text)
+}
+
 /// Appends `{by, at}` to `verified`, and sets `status: stable` if `promote`, leaving every other
 /// line as written. A block list grows by one item at its own indent, a one-line flow list by one
 /// element, and a missing field is added after `status`.

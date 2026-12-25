@@ -20,6 +20,7 @@ use crate::Reply;
 use crate::app::{Choice, Prompt, Speaker, Tui, View};
 use crate::connect::Typed;
 use crate::reader::{Cite, Petition, Snapshot, Task, collect, has_table, json};
+use crate::talk::{self, What};
 
 /// What the ledger knows about a petition beside its question and its answer.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -142,6 +143,31 @@ pub(crate) fn agrees(text: &str) -> bool {
             | "send"
             | "send it"
             | "yes, send it"
+            | "go ahead"
+            | "sounds good"
+            | "네"
+            | "넵"
+            | "네네"
+            | "예"
+            | "응"
+            | "ㅇㅇ"
+            | "ㅇㅋ"
+            | "좋아"
+            | "좋아요"
+            | "그래"
+            | "그래요"
+            | "해줘"
+            | "해 줘"
+            | "해주세요"
+            | "해 주세요"
+            | "그렇게 해"
+            | "그렇게 해줘"
+            | "그렇게 하자"
+            | "그걸로 해"
+            | "그걸로 해줘"
+            | "그걸로 하자"
+            | "이걸로 해"
+            | "이걸로 하자"
     )
 }
 
@@ -211,6 +237,78 @@ impl Tui {
             return None;
         }
         open.into_iter().rev().find(|p| !self.talked.contains(p))
+    }
+
+    /// A bare "yes" typed right under the card of the newest answer: its first button is lit, so
+    /// that `Enter` picks it. Nothing is sent and nothing decided (ConversationActs.tla `Nod`).
+    /// Said once more it goes out as talk, for it may have been meant so.
+    pub(crate) fn nod(&mut self, text: &str) -> bool {
+        // a question that waits, or words on a card, may be what it answers
+        if !agrees(text) || self.held.is_some() || self.snap.open_petitions().next().is_some() {
+            return false;
+        }
+        let Some((line, card)) = self.newest_card() else {
+            return false;
+        };
+        if self.nodded.replace(line) == Some(line) {
+            self.chat.pick = None;
+            return false;
+        }
+        let Some(button) = self.button(card) else {
+            return false;
+        };
+        self.clear_box();
+        self.chat.pick = Some(card);
+        self.chat.reveal = true;
+        self.notice = Some((format!("Enter picks “{button}” · Esc leaves it"), false));
+        true
+    }
+
+    /// The first choice of the last card under the newest answer, if that ends the talk, and the
+    /// line it stands in.
+    fn newest_card(&self) -> Option<(i64, Choice)> {
+        let line = self.snap.talk.lines.last()?;
+        let What::Said {
+            reply,
+            offers,
+            acts,
+            ..
+        } = &line.what
+        else {
+            return None;
+        };
+        if !matches!(
+            reply,
+            talk::Reply::Given {
+                failed: None,
+                stopped: false,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let here = |c: &&Choice| match **c {
+            Choice::Start(t) => offers.iter().any(|o| o.task == t && !o.put_off),
+            Choice::Do(o, _) => acts.iter().any(|a| a.id == o),
+            _ => false,
+        };
+        let choices = self.choices();
+        let last = choices.iter().rfind(here)?.card();
+        let first = choices.iter().find(|c| here(c) && c.card() == last)?;
+        Some((line.id, *first))
+    }
+
+    /// The words on the button of work offered or of a card's option.
+    fn button(&self, choice: Choice) -> Option<String> {
+        Some(match choice {
+            Choice::Start(_) => "Start it".to_owned(),
+            Choice::Do(o, n) => {
+                let (_, _, acts) = self.snap.talk.newest()?;
+                let card = acts.iter().find(|a| a.id == o)?;
+                card.options.get(n)?.button.clone()
+            }
+            _ => return None,
+        })
     }
 
     /// A line typed in the box while a question waits. `true`: it came back on a card, and
@@ -383,7 +481,8 @@ mod tests {
     fn an_option_is_known_however_it_is_typed_and_agreement_is_no_answer() {
         assert_eq!(plain(" “Keep it.” "), plain("keep it"));
         assert_ne!(plain("8"), plain("9"));
-        assert!(agrees("Yes!") && agrees("send it"));
+        assert!(agrees("Yes!") && agrees("send it") && agrees("좋아요!") && agrees("ㅇㅇ"));
+        assert!(!agrees("좋아, 근데 기한은?") && !agrees("네?"));
         assert!(!agrees("8") && !agrees("yes, but blue"));
     }
 }

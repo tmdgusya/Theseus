@@ -714,6 +714,37 @@ fn an_independent_auditor_never_shares_a_provider_with_the_work_it_reviews() {
     assert_eq!(task_titled(&l, "Ship it").status, TaskStatus::Blocked);
 }
 
+/// A Voyage that was reached lets nothing out by itself (Goals.tla `SendAlone`): work planned for
+/// it before asks first, as work outside any Voyage does, and no new work can serve it.
+#[test]
+fn a_goal_that_is_over_sends_nothing_by_itself() {
+    let dir = fixture(&[
+        ("navigator", role_doc("navigator.json", &[], "")),
+        ("scout", role_doc("scout.json", &[], "")),
+    ]);
+    let d = dir.path();
+    let propose = "await thread.propose({ title: 'Survey', role: 'scout' });\n\
+                   report({ status: 'done', summary: 'one survey' });";
+    mock(d, "navigator.json", None, json!([turn(propose)]));
+    mock(d, "scout.json", None, json!([report("done", "surveyed")]));
+    let serve = ["--role", "navigator", "--serves", "goals/voyage.md"];
+    ok(d, &[&["run", "Plan"][..], &serve].concat());
+    let page = d.join("world/goals/voyage.md");
+    let text = std::fs::read_to_string(&page).unwrap();
+    let over = text.replace("horizon: voyage", "horizon: voyage\n  state: done");
+    std::fs::write(&page, over).unwrap();
+    ok(d, &["dispatch", "--autonomy", "L1"]);
+    let l = ledger(d);
+    let gate = l.dispatches(task_titled(&l, "Survey").id).unwrap().pop();
+    let gate = gate.unwrap();
+    assert_eq!(gate.decision, DispatchDecision::Asked);
+    assert!(
+        gate.reason.contains("reached or dropped"),
+        "{}",
+        gate.reason
+    );
+}
+
 /// L0 asks before every dispatch, and sails only what the sovereign approves; L1 sails inside a
 /// Voyage and asks outside one; L2 proposes a Voyage to the Canon and sails.
 #[test]

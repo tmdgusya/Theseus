@@ -4,7 +4,7 @@ Theseus's core protocols are **spec first** ([Daedalus' Blueprint](../world/phil
 A change lands here before it lands in code, and the implementation follows only after TLC passes.
 
 ```bash
-./spec/check.sh                 # model-check all 22 models (every .cfg). Exit 1 on failure
+./spec/check.sh                 # model-check all 23 models (every .cfg). Exit 1 on failure
 ./spec/trace-check.sh           # replay real runs of the binary against Journal.tla
 ./spec/logbook-trace-check.sh   # ... against Logbook.tla
 ./spec/loop-trace-check.sh      # ... against AgentLoop.tla
@@ -13,9 +13,9 @@ A change lands here before it lands in code, and the implementation follows only
 
 The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
 
-## The 22 models
+## The 23 models
 
-`spec/check.sh` checks one model per `.cfg` file. Eighteen are protocol specs; two of them, `StandingOrder` and `DispatchLevels`, check another one while the sovereign changes the autonomy mode, in a smaller world of their own. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-25.
+`spec/check.sh` checks one model per `.cfg` file. Nineteen are protocol specs; two of them, `StandingOrder` and `DispatchLevels`, check another one while the sovereign changes the autonomy mode, in a smaller world of their own. Four are `*Trace.tla` modules that bind a spec to a small block of recorded traces kept in the module, so every `check.sh` run also replays those traces. The state counts are from a `spec/check.sh` run on 2026-12-25.
 
 | Module | What it formalizes | Key properties | States |
 |---|---|---|---|
@@ -32,7 +32,8 @@ The scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get on
 | [StandingOrder.tla](StandingOrder.tla) | Conversation while the sovereign sets the mode: yolo is a standing order that starts what this bridge's own answers offer under it, never what another bridge or a `theseus say` offered, and ends with the mode or the session; what the sovereign stops stays stopped under it (Charter Articles 1, 5) | `EveryStartCovered`, `NotYetHolds`, `StoppedAnswerWaits`, `OwnAnswersOnly`, `ModeOnlyBySovereign`, `SessionOpensAsConfigured`, `OrdersAppendOnly`, `ModeSteps`, `StoppedStaysAshore`, `OneStopStopsOne` | 2,097,866 |
 | [DispatchLevels.tla](DispatchLevels.tla) | Dispatch while the sovereign changes the autonomy level or stops a Task with crews at sea, sent by their word or by the standing order of yolo | `AskedFirst` under the level in force at each decision, `LevelStands`, `NothingUnasked`, `NoStartAfterStop` | 400,563 |
 | [ConversationAnswers.tla](ConversationAnswers.tla) | Extends `Conversation` with words typed while a question waits: they are held on a card, and only a pick answers (Charter Articles 1, 5) | `AnsweredByAPick`, `WordsDecideNothing`, `WordsAreSettled`, `AnswerFinal`, and the invariants of `Conversation` | 8,393 |
-| [ConversationActs.tla](ConversationActs.tla) | Extends `Conversation` with what the bridge can do, offered on a card: it takes effect only after the sovereign chose it, whatever the settings, once at most, and only while it makes sense (Charter Articles 1, 2, 5, 8) | `NothingRunsUnasked`, `DecidedAndRunOnce`, `OutcomeIsTrue`, `ActIsTraced`, `OnlyLiveIsChosen`, `PicksAppendOnly`, `ChoiceComesBack` | 53,060 |
+| [ConversationActs.tla](ConversationActs.tla) | Extends `Conversation` with what the bridge can do, offered on a card: it takes effect only after the sovereign chose it, whatever the settings, once at most, only while it makes sense, and a typed "yes" lights a button without picking it (Charter Articles 1, 2, 5, 8) | `NothingRunsUnasked`, `DecidedAndRunOnce`, `OutcomeIsTrue`, `ActIsTraced`, `OnlyLiveIsChosen`, `PicksAppendOnly`, `AYesDecidesNothing`, `ChoiceComesBack` | 134,748 |
+| [Goals.tla](Goals.tla) | The life of a goal below the Vision: set, reached or dropped, and taken up again, each by the sovereign's pick; what work is offered for it and what goes out by itself (Charter Articles 1, 2, 3) | `OnlyPicksMoveGoals`, `NoGoalIsErased`, `NoNewWorkForAnEndedGoal`, `NothingGoesOutForAnEndedGoal`, `EndingStopsNothing` | 14,771 |
 | [Pictures.tla](Pictures.tla) | Pictures that go with a message: only what the user attached, as it was then, kept in the commit that says the message, sent only to a model that takes pictures, the same bytes on a retry, a fallback and after a crash, and said when a later answer goes without one (Charter Articles 1, 3, 5) | `OnlyWhatWasAttached`, `NeverDroppedSilently`, `CarriedByItsMessage`, `OnlyToSeeing`, `KeptBeforeSent`, `KeptForGood`, `AlwaysSettled` | 3,540 |
 | [Canon.tla](Canon.tla) | Canon governance: Proposal, approval, Inscribe, verification, and the steps from a decision in the Ledger to a commit in git (Charter Articles 1, 3, 4, 5) | `SovereignPhilosophy`, `HumanApprovesPhilosophy`, `NoSelfApproval`, `StableIsIndependentlyVerified`, `NoDeletion`, `DeprecationIsFinal`, `OnlyInscribeWrites`, `NoLostUpdate`, `InscribedOnce`, `DecidedOnce`, `EveryProposalResolved`, `EveryApprovalTold` | 69,214 |
 | [CanonCrash.tla](CanonCrash.tla) | Canon with inscribing taken step by step, two crashes between a decision, its commit and the record of it, the sovereign as an author, and the auditor as a verifier | The Canon properties | 54,063 |

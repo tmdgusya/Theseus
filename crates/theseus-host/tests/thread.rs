@@ -37,6 +37,11 @@ fn world(dir: &Path) -> PathBuf {
     );
     write(
         &root,
+        "goals/reached.md",
+        "---\ntype: Goal\ntitle: Swept\nstatus: stable\ntheseus:\n  horizon: voyage\n  state: done\n  relations:\n    - {rel: serves, to: epoch.md}\n---\n\nOver.\n",
+    );
+    write(
+        &root,
         "philosophy/principle.md",
         "---\ntype: Principle\ntitle: Be tidy\nstatus: stable\n---\n\nTidy.\n",
     );
@@ -118,6 +123,7 @@ fn a_run_execution_reads_its_task_and_the_thread_to_the_vision() {
         const sub = await thread.propose({ title: "Sweep the notes" });
         let refused = "";
         try { await thread.propose({ title: "x", serves: "notes/loose.md" }); } catch (e: any) { refused = e.name; }
+        try { await thread.propose({ title: "x", serves: "goals/reached.md" }); } catch (e: any) { refused += " " + e.name; }
         return { task: t.id, serves: t.serves, path: t.why.hops.map((h: any) => h.to), reaches: t.why.reachesVision,
                  loose: [w.end, w.reachesVision], horizon: c.horizon, hits: hits.map((h: any) => h.id),
                  edges: edges.length, sub, refused };
@@ -130,8 +136,8 @@ fn a_run_execution_reads_its_task_and_the_thread_to_the_vision() {
         json!({
             "task": "task/1", "serves": "goals/voyage.md", "path": ["goals/epoch.md", "world.md"],
             "reaches": true, "loose": ["unreached", false], "horizon": "epoch",
-            "hits": ["goals/epoch.md", "goals/voyage.md"], "edges": 2, "sub": "task/2",
-            "refused": "NotServable",
+            "hits": ["goals/epoch.md", "goals/voyage.md"], "edges": 3, "sub": "task/2",
+            "refused": "NotServable GoalOver",
         })
     );
     let sub = e.ledger.task(theseus_host::ledger::TaskId(2)).unwrap();

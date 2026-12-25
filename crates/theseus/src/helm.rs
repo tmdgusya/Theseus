@@ -42,7 +42,7 @@ use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, ModeChangeId, OfferId, Origin, PetitionId, ProposalId, Ref,
     TaskId, answered_elsewhere,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, VERDICTS};
+use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome, VERDICTS};
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{
@@ -72,7 +72,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "/task ",
         "Give a crew a task now, without talking it through",
     ),
-    ("/goal ", "Set a goal for the work to serve"),
+    (
+        "/goal ",
+        "Set a goal; done, drop or reopen ends or resumes one",
+    ),
     (
         "/approve ",
         "Say yes to a change to the World, such as proposal/3",
@@ -247,6 +250,8 @@ enum Said<'a> {
     Short(&'static str),
     /// `/goal`: a Goal in the World, in the sovereign's own words.
     SetGoal(&'a str),
+    /// `/goal done goals/x.md`, and `drop` and `reopen`.
+    Step(GoalStep, &'a str),
     /// `/approve proposal/N` and `/reject proposal/N why`: the verb, and the words after it.
     Review(ProposalId, &'a str, &'a str),
     /// `/start` and `/later` (`false`).
@@ -288,6 +293,9 @@ impl Said<'_> {
         if let Some(goal) = command.strip_prefix("goal ").map(str::trim)
             && !goal.is_empty()
         {
+            if let Some((step, id)) = GoalStep::parse(goal) {
+                return Said::Step(step, id);
+            }
             return Said::SetGoal(goal);
         }
         if let Some((proposal, verb, words)) = proposals::typed(command) {
@@ -554,6 +562,8 @@ impl Helm {
             Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
             None if self.is_blank() => self.first_goal(Event::Begun { goal: words.into() }),
             _ => {
+                // said at once, not from the thread that writes
+                GoalOrder::parse(words)?;
                 self.moor()?;
                 Ok(self.ctx.write(Writing::Goal(words.to_owned()), None))
             }
@@ -1153,6 +1163,10 @@ impl Bridge for Helm {
                 Ok(self.ctx.carry_out(decided))
             }
             Said::SetGoal(words) => self.set_goal(words),
+            Said::Step(step, id) => match self.ctx.moot(&said) {
+                Some(why) => Err(why),
+                None => Ok(self.ctx.write(Writing::Step(id.to_owned(), step), None)),
+            },
             Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(Sender::Word))),
             Said::Seal(date) => {
                 let day = self.ctx.day(date.map(str::to_owned))?;
@@ -2855,6 +2869,85 @@ mod tests {
         assert!(!d.join("world/goals").exists(), "nothing is written yet");
         let again = helm.submit("/goal Another").unwrap_err();
         assert_eq!(again, "let us settle the first goal first");
+    }
+
+    /// The life of a goal from the bridge: set for the next days with a day and a sign that it is
+    /// reached, ended, and taken up again. Each is one commit in the sovereign's name.
+    #[test]
+    fn a_goal_is_set_ended_and_taken_up_again() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Mode::Pilot);
+        let refused = helm.submit("/goal Tidy | by Friday").unwrap_err();
+        assert!(refused.contains("not a day"), "{refused}");
+        helm.submit("/goal Tables fit | soon | by 2027-01-08 | done when: none")
+            .unwrap();
+        news(&mut helm).unwrap();
+        let odd = d.join("world/goals/tables-fit-soon-by-2027-01-08-done-when-none.md");
+        assert!(odd.exists(), "what is not an addition is part of the words");
+
+        helm.submit("/goal Tables fit | soon | by 2027-01-08 | done when [80] columns: \"ok\"")
+            .unwrap();
+        news(&mut helm).unwrap();
+        let id = "goals/tables-fit.md";
+        let read = || std::fs::read_to_string(d.join("world").join(id)).unwrap();
+        let set = read();
+        for has in [
+            "horizon: voyage",
+            "state: active",
+            "due: 2027-01-08",
+            "Done when: ",
+        ] {
+            assert!(set.contains(has), "{has} not in {set}");
+        }
+        let goal = || {
+            Canon::open(d.join("world"))
+                .unwrap()
+                .bundle()
+                .read(id)
+                .cloned()
+        };
+        let measures = goal().unwrap().measures;
+        assert!(
+            format!("{measures:?}").contains("[80] columns"),
+            "{measures:?}"
+        );
+
+        let line = |verb: &str| format!("/goal {verb} {id}");
+        assert_eq!(
+            helm.moot(&line("reopen")).unwrap(),
+            "it is under way already"
+        );
+        assert_eq!(helm.moot(&line("done")), None);
+        helm.submit(&line("done")).unwrap();
+        let said = news(&mut helm).unwrap();
+        assert!(said.starts_with("The goal is reached. It is in "), "{said}");
+        assert_eq!(read(), set.replace("state: active", "state: done"));
+        for verb in ["done", "drop"] {
+            let refused = helm.submit(&line(verb)).unwrap_err();
+            assert_eq!(refused, "it is reached already");
+        }
+        helm.submit(&line("reopen")).unwrap();
+        assert!(news(&mut helm).unwrap().contains("under way again"));
+        assert_eq!(read(), set);
+        helm.submit(&line("drop")).unwrap();
+        assert!(news(&mut helm).unwrap().contains("dropped"));
+        assert!(goal().unwrap().is_over());
+
+        let missing = helm.submit("/goal done goals/nowhere.md").unwrap_err();
+        assert_eq!(missing, "there is no goals/nowhere.md");
+        let l = ledger(d);
+        let log = l.logbook(None).unwrap();
+        assert!(
+            log[2]
+                .text
+                .starts_with("The sovereign said a goal is reached"),
+            "{}",
+            log[2].text
+        );
+        assert_eq!(log[2].cites, [Ref::Proposal(ProposalId(3))]);
+        let own = l.proposal(ProposalId(3)).unwrap();
+        assert_eq!(own.author, theseus_host::ledger::ProposalAuthor::Human);
     }
 
     /// `/goal` is the sovereign's own word: a Goal in the World at once, in their name. A crew's

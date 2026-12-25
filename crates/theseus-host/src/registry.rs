@@ -283,7 +283,7 @@ type LogKind = \"position\" | \"event\" | \"decision\" | \"weather\" | \"note\";
 type ConceptId = string; // a path in the World, \"goals/voyage.md\"
 type TaskId = string; // \"task/3\"
 type ProposalId = string; // \"proposal/2\"
-interface Concept { id: ConceptId; type: string | null; title: string | null; description: string | null; status: string | null; horizon: string | null; relations: { rel: string; to: ConceptId }[]; body: string }
+interface Concept { id: ConceptId; type: string | null; title: string | null; description: string | null; status: string | null; horizon: string | null; state: string | null; relations: { rel: string; to: ConceptId }[]; body: string }
 interface Hit { id: ConceptId; type: string | null; title: string | null; description: string | null }
 interface Edge { from: ConceptId; rel: string; to: ConceptId }
 // Ariadne's thread from a concept up to the Vision. `end` says honestly where it stops.

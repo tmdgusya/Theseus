@@ -2,6 +2,7 @@
 
 ## 2026-12-25
 
+- Update: a goal can be set for the next days, with a day and a sign that it is reached, and can be reached, dropped and taken up again, all by talking ([Conversation](architecture/conversation.md)). `spec/Goals.tla` is new. A typed "yes" under a card lights its button and still decides nothing (`ConversationActs.tla`, `Nod`).
 - Update: pictures go with a message ([Conversation](architecture/conversation.md#pictures)): kept once in the Ledger by hash, sent as the same bytes on a retry or a resume, and traceable with `/why picture/N`. A drawing (SVG) is sent as a picture of it. `spec/Pictures.tla` passes TLC (3,540 states), 7 mutations detected.
 
 - Update: the [TUI](architecture/tui.md#what-is-written) plays pictures that move, a few times, while they are in sight.

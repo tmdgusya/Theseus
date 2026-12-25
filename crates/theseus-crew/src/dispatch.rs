@@ -661,7 +661,10 @@ impl<'a> Dispatcher<'a> {
             }
         };
         let autonomy = self.autonomy;
-        let voyage = voyage_of(self.canon.bundle(), &t.serves);
+        // a Voyage that is over lets nothing go out by itself (Goals.tla `SendAlone`)
+        let bundle = self.canon.bundle();
+        let over = |id: &str| bundle.read(id).is_some_and(|c| c.is_over());
+        let voyage = voyage_of(bundle, &t.serves).filter(|v| !over(v.as_str()) && !over(&t.serves));
         let ask = |why: String| format!("Shall the {role} start on “{}”? {why}", t.title);
         match (autonomy, voyage) {
             (Autonomy::L1 | Autonomy::L2, Some(voyage)) => {
@@ -682,9 +685,11 @@ impl<'a> Dispatcher<'a> {
             (Autonomy::L1, None) => {
                 let goal = self.canon.bundle().read(&t.serves);
                 let goal = goal.and_then(|c| c.title.as_deref()).unwrap_or(&t.serves);
-                let question = ask(format!(
-                    "It serves “{goal}”, which is not part of a plan you agreed to, so I ask first."
-                ));
+                let why = match over(&t.serves) {
+                    true => "which was reached or dropped, so I ask first.",
+                    false => "which is not part of a plan you agreed to, so I ask first.",
+                };
+                let question = ask(format!("It serves “{goal}”, {why}"));
                 self.ask(t, &role, &rule, &question)
             }
             (Autonomy::L2, None) if !self.takes_place(t.id) => Ok(None),

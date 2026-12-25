@@ -97,14 +97,15 @@ fn is_goal(c: &Concept) -> bool {
 }
 
 /// Horizon order for siblings: epochs before voyages, then by path.
-fn goal_rank(c: &Concept) -> (u8, String) {
+/// Goals that are over come last.
+fn goal_rank(c: &Concept) -> (bool, u8, String) {
     let h = match c.horizon.as_deref() {
         _ if c.is_vision() => 0,
         Some("epoch") => 1,
         Some("voyage") => 2,
         _ => 3,
     };
-    (h, c.id.to_string())
+    (c.is_over(), h, c.id.to_string())
 }
 
 /// The nearest goal on the thread above `id` (itself excluded), or `None` when the thread never
