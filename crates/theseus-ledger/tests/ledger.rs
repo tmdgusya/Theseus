@@ -735,6 +735,8 @@ fn a_retry_continues_the_retried_transcript_on_a_new_branch() {
     assert_eq!(branch[0].run, first);
     assert_eq!(l.session(first).unwrap(), trunk, "the trunk is unchanged");
     let attempts: Vec<RunId> = l.runs_of(task).unwrap().iter().map(|r| r.id).collect();
+    assert_eq!(l.last_run_of(task).unwrap(), l.runs_of(task).unwrap().pop());
+    assert_eq!(l.last_run_of(TaskId(99)).unwrap(), None);
     assert_eq!(attempts, [first, second]);
 
     let conn = raw(dir.path());

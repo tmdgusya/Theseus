@@ -315,6 +315,10 @@ impl Ledger {
         run: RunId,
         sends: &[(AttachmentId, Option<String>)],
     ) -> Result<()> {
+        // most messages have no picture, and an answer need not wait for the disk to say so
+        if sends.is_empty() {
+            return Ok(());
+        }
         let tx = self.write()?;
         for (attachment, left_out) in sends {
             tx.execute(

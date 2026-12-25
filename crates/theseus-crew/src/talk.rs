@@ -258,7 +258,7 @@ pub fn unfinished(ledger: &Ledger) -> Result<Vec<TaskId>, Failure> {
 /// The conversation's last run, when its reply is not settled: still running, or ended by a
 /// provider failure with a model left to try.
 fn open_reply(ledger: &Ledger, talk: TaskId) -> Result<Option<RunId>, Failure> {
-    let Some(last) = ledger.runs_of(talk).map_err(fail)?.pop() else {
+    let Some(last) = ledger.last_run_of(talk).map_err(fail)? else {
         return Ok(None);
     };
     let open = last.status == RunStatus::Running || retry_due(ledger, &last)?;
@@ -962,11 +962,8 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
     let work = |status| -> Result<Vec<Task>, Failure> {
         let mut tasks = Vec::new();
         for t in ledger.tasks(status).map_err(fail)? {
-            let dreams = ledger
-                .runs_of(t.id)
-                .map_err(fail)?
-                .last()
-                .is_some_and(|r| r.origin == Origin::Dream);
+            let last = ledger.last_run_of(t.id).map_err(fail)?;
+            let dreams = last.is_some_and(|r| r.origin == Origin::Dream);
             if !dreams && !ledger.is_conversation(t.id).map_err(fail)? {
                 tasks.push(t);
             }
