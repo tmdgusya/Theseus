@@ -15,6 +15,7 @@ mod md;
 mod models;
 mod proposals;
 mod question;
+mod rules;
 mod sheet;
 mod work;
 
@@ -800,6 +801,15 @@ impl Tui {
             false,
         ));
         out.push((Line::from(span(c.id.to_string(), s.dim)), false));
+        if let Some(note) = self.rule_note(c) {
+            out.push((Line::default(), false));
+            out.extend(plain(
+                wrap(&note, w)
+                    .into_iter()
+                    .map(|l| Line::from(span(l, s.base)))
+                    .collect(),
+            ));
+        }
         if let Some(d) = &c.description {
             out.push((Line::default(), false));
             out.extend(plain(md::lines(d, s.base, w, s)));
@@ -835,7 +845,12 @@ impl Tui {
         if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
             out.push((Line::default(), false));
             out.push((Line::from(span("What it is for", s.dim)), false));
-            out.extend(plain(why_rows(&why::concept(&self.bundle, id), "  ", w, s)));
+            out.extend(plain(why_rows(
+                &why::concept(&self.bundle, &self.kept.rules, id),
+                "  ",
+                w,
+                s,
+            )));
         }
         let text = sheet::concept_text(c, w, s);
         if !text.is_empty() {
@@ -1018,7 +1033,12 @@ impl Tui {
         if !c.is_vision() {
             out.push(Line::default());
             out.push(Line::from(span("What it is for", s.dim)));
-            out.extend(why_rows(&why::concept(&self.bundle, id), "  ", w, s));
+            out.extend(why_rows(
+                &why::concept(&self.bundle, &self.kept.rules, id),
+                "  ",
+                w,
+                s,
+            ));
         }
         let text = sheet::concept_text(c, w, s);
         if !text.is_empty() {

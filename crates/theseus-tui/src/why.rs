@@ -14,6 +14,8 @@ use theseus_ledger::{
     Spend, SpendOf, Verdict,
 };
 
+use theseus_genesis::Rules;
+
 use crate::acts;
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
 use crate::when::{clock, moment};
@@ -78,15 +80,16 @@ pub fn chain(conn: Option<&Connection>, bundle: &Bundle, cite: &Cite) -> Vec<Lin
     w.out
 }
 
-/// The Canon alone: the path from concept `id` up to the Vision, or where it breaks.
-pub fn concept(bundle: &Bundle, id: &str) -> Vec<Line> {
+/// The Canon alone: the path from concept `id` up to the Vision, or where it breaks. A rule says
+/// first what they said when they picked it, by the ledger.
+pub fn concept(bundle: &Bundle, rules: &Rules, id: &str) -> Vec<Line> {
     let mut w = Why {
         conn: None,
         bundle,
         seen: BTreeSet::new(),
         out: Vec::new(),
     };
-    if let Some(way) = bundle.read(id).and_then(|c| c.way.as_ref()) {
+    if let Some(way) = rules.get(id).map(|rule| &rule.way) {
         let from = way.said_in.as_ref();
         let from = from.map_or_else(String::new, |m| format!(" · {m}"));
         w.push(0, Mark::Field, "you said", format!("“{}”{from}", way.said));

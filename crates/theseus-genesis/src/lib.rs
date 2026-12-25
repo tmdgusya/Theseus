@@ -8,13 +8,17 @@
 //! - [`machine`]: the state machine, pure. [`Genesis::apply`] takes one [`Event`] or refuses it;
 //!   [`next`] says what an agreement still wants done, from what is already there.
 //! - [`Store`]: the events, append-only, in the ledger file.
+//! - [`Decisions`] and [`Rules`]: what the sovereign decided, by the ledger, whatever the pages of
+//!   the World say now.
 //! - [`Ship`]: the World on disk and the ledger's Tasks, as [`carry_out`] writes them.
 
+mod decided;
 pub mod machine;
 pub mod place;
 mod ship;
 mod store;
 
+pub use decided::{Decisions, HeldRule, Loose, Rules, Stands};
 pub use machine::{
     Answer, Event, Found, Genesis, Line, Plank, Refusal, Stage, Step, World, next, planks,
 };

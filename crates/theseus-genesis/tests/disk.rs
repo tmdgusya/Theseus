@@ -5,7 +5,8 @@ use std::process::Command;
 
 use theseus_canon::{Bundle, Status};
 use theseus_genesis::{
-    Error, Event, FIRST_GOAL, Genesis, Line, Refusal, STARTER, Ship, Stage, Step, Store, carry_out,
+    Decisions, Error, Event, FIRST_GOAL, Genesis, Line, Refusal, STARTER, Ship, Stage, Step, Store,
+    carry_out,
 };
 use theseus_ledger::{Ledger, TaskStatus};
 
@@ -171,6 +172,31 @@ fn a_plank_torn_from_its_commit_is_written_again() {
         }
         s.live(usize::MAX).unwrap();
         assert_eq!(s.commits(), COMMITS, "{n}");
+    }
+}
+
+/// The words they agreed to are theirs by the record. The same page with other words is not.
+#[test]
+fn what_they_agreed_to_is_known_by_the_record() {
+    let s = Sea::new();
+    s.agree("Build a booking app", FULL);
+    s.live(usize::MAX).unwrap();
+    let theirs = |id: &str| {
+        let conn = theseus_ledger::read_only(&s.db()).unwrap();
+        let b = Bundle::load(s.world()).unwrap();
+        let decided = Decisions::read(&conn).unwrap();
+        decided.stands_in(b.read(id).unwrap())
+    };
+    for id in ["world.md", "philosophy/what-wins.md"] {
+        assert!(theirs(id), "{id}");
+        let path = s.world().join(id);
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (theirs, other) in [("salons", "banks"), ("Easy to use", "Hard to use")] {
+            if text.contains(theirs) {
+                std::fs::write(&path, text.replace(theirs, other)).unwrap();
+            }
+        }
+        assert!(!theirs(id), "{id}");
     }
 }
 

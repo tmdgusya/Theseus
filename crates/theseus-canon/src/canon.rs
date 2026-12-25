@@ -757,6 +757,48 @@ impl Canon {
         Ok(())
     }
 
+    /// Canon.tla `PutBack`: makes `id` read again as the sovereign decided it in `record`, whatever
+    /// somebody wrote there since, and commits that. `decided` is what they approved and `at` when,
+    /// so it says that they verified it, as it did. The caller has their pick, and holds the pen.
+    pub fn put_right(
+        &mut self,
+        id: &ConceptId,
+        decided: &str,
+        at: &str,
+        record: &str,
+    ) -> Result<String, Error> {
+        let current = Bundle::load(self.root())?;
+        let by = Verifier::Human("owner".into());
+        let text = with_verification(decided, &by, at, true);
+        let page = Concept::parse(id, &text);
+        let title = page.and_then(|c| c.title.as_deref().map(one_line));
+        let entry = Entry {
+            verb: "Restoration",
+            target: id,
+            title: title.as_deref().unwrap_or(id.as_str()),
+            note: &format!(" — it reads again as decided in {record}"),
+        };
+        let writes = vec![(id.clone(), text), log_write(&current, &entry)];
+        self.require_clean(&writes[1].0)?;
+        let message = format!("canon: restore {id}\n\nIt reads again as decided in {record}.\n");
+        // a page that cannot be read goes out of the way first, and comes back if this fails
+        let path = self.root().join(id.as_str());
+        let broken = current.contains_file(id.as_str()) && current.markdown(id.as_str()).is_none();
+        if !broken {
+            return self.write_and_commit(&current, writes, &message);
+        }
+        let was = fs::read(&path)?;
+        fs::remove_file(&path)?;
+        let written = Bundle::load(self.root())
+            .map_err(Error::from)
+            .and_then(|now| self.write_and_commit(&now, writes, &message));
+        if written.is_err() {
+            fs::write(&path, was)?;
+            self.bundle = Bundle::load(self.root())?;
+        }
+        written
+    }
+
     /// Writes `writes`, then commits them together. On failure the files this call wrote go back
     /// to how they were, so no change sits on disk without its commit.
     fn write_and_commit(
@@ -1022,15 +1064,15 @@ fn with_verification(text: &str, by: &Verifier, at: &str, promote: bool) -> Stri
 }
 
 /// A file's frontmatter as lines, edited so that every line not set stays as written.
-struct Front {
-    lines: Vec<String>,
+pub(crate) struct Front {
+    pub(crate) lines: Vec<String>,
     /// The index of the closing `---`.
     close: usize,
     newline: bool,
 }
 
 impl Front {
-    fn new(text: &str) -> Self {
+    pub(crate) fn new(text: &str) -> Self {
         let lines: Vec<String> = text.lines().map(str::to_owned).collect();
         let close = lines
             .iter()
@@ -1045,7 +1087,7 @@ impl Front {
     }
 
     /// The lines of top-level `key`: its own line and the indented or `- ` lines under it.
-    fn field(&self, key: &str) -> Option<Range<usize>> {
+    pub(crate) fn field(&self, key: &str) -> Option<Range<usize>> {
         let is_key = |line: &str| {
             line.strip_prefix(key)
                 .is_some_and(|rest| rest.starts_with(':'))
@@ -1063,7 +1105,7 @@ impl Front {
 
     /// Replaces `key`'s lines with `new`. A missing `key` goes after the field `after`, or at the
     /// end of the frontmatter.
-    fn set(&mut self, key: &str, new: Vec<String>, after: Option<&str>) {
+    pub(crate) fn set(&mut self, key: &str, new: Vec<String>, after: Option<&str>) {
         let range = self.field(key).unwrap_or_else(|| {
             let at = after
                 .and_then(|after| self.field(after))

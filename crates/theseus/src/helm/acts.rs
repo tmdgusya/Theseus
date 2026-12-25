@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use theseus_crew::Standing;
 use theseus_dream::{Order as DreamOrder, Store};
-use theseus_genesis::Store as Goals;
+use theseus_genesis::{Rules, Store as Goals};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
 use theseus_improve::Store as Improvements;
@@ -131,8 +131,11 @@ impl Context {
             }
             Said::Forget(id) => {
                 let world = Bundle::load(&self.world).ok()?;
-                let held = world.read(id).is_some_and(|c| c.in_force().is_some());
-                (!held).then(|| "it does not hold any more".into())
+                let rules = Rules::read(self.ledger().ok()?.reading(), &world).ok()?;
+                rules
+                    .get(id)
+                    .is_none()
+                    .then(|| "it does not hold any more".into())
             }
             Said::Back(Some(talk)) => (self.ledger().ok()?.conversation().ok()? == Some(*talk))
                 .then(|| "you are in it now".into()),

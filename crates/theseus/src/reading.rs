@@ -31,7 +31,9 @@ pub fn read(
             action: DreamAction::Status,
         } if !named && !db.exists() => Ok("nothing has been started here yet\n".into()),
         Command::Proposals if !db.exists() => Err(missing(db)),
-        Command::Proposals => proposals::list(db).map_err(|e| format!("{}: {e}", db.display())),
+        Command::Proposals => {
+            proposals::list(db, world).map_err(|e| format!("{}: {e}", db.display()))
+        }
         Command::Petitions => open().and_then(|l| petitions(&l)),
         Command::Why { target } => open().and_then(|l| trace(&l, db, world, target)),
         Command::Budget { date } => budget::Limits::read(config)

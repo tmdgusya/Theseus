@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use theseus_ai::AssistantMessage;
-use theseus_host::canon::{ALL_WORK, Bundle, Change, Concept, Way, diff, diff_text, tally};
+use theseus_genesis::{Rules, Stands};
+use theseus_host::canon::{ALL_WORK, Bundle, Change, Way, diff, diff_text, tally};
 use theseus_host::ledger::{
     self, ActOffer, Attachment, Base, CONVERSATION, EntryKind, Ledger, MessageId, ModeChangeId,
     Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId, TaskStatus,
@@ -801,7 +802,10 @@ pub(crate) fn brief(
     news.extend(decided.iter().map(|o| decision(&setup.db, o)));
     let mut out = String::new();
     list(&mut out, SINCE, &news, 12);
-    let mut now: Vec<String> = world.map(rules).unwrap_or_default();
+    let mut now = match world {
+        Some(world) => rules(ledger, world)?,
+        None => Vec::new(),
+    };
     let most = 30 + now.len();
     match (world, place) {
         (None, Some(place)) => {
@@ -919,16 +923,37 @@ fn offers(p: &Petition) -> String {
     }
 }
 
-/// The rules they keep, whole, a line each.
-fn rules(world: &Bundle) -> Vec<String> {
-    let line = |(page, way): (&Concept, &Way)| {
-        let when = match way.for_all_work() {
-            true => format!("for {ALL_WORK}"),
-            false => format!("when {}", way.when),
-        };
-        format!("rule {}, {when}: {}", page.id, way.line())
+/// The rules they keep, whole, a line each, and what the pages say otherwise. A card of the bridge
+/// asks them about that.
+fn rules(ledger: &Ledger, world: &Bundle) -> Result<Vec<String>, Failure> {
+    let when = |way: &Way| match way.for_all_work() {
+        true => format!("for {ALL_WORK}"),
+        false => format!("when {}", way.when),
     };
-    world.ways().into_iter().map(line).collect()
+    let rules = Rules::read(ledger.reading(), world).map_err(fail)?;
+    let mut lines = Vec::new();
+    for h in &rules.held {
+        lines.push(format!("rule {}, {}: {}", h.id, when(&h.way), h.way.line()));
+        let page = match &h.page {
+            Stands::AsDecided => continue,
+            Stands::Gone => "is gone".to_owned(),
+            Stands::Otherwise(None) => "was changed by somebody".to_owned(),
+            Stands::Otherwise(Some(w)) => format!("was changed by somebody to say {}", w.line()),
+        };
+        lines.push(format!(
+            "the page {} {page}. The rule holds as they picked it, and a card on the bridge asks them what to do",
+            h.id
+        ));
+    }
+    lines.extend(rules.loose.iter().map(|l| {
+        format!(
+            "the page {} has a rule that they did not pick here, so no work is held to it: {}, {}. A card on the bridge asks them whether it is to hold",
+            l.id,
+            when(&l.way),
+            l.way.line()
+        )
+    }));
+    Ok(lines)
 }
 
 /// Where the ship stands: what waits for the sovereign, what is at sea, what lately ended, the

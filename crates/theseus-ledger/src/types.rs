@@ -32,6 +32,7 @@ id_type!(ProposalId, "proposal");
 id_type!(DispatchId, "dispatch");
 id_type!(ModeChangeId, "autonomy");
 id_type!(OfferId, "offer");
+id_type!(RulePickId, "rule-pick");
 id_type!(AttachmentId, "picture");
 id_type!(PickId, "pick");
 

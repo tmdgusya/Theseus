@@ -3757,6 +3757,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "theseus-canon",
+ "theseus-genesis",
  "theseus-ledger",
  "theseus-script",
 ]

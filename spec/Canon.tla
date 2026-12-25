@@ -35,11 +35,22 @@
 (* Philosophy is, and they make one with a single pick. Theseus writes     *)
 (* down what they said, so nobody else can even propose one: no crew, no   *)
 (* dream, and no mode that works without asking (OnlyAPickMakesAWay).      *)
+(* Their pick is on record before anything follows from it, so a crash     *)
+(* right after it loses nothing (NoPickLost).                              *)
+(*                                                                         *)
+(* By the record: a page is a file, and whoever has a shell can write any  *)
+(* words there, a signature and a commit like ours included (Behind). So   *)
+(* what work is held to is read from the Ledger, never from the page       *)
+(* (HeldTo): a page written behind Theseus's back makes no rule and undoes *)
+(* none. The sovereign is told that it reads otherwise, and may have it    *)
+(* put back (PutBack) or pick its words, which is a change like any other. *)
+(* The variables of the Canon speak of what Theseus wrote.                 *)
 (*                                                                         *)
 (* Here TLC checks three Proposals, by crew and Captain, each inscribed in *)
 (* one step (Steps = FALSE). CanonCrash.tla checks the steps and the       *)
 (* crashes between them, with two Proposals by any author, and the auditor *)
-(* as one more verifier. The properties are the same.                      *)
+(* as one more verifier. CanonRules.tla checks one rule through three      *)
+(* picks, while anybody writes on its page. The properties are the same.   *)
 (*                                                                         *)
 (* The code is stricter than Approve in one way: a Proposal recorded       *)
 (* before bases were kept cannot be approved unless it creates a file,     *)
@@ -54,11 +65,13 @@ CONSTANTS Concepts,     \* concepts in the model
           Phil,         \* the Philosophy (identity layer) concepts among them
           Ways,         \* the rules they keep for how work is done
           Wants,        \* the concepts that say what the sovereign wants, both of these among them
+          Strangers,    \* those whose pages somebody writes behind Theseus's back here: it could be
+                        \* any of them, and each doubles the states
           Steps,        \* whether inscribing takes the steps below, or is one
           MaxProposals, \* bound on exploration
           MaxCrashes    \* bound on exploration
 
-ASSUME Phil \cup Ways \subseteq Wants /\ Wants \subseteq Concepts
+ASSUME Phil \cup Ways \subseteq Wants /\ Wants \cup Strangers \subseteq Concepts
 ASSUME Authors \subseteq {"crew", "captain", "human"}
 ASSUME Verifiers \subseteq {"auditor", "captain", "human"}
 ASSUME Steps \in BOOLEAN
@@ -74,6 +87,10 @@ VARIABLES status,     \* [Concepts -> {"absent","draft","stable","deprecated"}]
           rev,        \* content revision (incremented by each Inscribe)
           reads,      \* [Concepts -> 0..MaxProposals]: the Proposal whose text, as it was shown to
                       \* its approver, is the current content; 0: a commit hook changed it
+          page,       \* [Concepts -> {"ours", "theirs"}]: whether the file reads as Theseus wrote it
+          place,      \* [PIds -> 0..MaxProposals]: which change to its concept it was, by the order in
+                      \* which the Ledger says that they were begun; 0: it is not in git
+          picked,     \* [Ways -> {"none"} \cup Ops]: what they picked, and nobody has proposed yet
           props,      \* [PIds -> Proposal]
           nextP,
           pen,        \* the Proposal being inscribed by whoever holds the lock; 0: nobody does
@@ -82,15 +99,16 @@ VARIABLES status,     \* [Concepts -> {"absent","draft","stable","deprecated"}]
           told,       \* [PIds -> {"none","applied","rejected"}] what the Ledger has of the inscription
           crashes
 
-canon == <<status, author, verifiedBy, rev, reads>>
+canon == <<status, author, verifiedBy, rev, reads, page, place>>
 desk  == <<pen, torn, git, told, crashes>>
-vars  == <<status, author, verifiedBy, rev, reads, props, nextP, pen, torn, git, told, crashes>>
+vars  == <<status, author, verifiedBy, rev, reads, page, place, picked, props, nextP, pen, torn, git,
+           told, crashes>>
 
 NoProp == [target |-> "none", op |-> "none", by |-> "none",
-           state |-> "unused", approver |-> "none", base |-> <<0, {}>>]
+           state |-> "unused", approver |-> "none", base |-> <<0, {}, "ours">>]
 
-\* What the concept's file reads like: a verification changes the text too
-Text(c) == <<rev[c], verifiedBy[c]>>
+\* What the concept's file reads like: a verification changes the text too, and so does a stranger
+Text(c) == <<rev[c], verifiedBy[c], page[c]>>
 
 \* A Proposal at its end. Nothing reads its base again, so the model forgets it: fewer states, and
 \* every property still speaks of all the Proposals
@@ -101,6 +119,23 @@ Valid(op, c) ==
       [] op = "update"    -> status[c] \in {"draft", "stable"}
       [] op = "deprecate" -> status[c] \in {"draft", "stable"}
 
+\* The words on the page: of a Proposal, or somebody's own
+Forged  == MaxProposals + 1
+Said(c) == IF page[c] = "ours" THEN reads[c] ELSE Forged
+
+\* What work is held to: the Proposal whose words these are, 0 when there is no rule. By the Ledger:
+\* the last change to it that is known as applied, if a human decided it and it did not drop the rule.
+\* The last by its place, not by when the Ledger heard of it: a crash may delay that. Said(c) has no
+\* part in it.
+HeldTo(c) ==
+    LET known == {p \in PIds : props[p].target = c /\ told[p] = "applied"} IN
+    IF c \notin Ways \/ known = {} THEN 0
+    ELSE LET p == CHOOSE p \in known : \A q \in known : place[q] <= place[p] IN
+         IF props[p].approver = "human" /\ props[p].op # "deprecate" THEN p ELSE 0
+
+\* A place for one more Proposal, beside those that a pick waits for
+Room == nextP + Cardinality({c \in Ways : picked[c] # "none"}) \in PIds
+
 ---------------------------------------------------------------------------
 Init ==
     /\ status = [c \in Concepts |-> "absent"]
@@ -108,17 +143,53 @@ Init ==
     /\ verifiedBy = [c \in Concepts |-> {}]
     /\ rev = [c \in Concepts |-> 0]
     /\ reads = [c \in Concepts |-> 0]
+    /\ page = [c \in Concepts |-> "ours"]
+    /\ place = [p \in PIds |-> 0]
+    /\ picked = [c \in Ways |-> "none"]
     /\ props = [p \in PIds |-> NoProp]
     /\ nextP = 1
     /\ pen = 0 /\ torn = 0 /\ git = FALSE /\ crashes = 0
     /\ told = [p \in PIds |-> "none"]
 
+\* Any crew, or anybody else, writes any words on a page, signed and committed as they like, at any
+\* time. (While Theseus writes that page itself, this is what a commit hook does to it: Commit.)
+Behind(c) ==
+    /\ torn # 0 => props[torn].target # c
+    /\ page[c] = "ours"
+    /\ page' = [page EXCEPT ![c] = "theirs"]
+    /\ UNCHANGED <<status, author, verifiedBy, rev, reads, place, picked, props, nextP, desk>>
+
+\* The page of a rule reads again as they decided it, at their pick. It decides nothing. Not while a
+\* change to it is in git and the Ledger has not heard
+PutBack(c) ==
+    /\ pen = 0 /\ torn = 0
+    /\ page[c] = "theirs" /\ HeldTo(c) # 0
+    /\ \A p \in PIds : props[p].target = c /\ props[p].state = "applied" => told[p] = "applied"
+    /\ page' = [page EXCEPT ![c] = "ours"]
+    /\ reads' = [reads EXCEPT ![c] = HeldTo(c)]
+    /\ verifiedBy' = [verifiedBy EXCEPT ![c] = {"human"}]
+    /\ status' = [status EXCEPT ![c] = "stable"]
+    /\ UNCHANGED <<author, rev, place, picked, props, nextP, desk>>
+
+\* The sovereign picks a rule on a card, or that one is dropped. That goes on record first
+Pick(c, op) ==
+    /\ picked[c] = "none" /\ Room /\ Valid(op, c)
+    /\ picked' = [picked EXCEPT ![c] = op]
+    /\ UNCHANGED <<canon, props, nextP, desk>>
+
+\* Meanwhile it makes no sense any more, and they are told
+Moot(c) ==
+    /\ picked[c] # "none" /\ ~Valid(picked[c], c)
+    /\ picked' = [picked EXCEPT ![c] = "none"]
+    /\ UNCHANGED <<canon, props, nextP, desk>>
+
 \* Crew, Captain or the sovereign submits a change (canon.propose), made against the concept as it
-\* reads now. Canon does not change.
+\* reads now. Canon does not change. A change to a rule is written down by Theseus, from a pick
 Propose(c, op, by) ==
     /\ nextP \in PIds
     /\ Valid(op, c)
-    /\ c \in Ways => by = "captain"
+    /\ IF c \in Ways THEN by = "captain" /\ picked[c] = op ELSE Room
+    /\ picked' = IF c \in Ways THEN [picked EXCEPT ![c] = "none"] ELSE picked
     /\ props' = [props EXCEPT ![nextP] =
                     [target |-> c, op |-> op, by |-> by,
                      state |-> "open", approver |-> "none", base |-> Text(c)]]
@@ -133,12 +204,12 @@ Approve(p, actor) ==
     /\ IF props[p].target \in HumanOnly THEN actor = "human"
                                         ELSE actor \in {"captain", "human"}
     /\ props' = [props EXCEPT ![p].state = "approved", ![p].approver = actor]
-    /\ UNCHANGED <<canon, desk, nextP>>
+    /\ UNCHANGED <<canon, desk, picked, nextP>>
 
 Reject(p) ==
     /\ props[p].state = "open"
     /\ props' = [props EXCEPT ![p] = Ended(p, "rejected")]
-    /\ UNCHANGED <<canon, desk, nextP>>
+    /\ UNCHANGED <<canon, desk, picked, nextP>>
 
 \* The change still applies: it is valid, and its concept reads as it did when the change was made
 Fits(p) == Valid(props[p].op, props[p].target) /\ props[p].base = Text(props[p].target)
@@ -151,21 +222,22 @@ TakePen(p) ==
     /\ props[p].state \in {"approved", "applied"} /\ told[p] = "none"
     /\ pen' = p
     /\ torn' = 0
-    /\ UNCHANGED <<canon, props, nextP, git, told, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, git, told, crashes>>
 
 \* The recheck, then the files. Which files, and what they will hold, is in the Ledger first
 Write(p) ==
     /\ pen = p /\ torn = 0
     /\ props[p].state = "approved" /\ Fits(p)
     /\ torn' = p /\ git' = TRUE
-    /\ UNCHANGED <<canon, props, nextP, pen, told, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, pen, told, crashes>>
 
 \* The sovereign's approval of p is to verify it too, and has not yet: they want it, somebody else
 \* wrote it, and it still reads as they were shown
 Due(p) == LET c == props[p].target IN
     /\ props[p].state = "applied" /\ props[p].approver = "human"
     /\ c \in Wants /\ props[p].op # "deprecate"
-    /\ status[c] \in {"draft", "stable"} /\ reads[c] = p /\ "human" \notin verifiedBy[c]
+    /\ status[c] \in {"draft", "stable"} /\ "human" \notin verifiedBy[c]
+    /\ reads[c] = p /\ page[c] = "ours"
 
 \* What a commit does to the Canon and to its Proposal: the only thing that writes content. A commit
 \* hook may have changed the content on the way (asShown = FALSE)
@@ -173,6 +245,7 @@ Commit(p, asShown) ==
     LET c == props[p].target
         op == props[p].op IN
     /\ reads' = [reads EXCEPT ![c] = IF asShown THEN p ELSE 0]
+    /\ page' = [page EXCEPT ![c] = IF asShown THEN "ours" ELSE "theirs"]
     /\ status' = [status EXCEPT ![c] =
                      IF op = "deprecate" THEN "deprecated" ELSE "draft"]
     /\ author' = [author EXCEPT ![c] =
@@ -181,6 +254,7 @@ Commit(p, asShown) ==
     /\ verifiedBy' = [verifiedBy EXCEPT ![c] =
                      IF op = "deprecate" THEN @ ELSE {}]
     /\ rev' = [rev EXCEPT ![c] = @ + 1]
+    /\ place' = [place EXCEPT ![p] = rev[c] + 1]
     /\ props' = [props EXCEPT ![p] = Ended(p, "applied")]
 
 \* Inscribe: the commit. It needs no pen: a git started before a crash may still finish after it.
@@ -189,13 +263,13 @@ Inscribe(p) ==
     /\ props[p].state = "approved"
     /\ \E asShown \in BOOLEAN : Commit(p, asShown)
     /\ torn' = 0 /\ git' = FALSE
-    /\ UNCHANGED <<nextP, pen, told, crashes>>
+    /\ UNCHANGED <<picked, nextP, pen, told, crashes>>
 
 \* The verification that goes with the sovereign's pick: its files, then its commit
 WriteVouch(p) ==
     /\ pen = p /\ torn = 0 /\ Due(p)
     /\ torn' = p /\ git' = TRUE
-    /\ UNCHANGED <<canon, props, nextP, pen, told, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, pen, told, crashes>>
 
 Vouched(c) ==
     /\ verifiedBy' = [verifiedBy EXCEPT ![c] = @ \cup {"human"}]
@@ -205,20 +279,20 @@ Vouch(p) ==
     /\ torn = p /\ git /\ Due(p)
     /\ Vouched(props[p].target)
     /\ torn' = 0 /\ git' = FALSE
-    /\ UNCHANGED <<author, rev, reads, props, nextP, pen, told, crashes>>
+    /\ UNCHANGED <<author, rev, reads, page, place, picked, props, nextP, pen, told, crashes>>
 
 \* TakePen, Write, Inscribe and Record as one, for a model without crashes
 InscribeAtOnce(p) ==
     /\ props[p].state = "approved" /\ Fits(p)
     /\ \E asShown \in BOOLEAN : Commit(p, asShown)
     /\ told' = [told EXCEPT ![p] = "applied"]
-    /\ UNCHANGED <<nextP, pen, torn, git, crashes>>
+    /\ UNCHANGED <<picked, nextP, pen, torn, git, crashes>>
 
 \* WriteVouch and Vouch as one
 VouchAtOnce(p) ==
     /\ Due(p)
     /\ Vouched(props[p].target)
-    /\ UNCHANGED <<author, rev, reads, props, nextP, desk>>
+    /\ UNCHANGED <<author, rev, reads, page, place, picked, props, nextP, desk>>
 
 \* Conflict: the recheck fails, and the Proposal ends there
 Refuse(p) ==
@@ -227,7 +301,7 @@ Refuse(p) ==
     /\ props' = [props EXCEPT ![p] = Ended(p, "rejected")]
     /\ told' = [told EXCEPT ![p] = "rejected"]
     /\ pen' = 0
-    /\ UNCHANGED <<canon, nextP, torn, git, crashes>>
+    /\ UNCHANGED <<canon, picked, nextP, torn, git, crashes>>
 
 \* The Ledger hears of the commit, once nothing more is due on it: until then the Proposal is taken
 \* up again after a crash
@@ -235,7 +309,7 @@ Record(p) ==
     /\ pen = p /\ props[p].state = "applied" /\ torn = 0 /\ ~Due(p)
     /\ told' = [told EXCEPT ![p] = "applied"]
     /\ pen' = 0
-    /\ UNCHANGED <<canon, props, nextP, torn, git, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, torn, git, crashes>>
 
 \* The holder of the pen dies where it stands, with its git or without, or gives up and puts its
 \* files back (a dirty work tree, a commit hook that says no). The Proposal stays approved, to be
@@ -245,18 +319,18 @@ Crash ==
     /\ pen' = 0 /\ crashes' = crashes + 1
     /\ \/ torn' = torn /\ git' \in {git, FALSE}
        \/ torn' = 0 /\ git' = FALSE
-    /\ UNCHANGED <<canon, props, nextP, told>>
+    /\ UNCHANGED <<canon, picked, props, nextP, told>>
 
 \* A git that outlived its holder ends without a commit, and nobody is there to put the files back
 Abandon ==
     /\ pen = 0 /\ git
     /\ git' = FALSE
-    /\ UNCHANGED <<canon, props, nextP, pen, torn, told, crashes>>
+    /\ UNCHANGED <<canon, picked, props, nextP, pen, torn, told, crashes>>
 
 \* Independent verification: an author cannot verify their own content, and only committed content
 \* can be verified. The sovereign verifies by a pick alone (Vouch).
 Verify(c, actor) ==
-    /\ actor # "human"
+    /\ actor # "human" /\ page[c] = "ours"
     /\ torn # 0 => props[torn].target # c
     /\ status[c] \in {"draft", "stable"}
     /\ actor # author[c]
@@ -266,7 +340,7 @@ Verify(c, actor) ==
          /\ status' = [status EXCEPT ![c] =
                 IF (c \in HumanOnly /\ "human" \in vs) \/ (c \notin HumanOnly /\ vs # {})
                   THEN "stable" ELSE @]
-    /\ UNCHANGED <<author, rev, reads, props, nextP, desk>>
+    /\ UNCHANGED <<author, rev, reads, page, place, picked, props, nextP, desk>>
 
 Decide == \E p \in PIds : \/ \E a \in Verifiers : Approve(p, a)
                           \/ Reject(p)
@@ -276,20 +350,26 @@ Apply  == IF Steps
                    \/ Refuse(p) \/ Record(p)
           ELSE \E p \in PIds : InscribeAtOnce(p) \/ VouchAtOnce(p) \/ Refuse(p)
 
-Done == /\ nextP = MaxProposals + 1
-        /\ \A p \in PIds : props[p].state \in {"applied", "rejected"}
+Done == /\ nextP = MaxProposals + 1 \/ \A c \in Concepts, op \in Ops : ~Valid(op, c)
+        /\ \A p \in PIds : p < nextP => props[p].state \in {"applied", "rejected"}
         /\ \A p \in PIds : props[p].state = "applied" => told[p] = "applied" /\ ~Due(p)
         /\ UNCHANGED vars
 
+Submit(c) == \E op \in Ops, by \in Authors : Propose(c, op, by)
+Carry     == \E c \in Ways : Submit(c) \/ Moot(c)
+
 Next ==
-    \/ \E c \in Concepts, op \in Ops, by \in Authors : Propose(c, op, by)
+    \/ \E c \in Concepts \ Ways : Submit(c)
+    \/ \E c \in Ways, op \in Ops : Pick(c, op)
+    \/ Carry
+    \/ \E c \in Strangers : Behind(c) \/ PutBack(c)
     \/ Decide \/ Apply \/ Crash
     \/ \E c \in Concepts, a \in Verifiers : Verify(c, a)
     \/ Done
 
 \* Assumption: the decision maker (Captain/human) eventually answers a Petition, and an approved
-\* Proposal is eventually tried again
-Spec == Init /\ [][Next]_vars /\ WF_vars(Decide) /\ WF_vars(Apply)
+\* Proposal, or a pick that is on record, is eventually tried again
+Spec == Init /\ [][Next]_vars /\ WF_vars(Decide) /\ WF_vars(Apply) /\ WF_vars(Carry)
 
 ---------------------------------------------------------------------------
 (* Properties *)
@@ -297,6 +377,8 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Decide) /\ WF_vars(Apply)
 TypeOK ==
     /\ status \in [Concepts -> {"absent", "draft", "stable", "deprecated"}]
     /\ \A c \in Concepts : verifiedBy[c] \subseteq Verifiers /\ reads[c] \in {0} \cup PIds
+    /\ page \in [Concepts -> {"ours", "theirs"}] /\ place \in [PIds -> {0} \cup PIds]
+    /\ picked \in [Ways -> {"none"} \cup Ops]
 
 \* Article 4: stable has a currently valid verification by someone other than the author
 StableIsIndependentlyVerified ==
@@ -323,11 +405,16 @@ VerifiedAsShown ==
                /\ props[p].approver = "human" /\ props[p].by # "human"
 
 \* Article 1: a rule that work is held to is in the sovereign's words, as Theseus wrote them down and
-\* showed them, and came of their pick
+\* showed them, and came of their pick, whatever anybody wrote on its page. So is a page that Theseus
+\* made stable
 OnlyAPickMakesAWay ==
-    \A c \in Ways : status[c] = "stable" => \E p \in PIds :
-        /\ reads[c] = p /\ props[p].target = c
-        /\ props[p].by = "captain" /\ props[p].approver = "human"
+    \A c \in Ways :
+        /\ HeldTo(c) # 0 => LET p == HeldTo(c) IN
+               /\ p \in PIds /\ props[p].target = c /\ props[p].state = "applied"
+               /\ props[p].by = "captain" /\ props[p].approver = "human"
+        /\ status[c] = "stable" => \E p \in PIds :
+               /\ reads[c] = p /\ props[p].target = c
+               /\ props[p].by = "captain" /\ props[p].approver = "human"
 
 \* One pick is enough: when the Ledger says that it is done, nothing is left to ask about
 PickedOnce ==
@@ -354,6 +441,24 @@ Invariants == TypeOK /\ StableIsIndependentlyVerified /\ SovereignPhilosophy
               /\ HumanApprovesPhilosophy /\ NoSelfApproval /\ VerifiedAsShown /\ PickedOnce
               /\ OnlyAPickMakesAWay
               /\ InscribedOnce /\ TornFits /\ ToldTruly
+
+\* Article 1: what work is held to changes only when a change they decided is applied: no page that
+\* anybody writes or takes away makes a rule, changes one or ends one
+OnlyPicksChangeWhatHolds ==
+    [][\A c \in Ways : HeldTo(c)' # HeldTo(c) => \E p \in PIds :
+          /\ told[p] = "none" /\ told'[p] = "applied"
+          /\ props[p].target = c /\ props[p].approver = "human"]_vars
+
+\* Theseus proposes a change to a rule only when they picked it, and a pick that is on record is
+\* proposed, whatever crashes, unless it makes no sense any more
+OnlyPickedIsProposed ==
+    [][nextP' # nextP /\ props'[nextP].target \in Ways
+          => picked[props'[nextP].target] = props'[nextP].op]_vars
+NoPickLost ==
+    [][\A c \in Ways : picked'[c] # picked[c] /\ picked[c] # "none" =>
+          \/ nextP' = nextP + 1 /\ props'[nextP].target = c /\ props'[nextP].op = picked[c]
+          \/ ~Valid(picked[c], c)]_vars
+EveryPickCarried == \A c \in Ways : (picked[c] # "none") ~> (picked[c] = "none")
 
 \* Article 3: no deletion
 NoDeletion ==

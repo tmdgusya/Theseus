@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 theseus-canon = { path = "../theseus-canon" }
+theseus-genesis = { path = "../theseus-genesis" }
 theseus-ledger = { path = "../theseus-ledger" }
 theseus-script = { path = "../theseus-script" }
 getrandom = "0.3"

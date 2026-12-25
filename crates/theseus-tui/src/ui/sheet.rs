@@ -425,6 +425,14 @@ impl Tui {
             Line::from(span(about, s.dim)),
         ];
         let mut rows = Vec::new();
+        if let Some(note) = self.rule_note(c) {
+            rows.extend(
+                wrap(&note, w)
+                    .into_iter()
+                    .map(|l| Line::from(span(l, s.base))),
+            );
+            rows.push(Line::default());
+        }
         if let Some(d) = &c.description {
             rows.extend(md::page(d, w, s));
             rows.push(Line::default());

@@ -9,7 +9,8 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use theseus_ai::{AiError, CancellationToken, Message};
-use theseus_host::canon::{Bundle, Canon, Concept, History, Way};
+use theseus_genesis::{HeldRule, Rules};
+use theseus_host::canon::{Bundle, Canon, History};
 use theseus_host::ledger::{
     Attempt, EntryKind, ExecutionId, Grade, Held, Ledger, MessageId, NewRun, NewSpend, NewTask,
     Orders, Origin, PlankSet, Rule, Run, RunId, RunStatus, Spender, Status, TaskId, TaskStatus,
@@ -586,18 +587,19 @@ pub fn unreported(ledger: &Ledger, run: &Run) -> String {
     }
 }
 
-/// The rules in force in `world`, and where it stands.
-fn held_to(world: &Bundle) -> Held {
-    let rule = |(page, way): (&Concept, &Way)| Rule {
-        id: page.id.to_string(),
-        line: way.line(),
-        when: way.when.clone(),
-        said_in: way.said_in.clone(),
+/// The rules the user picked, and where the World stands.
+fn held_to(ledger: &Ledger, world: &Bundle) -> Result<Held, Failure> {
+    let rule = |h: HeldRule| Rule {
+        id: h.id.to_string(),
+        line: h.way.line(),
+        when: h.way.when,
+        said_in: h.way.said_in,
     };
-    Held {
+    let rules = Rules::read(ledger.reading(), world).map_err(fail)?;
+    Ok(Held {
         commit: History::new(world.root()).commit(),
-        rules: world.ways().into_iter().map(rule).collect(),
-    }
+        rules: rules.held.into_iter().map(rule).collect(),
+    })
 }
 
 /// Refuses a `thread.propose` that asks for a role the crew does not have, before it is
@@ -779,7 +781,8 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             let world = canon.as_deref().map(Canon::bundle);
             let mut briefing = briefing(&ledger, &task, world)?;
             if !begun && let Some(world) = world {
-                ledger.hold_to(run_id, &held_to(world)).map_err(fail)?;
+                let held = held_to(&ledger, world)?;
+                ledger.hold_to(run_id, &held).map_err(fail)?;
             }
             if !along.is_empty() {
                 briefing.insert_str(0, WITH_PICTURES);

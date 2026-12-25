@@ -5,6 +5,7 @@
 use serde_json::Value;
 
 use crate::bundle::{Bundle, Concept, Status};
+use crate::canon::Front;
 use crate::id::ConceptId;
 
 /// `when` of a rule that holds for every piece of work.
@@ -74,38 +75,39 @@ impl Way {
 }
 
 impl Concept {
-    /// The rule on this page while work is held to it: the user picked it as it reads, and has
-    /// not dropped it.
-    pub fn in_force(&self) -> Option<&Way> {
-        let theirs = self.verified.iter().any(|v| v.by.starts_with("human:"));
-        let picked = theirs && self.status == Some(Status::Stable);
-        self.way.as_ref().filter(|_| picked)
+    /// The rule this page says a person verified. Anybody who can write a file can write that, so
+    /// it holds no work to anything: only the record of a pick does (Canon.tla `HeldTo`).
+    pub fn claims(&self) -> Option<&Way> {
+        let signed = self.verified.iter().any(|v| v.by.starts_with("human:"));
+        let claims = signed && self.status == Some(Status::Stable);
+        self.way.as_ref().filter(|_| claims)
     }
+
+    /// It reads as `decided`, apart from what a verification changes.
+    pub fn reads_as(&self, decided: &str) -> bool {
+        unverified(self.text()) == unverified(decided)
+    }
+}
+
+/// The lines of a page, without what a verification writes into it.
+fn unverified(text: &str) -> Vec<String> {
+    let mut front = Front::new(text);
+    front.set("verified", Vec::new(), None);
+    let status = front.field("status").map(|r| front.lines[r].to_vec());
+    let live = ["status: draft", "status: stable"];
+    if status.is_some_and(|l| l.len() == 1 && live.contains(&l[0].trim_end())) {
+        front.set("status", Vec::new(), None);
+    }
+    front.lines
 }
 
 impl Bundle {
-    /// The rules in force, the one picked last first.
-    pub fn ways(&self) -> Vec<(&Concept, &Way)> {
-        let mut ways: Vec<_> = self
-            .concepts()
-            .filter_map(|c| Some((c, c.in_force()?)))
-            .collect();
-        let since = |c: &Concept| c.verified.iter().map(|v| v.at.clone()).max();
-        ways.sort_by_key(|(c, _)| std::cmp::Reverse((since(c), number(&c.id))));
-        ways
-    }
-
-    /// The path of a rule to come.
-    pub fn next_way(&self) -> ConceptId {
+    /// The path of a rule to come: one that no file has, nor any rule that was ever picked.
+    pub fn next_way(&self, picked: impl Fn(&str) -> bool) -> ConceptId {
         let mut paths = (1..).map(|n| format!("{DIR}/rule-{n}.md"));
-        let free = paths.find(|path| !self.contains_file(path));
+        let free = paths.find(|path| !self.contains_file(path) && !picked(path));
         ConceptId::new(&free.expect("some number is free")).expect("a path in the World")
     }
-}
-
-fn number(id: &ConceptId) -> Option<u32> {
-    let digits = id.file_name().trim_end_matches(".md").rsplit('-').next();
-    digits.and_then(|n| n.parse().ok())
 }
 
 /// Words as Markdown that reads as those words: what they say is never a link or a heading.
