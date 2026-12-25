@@ -92,15 +92,6 @@ pub const RECORDS: [&str; 3] = [
     "// The operator asked on the bridge to correct ",
 ];
 
-/// Why nobody is on work that was started, or that yolo will start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ashore {
-    /// It starts by itself once Theseus has looked back over the finished work.
-    Dream,
-    /// It could not start or go on, and this is why.
-    Refused(String),
-}
-
 /// The actions the TUI triggers. The TUI never writes the ledger or the Canon itself.
 ///
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
@@ -197,14 +188,10 @@ pub trait Bridge {
     fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
         Err("this bridge takes no first goal".into())
     }
-    /// Work this engine knows nobody is on, and why. Asked at every poll.
-    fn ashore(&self) -> BTreeMap<TaskId, Ashore> {
+    /// Why started work has no crew, where this engine knows: "it could not start: …". Asked at
+    /// every poll.
+    fn refused(&self) -> BTreeMap<TaskId, String> {
         BTreeMap::new()
-    }
-    /// Whether Theseus dreams right now: a dream that gave way looks the same in the ledger.
-    /// `None`: this engine does not know.
-    fn dreaming(&self) -> Option<bool> {
-        None
     }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.

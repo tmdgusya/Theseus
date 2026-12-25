@@ -11,7 +11,6 @@ use theseus_ledger::{
     held, kept,
 };
 
-use crate::Ashore;
 use crate::acts::{Act, State};
 use crate::app::{DeckKey, Tui};
 use crate::reader::{Exec, Snapshot};
@@ -38,8 +37,8 @@ pub(crate) struct Sea {
     talking: bool,
     /// Somebody keeps the ship, and with it whatever is dreamt.
     dreaming: bool,
-    /// What the engine knows of work nobody is on.
-    ashore: BTreeMap<TaskId, Ashore>,
+    /// Why work has no crew, where the engine knows.
+    refused: BTreeMap<TaskId, String>,
 }
 
 /// How a Task that was started and has not ended stands.
@@ -52,8 +51,6 @@ pub(crate) enum Standing {
     Works,
     /// Its own work is done; it waits for the Tasks it was split into.
     Parts,
-    /// It starts by itself when a dream is over.
-    Waits,
     /// Between the word to go on and the crew that does.
     Starting,
     /// Nobody works on it: whoever did is gone.
@@ -104,14 +101,7 @@ impl Tui {
     /// Looks who works; whether the screen shows it differently now.
     pub(crate) fn look_out(&mut self) -> bool {
         let mut sea = Sea::look(self.reader.path(), &self.snap);
-        sea.ashore = self.bridge.ashore();
-        sea.dreaming &= self.bridge.dreaming().unwrap_or(true);
-        for (t, why) in &sea.ashore {
-            // its crew is chosen, and does nothing yet; one that is stopped is on its way back
-            if *why == Ashore::Dream && !self.snap.stops.contains(t) {
-                sea.tasks.remove(t);
-            }
-        }
+        sea.refused = self.bridge.refused();
         if let Some(DeckKey::Proposal(p)) = self.deck
             && sea.changes.contains(&p) != self.writing(p)
         {
@@ -121,9 +111,7 @@ impl Tui {
         let mut idle = BTreeMap::new();
         for t in self.snap.tasks.iter() {
             // one that waits for an answer has not been left: its crew comes back for it
-            let seen_to =
-                sea.tasks.contains_key(&t.id) || sea.ashore.get(&t.id) == Some(&Ashore::Dream);
-            if t.status != TaskStatus::Active || seen_to || self.asks(t.id) {
+            if t.status != TaskStatus::Active || sea.tasks.contains_key(&t.id) || self.asks(t.id) {
                 continue;
             }
             // Cut off before this bridge opened; what can start by itself is given its moment.
@@ -222,8 +210,6 @@ impl Tui {
         let aboard = self.sea.tasks.contains_key(&task);
         if self.snap.stops.contains(&task) && aboard {
             Standing::Stopping
-        } else if self.waits(task) {
-            Standing::Waits
         } else if self.asks(task) {
             Standing::Asks
         } else if aboard {
@@ -237,23 +223,10 @@ impl Tui {
         }
     }
 
-    /// `task` starts by itself when a dream is over.
-    pub(crate) fn waits(&self, task: TaskId) -> bool {
-        self.sea.ashore.get(&task) == Some(&Ashore::Dream)
-    }
-
-    /// The work that starts by itself when a dream is over.
-    pub(crate) fn waiting(&self) -> impl Iterator<Item = TaskId> + '_ {
-        let ashore = self.sea.ashore.iter();
-        ashore
-            .filter(|(_, why)| **why == Ashore::Dream)
-            .map(|(t, _)| *t)
-    }
-
     /// Why nobody works on `task`, which is [`Standing::Left`].
     pub(crate) fn why_left(&self, task: TaskId) -> String {
-        match (self.sea.ashore.get(&task), self.idle.get(&task)) {
-            (Some(Ashore::Refused(why)), _) => format!("nothing runs now: {why}"),
+        match (self.sea.refused.get(&task), self.idle.get(&task)) {
+            (Some(why), _) => format!("nothing runs now: {why}"),
             // the only time it is known that Theseus closed on it
             (_, Some(None)) => "stopped when Theseus closed; nothing runs now".into(),
             _ => "nobody works on it now".into(),
@@ -312,10 +285,7 @@ impl Tui {
         match row {
             DeckKey::Work(t) => {
                 (self.snap.task(t)).is_some_and(|t| t.status == TaskStatus::Active)
-                    && matches!(
-                        self.stands(t),
-                        Standing::Works | Standing::Asks | Standing::Waits
-                    )
+                    && matches!(self.stands(t), Standing::Works | Standing::Asks)
             }
             DeckKey::Talk => self.sea.talking,
             _ => false,
@@ -340,7 +310,7 @@ impl Tui {
                         "its own part is done; its other parts stop on rows of their own".into(),
                         false,
                     ),
-                    Standing::Works | Standing::Asks | Standing::Waits => match self.away(t) {
+                    Standing::Works | Standing::Asks => match self.away(t) {
                         Some(who) => (format!("{who} works on it; stop it there"), false),
                         None => (
                             format!("Enter stops “{title}” · any other key lets it go on"),

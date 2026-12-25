@@ -25,7 +25,7 @@ use theseus_ledger::{
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{begins, clock, day, moment};
 use theseus_tui::{
-    Alias, Ashore, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
+    Alias, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
     Speaking, Tui, TuiOptions, View,
 };
 use unicode_width::UnicodeWidthStr;
@@ -67,7 +67,7 @@ struct Recorder {
     heard: Rc<RefCell<Vec<(Job, Heard)>>>,
     /// Why every message is refused.
     refuses: Rc<RefCell<Option<String>>>,
-    ashore: Rc<RefCell<BTreeMap<TaskId, Ashore>>>,
+    no_crew: Rc<RefCell<BTreeMap<TaskId, String>>>,
 }
 
 impl Bridge for Recorder {
@@ -81,8 +81,8 @@ impl Bridge for Recorder {
         }
         Ok(format!("received: {line}"))
     }
-    fn ashore(&self) -> BTreeMap<TaskId, Ashore> {
-        self.ashore.borrow().clone()
+    fn refused(&self) -> BTreeMap<TaskId, String> {
+        self.no_crew.borrow().clone()
     }
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         self.sent
@@ -2339,46 +2339,28 @@ fn work_cut_off_when_the_bridge_closed_waits_for_continue() {
 }
 
 #[test]
-fn picked_work_that_waits_for_a_dream_says_so_and_can_be_taken_back() {
+fn started_work_without_a_crew_says_why_and_blames_no_closing() {
     let mut h = at_ease(120, 50);
     let talk = Talk::new(&h);
     let run = talk.answer(talk.say("What needs work?"), "The notes.");
     let task = talk.offer(run, "c1", "Sort the notes");
     talk.end(run, serde_json::json!({ "reason": "stop" }));
-    // yolo will start it: it is an offer still
-    h.sent.ashore.borrow_mut().insert(task, Ashore::Dream);
-    h.tui.refresh();
-    let s = h.screen();
-    let waits = "starts after I look back over the finished work";
-    assert!(s.contains(waits) && s.contains("Start it"), "{s}");
-
     talk.l.decide_offer(task, true).unwrap();
-    // its crew is chosen, and has nothing to do yet
-    let hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
-    h.tui.refresh();
-    let s = h.screen();
-    assert!(s.contains(waits) && !s.contains("working"), "{s}");
-    assert!(!s.contains("Theseus closed"), "{s}");
-    h.go(View::Deck);
-    let s = h.screen();
-    assert!(s.contains("Sort the notes · waits for the dream"), "{s}");
-    h.go(View::Chat);
-    h.press(KeyCode::Right);
-    h.press(KeyCode::Enter);
-    let sent = h.sent.sent.borrow().clone();
-    assert_eq!(sent, [Sent::Submit(format!("/stop {task}"))]);
-
-    // it could not start: the card says why, and nothing about closing
-    drop(hold);
-    let refused = Ashore::Refused("it could not start: no model answers".into());
-    h.sent.ashore.borrow_mut().insert(task, refused);
+    h.sent
+        .no_crew
+        .borrow_mut()
+        .insert(task, "it could not start: no model answers".into());
     h.tui.refresh();
     std::thread::sleep(Duration::from_millis(1100));
     h.tui.refresh();
     let s = h.screen();
     let why = "nothing runs now: it could not start: no model answers";
     assert!(s.contains(why) && s.contains("Continue"), "{s}");
-    h.sent.ashore.borrow_mut().clear();
+    h.go(View::Deck);
+    let s = h.screen();
+    assert!(s.contains("Sort the notes · cut off"), "{s}");
+    h.go(View::Chat);
+    h.sent.no_crew.borrow_mut().clear();
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("nobody works on it now"), "{s}");

@@ -44,7 +44,7 @@ use theseus_host::ledger::{
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, VERDICTS};
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
-use theseus_tui::{Ashore, Bridge, Heard, Hidden, Job, Reply, Roster, Speaking, is_command};
+use theseus_tui::{Bridge, Heard, Hidden, Job, Reply, Roster, Speaking, is_command};
 
 use crate::budget::Limits;
 use crate::connect::desk::Desk;
@@ -216,8 +216,8 @@ struct Context {
     aboard: Arc<AtomicUsize>,
     /// Yolo has offers to start as soon as a crew is back.
     offers_wait: Arc<AtomicBool>,
-    /// Yolo waits for a dream to be over.
-    yolo_waits: Arc<AtomicBool>,
+    /// What goes out as soon as crews may leave again.
+    held: Arc<Mutex<Vec<Voyage>>>,
     /// Why work that was started has no crew, by what its last voyage said.
     refused: Arc<Mutex<BTreeMap<TaskId, String>>>,
 }
@@ -338,6 +338,7 @@ impl Said<'_> {
 }
 
 /// Work that outlasts a key press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Voyage {
     /// A Task of the conversation, which the sovereign has started or ordered outright.
     Offer(TaskId),
@@ -420,7 +421,7 @@ impl Helm {
                 flight: Arc::new(Mutex::new(Flight::Ashore)),
                 aboard: Arc::default(),
                 offers_wait: Arc::default(),
-                yolo_waits: Arc::default(),
+                held: Arc::default(),
                 refused: Arc::default(),
             },
             keeper: None,
@@ -558,12 +559,12 @@ impl Helm {
     /// The sovereign said something on the bridge: they are at the helm.
     fn heard(&mut self) {
         self.presence.last = Instant::now();
-        // Refused while work they started waits for a dream: it would call the dream off
-        // (Dreaming.tla `UserArrive`).
-        if let Some((_, Keeping::Here(kept))) = &self.keeper {
+        if let Some((_, Keeping::Here(kept))) = &self.keeper
+            && self.presence.away
+        {
             kept.handle.user_arrived();
+            self.presence.away = false;
         }
-        self.presence.away = false;
     }
 
     /// `/dream now|off|on`: the keeper here obeys at once; one elsewhere is sent the order,
@@ -824,7 +825,7 @@ impl Keeping {
         Ok(match keep::take(&ship.db, "tui")? {
             Ok(helm) => {
                 let kept = keep::start(ship, helm)?;
-                setup.harbor = Some(Arc::new(keep::Port::patient(kept.handle.clone())));
+                setup.harbor = Some(Arc::new(keep::Port::new(kept.handle.clone())));
                 Keeping::Here(kept)
             }
             Err(holder) => Keeping::Elsewhere(holder),
@@ -1011,7 +1012,12 @@ impl Voyage {
             Voyage::Offer(task) => {
                 let model = ctx.orders.model.as_deref();
                 let exit = block_on(talk::sail_offer(&ctx.setup, &ctx.world, task, model))?
-                    .map_err(|e| ctx.refuse(task, "start", e))?;
+                    .map_err(|e| ctx.refuse(task, "start", e));
+                if exit.is_err() && ctx.shut() && ctx.unmanned(task) {
+                    ctx.keep_back(self);
+                    return Ok(String::new());
+                }
+                let exit = exit?;
                 offered(&ctx.ledger()?, task, &exit)
             }
             Voyage::Sail(task) => {
@@ -1050,7 +1056,23 @@ impl Voyage {
                     },
                     world: ctx.world.clone(),
                 };
-                ctx.dispatch(sender, &options)
+                let tally = match sender {
+                    Sender::Word => block_on(theseus_crew::dispatch(&ctx.setup, &options)),
+                    _ => block_on(theseus_crew::dispatch_ours(&ctx.setup, &options)),
+                }?
+                .map_err(text)?;
+                if !tally.ashore.is_empty() {
+                    ctx.keep_back(self);
+                }
+                let idle = tally.decided.is_empty()
+                    && tally.sailed.is_empty()
+                    && tally.ashore.is_empty()
+                    && tally.failures.is_empty();
+                // nobody asked, so there is nothing to say
+                if idle && matches!(sender, Sender::Order(_)) {
+                    return Ok(String::new());
+                }
+                words::dispatched(&ctx.ledger()?, &tally)
             }
         }
     }
@@ -1289,7 +1311,6 @@ impl Bridge for Helm {
             Some(work) if gate.is_some() && answer != VERDICTS[0] => {
                 format!("{work} does not start.")
             }
-            Some(work) if self.ctx.shut() => format!("{work} goes on {}.", port::AFTER),
             Some(work) if busy => format!("{work} goes on when the crews that are out are back."),
             Some(work) if gate.is_some() => format!("{work} starts now."),
             Some(work) => format!("{work} goes on."),
@@ -1335,7 +1356,7 @@ impl Bridge for Helm {
                 self.presence.away = true;
             }
         }
-        self.helm_back();
+        self.ctx.send_held();
         heard
     }
 
@@ -1346,25 +1367,13 @@ impl Bridge for Helm {
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
         self.heard();
         let orders = &self.ctx.orders;
-        let mut said = orders.autonomy.set(&self.ctx.setup.db, mode, how)?;
-        if mode != Mode::Yolo {
-            said.push_str(&self.call_back()?);
-        }
+        let said = orders.autonomy.set(&self.ctx.setup.db, mode, how)?;
         self.ctx.yolo_begins();
         Ok(said)
     }
 
-    fn ashore(&self) -> BTreeMap<TaskId, Ashore> {
-        self.ctx.ashore()
-    }
-
-    fn dreaming(&self) -> Option<bool> {
-        match &self.keeper {
-            Some((_, Keeping::Here(kept))) => {
-                Some(kept.handle.clock().vars.mode == theseus_dream::spec::Mode::Dreaming)
-            }
-            _ => None,
-        }
+    fn refused(&self) -> BTreeMap<TaskId, String> {
+        lock(&self.ctx.refused).clone()
     }
 
     fn at_sea(&self) -> usize {
@@ -1423,7 +1432,6 @@ impl Bridge for Helm {
 mod tests {
     mod crews;
     mod fonts;
-    mod port;
 
     use std::process::Command;
     use std::time::{Duration, Instant};

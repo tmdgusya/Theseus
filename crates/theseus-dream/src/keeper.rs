@@ -65,20 +65,6 @@ struct Inner {
     clock: Clock,
     /// Cancelled when someone comes aboard during a dream.
     preempt: CancellationToken,
-    /// The sovereign lent the helm to the dream their work waits for ([`KeeperHandle::pick`]).
-    lent: bool,
-    /// Answers under way that the scheduler does not count as a crew.
-    talks: usize,
-}
-
-/// An answer is being given: no plank is swapped until this is dropped.
-pub struct Talks(Arc<Shared>);
-
-impl Drop for Talks {
-    fn drop(&mut self) {
-        self.0.lock().talks -= 1;
-        self.0.wake.notify_one();
-    }
 }
 
 struct Shared {
@@ -174,40 +160,9 @@ impl KeeperHandle {
         self.act(Utc::now(), Action::CrewStart)
     }
 
-    /// The sovereign started work that the port keeps in: `by` waits, and a dream is called for
-    /// it at once. Calling again while something waits changes nothing.
-    pub fn pick(&self, by: &str) {
-        if self.act(Utc::now(), Action::Pick).is_ok() {
-            self.shared.lock().lent = true;
-            // Who called it goes on record; the dream does not depend on that.
-            let _ = Store::open(&self.shared.ledger).and_then(|s| s.called(by));
-        }
-    }
-
-    /// Nothing the sovereign started waits any more.
-    pub fn take_back(&self) {
-        let _ = self.act(Utc::now(), Action::TakeBack);
-    }
-
-    /// Nothing waits any more for the dream the helm was lent to, so it can be taken back. Says
-    /// so once.
-    pub fn helm_back(&self) -> bool {
-        let mut inner = self.shared.lock();
-        let back = inner.lent && !inner.clock.vars.waits;
-        inner.lent &= !back;
-        back
-    }
-
-    /// An answer begins that no crew stands for.
-    pub fn talks(&self) -> Talks {
-        self.shared.lock().talks += 1;
-        Talks(self.shared.clone())
-    }
-
-    /// A crew would be kept in port now.
-    pub fn shut(&self) -> bool {
-        let inner = self.shared.lock();
-        inner.clock.vars.shut(&inner.clock.constants)
+    /// Whether [`KeeperHandle::crew_start`] would be granted now.
+    pub fn crew_may_start(&self) -> bool {
+        self.shared.lock().clock.enabled(Action::CrewStart)
     }
 
     pub fn crew_ended(&self) {
@@ -311,13 +266,6 @@ pub struct DreamKeeper {
     /// last look: the baseline for new experience.
     last_wake: Option<String>,
     seen: u64,
-}
-
-/// However the keeper ends, by an error or a panic too, nothing waits for a dream it will not have.
-impl Drop for DreamKeeper {
-    fn drop(&mut self) {
-        let _ = self.shared.lock().clock.apply(Action::KeeperFails);
-    }
 }
 
 fn elapsed(from: &str, now: DateTime<Utc>) -> Option<u64> {
@@ -430,8 +378,6 @@ impl DreamKeeper {
                 inner: Mutex::new(Inner {
                     clock,
                     preempt: CancellationToken::new(),
-                    lent: false,
-                    talks: 0,
                 }),
                 wake: Notify::new(),
                 stop: AtomicBool::new(false),
@@ -526,7 +472,7 @@ impl DreamKeeper {
             if self.night.store.off()? != inner.clock.vars.off {
                 self.night.store.set_off(inner.clock.vars.off)?;
             }
-            if inner.talks == 0 && inner.clock.enabled(Action::Apply) {
+            if inner.clock.enabled(Action::Apply) {
                 if let Some(run) = self.night.store.staged()? {
                     let record = self
                         .night
