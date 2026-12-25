@@ -67,12 +67,12 @@ fn the_builtin_crew_has_every_role_with_least_privilege_grants() {
         }
         assert!(!role.prompt.is_empty() && !role.model.is_empty());
     }
-    // Only the sovereign's own and the Navigator ask the sovereign.
+    // Who plans or builds may ask the sovereign; the others report what they could not settle.
     for role in crew.roles() {
         let asks = role.grant.functions().contains(&"petition.ask");
         assert_eq!(
             asks,
-            ["crew", "navigator"].contains(&role.name.as_str()),
+            ["crew", "navigator", "shipwright"].contains(&role.name.as_str()),
             "{}",
             role.name
         );
@@ -222,4 +222,24 @@ fn a_conversation_is_never_granted_work() {
         let e = Crew::load(Some(&bundle)).unwrap_err().0;
         assert!(e.contains("a conversation does no work"), "{e}");
     }
+}
+
+#[test]
+fn only_the_one_who_talks_offers_what_the_bridge_can_do() {
+    for role in Crew::builtin().roles() {
+        let offers = role.grant.functions().contains(&"bridge.offer");
+        assert_eq!(offers, role.name == "theseus", "{}", role.name);
+        let shown = theseus_host::declarations(&role.grant).contains("type Action");
+        assert_eq!(shown, offers, "{}", role.name);
+    }
+    let doc = "---\ntype: Crew Role\ntheseus:\n  role:\n    grant: [fs.read, bridge.offer]\n---\n";
+    let (_dir, bundle) = world(&[("crew/scout.md", doc)]);
+    let e = Crew::load(Some(&bundle)).unwrap_err().0;
+    assert!(e.contains("only theseus talks with the sovereign"), "{e}");
+    // `all` is all the work there is, and this is not work
+    let doc = doc.replace("[fs.read, bridge.offer]", "all");
+    let (_dir, bundle) = world(&[("crew/scout.md", &doc)]);
+    let crew = Crew::load(Some(&bundle)).unwrap();
+    let all = crew.role("scout").unwrap().grant.functions();
+    assert!(all.contains(&"sh") && !all.contains(&"bridge.offer"));
 }

@@ -28,6 +28,8 @@ id_type!(TaskId, "task");
 id_type!(RunId, "run");
 id_type!(ProposalId, "proposal");
 id_type!(DispatchId, "dispatch");
+id_type!(ModeChangeId, "autonomy");
+id_type!(OfferId, "offer");
 
 /// Position of a host call within one execution. The first call is 1.
 pub type Seq = u32;
@@ -102,6 +104,66 @@ string_enum!(RunStatus { Running = "running", Ended = "ended" });
 // L0: ask before every dispatch. L1: dispatch Tasks inside a Voyage, ask for the rest.
 // L2: also propose a Voyage for a Task outside one, and dispatch it.
 string_enum!(Autonomy { L0 = "L0", L1 = "L1", L2 = "L2" });
+
+// How the sovereign lets the bridge run: an autonomy level by name. `yolo` is L2 and a standing
+// order besides: what Theseus offers after it starts by itself, and ready Tasks are sent out.
+string_enum!(Mode { Ask = "ask", Pilot = "pilot", Auto = "auto", Yolo = "yolo" });
+
+impl Mode {
+    /// Least to most done without asking.
+    pub const ALL: [Mode; 4] = [Mode::Ask, Mode::Pilot, Mode::Auto, Mode::Yolo];
+
+    pub fn level(self) -> Autonomy {
+        match self {
+            Mode::Ask => Autonomy::L0,
+            Mode::Pilot => Autonomy::L1,
+            Mode::Auto | Mode::Yolo => Autonomy::L2,
+        }
+    }
+
+    /// The next of [`Mode::ALL`], round again after the last.
+    pub fn next(self) -> Mode {
+        let at = Mode::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        Mode::ALL[(at + 1) % Mode::ALL.len()]
+    }
+
+    /// A mode by its name, or by the level it was called before it had one.
+    pub fn named(s: &str) -> Result<Mode, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "l0" => Ok(Mode::Ask),
+            "l1" => Ok(Mode::Pilot),
+            "l2" => Ok(Mode::Auto),
+            name => name
+                .parse()
+                .map_err(|_| format!("{s:?} is not one of ask, pilot, auto, yolo")),
+        }
+    }
+}
+
+/// The sovereign sets the mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewModeChange {
+    /// The change that opened the session; `None`: this one opens it.
+    pub session: Option<ModeChangeId>,
+    /// `None`: the session opened in `mode`.
+    pub was: Option<Mode>,
+    pub mode: Mode,
+    /// What the sovereign did: `Shift+Tab`, `/autonomy yolo`, an option, a configuration file.
+    pub how: String,
+    /// When (UTC, as the ledger writes times).
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeChange {
+    pub id: ModeChangeId,
+    pub session: Option<ModeChangeId>,
+    pub was: Option<Mode>,
+    pub mode: Mode,
+    pub who: String,
+    pub how: String,
+    pub at: String,
+}
 
 // What the dispatcher decided about a Task. `Dispatched` makes the Task active; `Declined` and
 // `Held` block it; `Asked` leaves it proposed until the sovereign answers the gate's petition.
@@ -229,6 +291,8 @@ pub struct Petition {
     pub question: String,
     pub answer: Option<String>,
     pub answered_at: Option<String>,
+    /// The answers it offers, if any. The sovereign may give another.
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -377,6 +441,8 @@ pub struct NewDispatch {
     pub reason: String,
     /// The execution the dispatcher ran to ask the sovereign or to propose a Voyage.
     pub gate: Option<ExecutionId>,
+    /// The standing order it was sent under, without a word from the sovereign.
+    pub standing: Option<ModeChangeId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -390,6 +456,7 @@ pub struct Dispatch {
     pub reason: String,
     pub gate: Option<ExecutionId>,
     pub at: String,
+    pub standing: Option<ModeChangeId>,
 }
 
 // ── spend and budgets ───────────────────────────────────────────────────────────────────────
@@ -570,7 +637,64 @@ pub struct Talk {
     pub about: Option<Ref>,
     /// The Task the other kinds are about.
     pub offer: Option<TaskId>,
+    /// `Started`: the standing order it was started under; `None`: the sovereign started it.
+    pub standing: Option<ModeChangeId>,
     pub at: String,
     /// `Said`: the first run that took it up.
     pub reply: Option<RunId>,
+}
+
+/// One thing a card offers (`spec/ConversationActs.tla`), as it was shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActOption {
+    /// Its name in the bridge's table of actions.
+    #[serde(rename = "do")]
+    pub name: String,
+    /// The command it stands for, as the sovereign would type it.
+    pub line: String,
+    /// The words on the button.
+    pub button: String,
+    /// What will happen, in plain words.
+    pub says: String,
+    /// What to know before choosing it; may be empty.
+    #[serde(default)]
+    pub note: String,
+    /// It only shows something.
+    #[serde(default)]
+    pub look: bool,
+}
+
+/// A card Theseus put in a conversation: something the bridge can do, for the sovereign to choose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActOffer {
+    pub id: OfferId,
+    pub conversation: TaskId,
+    /// The message it was offered in answer to.
+    pub message: MessageId,
+    /// The call that offered it.
+    pub execution: ExecutionId,
+    pub seq: Seq,
+    pub options: Vec<ActOption>,
+    /// It only shows something: there is nothing to decide.
+    pub look: bool,
+    pub at: String,
+    pub choice: Option<ActChoice>,
+}
+
+impl ActOffer {
+    /// The option the sovereign chose.
+    pub fn chosen(&self) -> Option<&ActOption> {
+        self.options.get(self.choice.as_ref()?.option?)
+    }
+}
+
+/// What the sovereign decided about a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActChoice {
+    /// `None`: not now.
+    pub option: Option<usize>,
+    pub at: String,
+    /// What came of it, `Err` when it was refused or failed. `None` for an option chosen: the
+    /// process ended before it could say.
+    pub came: Option<Result<String, String>>,
 }

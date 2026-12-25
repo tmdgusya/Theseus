@@ -145,6 +145,7 @@ pub fn crew_event(event: &CrewEvent) {
                 ending(exit)
             );
         }
+        CrewEvent::TaskStopped { task } => println!("✕ {task} is stopped by the sovereign"),
         CrewEvent::TaskSettled { task, status } => println!("↑ {task} is now {status}"),
         CrewEvent::VoyageClosed { voyage } => {
             println!("⚑ the Voyage {voyage} closed: every Task in it is finished")
@@ -185,6 +186,22 @@ pub fn reply(
             "\n◇ {} {:?}\n  start it with: theseus start {}\n",
             task.id, task.title, task.id
         ));
+    }
+    let cards = ledger
+        .act_offers(message.conversation)
+        .map_err(|e| theseus_crew::Failure(e.to_string()))?;
+    for card in cards.iter().filter(|c| c.message == message.id) {
+        for o in &card.options {
+            out.push_str(&format!("\n◇ {}\n", o.says));
+            if !o.note.is_empty() {
+                out.push_str(&format!("  {}\n", o.note));
+            }
+            let how = if card.look { "open it" } else { "choose it" };
+            out.push_str(&format!(
+                "  {how} on the bridge: run theseus, or type {} there\n",
+                o.line
+            ));
+        }
     }
     Ok(out)
 }
@@ -266,12 +283,58 @@ pub fn crew_role(role: &Role) -> String {
     out
 }
 
+/// `/crew <role>`: the role as [`crew`] lists it.
+pub fn crew_member(role: &Role) -> String {
+    let mut out = String::new();
+    role_block(&mut out, role);
+    out
+}
+
+/// `/crew`: each role in three lines.
+pub fn crew_brief(crew: &Crew) -> String {
+    let mut out = String::new();
+    for role in crew.roles() {
+        let _ = writeln!(out, "{} · {}", role.name, role.summary);
+        let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
+        let _ = writeln!(out, "  may {}", may(role));
+        let _ = writeln!(out, "  on {}\n", models.join(", or else "));
+    }
+    out.push_str("/crew scout shows one of them in full.");
+    out
+}
+
+/// What a role is allowed to do, in words. The exact calls are its grant.
+fn may(role: &Role) -> String {
+    let has = |any: &[&str]| any.iter().any(|f| role.grant.functions().contains(f));
+    let all = [
+        (["fs.read", "fs.list"], "read files"),
+        (["fs.write", "fs.edit"], "change files"),
+        (["sh", "sh"], "run commands"),
+        (
+            ["canon.propose", "canon.propose"],
+            "suggest what to remember",
+        ),
+        (["thread.propose", "thread.propose"], "offer more work"),
+        (["petition.ask", "petition.ask"], "ask you"),
+    ];
+    let can: Vec<&str> = all
+        .iter()
+        .filter(|(f, _)| has(f))
+        .map(|(_, what)| *what)
+        .collect();
+    match can.is_empty() {
+        true => "read what Theseus knows, and nothing else".into(),
+        false => can.join(", "),
+    }
+}
+
 fn role_block(out: &mut String, role: &Role) {
     let _ = writeln!(out, "{} · {}", role.name, role.title);
     if !role.summary.is_empty() {
         let _ = writeln!(out, "  {}", role.summary);
     }
     let models: Vec<String> = role.chain().iter().map(|m| short_model(m)).collect();
+    let _ = writeln!(out, "  may       {}", may(role));
     let _ = writeln!(out, "  models    {}", models.join(" → "));
     let _ = writeln!(out, "  grant     {}", role.grant.functions().join(" "));
     let _ = writeln!(out, "  budget    {} turns", role.turns);

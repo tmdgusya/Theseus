@@ -4,8 +4,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use rquickjs::{Coerced, Context, Ctx, FromJs, Function, Promise, Runtime, Value as JsValue};
 use serde_json::{Value, json};
@@ -14,6 +16,9 @@ use crate::{CONSOLE_CAP, Ending, Host, Limits, Reply, ScriptError, ScriptRun, Sc
 
 const PRELUDE: &str = include_str!("prelude.js");
 const HALT: &str = r#"{"halt":true}"#;
+
+/// How often a script that computes without calling the host is checked on.
+const CHECK: Duration = Duration::from_millis(50);
 
 pub struct QuickJs;
 
@@ -24,24 +29,31 @@ enum ToHost {
 
 impl ScriptRuntime for QuickJs {
     fn run(&self, js: &str, bindings: &[&str], host: &mut dyn Host, limits: &Limits) -> ScriptRun {
+        let halt = Arc::new(AtomicBool::new(false));
         std::thread::scope(|scope| {
             let (to_host, from_script) = mpsc::channel::<ToHost>();
             let (to_script, from_host) = mpsc::channel::<Reply>();
+            let halted = halt.clone();
             let worker = std::thread::Builder::new()
                 .name("theseus-script".into())
                 .stack_size(limits.stack_bytes + (8 << 20))
                 .spawn_scoped(scope, move || {
-                    let run = execute(js, bindings, limits, &to_host, from_host);
+                    let run = execute(js, bindings, limits, halted, &to_host, from_host);
                     let _ = to_host.send(ToHost::Done(run));
                 })
                 .expect("spawn script thread");
             loop {
-                match from_script.recv() {
+                match from_script.recv_timeout(CHECK) {
                     Ok(ToHost::Call(name, args)) => {
                         let _ = to_script.send(host.call(&name, args));
                     }
                     Ok(ToHost::Done(run)) => return run,
-                    Err(_) => match worker.join() {
+                    Err(RecvTimeoutError::Timeout) => {
+                        if host.halted() {
+                            halt.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => match worker.join() {
                         Err(panic) => std::panic::resume_unwind(panic),
                         Ok(()) => unreachable!("script thread exits only after sending Done"),
                     },
@@ -62,6 +74,7 @@ fn execute(
     js: &str,
     bindings: &[&str],
     limits: &Limits,
+    halt: Arc<AtomicBool>,
     to_host: &Sender<ToHost>,
     from_host: Receiver<Reply>,
 ) -> ScriptRun {
@@ -78,6 +91,9 @@ fn execute(
             rt.set_max_stack_size(limits.stack_bytes);
             let interrupt = state.clone();
             rt.set_interrupt_handler(Some(Box::new(move || {
+                if halt.load(Ordering::Relaxed) {
+                    interrupt.halted.set(true);
+                }
                 interrupt.halted.get() || Instant::now() > interrupt.deadline.get()
             })));
             match Context::full(&rt) {

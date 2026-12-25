@@ -13,6 +13,7 @@ use theseus_ledger::{
     Spend, SpendOf, Verdict,
 };
 
+use crate::acts;
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
 use crate::{story, talk};
 
@@ -384,6 +385,9 @@ impl Why<'_> {
                 n => format!("{n} calls · {}{more}", shown.join(" · ")),
             },
         );
+        for card in acts::told(conn, id) {
+            self.push(depth, Mark::Field, "card", card);
+        }
         match reader::run_of(conn, id) {
             Some((run, task)) => {
                 let state = match (&run.stop, run.ended) {
@@ -440,6 +444,9 @@ impl Why<'_> {
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
             self.origin(conn, t, depth);
+            if let Some(said) = talk::by_order(conn, t.id) {
+                self.push(depth, Mark::Field, "order", said);
+            }
         }
         self.thread(&t.serves, Some("serves"), depth);
     }
@@ -465,6 +472,12 @@ impl Why<'_> {
             };
             let text = format!("talk/{} · {} · by {by}", d.message, d.at);
             self.push(depth, Mark::Field, label, text);
+        }
+        if let Some(at) = story::stopped(conn, t.id) {
+            self.push(depth, Mark::Field, "stopped", format!("{at} · by you"));
+        }
+        if let Some(of) = story::tries(conn, t.id) {
+            self.push(depth, Mark::Field, "tries", format!("{of} again"));
         }
         if let Some(p) = t.parent.and_then(|p| reader::task(conn, p)) {
             let text = format!("{} “{}”", p.id, p.title);

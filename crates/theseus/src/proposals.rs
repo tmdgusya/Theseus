@@ -19,8 +19,8 @@ use theseus_host::canon::{
     ProposalState,
 };
 use theseus_host::ledger::{
-    Base, Decider, Inscription, Ledger, Origin, Proposal, ProposalAuthor, ProposalId, Verdict,
-    content_hash, read_only, waiting,
+    Base, Decider, Execution, Hold, Inscription, Ledger, Origin, Proposal, ProposalAuthor,
+    ProposalId, Verdict, content_hash, held, read_only, waiting,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_tui::Reply;
@@ -47,7 +47,7 @@ pub fn parse_id(s: &str) -> Result<ProposalId, String> {
 }
 
 /// A decision typed as a command, without its slash: `approve proposal/3`, or `reject proposal/3
-/// too long`. The verb and the words after the proposal are for [`Desk::decide`].
+/// too long`. The verb and the words after the proposal are for [`Scribe::decide`].
 pub fn typed(command: &str) -> Option<(ProposalId, &str, &str)> {
     let (verb, rest) = command.trim().split_once(' ')?;
     let rest = rest.trim_start();
@@ -57,7 +57,7 @@ pub fn typed(command: &str) -> Option<(ProposalId, &str, &str)> {
 }
 
 /// Where proposals are decided: one ledger and the World it serves.
-pub struct Desk<'a> {
+pub struct Scribe<'a> {
     pub db: &'a Path,
     pub world: &'a Path,
     pub sink: &'a Shared,
@@ -84,7 +84,7 @@ impl From<CanonError> for Stop {
     }
 }
 
-impl Desk<'_> {
+impl Scribe<'_> {
     fn engine(&self) -> Result<Engine, String> {
         crate::engine(self.db, self.world, self.sink).map_err(text)
     }
@@ -163,6 +163,9 @@ impl Desk<'_> {
 
     /// Takes up what an earlier process left between a decision and its end. Says how each went.
     pub fn finish(&self) -> Vec<Reply> {
+        if let Err(e) = self.finish_goals() {
+            return vec![Err(e)];
+        }
         let left = || -> Result<Vec<ProposalId>, String> {
             let Some(ledger) = Ledger::open_existing(self.db).map_err(text)? else {
                 return Ok(Vec::new());
@@ -215,7 +218,7 @@ impl Desk<'_> {
         let code = format!(
             "{GOAL}\nreturn await canon.propose({change}, \"The sovereign set this goal.\");\n"
         );
-        let id = match operate(&mut engine, "canon.propose", code)? {
+        let id = match self.operate(&mut engine, "canon.propose", code)? {
             Value::String(id) => parse_id(&id)?,
             other => return Err(format!("canon.propose returned {other}, not a proposal")),
         };
@@ -223,19 +226,62 @@ impl Desk<'_> {
         self.carry_out(&mut engine, id)
     }
 
-    /// Goals a crash cut off before they were proposed go on, still in the sovereign's name.
-    pub fn resume_goals(&self, engine: &mut Engine) -> Result<(), String> {
-        let (author, grant) = (engine.author, engine.grant.clone());
-        engine.author = ProposalAuthor::Human;
-        engine.grant = Grant::only(["canon.propose"]);
+    /// Goals a crash cut off before they were proposed go on, still in the sovereign's name. One
+    /// that a living process works on is left to it.
+    fn finish_goals(&self) -> Result<(), String> {
+        let Some(ledger) = Ledger::open_existing(self.db).map_err(text)? else {
+            return Ok(());
+        };
+        for id in ledger.resumable().map_err(text)? {
+            if !is_goal(&ledger.execution(id).map_err(text)?) || held(self.db, &id).is_some() {
+                continue;
+            }
+            let mut engine = self.engine()?;
+            engine.author = ProposalAuthor::Human;
+            engine.grant = Grant::only(["canon.propose"]);
+            let _hold = Hold::execution(self.db, id).map_err(text)?;
+            engine.run(id).map_err(text)?;
+        }
+        Ok(())
+    }
+
+    /// Runs `code`, which may call `grant` alone, for the operator, and returns what it returned. A
+    /// crash may have left the same code half run; then that execution goes on.
+    fn operate(
+        &self,
+        engine: &mut Engine,
+        grant: &'static str,
+        code: String,
+    ) -> Result<Value, String> {
+        engine.grant = Grant::only([grant]);
+        let mut left = None;
         for id in engine.ledger.resumable().map_err(text)? {
             let e = engine.ledger.execution(id).map_err(text)?;
-            if e.role == OPERATOR && e.code.starts_with(GOAL) {
-                engine.run(id).map_err(text)?;
+            if e.role == OPERATOR && e.code == code {
+                left = Some(id);
             }
         }
-        (engine.author, engine.grant) = (author, grant);
-        Ok(())
+        let id = match left {
+            Some(id) => id,
+            None => engine
+                .start(Launch {
+                    code,
+                    origin: Origin::Waking,
+                    role: OPERATOR.into(),
+                    model: None,
+                    run_id: None,
+                })
+                .map_err(text)?,
+        };
+        let _hold = Hold::execution(self.db, id).map_err(text)?;
+        match engine.run(id).map_err(text)? {
+            RunOutcome::Done {
+                completion: Completion::Return(v),
+                ..
+            } => Ok(v),
+            RunOutcome::Failed { error, .. } => Err(error.message),
+            other => Err(format!("{id} did not end: {other:?}")),
+        }
     }
 
     fn captain_approves(&self, ledger: &Ledger, id: ProposalId) -> Result<(), String> {
@@ -428,7 +474,7 @@ impl Desk<'_> {
             "cites": [id.to_string()],
         });
         let code = format!("// What became of {id}.\nreturn await log.write({line});\n");
-        operate(engine, "log.write", code).map(|_| ())
+        self.operate(engine, "log.write", code).map(|_| ())
     }
 }
 
@@ -442,37 +488,10 @@ fn said(reply: Reply, told: Result<(), String>) -> Reply {
     }
 }
 
-/// Runs `code`, which may call `grant` alone, for the operator, and returns what it returned. A
-/// crash may have left the same code half run; then that execution goes on.
-fn operate(engine: &mut Engine, grant: &'static str, code: String) -> Result<Value, String> {
-    engine.grant = Grant::only([grant]);
-    let mut left = None;
-    for id in engine.ledger.resumable().map_err(text)? {
-        let e = engine.ledger.execution(id).map_err(text)?;
-        if e.role == OPERATOR && e.code == code {
-            left = Some(id);
-        }
-    }
-    let id = match left {
-        Some(id) => id,
-        None => engine
-            .start(Launch {
-                code,
-                origin: Origin::Waking,
-                role: OPERATOR.into(),
-                model: None,
-                run_id: None,
-            })
-            .map_err(text)?,
-    };
-    match engine.run(id).map_err(text)? {
-        RunOutcome::Done {
-            completion: Completion::Return(v),
-            ..
-        } => Ok(v),
-        RunOutcome::Failed { error, .. } => Err(error.message),
-        other => Err(format!("{id} did not end: {other:?}")),
-    }
+/// Whether `e` is a goal the sovereign set. Its script carries their words, so nobody but
+/// [`Scribe::finish`] takes it up.
+pub fn is_goal(e: &Execution) -> bool {
+    e.role == OPERATOR && e.code.starts_with(GOAL)
 }
 
 /// Puts back every file a crash left written without its commit: one that reads exactly as an

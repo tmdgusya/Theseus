@@ -4,8 +4,10 @@
 //! where a part is not on record the story says so, or leaves it out.
 
 use rusqlite::{Connection, OptionalExtension};
+use std::path::Path;
 use theseus_canon::{Bundle, ThreadEnd};
-use theseus_ledger::{ExecutionId, Origin, Ref, Status, TaskId, TaskStatus};
+
+use theseus_ledger::{ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answering, held, kept};
 
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
 use crate::{talk, why};
@@ -19,6 +21,7 @@ const WORK: &str = "◇ ";
 const ENDED: &str = "░ ";
 const FAILED: &str = "✗ ";
 const GOING: &str = "█ ";
+const CUT: &str = "▒ ";
 const CHANGED: &str = "± ";
 const SERVES: &str = "◀ ";
 
@@ -93,6 +96,9 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
     } else {
         beginning(conn, task, &mut out);
         questions(conn, task.id, &mut out);
+        if let Some(at) = stopped(conn, task.id) {
+            out.push((YOU, format!("You stopped it · {}", moment(&at))));
+        }
     }
     changes(conn, task.id, step, &mut out);
     // while it waits for you, that is how it stands: said once, with the question
@@ -104,7 +110,7 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
     if let Some(e) = step
         && !(waits && reader::waits(conn, e.id))
     {
-        let (glyph, mut text) = this_step(conn, e);
+        let (glyph, mut text) = this_step(conn, task.id, e);
         // the step that ended the work gave the work's own report: once is enough
         if let Some((head, report)) = text.split_once(": ")
             && end.as_ref().is_some_and(|(_, t)| t.ends_with(report))
@@ -145,7 +151,15 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     let title = short(&first.title, QUOTE);
     let by = creator(conn, first.id);
     let said = by.is_some_and(|(exec, _)| asked(conn, exec, out));
-    if offered && by.is_none() {
+    if let Some(of) = tries(conn, first.id) {
+        let ended = reader::task(conn, of).map_or_else(String::new, |t| match stopped(conn, of) {
+            Some(_) => ", which you had stopped".into(),
+            None => format!(", which ended {}", t.status),
+        });
+        let at = decisions(conn, first.id).first().map(|d| moment(&d.at));
+        let when = at.map_or_else(String::new, |at| format!(" · {at}"));
+        out.push((YOU, format!("You had “{title}” tried again{ended}{when}")));
+    } else if offered && by.is_none() {
         // no script offered it: it is there because you asked for it by name
         out.push((YOU, format!("You asked for it yourself: “{title}”")));
     } else if offered {
@@ -279,7 +293,7 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
 }
 
 /// What came of one step.
-fn this_step(conn: &Connection, e: &Exec) -> Told {
+fn this_step(conn: &Connection, task: TaskId, e: &Exec) -> Told {
     let report = e.outcome.as_ref().and_then(|o| {
         let said = o.pointer("/completion/report/summary")?.as_str()?;
         (!said.is_empty()).then(|| said.to_owned())
@@ -287,6 +301,9 @@ fn this_step(conn: &Connection, e: &Exec) -> Told {
     let tail = |text: Option<String>| text.map_or_else(String::new, |t| format!(": {t}"));
     match e.status {
         Status::Done => (ENDED, format!("This step is done{}", tail(report))),
+        Status::Failed if stopped(conn, task).is_some() && aborted(e) => {
+            (ENDED, "This step was cut short by that".into())
+        }
         Status::Failed | Status::Diverged => {
             (FAILED, format!("This step failed{}", tail(e.cause())))
         }
@@ -294,12 +311,46 @@ fn this_step(conn: &Connection, e: &Exec) -> Told {
             (GOING, "This step waits for your answer".into())
         }
         Status::Parked => (GOING, "This step is paused".into()),
-        Status::Running => (GOING, "This step is at work".into()),
+        Status::Running if attended(conn, task, e) => (GOING, "This step is at work".into()),
+        Status::Running => (CUT, "This step was cut off; nobody works on it now".into()),
     }
+}
+
+/// `e` ended because its run was stopped.
+pub(crate) fn aborted(e: &Exec) -> bool {
+    let error = e.outcome.as_ref().and_then(|o| o.pointer("/error/name"));
+    error.is_some_and(|name| name == "Aborted")
+}
+
+/// Somebody is on `e`, a step of `task`, right now, in this process or another.
+fn attended(conn: &Connection, task: TaskId, e: &Exec) -> bool {
+    let Some(db) = conn.path().map(Path::new) else {
+        return false;
+    };
+    match e.origin {
+        Origin::Waking if is_conversation(conn, task) => answering(db),
+        Origin::Waking => held(db, &task).is_some(),
+        _ => kept(db),
+    }
+}
+
+/// When the sovereign stopped `task`, if they did.
+pub(crate) fn stopped(conn: &Connection, task: TaskId) -> Option<String> {
+    let sql = "SELECT at FROM stops WHERE task_id = ?1";
+    conn.query_row(sql, [task.0], |r| r.get(0)).ok()
+}
+
+/// The ended work that `task` tries once more.
+pub(crate) fn tries(conn: &Connection, task: TaskId) -> Option<TaskId> {
+    let sql = "SELECT of FROM tries WHERE task_id = ?1";
+    conn.query_row(sql, [task.0], |r| r.get(0).map(TaskId)).ok()
 }
 
 /// How the work stands, or ended and why.
 fn ending(conn: &Connection, task: &Task) -> Option<Told> {
+    if task.status == TaskStatus::Blocked && stopped(conn, task.id).is_some() {
+        return Some((ENDED, "What it did until then stays".into()));
+    }
     let report = talk::report(conn, task.id.0).ok().flatten();
     let tail = report.map_or_else(String::new, |r| format!(": {r}"));
     Some(match task.status {

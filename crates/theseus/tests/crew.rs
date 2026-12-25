@@ -769,7 +769,7 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert!(
         open[0]
             .question
-            .contains("Autonomy L0 asks before every dispatch")
+            .contains("You asked me to check with you before any work starts")
     );
     // The gate is an execution of the dispatcher's own, traced to the Task it gates.
     let why = ok(d, &["why", &format!("petition/{}", open[0].id.0)]);
@@ -829,7 +829,9 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert_eq!(last(inside).decision, DispatchDecision::Dispatched);
     assert_eq!(last(outside).decision, DispatchDecision::Asked);
     assert!(
-        last(outside).reason.contains("which is in no Voyage"),
+        last(outside)
+            .reason
+            .contains("not part of a plan you agreed to"),
         "{}",
         last(outside).reason
     );
@@ -951,16 +953,16 @@ fn a_dispatch_cut_short_is_finished_by_the_next_one() {
     assert_eq!(task_titled(&l, "Make three parts").status, TaskStatus::Done);
 }
 
-/// Only the Navigator (and the generic crew) may ask the sovereign; any other role that touches
+/// Only roles that plan or build may ask the sovereign; any other role that touches
 /// a sovereign matter is parked by policy, and the sovereign decides all the same.
 #[test]
 fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
-    let dir = fixture(&[("shipwright", role_doc("shipwright.json", &[], ""))]);
+    let dir = fixture(&[("cartographer", role_doc("cartographer.json", &[], ""))]);
     let d = dir.path();
     let vision = "---\ntype: World\ntitle: Notes\nstatus: draft\ntheseus:\n  vision: Keep the notes tidy, sorted and trustworthy.\n---\n\n# Notes\n";
     mock(
         d,
-        "shipwright.json",
+        "cartographer.json",
         None,
         json!([
             turn(
@@ -979,7 +981,7 @@ fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
             "run",
             "Sharpen the Vision",
             "--role",
-            "shipwright",
+            "cartographer",
             "--serves",
             "goals/voyage.md",
         ],
@@ -990,7 +992,7 @@ fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
     let open = l.open_petitions().unwrap();
     assert_eq!(open.len(), 1);
     assert!(
-        open[0].question.contains("Charter article 1"),
+        open[0].question.contains("what this project is for"),
         "{}",
         open[0].question
     );
@@ -1002,5 +1004,5 @@ fn a_role_that_cannot_ask_is_still_parked_for_sovereign_matters() {
     let task = task_titled(&l, "Sharpen the Vision");
     assert_eq!(task.status, TaskStatus::Done);
     let run = only_run(&l, task.id);
-    assert_eq!(run.role, "shipwright");
+    assert_eq!(run.role, "cartographer");
 }

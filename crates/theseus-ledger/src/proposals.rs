@@ -84,6 +84,17 @@ impl Proposal {
         self.change["op"].as_str().unwrap_or("change")
     }
 
+    /// The `title:` in the frontmatter of the text it would write.
+    pub fn title(&self) -> Option<&str> {
+        let title = self.change["text"]
+            .as_str()?
+            .lines()
+            .skip(1)
+            .take_while(|l| l.trim_end() != "---")
+            .find_map(|l| l.strip_prefix("title:"))?;
+        Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
+    }
+
     fn approved(&self) -> bool {
         self.decision
             .as_ref()

@@ -8,7 +8,8 @@ use theseus_canon::Change;
 use theseus_ledger::{Base, Inscription, Proposal, ProposalId, Ref};
 
 use crate::Reply;
-use crate::app::{DeckKey, Prompt, Tui, View};
+use crate::app::{Choice, DeckKey, Prompt, Tui, View};
+use crate::connect::Typed;
 use crate::reader::Cite;
 
 #[derive(Default)]
@@ -25,20 +26,36 @@ pub(crate) struct ProposalSel {
     pub decided: Vec<ProposalId>,
 }
 
-/// What can be done with `p`. The first only shows why it was proposed, so a stray Enter decides
-/// nothing.
-pub(crate) fn choices(p: &Proposal) -> &'static [&'static str] {
-    if p.decision.is_some() {
-        &["why", "try again", "talk it over"]
-    } else if p.baseless() {
-        &["why", "reject", "talk it over"]
-    } else {
-        &["why", "approve", "reject", "talk it over"]
-    }
+/// What can be done with a change to the World.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Pick {
+    /// Going to where it is read, on the Deck.
+    Open,
+    Why,
+    Approve,
+    /// An approved one that did not reach the World.
+    Again,
+    Reject,
+    /// The same, with the reason typed first.
+    Because,
+    Talk,
 }
 
 pub(crate) fn change(p: &Proposal) -> Option<Change> {
     Change::from_fields(|name| p.change[name].as_str()).ok()
+}
+
+/// The words on a choice's button.
+fn pick_word(pick: Pick) -> &'static str {
+    match pick {
+        Pick::Open => "Read it",
+        Pick::Why => "Why",
+        Pick::Approve => "Approve",
+        Pick::Again => "Try again",
+        Pick::Reject => "Reject",
+        Pick::Because => "Say why not…",
+        Pick::Talk => "Talk it over",
+    }
 }
 
 impl Tui {
@@ -56,28 +73,97 @@ impl Tui {
         }
     }
 
+    /// What can be picked about `p` where its card is. The first decides nothing, so neither does a
+    /// stray Enter; and nothing is decided before the change itself is on screen, so on a narrow one
+    /// it is opened first.
+    pub(crate) fn change_choices(&self, p: &Proposal) -> Vec<(Choice, String)> {
+        let paged = self.proposals.page.get();
+        let picks: &[Pick] = if paged && self.proposals.read != Some(p.id) {
+            &[Pick::Open, Pick::Why, Pick::Talk]
+        } else if p.decision.is_some() {
+            &[Pick::Why, Pick::Again, Pick::Talk]
+        } else {
+            let all = &[
+                Pick::Why,
+                Pick::Approve,
+                Pick::Reject,
+                Pick::Because,
+                Pick::Talk,
+            ];
+            // a page keeps its rows for the change; the card behind it has the talk
+            &all[..if paged { 4 } else { 5 }]
+        };
+        (picks.iter())
+            .filter(|pick| **pick != Pick::Approve || !p.baseless())
+            .map(|pick| (Choice::Change(p.id, *pick), pick_word(*pick).to_owned()))
+            .collect()
+    }
+
+    pub(crate) fn pick_change(&mut self, id: ProposalId, pick: Pick) {
+        let word = match pick {
+            Pick::Open => return self.show_change(id),
+            Pick::Why => return self.read_why(Cite::Ref(Ref::Proposal(id))),
+            Pick::Talk => return self.ask(Prompt::DiscussChange(id), None),
+            Pick::Because => return self.ask(Prompt::Reject(id), None),
+            Pick::Approve => "approve",
+            Pick::Again => "try again",
+            Pick::Reject => "reject",
+        };
+        self.decide_change(id, word);
+    }
+
+    /// The change itself: beside its card, or on a page where there is no room for that.
+    fn show_change(&mut self, id: ProposalId) {
+        self.go(View::Deck);
+        self.deck_to(DeckKey::Proposal(id));
+        self.proposals.read = Some(id);
+        self.answer = 0;
+    }
+
+    /// The reason typed for a rejection: it is rejected with it, or the words stay in the box.
+    pub(crate) fn reject_because(&mut self, id: ProposalId, why: &str) {
+        if self.decide_change(id, &format!("reject {why}")) {
+            self.console.line = Typed::default();
+            self.talk_again();
+        } else {
+            self.console.refused = Some(self.console.line.text.clone());
+        }
+    }
+
+    /// Sends the sovereign's decision. `false`: it was refused, and nothing is decided.
+    fn decide_change(&mut self, id: ProposalId, words: &str) -> bool {
+        let stood = self.decision_of(id);
+        let reply = self.bridge.decide_proposal(id, words);
+        self.notice = match &reply {
+            Ok(said) if said.is_empty() => None,
+            Ok(said) => Some((said.clone(), false)),
+            Err(why) => Some((format!("✗ {why}"), true)),
+        };
+        let ok = reply.is_ok();
+        self.hear(reply);
+        self.refresh();
+        // an approval may stand although the change did not reach the World
+        let sent = ok || self.decision_of(id) != stood;
+        if sent {
+            self.drafts.remove(&Prompt::Reject(id));
+            self.decided(id);
+        }
+        sent
+    }
+
     pub(crate) fn proposal_key(&mut self, id: ProposalId, code: KeyCode) {
         let Some(p) = self.proposal(id) else { return };
-        let choices = choices(p);
+        let choices = self.change_choices(p);
         match code {
             KeyCode::Left => self.answer = self.answer.saturating_sub(1),
             KeyCode::Right => self.answer = (self.answer + 1).min(choices.len() - 1),
-            KeyCode::Enter => match choices[self.answer.min(choices.len() - 1)] {
-                "why" => self.read_why(Cite::Ref(Ref::Proposal(id))),
-                "talk it over" => self.ask(Prompt::TalkOver(id), None),
-                word => {
-                    // The box says what was picked, whatever was set aside before. Only a reason
-                    // for the same rejection comes back.
-                    let prompt = Prompt::Decide(id);
-                    let reason = word == "reject"
-                        && (self.drafts.get(&prompt)).is_some_and(|d| d.starts_with("reject "));
-                    let start = if word == "reject" { "reject " } else { word };
-                    self.ask(prompt, (!reason).then_some(start));
+            KeyCode::Enter => {
+                if let Choice::Change(id, pick) = choices[self.answer.min(choices.len() - 1)].0 {
+                    self.pick_change(id, pick);
                 }
-            },
+            }
             KeyCode::PageDown if self.proposals.page.get() && self.proposals.read != Some(id) => {
-                self.proposals.read = Some(id);
-                self.proposals.scroll = 0;
+                self.show_change(id);
             }
             code => self.scroll_proposal(code),
         }
@@ -103,7 +189,7 @@ impl Tui {
     }
 
     /// Where `id` stands, to tell whether an answer the engine complained about changed that.
-    pub(crate) fn standing(&self, id: ProposalId) -> Option<(bool, Option<Inscription>)> {
+    pub(crate) fn decision_of(&self, id: ProposalId) -> Option<(bool, Option<Inscription>)> {
         let p = self.proposal(id)?;
         let on_its_way = p.inscription.as_ref().map(|(i, _)| i.clone());
         Some((p.decision.is_some(), on_its_way))
@@ -121,14 +207,25 @@ impl Tui {
         }
     }
 
-    /// `/proposals`: the first change that waits.
-    pub(crate) fn first_proposal(&mut self) -> Reply {
+    /// `/proposals`: the first change that waits, or the one named; one that is decided, where the
+    /// logbook tells of it.
+    pub(crate) fn open_proposal(&mut self, which: &str) -> Reply {
         self.refresh();
-        let Some(id) = self.snap.proposals.first().map(|p| p.id) else {
-            return Ok("No changes to the World are waiting for you.".into());
+        let id = match which.strip_prefix("proposal/").map(str::parse) {
+            Some(Ok(n)) => ProposalId(n),
+            _ if !which.is_empty() => {
+                return Err("/proposals opens the first; name another as proposal/3".into());
+            }
+            _ => match self.snap.proposals.first() {
+                Some(p) => p.id,
+                None => return Ok("No changes are waiting for you.".into()),
+            },
         };
-        self.view = View::Deck;
-        self.deck_to(DeckKey::Proposal(id));
+        if self.proposal(id).is_some() {
+            self.show_change(id);
+        } else {
+            self.why_proposal(id)?;
+        }
         Ok(String::new())
     }
 

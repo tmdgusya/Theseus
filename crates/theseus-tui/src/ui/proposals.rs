@@ -5,68 +5,64 @@
 use theseus_canon::{Change, DiffLine};
 use theseus_ledger::{Base, Inscription, Proposal, ProposalId, Verdict};
 
+use super::chat::{Said, bare};
 use super::*;
-use crate::proposals::{change, choices};
+use crate::app::Choice;
+use crate::proposals::{Pick, change};
 
 /// Most rows a card takes: the pane has the whole of it.
 const CARD: usize = 3;
 /// Below this width a change is not read beside the cards but on a page of its own.
 const BESIDE: u16 = 90;
 
-/// Drops rows above the selected card until the choices under it are among the first `h`: nobody
-/// picks what is not on screen.
-pub(super) fn keep_choices(rows: &mut Vec<Row>, h: usize) {
-    let first = rows.iter().position(|(_, here)| *here);
-    let last = rows.iter().rposition(|(_, here)| *here);
-    if let (Some(first), Some(last)) = (first, last) {
-        rows.drain(..(last + 2).saturating_sub(h).min(first));
-    }
-}
-
-/// The `title:` a file's frontmatter gives it.
-fn title_of(text: &str) -> Option<&str> {
-    let title = text
-        .lines()
-        .skip(1)
-        .take_while(|l| l.trim_end() != "---")
-        .find_map(|l| l.strip_prefix("title:"))?;
-    Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
-}
-
 impl Tui {
     /// `Add Pears`, `Change Be tidy`, `Retire Old rule`.
     fn proposal_title(&self, p: &Proposal) -> String {
         let known = self.bundle.read(&p.target).map(why::title);
         let (verb, title) = match p.op() {
-            "create" => ("Add", p.change["text"].as_str().and_then(title_of)),
+            "create" => ("Add", p.title()),
             "deprecate" => ("Retire", known),
             _ => ("Change", known),
         };
         format!("{verb} {}", title.unwrap_or(&p.target))
     }
 
-    /// The conversation's one line about the changes that wait, `p` the first.
-    pub(super) fn proposals_line(&self, p: &Proposal) -> String {
-        let more = match self.snap.proposals.len() - 1 {
-            0 => String::new(),
-            1 => " (and 1 more change waits)".into(),
-            n => format!(" (and {n} more changes wait)"),
-        };
-        let what = if p.decision.is_some() {
-            "Approved, but not in the World yet"
-        } else {
-            "A change to the World waits for you"
-        };
-        format!("{what}: {}{more}", self.proposal_title(p))
+    /// What the box calls the change it is about.
+    pub(super) fn change_name(&self, id: ProposalId) -> String {
+        self.proposal(id)
+            .map_or_else(|| id.to_string(), |p| self.proposal_title(p))
     }
 
+    /// The conversation's card for the changes that wait, `p` the first. It is decided where it can
+    /// be read, not here.
+    pub(super) fn change_card(&self, out: &mut Vec<Said>, p: &Proposal, w: usize, s: Sty) {
+        let mut known = vec![p.rationale.clone()];
+        if p.decision.is_some() {
+            known.push("You approved it, but it is not in the World yet".into());
+        } else if p.sovereign {
+            known.push("Only you can change this".into());
+        }
+        match self.snap.proposals.len() - 1 {
+            0 => {}
+            1 => known.push("1 more change waits".into()),
+            n => known.push(format!("{n} more changes wait")),
+        }
+        let choices = [(Pick::Open, "Read it"), (Pick::Talk, "Talk it over")]
+            .map(|(pick, word)| (Choice::Change(p.id, pick), word.to_owned()));
+        let head = self.proposal_title(p);
+        self.card(out, span("⚑", s.red), &head, &known, &choices, w, s);
+        out.push(bare(s));
+    }
+
+    /// The card of each change that waits. Returns the rows of choices under the one selected.
     pub(super) fn proposal_cards(
         &self,
         rows: &mut Vec<Row>,
         sel: Option<DeckKey>,
         w: usize,
         s: Sty,
-    ) {
+    ) -> usize {
+        let mut below = 0;
         for p in &self.snap.proposals {
             let here = sel == Some(DeckKey::Proposal(p.id));
             let gutter = self
@@ -95,9 +91,12 @@ impl Tui {
                 rows.push((Line::from(line), here));
             }
             if here {
-                rows.push((self.proposal_choices(p, s), false));
+                let choices = self.deck_choice_rows(self.change_choices(p), w, s);
+                below = choices.len();
+                rows.extend(choices.into_iter().map(|line| (line, false)));
             }
         }
+        below
     }
 
     /// What became of the changes decided on this Deck.
@@ -160,29 +159,19 @@ impl Tui {
         if area.width < 4 || area.height < 2 {
             return false;
         }
+        let choices = self.deck_choice_rows(self.change_choices(p), area.width.into(), s);
+        let rows = (choices.len() as u16).min(area.height - 1);
         let page = Rect {
             x: area.x + 1,
             width: area.width - 2,
-            height: area.height - 1,
+            height: area.height - rows,
             ..area
         };
         self.proposal_pane(buf, page, p.id, s);
-        put(buf, area, area.height - 1, &self.proposal_choices(p, s));
-        true
-    }
-
-    fn proposal_choices(&self, p: &Proposal, s: Sty) -> Line<'static> {
-        let choices = choices(p);
-        let mut line = vec![span("  ", s.base)];
-        for (i, word) in choices.iter().enumerate() {
-            let style = if i == self.answer.min(choices.len() - 1) {
-                self.cursor(s)
-            } else {
-                s.dim
-            };
-            line.push(span(format!(" {word} "), style));
+        for (y, line) in (area.height - rows..).zip(&choices) {
+            put(buf, area, y, line);
         }
-        Line::from(line)
+        true
     }
 
     /// Who proposed it and why, then the change itself, scrolled with PgUp and PgDn.
@@ -313,13 +302,19 @@ impl Tui {
         let Some(p) = self.proposal(id) else {
             return Vec::new();
         };
-        let choices = choices(p);
-        let enter = choices[self.answer.min(choices.len() - 1)];
+        let choices = self.change_choices(p);
+        let enter = match choices[self.answer.min(choices.len() - 1)].0 {
+            Choice::Change(_, Pick::Open) => "read it",
+            Choice::Change(_, Pick::Approve) => "approve · it is final",
+            Choice::Change(_, Pick::Again) => "try again",
+            Choice::Change(_, Pick::Reject) => "reject · it is final",
+            Choice::Change(_, Pick::Because | Pick::Talk) => "write",
+            _ => "why",
+        };
         let mut out = pairs(&[("↑↓", "move"), ("←→", "choose"), ("Enter", enter)]);
         let (rows, height) = self.proposals.rows.get();
-        if self.proposals.page.get() && self.proposals.read != Some(id) {
-            out.extend(pairs(&[("PgDn", "read it")]));
-        } else if rows > height {
+        let paged = self.proposals.page.get();
+        if rows > height && (!paged || self.proposals.read == Some(id)) {
             out.extend(pairs(&[("PgUp PgDn", "read")]));
         }
         if self.proposals.page.get() && self.proposals.read == Some(id) {

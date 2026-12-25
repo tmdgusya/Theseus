@@ -125,7 +125,7 @@ impl ColorMode {
 }
 
 /// The xterm-256 colours from 16 up: the 6×6×6 cube, then 24 greys.
-fn xterm_rgb(i: u8) -> Rgb {
+pub(crate) fn xterm_rgb(i: u8) -> Rgb {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     let i = usize::from(i);
     if i >= 232 {
@@ -156,6 +156,13 @@ fn oklab(Rgb(r, g, b): Rgb) -> [f64; 3] {
         1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
         0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
     ]
+}
+
+/// How far apart two colours look.
+#[cfg(test)]
+pub(crate) fn distance(a: Rgb, b: Rgb) -> f64 {
+    let (a, b) = (oklab(a), oklab(b));
+    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
 }
 
 static XTERM_LAB: LazyLock<Vec<(u8, [f64; 3])>> =

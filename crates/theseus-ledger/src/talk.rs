@@ -5,12 +5,12 @@
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::{
-    Attempt, Error, Ledger, MessageId, NewRun, NewTask, Orders, PetitionId, ProposalId, Ref,
-    Result, RunId, Talk, TalkKind, Task, TaskId, TaskStatus,
+    Attempt, Error, Ledger, MessageId, ModeChangeId, NewRun, NewTask, Orders, PetitionId,
+    ProposalId, Ref, Result, RunId, Talk, TalkKind, Task, TaskId, TaskStatus,
 };
 
 const COLUMNS: &str = "t.id, t.conversation, t.kind, t.text, t.about, t.offer, t.at,
-    (SELECT run_id FROM replies WHERE message = t.id), t.proposal";
+    (SELECT run_id FROM replies WHERE message = t.id), t.standing, t.proposal";
 
 impl Ledger {
     /// Opens a conversation that serves the concept `serves`: a Task that stands as long as the
@@ -30,14 +30,46 @@ impl Ledger {
         Ok(id)
     }
 
-    /// The conversation opened last.
+    /// The conversation opened last: begun, or gone back to.
     pub fn conversation(&self) -> Result<Option<TaskId>> {
         Ok(self
             .conn
-            .query_row("SELECT max(task_id) FROM conversations", [], |r| {
-                r.get::<_, Option<i64>>(0)
-            })?
-            .map(TaskId))
+            .query_row(
+                "SELECT conversation FROM conversation_opens ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0).map(TaskId),
+            )
+            .optional()?)
+    }
+
+    /// Goes back to an earlier conversation, which goes on where it stopped.
+    pub fn reopen_conversation(&self, conversation: TaskId) -> Result<()> {
+        if !self.is_conversation(conversation)? {
+            return Err(Error::Invalid(format!(
+                "{conversation} is not a conversation"
+            )));
+        }
+        self.conn.execute(
+            "INSERT INTO conversation_opens (conversation) VALUES (?1)",
+            [conversation.0],
+        )?;
+        Ok(())
+    }
+
+    /// The other conversations in which something was said, the one opened last first, each with
+    /// its first message.
+    pub fn earlier_conversations(&self) -> Result<Vec<Talk>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM talk t
+             JOIN (SELECT conversation c, max(id) opened FROM conversation_opens GROUP BY c) o
+               ON o.c = t.conversation
+             WHERE t.id = (SELECT min(id) FROM talk
+                           WHERE conversation = t.conversation AND kind = 'said')
+               AND o.opened < (SELECT max(id) FROM conversation_opens)
+             ORDER BY o.opened DESC"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok(talk_row(r)))?;
+        rows.map(|r| r?).collect()
     }
 
     /// Every conversation, oldest first.
@@ -178,6 +210,16 @@ impl Ledger {
         } else {
             TalkKind::NotYet
         };
+        self.decide(task, kind, None)
+    }
+
+    /// Writes down what became of an open offer; `standing`: the order that decided it.
+    pub(crate) fn decide(
+        &self,
+        task: TaskId,
+        kind: TalkKind,
+        standing: Option<ModeChangeId>,
+    ) -> Result<MessageId> {
         let tx = self.write()?;
         let conversation: Option<i64> = tx
             .query_row(
@@ -193,12 +235,58 @@ impl Ledger {
             ))
         })?;
         tx.execute(
-            "INSERT INTO talk (conversation, kind, offer) VALUES (?1, ?2, ?3)",
-            params![conversation, kind.as_str(), task.0],
+            "INSERT INTO talk (conversation, kind, offer, standing) VALUES (?1, ?2, ?3, ?4)",
+            params![conversation, kind.as_str(), task.0, standing.map(|o| o.0)],
         )?;
         let id = MessageId(tx.last_insert_rowid());
         tx.commit()?;
         Ok(id)
+    }
+
+    /// The sovereign has the work of `task`, an offer that ended, tried again (Conversation.tla
+    /// `Again`): a new Task of the same title, goal and role, started at once. Refused for any
+    /// other Task, and for one that was tried again already.
+    pub fn try_again(&self, task: TaskId) -> Result<TaskId> {
+        let old = self.task(task)?;
+        let tx = self.write()?;
+        let new = NewTask {
+            title: old.title,
+            serves: old.serves,
+            status: TaskStatus::Proposed,
+            parent: old.parent,
+            created_by: None,
+        };
+        let orders = Orders {
+            role: old.role,
+            after: Vec::new(),
+        };
+        let id = crate::insert_task(&tx, &new, &orders)?;
+        tx.execute(
+            "INSERT INTO tries (task_id, of) VALUES (?1, ?2)",
+            params![id.0, task.0],
+        )?;
+        tx.execute(
+            "INSERT INTO talk (conversation, kind, offer) SELECT parent, 'started', id FROM tasks WHERE id = ?1",
+            [id.0],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// The Task whose work `task` tries again, if it does.
+    pub fn tries(&self, task: TaskId) -> Result<Option<TaskId>> {
+        Ok(self
+            .conn
+            .query_row("SELECT of FROM tries WHERE task_id = ?1", [task.0], |r| {
+                r.get(0).map(TaskId)
+            })
+            .optional()?)
+    }
+
+    /// Whether the work of `task` was tried again already.
+    pub fn tried(&self, task: TaskId) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM tries WHERE of = ?1)";
+        Ok(self.conn.query_row(sql, [task.0], |r| r.get(0))?)
     }
 
     /// Started offers whose work has not ended and that no run works on now.
@@ -221,12 +309,13 @@ fn talk_row(r: &Row) -> Result<Talk> {
         conversation: TaskId(r.get(1)?),
         kind: r.get::<_, String>(2)?.parse().map_err(Error::Invalid)?,
         text: r.get(3)?,
-        about: match (r.get::<_, Option<i64>>(4)?, r.get::<_, Option<i64>>(8)?) {
+        about: match (r.get::<_, Option<i64>>(4)?, r.get::<_, Option<i64>>(9)?) {
             (Some(p), _) => Some(Ref::Petition(PetitionId(p))),
             (None, p) => p.map(|p| Ref::Proposal(ProposalId(p))),
         },
         offer: r.get::<_, Option<i64>>(5)?.map(TaskId),
         at: r.get(6)?,
         reply: r.get::<_, Option<i64>>(7)?.map(RunId),
+        standing: r.get::<_, Option<i64>>(8)?.map(ModeChangeId),
     })
 }

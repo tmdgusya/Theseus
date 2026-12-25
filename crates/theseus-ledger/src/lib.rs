@@ -4,13 +4,17 @@
 //! knows the write is durable (WAL, `synchronous = FULL`). Append-only rules live in the schema
 //! as triggers.
 
+mod acts;
+mod hold;
+mod mode;
 mod proposals;
 mod spend;
+mod stop;
 mod talk;
 mod types;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
@@ -18,18 +22,24 @@ use rusqlite::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use hold::{Hold, answering, held, kept};
+pub use mode::Start;
 pub use proposals::*;
 pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
     include_str!("schema_v6.sql"),
+    include_str!("schema_v7.sql"),
+    include_str!("schema_v8.sql"),
+    include_str!("schema_v9.sql"),
+    include_str!("schema_v10.sql"),
 ];
 
 #[derive(Debug)]
@@ -136,6 +146,9 @@ impl Ledger {
         }
         let conn = read_only(path)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version == 0 {
+            return Ok(None);
+        }
         if version != MIGRATIONS.len() as i64 {
             return Err(Error::Invalid(format!(
                 "it is at schema version {version} and this build reads {}",
@@ -165,8 +178,8 @@ impl Ledger {
     /// whose own tables there own the execution: the execution and its owner commit together.
     pub fn create_execution_in(conn: &Connection, new: &NewExecution) -> Result<ExecutionId> {
         conn.execute(
-            "INSERT INTO executions (run_id, code, code_hash, status, origin, plank_set, role, model)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7)",
+            "INSERT INTO executions (run_id, code, code_hash, status, origin, plank_set, role, model, dir)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8)",
             params![
                 new.run_id,
                 new.code,
@@ -175,6 +188,7 @@ impl Ledger {
                 serde_json::to_string(&new.plank_set)?,
                 new.role,
                 new.model,
+                here().filter(|_| new.run_id.is_none()),
             ],
         )?;
         Ok(ExecutionId(conn.last_insert_rowid()))
@@ -191,6 +205,26 @@ impl Ledger {
             )
             .optional()?
             .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+    }
+
+    /// The folder an execution's work began in: its run's, when a run asked for it.
+    pub fn execution_dir(&self, id: ExecutionId) -> Result<Option<PathBuf>> {
+        let dir: Option<String> = self.conn.query_row(
+            "SELECT CASE WHEN r.id IS NULL THEN e.dir ELSE r.dir END
+             FROM executions e LEFT JOIN run_calls c ON c.execution_id = e.id
+             LEFT JOIN runs r ON r.id = c.run_id WHERE e.id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?;
+        Ok(dir.map(PathBuf::from))
+    }
+
+    /// The folder `run` began in.
+    pub fn run_dir(&self, run: RunId) -> Result<Option<PathBuf>> {
+        let dir: Option<String> =
+            self.conn
+                .query_row("SELECT dir FROM runs WHERE id = ?1", [run.0], |r| r.get(0))?;
+        Ok(dir.map(PathBuf::from))
     }
 
     /// Executions to (re)run: crashed mid-pass, or parked and since answered.
@@ -285,20 +319,26 @@ impl Ledger {
     /// Opens a petition for call `seq` and parks the execution, in one transaction. With
     /// `intent`, the call's journal intent commits in the same transaction (a `park`-grade call);
     /// without, the call has not been journaled (a policy asked before letting it run).
+    /// `options`: the answers it offers; none, or at least two.
     pub fn park(
         &self,
         id: ExecutionId,
         seq: Seq,
         question: &str,
         intent: Option<(&CallKey, Grade)>,
+        options: &[String],
     ) -> Result<PetitionId> {
+        let options_json = match options {
+            [] => None,
+            some => Some(serde_json::to_string(some)?),
+        };
         let tx = self.write()?;
         if let Some((key, grade)) = intent {
             insert_intent(&tx, id, seq, key, grade)?;
         }
         tx.execute(
-            "INSERT INTO petitions (execution_id, seq, question) VALUES (?1, ?2, ?3)",
-            params![id.0, seq, question],
+            "INSERT INTO petitions (execution_id, seq, question, options) VALUES (?1, ?2, ?3, ?4)",
+            params![id.0, seq, question, options_json],
         )?;
         let petition = PetitionId(tx.last_insert_rowid());
         let n = tx.execute(
@@ -364,7 +404,7 @@ impl Ledger {
     /// Petitions still waiting for the sovereign, oldest first.
     pub fn open_petitions(&self) -> Result<Vec<Petition>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
+            "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
              WHERE answer IS NULL ORDER BY id",
         )?;
         let rows = stmt.query_map([], petition_row)?;
@@ -378,7 +418,7 @@ impl Ledger {
     pub fn petition_at(&self, id: ExecutionId, seq: Seq) -> Result<Option<Petition>> {
         self.conn
             .query_row(
-                "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions
+                "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions
                  WHERE execution_id = ?1 AND seq = ?2",
                 params![id.0, seq],
                 petition_row,
@@ -877,6 +917,13 @@ impl Ledger {
     }
 }
 
+/// The folder this process works in: where work begins, unless it carries on what was asked or
+/// begun somewhere else.
+fn here() -> Option<String> {
+    let dir = std::env::current_dir().ok()?;
+    Some(dir.to_string_lossy().into_owned())
+}
+
 /// [`Ledger::create_task_with`] in the caller's transaction.
 fn insert_task(tx: &Connection, t: &NewTask, orders: &Orders) -> Result<TaskId> {
     if let Some((e, s)) = t.created_by {
@@ -953,8 +1000,13 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
         }
     };
     tx.execute(
-        "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
+        "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from, dir)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9,
+                 coalesce((SELECT dir FROM runs WHERE id = ?8),
+                          (SELECT r.dir FROM tasks t
+                           JOIN run_calls c ON c.execution_id = t.created_by_execution
+                           JOIN runs r ON r.id = c.run_id WHERE t.id = ?1),
+                          ?10))",
         params![
             r.task.0,
             r.origin.as_str(),
@@ -965,6 +1017,7 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
             serde_json::to_string(&attempt.chain)?,
             attempt.retry_of.map(|of| of.0),
             branch_from,
+            here(),
         ],
     )?;
     Ok(RunId(tx.last_insert_rowid()))
@@ -1013,7 +1066,8 @@ fn task_row(row: &Row) -> Result<Task> {
 
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
-const DISPATCH_COLUMNS: &str = "id, task_id, autonomy, role, rule, decision, reason, gate, at";
+const DISPATCH_COLUMNS: &str =
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1026,6 +1080,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         reason: row.get(6)?,
         gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
         at: row.get(8)?,
+        standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
     })
 }
 
@@ -1088,8 +1143,8 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             d.task.0,
             d.autonomy.as_str(),
@@ -1097,7 +1152,8 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
             d.rule,
             d.decision.as_str(),
             d.reason,
-            d.gate.map(|g| g.0)
+            d.gate.map(|g| g.0),
+            d.standing.map(|o| o.0)
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());
@@ -1118,7 +1174,7 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
 
 fn petition_by_id(conn: &Connection, id: PetitionId) -> Result<Petition> {
     conn.query_row(
-        "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions WHERE id = ?1",
+        "SELECT id, execution_id, seq, question, answer, answered_at, options FROM petitions WHERE id = ?1",
         [id.0],
         petition_row,
     )
@@ -1134,6 +1190,16 @@ fn petition_row(row: &Row) -> rusqlite::Result<Petition> {
         question: row.get(3)?,
         answer: row.get(4)?,
         answered_at: row.get(5)?,
+        options: match row.get::<_, Option<String>>(6)? {
+            Some(json) => serde_json::from_str(&json).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?,
+            None => Vec::new(),
+        },
     })
 }
 

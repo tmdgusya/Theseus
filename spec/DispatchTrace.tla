@@ -192,17 +192,18 @@ Traces == <<
 >>
 \* END TRACES
 
-VARIABLES status, decision, asked, atSea, runs, open, ended, crashes,
+VARIABLES status, decision, asked, atSea, runs, open, ended, stopped, crashes, level, under, changes,
           t,     \* which trace
           l,     \* the position of its next event
           last   \* [Children -> the latest run of each Task, 0 before its first]
 
-dvars == <<status, decision, asked, atSea, runs, open, ended, crashes>>
+dvars == <<status, decision, asked, atSea, runs, open, ended, stopped, crashes, level, under, changes>>
 
-\* Dispatch with one trace's constants.
+\* Dispatch with one trace's constants. `theseus dispatch` keeps the level it was
+\* given, and nobody stops one of its crews: the bridge does.
 D(p) == INSTANCE Dispatch WITH P <- p.parent, Children <- p.children, Deps <- p.deps,
           Max <- p.max, Chain <- p.chain, Autonomy <- p.autonomy, InVoyage <- p.voyage,
-          MaxCrashes <- p.crashes
+          MaxCrashes <- p.crashes, MaxChanges <- 0, MaxStops <- 0
 
 \* A dispatch process returns with every crew back, every Task decided that can be, every
 \* dispatched one worked through and every status settled: what is left waits on the sovereign.

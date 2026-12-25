@@ -23,13 +23,13 @@ pub struct Refused(pub Action);
 /// Why `/dream now` cannot put Theseus to sleep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NotNow {
-    #[error("Theseus is already dreaming")]
+    #[error("I am looking back over finished work already")]
     Dreaming,
-    #[error("a Crew is sailing; Theseus sleeps when it comes in")]
+    #[error("work is under way; I look back over it when it is finished")]
     CrewSailing,
     #[error("dreaming is off; /dream on (theseus dream on) turns it on")]
     Off,
-    #[error("there is no experience to digest yet")]
+    #[error("there is no finished work to look back over yet")]
     NothingToDigest,
 }
 

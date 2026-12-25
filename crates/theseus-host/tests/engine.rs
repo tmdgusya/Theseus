@@ -355,6 +355,32 @@ fn only_granted_functions_are_declared_and_an_ungranted_call_is_refused_in_the_j
 }
 
 #[test]
+fn a_question_carries_its_options_and_refuses_ones_that_cannot_be_buttons() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let id = launch(
+        &e,
+        "const bad = [];\n\
+         for (const options of [['8'], ['8', ' 8 '], ['8', ''], ['8', 'two\\nlines'], ['8', 9], '8 or 9']) {\n\
+           try { await petition.ask({ question: '8 or 9?', options } as any); bad.push('asked'); }\n\
+           catch (e: any) { bad.push(e.name); }\n\
+         }\n\
+         const a = await petition.ask({ question: '8 or 9?', options: ['8', '9'] });\n\
+         return [a, ...bad];",
+        Origin::Waking,
+    );
+    let RunOutcome::Parked { petition, .. } = e.run(id).unwrap() else {
+        panic!("it should wait");
+    };
+    assert_eq!(e.ledger.petition(petition).unwrap().options, ["8", "9"]);
+    // an answer of the sovereign's own is as good as an option
+    e.answer(petition, "10").unwrap();
+    let mut told = vec![json!("10")];
+    told.extend(std::iter::repeat_n(json!("TypeError"), 6));
+    assert_eq!(returned(e.run(id).unwrap()), json!(told));
+}
+
+#[test]
 fn full_declarations_carry_every_grade() {
     let dir = tempfile::tempdir().unwrap();
     let dts = engine(dir.path()).declarations();
@@ -363,7 +389,7 @@ fn full_declarations_carry_every_grade() {
         "  write(path: string, text: string): Promise<void>; // safe",
         "  edit(path: string, edits: Edit[]): Promise<void>; // once",
         "; // once (safe with idempotent: true)",
-        "  ask(p: { question: string }): Promise<string>; // park: waits for the sovereign's answer",
+        "  ask(p: { question: string; options?: string[] }): Promise<string>; // park: waits for the sovereign's answer",
     ] {
         assert!(dts.contains(line), "missing {line:?} in:\n{dts}");
     }
@@ -426,4 +452,128 @@ fn an_uncaught_error_fails_the_execution_as_data() {
         exec.outcome.unwrap()["error"],
         serde_json::to_value(ScriptError { ..error }).unwrap()
     );
+}
+
+fn abort_when(e: &mut Engine, ready: impl Fn() -> bool + 'static) {
+    e.aborted = Box::new(ready);
+}
+
+#[test]
+fn an_abort_kills_the_command_under_way_and_starts_no_other_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pid, wrote) = (dir.path().join("pid"), dir.path().join("wrote"));
+    let mut e = engine(dir.path());
+    let events = record_events(&mut e);
+    let id = launch(
+        &e,
+        &format!(
+            "try {{ await sh('echo begun; sleep 60 & echo $! > {p}.tmp; mv {p}.tmp {p}; wait'); }} catch (e) {{}}\n\
+             await fs.write('{w}', 'after');\n\
+             report({{ status: 'done', summary: 'all done' }});",
+            p = pid.display(),
+            w = wrote.display()
+        ),
+        Origin::Waking,
+    );
+    let begun = pid.clone();
+    abort_when(&mut e, move || begun.exists());
+    let started = std::time::Instant::now();
+    let RunOutcome::Failed { error, .. } = e.run(id).unwrap() else {
+        panic!("an aborted script does not report");
+    };
+    assert_eq!(error.name, "Aborted");
+    assert!(started.elapsed().as_secs() < 20);
+    assert!(!wrote.exists(), "no call starts after the abort");
+    // the outcome of the effect that had begun is in the journal, and nothing after it
+    let journal = e.ledger.journal(id).unwrap();
+    assert_eq!(journal.len(), 1);
+    let result = journal[0].result.as_ref().unwrap().to_string();
+    assert!(
+        result.contains("was killed") && result.contains("begun"),
+        "{result}"
+    );
+    assert_eq!(e.ledger.execution(id).unwrap().status, Status::Failed);
+    assert!(matches!(
+        events.borrow().last(),
+        Some(Event::ExecutionEnd { .. })
+    ));
+    // the grandchild went with its process group
+    assert!(gone(&pid));
+}
+
+/// Whether the process whose id is in `file` is gone.
+fn gone(file: &Path) -> bool {
+    let id = std::fs::read_to_string(file).unwrap();
+    let state = std::fs::read_to_string(format!("/proc/{}/stat", id.trim()));
+    state.map_or(true, |s| s.contains(") Z"))
+}
+
+/// This test runs itself in a second process, which is killed outright.
+#[test]
+fn a_command_does_not_outlive_the_theseus_that_ran_it() {
+    const IN: &str = "THESEUS_TEST_KILLED_IN";
+    let me = "a_command_does_not_outlive_the_theseus_that_ran_it";
+    if let Some(dir) = std::env::var_os(IN) {
+        let dir = Path::new(&dir);
+        let pid = dir.join("pid").display().to_string();
+        let mut e = engine(dir);
+        let code = format!("await sh('sleep 60 & echo $! > {pid}.tmp; mv {pid}.tmp {pid}; wait');");
+        let id = launch(&e, &code, Origin::Waking);
+        e.run(id).unwrap();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("pid");
+    let mut theseus = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", me])
+        .env(IN, dir.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let wait = |ready: &dyn Fn() -> bool| {
+        while !ready() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    wait(&|| pid.exists());
+    assert!(!gone(&pid));
+    theseus.kill().unwrap();
+    theseus.wait().unwrap();
+    wait(&|| gone(&pid));
+}
+
+#[test]
+fn an_abort_reaches_a_script_that_sleeps_or_computes() {
+    for code in ["await sleep(60000); return 1;", "while (true) {}"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = engine(dir.path());
+        let id = launch(&e, code, Origin::Waking);
+        let from = std::time::Instant::now();
+        abort_when(&mut e, move || from.elapsed().as_millis() > 200);
+        let RunOutcome::Failed { error, .. } = e.run(id).unwrap() else {
+            panic!("{code}: it did not stop");
+        };
+        assert_eq!(error.name, "Aborted", "{code}");
+        assert!(from.elapsed().as_secs() < 10, "{code}");
+    }
+}
+
+#[test]
+fn an_execution_aborted_after_a_crash_says_what_may_have_happened() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path());
+    let id = launch(&e, "await sh('touch x'); return 1;", Origin::Waking);
+    let key = CallKey {
+        name: "sh".into(),
+        args_hash: "h".into(),
+    };
+    e.ledger.commit_intent(id, 1, &key, Grade::Once).unwrap();
+    abort_when(&mut e, || true);
+    assert!(matches!(e.run(id).unwrap(), RunOutcome::Failed { .. }));
+    let journal = e.ledger.journal(id).unwrap();
+    let result = journal[0].result.as_ref().unwrap().to_string();
+    assert!(result.contains("Interrupted"), "{result}");
+    assert!(e.run(id).is_err(), "it is over");
 }

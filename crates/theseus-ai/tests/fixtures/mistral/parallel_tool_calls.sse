@@ -1,0 +1,6 @@
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"id": "aaaaaaaaa", "index": 0, "function": {"name": "run", "arguments": {"code": "1"}}}, {"id": "bbbbbbbbb", "index": 1, "function": {"name": "run", "arguments": "{\"code\""}}]}, "finish_reason": null}]}
+
+data: {"id": "cmpl-1", "object": "chat.completion.chunk", "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"id": "null", "index": 1, "function": {"name": "", "arguments": ": \"2\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17, "prompt_tokens_details": {"cached_tokens": 4}}}
+
+data: [DONE]
+

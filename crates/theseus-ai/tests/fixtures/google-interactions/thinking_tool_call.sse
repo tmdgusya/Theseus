@@ -1,0 +1,42 @@
+event: step.start
+data: {"event_type":"step.start","index":0,"step":{"type":"thought"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"Let me think."}}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"c2ln"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"bmVk"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":0}
+
+event: step.start
+data: {"event_type":"step.start","index":1,"step":{"type":"model_output"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":1,"delta":{"type":"text","text":"I'll compute it."}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":1}
+
+event: step.start
+data: {"event_type":"step.start","index":2,"step":{"type":"function_call","id":"fc_run_1","name":"run","arguments":{}}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta","arguments":"{\"code\":"}}
+
+event: step.delta
+data: {"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta","arguments":"\"1 + 1\"}"}}
+
+event: step.stop
+data: {"event_type":"step.stop","index":2}
+
+event: interaction.completed
+data: {"event_type":"interaction.completed","interaction":{"id":"int_1","status":"requires_action","usage":{"total_tokens":17,"total_input_tokens":12,"total_cached_tokens":4,"total_output_tokens":3,"total_thought_tokens":2}}}
+
+event: done
+data: [DONE]
+

@@ -10,7 +10,7 @@ use support::{
     run_tool,
 };
 use theseus_ai::{
-    AiError, ApiId, AssistantContent, AssistantMessage, Client, Context, Message, MockApi, MockEnd,
+    AiError, ApiId, AssistantContent, AssistantMessage, Context, Message, MockApi, MockEnd,
     MockTurn, ModelRef, Options, ProviderId, StopReason, StreamEvent, ToolCall, ToolCallId, Usage,
 };
 
@@ -42,7 +42,10 @@ fn usage() -> Usage {
 }
 
 fn text(text: &str) -> AssistantContent {
-    AssistantContent::Text { text: text.into() }
+    AssistantContent::Text {
+        text: text.into(),
+        opaque: None,
+    }
 }
 
 fn run_call() -> ToolCall {
@@ -50,6 +53,7 @@ fn run_call() -> ToolCall {
         id: ToolCallId("tc_run_1".into()),
         name: "run".into(),
         arguments: json!({"code": "1 + 1"}),
+        opaque: None,
     }
 }
 
@@ -245,6 +249,7 @@ fn scenarios() -> Vec<Scenario> {
                     id: ToolCallId(id.into()),
                     name: "run".into(),
                     arguments: json!({"code": code}),
+                    opaque: None,
                 };
                 vec![
                     Start,
@@ -391,7 +396,7 @@ async fn run_http(
     let server = Server::start(vec![reply]).await;
     let model = model(&server.base_url, alias);
     let events = collect(
-        &Client::new(),
+        &support::client(),
         &model,
         &scenario.context,
         &no_retries(),
@@ -403,7 +408,7 @@ async fn run_http(
 
 async fn run_mock(scenario: &Scenario) -> (Vec<StreamEvent>, Vec<Context>) {
     let mock = MockApi::new([scenario.mock.clone()]);
-    let client = Client::new().with(mock.clone());
+    let client = support::client().with(mock.clone());
     let model = model("http://unused", "mock");
     let events = collect(
         &client,
@@ -552,7 +557,7 @@ async fn rate_limits_are_retried_before_streaming() {
             max_retries: Some(1),
             ..Options::default()
         };
-        let events = collect(&Client::new(), &model, &text.context, &options, None).await;
+        let events = collect(&support::client(), &model, &text.context, &options, None).await;
         let events: Vec<StreamEvent> = events.into_iter().map(normalize).collect();
         assert_eq!(events, text.expected, "{alias}");
         assert_eq!(server.requests().len(), 2, "{alias}");
@@ -565,8 +570,8 @@ async fn a_missing_key_fails_before_any_request() {
     for alias in ["anthropic", "openai"] {
         let mut model = model(&server.base_url, alias);
         model.endpoint.auth =
-            theseus_ai::Auth::Env("THESEUS_AI_TEST_VARIABLE_THAT_IS_NEVER_SET".into());
-        let events = collect(&Client::new(), &model, &ask("hi"), &no_retries(), None).await;
+            theseus_ai::Auth::Env(vec!["THESEUS_AI_TEST_VARIABLE_THAT_IS_NEVER_SET".into()]);
+        let events = collect(&support::client(), &model, &ask("hi"), &no_retries(), None).await;
         assert!(
             matches!(
                 events.as_slice(),

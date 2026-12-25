@@ -10,10 +10,11 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{
-    Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Proposal, Ref, RunId, Seq, Spend,
-    SpendOf, Status, TaskId, TaskStatus, Tokens,
+    ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, PetitionId, Proposal, Ref, RunId, Seq,
+    Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
 };
 
+use crate::questions::{self, Asked};
 use crate::talk::{self, Conversation};
 
 /// What a logbook entry cites. The ledger writes [`Ref`]s; anything else is shown as written and
@@ -196,6 +197,8 @@ pub struct Snapshot {
     pub execs: Vec<Exec>,
     /// Every petition, oldest first.
     pub petitions: Vec<Petition>,
+    /// What else is known about each: its options, the work it is about.
+    pub asked: BTreeMap<PetitionId, Asked>,
     /// Every logbook entry, in the order written.
     pub log: Vec<Entry>,
     pub tasks: Vec<Task>,
@@ -205,6 +208,12 @@ pub struct Snapshot {
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
     /// The changes to the World that wait for the sovereign, oldest first.
     pub proposals: Vec<Proposal>,
+    /// The Tasks the sovereign stopped.
+    pub stops: BTreeSet<TaskId>,
+    /// Work begun whose last run has not ended.
+    pub open_runs: BTreeSet<TaskId>,
+    /// Work whose own run has ended while Tasks it was split into have not.
+    pub split: BTreeSet<TaskId>,
     /// The conversation opened last.
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
@@ -304,6 +313,10 @@ impl Reader {
         Ok(Some(snap))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn conn(&self) -> Option<&Connection> {
         self.conn.as_ref()
     }
@@ -343,12 +356,13 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         ..Snapshot::default()
     };
     if has_table(&tx, "tasks")? {
-        snap.tasks = collect(
+        let tasks = collect(
             &tx,
             "SELECT id, title, serves, status, parent FROM tasks ORDER BY id",
             [],
             task_row,
         )?;
+        snap.tasks = called(&tx, tasks)?;
     }
     if has_table(&tx, "run_calls")? {
         let pairs = collect(
@@ -358,6 +372,27 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             |r| Ok((ExecutionId(r.get(0)?), TaskId(r.get(1)?))),
         )?;
         snap.exec_task = pairs.into_iter().collect();
+    }
+    let tasks = |sql: &str| -> rusqlite::Result<BTreeSet<TaskId>> {
+        Ok(collect(&tx, sql, [], |r| r.get(0).map(TaskId))?
+            .into_iter()
+            .collect())
+    };
+    if has_table(&tx, "conversations")? {
+        snap.talks = tasks("SELECT task_id FROM conversations")?;
+        let last = "SELECT t.id FROM tasks t
+             JOIN runs r ON r.id = (SELECT max(id) FROM runs WHERE task_id = t.id)
+             WHERE t.status = 'active' AND r.origin = 'waking'
+               AND t.id NOT IN (SELECT task_id FROM conversations)";
+        snap.open_runs = tasks(&format!("{last} AND r.status = 'running'"))?;
+        snap.split = tasks(&format!(
+            "{last} AND r.status = 'ended' AND json_extract(r.stop, '$.reason') <> 'error'
+               AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent = t.id
+                           AND c.status IN ('proposed', 'active'))"
+        ))?;
+    }
+    if has_table(&tx, "stops")? {
+        snap.stops = tasks("SELECT task_id FROM stops")?;
     }
     if has_table(&tx, "spend")? {
         snap.today = Some(Today {
@@ -370,10 +405,6 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         theseus_ledger::Error::Sqlite(e) => e,
         e => rusqlite::Error::ToSqlConversionFailure(Box::new(e)),
     })?;
-    if has_table(&tx, "conversations")? {
-        let ids = collect(&tx, "SELECT task_id FROM conversations", [], |r| r.get(0))?;
-        snap.talks = ids.into_iter().map(TaskId).collect();
-    }
     if has_table(&tx, "dream_records")? {
         snap.nights = collect(
             &tx,
@@ -385,6 +416,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         )?;
     }
     snap.talk = talk::read(&tx)?;
+    snap.asked = questions::read(&tx, snap.talk.id)?;
     tx.finish()?;
     Ok(snap)
 }
@@ -412,6 +444,12 @@ pub(crate) fn json(i: usize, s: Option<String>) -> rusqlite::Result<Option<Value
         })
     })
     .transpose()
+}
+
+pub(crate) fn parse_options(i: usize, s: &str) -> rusqlite::Result<Vec<ActOption>> {
+    serde_json::from_str(s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
 const EXEC_COLUMNS: &str =
@@ -483,6 +521,22 @@ fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
         dream: r.get(7)?,
         corrects: r.get::<_, Option<i64>>(8)?.map(EntryId),
     })
+}
+
+/// What the standing Task of a conversation is called on screen.
+const TALK: &str = "Our conversation";
+
+/// `tasks`, each under the name people know it by.
+fn called(conn: &Connection, mut tasks: Vec<Task>) -> rusqlite::Result<Vec<Task>> {
+    if has_table(conn, "conversations")? {
+        let talks = collect(conn, "SELECT task_id FROM conversations", [], |r| {
+            r.get::<_, i64>(0)
+        })?;
+        for t in tasks.iter_mut().filter(|t| talks.contains(&t.id.0)) {
+            TALK.clone_into(&mut t.title);
+        }
+    }
+    Ok(tasks)
 }
 
 fn task_row(r: &Row) -> rusqlite::Result<Task> {
@@ -692,9 +746,9 @@ pub fn task(conn: &Connection, id: TaskId) -> Option<Task> {
         [id.0],
         task_row,
     )
-    .optional()
-    .ok()
-    .flatten()
+    .and_then(|t| called(conn, vec![t]))
+    .ok()?
+    .pop()
 }
 
 pub fn short(text: &str, max: usize) -> String {

@@ -7,8 +7,8 @@
 
 use std::path::Path;
 
-use serde_json::Value;
-use theseus_host::{Engine, Grant, Launch, RunOutcome};
+use serde_json::{Value, json};
+use theseus_host::{Engine, Grant, Launch, RunOutcome, VERDICTS};
 use theseus_ledger::{ExecutionId, Ledger, NewExecution, Origin, PetitionId, Status};
 
 use crate::{Error, Result};
@@ -23,8 +23,9 @@ fn engine(ledger: &Path) -> Result<Engine> {
 pub(crate) fn gate(ledger: &Path, question: &str, run: &str) -> Result<NewExecution> {
     Ok(engine(ledger)?.new_execution(Launch {
         code: format!(
-            "return await petition.ask({{ question: {} }});\n",
-            Value::from(question)
+            "return await petition.ask({{ question: {}, options: {} }});\n",
+            Value::from(question),
+            json!(VERDICTS)
         ),
         origin: Origin::Gate,
         role: "shipwright".into(),

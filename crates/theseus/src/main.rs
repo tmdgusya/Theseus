@@ -1,12 +1,16 @@
+mod autonomy;
 mod budget;
 mod config;
+mod connect;
 mod helm;
 mod keep;
 mod logbook;
 mod print;
 mod proposals;
+mod resume;
 mod ship;
 mod why;
+mod words;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -21,12 +25,14 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 use theseus_crew::talk::{self, Talker};
-use theseus_crew::{CancellationToken, Crew, DispatchOptions, Observer, Order, Setup, Signal};
+use theseus_crew::{
+    CancellationToken, Crew, DispatchOptions, Fleet, Observer, Order, Setup, Signal,
+};
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq, Status,
-    TaskId,
+    Autonomy, EntryId, ExecutionId, Hold, Ledger, Mode, OfferId, Origin, PetitionId, PlankSet, Ref,
+    RunId, Seq, Status, TaskId, kept,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
@@ -147,8 +153,9 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         max: usize,
         /// L0 asks the sovereign before every dispatch; L1 dispatches Tasks inside a Voyage and
-        /// asks for the rest; L2 proposes a Voyage for those and dispatches them too.
-        #[arg(long, default_value = "L1")]
+        /// asks for the rest; L2 proposes a Voyage for those and dispatches them too. `ask`, `pilot`
+        /// and `auto` name the same levels.
+        #[arg(long, default_value = "L1", value_parser = autonomy::level)]
         autonomy: Autonomy,
         #[command(flatten)]
         models: Models,
@@ -193,7 +200,7 @@ enum Command {
         /// Why, for whoever proposed it.
         reason: Vec<String>,
     },
-    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N, log/N or proposal/N; or a plank
+    /// Follow a record back to its purpose: exec/N, exec/N#SEQ, petition/N, log/N, proposal/N or offer/N; or a plank
     /// the night applied, `<plank>@v<N>` (such as procedure/guard@v1), back to the waking runs
     /// that motivated it.
     Why { target: String },
@@ -225,7 +232,7 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         max: usize,
         /// The autonomy level (see `theseus dispatch`).
-        #[arg(long, default_value = "L1")]
+        #[arg(long, default_value = "L1", value_parser = autonomy::level)]
         autonomy: Autonomy,
         #[command(flatten)]
         models: Models,
@@ -235,6 +242,8 @@ enum Command {
         #[command(subcommand)]
         action: DreamAction,
     },
+    #[command(flatten)]
+    Connect(connect::cli::Command),
 }
 
 #[derive(Subcommand)]
@@ -269,9 +278,11 @@ struct TuiArgs {
     /// `/dispatch`: crews at sea at once.
     #[arg(long, default_value_t = 4)]
     max: usize,
-    /// `/dispatch`: the autonomy level (see `theseus dispatch`).
-    #[arg(long, default_value = "L1")]
-    autonomy: Autonomy,
+    /// How much Theseus may do by itself when the bridge opens: ask, pilot, auto or yolo (or L0,
+    /// L1, L2). Shift+Tab changes it. Default: `autonomy` under `[bridge]` in the configuration,
+    /// else pilot.
+    #[arg(long, value_parser = Mode::named)]
+    autonomy: Option<Mode>,
     /// aegean, labyrinth, minotaur, ariadne or athena.
     #[arg(long)]
     palette: Option<Palette>,
@@ -297,6 +308,16 @@ enum LogAction {
 
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
+    // Connecting a model needs no ship, and lays none down.
+    if let Some(Command::Connect(command)) = cli.command {
+        return match connect::cli::run(command) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("theseus: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     cli.found = cli.world_arg.is_none() && cli.db_arg.is_none();
     let berth = ship::locate(cli.world_arg.take(), cli.db_arg.take())
         .and_then(|berth| cli.enter(berth.project.as_deref()).map(|()| berth));
@@ -370,7 +391,9 @@ impl Cli {
 fn nothing_yet(command: &Command, project: &str, world: &Path) -> Result<Option<ExitCode>, String> {
     let nothing = format!("nothing has been started in {project} yet");
     match command {
-        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } => Ok(None),
+        Command::Tui(_) | Command::Crew { .. } | Command::Exec { .. } | Command::Connect(_) => {
+            Ok(None)
+        }
         Command::Run { .. } | Command::Say { .. } | Command::Watch { .. } => {
             if theseus_genesis::Ship::is_blank(world) {
                 return Err(format!(
@@ -502,7 +525,10 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         planks,
         observer,
         harbor: None,
+        standing: None,
+        reach: None,
         cancel: CancellationToken::new(),
+        fleet: Fleet::default(),
     }
 }
 
@@ -571,7 +597,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         crash: CrashAt::from_env()?,
         counts: BTreeMap::new(),
     }));
-    let desk = proposals::Desk {
+    let scribe = proposals::Scribe {
         db: &cli.db,
         world: &cli.world,
         sink: &sink,
@@ -610,7 +636,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             output,
         } => {
             let show = output.show(false);
-            let setup = setup(&cli.db, models, observer(&sink, Show::Nothing));
+            let setup = connected(setup(&cli.db, models, observer(&sink, Show::Nothing)));
             let model = model.as_deref();
             talk::ready(&setup, &cli.world, model)?;
             let conversation = if new {
@@ -651,7 +677,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     .map_err(|_| format!("not a Task: {task:?}"))?,
             );
             let show = output.show(false);
-            let setup = setup(&cli.db, models, observer(&sink, show));
+            let setup = connected(setup(&cli.db, models, observer(&sink, show)));
             talk::start_offer(&setup, &cli.world, id, model.as_deref())?;
             let exit =
                 runtime.block_on(talk::sail_offer(&setup, &cli.world, id, model.as_deref()))?;
@@ -670,7 +696,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let setup = setup(&cli.db, models, observer(&sink, show));
             let options = DispatchOptions {
                 max,
-                autonomy,
+                autonomy: theseus_crew::fixed(autonomy),
+                standing: None,
                 world: cli.world.clone(),
             };
             let tally = runtime.block_on(theseus_crew::dispatch(&setup, &options))?;
@@ -714,6 +741,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 model: None,
                 run_id: None,
             })?;
+            let _hold = Hold::execution(&cli.db, id)?;
             print(id, engine.run(id)?);
             Ok(ExitCode::SUCCESS)
         }
@@ -721,8 +749,10 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             // A fantasy's practice run is never resumed: rerun on the waking engine below, it
             // would perform for real what it only practiced. One a crash left behind is
             // discarded first, without effects.
+            // One the keeper practices now is its own to end.
             let stranded = Ledger::open(&cli.db)?.resumable()?;
-            if theseus_fantasy::Practice::open(&cli.db)?.discard_unfinished()? > 0 {
+            if !kept(&cli.db) && theseus_fantasy::Practice::open(&cli.db)?.discard_unfinished()? > 0
+            {
                 let ledger = Ledger::open(&cli.db)?;
                 for id in stranded {
                     let e = ledger.execution(id)?;
@@ -737,7 +767,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let show = output.show(false);
             let setup = setup(&cli.db, models, observer(&sink, show));
             let mut code = ExitCode::SUCCESS;
-            for conversation in talk::unfinished(&ledger)? {
+            for conversation in resume::Left::read(&cli.db, &ledger)?.talks {
                 answer_waiting(&runtime, &setup, &cli.world, conversation, None)?;
             }
             for task in talk::left_ashore(&setup)? {
@@ -746,11 +776,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     print::run_exit(&ledger, task, &exit);
                 }
             }
-            for run in ledger.open_runs()? {
-                let task = ledger.run(run)?.task;
-                if ledger.is_conversation(task)? {
-                    continue; // another process is answering
-                }
+            let left = resume::Left::read(&cli.db, &ledger)?;
+            for task in left.tasks.into_iter().chain(left.waiting) {
                 let exit = runtime.block_on(theseus_crew::sail(&setup, task))?;
                 theseus_crew::settle(&setup, &ledger, task)?;
                 if show == Show::Run {
@@ -761,13 +788,11 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             }
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
-            desk.resume_goals(&mut engine)?;
-            for id in engine.ledger.resumable()? {
-                if engine.ledger.run_of(id)?.is_none() {
-                    print(id, engine.run(id)?);
-                }
+            for id in left.scripts {
+                let _hold = Hold::execution(&cli.db, id)?;
+                print(id, engine.run(id)?);
             }
-            for said in desk.finish() {
+            for said in scribe.finish() {
                 match said {
                     Ok(said) => println!("{said}"),
                     Err(said) => {
@@ -817,18 +842,21 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     "{} · {}#{}{task}\n    {}",
                     p.id, p.execution, p.seq, p.question
                 );
+                if !p.options.is_empty() {
+                    println!("    options: {}", p.options.join(" | "));
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::Proposals => unreachable!("answered above, before a ledger is made"),
         Command::Approve { proposal } => {
             let id = proposals::parse_id(&proposal)?;
-            println!("{}", desk.approve(id)?);
+            println!("{}", scribe.approve(id)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Reject { proposal, reason } => {
             let id = proposals::parse_id(&proposal)?;
-            println!("{}", desk.decide(id, "reject", &reason.join(" "))?);
+            println!("{}", scribe.decide(id, "reject", &reason.join(" "))?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Why { target } => {
@@ -836,20 +864,30 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 print!("{}", theseus_night::lineage(&cli.db, name, version)?);
                 return Ok(ExitCode::SUCCESS);
             }
+            let ledger = Ledger::open(&cli.db)?;
+            // a card leads to the call that offered it
+            let card = target.strip_prefix("offer/").and_then(|n| n.parse().ok());
+            let target = match card {
+                Some(n) => {
+                    let card = ledger.act_offer(OfferId(n))?;
+                    Ref::Call(card.execution, card.seq).to_string()
+                }
+                None => target,
+            };
             let target: Ref = target.parse().map_err(|e| {
                 format!(
                     "{target}: {e}; or name a plank as <plank>@v<N>, such as procedure/guard@v1"
                 )
             })?;
-            let ledger = Ledger::open(&cli.db)?;
             print!("{}", why::why(&ledger, &cli.db, &cli.world, target)?);
             Ok(ExitCode::SUCCESS)
         }
         Command::Budget { date } => {
-            let dream = keep::dream_config(&config)?;
+            let ledger = Ledger::open(&cli.db)?;
+            let limits = budget::Limits::read(&config)?;
             print!(
                 "{}",
-                budget::report(&Ledger::open(&cli.db)?, date.as_deref(), &dream)?
+                budget::report(Some(&ledger), date.as_deref(), &limits)?
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -881,7 +919,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             setup.harbor = Some(Arc::new(keep::Port::new(kept.handle.clone())));
             let options = DispatchOptions {
                 max,
-                autonomy,
+                autonomy: theseus_crew::fixed(autonomy),
+                standing: None,
                 world: cli.world.clone(),
             };
             println!(
@@ -911,8 +950,15 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             );
             Ok(ExitCode::SUCCESS)
         }
+        Command::Connect(command) => {
+            connect::cli::run(command)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Tui(args) => {
+            let connector = connect::Connector::new(args.models.catalog.as_deref());
             let ship = ship(args.models.catalog.clone());
+            let autonomy = autonomy::Standing::open(args.autonomy, &config)?;
+            autonomy.record(&cli.db)?;
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             // Before there is a World there is nothing to keep; the bridge takes the keeper's
             // place once there is.
@@ -930,9 +976,11 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     serves: args.serves,
                     model: args.model,
                     max: args.max,
-                    autonomy: args.autonomy,
+                    autonomy,
                 },
+                connector,
             )
+            .limits(budget::Limits::read(&config))
             .keep(ship, keeping)
             .take_up();
             let aboard = helm.aboard();
@@ -946,11 +994,21 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let at_sea = aboard.load(std::sync::atomic::Ordering::SeqCst);
             if at_sea > 0 {
                 eprintln!(
-                    "theseus: {at_sea} voyage(s) still at sea stopped where they stood; `theseus resume` sails them on"
+                    "Work was cut off: Theseus closed before it was done.\nOpen Theseus again and type /resume to go on with it."
                 );
             }
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+/// `setup`, which records nothing for a model that cannot be called and names the command that
+/// connects it.
+fn connected(setup: Setup) -> Setup {
+    let connector = Arc::new(connect::Connector::new(setup.catalog.as_deref()));
+    Setup {
+        reach: Some(connector.reach(connect::Trouble::on_the_command_line)),
+        ..setup
     }
 }
 
