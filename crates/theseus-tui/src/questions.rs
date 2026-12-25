@@ -58,21 +58,32 @@ pub(crate) fn read(
         [] => "NULL".to_owned(),
         some => format!("({} LIMIT 1)", some.join(" UNION ALL ")),
     };
-    let after = if has_table(conn, "talk")? {
-        "(SELECT max(t.id) FROM talk t WHERE t.conversation = ?1 AND t.at <= p.answered_at)"
-    } else {
-        "nullif(?1, ?1)"
+    let said = match has_table(conn, "talk")? {
+        true => collect(
+            conn,
+            "SELECT at, max(id) OVER (ORDER BY at, id) FROM talk WHERE conversation = ?1 ORDER BY at, id",
+            params![talk.map(|t| t.0)],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )?,
+        false => Vec::new(),
+    };
+    let last_before = |at: &String| {
+        let n = said.partition_point(|(said, _)| said <= at);
+        n.checked_sub(1).map(|i| said[i].1)
     };
     let rows = collect(
         conn,
-        &format!("SELECT p.id, {options}, {work}, {after} FROM petitions p"),
-        params![talk.map(|t| t.0)],
+        &format!("SELECT p.id, {options}, {work}, p.answered_at FROM petitions p"),
+        [],
         |r| {
             let options = json(1, r.get(1)?)?.unwrap_or_default();
             let asked = Asked {
                 options: serde_json::from_value(options).unwrap_or_default(),
                 work: r.get::<_, Option<i64>>(2)?.map(TaskId),
-                after: r.get(3)?,
+                after: r
+                    .get::<_, Option<String>>(3)?
+                    .as_ref()
+                    .and_then(last_before),
             };
             Ok((PetitionId(r.get(0)?), asked))
         },
@@ -91,7 +102,7 @@ impl Snapshot {
     }
 
     pub(crate) fn petition(&self, id: PetitionId) -> Option<&Petition> {
-        self.petitions.iter().find(|p| p.id == id)
+        self.petitions.get(id)
     }
 
     pub(crate) fn waits(&self, id: PetitionId) -> bool {

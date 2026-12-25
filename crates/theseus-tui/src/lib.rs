@@ -41,6 +41,7 @@ mod roster;
 mod sea;
 mod sheet;
 mod story;
+mod table;
 mod talk;
 mod ui;
 pub mod when;

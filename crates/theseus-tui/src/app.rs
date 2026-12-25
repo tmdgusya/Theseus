@@ -343,6 +343,8 @@ pub struct Tui {
     pub(crate) idle: BTreeMap<TaskId, Option<Instant>>,
     /// Those of them that were left, and not only between two hands.
     pub(crate) left: BTreeSet<TaskId>,
+    /// How the long texts of the conversation break into rows.
+    pub(crate) wrapped: RefCell<crate::ui::chat::Wrapped>,
 
     world_root: PathBuf,
     world_print: (usize, u64, Option<SystemTime>),
@@ -445,6 +447,7 @@ impl Tui {
             sea: Sea::default(),
             idle: BTreeMap::new(),
             left: BTreeSet::new(),
+            wrapped: RefCell::default(),
             world_print: fingerprint(&opts.world),
             git: Git::new(opts.world.clone()),
             sheets: Sheets::default(),
@@ -820,7 +823,6 @@ impl Tui {
         let now = Instant::now();
         let old = &self.snap;
         let logged: BTreeSet<EntryId> = old.log.iter().map(|e| e.id).collect();
-        let asked: BTreeSet<PetitionId> = old.petitions.iter().map(|p| p.id).collect();
         let mut fresh = Vec::new();
         for e in snap.log.iter().filter(|e| !logged.contains(&e.id)) {
             fresh.push(Fresh::Entry(e.id));
@@ -836,7 +838,10 @@ impl Tui {
                 fresh.push(Fresh::Run(r.id));
             }
         }
-        for p in snap.open_petitions().filter(|p| !asked.contains(&p.id)) {
+        for p in snap
+            .open_petitions()
+            .filter(|p| old.petition(p.id).is_none())
+        {
             fresh.push(Fresh::Petition(p.id));
         }
         for p in &snap.proposals {
@@ -1690,7 +1695,7 @@ impl Tui {
                 self.read_why(cite);
             }
             Cite::Ref(Ref::Petition(id)) => {
-                let p = self.snap.petitions.iter().find(|p| p.id == id);
+                let p = self.snap.petition(id);
                 let Some(p) = p else {
                     return Err(format!("there is no {id}"));
                 };

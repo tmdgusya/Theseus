@@ -80,7 +80,7 @@ impl Tui {
     pub(crate) fn look_out(&mut self) -> bool {
         let sea = Sea::look(self.reader.path(), &self.snap);
         let mut idle = BTreeMap::new();
-        for t in &self.snap.tasks {
+        for t in self.snap.tasks.iter() {
             // one that waits for an answer has not been left: its crew comes back for it
             if t.status != TaskStatus::Active || sea.tasks.contains_key(&t.id) || self.asks(t.id) {
                 continue;
@@ -139,8 +139,7 @@ impl Tui {
     }
 
     fn asks(&self, task: TaskId) -> bool {
-        let mut open = self.snap.open_petitions();
-        open.any(|p| self.snap.work_of(p.id).is_some_and(|t| t.id == task))
+        self.snap.asking.contains(&task)
     }
 
     /// `e` ended because the sovereign stopped its work: no failure to act on.

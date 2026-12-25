@@ -15,6 +15,7 @@ use theseus_ledger::{
 };
 
 use crate::questions::{self, Asked};
+use crate::table::{Keyed, Table};
 use crate::talk::{self, Conversation};
 use crate::when;
 
@@ -211,12 +212,15 @@ pub struct Snapshot {
     /// Newest first, at most [`EXEC_LIMIT`].
     pub execs: Vec<Exec>,
     /// Every petition, oldest first.
-    pub petitions: Vec<Petition>,
+    pub petitions: Table<Petition>,
+    /// Those that wait for an answer, oldest first, and the Tasks they are about.
+    pub open: Vec<PetitionId>,
+    pub asking: BTreeSet<TaskId>,
     /// What else is known about each: its options, the work it is about.
     pub asked: BTreeMap<PetitionId, Asked>,
     /// Every logbook entry, in the order written.
     pub log: Vec<Entry>,
-    pub tasks: Vec<Task>,
+    pub tasks: Table<Task>,
     /// The Tasks that are conversations: what they offered hangs under what it serves.
     pub talks: BTreeSet<TaskId>,
     /// The Task each execution of a run served, by execution.
@@ -241,16 +245,30 @@ pub struct Snapshot {
     pub nights: Vec<(String, Option<String>)>,
 }
 
+impl Keyed for Task {
+    type Id = TaskId;
+    fn id(&self) -> TaskId {
+        self.id
+    }
+}
+
+impl Keyed for Petition {
+    type Id = PetitionId;
+    fn id(&self) -> PetitionId {
+        self.id
+    }
+}
+
 impl Snapshot {
     pub fn open_petitions(&self) -> impl Iterator<Item = &Petition> {
-        self.petitions.iter().filter(|p| p.answer.is_none())
+        self.open.iter().filter_map(|id| self.petitions.get(*id))
     }
     /// How many things wait for the sovereign: questions, and changes to the World.
     pub fn needs_you(&self) -> usize {
-        self.open_petitions().count() + self.proposals.len()
+        self.open.len() + self.proposals.len()
     }
     pub fn task(&self, id: TaskId) -> Option<&Task> {
-        self.tasks.iter().find(|t| t.id == id)
+        self.tasks.get(id)
     }
     /// The open petition an execution is parked on, if any.
     pub fn asks(&self, exec: ExecutionId) -> Option<&Petition> {
@@ -365,12 +383,12 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             [],
             exec_row,
         )?,
-        petitions: collect(
+        petitions: Table::new(collect(
             &tx,
             "SELECT id, execution_id, seq, question, answer, answered_at FROM petitions ORDER BY id",
             [],
             petition_row,
-        )?,
+        )?),
         log: collect(
             &tx,
             &format!("SELECT {LOG_COLUMNS} FROM logbook ORDER BY id"),
@@ -386,14 +404,14 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             [],
             task_row,
         )?;
-        snap.tasks = called(&tx, tasks)?;
+        snap.tasks = Table::new(called(&tx, tasks)?);
     }
     if has_table(&tx, "conversations")? {
         let ids = collect(&tx, "SELECT task_id FROM conversations", [], |r| {
             Ok(TaskId(r.get(0)?))
         })?;
         snap.talks = ids.into_iter().collect();
-        for t in &mut snap.tasks {
+        for t in snap.tasks.iter_mut() {
             if snap.talks.contains(&t.id) {
                 t.title = "Your talk with Theseus".into();
             }
@@ -477,6 +495,10 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     }
     snap.talk = talk::read(&tx)?;
     snap.asked = questions::read(&tx, snap.talk.id)?;
+    let open = snap.petitions.iter().filter(|p| p.answer.is_none());
+    snap.open = open.map(|p| p.id).collect();
+    let about = snap.open.iter().filter_map(|p| snap.asked.get(p)?.work);
+    snap.asking = about.collect();
     tx.finish()?;
     Ok(snap)
 }
@@ -589,9 +611,10 @@ const TALK: &str = "Our conversation";
 /// `tasks`, each under the name people know it by.
 fn called(conn: &Connection, mut tasks: Vec<Task>) -> rusqlite::Result<Vec<Task>> {
     if has_table(conn, "conversations")? {
-        let talks = collect(conn, "SELECT task_id FROM conversations", [], |r| {
-            r.get::<_, i64>(0)
-        })?;
+        let talks: BTreeSet<i64> =
+            collect(conn, "SELECT task_id FROM conversations", [], |r| r.get(0))?
+                .into_iter()
+                .collect();
         for t in tasks.iter_mut().filter(|t| talks.contains(&t.id.0)) {
             TALK.clone_into(&mut t.title);
         }

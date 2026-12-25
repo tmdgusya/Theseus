@@ -131,10 +131,9 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
             children.entry(parent).or_default().push((node, None));
         }
     }
-    let known = snap.tasks.iter().map(|t| t.id);
-    let known: BTreeSet<TaskId> = known.filter(|t| !snap.talks.contains(t)).collect();
-    for t in &snap.tasks {
-        let (parent, via) = match t.parent.filter(|p| known.contains(p)) {
+    let known = |t: &TaskId| !snap.talks.contains(t) && snap.task(*t).is_some();
+    for t in snap.tasks.iter() {
+        let (parent, via) = match t.parent.filter(known) {
             Some(p) => (Node::Task(p), None),
             None => match bundle.read(&t.serves) {
                 Some(c) if is_goal(c) => (Node::Goal(t.serves.clone()), None),
@@ -161,20 +160,20 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
     }
     let mut rows = Vec::new();
     for root in roots {
-        flatten(&children, root, None, "", "", &mut rows);
+        flatten(&mut children, root, None, "", "", &mut rows);
     }
     rows
 }
 
 fn flatten(
-    children: &BTreeMap<Node, Vec<(Node, Option<String>)>>,
+    children: &mut BTreeMap<Node, Vec<(Node, Option<String>)>>,
     node: Node,
     via: Option<String>,
     lead: &str,
     rest: &str,
     rows: &mut Vec<ThreadRow>,
 ) {
-    let kids = children.get(&node).cloned().unwrap_or_default();
+    let kids = children.remove(&node).unwrap_or_default();
     rows.push(ThreadRow {
         prefix: lead.to_owned(),
         node,

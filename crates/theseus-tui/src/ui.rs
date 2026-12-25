@@ -7,7 +7,7 @@
 //! cursor sits on the surface colour.
 
 mod acts;
-mod chat;
+pub(crate) mod chat;
 mod first_goal;
 mod markdown;
 mod models;
@@ -863,9 +863,13 @@ impl Tui {
             .position(|r| Some(&r.node) == self.thread.as_ref())
             .unwrap_or(0);
         let w = usize::from(lw);
+        // the rows that can be in sight with the one under the cursor
+        let h = usize::from(area.height);
         let lines: Vec<Row> = rows
             .iter()
             .enumerate()
+            .skip(at.saturating_sub(h))
+            .take(2 * h)
             .map(|(i, r)| {
                 let mut spans = vec![span(r.prefix.clone(), s.dim)];
                 let room = w.saturating_sub(width(&r.prefix));
@@ -1065,12 +1069,7 @@ impl Tui {
         let receipts: Vec<_> = self
             .answered
             .iter()
-            .filter_map(|id| {
-                self.snap
-                    .petitions
-                    .iter()
-                    .find(|p| p.id == *id && p.answer.is_some())
-            })
+            .filter_map(|id| self.snap.petition(*id).filter(|p| p.answer.is_some()))
             .collect();
         let needs = self.snap.needs_you();
         if needs > 0 {
@@ -1151,7 +1150,7 @@ impl Tui {
 
     /// Who asked and for what; the why chain folded behind Enter.
     fn petition_pane(&self, id: PetitionId, w: usize, s: Sty) -> Vec<Line<'static>> {
-        let Some(p) = self.snap.petitions.iter().find(|p| p.id == id) else {
+        let Some(p) = self.snap.petition(id) else {
             return Vec::new();
         };
         let asker = self
