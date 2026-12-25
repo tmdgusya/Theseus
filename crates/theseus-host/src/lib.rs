@@ -21,7 +21,7 @@ use theseus_ledger::{
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
 
 pub use effects::{servable, thread_path};
-pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, Yolo};
+pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, VERDICTS, Yolo};
 pub use registry::{Grant, declarations, host_api_hash, host_functions};
 pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
@@ -396,6 +396,56 @@ enum Stop {
     Broken(theseus_ledger::Error),
 }
 
+/// What `petition.ask` was given.
+struct Asked {
+    question: String,
+    options: Vec<String>,
+}
+
+impl Asked {
+    /// Most answers a question offers, and the longest of them in characters: each is a button.
+    const OPTIONS: usize = 6;
+    const OPTION: usize = 60;
+
+    fn read(arg: Option<&Value>) -> Result<Asked, String> {
+        let needs = "needs { question: string, options?: string[] }";
+        let given = arg.ok_or(needs)?;
+        let question = given["question"].as_str().ok_or(needs)?.to_owned();
+        let options = match &given["options"] {
+            Value::Null => Vec::new(),
+            Value::Array(all) => all
+                .iter()
+                .map(|o| o.as_str().map(|o| o.trim().to_owned()).ok_or(needs))
+                .collect::<Result<_, _>>()?,
+            _ => return Err(needs.into()),
+        };
+        if options.is_empty() {
+            return Ok(Asked { question, options });
+        }
+        if !(2..=Self::OPTIONS).contains(&options.len()) {
+            return Err(format!(
+                "takes 2 to {} options; leave them out when any answer will do",
+                Self::OPTIONS
+            ));
+        }
+        for (i, o) in options.iter().enumerate() {
+            if o.is_empty() || o.chars().count() > Self::OPTION || o.contains(char::is_control) {
+                return Err(format!(
+                    "takes options of 1 to {} characters on one line, not {o:?}",
+                    Self::OPTION
+                ));
+            }
+            if options[..i]
+                .iter()
+                .any(|p| p.to_lowercase() == o.to_lowercase())
+            {
+                return Err(format!("was given the option {o:?} twice"));
+            }
+        }
+        Ok(Asked { question, options })
+    }
+}
+
 /// One run of an execution's code: the host the script calls into.
 struct Pass<'e> {
     ledger: &'e Ledger,
@@ -468,7 +518,7 @@ impl Pass<'_> {
         };
         let granted = self.grant.allows(f);
         // Argument shapes the engine itself relies on are checked before a seq is spent.
-        let (grade, question) = match f.kind {
+        let (grade, asked) = match f.kind {
             // `report` never returns, so a malformed one ends the execution as failed.
             Kind::Report => {
                 self.stop = Some(match self.parse_report(&args) {
@@ -479,16 +529,12 @@ impl Pass<'_> {
             }
             // Refused whatever its arguments: a call the role may not make is not read.
             Kind::Park if !granted => (Grade::Park, None),
-            Kind::Park => match args
-                .first()
-                .and_then(|p| p.get("question"))
-                .and_then(Value::as_str)
-            {
-                Some(q) => (Grade::Park, Some(q.to_owned())),
-                None => {
+            Kind::Park => match Asked::read(args.first()) {
+                Ok(asked) => (Grade::Park, Some(asked)),
+                Err(why) => {
                     return Ok(Reply::Throw(ScriptError::new(
                         "TypeError",
-                        "petition.ask needs { question: string }",
+                        format!("petition.ask {why}"),
                     )));
                 }
             },
@@ -514,7 +560,7 @@ impl Pass<'_> {
                 );
                 return self.settle(seq, &key, grade, refusal);
             }
-            return self.fresh(f, &args, seq, key, grade, question);
+            return self.fresh(f, &args, seq, key, grade, asked);
         };
         if entry.key != key {
             let outcome = RunOutcome::Diverged {
@@ -567,7 +613,7 @@ impl Pass<'_> {
         seq: Seq,
         key: CallKey,
         grade: Grade,
-        question: Option<String>,
+        asked: Option<Asked>,
     ) -> theseus_ledger::Result<Reply> {
         let id = self.execution.id;
         let earlier = self.ledger.petition_at(id, seq)?;
@@ -588,7 +634,8 @@ impl Pass<'_> {
                 self.settle(seq, &key, grade, ScriptError::new("Denied", reason))
             }
             Decision::Park { question } => {
-                let petition = self.ledger.park(id, seq, &question, None)?;
+                let options = VERDICTS.map(str::to_owned);
+                let petition = self.ledger.park(id, seq, &question, None, &options)?;
                 self.emit(Event::ExecutionParked {
                     execution: id,
                     seq,
@@ -597,11 +644,10 @@ impl Pass<'_> {
                 self.stop = Some(Stop::Parked { petition, question });
                 Ok(Reply::Halt)
             }
-            Decision::Allow => match question {
-                Some(question) => {
-                    let petition =
-                        self.ledger
-                            .park(id, seq, &question, Some((&key, Grade::Park)))?;
+            Decision::Allow => match asked {
+                Some(Asked { question, options }) => {
+                    let intent = Some((&key, Grade::Park));
+                    let petition = self.ledger.park(id, seq, &question, intent, &options)?;
                     self.emit(Event::JournalIntent {
                         execution: id,
                         seq,

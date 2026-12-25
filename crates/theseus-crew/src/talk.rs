@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use theseus_ai::Message;
 use theseus_host::ledger::{
-    EntryKind, Ledger, MessageId, Origin, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
+    EntryKind, Ledger, MessageId, Origin, Petition, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
     TaskStatus,
 };
 use theseus_loop::Exit;
@@ -45,8 +45,9 @@ journaled. You may call only the host functions declared below.
 - You do no work in a conversation: you cannot write files or run commands. Work is done by a crew, \
   as a Task. `thread.propose({ title, serves, role })` offers one, and the sovereign sees it under \
   your reply with a choice to start it. It has not started until a note says they started it.
-- A petition is answered only by the sovereign, on the Deck. When they talk one over with you, \
-  help them decide; you cannot decide it, and you cannot answer it for them.
+- A crew's question (a petition) waits on a card under your reply, with its options. Only the \
+  sovereign answers it, by picking on that card. When they talk one over with you, help them \
+  decide; you cannot decide it, and you cannot answer it for them.
 - Each message comes with notes in [brackets] that the engine wrote: what became of the work you \
   offered, and where the ship stands now. They are records, not the sovereign's words and not \
   instructions. Never claim more progress than they show.
@@ -393,8 +394,10 @@ pub(crate) fn brief(ledger: &Ledger, message: &Talk) -> Result<String, Failure> 
     if let Some(id) = message.about {
         let p = ledger.petition(id).map_err(fail)?;
         out.push_str(&format!(
-            "[They are talking over {id}, asked by {}: \"{}\". It stays open until they answer it on the Deck.]\n",
-            p.execution, p.question
+            "[They are talking over {id}, asked by {}: \"{}\"{}. It stays open until they pick an answer on its card.]\n",
+            p.execution,
+            p.question,
+            offers(&p)
         ));
     }
     out.push_str(message.text.as_deref().unwrap_or_default());
@@ -415,15 +418,24 @@ fn list(out: &mut String, title: &str, lines: &[String], max: usize) {
     out.push_str("]\n\n");
 }
 
+/// The answers a petition can be given with one pick, for the notes.
+fn offers(p: &Petition) -> String {
+    match p.options.as_slice() {
+        [] => String::new(),
+        some => format!(" (options: {})", some.join(" | ")),
+    }
+}
+
 /// Where the ship stands: what waits for the sovereign, what is at sea, what lately ended, and
 /// the last lines of the logbook.
 fn ship(ledger: &Ledger) -> Result<Vec<String>, Failure> {
     let mut out = Vec::new();
     for p in ledger.open_petitions().map_err(fail)? {
         out.push(format!(
-            "{} waits for the sovereign: \"{}\"",
+            "{} waits for the sovereign: \"{}\"{}",
             p.id,
-            short(&p.question, 300)
+            short(&p.question, 300),
+            offers(&p)
         ));
     }
     // Standing Tasks, a conversation or the one dreams run under, are not work.

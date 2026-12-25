@@ -31,7 +31,7 @@ As of commit `2d68708` (2026-12-19), `theseus-ai`, `theseus-loop`, `theseus-scri
 - §3.4 Session tree: each run's session is one linear chain, because a trigger refuses an entry whose parent is not the run's last entry. A retry on the next model is a new run of the same Task.
 - §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task` and `propose`; `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
 - §4.5 Policies: `Yolo` is the default and `Sovereign` parks a `canon.propose` that touches the Philosophy or the Vision. `Guarded` exists, but no option or setting selects it.
-- §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator and the generic `crew` role have `petition.ask`.
+- §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator, the Shipwright and the generic `crew` role have `petition.ask`. It takes `{ question, options? }`, with two to six short options the user can pick from.
 - §6 Run modes: there is no `theseus rpc`. `--print` and `--json` are options of `run`, `dispatch` and `resume`. A bare `theseus` on a terminal opens the TUI in the same process as the engine.
 
 ## 0. Design rules derived from the Philosophy

@@ -134,7 +134,7 @@ fn answering_a_parked_call_completes_it_and_makes_the_execution_resumable() {
     let l = ledger(dir.path());
     let id = execution(&l, Origin::Waking);
     let p = l
-        .park(id, 1, "go?", Some((&key("petition.ask"), Grade::Park)))
+        .park(id, 1, "go?", Some((&key("petition.ask"), Grade::Park)), &[])
         .unwrap();
     assert_eq!(l.execution(id).unwrap().status, Status::Parked);
     assert!(l.resumable().unwrap().is_empty());
@@ -207,7 +207,13 @@ fn answering_a_petition_writes_one_captain_entry_citing_it() {
     let l = ledger(dir.path());
     let id = execution(&l, Origin::Waking);
     let petition = l
-        .park(id, 1, "Proceed?", Some((&key("petition.ask"), Grade::Park)))
+        .park(
+            id,
+            1,
+            "Proceed?",
+            Some((&key("petition.ask"), Grade::Park)),
+            &[],
+        )
         .unwrap();
     assert_eq!(l.open_petitions().unwrap().len(), 1);
     assert!(l.logbook(None).unwrap().is_empty());
@@ -240,6 +246,7 @@ fn a_dreams_question_is_a_dream_and_the_answer_to_it_is_the_captains() {
             1,
             "Change course?",
             Some((&key("petition.ask"), Grade::Park)),
+            &[],
         )
         .unwrap();
     let cited = Ref::Petition(petition);
@@ -259,7 +266,13 @@ fn the_captain_signature_cannot_be_forged() {
     let l = ledger(dir.path());
     let id = execution(&l, Origin::Waking);
     let unanswered = l
-        .park(id, 1, "Proceed?", Some((&key("petition.ask"), Grade::Park)))
+        .park(
+            id,
+            1,
+            "Proceed?",
+            Some((&key("petition.ask"), Grade::Park)),
+            &[],
+        )
         .unwrap();
     // Through the API: a crew entry signed `captain` breaks the schema's signer rule.
     assert!(
@@ -426,6 +439,32 @@ fn placeholders_read_fields_of_the_record_a_ref_names() {
     let call = l.record(&Ref::Call(id, 1)).unwrap().unwrap();
     assert_eq!(call["fn"], "fs.read");
     assert_eq!(l.record(&Ref::Call(id, 2)).unwrap(), None);
+}
+
+#[test]
+fn a_petition_keeps_the_answers_it_offers_and_takes_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let id = execution(&l, Origin::Waking);
+    let offered = ["8".to_owned(), "9".to_owned()];
+    let asked = l
+        .park(
+            id,
+            1,
+            "8 or 9?",
+            Some((&key("petition.ask"), Grade::Park)),
+            &offered,
+        )
+        .unwrap();
+    assert_eq!(l.open_petitions().unwrap()[0].options, offered);
+    let conn = raw(dir.path());
+    let change = "UPDATE petitions SET options = '[\"1\",\"2\"]'";
+    assert!(rejected(&conn, change).contains("answered, once"));
+    let lone = "INSERT INTO petitions (execution_id, seq, question, options) VALUES (1, 9, '?', '[\"1\"]')";
+    rejected(&conn, lone);
+    let answered = l.answer(asked, "10", &json!({"ok": "10"})).unwrap();
+    assert_eq!(answered.answer.as_deref(), Some("10"));
+    assert_eq!(answered.options, offered);
 }
 
 /// A ledger written by the version-1 schema opens at version 2 with its logbook intact.

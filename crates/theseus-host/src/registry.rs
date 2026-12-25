@@ -167,7 +167,7 @@ pub static REGISTRY: &[HostFn] = &[
     },
     HostFn {
         name: "petition.ask",
-        sig: Some("(p: { question: string }): Promise<string>"),
+        sig: Some("(p: { question: string; options?: string[] }): Promise<string>"),
         kind: Kind::Park,
     },
     HostFn {
@@ -258,7 +258,8 @@ impl Grant {
 const PREAMBLE: &str = "\
 // Theseus host API. Every call is journaled; the comment after each function is its effect grade.
 // pure: a read. safe: idempotent. once: never repeated after a crash; you get an `Interrupted` error
-// instead and decide. park: the execution waits for the sovereign.
+// instead and decide. park: the execution waits for the sovereign, who may pick one of the 2 to 6 short
+// `options` of a question, or write another answer; either comes back as text.
 type Ref = string; // \"exec/12\", \"exec/12#3\", \"petition/4\", \"log/7\"
 type EntryId = number;
 // Log text may hold `{ref.field}` placeholders, e.g. `{exec/12.status}`; the engine fills them from

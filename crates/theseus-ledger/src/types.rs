@@ -225,6 +225,8 @@ pub struct Petition {
     pub question: String,
     pub answer: Option<String>,
     pub answered_at: Option<String>,
+    /// The answers it offers, if any. The sovereign may give another.
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

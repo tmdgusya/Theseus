@@ -9,13 +9,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use theseus_host::canon::{Bundle, Canon, ConceptId};
 use theseus_host::ledger::{
     Autonomy, Dispatch, DispatchDecision, ExecutionId, Ledger, NewDispatch, Origin, PetitionId,
     Run, RunStatus, Status, Task, TaskId, TaskStatus,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, Yolo};
+use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, VERDICTS, Yolo};
 use theseus_loop::Exit;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -364,12 +364,7 @@ impl Dispatcher<'_> {
         };
         let autonomy = self.autonomy;
         let voyage = voyage_of(self.canon.bundle(), &t.serves);
-        let ask = |why: String| {
-            format!(
-                "{why} Dispatch {} \"{}\" to the {role}? Answer `approve` to send it.",
-                t.id, t.title
-            )
-        };
+        let ask = |why: String| format!("Shall the {role} start on “{}”? {why}", t.title);
         match (autonomy, voyage) {
             (Autonomy::L1 | Autonomy::L2, Some(voyage)) => {
                 let reason = format!(
@@ -380,13 +375,14 @@ impl Dispatcher<'_> {
                 Ok(Some((role, plan)))
             }
             (Autonomy::L0, _) => {
-                let question = ask("Autonomy L0 asks before every dispatch.".into());
+                let question = ask("You asked me to check with you before any work starts.".into());
                 self.ask(t, &role, &rule, &question)
             }
             (Autonomy::L1, None) => {
+                let goal = self.canon.bundle().read(&t.serves);
+                let goal = goal.and_then(|c| c.title.as_deref()).unwrap_or(&t.serves);
                 let question = ask(format!(
-                    "It serves {}, which is in no Voyage, and L1 asks before sailing outside one.",
-                    t.serves
+                    "It serves “{goal}”, which is not part of a plan you agreed to, so I ask first."
                 ));
                 self.ask(t, &role, &rule, &question)
             }
@@ -596,9 +592,10 @@ impl Dispatcher<'_> {
         question: &str,
     ) -> Result<Option<(String, Plan)>, Failure> {
         let code = format!(
-            "// The dispatcher asks before it sends {} to the {role}.\nreturn await petition.ask({{ question: {} }});\n",
+            "// The dispatcher asks before it sends {} to the {role}.\nreturn await petition.ask({{ question: {}, options: {} }});\n",
             t.id,
-            Value::from(question)
+            Value::from(question),
+            json!(VERDICTS)
         );
         let reason = format!("its gate asks the sovereign: {question}");
         let d = self.decision(t, role, rule, DispatchDecision::Asked, reason, None);
