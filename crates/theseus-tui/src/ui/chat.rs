@@ -1224,9 +1224,6 @@ impl Tui {
         self.block(out, knot, &o.title, s.bold, w, s);
         let goal = self.called_at(&o.serves, o.told_at.as_deref());
         let mut about = format!("serves {goal}");
-        if let Some(role) = &o.role {
-            about.push_str(&format!(" · for the {role}"));
-        }
         if o.put_off {
             about.push_str(" · you said not yet");
         }

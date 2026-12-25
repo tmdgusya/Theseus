@@ -8,7 +8,6 @@ use theseus_ledger::EntryId;
 
 use crate::git::Change;
 use crate::reader::{Ended, Entry, Watch};
-use crate::when;
 
 // ── World: the Canon by type ────────────────────────────────────────────────────
 
@@ -117,13 +116,6 @@ pub struct WatchGroup {
     /// The log's entries in the order written, and among them by time the World's changes and
     /// the work that ended.
     pub items: Vec<Item>,
-}
-
-impl WatchGroup {
-    /// `Dec 19` for 2026-12-19.
-    pub fn label(&self) -> String {
-        when::label(&self.day)
-    }
 }
 
 /// The watches in the order they began; a watch is a UTC day and day or night. An entry knows its

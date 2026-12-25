@@ -36,6 +36,29 @@ fn says(helm: &mut Helm, words: &str) {
     quiet(helm);
 }
 
+/// Who never used git has no branch to be told of: Theseus made the repository, for the World.
+#[test]
+fn a_world_in_a_repository_of_its_own_says_that_a_pick_can_be_undone() {
+    let offer = offers("{ do: 'keep', said: 'always sort them by date', when: 'all work' }");
+    let dir = voiced(vec![offer]);
+    let d = dir.path();
+    let own = d.join("world");
+    git(&own, &["init", "--quiet", "--initial-branch=main"]);
+    git(&own, &["add", "."]);
+    git(&own, &["commit", "--quiet", "-m", "the World"]);
+    let mut helm = helm(d, None, Mode::Ask);
+    says(&mut helm, "always sort them by date");
+    let l = ledger(d);
+    let first = card(&l);
+    let note = &first.options[0].note;
+    let kept = "Your pick is written to world/always/ and kept in git, so it can be undone.";
+    assert!(note.ends_with(kept), "{note}");
+    helm.choose(first.id, Some(0)).unwrap();
+    quiet(&helm);
+    let came = came(&l).unwrap();
+    assert_eq!(came, "Kept. Work that starts from now on is held to it");
+}
+
 /// The rules that work is held to, whole.
 fn rules(d: &Path) -> Vec<(String, Way)> {
     let world = Bundle::load(d.join("world")).unwrap();

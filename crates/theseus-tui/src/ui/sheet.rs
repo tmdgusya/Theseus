@@ -8,7 +8,7 @@ use crate::git::Change;
 use crate::reader::Ended;
 use crate::sheet::{Loaded, Page};
 use crate::story;
-use theseus_canon::{Commit, Commits, ConceptId, Measure};
+use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
 use theseus_ledger::TaskId;
 
 /// A piece of text with one look.
@@ -222,10 +222,37 @@ fn told(c: &Commit) -> Option<String> {
     Some(out)
 }
 
+/// The pages that `c` changed, by the names they have now, as many as fit into `room`.
+fn pages_of(c: &Commit, now: &Bundle, room: usize) -> String {
+    // the page and the index follow every change; what they follow says more
+    let kept = |p: &&String| !p.ends_with("log.md") && !p.ends_with("index.md");
+    let mut paths: Vec<&String> = c.paths.iter().filter(kept).collect();
+    if paths.is_empty() {
+        paths = c.paths.iter().collect();
+    }
+    let mut out = String::new();
+    for (i, path) in paths.iter().enumerate() {
+        let name = clean(now.read(path).map_or(path.as_str(), why::title));
+        let rest = paths.len() - i;
+        let next = match i {
+            0 => name,
+            _ => format!("{out}, {name}"),
+        };
+        let more = if rest > 1 { 10 } else { 0 };
+        if i > 0 && width(&next) + more > room {
+            out.push_str(&format!(" +{rest} more"));
+            break;
+        }
+        out = next;
+    }
+    fit(&out, room)
+}
+
 /// A change of the World as the Log shows it among the logbook's entries: set off by `±` and its
-/// name, and led to by its commit, which takes `cursor` as an entry's citation would.
+/// name, and whose it was, which takes `cursor` as an entry's citation would.
 pub(super) fn change_rows(
     change: &Change,
+    now: &Bundle,
     cursor: Option<Style>,
     w: usize,
     s: Sty,
@@ -244,37 +271,24 @@ pub(super) fn change_rows(
         }
     };
     let mut out = flow(&text, &lead, &[span(" ".repeat(8), s.base)], w);
-    // the page and the index follow every change; what they follow says more
-    let kept = |p: &&String| !p.ends_with("log.md") && !p.ends_with("index.md");
-    let mut names: Vec<&String> = c.paths.iter().filter(kept).collect();
-    if names.is_empty() {
-        names = c.paths.iter().collect();
-    }
-    let by = format!("  — {}", clean(&c.author));
-    let room = w.saturating_sub(8 + 10 + width(&by));
-    let mut files = String::new();
-    for (i, name) in names.iter().enumerate() {
-        let rest = names.len() - i;
-        let next = if i == 0 {
-            clean(name)
-        } else {
-            format!("{files}, {}", clean(name))
-        };
-        let more = if rest > 1 { 10 } else { 0 };
-        if i > 0 && width(&next) + more > room {
-            files.push_str(&format!(" +{rest} more"));
-            break;
+    let author = clean(&c.author);
+    let (files, by) = match told(c) {
+        // the pages are named already
+        Some(_) => (format!("by {author}"), String::new()),
+        None => {
+            let by = format!("  — {author}");
+            let room = w.saturating_sub(8 + width(&by));
+            (pages_of(c, now, room), by)
         }
-        files = next;
-    }
-    let mut hash = s.dim;
+    };
+    // the commit is named on the page this opens
+    let mut named = s.dim;
     if let Some(cursor) = cursor {
-        hash = hash.patch(cursor);
+        named = named.patch(cursor);
     }
     out.push(Line::from(vec![
         span(" ".repeat(8), s.base),
-        span(format!("[{}]", abbrev(&c.hash)), hash),
-        span(format!(" {}", fit(&files, room)), s.dim),
+        span(files, named),
         span(by, s.dim),
     ]));
     out
@@ -452,8 +466,7 @@ impl Tui {
                 let title = self.snap.task(*task).map_or("", |t| &t.title);
                 let mut head = flow(&[(clean(title), s.bold)], &[], &[], w);
                 head.truncate(3);
-                let line = format!("What it changed · {task}");
-                head.push(Line::from(span(line, s.dim)));
+                head.push(Line::from(span("What it changed", s.dim)));
                 (head, plain(changed_rows(seen, w, s)))
             }
             Page::Lineage { plank, text } => {

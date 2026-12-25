@@ -121,7 +121,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "/autonomy pilot",
         "You start work, and the parts of its plan follow",
     ),
-    ("/autonomy auto", "As pilot, and /dispatch never asks"),
+    (
+        "/autonomy auto",
+        "As pilot, and ready work is sent out without a question",
+    ),
     ("/autonomy yolo", "What Theseus offers starts by itself"),
     (
         "/dream",
