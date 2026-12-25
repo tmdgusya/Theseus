@@ -256,6 +256,11 @@ mod tests {
         }
         files.push(crates.join("theseus-genesis/src/place.rs"));
         files.retain(|f| f.exists() && !f.components().any(|c| c.as_os_str() == "tests"));
+        // the ship of the random walk is compiled for tests only
+        files.retain(|f| {
+            f.parent()
+                .is_none_or(|d| !d.ends_with("theseus-tui/src/walk"))
+        });
         // the why pages tell the record in its own words
         files.retain(|f| !f.ends_with("theseus-tui/src/why.rs"));
         files.retain(|f| !f.ends_with("theseus-tui/src/story.rs"));

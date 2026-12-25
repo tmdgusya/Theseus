@@ -381,6 +381,10 @@ pub trait Ship {
     fn stir(&mut self, roll: u64);
     /// What the bridge asked for since the last call.
     fn calls(&mut self) -> Vec<Call>;
+    /// Nothing happens there between two steps.
+    fn rests(&self) -> bool {
+        true
+    }
 }
 
 // ── the walk ────────────────────────────────────────────────────────────────────
@@ -558,9 +562,6 @@ impl<S: Ship> Walker<S> {
         let mut out = vec![("the box", tui.console.line.text.clone())];
         out.extend(tui.drafts.values().map(|d| ("a draft", d.clone())));
         out.extend(tui.held.iter().map(|h| ("a card", h.words.clone())));
-        if let Some(o) = &tui.opener {
-            out.push(("the first message", o.words.clone()));
-        }
         let reworded = tui.first_goal.as_ref().and_then(|f| f.reworded.clone());
         out.extend(reworded.map(|w| ("a new wording", w)));
         out.extend(tui.unseen().map(|(w, _)| ("a message with a picture", w)));
@@ -651,24 +652,25 @@ impl<S: Ship> Walker<S> {
         let decided = calls.iter().any(|c| matches!(c, Call::Decided(..)));
         let mut now: Vec<String> = self.words().into_iter().map(|(_, w)| w).collect();
         let opener = self.tui.opener.iter();
-        now.extend(opener.flat_map(|o| o.before.clone()));
+        now.extend(opener.flat_map(|o| o.before.iter().chain([&o.words]).cloned()));
         now.extend(self.tui.console.wiped.clone());
         now.extend(self.tui.console.asides.iter().map(|a| a.text.clone()));
         now.extend(self.heard.iter().cloned());
         let now: Vec<String> = now.iter().map(|w| letters(&spaced(w))).collect();
-        let typed = matches!(step, Step::Type(_) | Step::Paste(_));
+        let typed = match step {
+            Step::Type(_) | Step::Paste(_) => true,
+            Step::Press(k) => matches!(k.code, KeyCode::Char(_)),
+            _ => false,
+        };
         for (place, words) in &before.words {
             // the message before `/models` waits, and that word is done
             let words = words.trim_end().strip_suffix("/models").unwrap_or(words);
             let what = letters(&spaced(words));
             // a word that names a choice is one, and a command is done
-            // `/genesis` begins with another first goal than the message that waits
-            let other = *place == "the first message" && before.line.starts_with("/genesis");
-            let named = other
-                || matches!(
-                    what.as_str(),
-                    "skip" | "startover" | "yes" | "sendit" | "connectamodel"
-                );
+            let named = matches!(
+                what.as_str(),
+                "skip" | "startover" | "yes" | "sendit" | "connectamodel"
+            );
             let command = is_command(words.trim());
             if what.is_empty() || named || command || edits && *place == "the box" {
                 continue;
@@ -817,7 +819,7 @@ impl<S: Ship> Walker<S> {
 
     /// The same state is the same picture, also on a terminal that shows nothing yet.
     fn same_again(&mut self) -> Check {
-        if self.tui.motion || self.tui.pictures.pending() {
+        if self.tui.motion || self.tui.pictures.pending() || !self.ship.rests() {
             return Ok(());
         }
         let was = self.frame().clone();
@@ -1000,6 +1002,9 @@ impl<S: Ship> Walker<S> {
     /// Words set aside belong to something that is still there to come back to.
     fn drafts_lead_back(&self) -> Check {
         let tui = &self.tui;
+        if tui.typing() {
+            return Ok(()); // it comes back once the box is free
+        }
         for prompt in tui.drafts.keys() {
             let there = match prompt {
                 Prompt::Say => tui.console.prompt != Prompt::Say,
@@ -1087,7 +1092,10 @@ impl<S: Ship> Walker<S> {
         }
         let foot = shown(self.frame());
         let foot = foot.lines().last().unwrap_or("").to_owned();
+        // on a list of one row there is nowhere to move
+        let one = self.tui.view == View::Deck && self.tui.deck_rows().len() < 2;
         let keys = self.tui.keys().into_iter();
+        let keys = keys.filter(|(_, what)| !(one && what == "move"));
         let keys = keys.filter(|(key, what)| foot.contains(&format!("{key} {what}")));
         keys.filter_map(|(key, what)| {
             let press = |codes: &[KeyCode]| codes.iter().map(|c| press(*c)).collect();

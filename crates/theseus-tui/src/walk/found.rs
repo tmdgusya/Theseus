@@ -5,7 +5,7 @@ use theseus_ledger::{ActOption, Hold, OfferId};
 
 use super::ship::{Crew, moored, roster};
 use super::{Call, Dice, Ship, Step, Walker, shown, steps};
-use crate::app::{Listed, Tui};
+use crate::app::{Listed, Prompt, Tui, View};
 
 /// A bridge whose answer brought a card with two choices, `Tidy` and `Sweep`, under `lines` lines.
 fn with_a_card(lines: usize) -> (Walker<Crew>, OfferId) {
@@ -136,6 +136,82 @@ fn ctrl_u_in_models_leaves_the_message_behind_it() {
     assert_eq!(w.tui.connect.typed.text, "");
     walk(&mut w, "press Esc");
     assert_eq!(w.tui.console.line.text, "hello");
+}
+
+#[test]
+fn a_draft_whose_question_is_answered_elsewhere_comes_back() {
+    let dice = &mut Dice::new(1);
+    let (mut crew, opts) = moored(dice, false);
+    let talk = crew.l.open_conversation("Talk", "world.md").unwrap();
+    let sort = crew.l.order_task(talk, "Sort", "goals/voyage.md", "crew");
+    let run = crew.l.create_run(&crew.orders(sort.unwrap(), "crew"));
+    let script = crew.step(dice, run.unwrap()).unwrap();
+    let asked = crew.l.park(script, 1, "Keep them?", None, &[]).unwrap();
+    let mut w = Walker::new(Tui::new(opts).unwrap(), crew);
+    w.tui.refresh();
+    w.draw();
+    w.tui.ask(Prompt::Answer(asked), None);
+    walk(&mut w, "type \"only the new ones\"\npress Esc");
+    assert_eq!(w.tui.drafts.len(), 1);
+    walk(&mut w, "type \"hm\"");
+    w.ship.l.answer(asked, "reject", &"reject".into()).unwrap();
+    w.tui.refresh();
+    // not into the middle of what is being typed
+    assert_eq!(w.tui.console.line.text, "hm");
+    walk(&mut w, "press Ctrl+\"u\"");
+    w.tui.refresh();
+    w.draw();
+    assert_eq!(w.tui.console.line.text, "only the new ones");
+    assert!(w.tui.drafts.is_empty());
+    assert!(shown(w.frame()).contains("your words are back in the box"));
+}
+
+#[test]
+fn a_choice_that_was_taken_elsewhere_leaves_no_keys_behind() {
+    let (mut w, card) = with_a_card(1);
+    walk(&mut w, "press Right");
+    assert!(shown(w.frame()).contains("Enter do it"));
+    w.ship.l.choose_act(card, None).unwrap();
+    w.tui.refresh();
+    w.draw();
+    assert!(w.tui.choices().is_empty());
+    let screen = shown(w.frame());
+    assert!(!screen.contains("Enter do it") && !screen.contains("Esc leave it"));
+}
+
+#[test]
+fn esc_leads_out_of_knowledge_where_nothing_is_written() {
+    let (crew, opts) = moored(&mut Dice::new(1), true);
+    std::fs::remove_file(crew.world.join("world.md")).unwrap();
+    let mut w = Walker::new(Tui::new(opts).unwrap(), crew);
+    w.tui.refresh();
+    walk(&mut w, "press F5");
+    assert!(w.tui.world_rows().is_empty());
+    assert!(shown(w.frame()).contains("Esc back"));
+    walk(&mut w, "press Esc");
+    assert!(w.tui.view == View::Chat);
+}
+
+#[test]
+fn a_notice_that_is_cut_says_so() {
+    let (mut w, _) = with_a_card(1);
+    for words in [60, 61, 62, 63, 64, 65, 200] {
+        w.tui.notice = Some((vec!["word"; words].join(" "), true));
+        w.draw();
+        let screen = shown(w.frame());
+        let last = screen.lines().last().unwrap();
+        let whole = screen.matches("word").count() == words;
+        assert_ne!(whole, last.ends_with('…'), "{words}: {last}");
+    }
+}
+
+#[test]
+fn what_ctrl_u_clears_comes_back_like_what_esc_clears() {
+    let (mut w, _) = with_a_card(1);
+    walk(&mut w, "type \"half a thought\"\npress Ctrl+\"u\"");
+    assert_eq!(w.tui.console.line.text, "");
+    walk(&mut w, "press Up");
+    assert_eq!(w.tui.console.line.text, "half a thought");
 }
 
 /// A title may hold what turns the text around it; no frame does.

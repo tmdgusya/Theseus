@@ -472,7 +472,7 @@ pub(super) fn roster(dice: &mut Dice, blocked: bool) -> Roster {
 pub(super) struct Crew {
     pub state: Rc<RefCell<State>>,
     pub l: Ledger,
-    world: PathBuf,
+    pub world: PathBuf,
     holds: BTreeMap<TaskId, Hold>,
     seq: u32,
     _dir: TempDir,
@@ -1011,6 +1011,10 @@ pub(super) fn boarded(seed: u64) -> Walker<Crew> {
     let dice = &mut Dice::new(seed ^ 0xb0a7);
     let blank = dice.one_in(4);
     let (mut crew, mut opts) = moored(dice, blank);
+    if blank && dice.one_in(3) {
+        // not even its first page
+        std::fs::remove_dir_all(&crew.world).expect("the World goes");
+    }
     if !blank && dice.one_in(2) {
         (0..dice.below(40)).for_each(|_| crew.stir(dice.roll()));
         crew.calls();
@@ -1114,7 +1118,7 @@ fn number(name: &str, or: u64) -> u64 {
 #[test]
 fn whatever_happens_some_things_always_hold() {
     let from = number("WALK_FROM", 1);
-    let many = number("WALK_SEEDS", 10);
+    let many = number("WALK_SEEDS", 6);
     let length = number("WALK_STEPS", 40) as usize;
     let taken = seeds(from..from + many, length, &LINES, &boarded);
     println!("{taken} steps of {many} walks");

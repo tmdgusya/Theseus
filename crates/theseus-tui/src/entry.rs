@@ -92,7 +92,7 @@ mod tests {
     fn a_message_keeps_its_lines_and_their_indentation() {
         assert_eq!(
             pasted("if x:\r\ty()\r\n\u{1b}[31mz\u{7}"),
-            "if x:\n\ty()\n[31mz"
+            "if x:\n\ty()\nz"
         );
         assert_eq!(message("  hello  "), "hello");
         assert_eq!(message("\n\n    a\n  b\n\n"), "    a\n  b");

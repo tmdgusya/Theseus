@@ -451,6 +451,10 @@ impl Tui {
         let buf = f.buffer_mut();
         buf.set_style(area, s.base);
         self.chat.hidden = false;
+        if self.chat.pick.is_some_and(|p| !self.choices().contains(&p)) {
+            // what it was on is not there to pick any more
+            self.chat.pick = None;
+        }
         self.small = area.height < 12 || area.width < 40;
         if self.small {
             buf.set_string(
@@ -1591,6 +1595,7 @@ impl Tui {
                         pairs(&[("←→", "choose"), ("Enter", "read it"), ("Esc", "leave it")])
                     }
                     Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
+                    None if self.hushed => Vec::new(),
                     None if self.speaking.is_some() => pairs(&[("Esc", "stop")]),
                     None if self.blocked().is_some() => pairs(&[("Enter", self.connects())]),
                     None => pairs(&[("Enter", "send")]),
@@ -1619,13 +1624,21 @@ impl Tui {
             }
             View::World => {
                 let rows = self.world_rows();
+                if rows.is_empty() {
+                    return pairs(&[("Esc", "back")]);
+                }
                 let mut out = if self.world.rel.is_some() {
-                    pairs(&[
+                    let mut out = pairs(&[
                         ("↑↓", "relation"),
                         ("Enter", "go there"),
                         ("PgDn", "read"),
                         ("←", "list"),
-                    ])
+                    ]);
+                    let related = self.selected_concept().map(|id| self.relations(&id).len());
+                    if related < Some(2) {
+                        out.remove(0);
+                    }
+                    out
                 } else {
                     let mut out = pairs(&[("↑↓", "move")]);
                     match rows.get(self.world_index(&rows)) {
@@ -1782,7 +1795,14 @@ impl Tui {
         let w = usize::from(chat::column(area).width);
         let text = self.notice.as_ref().map(|(text, _)| text);
         let mut lines = text.map_or_else(Vec::new, |t| wrap(t, w));
-        lines.truncate(3);
+        if lines.len() > 3 {
+            // what is left out is said to be
+            let rest = lines.split_off(3);
+            lines[2] = fit(&format!("{} {}", lines[2], rest[0]), w);
+            if !lines[2].ends_with('…') {
+                lines[2] = format!("{}…", fit(&lines[2], w.saturating_sub(1)));
+            }
+        }
         lines
     }
 }

@@ -89,7 +89,7 @@ const WORDS: [&str; 5] = [
     "SELECT rowid, text FROM talk WHERE kind = 'said' AND rowid > ?1",
     "SELECT rowid, coalesce(answer, '') FROM petitions WHERE ?1 < 0 OR answer IS NOT NULL",
     "SELECT rowid, coalesce(reason, '') FROM proposal_decisions WHERE rowid > ?1",
-    "SELECT rowid, event FROM genesis_events WHERE rowid > ?1",
+    "SELECT rowid, concat(event ->> 'goal', event ->> 'text') FROM genesis_events WHERE rowid > ?1",
     "SELECT rowid, title FROM tasks WHERE rowid > ?1",
 ];
 
@@ -109,6 +109,11 @@ impl Ship for Outside {
             2 => write(&self.world, "notes/by-hand.md", &dice.text()),
             _ => thread::sleep(Duration::from_millis(dice.below(60) as u64)),
         }
+    }
+
+    /// The engine works on threads of its own.
+    fn rests(&self) -> bool {
+        false
     }
 
     fn calls(&mut self) -> Vec<Call> {

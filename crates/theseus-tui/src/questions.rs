@@ -396,6 +396,30 @@ impl Tui {
                 false,
             ));
         }
+        self.return_draft();
+    }
+
+    /// The same for a draft: what it was for is over, and nothing would lead back to it.
+    pub(crate) fn return_draft(&mut self) {
+        if self.typing() || self.reader.health != crate::reader::Health::Ok {
+            return;
+        }
+        let over = |prompt: &Prompt| match prompt {
+            Prompt::Answer(p) | Prompt::Discuss(p) => !self.snap.waits(*p),
+            Prompt::Reject(p) | Prompt::DiscussChange(p) => self.proposal(*p).is_none(),
+            Prompt::Change(_) => self.first_goal_open().is_none(),
+            Prompt::Say | Prompt::Correct(_) => false,
+        };
+        let Some(prompt) = self.drafts.keys().copied().find(over) else {
+            return;
+        };
+        if let Some(words) = self.drafts.remove(&prompt) {
+            self.console.line = Typed::new(words);
+            self.notice = Some((
+                "What your draft was for is settled · your words are back in the box".into(),
+                false,
+            ));
+        }
     }
 }
 

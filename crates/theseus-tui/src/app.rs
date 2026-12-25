@@ -1046,7 +1046,7 @@ impl Tui {
         self.opening = None;
         if let Some(wiped) = self.console.wiped.take() {
             match k.code {
-                KeyCode::Up if !self.typing() => {
+                KeyCode::Up if self.console.line.text.is_empty() => {
                     self.console.line = Typed::new(wiped);
                     return true;
                 }
@@ -1066,7 +1066,7 @@ impl Tui {
                 }
                 // the box of `/models` is its own: the message behind it waits
                 KeyCode::Char('u') if self.connect.is_open() => self.connect.clear(),
-                KeyCode::Char('u') => self.clear_box(),
+                KeyCode::Char('u') => self.wipe(),
                 KeyCode::Char('v') if !self.connect.is_open() => {
                     self.paste_clipboard();
                 }
@@ -1675,11 +1675,22 @@ impl Tui {
     fn set_aside(&mut self) {
         self.stash();
         self.talk_again();
+        self.return_draft();
     }
 
     pub(crate) fn talk_again(&mut self) {
         self.console.prompt = Prompt::Say;
         self.console.line = Typed::new(self.drafts.remove(&Prompt::Say).unwrap_or_default());
+    }
+
+    /// Clears the box, until the next key with a way back.
+    fn wipe(&mut self) {
+        let wiped = std::mem::take(&mut self.console.line).text;
+        self.command = 0;
+        if !wiped.trim().is_empty() {
+            self.console.wiped = Some(wiped);
+            self.notice = Some(("cleared · ↑ brings it back".into(), false));
+        }
     }
 
     fn box_key(&mut self, k: KeyEvent) {
@@ -1691,13 +1702,7 @@ impl Tui {
         let c = &mut self.console;
         match k.code {
             KeyCode::Esc if c.prompt != Prompt::Say => self.set_aside(),
-            KeyCode::Esc => {
-                let wiped = std::mem::take(&mut c.line).text;
-                if !wiped.trim().is_empty() {
-                    c.wiped = Some(wiped);
-                    self.notice = Some(("cleared · ↑ brings it back".into(), false));
-                }
-            }
+            KeyCode::Esc => self.wipe(),
             KeyCode::Enter => self.submit(),
             KeyCode::Backspace | KeyCode::Delete => {
                 if c.line.edit(k.code) {
@@ -2338,6 +2343,9 @@ impl Tui {
     fn world_key(&mut self, k: KeyEvent) {
         let rows = self.world_rows();
         if rows.is_empty() {
+            if k.code == KeyCode::Esc {
+                self.go(View::Chat);
+            }
             return;
         }
         let i = self.world_index(&rows);
