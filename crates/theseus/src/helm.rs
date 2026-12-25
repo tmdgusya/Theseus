@@ -13,6 +13,8 @@
 //! sovereign is aboard whenever they say something here, and that they stepped away after
 //! [`AWAY`] of silence; crews ask it before they sail; `/dream now|off|on` is `theseus dream`.
 
+mod crews;
+
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -32,6 +34,7 @@ use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{Bridge, Reply, Speaking};
 
+use crate::budget::Limits;
 use crate::keep::{self, Kept, Ship};
 use crate::{Shared, exit_code, lock, logbook, print};
 
@@ -49,6 +52,13 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/start ", "Start a task Theseus offered, such as task/4"),
     ("/later ", "Not yet: leave an offered task for later"),
     ("/stop", "Stop the answer Theseus is giving"),
+    ("/stop ", "Stop a piece of work, such as task/4"),
+    ("/stop all", "Stop all work under way here"),
+    ("/resume", "Go on with work that was cut off"),
+    (
+        "/again ",
+        "Try work once more that did not work out, such as task/4",
+    ),
     ("/new", "Begin a new conversation"),
     ("/dispatch", "Send crews to the tasks that are ready"),
     (
@@ -63,6 +73,9 @@ const COMMANDS: &[(&str, &str)] = &[
         "Go on with the first goal, if its start was interrupted",
     ),
     ("/log seal", "Close the newest day of the logbook"),
+    ("/budget", "Show what was spent today, and the limits"),
+    ("/crew", "Show who does the work, and what each may do"),
+    ("/crew ", "Show one of them, such as scout"),
 ];
 
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
@@ -115,6 +128,8 @@ pub struct Helm {
     genesis: Option<Store>,
     /// The ship nobody keeps yet, for there is no World to keep.
     unkept: Option<Ship>,
+    /// What the configuration says about spending, or what is wrong with it.
+    limits: Result<Limits, String>,
 }
 
 /// What a voyage's thread takes with it. Each thread opens its own ledger and runtime.
@@ -146,6 +161,8 @@ enum Said<'a> {
     Seal(Option<&'a str>),
     /// `/dream now|off|on`; `None`: `/dream`, where the keeper stands.
     Dream(Option<DreamOrder>),
+    /// `/stop task/N`, `/resume`, `/budget` and the like.
+    Crews(crews::Ask<'a>),
     Unknown(&'a str),
 }
 
@@ -159,7 +176,11 @@ impl Said<'_> {
         {
             return Said::Goal(goal);
         }
-        match command.split_whitespace().collect::<Vec<_>>().as_slice() {
+        let words: Vec<_> = command.split_whitespace().collect();
+        if let Some(ask) = crews::Ask::parse(&words) {
+            return Said::Crews(ask);
+        }
+        match words.as_slice() {
             [verb @ ("start" | "later"), task] => {
                 match task.strip_prefix("task/").unwrap_or(task).parse() {
                     Ok(n) => Said::Decide(TaskId(n), *verb == "start"),
@@ -248,7 +269,14 @@ impl Helm {
             },
             genesis: None,
             unkept: None,
+            limits: Err("this bridge was given no budgets".into()),
         }
+    }
+
+    /// With what the configuration says about spending, for `/budget`.
+    pub fn limits(mut self, limits: Result<Limits, String>) -> Helm {
+        self.limits = limits;
+        self
     }
 
     /// The ledger, laid beside the World with the first thing the sovereign starts.
@@ -494,6 +522,10 @@ impl Helm {
         if !self.ctx.setup.db.exists() {
             return self;
         }
+        // Said before anything is taken up again.
+        if let Some(said) = self.cut_off() {
+            self.ctx.tell(Ok(said));
+        }
         if self.ctx.first_goal_waits().unwrap_or(false) {
             self.go(Voyage::FirstGoal);
         }
@@ -554,6 +586,7 @@ impl Helm {
                 run_id: None,
             })
             .map_err(text)?;
+        let _hold = self.ctx.hold(id)?;
         match engine.run(id).map_err(text)? {
             RunOutcome::Done {
                 completion: Completion::Return(v),
@@ -763,18 +796,23 @@ impl Voyage {
                     .map_err(|e| format!("{task}: {e}"))?;
                 ended(&ledger, task, &exit)
             }
-            Voyage::Rerun(id) => match ctx.engine()?.run(id).map_err(|e| format!("{id}: {e}"))? {
-                RunOutcome::Done { .. } => Ok(format!("{id} ran to its end")),
-                RunOutcome::Parked { petition, question } => {
-                    Ok(format!("{id} asks again: {petition} {question:?}"))
+            Voyage::Rerun(id) => {
+                let hold = ctx.hold(id)?;
+                let outcome = ctx.engine()?.run(id).map_err(|e| format!("{id}: {e}"))?;
+                drop(hold);
+                match outcome {
+                    RunOutcome::Done { .. } => Ok(format!("{id} ran to its end")),
+                    RunOutcome::Parked { petition, question } => {
+                        Ok(format!("{id} asks again: {petition} {question:?}"))
+                    }
+                    RunOutcome::Failed { error, .. } => {
+                        Err(format!("{id} failed: {}: {}", error.name, error.message))
+                    }
+                    RunOutcome::Diverged { seq, .. } => {
+                        Err(format!("{id} diverged from its journal at call #{seq}"))
+                    }
                 }
-                RunOutcome::Failed { error, .. } => {
-                    Err(format!("{id} failed: {}: {}", error.name, error.message))
-                }
-                RunOutcome::Diverged { seq, .. } => {
-                    Err(format!("{id} diverged from its journal at call #{seq}"))
-                }
-            },
+            }
             Voyage::FirstGoal => ctx.first_goal(),
             Voyage::Dispatch => {
                 let options = DispatchOptions {
@@ -809,6 +847,9 @@ fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
         && parent == ledger.conversation().map_err(text)?
     {
         return Ok(String::new());
+    }
+    if let Some(said) = crews::stopped(ledger, task, exit) {
+        return Ok(said);
     }
     let how = match exit {
         Exit::Suspended { call } => match print::waiting(ledger, task, call) {
@@ -851,7 +892,8 @@ impl Bridge for Helm {
             self.heard();
         }
         let starts = matches!(said, Said::Words(_) | Said::Goal(_) | Said::Unknown(_));
-        if !starts && !self.ctx.setup.db.exists() {
+        let reads = matches!(&said, Said::Crews(ask) if ask.only_reads());
+        if !starts && !reads && !self.ctx.setup.db.exists() {
             return Err("nothing has been started here yet; tell me what you want done".into());
         }
         match said {
@@ -868,6 +910,7 @@ impl Bridge for Helm {
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
             Said::Dream(None) => self.dream_status(),
+            Said::Crews(ask) => self.crews(ask),
             Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
         }
     }
@@ -992,6 +1035,8 @@ impl Bridge for Helm {
 
 #[cfg(test)]
 mod tests {
+    mod crews;
+
     use std::collections::BTreeMap;
     use std::process::Command;
     use std::time::{Duration, Instant};

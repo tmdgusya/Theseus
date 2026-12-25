@@ -79,7 +79,16 @@ pub fn take(db: &Path, by: &str) -> Result<Result<Helm, String>, String> {
         .write(true)
         .open(&path)
         .map_err(shown)?;
-    match file.try_lock() {
+    // Whoever only looks holds it for an instant (`theseus_ledger::kept`); a keeper holds on.
+    let mut taken = file.try_lock();
+    for _ in 0..5 {
+        if !matches!(taken, Err(TryLockError::WouldBlock)) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+        taken = file.try_lock();
+    }
+    match taken {
         Ok(()) => {
             file.set_len(0).map_err(shown)?;
             write!(file, "theseus {by} (pid {})", std::process::id()).map_err(shown)?;

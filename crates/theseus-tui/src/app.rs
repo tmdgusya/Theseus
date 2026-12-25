@@ -16,6 +16,7 @@ use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::genesis::FirstGoal;
 use crate::model::{self, Node, WatchGroup, WorldRow};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
+use crate::sea::Sea;
 use crate::why;
 use crate::{Bridge, Reply, Speaking, TuiOptions};
 
@@ -82,6 +83,12 @@ pub(crate) struct Aside {
 pub(crate) enum Choice {
     Start(TaskId),
     Later(TaskId),
+    /// Go on with work that was cut off.
+    Continue(TaskId),
+    /// Have work that ended undone tried again.
+    Again(TaskId),
+    /// Say something about work that ended undone.
+    TalkOver(TaskId),
     Answer(PetitionId),
     Discuss(PetitionId),
 }
@@ -131,7 +138,7 @@ pub(crate) enum Fresh {
 const SETTLE: Duration = Duration::from_millis(1200);
 /// One frame while something moves: at most 10 a second.
 const FRAME: Duration = Duration::from_millis(100);
-/// A running execution with no journal write for this long has gone quiet: it may be down.
+/// A running execution with no journal write for this long has gone quiet.
 pub(crate) const QUIET_SECS: i64 = 600;
 
 /// How long the thread takes to run from the ship to the box when the TUI opens.
@@ -201,6 +208,16 @@ pub struct Tui {
     pub(crate) notice: Option<(String, bool)>,
     /// Ctrl+C was pressed with voyages at sea; a second one quits.
     quitting: bool,
+    /// → was pressed on running work on the Deck; Enter now stops it, any other key does not.
+    pub(crate) armed: Option<ExecutionId>,
+    /// The answer being given was told to stop.
+    pub(crate) hushed: bool,
+    /// Who works, as last seen.
+    pub(crate) sea: Sea,
+    /// Tasks begun that nobody has, since when; `None`: since before this bridge opened.
+    pub(crate) idle: BTreeMap<TaskId, Option<Instant>>,
+    /// Those of them that were left, and not only between two hands.
+    pub(crate) left: BTreeSet<TaskId>,
 
     world_root: PathBuf,
     world_print: (usize, u64, Option<SystemTime>),
@@ -271,6 +288,11 @@ impl Tui {
             shown: RefCell::default(),
             notice: None,
             quitting: false,
+            armed: None,
+            hushed: false,
+            sea: Sea::default(),
+            idle: BTreeMap::new(),
+            left: BTreeSet::new(),
             world_print: fingerprint(&opts.world),
             world_root: opts.world,
             bundle,
@@ -341,6 +363,7 @@ impl Tui {
             && self.console.asides.is_empty()
             && self.snap.talk.lines.is_empty()
             && self.first_goal.is_none()
+            && self.left_elsewhere().is_empty()
     }
 
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
@@ -368,17 +391,12 @@ impl Tui {
         all
     }
 
-    /// An execution is at work: running, with its journal written to lately.
-    pub(crate) fn live(&self, e: &Exec) -> bool {
-        e.status == theseus_ledger::Status::Running && self.quiet(e).is_none()
-    }
-
-    /// How long a running execution has gone without a journal write, once that is past
-    /// [`QUIET_SECS`]: it may have stopped without saying so.
+    /// How long an execution at work has gone without a journal write, once that is past
+    /// [`QUIET_SECS`]: it works on something long.
     pub(crate) fn quiet(&self, e: &Exec) -> Option<i64> {
         let last = e.last_call.max(e.started)?;
         let silent = now() - last;
-        (e.status == theseus_ledger::Status::Running && silent >= QUIET_SECS).then_some(silent)
+        (self.live(e) && silent >= QUIET_SECS).then_some(silent)
     }
 
     pub(crate) fn rowing(&self) -> bool {
@@ -455,6 +473,7 @@ impl Tui {
             let len = |s: &Option<Speaking>| s.as_ref().map_or(0, |s| s.text.len());
             over = heard.is_none() || len(&heard) < len(&self.speaking);
             self.speaking = heard;
+            self.hushed &= self.speaking.is_some() && !over;
             self.dirty = true;
         }
         if over || self.last_poll.is_none_or(|at| at.elapsed() >= self.poll) {
@@ -511,6 +530,7 @@ impl Tui {
             self.reopen_why();
             self.dirty = true;
         }
+        self.dirty |= self.look_out();
         self.loaded |= self.reader.health == Health::Ok;
         if self.reader.health != health {
             self.dirty = true;
@@ -588,6 +608,7 @@ impl Tui {
         }
         self.notice = None;
         let quitting = std::mem::take(&mut self.quitting);
+        let armed = self.armed.take();
         self.opening = None;
         if k.modifiers.contains(KeyModifiers::CONTROL) {
             match k.code {
@@ -613,6 +634,11 @@ impl Tui {
                 self.insert(ch.encode_utf8(&mut [0; 4]));
             }
             KeyCode::Char(_) => {}
+            KeyCode::Enter if armed.is_some() && self.view == View::Deck && !self.typing() => {
+                if let Some(id) = armed.filter(|id| self.deck == Some(DeckKey::Exec(*id))) {
+                    self.stop_exec(id);
+                }
+            }
             _ if self.typing() => self.box_key(k),
             _ => self.view_key(k),
         }
@@ -739,7 +765,7 @@ impl Tui {
                 return;
             }
             KeyCode::Esc if self.speaking.is_some() => {
-                self.bridge.hush();
+                self.hush();
                 return;
             }
             _ => {}
@@ -777,6 +803,7 @@ impl Tui {
                 out.push(Choice::Later(o.task));
             }
         }
+        out.extend(self.sea_choices());
         for p in self.snap.open_petitions() {
             out.extend([Choice::Answer(p.id), Choice::Discuss(p.id)]);
         }
@@ -793,11 +820,28 @@ impl Tui {
                 return;
             }
             Choice::Discuss(p) => return self.ask(Prompt::Discuss(p), None),
+            Choice::Continue(t) => return self.order(&format!("/resume {t}")),
+            Choice::Again(t) => return self.order(&format!("/again {t}")),
+            Choice::TalkOver(t) => {
+                if let Some(t) = self.snap.task(t) {
+                    let about = format!("About “{}”: ", t.title);
+                    self.ask(Prompt::Say, Some(&about));
+                }
+                return;
+            }
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
         };
         let reply = self.bridge.decide(task, start);
         self.hear(reply);
+        self.refresh();
+    }
+
+    /// A command picked instead of typed: the conversation shows what comes of it.
+    fn order(&mut self, line: &str) {
+        if let Err(why) = self.bridge.submit(line) {
+            self.hear(Err(why));
+        }
         self.refresh();
     }
 
@@ -984,6 +1028,10 @@ impl Tui {
     /// `/why` the TUI answers itself, by going to the record, and `/help` too; every other line
     /// goes to the bridge.
     fn say(&mut self, line: &str) -> Reply {
+        if line == "/stop" && self.speaking.is_some() {
+            self.hush();
+            return Ok(String::new());
+        }
         if line == "/help" {
             return Ok(self.help());
         }
@@ -1274,6 +1322,7 @@ impl Tui {
                 };
                 self.ask(Prompt::Answer(p), prefill);
             }
+            (KeyCode::Right, DeckKey::Exec(id)) => self.arm(id),
             _ => {}
         }
     }

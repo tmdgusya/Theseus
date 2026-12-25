@@ -1006,7 +1006,8 @@ impl Tui {
         let waits = count(&waiting);
         let counts = [
             (waits, needs(waits)),
-            (count(&|e| e.status == Status::Running), "running"),
+            (count(&|e| self.live(e)), "running"),
+            (count(&|e| self.cut_off(e)), "cut off"),
             (
                 count(&|e| e.status == Status::Parked && !waiting(e)),
                 "parked",
@@ -1064,6 +1065,8 @@ impl Tui {
             Status::Parked => Some(self.state(e)),
             Status::Failed => Some(e.cause().unwrap_or_else(|| "failed".into())),
             Status::Diverged => Some("diverged from its journal".into()),
+            Status::Running if self.stopping(e) => Some("stopping…".into()),
+            Status::Running if self.cut_off(e) => Some("cut off".into()),
             Status::Running | Status::Done => None,
         };
         let flex = w.saturating_sub(slots.fixed());
@@ -1072,7 +1075,10 @@ impl Tui {
         let mut spans = vec![
             span(gutter, s.base),
             span(
-                format!("{} ", exec_glyph(e.status)),
+                match self.cut_off(e) {
+                    true => "▒ ".to_owned(),
+                    false => format!("{} ", exec_glyph(e.status)),
+                },
                 if failed { s.red } else { s.base },
             ),
             span(title, ts),
@@ -1112,6 +1118,7 @@ impl Tui {
             return format!("quiet {}", elapsed(q));
         }
         match e.status {
+            Status::Running if self.cut_off(e) => why::clock(&e.started_at).to_owned(),
             Status::Running | Status::Parked => e
                 .started
                 .map_or_else(String::new, |t| elapsed(app::now() - t)),
@@ -1499,7 +1506,16 @@ impl Tui {
                         };
                         pairs(&[("↑↓", "move"), ("←→", "answer"), ("Enter", enter)])
                     }
-                    Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move")]),
+                    Some(DeckKey::Exec(id)) => {
+                        let mut out = pairs(&[("↑↓", "move")]);
+                        let e = self.snap.execs.iter().find(|e| e.id == id);
+                        if e.is_some_and(|e| {
+                            (self.live(e) || e.status == Status::Parked) && !self.stopping(e)
+                        }) {
+                            out.extend(pairs(&[("→", "stop it")]));
+                        }
+                        out
+                    }
                     None => Vec::new(),
                 }
             }

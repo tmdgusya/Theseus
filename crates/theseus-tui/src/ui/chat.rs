@@ -6,9 +6,10 @@
 use std::time::Instant;
 
 use super::*;
-use theseus_ledger::TaskStatus;
+use theseus_ledger::{TaskId, TaskStatus};
 
 use crate::app::{CAST_OFF, EXAMPLES, OPENING};
+use crate::sea::Standing;
 use crate::talk::{Offer, Reply, What};
 
 /// Widest the conversation gets: longer lines are hard to read.
@@ -421,7 +422,9 @@ impl Tui {
                             if !text.is_empty() {
                                 block(&mut out, span("│", s.dim), text, s.base, w, s);
                             }
-                            let doing = if now.is_some_and(|n| n.looking) {
+                            let doing = if self.hushed {
+                                "stopping…"
+                            } else if now.is_some_and(|n| n.looking) {
                                 "looking it up"
                             } else if text.is_empty() {
                                 "thinking"
@@ -453,24 +456,58 @@ impl Tui {
                     task,
                     title,
                     status,
+                    stopped,
                     report,
+                    again,
                 } => {
                     let (knot, style) = match status {
                         TaskStatus::Done => (span("░", s.base), s.base),
+                        // as the sovereign wanted: nothing to act on
+                        _ if *stopped || *again => (span("░", s.dim), s.base),
                         _ => (span("✗", s.red), s.red),
                     };
-                    let head = format!("{title} · {status}");
+                    let head = match stopped {
+                        true => format!("{title} · stopped"),
+                        false => format!("{title} · {status}"),
+                    };
                     block(&mut out, knot, &head, style.patch(s.bold), w, s);
                     if let Some(report) = report {
                         block(&mut out, span("│", s.dim), report, s.base, w, s);
+                    }
+                    if *stopped {
+                        let line = "you stopped it; what it did until then stays";
+                        out.push(Said::new(span("│", s.dim), span(line, s.dim)));
+                    }
+                    if self.choices().contains(&Choice::Again(*task)) {
+                        let again = if *stopped {
+                            "Start it again"
+                        } else {
+                            "Try again"
+                        };
+                        let choices = [
+                            (Choice::Again(*task), again),
+                            (Choice::TalkOver(*task), "Talk it over"),
+                        ];
+                        out.push(self.choice_row(&choices, s));
                     }
                     let why = format!("/why {task} shows what it was for");
                     out.push(Said::new(span("│", s.dim), span(why, s.dim)));
                     out.push(bare(s));
                 }
+                What::Again(offer) => {
+                    self.offer(&mut out, offer, w, s);
+                    out.push(bare(s));
+                }
             }
         }
         aside(&mut out, i64::MAX);
+        for t in self.left_elsewhere() {
+            if let Some(task) = self.snap.task(t) {
+                block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
+                self.left(&mut out, t, s);
+                out.push(bare(s));
+            }
+        }
         for p in self.snap.open_petitions() {
             block(&mut out, span("⚑", s.red), &p.question, s.bold, w, s);
             let choices = [
@@ -512,25 +549,50 @@ impl Tui {
                 out.push(self.choice_row(&choices, s));
             }
             TaskStatus::Active => {
-                // a petition of its crew is what it waits for
-                let asks = self
-                    .snap
-                    .open_petitions()
-                    .any(|p| self.snap.exec_task.get(&p.execution) == Some(&o.task));
-                let line = if asks {
-                    "waits for your answer".to_owned()
-                } else {
-                    let planks = "█".repeat(o.steps.min(24));
-                    let steps = if o.steps == 1 { "step" } else { "steps" };
-                    format!("{} at work · {} {steps} {planks}", self.oars(), o.steps)
+                let steps = |lead: String| {
+                    let n = o.steps;
+                    let steps = if n == 1 { "step" } else { "steps" };
+                    let planks = "█".repeat(n.min(24));
+                    let now = if o.under_way { "▒" } else { "" };
+                    match (n, o.under_way) {
+                        (0, false) => lead,
+                        (0, true) => format!("{lead} · first step {now}"),
+                        _ => format!("{lead} · {n} {steps} done {planks}{now}"),
+                    }
                 };
-                out.push(Said::new(span("│", s.dim), span(line, s.base)));
+                let line = match self.standing(o.task) {
+                    Standing::Asks => "waits for your answer".to_owned(),
+                    Standing::Works => {
+                        out.push(Said::new(
+                            span("│", s.dim),
+                            span(steps(format!("{} at work", self.oars())), s.base),
+                        ));
+                        format!("/stop {} stops it", o.task)
+                    }
+                    Standing::Stopping => "stopping…".to_owned(),
+                    Standing::Parts => {
+                        "its own part is done; it waits for the work it was split into".to_owned()
+                    }
+                    Standing::Starting => "setting out".to_owned(),
+                    Standing::Left => return self.left(out, o.task, s),
+                };
+                out.push(Said::new(span("│", s.dim), span(line, s.dim)));
+            }
+            TaskStatus::Blocked if self.snap.stops.contains(&o.task) => {
+                out.push(Said::new(span("│", s.dim), span("stopped", s.dim)));
             }
             status => out.push(Said::new(
                 span("│", s.dim),
                 span(format!("{status} · its report is below"), s.dim),
             )),
         }
+    }
+
+    /// Work that was cut off: nothing runs, and what to do about it.
+    fn left(&self, out: &mut Vec<Said>, task: TaskId, s: Sty) {
+        let line = "stopped when Theseus closed; nothing runs now";
+        out.push(Said::new(span("│", s.dim), span(line, s.base)));
+        out.push(self.choice_row(&[(Choice::Continue(task), "Continue")], s));
     }
 
     /// A row of choices, the one under the cursor reversed. One that can no longer be chosen

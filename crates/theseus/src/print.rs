@@ -267,6 +267,13 @@ pub fn crew_role(role: &Role) -> String {
     out
 }
 
+/// `/crew <role>`: the role as [`crew`] lists it.
+pub fn crew_member(role: &Role) -> String {
+    let mut out = String::new();
+    role_block(&mut out, role);
+    out
+}
+
 fn role_block(out: &mut String, role: &Role) {
     let _ = writeln!(out, "{} · {}", role.name, role.title);
     if !role.summary.is_empty() {

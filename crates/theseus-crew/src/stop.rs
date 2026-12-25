@@ -36,27 +36,23 @@ fn work_left(ledger: &Ledger, t: &Task) -> Result<bool, Failure> {
 /// Why `t` cannot be stopped, in words for the one who asked.
 fn refusal(ledger: &Ledger, t: &Task) -> Result<Option<String>, Failure> {
     if ledger.is_conversation(t.id).map_err(fail)? {
-        return Ok(Some(format!(
-            "{} is this conversation, not work; /stop alone stops an answer",
-            t.id
-        )));
+        return Ok(Some(
+            "that is a conversation, not work; /stop alone stops an answer".into(),
+        ));
     }
     let last = ledger.runs_of(t.id).map_err(fail)?.pop();
     if last.is_some_and(|r| r.origin != Origin::Waking) {
-        return Ok(Some(format!(
-            "{} is Theseus dreaming; /dream off stops that",
-            t.id
-        )));
+        return Ok(Some("that is Theseus dreaming; /dream off stops it".into()));
     }
     let already = ledger.stopped(t.id).map_err(fail)?.is_some();
     Ok(match t.status {
         TaskStatus::Proposed => Some(format!(
-            "{} has not started, so there is nothing to stop",
-            t.id
+            "“{}” has not started, so there is nothing to stop",
+            t.title
         )),
         TaskStatus::Active => None,
-        _ if already => Some(format!("{} is stopped already", t.id)),
-        ended => Some(format!("{} has ended already: {ended}", t.id)),
+        _ if already => Some(format!("“{}” is stopped already", t.title)),
+        ended => Some(format!("“{}” has ended already: {ended}", t.title)),
     })
 }
 
@@ -90,7 +86,7 @@ pub async fn stop(
             out.returning.push(*id);
         } else {
             let aboard = setup.fleet.board(&setup.db, *id, &setup.cancel);
-            idle.push(aboard.map_err(|why| Failure(format!("{why}; stop it there")))?);
+            idle.push(aboard.map_err(|why| Failure(format!("{why}. Stop it there")))?);
         }
     }
     let mut stopped = vec![task];
@@ -102,7 +98,10 @@ pub async fn stop(
             // Its crew came back with an end of its own a moment ago; that stands.
             Err(_) if ledger.task(id).map_err(fail)?.status != TaskStatus::Active => {
                 if id == task {
-                    return Err(Failure(format!("{id} has just ended on its own")));
+                    return Err(Failure(format!(
+                        "“{}” has just ended on its own",
+                        asked.title
+                    )));
                 }
             }
             Err(e) => return Err(fail(e)),

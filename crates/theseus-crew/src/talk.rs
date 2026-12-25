@@ -261,6 +261,43 @@ pub fn start_offer(
     ledger.decide_offer(task, true).map_err(fail)
 }
 
+/// The sovereign has offered work that ended tried again. Like [`start_offer`] it is recorded only
+/// when a crew can take it up; [`sail_offer`] then sends one for the Task returned.
+pub fn try_again(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    model: Option<&str>,
+) -> Result<TaskId, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let old = ledger
+        .task(task)
+        .map_err(|_| Failure(format!("there is no {task}")))?;
+    let title = &old.title;
+    let offered = match old.parent {
+        Some(parent) => ledger.is_conversation(parent).map_err(fail)?,
+        None => false,
+    };
+    if !offered {
+        return Err(Failure(format!(
+            "“{title}” was not offered in a conversation; /task {title} gives it to a crew anew"
+        )));
+    }
+    match old.status {
+        TaskStatus::Proposed => {
+            return Err(Failure(format!(
+                "“{title}” has not started yet; /start {task} starts it"
+            )));
+        }
+        TaskStatus::Active => return Err(Failure(format!("“{title}” has not ended yet"))),
+        _ => {}
+    }
+    offer_plan(setup, &ledger, world, &old, model)?;
+    ledger
+        .try_again(task)
+        .map_err(|e| Failure(format!("“{title}” cannot be tried again: {e}")))
+}
+
 /// Takes up what a process that died left of started offers. One whose last run had ended is
 /// settled, which tells the conversation; the others, not taken up yet or due a retry, are
 /// returned for [`sail_offer`]. A run still open is `theseus resume`'s, like any other.
@@ -392,7 +429,13 @@ pub(crate) fn brief(ledger: &Ledger, message: &Talk) -> Result<String, Failure> 
         let Some(offer) = e.offer else { continue };
         let task = ledger.task(offer).map_err(fail)?;
         news.push(match e.kind {
-            TalkKind::Started => format!("the sovereign started {offer} \"{}\"", task.title),
+            TalkKind::Started => match ledger.tries(offer).map_err(fail)? {
+                Some(of) => format!(
+                    "the sovereign has {of} \"{}\" tried again, as {offer}",
+                    task.title
+                ),
+                None => format!("the sovereign started {offer} \"{}\"", task.title),
+            },
             TalkKind::NotYet => format!("the sovereign said not yet to {offer} \"{}\"", task.title),
             _ => outcome(ledger, &task, e.text.as_deref().unwrap_or("?"))?,
         });

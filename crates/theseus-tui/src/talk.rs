@@ -1,7 +1,7 @@
 //! The conversation as the ledger holds it: what was said, what Theseus answered, the work it
 //! offered and what became of it (`spec/Conversation.tla`).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 use theseus_ledger::{MessageId, PetitionId, TalkKind, TaskId, TaskStatus};
 
@@ -37,8 +37,14 @@ pub enum What {
         task: TaskId,
         title: String,
         status: TaskStatus,
+        /// The sovereign stopped it.
+        stopped: bool,
         report: Option<String>,
+        /// It is being tried again, or was.
+        again: bool,
     },
+    /// The sovereign had work that ended tried again.
+    Again(Offer),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,21 +69,26 @@ pub struct Offer {
     pub status: TaskStatus,
     /// The sovereign said not yet, and has not started it since.
     pub put_off: bool,
-    /// Scripts its crew has run.
+    /// Scripts its crew has run to their end.
     pub steps: usize,
+    /// One more has begun and not ended.
+    pub under_way: bool,
 }
 
 impl Conversation {
+    /// The work offered here, in the order it is shown.
+    pub fn offers(&self) -> impl DoubleEndedIterator<Item = &Offer> {
+        self.lines.iter().flat_map(|l| match &l.what {
+            What::Said { offers, .. } => offers.as_slice(),
+            What::Again(offer) => std::slice::from_ref(offer),
+            What::Ended { .. } => &[],
+        })
+    }
+
     /// Offers the sovereign has not started, newest first.
     pub fn open_offers(&self) -> impl Iterator<Item = &Offer> {
-        self.lines
-            .iter()
+        self.offers()
             .rev()
-            .filter_map(|l| match &l.what {
-                What::Said { offers, .. } => Some(offers.iter().rev()),
-                What::Ended { .. } => None,
-            })
-            .flatten()
             .filter(|o| o.status == TaskStatus::Proposed)
     }
 
@@ -96,13 +107,18 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     let Some(id) = id else {
         return Ok(Conversation::default());
     };
+    // a second try is shown where the sovereign asked for it
+    let tried = match has_table(conn, "tries")? {
+        true => "OR (t.kind = 'started' AND t.offer IN (SELECT task_id FROM tries))",
+        false => "",
+    };
     let rows = collect(
         conn,
         &format!(
             "SELECT t.id, t.kind, t.text, t.about, p.question, t.offer, r.run_id
              FROM talk t LEFT JOIN petitions p ON p.id = t.about
              LEFT JOIN replies r ON r.message = t.id
-             WHERE t.conversation = ?1 AND t.kind IN ('said', 'ended')
+             WHERE t.conversation = ?1 AND (t.kind IN ('said', 'ended') {tried})
              ORDER BY t.id DESC LIMIT {LINES}"
         ),
         [id],
@@ -110,7 +126,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
             Ok((
                 r.get::<_, i64>(0)?,
                 parse::<TalkKind>(1, &r.get::<_, String>(1)?)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 r.get::<_, Option<i64>>(3)?
                     .zip(r.get::<_, Option<String>>(4)?),
                 r.get::<_, Option<i64>>(5)?,
@@ -121,7 +137,8 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
     let mut lines = Vec::new();
     for (id, kind, text, about, offer, run) in rows.into_iter().rev() {
         let what = match (kind, offer) {
-            (TalkKind::Ended, Some(task)) => ended(conn, task, parse(2, &text)?)?,
+            (TalkKind::Ended, Some(task)) => ended(conn, task, &text)?,
+            (_, Some(task)) => What::Again(offer_of(conn, task)?),
             _ => {
                 let (reply, offers) = match run {
                     Some(run) => (reply(conn, run)?, offers(conn, run)?),
@@ -160,7 +177,19 @@ pub fn message_of(conn: &Connection, run: i64) -> Option<(MessageId, String)> {
     .ok()
 }
 
-fn ended(conn: &Connection, task: i64, status: TaskStatus) -> rusqlite::Result<What> {
+/// `how`: a Task's status, or `stopped`.
+fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
+    let stopped = how == "stopped";
+    let status = match stopped {
+        true => TaskStatus::Blocked,
+        false => parse(2, how)?,
+    };
+    let again = has_table(conn, "tries")?
+        && conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tries WHERE of = ?1)",
+            [task],
+            |r| r.get(0),
+        )?;
     let title = conn.query_row("SELECT title FROM tasks WHERE id = ?1", [task], |r| {
         r.get(0)
     })?;
@@ -176,7 +205,9 @@ fn ended(conn: &Connection, task: i64, status: TaskStatus) -> rusqlite::Result<W
         task: TaskId(task),
         title,
         status,
-        report: stop.and_then(|s| {
+        stopped,
+        again,
+        report: stop.filter(|_| !stopped).and_then(|s| {
             s.pointer("/value/report/summary")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
@@ -263,29 +294,44 @@ fn failure(stop: &Value) -> Option<String> {
     }
 }
 
+/// What an [`Offer`] is read from.
+const OFFER: &str = "t.id, t.title, t.serves, t.role, t.status,
+    EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
+    (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id
+     JOIN executions e ON e.id = c.execution_id
+     WHERE r.task_id = t.id AND e.status NOT IN ('running', 'parked')),
+    EXISTS (SELECT 1 FROM run_calls c JOIN runs r ON r.id = c.run_id
+     JOIN executions e ON e.id = c.execution_id
+     WHERE r.task_id = t.id AND e.status = 'running')";
+
+fn offer_row(r: &Row) -> rusqlite::Result<Offer> {
+    let status: TaskStatus = parse(4, &r.get::<_, String>(4)?)?;
+    Ok(Offer {
+        task: TaskId(r.get(0)?),
+        title: r.get(1)?,
+        serves: r.get(2)?,
+        role: r.get(3)?,
+        put_off: status == TaskStatus::Proposed && r.get::<_, bool>(5)?,
+        status,
+        steps: r.get::<_, i64>(6)?.max(0) as usize,
+        under_way: r.get(7)?,
+    })
+}
+
+fn offer_of(conn: &Connection, task: i64) -> rusqlite::Result<Offer> {
+    let sql = format!("SELECT {OFFER} FROM tasks t WHERE t.id = ?1");
+    conn.query_row(&sql, [task], offer_row)
+}
+
 fn offers(conn: &Connection, first: i64) -> rusqlite::Result<Vec<Offer>> {
     collect(
         conn,
         &format!(
-            "{RUNS} SELECT t.id, t.title, t.serves, t.role, t.status,
-               EXISTS (SELECT 1 FROM talk WHERE offer = t.id AND kind = 'not_yet'),
-               (SELECT count(*) FROM run_calls c JOIN runs r ON r.id = c.run_id WHERE r.task_id = t.id)
-             FROM tasks t WHERE t.created_by_execution IN (
+            "{RUNS} SELECT {OFFER} FROM tasks t WHERE t.created_by_execution IN (
                SELECT execution_id FROM run_calls WHERE run_id IN (SELECT id FROM line))
              ORDER BY t.id"
         ),
         params![first],
-        |r| {
-            let status: TaskStatus = parse(4, &r.get::<_, String>(4)?)?;
-            Ok(Offer {
-                task: TaskId(r.get(0)?),
-                title: r.get(1)?,
-                serves: r.get(2)?,
-                role: r.get(3)?,
-                put_off: status == TaskStatus::Proposed && r.get::<_, bool>(5)?,
-                status,
-                steps: r.get::<_, i64>(6)?.max(0) as usize,
-            })
-        },
+        offer_row,
     )
 }

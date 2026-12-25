@@ -12,9 +12,28 @@ use theseus_host::ledger::{
 
 use crate::config::Config;
 
-/// Puts the budgets of the configuration in force. Without a `[budget]` table nothing is capped.
-/// The ledger keeps every change and where it came from.
-pub fn apply(ledger: &Ledger, config: &Config) -> Result<(), String> {
+/// What the configuration says about spending: the budgets and where they were read, and what
+/// dreams may use of them.
+#[derive(Clone)]
+pub struct Limits {
+    pub budgets: Budgets,
+    pub source: String,
+    pub dream: DreamConfig,
+}
+
+impl Limits {
+    pub fn read(config: &Config) -> Result<Limits, String> {
+        let (budgets, source) = read(config)?;
+        Ok(Limits {
+            budgets,
+            source,
+            dream: crate::keep::dream_config(config)?,
+        })
+    }
+}
+
+/// The `[budget]` table and where it was read. Without one nothing is capped.
+fn read(config: &Config) -> Result<(Budgets, String), String> {
     let (table, source) = config.read("budget")?;
     let budgets = match table.get("budget") {
         Some(b) => b
@@ -23,28 +42,50 @@ pub fn apply(ledger: &Ledger, config: &Config) -> Result<(), String> {
             .map_err(|e| format!("{source}: {e}"))?,
         None => Budgets::default(),
     };
+    Ok((budgets, source))
+}
+
+/// Puts the budgets of the configuration in force. The ledger keeps every change and where it
+/// came from.
+pub fn apply(ledger: &Ledger, config: &Config) -> Result<(), String> {
+    let (budgets, source) = read(config)?;
     ledger
         .set_budgets(&budgets, &source)
         .map_err(|e| e.to_string())?;
     Ok(())
 }
 
+fn caps(b: &Budgets) -> String {
+    format!(
+        "daily {} · task {} · run {}",
+        cap(&b.daily),
+        cap(&b.task),
+        cap(&b.run)
+    )
+}
+
 /// `theseus budget`: the budgets in force, then a day's spend against them (today's dreams
-/// against their share), by origin, role and model.
-pub fn report(ledger: &Ledger, day: Option<&str>, dream: &DreamConfig) -> Result<String, String> {
+/// against their share), by origin, role and model. `None`: nothing was started here, so the
+/// budgets are the ones that will be in force. It writes nothing.
+pub fn report(
+    ledger: Option<&Ledger>,
+    day: Option<&str>,
+    limits: &Limits,
+) -> Result<String, String> {
     let e = |e: theseus_host::ledger::Error| e.to_string();
+    let Some(ledger) = ledger else {
+        return Ok(format!(
+            "budgets  {}\n         from {}\nspent    nothing: nothing has been started here yet\n",
+            caps(&limits.budgets),
+            limits.source
+        ));
+    };
+    let dream = &limits.dream;
     let day = ledger.day(day).map_err(e)?;
     let mut out = String::new();
     match ledger.budgets_set().map_err(e)? {
         Some(set) => {
-            let b = set.budgets;
-            let _ = writeln!(
-                out,
-                "budgets  daily {} · task {} · run {}",
-                cap(&b.daily),
-                cap(&b.task),
-                cap(&b.run)
-            );
+            let _ = writeln!(out, "budgets  {}", caps(&set.budgets));
             let _ = writeln!(out, "         set {} from {}", set.at, set.source);
         }
         None => {

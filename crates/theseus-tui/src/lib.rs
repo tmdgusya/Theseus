@@ -28,6 +28,7 @@ mod genesis;
 mod globe;
 mod model;
 mod reader;
+mod sea;
 mod talk;
 mod ui;
 mod why;

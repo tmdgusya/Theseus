@@ -494,6 +494,15 @@ fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<Strin
         let p = ledger.task(parent).map_err(fail)?;
         out.push_str(&format!("It is part of {parent} \"{}\".\n", p.title));
     }
+    if let Some(of) = ledger.tries(task.id).map_err(fail)? {
+        let last = ledger.runs_of(of).map_err(fail)?.pop();
+        out.push_str(&match last.as_ref().and_then(report_of) {
+            Some((status, summary)) => {
+                format!("It tries again what {of} reported {status}: {summary:?}\n")
+            }
+            None => format!("It tries again {of}, which ended without a report.\n"),
+        });
+    }
     for &dep in &task.after {
         let d = ledger.task(dep).map_err(fail)?;
         let last = ledger.runs_of(dep).map_err(fail)?.pop();

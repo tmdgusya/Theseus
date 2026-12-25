@@ -3,7 +3,7 @@
 //! `PRAGMA data_version`. Tables a ledger may not have yet (the v2 thread: tasks, runs) read as
 //! empty.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -201,6 +201,14 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// The Task each execution of a run served, by execution.
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
+    /// The Tasks that are conversations.
+    pub talks: BTreeSet<TaskId>,
+    /// The Tasks the sovereign stopped.
+    pub stops: BTreeSet<TaskId>,
+    /// Work begun whose last run has not ended.
+    pub open_runs: BTreeSet<TaskId>,
+    /// Work whose own run has ended while Tasks it was split into have not.
+    pub split: BTreeSet<TaskId>,
     /// The conversation opened last.
     pub talk: Conversation,
     /// `None`: the ledger predates metering.
@@ -294,6 +302,10 @@ impl Reader {
         Ok(Some(snap))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn conn(&self) -> Option<&Connection> {
         self.conn.as_ref()
     }
@@ -348,6 +360,27 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             |r| Ok((ExecutionId(r.get(0)?), TaskId(r.get(1)?))),
         )?;
         snap.exec_task = pairs.into_iter().collect();
+    }
+    let tasks = |sql: &str| -> rusqlite::Result<BTreeSet<TaskId>> {
+        Ok(collect(&tx, sql, [], |r| r.get(0).map(TaskId))?
+            .into_iter()
+            .collect())
+    };
+    if has_table(&tx, "conversations")? {
+        snap.talks = tasks("SELECT task_id FROM conversations")?;
+        let last = "SELECT t.id FROM tasks t
+             JOIN runs r ON r.id = (SELECT max(id) FROM runs WHERE task_id = t.id)
+             WHERE t.status = 'active' AND r.origin = 'waking'
+               AND t.id NOT IN (SELECT task_id FROM conversations)";
+        snap.open_runs = tasks(&format!("{last} AND r.status = 'running'"))?;
+        snap.split = tasks(&format!(
+            "{last} AND r.status = 'ended' AND json_extract(r.stop, '$.reason') <> 'error'
+               AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent = t.id
+                           AND c.status IN ('proposed', 'active'))"
+        ))?;
+    }
+    if has_table(&tx, "stops")? {
+        snap.stops = tasks("SELECT task_id FROM stops")?;
     }
     if has_table(&tx, "spend")? {
         snap.today = Some(Today {

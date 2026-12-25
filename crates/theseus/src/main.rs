@@ -4,6 +4,7 @@ mod helm;
 mod keep;
 mod logbook;
 mod print;
+mod resume;
 mod ship;
 mod why;
 
@@ -26,8 +27,8 @@ use theseus_crew::{
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq, Status,
-    TaskId,
+    Autonomy, EntryId, ExecutionId, Hold, Ledger, Origin, PetitionId, PlankSet, Ref, RunId, Seq,
+    Status, TaskId, kept,
 };
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
@@ -686,6 +687,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 model: None,
                 run_id: None,
             })?;
+            let _hold = Hold::execution(&cli.db, id)?;
             print(id, engine.run(id)?);
             Ok(ExitCode::SUCCESS)
         }
@@ -693,8 +695,10 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             // A fantasy's practice run is never resumed: rerun on the waking engine below, it
             // would perform for real what it only practiced. One a crash left behind is
             // discarded first, without effects.
+            // One the keeper practices now is its own to end.
             let stranded = Ledger::open(&cli.db)?.resumable()?;
-            if theseus_fantasy::Practice::open(&cli.db)?.discard_unfinished()? > 0 {
+            if !kept(&cli.db) && theseus_fantasy::Practice::open(&cli.db)?.discard_unfinished()? > 0
+            {
                 let ledger = Ledger::open(&cli.db)?;
                 for id in stranded {
                     let e = ledger.execution(id)?;
@@ -709,7 +713,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let show = output.show(false);
             let setup = setup(&cli.db, models, observer(&sink, show));
             let mut code = ExitCode::SUCCESS;
-            for conversation in talk::unfinished(&ledger)? {
+            for conversation in resume::Left::read(&cli.db, &ledger)?.talks {
                 answer_waiting(&runtime, &setup, &cli.world, conversation, None)?;
             }
             for task in talk::left_ashore(&setup)? {
@@ -718,11 +722,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     print::run_exit(&ledger, task, &exit);
                 }
             }
-            for run in ledger.open_runs()? {
-                let task = ledger.run(run)?.task;
-                if ledger.is_conversation(task)? {
-                    continue; // another process is answering
-                }
+            let left = resume::Left::read(&cli.db, &ledger)?;
+            for task in left.tasks.into_iter().chain(left.waiting) {
                 let exit = runtime.block_on(theseus_crew::sail(&setup, task))?;
                 theseus_crew::settle(&setup, &ledger, task)?;
                 if show == Show::Run {
@@ -733,10 +734,9 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 }
             }
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
-            for id in engine.ledger.resumable()? {
-                if engine.ledger.run_of(id)?.is_none() {
-                    print(id, engine.run(id)?);
-                }
+            for id in left.scripts {
+                let _hold = Hold::execution(&cli.db, id)?;
+                print(id, engine.run(id)?);
             }
             Ok(code)
         }
@@ -797,10 +797,11 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Budget { date } => {
-            let dream = keep::dream_config(&config)?;
+            let ledger = Ledger::open(&cli.db)?;
+            let limits = budget::Limits::read(&config)?;
             print!(
                 "{}",
-                budget::report(&Ledger::open(&cli.db)?, date.as_deref(), &dream)?
+                budget::report(Some(&ledger), date.as_deref(), &limits)?
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -884,6 +885,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     autonomy: args.autonomy,
                 },
             )
+            .limits(budget::Limits::read(&config))
             .keep(ship, keeping)
             .take_up();
             let aboard = helm.aboard();
@@ -897,7 +899,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let at_sea = aboard.load(std::sync::atomic::Ordering::SeqCst);
             if at_sea > 0 {
                 eprintln!(
-                    "theseus: {at_sea} voyage(s) still at sea stopped where they stood; `theseus resume` sails them on"
+                    "theseus: work was under way and has stopped where it stood ({at_sea}); open theseus again to go on with it, or run `theseus resume`"
                 );
             }
             Ok(ExitCode::SUCCESS)

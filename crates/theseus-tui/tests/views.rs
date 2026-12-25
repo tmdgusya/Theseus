@@ -14,8 +14,8 @@ use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
 use theseus_ledger::{
-    Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution, NewLogEntry,
-    NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
+    Attempt, Budgets, Cap, EntryId, EntryKind, ExecutionId, Hold, Ledger, MessageId, NewExecution,
+    NewLogEntry, NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
 };
 use theseus_tui::{Bridge, ColorMode, Reply, Speaking, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
@@ -1404,7 +1404,7 @@ impl Talk {
         run
     }
 
-    fn offer(&self, run: RunId, call: &str, title: &str) -> TaskId {
+    fn script(&self, run: RunId, call: &str) -> ExecutionId {
         let code = NewExecution {
             run_id: None,
             code: "1".into(),
@@ -1413,7 +1413,11 @@ impl Talk {
             role: "theseus".into(),
             model: None,
         };
-        let e = self.l.create_call_execution(run, call, &code).unwrap();
+        self.l.create_call_execution(run, call, &code).unwrap()
+    }
+
+    fn offer(&self, run: RunId, call: &str, title: &str) -> TaskId {
+        let e = self.script(run, call);
         self.l
             .create_task(&NewTask {
                 title: title.into(),
@@ -1457,7 +1461,8 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
         [Sent::Decide(task, false), Sent::Decide(task, true)]
     );
     let s = h.screen();
-    assert!(s.contains("at work · 0 steps"), "{s}");
+    // nobody works on it yet, so nothing says somebody does
+    assert!(s.contains("setting out") && !s.contains("at work"), "{s}");
     assert!(!s.contains("Start it"), "{s}");
 
     let crew = talk.l.create_run(&talk.run(task)).unwrap();
@@ -1482,6 +1487,143 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     let s = h.screen();
     assert!(s.contains("░  Every open issue has a label · done"), "{s}");
     assert!(s.contains("│  12 labelled"), "{s}");
+}
+
+/// Work offered and started here, its crew's first script under way in the ledger.
+fn under_way(h: &Harness) -> (Talk, TaskId, RunId) {
+    let talk = Talk::new(h);
+    let run = talk.answer(talk.say("Sort my notes"), "I can sort them.");
+    let task = talk.offer(run, "c1", "Sort the notes");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    talk.l.decide_offer(task, true).unwrap();
+    let crew = talk.l.create_run(&talk.run(task)).unwrap();
+    talk.script(crew, "s1");
+    (talk, task, crew)
+}
+
+#[test]
+fn work_shows_as_under_way_only_while_somebody_does_it() {
+    let mut h = opened(120, 50);
+    let (talk, task, crew) = under_way(&h);
+    let first = talk.l.resumable().unwrap().pop().unwrap();
+    let hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("1 running"), "{s}");
+    assert!(s.contains("at work · first step ▒"), "{s}");
+    assert!(s.contains(&format!("/stop {task} stops it")), "{s}");
+    // a step counts once its script has ended
+    let done =
+        serde_json::json!({ "outcome": "done", "completion": { "return": 1 }, "console": [] });
+    talk.l
+        .finish(first, theseus_ledger::Status::Done, &done)
+        .unwrap();
+    talk.script(crew, "s2");
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("at work · 1 step done █▒"), "{s}");
+
+    talk.l.stop_task(task).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("stopping…") && !s.contains("at work"), "{s}");
+    drop(hold);
+    talk.end(crew, serde_json::json!({ "reason": "aborted" }));
+    talk.l.set_task_status(task, TaskStatus::Blocked).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("░  Sort the notes · stopped"), "{s}");
+    assert!(
+        s.contains("Start it again") && s.contains("Talk it over"),
+        "{s}"
+    );
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit(format!("/again {task}"))]);
+}
+
+#[test]
+fn work_cut_off_when_the_bridge_closed_waits_for_continue() {
+    let mut h = opened(120, 50);
+    let (_talk, task, _) = under_way(&h);
+    // opened anew: the crew died with the bridge before this one
+    let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
+    opts.motion = true;
+    opts.splash = false;
+    opts.color = Some(ColorMode::TrueColor);
+    h.tui = Tui::new(opts).unwrap();
+    let s = h.screen();
+    assert!(
+        s.contains("stopped when Theseus closed; nothing runs now"),
+        "{s}"
+    );
+    assert!(!s.contains("running") && !s.contains("at work"), "{s}");
+    assert!(!h.tui.animating(), "nothing moves where nothing works");
+    // a stray Enter takes nothing up
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty());
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit(format!("/resume {task}"))]);
+    h.go(View::Deck);
+    let s = h.screen();
+    assert!(s.contains("cut off") && !s.contains("1 running"), "{s}");
+}
+
+#[test]
+fn work_that_failed_offers_another_try_and_a_word_about_it() {
+    let mut h = opened(120, 50);
+    let (talk, task, crew) = under_way(&h);
+    let report = serde_json::json!({ "status": "failed", "summary": "no notes there" });
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": report } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Failed).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("✗  Sort the notes · failed"), "{s}");
+    assert!(s.contains("Try again") && s.contains("Talk it over"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty(), "words are only begun");
+    assert!(h.screen().contains("About “Sort the notes”:"));
+    h.press(KeyCode::Esc);
+    // the next try shows where it was asked for, and the first offers no other
+    let next = talk.l.try_again(task).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("Try again"), "{s}");
+    assert!(s.contains(&format!("{next} · serves")), "{s}");
+}
+
+#[test]
+fn running_work_is_stopped_on_the_deck_in_two_steps() {
+    let mut h = opened(120, 50);
+    let (_talk, task, _) = under_way(&h);
+    let _hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    h.go(View::Deck);
+    while !h.screen().contains("→ stop it") {
+        h.press(KeyCode::Down);
+    }
+    // Enter alone stops nothing, nor does → with anything but Enter after it
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Right);
+    let s = h.screen();
+    assert!(s.contains("Enter stops “Sort the notes”"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Up);
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty());
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit(format!("/stop {task}"))]);
 }
 
 #[test]
@@ -1510,6 +1652,7 @@ fn an_answer_is_seen_as_it_is_given_and_esc_stops_it() {
     assert!(h.screen().contains("looking it up"));
     h.press(KeyCode::Esc);
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Hush]);
+    assert!(h.screen().contains("stopping…"), "it says so at once");
     // what is over is read from the ledger at once, and says that it was stopped
     talk.end(run, serde_json::json!({ "reason": "aborted" }));
     *h.sent.speaking.borrow_mut() = None;
