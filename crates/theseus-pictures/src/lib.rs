@@ -19,7 +19,7 @@ use image::codecs::webp::WebPDecoder;
 use image::metadata::Orientation;
 use image::{
     AnimationDecoder, DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
-    ImageResult, Limits, Rgb, RgbImage, imageops,
+    ImageResult, Limits, Rgb, RgbImage, RgbaImage, imageops,
 };
 
 /// Most bytes of a picture that is sent. Bedrock takes 3.75 MB, and 5 MB in base64.
@@ -41,6 +41,10 @@ const SIDE: f64 = 6_000.0;
 pub const FILE: u64 = 64 << 20;
 const DECODED: u64 = 1 << 30;
 const LARGEST: u32 = 30_000;
+
+/// The longer side of a drawing that is sent, in pixels.
+const DRAWN: f64 = 1600.0;
+const DRAWING: &str = "image/svg+xml";
 
 /// Below this part of its size, small text in a picture gets hard to read.
 const LEGIBLE: f64 = 0.5;
@@ -68,7 +72,12 @@ impl Ready {
         if self.moves {
             out.push("it moves, and only its first picture is sent".to_owned());
         }
-        if f64::from(self.width) < f64::from(self.original_width) * LEGIBLE {
+        if self.original_type == DRAWING {
+            out.push("it is a drawing, and a picture of it is sent".to_owned());
+        }
+        if self.original_type != DRAWING
+            && f64::from(self.width) < f64::from(self.original_width) * LEGIBLE
+        {
             out.push(format!(
                 "scaled from {}x{} to {}x{}; if it has small text, a cut-out reads better",
                 self.original_width, self.original_height, self.width, self.height
@@ -81,7 +90,7 @@ impl Ready {
 /// Why a file cannot be sent as a picture, to follow its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
-    /// Not one of the four kinds. What it is, where that is known.
+    /// Not one of the kinds that are sent. What it is, where that is known.
     Kind(Option<&'static str>),
     TooLarge,
     Unreadable(String),
@@ -92,10 +101,10 @@ impl fmt::Display for Refused {
         match self {
             Refused::Kind(Some(kind)) => write!(
                 f,
-                "is {kind}; pictures can be sent as png, jpeg, gif or webp"
+                "is {kind}; pictures can be sent as png, jpeg, gif, webp or svg"
             ),
             Refused::Kind(None) => {
-                f.write_str("is not a picture I can send; png, jpeg, gif and webp are")
+                f.write_str("is not a picture I can send; png, jpeg, gif, webp and svg are")
             }
             Refused::TooLarge => f.write_str("is too large to read as a picture"),
             Refused::Unreadable(why) => write!(f, "cannot be read as a picture: {why}"),
@@ -127,6 +136,32 @@ fn kind(bytes: &[u8]) -> Result<(ImageFormat, &'static str), Refused> {
 /// Whether `bytes`, the start of a file, begin a picture that can be sent.
 pub fn is_picture(bytes: &[u8]) -> bool {
     kind(bytes).is_ok()
+}
+
+/// The pixels a drawing (SVG) that says it is `width` by `height` is drawn in to be sent. It has
+/// none of its own, so a small one is drawn as large as a big one.
+pub fn drawn_size(width: u32, height: u32) -> (u32, u32) {
+    let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let side = |n: f64| ((n * DRAWN / w.max(h)).round() as u32).max(1);
+    (side(w), side(h))
+}
+
+/// Makes a drawing ready to be sent: `picture` is it, drawn, and it says it is `width` by
+/// `height`. What can be seen through shows white, the page most drawings are made for.
+pub fn drawing(picture: RgbaImage, width: u32, height: u32) -> Result<Ready, Refused> {
+    let picture = DynamicImage::ImageRgb8(on_white(&picture));
+    let (media_type, picture, bytes) =
+        written(picture, ImageFormat::Png).map_err(|e| Refused::Unreadable(e.to_string()))?;
+    Ok(Ready {
+        media_type,
+        width: picture.width(),
+        height: picture.height(),
+        bytes,
+        original_type: DRAWING,
+        original_width: width,
+        original_height: height,
+        moves: false,
+    })
 }
 
 /// Makes the picture in `bytes` ready to be sent.
@@ -254,20 +289,25 @@ fn png(picture: &DynamicImage) -> ImageResult<Vec<u8>> {
     Ok(out)
 }
 
-/// JPEG has no transparency: what shows through is white, as on paper.
+/// `picture` on paper: what shows through is white.
+fn on_white(picture: &RgbaImage) -> RgbImage {
+    let on_white = |c: u8, a: u8| {
+        let (c, a) = (u32::from(c), u32::from(a));
+        ((c * a + 255 * (255 - a) + 127) / 255) as u8
+    };
+    RgbImage::from_fn(picture.width(), picture.height(), |x, y| {
+        let [r, g, b, a] = picture.get_pixel(x, y).0;
+        Rgb([on_white(r, a), on_white(g, a), on_white(b, a)])
+    })
+}
+
+/// JPEG has no transparency, so the picture goes on paper.
 fn jpeg(picture: &DynamicImage, quality: u8) -> ImageResult<Vec<u8>> {
     let mut out = Vec::new();
     let to = JpegEncoder::new_with_quality(&mut out, quality);
     match picture {
         DynamicImage::ImageRgba8(p) => {
-            let on_white = |c: u8, a: u8| {
-                let (c, a) = (u32::from(c), u32::from(a));
-                ((c * a + 255 * (255 - a) + 127) / 255) as u8
-            };
-            let flat = RgbImage::from_fn(p.width(), p.height(), |x, y| {
-                let [r, g, b, a] = p.get_pixel(x, y).0;
-                Rgb([on_white(r, a), on_white(g, a), on_white(b, a)])
-            });
+            let flat = on_white(p);
             flat.write_with_encoder(to)?;
         }
         other => other.write_with_encoder(to)?,

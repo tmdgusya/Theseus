@@ -20,11 +20,12 @@ use std::time::Duration;
 
 use ratatui::crossterm::event::KeyCode;
 use theseus_ledger::{MessageId, NewAttachment, Original, Ref, content_hash, image_tag};
-use theseus_pictures::{BYTES_PER_REQUEST, FILE, PER_REQUEST, is_picture};
+use theseus_pictures::{BYTES_PER_REQUEST, FILE, PER_REQUEST, Ready, is_picture};
 
 use crate::Reply;
 use crate::app::{Choice, Prompt, Tui, View};
 use crate::connect::Typed;
+use crate::svg;
 
 /// Stands for a space inside a tag, so that a row of the box never breaks there and no two words
 /// of the sovereign's are taken for one.
@@ -33,7 +34,7 @@ const JOIN: char = 0xa0 as char;
 const NAME: usize = 40;
 /// How long a clipboard tool may take.
 const PATIENCE: Duration = Duration::from_millis(1500);
-const ENDINGS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+const ENDINGS: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"];
 
 /// A message as the sovereign sends it, with its pictures.
 #[derive(Debug, Clone, Default)]
@@ -206,8 +207,25 @@ fn named(word: &str) -> Option<(&str, PathBuf)> {
 fn begins_as_picture(path: &Path) -> bool {
     let mut start = Vec::new();
     std::fs::File::open(path)
-        .and_then(|f| f.take(64).read_to_end(&mut start))
-        .is_ok_and(|_| is_picture(&start))
+        .and_then(|f| f.take(64 << 10).read_to_end(&mut start))
+        .is_ok_and(|_| can_be_sent(&start))
+}
+
+/// A picture, or a drawing (SVG) one can be made of, by its content.
+fn can_be_sent(bytes: &[u8]) -> bool {
+    is_picture(bytes) || svg::size_in(bytes).is_some()
+}
+
+/// Makes what is in a file ready to leave the machine. A drawing never does itself: the guarded
+/// process ([`svg`]) draws it, which follows nothing it refers to, and that picture goes.
+fn make_ready(bytes: &[u8]) -> Result<Ready, String> {
+    let drawing = (!is_picture(bytes)).then(|| svg::size_in(bytes)).flatten();
+    let Some(((w, h), _)) = drawing else {
+        return theseus_pictures::ready(bytes).map_err(|e| e.to_string());
+    };
+    let drawn = svg::draw_text(bytes.to_vec(), theseus_pictures::drawn_size(w, h))
+        .map_err(|why| format!("cannot be sent: {why}"))?;
+    theseus_pictures::drawing(drawn, w, h).map_err(|e| e.to_string())
 }
 
 /// Reads a file, and what it is called: the one a link leads to, so that nobody sends another
@@ -406,7 +424,7 @@ impl Tui {
         let path = path.map(|p| p.display().to_string());
         let called = name.clone();
         thread::spawn(move || {
-            let ready = theseus_pictures::ready(&bytes).map(|r| {
+            let ready = make_ready(&bytes).map(|r| {
                 let note = r.note();
                 let original = Original {
                     hash: content_hash(&bytes),
@@ -427,7 +445,7 @@ impl Tui {
                 };
                 (picture, note)
             });
-            let _ = to.send(ready.map_err(|e| e.to_string()));
+            let _ = to.send(ready);
         });
         self.attached.all.push(Attached {
             tag: tag.clone(),
@@ -490,7 +508,7 @@ impl Tui {
         for file in files {
             let put = read(&file).and_then(|(path, bytes)| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                match is_picture(&bytes) {
+                match can_be_sent(&bytes) {
                     true => self.attach(&name, Some(&path), None, bytes),
                     false => match theseus_pictures::ready(&bytes) {
                         Err(why) => Err(format!("{} {why}", shown_name(&name))),
@@ -502,9 +520,7 @@ impl Tui {
                 Ok(()) => any = true,
                 // the path stays, as the words it is
                 Err(why) => {
-                    let looks = ENDINGS
-                        .iter()
-                        .chain(&[".svg", ".heic", ".bmp", ".avif", ".tiff"]);
+                    let looks = ENDINGS.iter().chain(&[".heic", ".bmp", ".avif", ".tiff"]);
                     let name = file.to_string_lossy().to_lowercase();
                     let meant = looks.into_iter().any(|e| name.ends_with(e));
                     refused = refused.or(meant.then_some(why));

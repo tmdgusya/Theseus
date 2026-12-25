@@ -322,6 +322,18 @@ enum LogAction {
 }
 
 fn main() -> ExitCode {
+    // a drawing is drawn by a process of its own, which is this
+    if let Some(drawn) = theseus_tui::draw_svg(
+        std::env::args_os()
+            .skip(1)
+            .map_while(|a| a.into_string().ok()),
+    ) {
+        return if drawn {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let mut cli = Cli::parse();
     let under = std::env::var(theseus_host::UNDER).unwrap_or_default();
     if !under.is_empty()

@@ -546,7 +546,7 @@ impl Tui {
 
     /// Draws pictures with what the terminal said it can do. Without it they are drawn in ink.
     pub(crate) fn draw_with(&mut self, picker: Picker) {
-        self.pictures.draw_with(picker);
+        self.pictures.draw_with(picker, self.motion);
     }
 
     /// How a picture is drawn now.
@@ -690,8 +690,7 @@ impl Tui {
     }
 
     pub(crate) fn drawn(&mut self) {
-        self.dirty = false;
-        self.pictures.next_frame();
+        self.dirty = self.pictures.next_frame();
         self.drawn_minute = now() / 60;
     }
 
@@ -713,6 +712,7 @@ impl Tui {
         let next_poll = self
             .last_poll
             .map_or(Duration::ZERO, |at| self.poll.saturating_sub(at.elapsed()));
+        let next_poll = self.pictures.due().map_or(next_poll, |d| next_poll.min(d));
         if self.animating()
             || self.speaking.is_some()
             || self.git.busy()

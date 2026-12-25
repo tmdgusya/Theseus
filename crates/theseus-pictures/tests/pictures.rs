@@ -6,7 +6,7 @@ use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{DynamicImage, Frame, ImageEncoder, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
-use theseus_pictures::{BYTES, Refused, is_picture, ready};
+use theseus_pictures::{BYTES, Refused, drawing, drawn_size, is_picture, ready};
 
 fn flat(w: u32, h: u32) -> DynamicImage {
     DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([200, 30, 30])))
@@ -178,4 +178,31 @@ fn a_picture_that_would_fill_the_memory_is_refused() {
     bytes[16..20].copy_from_slice(&60_000u32.to_be_bytes());
     bytes[20..24].copy_from_slice(&60_000u32.to_be_bytes());
     assert!(ready(&bytes).is_err());
+}
+
+/// A drawing has no pixels of its own: it is drawn large enough to be read, and goes on white.
+#[test]
+fn a_drawing_goes_as_a_picture_on_white() {
+    assert_eq!(drawn_size(24, 24), (1600, 1600));
+    assert_eq!(drawn_size(4000, 1000), (1600, 400));
+    assert_eq!(drawn_size(1_000_000, 1), (1600, 1));
+    let half = RgbaImage::from_fn(4, 2, |x, _| match x {
+        0 | 1 => Rgba([0, 0, 0, 0]),
+        _ => Rgba([255, 0, 0, 255]),
+    });
+    let ready = drawing(half, 24, 12).unwrap();
+    assert_eq!(
+        (ready.media_type, ready.original_type),
+        ("image/png", "image/svg+xml")
+    );
+    assert_eq!((ready.original_width, ready.original_height), (24, 12));
+    assert_eq!(
+        ready.note().unwrap(),
+        "it is a drawing, and a picture of it is sent"
+    );
+    let sent = image::load_from_memory(&ready.bytes).unwrap().into_rgb8();
+    assert_eq!(
+        (sent.get_pixel(0, 0).0, sent.get_pixel(3, 0).0),
+        ([255; 3], [255, 0, 0])
+    );
 }
