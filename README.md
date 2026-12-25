@@ -14,6 +14,8 @@ theseus               # opens the bridge (the TUI)
 
 `install.sh` also adds the fonts your computer lacks for what Theseus shows, Korean included: D2Coding and Cascadia Mono, at most 5 MB, into your own font folder. `THESEUS_NO_FONTS=1 ./install.sh` leaves your fonts alone. If you see boxes instead of letters, run `theseus fonts`. Over SSH, the fonts belong on the computer you sit at.
 
+If Korean letters stand too far apart in your terminal, `theseus fonts set` shows what mends it and `theseus fonts set --yes` does it; `theseus fonts undo` takes it back. It works in foot, kitty, Ghostty and Alacritty. The bridge offers it too, and changes nothing until you have seen the change and picked it.
+
 Run `theseus` in a project folder, or any folder inside it, and say what you want done. Theseus asks three short questions and starts. Each project has its own World:
 
 - Opening a project writes nothing. Your first goal creates `.theseus/`, which git ignores. Once you agree to what Theseus understood, the World is committed to the branch you are on, in `world/`, or in `theseus-world/` if the project already uses that name for something else.
@@ -100,7 +102,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 | Command | What it does |
 |---|---|
 | `theseus tui` | Opens the bridge, as a bare `theseus` on a terminal does: a conversation, its answers drawn as Markdown with the pictures of your project in them, with Goals, Work, History and Knowledge behind it (`Tab`, or `F1` to `F5`). See [The bridge](#the-bridge). |
-| `theseus fonts` | Shows whether every character Theseus prints has a font here, and what to set in your terminal. `theseus fonts install` adds the missing ones. |
+| `theseus fonts` | Shows whether every character Theseus prints has a font here, and what to set in your terminal. `theseus fonts install` adds the missing ones; `set` brings Korean letters closer together and `undo` takes that back. |
 | `theseus say <message>` | One message of the same conversation from the command line, and its answer. `--new` begins a new conversation, `--model` picks the model. |
 | `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |
 | `theseus stop task/N` | Stops one Task that is being worked on, in whatever process, with the commands it runs, and waits until its crew is back. What it had done stays, the other Tasks go on, and nothing takes it up again. |

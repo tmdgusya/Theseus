@@ -95,7 +95,7 @@ fn every_character_theseus_prints_has_a_font() {
             }
             seen.insert(c);
             let dots = ('\u{2800}'..='\u{28ff}').contains(&c);
-            let korean = ('가'..='힣').contains(&c);
+            let korean = ('가'..='힣').contains(&c) || ('ㄱ'..='ㅣ').contains(&c);
             // a question mark people type, which is never drawn, and a blank that does not break
             let bare = matches!(c, '？' | '\u{a0}');
             let known = SIGNS.contains(c) || LINES.contains(c) || dots || korean || bare;
@@ -275,7 +275,7 @@ fn what_is_missing_arrives_once_and_a_second_run_changes_nothing() {
     let said = install(&s.machine, "a test", &fonts).unwrap();
     assert_eq!(said, "every character Theseus shows has one here already.");
     assert_eq!(s.home(), after);
-    let told = report(&s.machine, "x");
+    let told = report(&s.machine, &TYPED);
     assert!(told.starts_with("Every character"), "{told}");
     assert!(told.contains("by a test"), "{told}");
 }
@@ -445,7 +445,7 @@ fn the_terminal_is_named_and_so_is_the_line_that_sets_its_font() {
             said.contains(&format!("Quit {terminal} and start it again")),
             "{said}"
         );
-        let told = report(&s.machine, "x");
+        let told = report(&s.machine, &TYPED);
         assert!(told.contains(t.choose), "{told}");
     }
     assert!(scratch(&[]).machine.terminal().is_none());
@@ -476,6 +476,33 @@ fn the_pinned_fonts_have_what_they_are_for() {
         for c in chars.chars() {
             assert!(it.has(c), "{} has no {c}", font.name);
         }
+    }
+}
+
+/// The font that is made from the real files, as fontconfig reads it.
+#[test]
+#[ignore = "downloads 9 MB"]
+fn the_pinned_fonts_can_be_made_over() {
+    let bytes = fetch::fetch(&[&D2CODING.file, &D2CODING_BOLD]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cell = sfnt::Cell {
+        width: 0.55,
+        up: 0.804,
+        down: 0.221,
+    };
+    for (old, style) in bytes.iter().zip(["Regular", "Bold"]) {
+        let new = sfnt::made_over(old, &sfnt::Fit::into(cell), "Theseus Korean for X").unwrap();
+        let read = |c| sfnt::Sfnt::open(&new, 0).unwrap().advance(c);
+        assert_eq!((read('한'), read('⚑')), (Some(1.1), Some(0.55)));
+        let path = dir.path().join(style);
+        std::fs::write(&path, &new).unwrap();
+        let out = std::process::Command::new("fc-query")
+            .args(["--format", "%{family}|%{style}|%{spacing}\n"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let told = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(told, format!("Theseus Korean for X|{style}|90\n"));
     }
 }
 

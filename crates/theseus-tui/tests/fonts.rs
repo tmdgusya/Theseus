@@ -209,3 +209,39 @@ fn a_long_reason_is_told_whole_on_a_narrow_screen() {
     let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains(why), "{shown}");
 }
+
+const CHANGE: &str = "1. Make the font “Theseus Korean for X”.\n2. Add the file ~/.config/y:\n     <string>X</string>\n/fonts undo takes it all back.";
+
+#[test]
+fn a_card_in_the_talk_shows_the_whole_change_and_is_picked_like_any_other() {
+    let card = Fonts::Card {
+        text: "This brings Korean letters closer together. Set it?".into(),
+        more: CHANGE.into(),
+        yes: "Set it for me".into(),
+    };
+    for (w, h) in [(40, 24), (80, 24), (120, 40)] {
+        for (keys, picked) in [
+            (&[KeyCode::Left][..], true),
+            (&[KeyCode::Left, KeyCode::Right][..], false),
+        ] {
+            let mut s = open(w, h, Some(card.clone()));
+            let shown = s.shows();
+            assert!(
+                shown.contains(" Set it for me") && shown.contains("Not now"),
+                "{shown}"
+            );
+            assert!(shown.contains("     <string>X</string>"), "{shown}");
+            // Enter alone decides nothing, nor does typing
+            s.press(KeyCode::Enter);
+            s.press(KeyCode::Char('y'));
+            s.press(KeyCode::Esc);
+            assert_eq!(*s.engine.picked.borrow(), [false; 0]);
+            for key in keys {
+                s.press(*key);
+            }
+            s.press(KeyCode::Enter);
+            assert_eq!(*s.engine.picked.borrow(), [picked]);
+            assert!(!s.shows().contains("Set it for me"));
+        }
+    }
+}

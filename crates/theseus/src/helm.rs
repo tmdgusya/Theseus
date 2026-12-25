@@ -129,6 +129,14 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/fonts", "Show whether every character has a font here"),
     ("/fonts install", "Install the fonts that are missing"),
+    (
+        "/fonts set",
+        "Bring Korean letters closer together: shows the change first",
+    ),
+    (
+        "/fonts undo",
+        "Take back what was changed for Korean letters",
+    ),
 ];
 
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
@@ -262,8 +270,8 @@ enum Said<'a> {
     Autonomy(Option<Mode>),
     /// `/improve hull <mode>`; `None`: `/improve`, how Theseus may change itself.
     Improve(Option<HullMode>),
-    /// `/fonts`: what is missing; `true`: `/fonts install`.
-    Fonts(bool),
+    /// `/fonts`, `/fonts install` and the like.
+    Fonts(fonts::Ask),
     Unknown(&'a str),
 }
 
@@ -330,8 +338,10 @@ impl Said<'_> {
                 Ok(mode) => Said::Autonomy(Some(mode)),
                 Err(_) => Said::Unknown(line),
             },
-            ["fonts"] => Said::Fonts(false),
-            ["fonts", "install"] => Said::Fonts(true),
+            ["fonts"] => Said::Fonts(fonts::Ask::Show),
+            ["fonts", "install"] => Said::Fonts(fonts::Ask::Install),
+            ["fonts", "set"] => Said::Fonts(fonts::Ask::Set),
+            ["fonts", "undo"] => Said::Fonts(fonts::Ask::Undo),
             ["improve"] | ["improve", "hull"] => Said::Improve(None),
             ["improve", "hull", mode] => match mode.parse() {
                 Ok(mode) => Said::Improve(Some(mode)),
@@ -1110,6 +1120,9 @@ impl Bridge for Helm {
         if !ready && !self.ctx.setup.db.exists() {
             return Err("nothing has been started here yet; tell me what you want done".into());
         }
+        if let Said::Words(words) | Said::Goal(words) | Said::SetGoal(words) = &said {
+            self.fonts_read(words);
+        }
         match said {
             Said::FirstGoal => Ok(self.ctx.go(Voyage::FirstGoal)),
             Said::Words(words) => self.words(words),
@@ -1156,7 +1169,7 @@ impl Bridge for Helm {
             Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
             Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
             Said::Improve(None) => improve::status(&self.ctx.setup.db),
-            Said::Fonts(install) => self.fonts_said(install),
+            Said::Fonts(ask) => self.fonts_said(ask),
             Said::Answer(petition, answer) => self.answer_petition(petition, answer),
             Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
         }
@@ -1205,6 +1218,9 @@ impl Bridge for Helm {
         if matches!(event, Event::Launched { .. } | Event::Yielded) {
             return Err("that is not for the bridge to say".into());
         }
+        if let Event::Begun { goal } = &event {
+            self.fonts_read(goal);
+        }
         // The questions need no model. The agreement sends a crew, so it waits for one.
         if matches!(event, Event::Agreed { .. }) {
             let (ctx, o) = (&self.ctx, &self.ctx.orders);
@@ -1220,6 +1236,7 @@ impl Bridge for Helm {
     }
 
     fn say_with(&mut self, said: WithPictures) -> Reply {
+        self.fonts_read(&said.words);
         self.heard();
         if self.is_blank() || self.genesis().is_some_and(|g| !g.is_over()) {
             return Err(
@@ -1261,7 +1278,7 @@ impl Bridge for Helm {
 
     fn moot(&self, line: &str) -> Option<String> {
         match Said::parse(line) {
-            Said::Fonts(true) => self.fonts_moot(),
+            Said::Fonts(ask) => self.fonts_moot(ask),
             said => self.ctx.moot(&said),
         }
     }

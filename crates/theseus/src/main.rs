@@ -395,7 +395,15 @@ fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
                 provider: Some(_), ..
             }) => "theseus login",
             Command::Connect(Connect::Logout { .. }) => "theseus logout",
-            Command::Fonts { action: Some(_) } => "theseus fonts install",
+            Command::Fonts {
+                action: Some(fonts::Command::Install),
+            } => "theseus fonts install",
+            Command::Fonts {
+                action: Some(fonts::Command::Set { yes: true }),
+            } => "theseus fonts set",
+            Command::Fonts {
+                action: Some(fonts::Command::Undo),
+            } => "theseus fonts undo",
             Command::Connect(Connect::Model { alias: Some(_), .. }) => "theseus model",
             Command::Connect(
                 Connect::Models { .. } | Connect::Model { .. } | Connect::Login { .. },
@@ -403,7 +411,9 @@ fn sovereigns(command: Option<&Command>) -> Option<&'static str> {
             | Command::Tui(_)
             | Command::Crew { .. }
             | Command::Exec { .. }
-            | Command::Fonts { action: None }
+            | Command::Fonts {
+                action: None | Some(fonts::Command::Set { yes: false }),
+            }
             | Command::Petitions
             | Command::Proposals
             | Command::Why { .. }
