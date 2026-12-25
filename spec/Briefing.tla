@@ -8,7 +8,9 @@
 (*  - every run of started work is told the brief its card showed,         *)
 (*    unchanged: also after a crash, on another model, and when the work   *)
 (*    is tried again (Articles 1 and 3)                                    *)
-(*  - what is told as the sovereign's words is what they said (Article 1)  *)
+(*  - what is told as the sovereign's words is what they said (Article 1), *)
+(*    and the whole sentence of it: "push to main" is no line of a brief   *)
+(*    when they said "Never push to main"                                  *)
 (*  - the parts a crew splits its work into inherit the brief. What the    *)
 (*    crew adds for a part is told as the crew's (Articles 2 and 5)        *)
 (*  - what is said after the offer changes nothing about it: other terms   *)
@@ -17,7 +19,7 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    Words,       \* conditions the sovereign may say
+    Words,       \* sentences the sovereign may say
     Notes,       \* conditions Theseus, or a crew that splits its work, may add
     Tasks,       \* numbered in the order they are made
     MaxRuns,     \* runs of one Task, counting every crash and every failed model
@@ -41,7 +43,12 @@ VARIABLES
 
 vars == <<spoken, state, brief, tries, part, aboard, runs, shown, crashes>>
 
-Briefs == [said : SUBSET Words, added : SUBSET Notes]
+\* What may be quoted of a sentence: all of it, or a part, which may say the opposite
+Lines == [of : Words, whole : BOOLEAN]
+Of(lines) == {q.of : q \in lines}
+Whole(lines) == {[of |-> w, whole |-> TRUE] : w \in Of(lines)}
+
+Briefs == [said : SUBSET Lines, added : SUBSET Notes]
 Unused(t) == state[t] = "none" /\ \A u \in Tasks : u < t => state[u] # "none"
 RunsOf(t) == {r \in runs : r.task = t}
 
@@ -70,11 +77,12 @@ Say(w) ==
     /\ spoken' = spoken \cup {w}
     /\ UNCHANGED <<state, brief, tries, part, aboard, runs, shown, crashes>>
 
-\* Theseus offers work. A quote of what nobody said is refused
+\* Theseus offers work. A quote of what nobody said is refused, and one of a part is written down as
+\* the whole sentence, once
 Offer(t, b) ==
-    /\ Unused(t) /\ b.said \subseteq spoken
+    /\ Unused(t) /\ Of(b.said) \subseteq spoken
     /\ state' = [state EXCEPT ![t] = "offered"]
-    /\ brief' = [brief EXCEPT ![t] = b]
+    /\ brief' = [brief EXCEPT ![t] = [b EXCEPT !.said = Whole(b.said)]]
     /\ UNCHANGED <<spoken, tries, part, aboard, runs, shown, crashes>>
 
 \* The sovereign starts what the card shows, or their standing order does
@@ -147,7 +155,7 @@ TypeOK ==
     /\ state \in [Tasks -> {"none", "offered", "started", "ended"}]
     /\ brief \in [Tasks -> Briefs] /\ shown \in [Tasks -> Briefs]
     /\ tries \in [Tasks -> Tasks \cup {NoTask}] /\ part \in [Tasks -> Tasks \cup {NoTask}]
-    /\ runs \subseteq [task : Tasks, n : 1..MaxRuns, said : SUBSET Words,
+    /\ runs \subseteq [task : Tasks, n : 1..MaxRuns, said : SUBSET Lines,
                        added : SUBSET Notes, planned : SUBSET Notes]
 
 \* Every run was told the brief that the card showed when the work was started: all of it, nothing
@@ -156,13 +164,18 @@ AgreedIsTold ==
     \A r \in runs : r.said = shown[r.task].said /\ r.added = shown[r.task].added
 
 \* Article 1: nothing is told as the sovereign's words that they did not say
-OnlyTheirWords == \A r \in runs : r.said \subseteq spoken
+OnlyTheirWords == \A r \in runs : Of(r.said) \subseteq spoken
+
+\* No card shows, and no run is told, a proper part of a sentence as what they said
+NothingClipped ==
+    /\ \A t \in Tasks : \A q \in brief[t].said : q.whole
+    /\ \A r \in runs : \A q \in r.said : q.whole
 
 \* A part is told what the crew that split it off added, and that it was the crew's
 PlanIsTold ==
     \A r \in runs : part[r.task] # NoTask => brief[r.task].added \subseteq r.planned
 
-Invariants == TypeOK /\ AgreedIsTold /\ OnlyTheirWords /\ PlanIsTold
+Invariants == TypeOK /\ AgreedIsTold /\ OnlyTheirWords /\ NothingClipped /\ PlanIsTold
 
 \* Article 3: what an offer said is never changed
 BriefIsFinal ==

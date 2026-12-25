@@ -821,7 +821,7 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
         Ok(out)
     };
     let (quotes, added) = (list("said")?, list("added")?);
-    let mut said: Vec<Quoted> = Vec::new();
+    let mut said: Vec<quote::Quote> = Vec::new();
     if !quotes.is_empty() {
         if !call.ledger.is_conversation(parent).map_err(ledger_error)? {
             return Err(type_error(
@@ -837,19 +837,28 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
                     "brief.said: the person did not say {words:?} in this talk.{near} Copy their words exactly, one piece each, or put it in brief.added as yours"
                 ))
             })?;
-            if !said.iter().any(|s| s.words == q.words) {
-                said.push(Quoted {
-                    words: q.words,
-                    message: q.message,
-                });
+            // One line for each sentence, whole: a part of it may say the opposite.
+            let within = |a: &quote::Quote, b: &quote::Quote| {
+                a.message == b.message && b.at.0 <= a.at.0 && a.at.1 <= b.at.1
+            };
+            if !said.iter().any(|s| within(&q, s)) {
+                said.retain(|s| !within(s, &q));
+                said.push(q);
             }
         }
     }
+    let said: Vec<Quoted> = said
+        .into_iter()
+        .map(|q| Quoted {
+            words: q.sentence,
+            message: q.message,
+        })
+        .collect();
     let lines = said.iter().map(|q| &q.words).chain(&added);
     let size: usize = lines.map(|l| l.chars().count()).sum();
     if size > MAX_BRIEF {
         return Err(type_error(format!(
-            "the brief is {size} characters long, and at most {MAX_BRIEF} fit: keep the conditions and leave the rest out"
+            "the brief is {size} characters long, and at most {MAX_BRIEF} fit: keep the conditions and leave the rest out. A quote brings the whole sentence it stands in; when that is too long, ask them to say it by itself"
         )));
     }
     Ok(Brief { said, added })

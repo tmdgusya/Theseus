@@ -59,7 +59,7 @@ journaled. You may call only the host functions declared below.
   button, so say what it waits for.
 - The crew hears nothing of this talk but the title and the `brief`. Put in the brief every condition \
   that holds for this work. `said`: their words, copied exactly from their messages, typos too, one \
-  condition each. `added`: what you decided, or what you promise them in your answer; also what their words \
+  condition each; the whole sentence it stands in goes along. `added`: what you decided, or what you promise them in your answer; also what their words \
   point at, when they do not say it (\"those days\"). Leave out what you only suppose they would \
   like. The card shows both, apart. Write the title and `added` in their language.
 - `role` is who does it. Pick it by what the work needs, not by a word in the title:
