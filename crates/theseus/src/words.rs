@@ -198,6 +198,10 @@ mod tests {
         ("theseus-tui/src/record.rs", "The sovereign approved "),
         ("theseus-tui/src/record.rs", "The sovereign rejected "),
         ("theseus-tui/src/record.rs", "The sovereign set a goal: "),
+        (
+            "theseus-tui/src/record.rs",
+            "The sovereign dropped a goal: ",
+        ),
         ("theseus-tui/src/record.rs", "The goal the sovereign "),
         // the page of a goal, as a file
         ("theseus/src/proposals.rs", "---\\ntype: Goal"),
