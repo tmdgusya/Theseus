@@ -81,12 +81,16 @@ const TALL: u16 = 20;
 /// Widest the views get: past it the two panes lie too far apart to read as one.
 const STAGE: u16 = 148;
 
-/// Where the views are drawn: the whole width, or the middle of a wide terminal.
+/// Where the views are drawn: from the column of the box, to the right as far as there is room.
+/// A narrow terminal has no column to spare.
 fn stage(area: Rect) -> Rect {
-    let width = area.width.min(STAGE);
+    if area.width < 60 {
+        return area;
+    }
+    let x = chat::column(area).x;
     Rect {
-        x: area.x + (area.width - width) / 2,
-        width,
+        x,
+        width: (area.x + area.width - x).min(STAGE),
         ..area
     }
 }

@@ -472,7 +472,7 @@ fn deck_puts_what_needs_you_first_as_a_card() {
     // each execution leads with its work; a failure says why, on a line of its own when narrow
     let failed = row_of(&s, "✗ Triage issues");
     let cause = s.lines().nth(failed + 1).unwrap();
-    assert!(cause.starts_with("   empty response"), "{s}");
+    assert!(cause.trim_start().starts_with("empty response"), "{s}");
     assert!(s.contains("☾ outside a run"), "{s}");
     // provenance is folded; Enter opens it
     let right = right_pane(&s);
@@ -546,7 +546,7 @@ fn answering_a_petition_leaves_a_receipt_and_wakes_its_execution() {
     assert!(!s.contains("needs you"), "nothing waits now:\n{s}");
     // the cursor is on the execution it woke, marked as news
     let woke = s.lines().nth(row_of(&s, "█ Triage issues")).unwrap();
-    assert!(woke.starts_with('•'), "{s}");
+    assert!(woke.trim_start().starts_with('•'), "{s}");
     assert!(woke.contains(&h.fx.ids.asking.to_string()), "{s}");
     assert!(
         right_pane(&s).contains(&format!("{} · running", h.fx.ids.asking)),
@@ -691,12 +691,14 @@ fn a_settled_concept_carries_no_mark_and_a_draft_does() {
     let s = h.screen();
     let world = Bundle::load(&h.fx.world).unwrap();
     assert!(
-        s.contains("\n  ▒ Repo hygiene "),
+        s.lines()
+            .any(|l| l.trim_start().starts_with("▒ Repo hygiene ")),
         "the Voyage is a draft:\n{s}"
     );
     let epoch = world_title(&world, "goals/epoch-maintenance.md");
     assert!(
-        s.contains(&format!("\n    {epoch} ")),
+        s.lines()
+            .any(|l| l.trim_start().starts_with(&format!("{epoch} "))),
         "the Epoch is stable:\n{s}"
     );
 }
@@ -2492,4 +2494,27 @@ fn of_a_plan_only_the_step_that_can_start_has_a_button() {
     assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
     assert!(row_of(&s, " Start it ") < row_of(&s, "comes after “Step 1”"));
     assert!(s.contains("comes after “Step 5”"), "{s}");
+}
+
+#[test]
+fn the_views_begin_in_the_column_of_the_box() {
+    for (w, ht) in [(80, 24), (120, 40), (200, 50)] {
+        let mut h = harness(w, ht);
+        for view in [View::Thread, View::Deck, View::Log, View::World] {
+            h.go(view);
+            let s = h.screen();
+            let left = column_of(&s, "━ Talk to Theseus") - 1;
+            let rule = row_of(&s, "────");
+            let body = s.lines().take(row_of(&s, "Talk to Theseus")).skip(rule + 1);
+            let first = body.filter_map(|l| l.chars().position(|c| c != ' ')).min();
+            assert!(
+                first.is_some_and(|x| (left..left + 2).contains(&x)),
+                "{view:?} {w}×{ht}: {first:?}, not {left}\n{s}"
+            );
+        }
+        h.submit("/read charter");
+        let s = h.screen();
+        let left = column_of(&s, "━ Talk to Theseus") - 1;
+        assert_eq!(column_of(&s, "The Theseus Charter"), left, "{s}");
+    }
 }

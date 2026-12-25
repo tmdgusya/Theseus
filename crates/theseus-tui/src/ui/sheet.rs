@@ -164,7 +164,12 @@ impl Tui {
 
     /// The page being read, over the whole view.
     pub(super) fn sheet_view(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let col = chat::column(area);
+        // over the box, whatever room the views have
+        let col = Rect {
+            y: area.y,
+            height: area.height,
+            ..chat::column(buf.area)
+        };
         let w = usize::from(col.width);
         let mark = self.at(s);
         let Some(sheet) = self.sheet() else { return };
@@ -279,7 +284,7 @@ impl Tui {
             let more = rows.len() - from - shown;
             let more = Line::from(span(format!(" ↓ {more} more "), s.dim));
             let mw = more.width() as u16;
-            let x = area.x + area.width.saturating_sub(mw + 1);
+            let x = col.x + col.width.saturating_sub(mw);
             buf.set_line(x, area.y + area.height - 1, &more, mw);
         }
     }
