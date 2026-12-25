@@ -10,6 +10,7 @@ use theseus_canon::{Bundle, Concept, ThreadEnd};
 use theseus_ledger::{Cap, ExecutionId, Measure, Origin, Overrun, Ref, RunId, Seq, Spend, SpendOf};
 
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
+use crate::talk;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
@@ -328,6 +329,10 @@ impl Why<'_> {
                     "",
                     format!("run/{} · {state} · {}", run.id, run.model),
                 );
+                if let Some((id, text)) = talk::message_of(conn, run.id) {
+                    let said = format!("{id} “{}”", reader::short(&text, 80));
+                    self.push(depth, Mark::Field, "answers", said);
+                }
                 let cap = reader::budgets(conn).run;
                 self.spend(depth, SpendOf::Run(RunId(run.id)), cap);
                 if let Some((text, overrun)) = run.stop.as_ref().and_then(budget_stop) {

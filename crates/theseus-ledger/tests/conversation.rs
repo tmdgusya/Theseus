@@ -1,0 +1,416 @@
+//! Model-based test of conversations against `spec/Conversation.tla`.
+//!
+//! A random walk tries every action of the spec, enabled or not, on a real ledger. After every
+//! step the ledger accepted it exactly when the spec enables it, and what the ledger holds is the
+//! spec's state. `Crash` closes the ledger and opens it again.
+//!
+//! `MODEL_STEPS` (default 1500) and `MODEL_SEED` override the walk.
+
+use std::path::Path;
+
+use serde_json::json;
+use theseus_ledger::*;
+
+const TASKS: usize = 3;
+const STEPS_PER_EPISODE: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    None,
+    Open,
+    Settled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    None,
+    Offered,
+    Started,
+    Sailing,
+    Ended,
+}
+
+/// Conversation.tla's variables that live in the ledger. `log` holds (kind, task).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Spec {
+    log: Vec<(TalkKind, usize)>,
+    reply: Vec<Reply>,
+    offer: [Offer; TASKS],
+}
+
+impl Spec {
+    fn waiting(&self) -> Option<usize> {
+        self.reply.iter().position(|r| *r == Reply::None)
+    }
+    fn open(&self) -> Option<usize> {
+        self.reply.iter().position(|r| *r == Reply::Open)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Say,
+    ReplyStart(usize),
+    Propose(usize),
+    ReplyEnd,
+    Start(usize),
+    NotYet(usize),
+    Sail(usize),
+    End(usize),
+    /// What a dispatcher would do to an offer: no action of the spec.
+    Dispatch(usize),
+    Crash,
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+fn run(task: TaskId) -> NewRun {
+    NewRun {
+        task,
+        origin: Origin::Waking,
+        role: "theseus".into(),
+        model: "deep".into(),
+        plank_set: PlankSet::default(),
+        world: None,
+    }
+}
+
+/// A real ledger, driven by the walk.
+struct Ship {
+    path: std::path::PathBuf,
+    l: Ledger,
+    talk: TaskId,
+    messages: Vec<MessageId>,
+    replies: Vec<RunId>,
+    tasks: [Option<TaskId>; TASKS],
+    runs: [Option<RunId>; TASKS],
+}
+
+impl Ship {
+    fn new(path: &Path) -> Ship {
+        let l = Ledger::open(path).unwrap();
+        let talk = l.open_conversation("Conversation", "world.md").unwrap();
+        assert_eq!(l.conversation().unwrap(), Some(talk));
+        assert!(l.is_conversation(talk).unwrap());
+        Ship {
+            path: path.to_owned(),
+            l,
+            talk,
+            messages: Vec::new(),
+            replies: Vec::new(),
+            tasks: [None; TASKS],
+            runs: [None; TASKS],
+        }
+    }
+
+    fn end(&self, run: RunId) -> Result<()> {
+        let stop = (EntryKind::End, json!({ "reason": "stop" }));
+        self.l.append_session(run, &[stop])
+    }
+
+    /// Performs `op`; whether the ledger took it.
+    fn perform(&mut self, op: Op) -> bool {
+        let l = &self.l;
+        match op {
+            Op::Say => {
+                let n = self.messages.len();
+                let said = l.say(self.talk, &format!("message {n}"), None).unwrap();
+                self.messages.push(said);
+                true
+            }
+            Op::ReplyStart(i) => {
+                let Some(m) = self.messages.get(i) else {
+                    return false;
+                };
+                match l.create_reply(*m, &run(self.talk), &Attempt::default()) {
+                    Ok(r) => {
+                        assert_eq!(l.message_of(r).unwrap().unwrap().id, *m);
+                        self.replies.push(r);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+            Op::Propose(t) => {
+                let Some(r) = self.replies.last() else {
+                    return false;
+                };
+                if l.run(*r).unwrap().status != RunStatus::Running || self.tasks[t].is_some() {
+                    return false;
+                }
+                let new = NewTask {
+                    title: format!("offer {t}"),
+                    serves: "world.md".into(),
+                    status: TaskStatus::Proposed,
+                    parent: Some(self.talk),
+                    created_by: None,
+                };
+                self.tasks[t] = Some(l.create_task(&new).unwrap());
+                true
+            }
+            Op::ReplyEnd => self.replies.last().is_some_and(|r| self.end(*r).is_ok()),
+            Op::Start(t) | Op::NotYet(t) => self.tasks[t]
+                .is_some_and(|task| l.decide_offer(task, matches!(op, Op::Start(_))).is_ok()),
+            Op::Sail(t) => {
+                let Some(task) = self.tasks[t] else {
+                    return false;
+                };
+                // one crew per Task is the crew's rule, not the ledger's
+                if self.runs[t].is_some() {
+                    return false;
+                }
+                self.runs[t] = l.create_run(&run(task)).ok();
+                self.runs[t].is_some()
+            }
+            Op::End(t) => {
+                let (Some(task), Some(r)) = (self.tasks[t], self.runs[t]) else {
+                    return self.tasks[t]
+                        .is_some_and(|task| l.set_task_status(task, TaskStatus::Done).is_ok());
+                };
+                self.end(r).is_ok() && l.set_task_status(task, TaskStatus::Done).is_ok()
+            }
+            Op::Dispatch(t) => {
+                let Some(task) = self.tasks[t] else {
+                    return false;
+                };
+                if l.task(task).unwrap().status != TaskStatus::Proposed {
+                    return false;
+                }
+                l.record_dispatch(&NewDispatch {
+                    task,
+                    autonomy: Autonomy::L2,
+                    role: "crew".into(),
+                    rule: "default".into(),
+                    decision: DispatchDecision::Dispatched,
+                    reason: "it tried".into(),
+                    gate: None,
+                })
+                .is_ok()
+            }
+            Op::Crash => {
+                self.l = Ledger::open(&self.path).unwrap();
+                true
+            }
+        }
+    }
+
+    fn state(&self) -> Spec {
+        let log = self.l.talk(self.talk).unwrap();
+        let of = |t: TaskId| self.tasks.iter().position(|x| *x == Some(t)).unwrap() + 1;
+        Spec {
+            reply: log
+                .iter()
+                .filter(|e| e.kind == TalkKind::Said)
+                .map(|e| match e.reply {
+                    None => Reply::None,
+                    Some(r) if self.l.run(r).unwrap().status == RunStatus::Running => Reply::Open,
+                    Some(_) => Reply::Settled,
+                })
+                .collect(),
+            log: log
+                .iter()
+                .map(|e| (e.kind, e.offer.map_or(0, of)))
+                .collect(),
+            offer: std::array::from_fn(|t| match self.tasks[t] {
+                None => Offer::None,
+                Some(task) => match self.l.task(task).unwrap().status {
+                    TaskStatus::Proposed => Offer::Offered,
+                    TaskStatus::Active if self.runs[t].is_none() => {
+                        assert!(self.l.started_idle().unwrap().contains(&task));
+                        Offer::Started
+                    }
+                    TaskStatus::Active => Offer::Sailing,
+                    _ => Offer::Ended,
+                },
+            }),
+        }
+    }
+}
+
+/// The spec's step for `op`, or `None` where it is not enabled.
+fn step(s: &Spec, op: Op) -> Option<Spec> {
+    let mut n = s.clone();
+    match op {
+        Op::Say => {
+            n.log.push((TalkKind::Said, 0));
+            n.reply.push(Reply::None);
+        }
+        Op::ReplyStart(i) => {
+            if s.open().is_some() || s.waiting() != Some(i) {
+                return None;
+            }
+            n.reply[i] = Reply::Open;
+        }
+        Op::Propose(t) => {
+            if s.open().is_none() || s.offer[t] != Offer::None {
+                return None;
+            }
+            n.offer[t] = Offer::Offered;
+        }
+        Op::ReplyEnd => n.reply[s.open()?] = Reply::Settled,
+        Op::Start(t) | Op::NotYet(t) => {
+            if s.offer[t] != Offer::Offered {
+                return None;
+            }
+            let kind = if matches!(op, Op::Start(_)) {
+                n.offer[t] = Offer::Started;
+                TalkKind::Started
+            } else {
+                TalkKind::NotYet
+            };
+            n.log.push((kind, t + 1));
+        }
+        Op::Sail(t) => {
+            if s.offer[t] != Offer::Started {
+                return None;
+            }
+            n.offer[t] = Offer::Sailing;
+        }
+        Op::End(t) => {
+            if s.offer[t] != Offer::Sailing {
+                return None;
+            }
+            n.offer[t] = Offer::Ended;
+            n.log.push((TalkKind::Ended, t + 1));
+        }
+        Op::Dispatch(_) => return None,
+        Op::Crash => {}
+    }
+    Some(n)
+}
+
+fn env(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |v| v.parse().unwrap())
+}
+
+#[test]
+fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
+    let mut rng = Rng(env("MODEL_SEED", 0x7e5e_0d1a_1035).max(1));
+    let steps = env("MODEL_STEPS", 1500) as usize;
+    let (mut taken, mut refused) = (0, 0);
+    for episode in 0..steps.div_ceil(STEPS_PER_EPISODE) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ship = Ship::new(&dir.path().join("ledger.db"));
+        let mut spec = Spec {
+            log: Vec::new(),
+            reply: Vec::new(),
+            offer: [Offer::None; TASKS],
+        };
+        for n in 0..STEPS_PER_EPISODE {
+            let t = rng.below(TASKS);
+            let i = rng.below(spec.reply.len() + 1);
+            let op = match rng.below(12) {
+                0 => Op::Say,
+                // half the time the one the spec takes, or replies would hardly ever start
+                1 => Op::ReplyStart(i),
+                2 => Op::ReplyStart(spec.waiting().unwrap_or(i)),
+                3 => Op::Propose(t),
+                4 => Op::ReplyEnd,
+                5 => Op::Start(t),
+                6 => Op::NotYet(t),
+                7 | 8 => Op::Sail(t),
+                9 => Op::End(t),
+                10 => Op::Dispatch(t),
+                _ => Op::Crash,
+            };
+            let next = step(&spec, op);
+            // An End the spec refuses for a started Task no crew took up: the ledger leaves a
+            // status to whoever settles, so only the spec's own order is walked there.
+            if matches!(op, Op::End(_)) && next.is_none() && spec.offer[t] == Offer::Started {
+                continue;
+            }
+            let took = ship.perform(op);
+            assert_eq!(
+                took,
+                next.is_some(),
+                "episode {episode} step {n}: {op:?} at {spec:?}"
+            );
+            if let Some(next) = next {
+                spec = next;
+                taken += 1;
+            } else {
+                refused += 1;
+            }
+            assert_eq!(
+                ship.state(),
+                spec,
+                "episode {episode} step {n}: after {op:?}"
+            );
+        }
+    }
+    assert!(
+        taken > steps / 4 && refused > steps / 4,
+        "{taken} {refused}"
+    );
+}
+
+#[test]
+fn a_conversation_is_append_only_and_keeps_what_a_message_was_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let ship = Ship::new(&path);
+    let l = &ship.l;
+    let asking = l
+        .create_execution(&NewExecution {
+            run_id: None,
+            code: "1".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "crew".into(),
+            model: None,
+        })
+        .unwrap();
+    let key = CallKey {
+        name: "petition.ask".into(),
+        args_hash: "h".into(),
+    };
+    let petition = l
+        .park(asking, 1, "Sort them?", Some((&key, Grade::Park)))
+        .unwrap();
+    let said = l.say(ship.talk, "Why now?", Some(petition)).unwrap();
+    assert_eq!(said.to_string(), "talk/1");
+    assert_eq!(l.talk(ship.talk).unwrap()[0].about, Some(petition));
+    // talking it over leaves it open
+    assert_eq!(l.open_petitions().unwrap().len(), 1);
+    assert!(l.say(ship.talk, "", None).is_err(), "nothing was said");
+    assert!(l.say(TaskId(99), "hello", None).is_err(), "no conversation");
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        "UPDATE talk SET text = 'other'",
+        "DELETE FROM talk",
+        "DELETE FROM conversations",
+        "UPDATE conversations SET task_id = 7",
+    ] {
+        assert!(conn.execute_batch(sql).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn a_retry_answers_the_message_its_first_run_took_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let ship = Ship::new(&dir.path().join("ledger.db"));
+    let l = &ship.l;
+    let said = l.say(ship.talk, "hello", None).unwrap();
+    let first = l
+        .create_reply(said, &run(ship.talk), &Attempt::default())
+        .unwrap();
+    ship.end(first).unwrap();
+    let retry = Attempt {
+        chain: Vec::new(),
+        retry_of: Some(first),
+    };
+    let second = l.create_run_with(&run(ship.talk), &retry).unwrap();
+    assert_eq!(l.message_of(second).unwrap().unwrap().id, said);
+    assert_eq!(l.last_attempt(first).unwrap(), second);
+    assert_eq!(l.waiting_message(ship.talk).unwrap(), None);
+}

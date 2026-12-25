@@ -167,7 +167,7 @@ impl Tui {
         let Some(f) = self.first_goal_open() else {
             return Vec::new();
         };
-        let choices = self.choices();
+        let choices = self.goal_choices();
         if choices.is_empty() {
             return Vec::new();
         }

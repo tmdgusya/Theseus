@@ -548,3 +548,28 @@ pub struct Remaining {
     /// USD.
     pub cost: Option<f64>,
 }
+
+// ── conversations ───────────────────────────────────────────────────────────────
+
+id_type!(MessageId, "talk");
+
+// What a line of a conversation's log is. `Said`: the sovereign's words. The others are about a
+// Task Theseus offered: the sovereign started it, or not yet; its work ended.
+string_enum!(TalkKind { Said = "said", Started = "started", NotYet = "not_yet", Ended = "ended" });
+
+/// One line of a conversation's log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Talk {
+    pub id: MessageId,
+    pub conversation: TaskId,
+    pub kind: TalkKind,
+    /// `Said`: the words. `Ended`: the Task's status then.
+    pub text: Option<String>,
+    /// `Said`: the petition talked over.
+    pub about: Option<PetitionId>,
+    /// The Task the other kinds are about.
+    pub offer: Option<TaskId>,
+    pub at: String,
+    /// `Said`: the first run that took it up.
+    pub reply: Option<RunId>,
+}

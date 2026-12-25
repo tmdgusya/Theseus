@@ -14,6 +14,8 @@ use theseus_ledger::{
     Status, TaskId, TaskStatus, Tokens,
 };
 
+use crate::talk::{self, Conversation};
+
 /// What a logbook entry cites. The ledger writes [`Ref`]s; anything else is shown as written and
 /// leads nowhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +201,8 @@ pub struct Snapshot {
     pub tasks: Vec<Task>,
     /// The Task each execution of a run served, by execution.
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
+    /// The conversation opened last.
+    pub talk: Conversation,
     /// `None`: the ledger predates metering.
     pub today: Option<Today>,
 }
@@ -295,7 +299,7 @@ impl Reader {
     }
 }
 
-fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+pub(crate) fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
         [name],
@@ -352,11 +356,12 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
             dream: sum(&tx, SpendOf::Day(None), " AND origin = 'dream'")?,
         });
     }
+    snap.talk = talk::read(&tx)?;
     tx.finish()?;
     Ok(snap)
 }
 
-fn collect<T, P: rusqlite::Params>(
+pub(crate) fn collect<T, P: rusqlite::Params>(
     conn: &Connection,
     sql: &str,
     params: P,
@@ -366,13 +371,13 @@ fn collect<T, P: rusqlite::Params>(
     stmt.query_map(params, f)?.collect()
 }
 
-fn parse<T: std::str::FromStr<Err = String>>(i: usize, s: &str) -> rusqlite::Result<T> {
+pub(crate) fn parse<T: std::str::FromStr<Err = String>>(i: usize, s: &str) -> rusqlite::Result<T> {
     s.parse().map_err(|e: String| {
         rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, e.into())
     })
 }
 
-fn json(i: usize, s: Option<String>) -> rusqlite::Result<Option<Value>> {
+pub(crate) fn json(i: usize, s: Option<String>) -> rusqlite::Result<Option<Value>> {
     s.map(|s| {
         serde_json::from_str(&s).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))

@@ -55,7 +55,8 @@ fn the_builtin_crew_has_every_role_with_least_privilege_grants() {
             "logician",
             "navigator",
             "scout",
-            "shipwright"
+            "shipwright",
+            "theseus"
         ]
     );
     let grant = |role: &str| crew.role(role).unwrap().grant.functions();
@@ -206,4 +207,19 @@ fn a_parent_is_done_only_when_it_and_all_its_children_are() {
     assert_eq!(rollup(Failed, &[Failed]), Failed);
     assert_eq!(rollup(Partial, &[Done]), Partial);
     assert_eq!(rollup(Blocked, &[]), Blocked);
+}
+
+#[test]
+fn a_conversation_is_never_granted_work() {
+    let voice = Crew::builtin().role("theseus").unwrap().grant.functions();
+    for work in ["sh", "fs.write", "fs.edit", "petition.ask"] {
+        assert!(!voice.contains(&work), "{work}");
+    }
+    assert!(voice.contains(&"thread.propose"));
+    for grant in ["all", "[fs.read, sh]"] {
+        let doc = format!("---\ntype: Crew Role\ntheseus:\n  role:\n    grant: {grant}\n---\n");
+        let (_dir, bundle) = world(&[("crew/theseus.md", &doc)]);
+        let e = Crew::load(Some(&bundle)).unwrap_err().0;
+        assert!(e.contains("a conversation does no work"), "{e}");
+    }
 }

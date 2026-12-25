@@ -5,6 +5,7 @@
 - [harness-engine.md](harness-engine.md) — The foundation: provider-agnostic LLM layer, agent loop, code mode loop, host API that goes through the journal (Rust)
 - [knowledge-store.md](knowledge-store.md) — The three-layer Canon / Ledger / Index store and engine choices
 - [cultivation-loop.md](cultivation-loop.md) — Genesis (creating the world) and the cultivation loop (ongoing operation)
+- [conversation.md](conversation.md) — How the user talks with Theseus, and how talk becomes work
 - [crew-swarm.md](crew-swarm.md) — Crew roles, command structure, write permissions
 - [tui.md](tui.md) — User interface
 - [dreaming.md](dreaming.md) — Dreaming: the rhythm of the night. Replay · Abstract · Rehearse · Anticipate · Report

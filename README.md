@@ -66,7 +66,9 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 
 | Command | What it does |
 |---|---|
-| `theseus tui` | Opens the bridge: a conversation with Theseus, and the World, Thread, Deck and Log views (`Tab`). A bare `theseus` on a terminal does the same. Just type: a plain line sets a goal for the crew, and `/` lists the commands. `/dispatch` and `/log seal [YYYY-MM-DD]` work as on the command line, and `/why <ref>` opens the record in its view. |
+| `theseus tui` | Opens the bridge: a conversation with Theseus, and the World, Thread, Deck and Log views (`Tab`). A bare `theseus` on a terminal does the same. Just type: Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it". It needs a model for the `theseus` role. `/task <goal>` sets a goal without talking first, and `/` lists the commands. `/dispatch` and `/log seal [YYYY-MM-DD]` work as on the command line, and `/why <ref>` opens the record in its view. |
+| `theseus say <message>` | One message of the same conversation from the command line, and its answer. `--new` begins a new conversation, `--model` picks the model. |
+| `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |
 | `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
 | `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy L0\|L1\|L2` (default L1). |
 | `theseus crew [role]` | Lists the roles: what each may call, its models, its turn budget, and where it is defined. |
@@ -103,7 +105,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-spec/check.sh                 # TLC on all 13 models
+spec/check.sh                 # TLC on all 14 models
 spec/trace-check.sh           # the real binary against Journal.tla
 spec/logbook-trace-check.sh   # the real binary against Logbook.tla
 spec/loop-trace-check.sh      # the real binary against AgentLoop.tla
@@ -113,7 +115,7 @@ scripts/validate-world.py     # the OKF bundle under world/
 
 The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or get one with `TLA2TOOLS="$(scripts/fetch-tla.sh)"`.
 
-- `spec/check.sh` model-checks the 9 protocol specs and the 4 `*Trace.tla` modules with their sample traces.
+- `spec/check.sh` model-checks the 10 protocol specs and the 4 `*Trace.tla` modules with their sample traces.
 - The four trace checks run the real `theseus` binary through scenarios with a crash injected at every event, export what happened as traces, and have TLC replay each trace with the spec's own actions. Every check also keeps a list of known gaps that TLC must keep rejecting. All four lists are empty now. The logbook, loop and dispatch checks each found real bugs, and those bugs are fixed. See [`spec/README.md`](spec/README.md) for what each one catches.
 - Model-based tests tie the Genesis and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 3,509 `Genesis.tla` states. A BFS of the dream scheduler reaches exactly TLC's 1,078 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
 - CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
@@ -141,7 +143,7 @@ The design documents live in [`world/`](world/index.md). The directory is an **O
 |---|---|
 | Philosophy | [Ship of Theseus](world/philosophy/ship-of-theseus.md) · [Ariadne's Thread](world/philosophy/ariadnes-thread.md) · [Daedalus' Blueprint](world/philosophy/daedalus-blueprint.md) · [Charter](world/philosophy/charter.md) |
 | Ontology | [Meta-model](world/ontology/meta-model.md) · [Relation vocabulary](world/ontology/relations.md) · [World bundle structure](world/ontology/world-bundle.md) |
-| Architecture | [**Top-level architecture**](world/architecture/overview.md) ([visualization](docs/architecture.html), [engine](docs/engine.html), [Dreaming](docs/dreaming.html), [Logbook](docs/logbook.html)) · [Knowledge store](world/architecture/knowledge-store.md) · [Cultivation loop](world/architecture/cultivation-loop.md) · [Crew Swarm](world/architecture/crew-swarm.md) · [TUI](world/architecture/tui.md) ([identity](docs/tui.html), [chat mock-up](docs/tui-chat.html)) · [Self-improvement](world/architecture/self-improvement.md) · [Dreaming](world/architecture/dreaming.md) · [Fantasy tasks and lineage](world/architecture/fantasy-tasks.md) · [Logbook](world/architecture/logbook.md) |
+| Architecture | [**Top-level architecture**](world/architecture/overview.md) ([visualization](docs/architecture.html), [engine](docs/engine.html), [Dreaming](docs/dreaming.html), [Logbook](docs/logbook.html)) · [Knowledge store](world/architecture/knowledge-store.md) · [Cultivation loop](world/architecture/cultivation-loop.md) · [Crew Swarm](world/architecture/crew-swarm.md) · [Conversation](world/architecture/conversation.md) · [TUI](world/architecture/tui.md) ([identity](docs/tui.html), [chat mock-up](docs/tui-chat.html)) · [Self-improvement](world/architecture/self-improvement.md) · [Dreaming](world/architecture/dreaming.md) · [Fantasy tasks and lineage](world/architecture/fantasy-tasks.md) · [Logbook](world/architecture/logbook.md) |
 | Foundation | [Formal foundation (TLA+)](world/architecture/formal-foundation.md) · [`spec/`](spec/README.md) · [Harness Engine](world/architecture/harness-engine.md) · [Decision: Rust + provider-agnostic](world/decisions/2026-12-19-rust-provider-agnostic-harness.md) |
 | Open questions | [open-questions](world/open-questions.md) |
 

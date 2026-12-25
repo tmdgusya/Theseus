@@ -13,8 +13,11 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
-use theseus_ledger::{Budgets, Cap, EntryId, Ledger, NewLogEntry, PetitionId, Ref};
-use theseus_tui::{Bridge, ColorMode, Reply, Tui, TuiOptions, View};
+use theseus_ledger::{
+    Attempt, Budgets, Cap, EntryId, EntryKind, Ledger, MessageId, NewExecution, NewLogEntry,
+    NewRun, NewTask, Origin, PetitionId, PlankSet, Ref, RunId, TaskId, TaskStatus,
+};
+use theseus_tui::{Bridge, ColorMode, Reply, Speaking, Tui, TuiOptions, View};
 use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +25,9 @@ enum Sent {
     Submit(String),
     Answer(PetitionId, String),
     Correct(EntryId, String),
+    Discuss(PetitionId, String),
+    Decide(TaskId, bool),
+    Hush,
 }
 
 /// What the bridge was sent, what it has to say on the next poll, how many voyages it has at
@@ -34,6 +40,7 @@ struct Recorder {
     ledger: Rc<RefCell<Option<PathBuf>>>,
     /// When set, a plain line begins a first goal, kept in this ledger.
     first: Rc<RefCell<Option<PathBuf>>>,
+    speaking: Rc<RefCell<Option<Speaking>>>,
 }
 
 impl Bridge for Recorder {
@@ -63,6 +70,26 @@ impl Bridge for Recorder {
     }
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         &[("/dispatch", "Send crews to the tasks that are ready")]
+    }
+    fn discuss(&mut self, petition: PetitionId, text: &str) -> Reply {
+        let sent = Sent::Discuss(petition, text.to_owned());
+        self.sent.borrow_mut().push(sent);
+        Ok(String::new())
+    }
+    fn decide(&mut self, offer: TaskId, start: bool) -> Reply {
+        self.sent.borrow_mut().push(Sent::Decide(offer, start));
+        if let Some(path) = self.ledger.borrow().as_ref() {
+            let l = Ledger::open(path).map_err(|e| e.to_string())?;
+            l.decide_offer(offer, start).map_err(|e| e.to_string())?;
+        }
+        Ok(String::new())
+    }
+    fn speaking(&self) -> Option<Speaking> {
+        self.speaking.borrow().clone()
+    }
+    fn hush(&mut self) -> bool {
+        self.sent.borrow_mut().push(Sent::Hush);
+        true
     }
     fn news(&mut self) -> Vec<Reply> {
         std::mem::take(&mut self.news.borrow_mut())
@@ -1316,4 +1343,221 @@ fn a_first_goal_fits_small_terminals_and_goes_on_after_a_restart() {
         s.contains("small salons") && s.contains("Looks right, start"),
         "{s}"
     );
+}
+
+// ── the conversation ────────────────────────────────────────────────────────────
+
+/// A conversation written through the ledger's own API, as the engine writes it.
+struct Talk {
+    l: Ledger,
+    id: TaskId,
+}
+
+impl Talk {
+    fn new(h: &Harness) -> Talk {
+        *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+        let l = Ledger::open(&h.fx.ledger).unwrap();
+        let id = l.open_conversation("Talk", "world.md").unwrap();
+        Talk { l, id }
+    }
+
+    fn say(&self, text: &str) -> MessageId {
+        self.l.say(self.id, text, None).unwrap()
+    }
+
+    fn run(&self, task: TaskId) -> NewRun {
+        NewRun {
+            task,
+            origin: Origin::Waking,
+            role: "theseus".into(),
+            model: "deep".into(),
+            plank_set: PlankSet::default(),
+            world: None,
+        }
+    }
+
+    fn begin(&self, message: MessageId) -> RunId {
+        let run = self.run(self.id);
+        self.l
+            .create_reply(message, &run, &Attempt::default())
+            .unwrap()
+    }
+
+    fn turn(&self, run: RunId, text: &str) {
+        let body = serde_json::json!({
+            "role": "assistant", "content": [{ "type": "text", "text": text }]
+        });
+        self.l
+            .append_session(run, &[(EntryKind::Message, body)])
+            .unwrap();
+    }
+
+    fn end(&self, run: RunId, stop: serde_json::Value) {
+        self.l
+            .append_session(run, &[(EntryKind::End, stop)])
+            .unwrap();
+    }
+
+    fn answer(&self, message: MessageId, text: &str) -> RunId {
+        let run = self.begin(message);
+        self.turn(run, text);
+        run
+    }
+
+    fn offer(&self, run: RunId, call: &str, title: &str) -> TaskId {
+        let code = NewExecution {
+            run_id: None,
+            code: "1".into(),
+            origin: Origin::Waking,
+            plank_set: PlankSet::default(),
+            role: "theseus".into(),
+            model: None,
+        };
+        let e = self.l.create_call_execution(run, call, &code).unwrap();
+        self.l
+            .create_task(&NewTask {
+                title: title.into(),
+                serves: "goals/voyage-hygiene.md".into(),
+                status: TaskStatus::Proposed,
+                parent: Some(self.id),
+                created_by: Some((e, 1)),
+            })
+            .unwrap()
+    }
+}
+
+#[test]
+fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("What needs work?"), "The issues pile up.");
+    let task = talk.offer(run, "c1", "Every open issue has a label");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("●  What needs work?"), "{s}");
+    assert!(s.contains("│  The issues pile up."), "{s}");
+    assert!(s.contains("◇  Every open issue has a label"), "{s}");
+    assert!(s.contains(&format!("{task} · serves Repo hygiene")), "{s}");
+    // a stray Enter starts nothing
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty());
+    // not yet: written down, and it can still be started
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("you said not yet"), "{s}");
+    assert!(!s.contains("Not yet"), "said once is enough:\n{s}");
+    h.press(KeyCode::Right);
+    assert!(h.screen().contains("Enter do it"));
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent.sent.borrow().as_slice(),
+        [Sent::Decide(task, false), Sent::Decide(task, true)]
+    );
+    let s = h.screen();
+    assert!(s.contains("at work · 0 steps"), "{s}");
+    assert!(!s.contains("Start it"), "{s}");
+
+    let crew = talk.l.create_run(&talk.run(task)).unwrap();
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": { "status": "done", "summary": "12 labelled" } } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
+    h.go(View::Log);
+    h.tui.refresh();
+    assert!(h.screen().contains(" Chat • "), "the result is news");
+    h.keys("/why exec/");
+    let offered = talk.l.task(task).unwrap().created_by.unwrap().0;
+    h.keys(&offered.0.to_string());
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("What needs work?"),
+        "the chain names the message:\n{s}"
+    );
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(s.contains("░  Every open issue has a label · done"), "{s}");
+    assert!(s.contains("│  12 labelled"), "{s}");
+}
+
+#[test]
+fn an_answer_is_seen_as_it_is_given_and_esc_stops_it() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let first = talk.say("hello");
+    talk.say("and another thing");
+    let speak = |h: &mut Harness, text: &str, looking| {
+        let text = text.to_owned();
+        *h.sent.speaking.borrow_mut() = Some(Speaking { text, looking });
+        h.tui.refresh_if_due();
+    };
+    speak(&mut h, "", false);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("thinking") && s.contains("waits its turn"),
+        "{s}"
+    );
+    let run = talk.begin(first);
+    speak(&mut h, "Hello th", false);
+    let s = h.screen();
+    assert!(s.contains("│  Hello th") && s.contains("answering"), "{s}");
+    speak(&mut h, "Hello th", true);
+    assert!(h.screen().contains("looking it up"));
+    h.press(KeyCode::Esc);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Hush]);
+    // what is over is read from the ledger at once, and says that it was stopped
+    talk.end(run, serde_json::json!({ "reason": "aborted" }));
+    *h.sent.speaking.borrow_mut() = None;
+    h.tui.refresh_if_due();
+    let s = h.screen();
+    assert!(s.contains("✗  No answer: stopped"), "{s}");
+    assert!(!s.contains("answering"), "{s}");
+}
+
+#[test]
+fn talking_a_petition_over_does_not_answer_it() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("hello"), "Hello.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    assert!(h.screen().contains(" Talk it over "));
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let open = h.fx.ids.open;
+    assert!(h.screen().contains(&format!(" Talk {open} over ")));
+    h.keys("Why now?");
+    h.press(KeyCode::Enter);
+    let said = Sent::Discuss(open, "Why now?".into());
+    assert_eq!(h.sent.sent.borrow().as_slice(), std::slice::from_ref(&said));
+    assert!(
+        h.screen().contains("Talk to Theseus"),
+        "the box talks again"
+    );
+    // and from the Deck, where it is one of the answers
+    h.go(View::Deck);
+    h.answer(4);
+    h.keys("Why now?");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [said.clone(), said]);
+    assert_eq!(h.tui.view(), View::Chat);
+    assert_eq!(talk.l.open_petitions().unwrap().len(), 1);
+}
+
+#[test]
+fn a_new_conversation_opens_on_the_first_screen() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    talk.say("hello");
+    h.tui.refresh();
+    assert!(!h.screen().contains("What shall we work on"));
+    Talk::new(&h);
+    h.tui.refresh();
+    assert!(h.screen().contains("What shall we work on"));
 }

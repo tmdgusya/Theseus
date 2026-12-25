@@ -145,8 +145,9 @@ impl Show {
 /// The first goal as this TUI shows it.
 pub(crate) struct FirstGoal {
     pub g: Genesis,
-    /// How much of the conversation came before it.
+    /// What was said beside the conversation before it, and the conversation's last line then.
     pub since: usize,
+    pub after: i64,
     pub globe: Option<Show>,
     /// The next question waits for the globe until then.
     held: Option<Instant>,
@@ -190,17 +191,14 @@ impl Tui {
             if g.is_over() {
                 return;
             }
-            // the goal just typed opens the first goal's own part of the conversation
-            let t = &mut self.console.transcript;
-            let typed = t.last().is_some_and(|(who, _)| *who == Speaker::You);
-            if typed {
-                t.pop();
-            }
+            // one that appears while the bridge is open was just stated: it gets the whole show
+            let typed = self.opened;
             let born = self.cast_off.map_or(now, |at| at + CAST_OFF);
             let mut show = Show::new(born, if typed { 1.0 } else { 0.0 });
             show.lit = (0.0, brightness(&g), now);
             self.first_goal = Some(FirstGoal {
-                since: self.console.transcript.len(),
+                since: self.console.asides.len(),
+                after: self.snap.talk.last(),
                 globe: Some(show),
                 held: (typed && self.motion).then(|| born + GATHER),
                 pick: None,
@@ -266,7 +264,7 @@ impl Tui {
     }
 
     /// What can be picked now.
-    pub(crate) fn choices(&self) -> Vec<&'static str> {
+    pub(crate) fn goal_choices(&self) -> Vec<&'static str> {
         let Some(f) = self.first_goal_open() else {
             return Vec::new();
         };
@@ -293,7 +291,7 @@ impl Tui {
 
     /// A key the first goal takes while nothing is typed. `false`: it is the conversation's.
     pub(crate) fn first_goal_key(&mut self, k: KeyEvent) -> bool {
-        let choices = self.choices();
+        let choices = self.goal_choices();
         let Some(f) = &mut self.first_goal else {
             return false;
         };
@@ -313,7 +311,7 @@ impl Tui {
                 f.changing = false;
             }
             KeyCode::Enter => match f.pick {
-                Some(i) => self.choose(choices[i.min(last)]),
+                Some(i) => self.choose_goal(choices[i.min(last)]),
                 None => self.notice = Some(("pick with ↑ ↓ first".into(), false)),
             },
             _ => return false,
@@ -329,7 +327,7 @@ impl Tui {
         self.watch_first_goal();
     }
 
-    fn choose(&mut self, choice: &'static str) {
+    fn choose_goal(&mut self, choice: &'static str) {
         let Some(f) = &mut self.first_goal else {
             return;
         };
@@ -411,7 +409,7 @@ impl Tui {
             _ => "I am writing down what we agreed on. Tell me again in a moment.".into(),
         };
         self.clear_box();
-        self.console.transcript.push((Speaker::You, text.into()));
+        self.aside(Speaker::You, text.into());
         self.hear(Ok(reply));
         self.chat.top = None;
         true
