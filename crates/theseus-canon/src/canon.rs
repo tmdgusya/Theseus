@@ -2,6 +2,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use std::{fmt, fs, io};
 
 use chrono::NaiveDate;
@@ -29,6 +30,40 @@ pub enum Change {
 }
 
 impl Change {
+    /// The change a record names field by field: `op` (`create`, `update` or `deprecate`), `id`,
+    /// and `text` or `supersededBy`.
+    pub fn from_fields<'a>(field: impl Fn(&str) -> Option<&'a str>) -> Result<Self, String> {
+        let text =
+            |name: &str| field(name).ok_or_else(|| format!("change.{name} must be a string"));
+        let id =
+            |name: &str| ConceptId::new(text(name)?).map_err(|e| format!("change.{name}: {e}"));
+        match text("op")? {
+            "create" => Ok(Self::Create {
+                id: id("id")?,
+                text: text("text")?.to_owned(),
+            }),
+            "update" => Ok(Self::Update {
+                id: id("id")?,
+                text: text("text")?.to_owned(),
+            }),
+            "deprecate" => Ok(Self::Deprecate {
+                id: id("id")?,
+                superseded_by: id("supersededBy")?,
+            }),
+            op => Err(format!(
+                "change.op must be create, update or deprecate, not {op:?}"
+            )),
+        }
+    }
+
+    /// What the target reads like once the change is made to `base`.
+    pub fn after(&self, base: &str) -> String {
+        match self {
+            Self::Create { text, .. } | Self::Update { text, .. } => text.clone(),
+            Self::Deprecate { id, superseded_by } => deprecated(base, id, superseded_by),
+        }
+    }
+
     pub fn target(&self) -> &ConceptId {
         match self {
             Self::Create { id, .. } | Self::Update { id, .. } | Self::Deprecate { id, .. } => id,
@@ -49,6 +84,8 @@ impl Change {
 pub enum Author {
     Crew,
     Captain,
+    /// The sovereign, in their own words. The Captain approves it: no author approves their own.
+    Human,
 }
 
 /// Who may approve one (Canon.tla `Approve`). Only `Human` approves Philosophy and Vision.
@@ -63,6 +100,7 @@ impl fmt::Display for Author {
         f.write_str(match self {
             Self::Crew => "crew",
             Self::Captain => "captain",
+            Self::Human => "human",
         })
     }
 }
@@ -94,9 +132,12 @@ impl Verifier {
         matches!(self, Self::Human(_))
     }
 
-    /// Charter article 4: nothing verifies itself. Of the authors, only the Captain also verifies.
+    /// Charter article 4: nothing verifies itself. A crew has no name to verify under.
     fn wrote(&self, author: Author) -> bool {
-        matches!((author, self), (Author::Captain, Self::Captain))
+        matches!(
+            (author, self),
+            (Author::Captain, Self::Captain) | (Author::Human, Self::Human(_))
+        )
     }
 
     /// The name goes into a commit trailer and into YAML, so it cannot carry a line break or a quote.
@@ -172,6 +213,30 @@ pub struct Proposal {
     base: Option<String>,
 }
 
+/// A proposal kept outside this process, as it was when it was made and decided.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub change: Change,
+    pub rationale: String,
+    pub by: Author,
+    pub sovereign: bool,
+    /// The target's text when proposed; `None`: there was no such file.
+    pub base: Option<String>,
+}
+
+/// The right to write the Canon of one work tree, held until dropped (Canon.tla `pen`). It is a
+/// lock on a file in the git directory, so it falls from the hand of a process that dies.
+#[derive(Debug)]
+pub struct Pen(fs::File);
+
+impl Drop for Pen {
+    /// Unlocks rather than only closes: a `git` another thread is just starting may hold a copy
+    /// of the descriptor for a moment, and the lock would live on in it.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// What `propose` would decide about a change, decided without storing anything.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
@@ -233,6 +298,10 @@ pub enum Error {
     AlreadyVerified(ConceptId, Verifier),
     #[error("{0} has uncommitted changes; only committed content can be verified")]
     Uncommitted(ConceptId),
+    #[error("{0} has changes that are not committed; commit or undo them first")]
+    Dirty(ConceptId),
+    #[error("another Theseus is writing to this World right now")]
+    PenHeld,
     #[error("{0} has no `status: draft` or `status: stable` to verify")]
     NoStatus(ConceptId),
     #[error("not a verifier: {0:?} (human:<name>, process:<name>, captain, or auditor)")]
@@ -359,7 +428,10 @@ impl Canon {
     /// Canon.tla `Approve`: never by the author, and only by a human for Philosophy or Vision.
     pub fn approve(&mut self, id: ProposalId, approver: Approver) -> Result<(), Error> {
         let p = self.open_proposal(id)?;
-        if matches!((p.by, approver), (Author::Captain, Approver::Captain)) {
+        if matches!(
+            (p.by, approver),
+            (Author::Captain, Approver::Captain) | (Author::Human, Approver::Human)
+        ) {
             return Err(Error::SelfApproval(id));
         }
         if p.sovereign && approver != Approver::Human {
@@ -381,6 +453,19 @@ impl Canon {
     /// is one, in the same commit. A change that no longer fits is rejected; an I/O or git
     /// failure restores the files and leaves the proposal approved, so it can be retried.
     pub fn inscribe(&mut self, id: ProposalId) -> Result<String, Error> {
+        self.inscribe_marked(id, None, |_| Ok(()))
+    }
+
+    /// [`Canon::inscribe`] for a caller that must survive a crash between its own records and the
+    /// commit. `mark` goes into the commit, where [`Canon::inscribed`] finds it. `begin` is given
+    /// the files and what they will hold after the recheck and before any is written; its error
+    /// stops the inscription there, with the proposal still approved.
+    pub fn inscribe_marked<E: From<Error>>(
+        &mut self,
+        id: ProposalId,
+        mark: Option<&str>,
+        begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), E>,
+    ) -> Result<String, E> {
         let p = self
             .proposals
             .iter()
@@ -388,9 +473,9 @@ impl Canon {
             .ok_or(Error::UnknownProposal(id))?
             .clone();
         let ProposalState::Approved(approver) = p.state else {
-            return Err(Error::NotApproved(id));
+            return Err(Error::NotApproved(id).into());
         };
-        let current = Bundle::load(self.root())?;
+        let current = Bundle::load(self.root()).map_err(Error::from)?;
         let target = p.change.target();
         let checked = if current.markdown(target.as_str()) != p.base.as_deref() {
             Err(Error::Conflict(target.clone()))
@@ -401,7 +486,7 @@ impl Canon {
             Ok(c) => c,
             Err(e) => {
                 self.proposals[index(id)].state = ProposalState::Rejected(e.to_string());
-                return Err(e);
+                return Err(e.into());
             }
         };
         let verb = p.change.verb();
@@ -412,16 +497,19 @@ impl Canon {
             note: &format!(" — {}", one_line(&p.rationale)),
         };
         let message = format!(
-            "canon: {} {target}\n\n{}\n\nProposed-by: {}\nApproved-by: {approver}\n",
+            "canon: {} {target}\n\n{}\n\nProposed-by: {}\nApproved-by: {approver}\n{}",
             verb.to_lowercase(),
             p.rationale.trim(),
-            p.by
+            p.by,
+            mark.map_or_else(String::new, |m| format!("{MARK}: {m}\n")),
         );
         let mut writes = vec![(target.clone(), candidate.text)];
         if matches!(p.change, Change::Create { .. }) {
             writes.extend(index_entry(&current, target, &candidate.title));
         }
-        let written = self.write_and_commit(&current, writes, &entry, &message);
+        writes.push(log_write(&current, &entry));
+        begin(&writes)?;
+        let written = self.write_and_commit(&current, writes, &message);
         if let Err(e @ Error::Exists(_)) = &written {
             self.proposals[index(id)].state = ProposalState::Rejected(e.to_string());
         }
@@ -493,7 +581,8 @@ impl Canon {
             note: &note,
         };
         let message = format!("canon: verify {id}\n\nVerified-by: {by}\n");
-        self.write_and_commit(&current, vec![(id.clone(), text)], &entry, &message)
+        let writes = vec![(id.clone(), text), log_write(&current, &entry)];
+        self.write_and_commit(&current, writes, &message)
     }
 
     /// Seals a day's logbook at `logbook/<date>.md`. A sealed page never reopens: sealing the
@@ -522,16 +611,15 @@ impl Canon {
             note: "",
         };
         let message = format!("canon: seal logbook {date}\n");
-        self.write_and_commit(
-            &current,
-            vec![(id.clone(), markdown.to_owned())],
-            &entry,
-            &message,
-        )
-        .map_err(|e| match e {
-            Error::Exists(at) => Error::Sealed(at),
-            e => e,
-        })
+        let writes = vec![
+            (id.clone(), markdown.to_owned()),
+            log_write(&current, &entry),
+        ];
+        self.write_and_commit(&current, writes, &message)
+            .map_err(|e| match e {
+                Error::Exists(at) => Error::Sealed(at),
+                e => e,
+            })
     }
 
     fn root(&self) -> &Path {
@@ -550,28 +638,90 @@ impl Canon {
         Ok(p)
     }
 
-    /// Writes `writes` and the `log.md` entry for `entry.target`, then commits them together. On
-    /// failure the files this call wrote go back to how they were, so no change sits on disk
-    /// without its commit.
+    /// Takes a proposal kept elsewhere back in, open, with the base it was made against. The
+    /// recheck in [`Canon::inscribe`] decides whether it still fits.
+    pub fn restore(&mut self, kept: Kept) -> ProposalId {
+        let id = ProposalId(self.proposals.len() as u64 + 1);
+        self.proposals.push(Proposal {
+            id,
+            change: kept.change,
+            rationale: kept.rationale,
+            by: kept.by,
+            state: ProposalState::Open,
+            sovereign: kept.sovereign,
+            base: kept.base,
+        });
+        id
+    }
+
+    /// Takes the pen, waiting up to `patience` for whoever holds it.
+    pub fn pen(&self, patience: Duration) -> Result<Pen, Error> {
+        let dir = git(self.root(), &["rev-parse", "--absolute-git-dir"])?;
+        let file = fs::File::create(Path::new(dir.trim_end()).join("theseus-canon.lock"))?;
+        let until = Instant::now() + patience;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Pen(file)),
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(fs::TryLockError::WouldBlock) => return Err(Error::PenHeld),
+                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// The commit on this branch that inscribed the change marked `mark`, if there is one.
+    pub fn inscribed(&self, mark: &str) -> Result<Option<String>, Error> {
+        let format = format!("--format=%H%x1f%(trailers:key={MARK},valueonly,separator=%x1e)");
+        let grep = format!("--grep={mark}");
+        let args = ["log", "--fixed-strings", grep.as_str(), format.as_str()];
+        // a repository without a commit has no log to read
+        if git(self.root(), &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+            return Ok(None);
+        }
+        let log = git(self.root(), &args)?;
+        Ok(log.lines().find_map(|line| {
+            let (hash, marks) = line.split_once('\x1f')?;
+            let ours = marks.split('\x1e').any(|m| m.trim() == mark);
+            ours.then(|| hash.to_owned())
+        }))
+    }
+
+    /// Refuses if git does not have `id` as it is on disk: a commit of ours would sweep up what
+    /// someone else was still writing.
+    pub fn require_clean(&self, id: &ConceptId) -> Result<(), Error> {
+        let status = git(self.root(), &["status", "--porcelain", "--", id.as_str()])?;
+        if status.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Dirty(id.clone()))
+        }
+    }
+
+    /// Puts `id` back to what git has, or away when git has no such file: it was written for an
+    /// inscription that never got its commit. The caller holds the pen and knows whose writing
+    /// it is.
+    pub fn put_back(&self, id: &ConceptId) -> Result<(), Error> {
+        let path = id.as_str();
+        git(self.root(), &["reset", "--quiet", "--", path])?;
+        if git(self.root(), &["ls-files", "--", path])?.is_empty() {
+            fs::remove_file(self.root().join(path))?;
+        } else {
+            git(self.root(), &["checkout", "--quiet", "--", path])?;
+        }
+        Ok(())
+    }
+
+    /// Writes `writes`, then commits them together. On failure the files this call wrote go back
+    /// to how they were, so no change sits on disk without its commit.
     fn write_and_commit(
         &mut self,
         current: &Bundle,
-        mut writes: Vec<(ConceptId, String)>,
-        entry: &Entry<'_>,
+        writes: Vec<(ConceptId, String)>,
         message: &str,
     ) -> Result<String, Error> {
         let root = self.root().to_path_buf();
-        let log = log_for(current, entry.target);
-        let line = format!(
-            "- {}: [{}]({}){}",
-            entry.verb,
-            entry.title,
-            entry.target.relative_from(&log),
-            entry.note
-        );
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let log_text = with_log_entry(current.markdown(log.as_str()), &today, &line);
-        writes.push((log, log_text));
         let mut written = Vec::new();
         let result = commit(&root, current, &writes, &mut written, message);
         if result.is_err() && !written.is_empty() {
@@ -596,6 +746,24 @@ struct Entry<'a> {
     target: &'a ConceptId,
     title: &'a str,
     note: &'a str,
+}
+
+/// The trailer that carries an inscription's mark.
+const MARK: &str = "Inscription";
+
+/// The `log.md` a change to `entry.target` is told in, with `entry` added.
+fn log_write(current: &Bundle, entry: &Entry<'_>) -> (ConceptId, String) {
+    let log = log_for(current, entry.target);
+    let line = format!(
+        "- {}: [{}]({}){}",
+        entry.verb,
+        entry.title,
+        entry.target.relative_from(&log),
+        entry.note
+    );
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let text = with_log_entry(current.markdown(log.as_str()), &today, &line);
+    (log, text)
 }
 
 /// Writes each file, then commits them all. A file `current` does not have is created only if it
@@ -650,7 +818,7 @@ fn provenance(root: &Path, id: &ConceptId) -> Result<Provenance, Error> {
             continue;
         };
         if verifiers.is_empty() {
-            let author = [Author::Crew, Author::Captain]
+            let author = [Author::Crew, Author::Captain, Author::Human]
                 .into_iter()
                 .find(|a| a.to_string() == proposer.trim());
             return Ok(Provenance {

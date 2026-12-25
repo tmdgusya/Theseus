@@ -6,7 +6,7 @@ use std::path::Path;
 
 use common::{git, read, world_repo, write};
 use theseus_canon::{
-    Approver, Author, Canon, Change, ConceptId, Diagnostic, Error, ProposalState, Status,
+    Approver, Author, Canon, Change, ConceptId, Diagnostic, Error, Kept, ProposalState, Status,
 };
 
 fn id(s: &str) -> ConceptId {
@@ -537,4 +537,99 @@ fn a_failed_commit_restores_the_files_and_the_proposal_can_be_retried() {
     fs::remove_file(&hook).unwrap();
     canon.inscribe(p).unwrap();
     assert!(read(&root, target).ends_with("retry\n"));
+}
+
+/// Canon.tla `Write`, `Inscribe` and a crash between them, seen from the files and git.
+#[test]
+fn a_marked_inscription_is_found_again_and_one_cut_off_is_put_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let text = redraft(&root, target, "One more line.");
+    let mut canon = Canon::open(&root).unwrap();
+    let kept = Kept {
+        change: Change::Update {
+            id: id(target),
+            text: text.clone(),
+        },
+        rationale: "Say more".into(),
+        by: Author::Crew,
+        sovereign: false,
+        base: Some(read(&root, target)),
+    };
+    let p = canon.restore(kept.clone());
+    canon.approve(p, Approver::Human).unwrap();
+
+    // stopped before anything is written, it stays approved
+    let stop = canon.inscribe_marked(p, Some("m1"), |_| Err(Error::PenHeld));
+    assert!(matches!(stop, Err(Error::PenHeld)));
+    assert_eq!(read(&root, target), kept.base.clone().unwrap());
+    assert_eq!(canon.inscribed("m1").unwrap(), None);
+
+    let mut files = Vec::new();
+    let commit = canon
+        .inscribe_marked(p, Some("m1"), |f| {
+            files = f.to_vec();
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    assert_eq!(canon.inscribed("m1").unwrap(), Some(commit));
+    assert_eq!(
+        canon.inscribed("m").unwrap(),
+        None,
+        "a mark is a whole word"
+    );
+    for (file, holds) in &files {
+        assert_eq!(&read(&root, file.as_str()), holds);
+    }
+
+    // the same change again no longer fits what is there
+    let p = canon.restore(kept);
+    canon.approve(p, Approver::Human).unwrap();
+    assert!(matches!(canon.inscribe(p), Err(Error::Conflict(_))));
+
+    // what a crash leaves: a changed file, staged or not, and a new one
+    write(&root, target, "half");
+    write(&root, "goals/new.md", "half");
+    git(tmp.path(), &["add", "world/goals/new.md"]);
+    assert!(matches!(
+        canon.require_clean(&id(target)),
+        Err(Error::Dirty(_))
+    ));
+    canon.put_back(&id(target)).unwrap();
+    canon.put_back(&id("goals/new.md")).unwrap();
+    assert_eq!(read(&root, target), text);
+    assert_eq!(git(tmp.path(), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn one_hand_holds_the_pen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let canon = Canon::open(world_repo(tmp.path())).unwrap();
+    let wait = std::time::Duration::from_millis(50);
+    let pen = canon.pen(wait).unwrap();
+    assert!(matches!(canon.pen(wait), Err(Error::PenHeld)));
+    drop(pen);
+    canon.pen(wait).unwrap();
+}
+
+/// The sovereign's own words are theirs in git too, and theirs to have approved by another.
+#[test]
+fn the_sovereign_can_be_the_author_but_not_their_own_approver() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let mut canon = Canon::open(&root).unwrap();
+    let create = Change::Create {
+        id: id("goals/pears.md"),
+        text: "---\ntype: Goal\ntitle: Pears\nstatus: draft\ntheseus:\n  horizon: epoch\n  relations:\n    - {rel: serves, to: ../world.md}\n---\n\nPears.\n".into(),
+    };
+    let p = canon.propose(create, "Pears", Author::Human).unwrap();
+    assert!(canon.approve(p, Approver::Human).is_err());
+    canon.approve(p, Approver::Captain).unwrap();
+    canon.inscribe(p).unwrap();
+    let message = git(tmp.path(), &["log", "-1", "--format=%B"]);
+    assert!(
+        message.contains("Proposed-by: human\nApproved-by: captain"),
+        "{message}"
+    );
 }
