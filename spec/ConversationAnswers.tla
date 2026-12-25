@@ -33,7 +33,8 @@ all == <<vars, answers>>
 
 AnswerInit == held = "none" /\ by = "nothing" /\ asks \in {"words", "verdict"}
 
-\* A line typed while the petition waits comes back on a card. Nothing is said, nothing decided
+\* A line typed while the petition waits comes back on a card. Nothing is said, nothing decided. When
+\* it is a "yes" to a question that takes a verdict, "Approve" is lit there, which is no pick either
 Hold ==
     /\ petition = "nobody" /\ held = "none"
     /\ held' = "card"

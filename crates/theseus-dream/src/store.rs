@@ -201,10 +201,8 @@ impl Store {
     /// Opens the dream tables in the ledger file at `path`, creating them if needed. Open the
     /// ledger first: the tables refer to its rows.
     pub fn open(path: &Path) -> Result<Store, DreamError> {
-        let conn = Connection::open(path)?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(theseus_ledger::patience())?;
-        conn.execute_batch(&format!("BEGIN IMMEDIATE;{SCHEMA}COMMIT;"))?;
+        let conn = theseus_ledger::connect(path)?;
+        theseus_ledger::bring_up_tables(&conn, SCHEMA)?;
         Ok(Store { conn })
     }
 

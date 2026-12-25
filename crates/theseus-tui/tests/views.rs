@@ -389,6 +389,11 @@ impl Harness {
         panic!("no {what:?}:\n{}", self.screen());
     }
 
+    /// Long enough to see that a "yes" lit a button.
+    fn glance(&self) {
+        std::thread::sleep(std::time::Duration::from_millis(520));
+    }
+
     /// Writes a night-watch entry for the dream execution, as the engine would.
     fn log(&self, seq: u32, text: &str) {
         let l = Ledger::open(&self.fx.ledger).unwrap();
@@ -835,6 +840,45 @@ fn words_for_a_yes_or_no_go_along_with_a_verdict_that_is_picked() {
         h.press(KeyCode::Enter);
         assert_eq!(h.sent(), [Sent::Answer(id, sent.clone())]);
         assert!(h.screen().contains(&sent));
+    }
+}
+
+/// A bare yes to a yes or no lights "Approve" on the card it comes back on, and decides nothing.
+#[test]
+fn a_yes_to_a_yes_or_no_lights_approve_and_leaves_the_pick() {
+    for arrow in [false, true] {
+        let mut h = at_ease(80, 24);
+        let l = Ledger::open(&h.fx.ledger).unwrap();
+        let both = ["approve".to_owned(), "reject".to_owned()];
+        let id = l
+            .park(h.fx.ids.asking, 2, "Change the World?", None, &both)
+            .unwrap();
+        *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+        // work under way, which nobody could mean by a yes
+        let talk = Talk::new(&h);
+        let run = talk.answer(talk.say("고쳐 주세요"), "카드로 올렸습니다.");
+        let work = talk.offer(run, "c1", "Fix the prices");
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+        talk.l.decide_offer(work, true).unwrap();
+        talk.l.create_run(&talk.run(work)).unwrap();
+        let _out = Hold::take(&h.fx.ledger, &work).unwrap().unwrap();
+        h.tui.refresh();
+        assert!(h.screen().contains("Stop it"), "{}", h.screen());
+        h.say("네 좋아요");
+        let s = h.screen();
+        assert!(s.contains("Enter picks “Approve” · Esc leaves it"), "{s}");
+        assert!(s.contains("a yes or a no?"), "{s}");
+        h.press(KeyCode::Enter); // the second of two that end a line
+        assert!(h.sent().is_empty(), "out of habit");
+        let answer = if arrow {
+            h.press(KeyCode::Right); // moved by hand: it was seen
+            "reject"
+        } else {
+            h.glance();
+            "approve: 네 좋아요"
+        };
+        h.press(KeyCode::Enter);
+        assert_eq!(h.sent(), [Sent::Answer(id, answer.into())]);
     }
 }
 
@@ -1991,7 +2035,12 @@ fn the_card_says_what_an_agreement_writes() {
 fn a_word_after_the_first_goal_does_not_lose_it() {
     let mut h = blank(80, 24);
     h.say("예약 앱 만들기");
+    // a yes in any language decides nothing, and leaves the card and its words as they are
     h.say("네");
+    let s = h.screen();
+    assert!(s.contains("Pick “Yes, start with this”"), "{s}");
+    assert!(s.contains("●  예약 앱 만들기"), "{s}");
+    h.say("음");
     let s = h.screen();
     assert!(s.contains("before it: 예약 앱 만들기"), "{s}");
     h.press(KeyCode::Down);
@@ -5235,7 +5284,7 @@ fn a_card_waits_for_a_pick_and_shrinks_to_what_came_of_it() {
         s.contains(" Stop dreaming ") && s.contains(" Not now "),
         "{s}"
     );
-    // neither a stray Enter nor words do it
+    // neither a stray Enter nor words do it; a question waits too, so the yes is talk
     h.press(KeyCode::Enter);
     h.keys("yes, do it");
     h.press(KeyCode::Enter);
@@ -5314,6 +5363,50 @@ fn a_question_and_a_card_stand_together_and_an_answer_sent_from_a_card_shows_onc
     let s = h.screen();
     assert!(s.contains("◆  Answer it"), "{s}");
     assert!(!s.contains("●  go ahead"), "the card says it:\n{s}");
+}
+
+/// "좋아" under a card, then Enter: the pick is made with the key, and no words were sent.
+#[test]
+fn a_yes_lights_the_newest_card_and_enter_picks_it() {
+    for (yes, picks) in [
+        ("좋아", true),
+        ("네 좋아요", true),
+        ("좋아, 근데 기한은?", false),
+    ] {
+        // no question may wait: it could be what the yes is for
+        let mut h = opened(120, 50);
+        let talk = Talk::new(&h);
+        let open = h.fx.ids.open;
+        talk.l
+            .answer(open, "go ahead", &serde_json::json!("go ahead"))
+            .unwrap();
+        let run = talk.answer(talk.say("이번 주엔 표에 집중하자"), "목표로 삼을까요?");
+        let set = option(
+            "/goal Tables | soon",
+            "Set the goal",
+            "Make “Tables” the goal",
+        );
+        let card = talk.card(run, &[set]);
+        talk.end(run, serde_json::json!({ "reason": "stop" }));
+        h.tui.refresh();
+        h.screen();
+        h.keys(yes);
+        h.press(KeyCode::Enter);
+        if !picks {
+            assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Submit(yes.into())]);
+            continue;
+        }
+        assert!(
+            h.sent.sent.borrow().is_empty(),
+            "{yes} decided or said something"
+        );
+        h.press(KeyCode::Enter); // the second of two that end a line
+        assert!(h.sent.sent.borrow().is_empty(), "{yes}, then out of habit");
+        h.glance();
+        h.press(KeyCode::Enter);
+        let sent = [Sent::Choose(card, Some(0))];
+        assert_eq!(h.sent.sent.borrow().as_slice(), sent, "{yes}");
+    }
 }
 
 #[test]
@@ -7251,4 +7344,43 @@ fn the_box_of_opened_work_talks_about_it() {
     let s = h.screen();
     assert!(!s.contains(" About “"), "{s}");
     assert!(s.contains("about the work: Sort the notes"), "{s}");
+}
+
+/// A goal says by when and by what sign it is reached; one that is over says how it ended, and
+/// stands below the others.
+#[test]
+fn work_says_what_a_goal_aims_for_and_how_it_ended() {
+    for (w, ht) in [(80, 40), (140, 50)] {
+        let mut h = at_ease(w, ht);
+        let goal = |name: &str, title: &str, more: &str| {
+            let text = format!(
+                "---\ntype: Goal\ntitle: {title}\nstatus: stable\ntheseus:\n  horizon: voyage\n{more}  relations:\n    - {{rel: serves, to: epoch-maintenance.md}}\n---\n\n{title}\n"
+            );
+            std::fs::write(h.fx.world.join("goals").join(name), text).unwrap();
+        };
+        let aim = "  due: 2027-01-31\n  measures: [the inbox is empty]\n";
+        goal("a-pears.md", "Pears are sold", "  state: done\n");
+        goal("b-plums.md", "Plums are sold", "  state: abandoned\n");
+        goal("c-notes.md", "The notes are tidy", aim);
+        h.tui.refresh();
+        h.go(View::Deck);
+        h.press(KeyCode::End);
+        let s = h.screen();
+        for told in [
+            "The notes are tidy · nothing was started for it yet",
+            "by 2027-01-31 · done when the inbox is empty",
+            "Pears are sold · reached",
+            "Plums are sold · dropped",
+        ] {
+            assert!(s.contains(told), "{w}×{ht} {told}: {s}");
+        }
+        assert!(
+            row_of(&s, "The notes are tidy") < row_of(&s, "Pears are sold"),
+            "{s}"
+        );
+        to_row(&mut h, "The notes are tidy");
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert!(s.contains("for the next days · under way"), "{s}");
+    }
 }

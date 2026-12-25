@@ -232,6 +232,11 @@ pub(crate) fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(Strin
                     c.ty.as_deref().unwrap_or("concept without a type")
                 )));
             }
+            if c.is_over() {
+                return Err(Failure(format!(
+                    "--serves {id}: this goal was reached or dropped; `/goal reopen {id}` takes it up again"
+                )));
+            }
             id.clone()
         }
         // No Goal named: the Task serves the Vision itself, and says so in its briefing.

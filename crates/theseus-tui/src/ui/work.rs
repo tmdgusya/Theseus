@@ -2,6 +2,7 @@
 //! Enter opens a row (`session.rs`). What Theseus runs for its own talk and its dreams is no work
 //! that somebody gave, and is not listed.
 
+use theseus_canon::Measure;
 use theseus_ledger::TaskId;
 
 use super::*;
@@ -56,6 +57,18 @@ fn goal_key(id: &str) -> DeckKey {
     let mut h = DefaultHasher::new();
     id.hash(&mut h);
     DeckKey::Goal(h.finish())
+}
+
+/// The day a goal has, and the sign that it is reached: `by 2027-01-31 · done when the inbox is
+/// empty`.
+fn aim(c: &Concept) -> Option<String> {
+    let day = c.due.as_ref().map(|day| format!("by {day}"));
+    let signs = c.measures.iter().filter_map(|m| match m {
+        Measure::Text(when) => Some(format!("done when {when}")),
+        Measure::Gauge { .. } => None,
+    });
+    let aim: Vec<String> = day.into_iter().chain(signs).collect();
+    (!aim.is_empty()).then(|| md::flat(&aim.join(" · ")))
 }
 
 /// How a piece of work stands, what is listed first first.
@@ -249,7 +262,11 @@ impl Tui {
                 goals.push(goal.clone());
             }
         }
-        goals.sort_by_key(Option::is_none);
+        // what is over stands below what is not, with the work that was done for it
+        goals.sort_by_key(|goal| {
+            let page = goal.as_deref().and_then(|g| self.bundle.read(g));
+            (goal.is_none(), page.is_some_and(Concept::is_over))
+        });
         let rest = self.bundle.concepts().filter(|c| c.is_type("Goal"));
         let mut rest: Vec<&Concept> = rest
             .filter(|c| !goals.iter().flatten().any(|g| g == c.id.as_str()))
@@ -433,11 +450,20 @@ impl Tui {
                         rows.push((Line::default(), false));
                     }
                     let here = sel == Some(goal_key(c.id.as_str()));
-                    let mut line = vec![span(format!(" {}", why::title(c)), s.bold)];
-                    if !busy {
-                        line.push(span(" · nothing was started for it yet", s.dim));
-                    }
+                    let over = why::over(c);
+                    let said = match over {
+                        Some(over) => format!(" · {over}"),
+                        None if busy => String::new(),
+                        None => " · nothing was started for it yet".into(),
+                    };
+                    let look = if over.is_some() { s.dim } else { s.bold };
+                    let title = fit(why::title(c), w.saturating_sub(1 + width(&said)).max(8));
+                    let line = vec![span(format!(" {title}"), look), span(said, s.dim)];
                     rows.push((clip(line, w), here));
+                    if let Some(aim) = aim(c).filter(|_| over.is_none()) {
+                        let aim = fit(&aim, w.saturating_sub(3));
+                        rows.push((Line::from(span(format!("   {aim}"), s.dim)), here));
+                    }
                     air = busy;
                 }
                 Entry::Other(alone) => {

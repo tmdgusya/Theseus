@@ -2,13 +2,19 @@
 
 ## 2026-12-25
 
+- Update: a goal can be set for the next days, with a day and a sign that it is reached, and can be reached, dropped and taken up again, all by talking ([Conversation](architecture/conversation.md)). `spec/Goals.tla` is new. A typed "yes" under a card lights its button and still decides nothing (`ConversationActs.tla`, `Nod`).
+
+- Update: a ledger that is up to date opens without the write lock, so Theseus no longer fails to start with `database is locked` while another process waits for a busy disk. Whoever does wait in vain is told who has the ledger open. `spec/Opening.tla` passes TLC (35,919 states), 11 mutations detected ([Formal foundation](architecture/formal-foundation.md)).
+
+- Update: a Claude subscription can sign in. `theseus login anthropic` uses Claude Code's client, as pi does, and `--key` still stores an API key. The Decision [Theseus speaks to every chat model pi does](decisions/2026-12-25-every-model-pi-speaks-to.md) now says so.
+
 - Update: a rule holds by the record of the pick, whatever becomes of its page ([Conversation](architecture/conversation.md#what-holds-from-now-on)), and one pick is one commit. A crew hears what the pages say as the person's only where the record says that they decided it. `spec/Canon.tla`, `spec/CanonCrash.tla` and `spec/CanonRules.tla` pass TLC (186,230, 89,465 and 14,454 states), 25 mutations detected.
 
 - Update: work offered anew closes the card it changes ([Conversation](architecture/conversation.md)), and nothing can start the old one: `spec/OfferAnew.tla` passes TLC (1,463,812 states), 7 mutations detected. A card nobody picked no longer follows the talk; Work lists it. Each crew is told which part of a message is its own.
 
 - Update: every view of the bridge is a list that opens ([TUI](architecture/tui.md#views)). Goals and Work are one view. Opened work reads like the talk, goes on live, and its box talks about that work.
 
-- Update: the card of the first goal says what each answer holds for, everything done here or this goal only, and the user can change it ([Genesis](architecture/cultivation-loop.md)). The project is called by its folder's name, and the first goal is a goal under it. One agreement is one commit, verified in it. `spec/Genesis.tla` and `spec/GenesisTalk.tla` pass TLC (34,110 and 174,106 states), 6 new mutations detected.
+- Update: the card of the first goal says what each answer holds for, everything done here or this goal only, and the user can change it ([Genesis](architecture/cultivation-loop.md)). The project is called by its folder's name, and the first goal is a goal under it. One agreement is one commit, verified in it, unless a git hook or a filter may change a page on its way: then the verification waits for a commit of its own. `spec/Genesis.tla` and `spec/GenesisTalk.tla` pass TLC (95,248 and 453,498 states), 8 new mutations detected.
 
 - Update: `/stop all` means that nothing goes on until the user says so ([Crew Swarm](architecture/crew-swarm.md)): it reaches work that waits for an answer, and what was picked and had not started waits on its card again. And only what was picked goes on after a crash. The model had let both through, for it took any new process to be sent by the user's word. The Ledger now keeps what each dispatch was for, and `spec/Dispatch.tla` has `StopAll` and `NothingUnsaid`. `Dispatch.tla`, `DispatchLevels.tla`, `DispatchParts.tla` and `Parts.tla` pass TLC (662,379, 710,554, 510,404 and 25,020 states), 9 new mutations detected.
 

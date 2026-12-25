@@ -18,7 +18,7 @@ mod way;
 pub use bundle::{Bundle, Concept, Diagnostic, Edge, Relation, Status, Verification, Warning};
 pub use canon::{
     Approver, Author, Canon, Change, Checked, Error, Kept, LogDate, Pen, Proposal, ProposalId,
-    ProposalState, Verifier, Vouch,
+    ProposalState, Verifier, Vouch, goal_in_state,
 };
 pub use diff::{DiffLine, diff, diff_text, tally};
 pub use git::git_dir;

@@ -50,7 +50,7 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Carries out an agreement from wherever it stands: Genesis.tla's `Write`,
-/// `CreateTask`, `Launch` and `Yield`, one at a time, until Genesis is over. The caller holds the
+/// `Vouch`, `CreateTask`, `Launch` and `Yield`, one at a time, until Genesis is over. The caller holds the
 /// pen ([`Ship::pen`]). Stopping between any two steps loses nothing: the next call looks at
 /// what is there and goes on. `before` sees each step first and may stop the work, as a crash
 /// would.

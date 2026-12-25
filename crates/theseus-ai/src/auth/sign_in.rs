@@ -1,7 +1,7 @@
 //! Signing in: one table of the providers' flows, and the few steps they are made of.
 //!
-//! Ported from pi (`packages/ai/src/auth/oauth`, MIT). Anthropic's sign-in is left out on purpose:
-//! its models are reached by API key here.
+//! Ported from pi (`packages/ai/src/auth/oauth`, MIT). Anthropic's sign-in is Claude Code's
+//! client, as pi's is: a Claude Pro/Max subscription, not an API key.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -57,6 +57,10 @@ const DEVICE_INTERVAL: f64 = 5.0;
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// Meta does not say how long a key it mints lives; it is about a day.
 const META_KEY_LIFETIME: u64 = 24 * 60 * 60;
+/// The Claude Code build the subscription endpoint expects. pi pins the same one.
+const CLAUDE_CODE_VERSION: &str = "2.1.322";
+/// Where Anthropic shows a code to copy, instead of redirecting to this machine.
+const ANTHROPIC_CODE_PAGE: &str = "https://platform.claude.com/oauth/code/callback";
 const GOOGLE_QUOTA_SCOPE: &str = "https://www.googleapis.com/auth/generative-language.peruserquota";
 const COPILOT_BASE_URL: &str = "https://api.individual.githubcopilot.com";
 const COPILOT_HEADERS: [(&str, &str); 4] = [
@@ -120,11 +124,13 @@ enum Kind {
     Meta,
     /// The user's own client, and tokens bound to a key pair (DPoP).
     Google,
+    /// PKCE whose state is the verifier, a JSON token endpoint, and Claude Code's headers.
+    Anthropic,
 }
 
 /// The client ids are those pi signs in with. Radius's is pi's own; the others belong to the
-/// vendors' own apps.
-static FLOWS: [Flow; 8] = [
+/// vendors' own apps. Anthropic's is Claude Code's.
+static FLOWS: [Flow; 9] = [
     Flow {
         login: "github-copilot",
         name: "GitHub Copilot",
@@ -248,6 +254,24 @@ static FLOWS: [Flow; 8] = [
         }),
         extra: &[],
         kind: Kind::Google,
+    },
+    Flow {
+        login: "anthropic",
+        name: "Anthropic (Claude Pro/Max)",
+        issuer: Issuer::Fixed("https://platform.claude.com"),
+        client_id: "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+        scope: "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload",
+        token: "/v1/oauth/token",
+        device: None,
+        browser: Some(Browser {
+            authorize: "https://claude.ai/oauth/authorize",
+            host: "localhost",
+            ports: &[53692, 0],
+            path: "/callback",
+            bare_code: true,
+        }),
+        extra: &[("code", "true")],
+        kind: Kind::Anthropic,
     },
 ];
 
@@ -384,11 +408,25 @@ impl Flow {
     }
 
     /// What a request must say besides carrying `token`.
-    pub(super) fn account_header(&self, token: &Token) -> Option<(String, String)> {
+    pub(super) fn request_headers(&self, token: &Token) -> Vec<(String, String)> {
         match self.kind {
             Kind::Codex => chatgpt_account(token.access.expose())
-                .map(|account| ("chatgpt-account-id".to_owned(), account)),
-            _ => None,
+                .map(|account| ("chatgpt-account-id".to_owned(), account))
+                .into_iter()
+                .collect(),
+            // The subscription endpoint accepts the token only as Claude Code.
+            Kind::Anthropic => vec![
+                (
+                    "user-agent".to_owned(),
+                    format!("claude-cli/{CLAUDE_CODE_VERSION}"),
+                ),
+                ("x-app".to_owned(), "cli".to_owned()),
+                (
+                    "anthropic-beta".to_owned(),
+                    "claude-code-20250219,oauth-2025-04-20".to_owned(),
+                ),
+            ],
+            _ => Vec::new(),
         }
     }
 
@@ -406,6 +444,9 @@ impl Flow {
                 secret: None,
             },
         };
+        if self.kind == Kind::Anthropic {
+            return self.anthropic(session, &issuer, &client).await;
+        }
         let by_device = match (&self.browser, self.device) {
             (Some(_), Some(_)) => {
                 let options = [
@@ -554,8 +595,10 @@ impl Flow {
     ) -> Result<Stored, AiError> {
         let (verifier, nonce) = (random()?, random()?);
         // OpenRouter sends no state back, so there the address itself is the secret.
+        // Anthropic's token exchange wants the verifier back as the state.
         let (path, state) = match self.kind {
             Kind::OpenRouter => (format!("{}{}", browser.path, random()?), None),
+            Kind::Anthropic => (browser.path.to_owned(), Some(verifier.clone())),
             _ => (browser.path.to_owned(), Some(random()?)),
         };
         let authorize = match browser.authorize {
@@ -571,9 +614,6 @@ impl Flow {
             }
             path => at(issuer, path),
         };
-        let mut page = trusted(&authorize)
-            .ok_or_else(|| AiError::protocol("sign-in: the page to open is not an https one"))?;
-
         let loopback = Loopback::start(browser.ports, &path).await;
         let port = loopback.as_ref().and_then(Loopback::port);
         let redirect = format!(
@@ -582,27 +622,15 @@ impl Flow {
             port.unwrap_or(browser.ports[0])
         );
         let challenge = sha256(&verifier);
-        let mut query = vec![
-            ("code_challenge", challenge.as_str()),
-            ("code_challenge_method", "S256"),
-        ];
-        if let Some(state) = &state {
-            query.extend([
-                ("response_type", "code"),
-                ("client_id", &client.id),
-                ("redirect_uri", &redirect),
-                ("scope", self.scope),
-                ("state", state),
-            ]);
-        } else {
-            query.push(("callback_url", &redirect));
-        }
-        if self.kind == Kind::Google {
-            query.push(("nonce", &nonce));
-        }
-        query.extend(self.extra);
-        page.query_pairs_mut().clear().extend_pairs(query);
-        session.show(SignInEvent::Open { url: page.into() })?;
+        let url = self.authorize_page(
+            &authorize,
+            &client.id,
+            &redirect,
+            &challenge,
+            state.as_deref(),
+            (self.kind == Kind::Google).then_some(nonce.as_str()),
+        )?;
+        session.show(SignInEvent::Open { url })?;
         if self.kind == Kind::Google {
             session.show(SignInEvent::Notice {
                 message: "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses. https://ai.google.dev/gemini-api/terms#unpaid-services".into(),
@@ -648,6 +676,12 @@ impl Flow {
                     let reply = session.web.call(&at(issuer, self.token), &[], body).await?;
                     self.settle(session, issuer, &reply).await
                 }
+                Kind::Anthropic => {
+                    let reply = self
+                        .anthropic_exchange(session.web, issuer, &code, &verifier, &redirect)
+                        .await?;
+                    self.settle(session, issuer, &reply).await
+                }
                 _ => {
                     let reply = self
                         .trade(session.web, issuer, &code, &verifier, &redirect)
@@ -661,6 +695,115 @@ impl Flow {
             browser.done(traded.is_ok()).await;
         }
         traded
+    }
+
+    /// Browser, or a code copied from Anthropic's own page when nothing here can listen.
+    async fn anthropic(
+        &self,
+        session: &Session<'_>,
+        issuer: &str,
+        client: &Client,
+    ) -> Result<Stored, AiError> {
+        let browser = self
+            .browser
+            .as_ref()
+            .ok_or_else(|| AiError::config("sign-in: this flow has no way in"))?;
+        let way = session
+            .need(Question {
+                options: [
+                    ("browser", "Sign in with a browser on this machine"),
+                    ("copy_code", "Copy a code from the browser"),
+                ]
+                .map(|(id, label)| (id.to_owned(), label.to_owned()))
+                .into(),
+                ..asking(&format!("How do you want to sign in to {}?", self.name))
+            })
+            .await?;
+        match way.as_str() {
+            "browser" => self.browse(session, browser, issuer, client).await,
+            "copy_code" => self.anthropic_copy(session, issuer).await,
+            _ => Err(AiError::config("sign-in: choose `browser` or `copy_code`")),
+        }
+    }
+
+    /// Anthropic shows the code itself. There is no redirect to this machine.
+    async fn anthropic_copy(&self, session: &Session<'_>, issuer: &str) -> Result<Stored, AiError> {
+        let verifier = random()?;
+        let challenge = sha256(&verifier);
+        let url = self.authorize_page(
+            "https://claude.ai/oauth/authorize",
+            self.client_id,
+            ANTHROPIC_CODE_PAGE,
+            &challenge,
+            Some(&verifier),
+            None,
+        )?;
+        session.show(SignInEvent::Open { url })?;
+        session.show(SignInEvent::Notice {
+            message: "Sign in, then paste the code the page shows.".into(),
+        })?;
+        let text = session.need(asking("Paste the code here:")).await?;
+        let code = pasted(&text, Some(&verifier), true)?;
+        let reply = self
+            .anthropic_exchange(session.web, issuer, &code, &verifier, ANTHROPIC_CODE_PAGE)
+            .await?;
+        self.settle(session, issuer, &reply).await
+    }
+
+    /// Trades an authorization code at Anthropic's token endpoint. The body is JSON, and `state`
+    /// is the verifier.
+    async fn anthropic_exchange(
+        &self,
+        web: &Web,
+        issuer: &str,
+        code: &str,
+        verifier: &str,
+        redirect: &str,
+    ) -> Result<Reply, AiError> {
+        let body = Body::Json(json!({
+            "grant_type": "authorization_code",
+            "client_id": self.client_id,
+            "code": code,
+            "state": verifier,
+            "redirect_uri": redirect,
+            "code_verifier": verifier,
+        }));
+        web.call(&at(issuer, self.token), &[], body).await
+    }
+
+    /// The page a browser sign-in opens. `state` is omitted for a provider that sends none back.
+    fn authorize_page(
+        &self,
+        authorize: &str,
+        client_id: &str,
+        redirect: &str,
+        challenge: &str,
+        state: Option<&str>,
+        nonce: Option<&str>,
+    ) -> Result<String, AiError> {
+        let mut page = trusted(authorize)
+            .ok_or_else(|| AiError::protocol("sign-in: the page to open is not an https one"))?;
+        let mut query = vec![
+            ("code_challenge", challenge),
+            ("code_challenge_method", "S256"),
+        ];
+        if let Some(state) = state {
+            query.extend([
+                ("response_type", "code"),
+                ("client_id", client_id),
+                ("redirect_uri", redirect),
+                ("scope", self.scope),
+                ("state", state),
+            ]);
+        } else {
+            query.push(("callback_url", redirect));
+        }
+        if let Some(nonce) = nonce {
+            query.push(("nonce", nonce));
+        }
+        query.extend(self.extra);
+        page.query_pairs_mut().clear().extend_pairs(query);
+        Ok(page.into())
     }
 
     /// Trades an authorization code at the token endpoint.
@@ -718,7 +861,7 @@ impl Flow {
                 }
                 tokens(issuer, reply, None)?
             }
-            Kind::Plain | Kind::Google => tokens(issuer, reply, None)?,
+            Kind::Plain | Kind::Google | Kind::Anthropic => tokens(issuer, reply, None)?,
         };
         Ok(Stored::OAuth(token))
     }
@@ -752,6 +895,18 @@ impl Flow {
             Kind::Meta => meta_key(web, issuer, stale.refresh.clone()).await,
             Kind::Google => google_refresh(web, stale, &self.refused()).await,
             Kind::OpenRouter => Err(AiError::config("an OpenRouter key is never refreshed")),
+            Kind::Anthropic => {
+                let body = Body::Json(json!({
+                    "grant_type": "refresh_token",
+                    "client_id": self.client_id,
+                    "refresh_token": stale.refresh.expose(),
+                }));
+                let reply = web.call(&at(issuer, self.token), &[], body).await?;
+                if !reply.ok() {
+                    return Err(reply.failure(&self.refused()));
+                }
+                tokens(issuer, &reply, Some(stale))
+            }
         }
     }
 

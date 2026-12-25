@@ -2,13 +2,15 @@
 //! ledger's. Each write method is one SelfImprove.tla action, refused unless [`check`] enables it,
 //! and commits in one transaction.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use theseus_ledger::{
-    ExecutionId, Ledger, NewExecution, PetitionId, PlankSet, Ref, Verdict, content_hash,
+    ExecutionId, Ledger, NewExecution, PetitionId, PlankSet, Ref, Saw, Verdict, bring_up,
+    content_hash,
 };
 
 use crate::exam::{ExamScore, Leak};
@@ -72,6 +74,17 @@ impl Plank {
     }
 }
 
+/// How many of [`MIGRATIONS`] the store that `conn` reads has applied.
+fn applied(conn: &Connection) -> rusqlite::Result<usize> {
+    let there = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'improve_schema'")?
+        .exists([])?;
+    match there {
+        true => conn.query_row("SELECT count(*) FROM improve_schema", [], |r| r.get(0)),
+        false => Ok(0),
+    }
+}
+
 pub struct Store {
     path: PathBuf,
     ledger: Ledger,
@@ -83,10 +96,7 @@ impl Store {
     /// and brings this crate's tables up to date. Safe to run from several processes at once.
     pub fn open(path: &Path) -> Result<Store> {
         let ledger = Ledger::open(path)?;
-        let conn = Connection::open(path)?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        conn.busy_timeout(theseus_ledger::patience())?;
+        let conn = theseus_ledger::connect(path)?;
         let store = Store {
             path: path.to_path_buf(),
             ledger,
@@ -110,24 +120,34 @@ impl Store {
     }
 
     fn migrate(&self) -> Result<()> {
-        let tx = self.write()?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS improve_schema (
-               version INTEGER PRIMARY KEY,
-               at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))",
+        let saw = bring_up(
+            &self.conn,
+            |conn| {
+                Ok(match applied(conn)?.cmp(&MIGRATIONS.len()) {
+                    Ordering::Less => Saw::Behind,
+                    Ordering::Equal => Saw::Settled,
+                    Ordering::Greater => Saw::Ahead,
+                })
+            },
+            |tx| {
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS improve_schema (
+                       version INTEGER PRIMARY KEY,
+                       at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')))",
+                )?;
+                for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied(tx)?) {
+                    tx.execute_batch(sql)?;
+                    tx.execute("INSERT INTO improve_schema (version) VALUES (?1)", [i + 1])?;
+                }
+                Ok(())
+            },
         )?;
-        let applied: usize =
-            tx.query_row("SELECT count(*) FROM improve_schema", [], |r| r.get(0))?;
-        if applied > MIGRATIONS.len() {
+        if saw == Saw::Ahead {
             return Err(Error::Invalid(format!(
-                "improve schema version {applied} is newer than this build"
+                "improve schema version {} is newer than this build",
+                applied(&self.conn)?
             )));
         }
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
-            tx.execute_batch(sql)?;
-            tx.execute("INSERT INTO improve_schema (version) VALUES (?1)", [i + 1])?;
-        }
-        tx.commit()?;
         Ok(())
     }
 

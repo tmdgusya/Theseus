@@ -275,31 +275,34 @@ fn what_is_about_one_goal_is_written_there() {
     assert!(for_goal(&b, "world.md").is_empty());
 }
 
-/// Nobody vouched for what a commit hook made of the pages, whenever the process died.
+/// Nobody's name ever stood under what a commit hook made of the pages, not even for one commit.
+/// Under pages that a hook only looked at it stands, in a commit of its own for each.
 #[test]
-fn what_a_hook_changed_is_not_vouched_for() {
+fn nobody_vouches_for_what_a_hook_changed() {
     use std::os::unix::fs::PermissionsExt;
-    let s = Sea::new();
-    s.agree("Build a booking app", FULL);
-    let hook = s.dir.path().join(".git/hooks/pre-commit");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
-        &hook,
-        "#!/bin/sh\nf=world/goals/first-goal.md\ngrep -q tidied $f || { echo tidied >> $f; git add $f; }\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let status = |id: &str| Bundle::load(s.world()).unwrap().read(id).unwrap().status;
-    for torn in [false, true] {
-        if torn {
-            // dead between the two commits
-            git(s.dir.path(), &["reset", "--quiet", "--hard", "HEAD~1"]);
-            assert_eq!(status(FIRST_GOAL), Some(Status::Stable));
+    let changes =
+        "f=world/goals/first-goal.md\ngrep -q tidied $f || { echo tidied >> $f; git add $f; }";
+    for (does, commits) in [("exit 0", 4), (changes, 1)] {
+        let s = Sea::new();
+        s.agree("Build a booking app", FULL);
+        let hook = s.dir.path().join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{does}\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // dead before each step
+        for n in 0..=6 {
+            let _ = s.live(n);
         }
-        let _ = s.live(1);
-        assert_eq!(status(FIRST_GOAL), Some(Status::Draft), "{torn}");
-        assert_eq!(status("world.md"), Some(Status::Stable), "{torn}");
-        assert_eq!(s.commits().len(), 2, "{:?}", s.commits());
+        s.live(usize::MAX).unwrap();
+        let first = "philosophy/what-to-keep-to.md";
+        let b = Bundle::load(s.world()).unwrap();
+        for id in [first, "world.md", FIRST_GOAL] {
+            let is = b.read(id).unwrap().status;
+            let whole = commits > 1;
+            let status = if whole { Status::Stable } else { Status::Draft };
+            assert_eq!(is, Some(status), "{does}: {id}");
+        }
+        assert_eq!(s.commits().len(), commits, "{:?}", s.commits());
     }
 }
 

@@ -108,10 +108,12 @@ pub struct Speaking {
 /// How the scripts begin that the engine runs for the role `operator` to write down what the
 /// sovereign decided: what became of a proposal, a goal, a correction. The log shows what they
 /// wrote, and Work leaves them out. Other scripts of that role were run by hand.
-pub const RECORDS: [&str; 6] = [
+pub const RECORDS: [&str; 8] = [
     "// What became of proposal/",
     "// The sovereign set this goal.",
+    "// The sovereign said this goal is reached.",
     "// The sovereign dropped this goal.",
+    "// The sovereign took up this goal again.",
     "// The sovereign holds work to this from now on",
     "// The sovereign dropped this rule.",
     "// The operator asked on the bridge to correct ",

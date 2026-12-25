@@ -208,7 +208,7 @@ pub(crate) enum Choice {
 
 impl Choice {
     /// The card it is on: the choices of one card stand together.
-    fn card(self) -> (u8, i64) {
+    pub(crate) fn card(self) -> (u8, i64) {
         match self {
             Choice::Start(t)
             | Choice::Later(t)
@@ -232,6 +232,23 @@ impl Choice {
             Choice::AllHelp => (8, 0),
             Choice::Rule(p, _) => (9, p.map_or(0, |p| p.0)),
         }
+    }
+
+    /// It does what a card proposes, so that a "yes" may be meant for it. Stopping work, reading
+    /// about it and putting it off are always there and nobody proposed them.
+    pub(crate) fn proposes(self) -> bool {
+        matches!(
+            self,
+            Choice::Start(_)
+                | Choice::Parts(_)
+                | Choice::Continue(_)
+                | Choice::Again(_)
+                | Choice::Resend
+                | Choice::Do(..)
+                | Choice::Change(..)
+                | Choice::Font(_)
+                | Choice::AskOther(_)
+        )
     }
 
     /// It only shows something: nothing waits for it.
@@ -489,6 +506,10 @@ pub struct Tui {
     pub(crate) pasted: Vec<String>,
     /// Questions that words other than their options are not asked about any more.
     pub(crate) talked: BTreeSet<PetitionId>,
+    /// The line of the talk whose card a "yes" lit.
+    pub(crate) nodded: Option<i64>,
+    /// When a "yes" lit the button that is picked.
+    pub(crate) lit: Option<Instant>,
     /// What was typed for each prompt and set aside with Esc.
     pub(crate) drafts: BTreeMap<Prompt, String>,
     pub(crate) log: LogSel,
@@ -591,6 +612,8 @@ impl Tui {
             attached: Attachments::default(),
             pasted: Vec::new(),
             talked: BTreeSet::new(),
+            nodded: None,
+            lit: None,
             drafts: BTreeMap::new(),
             log: LogSel::default(),
             first_goal: None,
@@ -1353,8 +1376,10 @@ impl Tui {
                 let to = at.map_or_else(|| self.first_choice(&choices), |i| step(i, k.code));
                 self.chat.pick = Some(choices[to.min(choices.len() - 1)]);
                 self.chat.reveal = true;
+                self.lit = None;
                 return;
             }
+            KeyCode::Enter if at.is_some() && !self.seen_lit() => return,
             KeyCode::Enter if at.is_some() => return self.choose(choices[at.unwrap_or(0)]),
             KeyCode::Esc if at.is_some() => {
                 self.chat.pick = None;
@@ -1847,7 +1872,7 @@ impl Tui {
         if words && (self.first_words(&text) || self.first_goal_said(&text)) {
             return;
         }
-        if words && !self.attached.mentioned(&text) && self.hold(&text) {
+        if words && !self.attached.mentioned(&text) && (self.nod(&text) || self.hold(&text)) {
             return;
         }
         let asides = self.console.asides.len();

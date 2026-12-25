@@ -534,7 +534,7 @@ impl Tui {
         let about = format!(
             "{} · {} · {} · {}",
             why::kind(c),
-            concept_status(c),
+            goal_stands(c).unwrap_or_else(|| concept_status(c).into()),
             verified(c),
             c.id
         );

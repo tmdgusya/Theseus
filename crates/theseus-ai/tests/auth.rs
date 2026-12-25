@@ -1021,6 +1021,195 @@ async fn codex_signs_in_with_a_pasted_address_or_a_device_code() {
     assert_eq!(hit.header("chatgpt-account-id"), "acc");
 }
 
+fn anthropic_server() -> impl Fn(&Hit, usize) -> Reply + Send + Sync + 'static {
+    |hit, _| match hit.path.as_str() {
+        "/v1/oauth/token" => reply(
+            200,
+            json!({
+                "access_token": "sk-ant-oat01",
+                "refresh_token": "r-ant",
+                "expires_in": 3600
+            }),
+        ),
+        "/v1/messages" => reply(400, json!({})),
+        other => panic!("{other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_claude_subscription_signs_in_and_the_call_carries_that_sign_in() {
+    let home = Home::new();
+    let server = Server::start(anthropic_server()).await;
+    let keyring = home
+        .keyring(&[])
+        .reach("https://platform.claude.com", &server.url);
+    let page = Arc::new(Mutex::new(String::new()));
+    let seen = page.clone();
+    let browser = user("browser", move |url| {
+        *seen.lock().unwrap() = url.to_owned();
+        let state = query(url, "state");
+        let redirect = query(url, "redirect_uri");
+        format!("{redirect}?code=c1&state={state}")
+    });
+    assert_eq!(sign_in(&keyring, "anthropic", browser).await, Ok(()));
+    let page = page.lock().unwrap().clone();
+    assert!(page.starts_with("https://claude.ai/oauth/authorize?"));
+    assert_eq!(query(&page, "code"), "true");
+    assert_eq!(
+        query(&page, "client_id"),
+        "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+    );
+    assert!(query(&page, "scope").contains("user:inference"));
+    let hit = server.hits().pop().unwrap();
+    let sent = hit.json();
+    assert_eq!(sent["grant_type"], json!("authorization_code"));
+    assert_eq!(sent["code"], json!("c1"));
+    assert_eq!(sent["state"], sent["code_verifier"]);
+    assert_eq!(sent["redirect_uri"], json!(query(&page, "redirect_uri")));
+    assert_eq!(
+        challenge(sent["code_verifier"].as_str().unwrap()),
+        query(&page, "code_challenge")
+    );
+    assert_eq!(query(&page, "state"), sent["code_verifier"]);
+
+    let got = access(&keyring, "anthropic").await.unwrap();
+    assert_eq!(got.credential, bearer("sk-ant-oat01"));
+    let mut model = model("anthropic");
+    model.endpoint.base_url = server.url.clone();
+    let options = Options {
+        max_retries: Some(0),
+        ..Options::default()
+    };
+    let context = Context {
+        system: "Be brief.".into(),
+        ..Default::default()
+    };
+    Client::with_keyring(Arc::new(keyring))
+        .complete(&model, &context, &options, CancellationToken::new())
+        .await;
+    let hit = server.hits().pop().unwrap();
+    assert_eq!(hit.path, "/v1/messages");
+    assert_eq!(hit.header("authorization"), "Bearer sk-ant-oat01");
+    assert_eq!(hit.header("x-api-key"), "");
+    assert_eq!(hit.header("user-agent"), "claude-cli/2.1.322");
+    assert_eq!(hit.header("x-app"), "cli");
+    assert_eq!(
+        hit.header("anthropic-beta"),
+        "claude-code-20250219,oauth-2025-04-20"
+    );
+    assert_eq!(
+        hit.json()["system"],
+        json!([
+            {
+                "type": "text",
+                "text": "You are Claude Code, Anthropic's official CLI for Claude."
+            },
+            {"type": "text", "text": "Be brief."}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_claude_subscription_can_be_a_code_copied_from_anthropic() {
+    let home = Home::new();
+    let server = Server::start(anthropic_server()).await;
+    let keyring = home
+        .keyring(&[])
+        .reach("https://platform.claude.com", &server.url);
+    let wrong = sign_in(&keyring, "anthropic", |event| match event {
+        SignInEvent::Ask { question, answer } if !question.options.is_empty() => {
+            answer.send("copy_code".into()).unwrap();
+        }
+        SignInEvent::Ask { answer, .. } => {
+            answer.send("code#not-this-sign-in".into()).unwrap();
+        }
+        _ => {}
+    })
+    .await;
+    assert!(wrong.is_err(), "{wrong:?}");
+    assert!(home.stored("anthropic").is_null());
+
+    let page = Arc::new(Mutex::new(String::new()));
+    let seen = page.clone();
+    assert_eq!(
+        sign_in(
+            &keyring,
+            "anthropic",
+            user("copy_code", move |url| {
+                *seen.lock().unwrap() = url.to_owned();
+                format!("copied#{}", query(url, "state"))
+            })
+        )
+        .await,
+        Ok(())
+    );
+    let page = page.lock().unwrap().clone();
+    assert_eq!(
+        query(&page, "redirect_uri"),
+        "https://platform.claude.com/oauth/code/callback"
+    );
+    let hit = server.hits().pop().unwrap();
+    let sent = hit.json();
+    assert_eq!(sent["code"], json!("copied"));
+    assert_eq!(
+        sent["redirect_uri"],
+        json!("https://platform.claude.com/oauth/code/callback")
+    );
+    assert_eq!(sent["state"], sent["code_verifier"]);
+}
+
+#[tokio::test]
+async fn a_stale_claude_subscription_is_renewed_and_a_key_is_not_a_subscription() {
+    let home = Home::new();
+    let server = Server::start(|hit, n| match hit.path.as_str() {
+        "/v1/oauth/token" => {
+            assert_eq!(hit.json()["grant_type"], json!("refresh_token"));
+            assert_eq!(hit.json()["refresh_token"], json!("r0"));
+            reply(200, tokens(n))
+        }
+        "/v1/messages" => reply(400, json!({})),
+        other => panic!("{other}"),
+    })
+    .await;
+    home.write(
+        &json!({
+            "anthropic": oauth("a0", "r0", "https://platform.claude.com", now() - 60)
+        })
+        .to_string(),
+    );
+    let keyring = home
+        .keyring(&[])
+        .reach("https://platform.claude.com", &server.url);
+    let got = access(&keyring, "anthropic").await.unwrap();
+    assert_eq!(got.credential, bearer("a1"));
+    assert_eq!(
+        got.headers.get("user-agent").map(String::as_str),
+        Some("claude-cli/2.1.322")
+    );
+
+    let key_home = Home::new();
+    let keyed = key_home.keyring(&[("ANTHROPIC_API_KEY", "sk-ant-api")]);
+    let mut model = model("anthropic");
+    model.endpoint.base_url = server.url.clone();
+    Client::with_keyring(Arc::new(keyed))
+        .complete(
+            &model,
+            &Context::default(),
+            &Options {
+                max_retries: Some(0),
+                ..Options::default()
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    let hit = server.hits().pop().unwrap();
+    assert_eq!(hit.header("x-api-key"), "sk-ant-api");
+    assert_eq!(hit.header("authorization"), "");
+    assert_eq!(hit.header("x-app"), "");
+    assert!(!hit.header("user-agent").starts_with("claude-cli/"));
+    assert!(hit.json()["system"].is_null());
+}
+
 /// GETs `url` as a browser would, and returns the status.
 async fn visit(url: String) -> u16 {
     reqwest::get(url).await.unwrap().status().as_u16()
@@ -1228,7 +1417,7 @@ async fn a_sign_in_can_be_cancelled_and_stores_nothing() {
     assert!(matches!(foreign, Err(AiError::Auth { .. })), "{foreign:?}");
     let none = keyring
         .sign_in(
-            &provider("anthropic"),
+            &provider("ollama"),
             unbounded_channel().0,
             &CancellationToken::new(),
         )

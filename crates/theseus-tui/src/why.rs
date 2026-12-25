@@ -117,6 +117,15 @@ pub fn called_type(ty: &str) -> &str {
     }
 }
 
+/// Where a goal stands, when it is not simply under way.
+pub(crate) fn over(c: &Concept) -> Option<&'static str> {
+    match c.state.as_deref() {
+        Some("done") if c.is_over() => Some("reached"),
+        Some(_) if c.is_over() => Some("dropped"),
+        _ => None,
+    }
+}
+
 pub fn title(c: &Concept) -> &str {
     c.title.as_deref().unwrap_or(c.id.as_str())
 }

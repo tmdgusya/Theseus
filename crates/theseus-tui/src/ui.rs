@@ -1468,6 +1468,18 @@ fn concept_word(c: &Concept) -> &'static str {
     }
 }
 
+/// How far a goal reaches and where it stands: what matters about it more than whether its page
+/// was vouched for.
+fn goal_stands(c: &Concept) -> Option<String> {
+    let reach = match c.horizon.as_deref() {
+        _ if c.is_vision() || !c.is_type("Goal") => return None,
+        Some("voyage") => "for the next days · ",
+        Some("epoch") => "long-term · ",
+        _ => "",
+    };
+    Some(format!("{reach}{}", why::over(c).unwrap_or("under way")))
+}
+
 /// `stable`, `draft`, `deprecated`, or a dash when the concept says nothing.
 fn concept_status(c: &Concept) -> &'static str {
     match c.status {

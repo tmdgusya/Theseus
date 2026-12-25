@@ -39,14 +39,15 @@ On the command line:
 
 ```bash
 theseus login                                       # lists the providers
-theseus login anthropic                             # asks for a key, typed hidden
+theseus login anthropic                             # signs in to a Claude subscription
+theseus login anthropic --key                       # or stores an API key, typed hidden
 theseus models opus --provider anthropic            # finds a model
 theseus model deep anthropic/claude-opus-5-5        # and gives it to an alias
 ```
 
 - **Keys.** A provider's usual variable works too (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, an AWS profile, Google's default credentials, ...). A credential stored by `theseus login` wins over the environment. It is kept in `~/.config/theseus/auth.json`, readable by you alone.
-- **Sign-ins.** `theseus login` signs in to `openai-codex` (a ChatGPT plan), `github-copilot`, `kimi-coding`, `meta`, `xai`, `openrouter`, `radius` and `google-ai-ultra` (which needs an OAuth client of your own). The first five present Theseus with an OAuth client made for the vendor's own app, as pi does. Check the vendor's terms before you use one.
-- **Not supported.** Claude subscriptions (Anthropic takes an API key here), AWS SSO and assumed roles, and pi's image and classifier models.
+- **Sign-ins.** `theseus login` signs in to `anthropic` (a Claude Pro/Max subscription), `openai-codex` (a ChatGPT plan), `github-copilot`, `kimi-coding`, `meta`, `xai`, `openrouter`, `radius` and `google-ai-ultra` (which needs an OAuth client of your own). Anthropic, OpenAI, GitHub, Kimi, Meta and xAI are reached with a client made for the vendor's own app, as pi does. Check the vendor's terms before you use one.
+- **Not supported.** AWS SSO and assumed roles, and pi's image and classifier models.
 
 `~/.config/theseus/models.toml` holds the aliases, and can add providers and models or change any field of a bundled one:
 
@@ -86,11 +87,12 @@ Caps for every project go in `~/.config/theseus/config.toml`. A project's own fi
 The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it", unless you set it to yolo (below).
 
 - **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands you need most, and typing a letter finds the others; they do the same. `/help all` has every command, view and key.
+- **Set a goal by saying it.** "This week, let us get the tables right" sets one for the next days; a longer aim becomes a long-term goal. Say "that is done", "drop it" or "take it up again" later. New work serves the goals under way.
+- **Answering a card with "yes"** lights its button, and `Enter` picks it. So does a yes to a question that takes only "Approve" or "Reject". The word alone decides nothing.
 - **The card shows what the crew will be told**: your own words, quoted, and apart from them what Theseus adds. If a condition is missing, say so, and Theseus offers the work again; the earlier card closes, so only the newer one can start. Work you have not started is listed under Work, with its buttons. `/why task/N` shows them later.
 - **To have something hold from now on**, say it: "from now on, always commit when you are done". Theseus shows your sentence on a card, and work that starts after you pick "Always" is held to it. Say what should change to replace it, or that it should go to drop it. Your pick is one commit on the branch you are on, and the card says so; where a commit hook may change files, there are two. What holds is what you picked, whatever becomes of its page in `world/always/`: a rule that somebody else wrote there, such as in a project you cloned, holds nothing until you pick it, and Theseus asks you once about each. A line you paste or dictate counts as yours, and the card says that it was pasted; a longer text or one with line breaks, such as a log or a page, never does. Your sentences are pages in the World, under `always/`.
 - **`Tab` goes through Chat, Work, History and Knowledge** (`F1` to `F5` go to one). Each is a list: `Enter` opens a row and `Esc` goes back to it. Work has your goals with the work on each.
 - **See into work** by opening its row: what you asked for, what its crew says and does as it happens, its questions, and what came of it. Type there to talk about that work. Theseus answers; the crew goes on with what was agreed, so a change means stopping it and starting it anew, which Theseus offers.
-- **To drop a goal**, say so, or type `/goal drop <its page>`. Its page stays, and new work no longer serves it.
 - **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
 - **Large work is planned first.** Its card says "it plans the work, and starts what it plans". Parts that serve another goal wait on one card that names them, and so do all parts in ask mode: "Start its 3 parts" starts them with one choice. "Show its parts", or asking what they wait for, names every part with what it does or waits for, such as `after “Read the messages”` or `until a crew is free`.
 - **How much Theseus does without asking** is set with `Shift+Tab`: ask, pilot, auto or yolo. In ask, you start every piece of work, the parts of a plan too. In pilot, you start the work it offers, and the parts of its plan for the same goal follow by themselves; parts for another goal wait for you. Auto is as pilot, and `/dispatch` sends out all ready work without a question. In yolo, work it offers starts by itself; it still waits for your answers, your approvals and your budgets. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. To start in one every time, put `autonomy = "auto"` under `[bridge]` in `~/.config/theseus/config.toml`. A project's own file can only make it ask more.

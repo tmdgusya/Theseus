@@ -129,7 +129,7 @@ A person who opened Goals and Work could not tell what each tab was for, nor wha
 | View | What it shows |
 |---|---|
 | **Chat** (`F1`) | Where the TUI opens: what was said, scrolled with `↑↓`, `PgUp` and `PgDn`. The box under it stays on every view |
-| **Work** (`F2`, `F3`) | What needs you first: each Petition and each change to the World a card. Then the goals, with the work on each under it, work that serves no goal of its own under a plain heading, and last the goals nothing was started for. The state of a row stands beside it in words. What Theseus runs for the talk is no work and has no row |
+| **Work** (`F2`, `F3`) | What needs you first: each Petition and each change to the World a card. Then the goals, with the work on each under it, work that serves no goal of its own under a plain heading, and last the goals nothing was started for. Under a goal stand its day and the sign that it is reached, if it has them. A goal that is over is dim, says "reached" or "dropped", and stands below those that are not. The state of a row stands beside it in words. What Theseus runs for the talk is no work and has no row |
 | **History** (`F4`) | One list, by day, the newest last: [Logbook](logbook.md) entries, what work ended, and the changes to the World from git. Times are on the operator's clock; a heading says when its UTC day begins here. An entry opens to how it came about, work that ended to its session, a change to what it changed. What happened is told by the names of then, read from git off the UI thread; until they are read, the page's path stands there |
 | **Knowledge** (`F5`) | The pages of the World by kind. One opens to its text and to what it goes with, and from there to the next |
 

@@ -7,21 +7,22 @@ use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
+use crate::opening::PATIENCE;
 use crate::{Error, Result};
 
 thread_local! {
-    static PATIENCE: Cell<Duration> = const { Cell::new(Duration::from_secs(10)) };
+    static WAITS: Cell<Duration> = const { Cell::new(PATIENCE) };
 }
 
 /// How long this thread waits for whoever else has the ledger file.
 pub fn patience() -> Duration {
-    PATIENCE.get()
+    WAITS.get()
 }
 
 /// This thread has a screen to draw: it waits for the ledger file a moment only, and says so when
 /// that was not enough.
 pub fn be_brief() {
-    PATIENCE.set(Duration::from_secs(1));
+    WAITS.set(Duration::from_secs(1));
 }
 
 /// Why nothing can be written, or read, where the ledger is.
@@ -49,7 +50,11 @@ impl fmt::Display for Refusal {
 impl Error {
     /// What the ledger's file has against it; `None`: the trouble is another.
     pub fn refusal(&self) -> Option<Refusal> {
-        let Error::Sqlite(e) = self else { return None };
+        let e = match self {
+            Error::Sqlite(e) => e,
+            Error::Busy(_) => return Some(Refusal::Held),
+            Error::Invalid(_) => return None,
+        };
         Some(match e.sqlite_error_code()? {
             ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => Refusal::Held,
             ErrorCode::ReadOnly => Refusal::ReadOnly,
