@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use serde_json::Value;
 use theseus_canon::Canon;
@@ -18,6 +19,10 @@ pub struct Call<'a> {
     pub canon: Option<&'a Canon>,
     pub execution: &'a Execution,
     pub seq: Seq,
+    /// Whether the run was aborted meanwhile. An effect that takes long asks, and cuts itself short.
+    pub aborted: &'a dyn Fn() -> bool,
+    /// The folder relative paths are in, when it is not this process's own.
+    pub dir: Option<&'a Path>,
 }
 
 pub type Handler = fn(&Call<'_>, &[Value]) -> Result<Value, ScriptError>;

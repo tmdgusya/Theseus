@@ -4,27 +4,33 @@
 //! knows the write is durable (WAL, `synchronous = FULL`). Append-only rules live in the schema
 //! as triggers.
 
+mod hold;
 mod spend;
+mod stop;
 mod talk;
 mod types;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use hold::{Hold, answering, held, kept};
 pub use types::*;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
+    include_str!("schema_v6.sql"),
 ];
 
 #[derive(Debug)]
@@ -96,6 +102,31 @@ impl Ledger {
         Ok(ledger)
     }
 
+    /// The ledger at `path` for reading alone: nothing is created or migrated, and a write fails.
+    /// `None`: there is no ledger yet.
+    pub fn open_existing(path: &Path) -> Result<Option<Ledger>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version == 0 {
+            return Ok(None);
+        }
+        if usize::try_from(version) != Ok(MIGRATIONS.len()) {
+            return Err(Error::Invalid(format!(
+                "{} has schema version {version}, not {}",
+                path.display(),
+                MIGRATIONS.len()
+            )));
+        }
+        Ok(Some(Ledger { conn }))
+    }
+
     /// A transaction that holds the write lock from its first statement. Crew runs write one
     /// ledger from several threads and processes; a deferred transaction that reads before it
     /// writes could fail to upgrade its lock, where this one waits its turn (`busy_timeout`).
@@ -116,8 +147,8 @@ impl Ledger {
     /// whose own tables there own the execution: the execution and its owner commit together.
     pub fn create_execution_in(conn: &Connection, new: &NewExecution) -> Result<ExecutionId> {
         conn.execute(
-            "INSERT INTO executions (run_id, code, code_hash, status, origin, plank_set, role, model)
-             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7)",
+            "INSERT INTO executions (run_id, code, code_hash, status, origin, plank_set, role, model, dir)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8)",
             params![
                 new.run_id,
                 new.code,
@@ -126,6 +157,7 @@ impl Ledger {
                 serde_json::to_string(&new.plank_set)?,
                 new.role,
                 new.model,
+                here().filter(|_| new.run_id.is_none()),
             ],
         )?;
         Ok(ExecutionId(conn.last_insert_rowid()))
@@ -142,6 +174,26 @@ impl Ledger {
             )
             .optional()?
             .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+    }
+
+    /// The folder an execution's work began in: its run's, when a run asked for it.
+    pub fn execution_dir(&self, id: ExecutionId) -> Result<Option<PathBuf>> {
+        let dir: Option<String> = self.conn.query_row(
+            "SELECT CASE WHEN r.id IS NULL THEN e.dir ELSE r.dir END
+             FROM executions e LEFT JOIN run_calls c ON c.execution_id = e.id
+             LEFT JOIN runs r ON r.id = c.run_id WHERE e.id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?;
+        Ok(dir.map(PathBuf::from))
+    }
+
+    /// The folder `run` began in.
+    pub fn run_dir(&self, run: RunId) -> Result<Option<PathBuf>> {
+        let dir: Option<String> =
+            self.conn
+                .query_row("SELECT dir FROM runs WHERE id = ?1", [run.0], |r| r.get(0))?;
+        Ok(dir.map(PathBuf::from))
     }
 
     /// Executions to (re)run: crashed mid-pass, or parked and since answered.
@@ -818,6 +870,13 @@ impl Ledger {
     }
 }
 
+/// The folder this process works in: where work begins, unless it carries on what was asked or
+/// begun somewhere else.
+fn here() -> Option<String> {
+    let dir = std::env::current_dir().ok()?;
+    Some(dir.to_string_lossy().into_owned())
+}
+
 /// [`Ledger::create_task_with`] in the caller's transaction.
 fn insert_task(tx: &Connection, t: &NewTask, orders: &Orders) -> Result<TaskId> {
     if let Some((e, s)) = t.created_by {
@@ -894,8 +953,13 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
         }
     };
     tx.execute(
-        "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9)",
+        "INSERT INTO runs (task_id, origin, role, model, plank_set, world, status, chain, retry_of, branch_from, dir)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9,
+                 coalesce((SELECT dir FROM runs WHERE id = ?8),
+                          (SELECT r.dir FROM tasks t
+                           JOIN run_calls c ON c.execution_id = t.created_by_execution
+                           JOIN runs r ON r.id = c.run_id WHERE t.id = ?1),
+                          ?10))",
         params![
             r.task.0,
             r.origin.as_str(),
@@ -906,6 +970,7 @@ fn insert_run(tx: &Connection, r: &NewRun, attempt: &Attempt) -> Result<RunId> {
             serde_json::to_string(&attempt.chain)?,
             attempt.retry_of.map(|of| of.0),
             branch_from,
+            here(),
         ],
     )?;
     Ok(RunId(tx.last_insert_rowid()))

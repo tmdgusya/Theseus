@@ -19,7 +19,9 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 use theseus_crew::talk::{self, Talker};
-use theseus_crew::{CancellationToken, Crew, DispatchOptions, Observer, Order, Setup, Signal};
+use theseus_crew::{
+    CancellationToken, Crew, DispatchOptions, Fleet, Observer, Order, Setup, Signal,
+};
 use theseus_dream::Order as DreamOrder;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
@@ -389,6 +391,7 @@ fn setup(db: &Path, models: Models, observer: Observer) -> Setup {
         observer,
         harbor: None,
         cancel: CancellationToken::new(),
+        fleet: Fleet::default(),
     }
 }
 

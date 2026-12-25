@@ -693,3 +693,64 @@ fn concurrent_writers_each_get_their_turn() {
         assert_eq!(l.session(run).unwrap().len(), 40);
     }
 }
+
+#[test]
+fn only_work_under_way_is_stopped_and_no_run_follows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    assert!(Ledger::open_existing(&path).unwrap().is_none());
+    assert!(!path.exists(), "reading creates nothing");
+    let l = Ledger::open(&path).unwrap();
+    let task = |status| {
+        l.create_task(&NewTask {
+            title: "sort".into(),
+            serves: "world.md".into(),
+            status,
+            parent: None,
+            created_by: None,
+        })
+        .unwrap()
+    };
+    let run = |task| NewRun {
+        task,
+        origin: Origin::Waking,
+        role: "crew".into(),
+        model: "deep".into(),
+        plank_set: PlankSet::default(),
+        world: None,
+    };
+    let active = task(TaskStatus::Active);
+    l.create_run(&run(active)).unwrap();
+    assert_eq!(l.stopped(active).unwrap(), None);
+    assert!(l.stop_task(active).unwrap());
+    assert!(!l.stop_task(active).unwrap(), "once is enough");
+    let refused = l.create_run(&run(active)).unwrap_err().to_string();
+    assert!(
+        refused.contains("the sovereign stopped this Task"),
+        "{refused}"
+    );
+
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    let dreams = task(TaskStatus::Active);
+    l.create_run(&NewRun {
+        origin: Origin::Dream,
+        ..run(dreams)
+    })
+    .unwrap();
+    for t in [
+        task(TaskStatus::Proposed),
+        task(TaskStatus::Done),
+        talk,
+        dreams,
+        TaskId(99),
+    ] {
+        assert!(l.stop_task(t).is_err(), "{t}");
+    }
+
+    let reading = Ledger::open_existing(&path).unwrap().unwrap();
+    assert!(reading.stopped(active).unwrap().is_some());
+    assert!(reading.create_run(&run(talk)).is_err(), "it only reads");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert!(conn.execute_batch("DELETE FROM stops").is_err());
+    assert!(conn.execute_batch("UPDATE stops SET at = 'x'").is_err());
+}

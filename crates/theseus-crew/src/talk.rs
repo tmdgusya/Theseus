@@ -22,7 +22,8 @@ use crate::dispatch::plan_for;
 use crate::model::canonical_spec;
 use crate::role::{Crew, VOICE};
 use crate::sail::{
-    Plan, attempt, links, open_world, report_of, retry_due, role_chain, sail_planned, vision,
+    Plan, attempt, attempts, links, open_world, report_of, retry_due, role_chain, sail_planned,
+    vision,
 };
 use crate::{Failure, Setup, fail, settle};
 
@@ -185,7 +186,8 @@ impl Talker {
         // The sovereign is here, so Theseus is awake; a keeper that wants to sleep before more
         // crews sail holds back work, not an answer.
         let _berth = setup.depart().ok();
-        let exit = sail_planned(setup, talk, None).await?;
+        // The lock on answering is this process's already; `/stop all` is about work, not talk.
+        let exit = attempts(setup, talk, None).await?;
         let message = ledger
             .message_of(run)
             .map_err(fail)?
@@ -268,6 +270,7 @@ pub fn left_ashore(setup: &Setup) -> Result<Vec<TaskId>, Failure> {
     for task in ledger.started_idle().map_err(fail)? {
         match ledger.runs_of(task).map_err(fail)?.last() {
             Some(last) if !retry_due(&ledger, last)? => settle(setup, &ledger, task)?,
+            None if ledger.stopped(task).map_err(fail)?.is_some() => settle(setup, &ledger, task)?,
             _ => ashore.push(task),
         }
     }
@@ -358,7 +361,14 @@ fn short(text: &str, max: usize) -> String {
 /// A finished Task in a line, with what its crew reported.
 fn outcome(ledger: &Ledger, task: &Task, status: &str) -> Result<String, Failure> {
     let last = ledger.runs_of(task.id).map_err(fail)?.pop();
-    let said = last.as_ref().and_then(report_of).map_or_else(
+    let report = last.as_ref().and_then(report_of);
+    if report.is_none() && ledger.stopped(task.id).map_err(fail)?.is_some() {
+        return Ok(format!(
+            "{} \"{}\" was stopped by the sovereign before it finished; it is not taken up again unless they ask for it anew",
+            task.id, task.title
+        ));
+    }
+    let said = report.map_or_else(
         || "without a report".to_owned(),
         |(_, summary)| format!("reported: {}", short(&summary, 600)),
     );

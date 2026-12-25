@@ -9,6 +9,7 @@ mod effects;
 mod policy;
 mod registry;
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
@@ -183,8 +184,13 @@ pub struct Engine {
     /// Planks the caller stamps on every execution it starts (binary sha, model, role), beside
     /// the ones the engine stamps itself.
     pub planks: PlankSet,
+    /// Whether the run this engine works for was aborted (AgentLoop.tla `Abort`). Asked before
+    /// every call and during long ones: from then on no call starts.
+    pub aborted: Aborted,
     subscribers: Vec<Subscriber>,
 }
+
+pub type Aborted = Box<dyn Fn() -> bool>;
 
 impl Engine {
     pub fn new(ledger: Ledger) -> Engine {
@@ -196,6 +202,7 @@ impl Engine {
             runtime: Box::new(QuickJs),
             canon: None,
             planks: PlankSet::default(),
+            aborted: Box::new(|| false),
             subscribers: Vec::new(),
         }
     }
@@ -256,6 +263,11 @@ impl Engine {
                 execution.status
             )));
         }
+        if (self.aborted)() {
+            return self.abort(id, Vec::new());
+        }
+        let dir = elsewhere(self.ledger.execution_dir(id)?)
+            .map_err(|e| theseus_ledger::Error::Invalid(format!("{id}: {e}")))?;
         emit(
             &mut self.subscribers,
             Event::ExecutionStart { execution: id },
@@ -269,6 +281,8 @@ impl Engine {
             canon: self.canon.as_deref(),
             policy: self.policy.as_ref(),
             grant: &self.grant,
+            aborted: self.aborted.as_ref(),
+            dir,
             subscribers: &mut self.subscribers,
             execution,
             seq: 0,
@@ -288,6 +302,7 @@ impl Engine {
                 return Ok(RunOutcome::Parked { petition, question });
             }
             Some(Stop::Diverged(outcome)) => return Ok(outcome),
+            Some(Stop::Aborted) => return self.abort(id, run.console),
             Some(Stop::Report(report)) => RunOutcome::Done {
                 completion: Completion::Report(report),
                 console: run.console,
@@ -305,6 +320,7 @@ impl Engine {
                     error,
                     console: run.console,
                 },
+                Ending::Halted if (self.aborted)() => return self.abort(id, run.console),
                 Ending::Halted => {
                     return Err(theseus_ledger::Error::Invalid(format!(
                         "{id}: script halted without a reason"
@@ -340,6 +356,45 @@ impl Engine {
         Ok(finished)
     }
 
+    /// Ends a `running` execution whose run was aborted, without running its code
+    /// (`ExecutionAborted`): a `once` call a crash cut off is settled as interrupted first.
+    pub fn abort(
+        &mut self,
+        id: ExecutionId,
+        console: Vec<String>,
+    ) -> theseus_ledger::Result<RunOutcome> {
+        for call in self.ledger.journal(id)? {
+            if call.state == JournalState::Intent && call.grade == Grade::Once {
+                let result = CallResult::Err(interrupted(&call.key.name, call.seq));
+                self.ledger.commit_done(id, call.seq, &result.to_value())?;
+                emit(
+                    &mut self.subscribers,
+                    Event::JournalInterrupted {
+                        execution: id,
+                        seq: call.seq,
+                    },
+                );
+            }
+        }
+        let outcome = RunOutcome::Failed {
+            error: ScriptError::new("Aborted", "its run was aborted before the script ended"),
+            console,
+        };
+        self.ledger.finish(
+            id,
+            Status::Failed,
+            &serde_json::to_value(&outcome).expect("outcome serializes"),
+        )?;
+        emit(
+            &mut self.subscribers,
+            Event::ExecutionEnd {
+                execution: id,
+                outcome: outcome.clone(),
+            },
+        );
+        Ok(outcome)
+    }
+
     /// The sovereign answers a petition; its execution becomes resumable.
     pub fn answer(&mut self, petition: PetitionId, text: &str) -> theseus_ledger::Result<()> {
         let result = CallResult::Ok(Value::String(text.to_owned()));
@@ -355,6 +410,20 @@ impl Engine {
         );
         Ok(())
     }
+}
+
+/// Where work that began in `dir` goes on: `None` in this process's own folder. `Err`: it is gone,
+/// and the work would touch other files than it means to anywhere else.
+pub fn elsewhere(dir: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    let Some(dir) = dir else { return Ok(None) };
+    if !dir.is_dir() {
+        return Err(format!(
+            "it began in the folder {}, which is not there any more; it goes on only there",
+            dir.display()
+        ));
+    }
+    let same = std::env::current_dir().is_ok_and(|here| here == dir);
+    Ok((!same).then_some(dir))
 }
 
 fn diverge(
@@ -392,6 +461,7 @@ enum Stop {
         question: String,
     },
     Diverged(RunOutcome),
+    Aborted,
     /// The ledger failed: no effect may follow. The execution stays `running` for a later resume.
     Broken(theseus_ledger::Error),
 }
@@ -402,6 +472,8 @@ struct Pass<'e> {
     canon: Option<&'e Canon>,
     policy: &'e dyn Policy,
     grant: &'e Grant,
+    aborted: &'e dyn Fn() -> bool,
+    dir: Option<PathBuf>,
     subscribers: &'e mut Vec<Subscriber>,
     execution: Execution,
     seq: Seq,
@@ -413,6 +485,12 @@ impl Host for Pass<'_> {
         if self.stop.is_some() {
             return Reply::Halt;
         }
+        // Not even a report: a script that goes on after its effect was cut short would report
+        // on what did not happen.
+        if (self.aborted)() {
+            self.stop = Some(Stop::Aborted);
+            return Reply::Halt;
+        }
         match self.step(name, args) {
             Ok(reply) => reply,
             Err(e) => {
@@ -420,6 +498,10 @@ impl Host for Pass<'_> {
                 Reply::Halt
             }
         }
+    }
+
+    fn halted(&self) -> bool {
+        (self.aborted)()
     }
 }
 
@@ -661,6 +743,8 @@ impl Pass<'_> {
             canon: self.canon,
             execution: &self.execution,
             seq,
+            aborted: self.aborted,
+            dir: self.dir.as_deref(),
         };
         let result = match handler(&call, args) {
             Ok(v) => CallResult::Ok(v),

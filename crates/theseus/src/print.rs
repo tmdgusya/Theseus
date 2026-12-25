@@ -145,6 +145,7 @@ pub fn crew_event(event: &CrewEvent) {
                 ending(exit)
             );
         }
+        CrewEvent::TaskStopped { task } => println!("✕ {task} is stopped by the sovereign"),
         CrewEvent::TaskSettled { task, status } => println!("↑ {task} is now {status}"),
         CrewEvent::VoyageClosed { voyage } => {
             println!("⚑ the Voyage {voyage} closed: every Task in it is finished")

@@ -36,6 +36,7 @@ struct Spec {
     log: Vec<(TalkKind, usize)>,
     reply: Vec<Reply>,
     offer: [Offer; TASKS],
+    stopped: [bool; TASKS],
 }
 
 impl Spec {
@@ -55,6 +56,7 @@ enum Op {
     ReplyEnd,
     Start(usize),
     NotYet(usize),
+    Stop(usize),
     Sail(usize),
     End(usize),
     /// What a dispatcher would do to an offer: no action of the spec.
@@ -160,6 +162,7 @@ impl Ship {
             Op::ReplyEnd => self.replies.last().is_some_and(|r| self.end(*r).is_ok()),
             Op::Start(t) | Op::NotYet(t) => self.tasks[t]
                 .is_some_and(|task| l.decide_offer(task, matches!(op, Op::Start(_))).is_ok()),
+            Op::Stop(t) => self.tasks[t].is_some_and(|task| l.stop_task(task).unwrap_or(false)),
             Op::Sail(t) => {
                 let Some(task) = self.tasks[t] else {
                     return false;
@@ -172,11 +175,15 @@ impl Ship {
                 self.runs[t].is_some()
             }
             Op::End(t) => {
-                let (Some(task), Some(r)) = (self.tasks[t], self.runs[t]) else {
-                    return self.tasks[t]
-                        .is_some_and(|task| l.set_task_status(task, TaskStatus::Done).is_ok());
+                let Some(task) = self.tasks[t] else {
+                    return false;
                 };
-                self.end(r).is_ok() && l.set_task_status(task, TaskStatus::Done).is_ok()
+                let status = match l.stopped(task).unwrap() {
+                    Some(_) => TaskStatus::Blocked,
+                    None => TaskStatus::Done,
+                };
+                self.runs[t].is_none_or(|r| self.end(r).is_ok())
+                    && l.set_task_status(task, status).is_ok()
             }
             Op::Dispatch(t) => {
                 let Some(task) = self.tasks[t] else {
@@ -207,6 +214,9 @@ impl Ship {
         let log = self.l.talk(self.talk).unwrap();
         let of = |t: TaskId| self.tasks.iter().position(|x| *x == Some(t)).unwrap() + 1;
         Spec {
+            stopped: std::array::from_fn(|t| {
+                self.tasks[t].is_some_and(|task| self.l.stopped(task).unwrap().is_some())
+            }),
             reply: log
                 .iter()
                 .filter(|e| e.kind == TalkKind::Said)
@@ -269,14 +279,21 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
             };
             n.log.push((kind, t + 1));
         }
+        Op::Stop(t) => {
+            if !matches!(s.offer[t], Offer::Started | Offer::Sailing) || s.stopped[t] {
+                return None;
+            }
+            n.stopped[t] = true;
+        }
         Op::Sail(t) => {
-            if s.offer[t] != Offer::Started {
+            if s.offer[t] != Offer::Started || s.stopped[t] {
                 return None;
             }
             n.offer[t] = Offer::Sailing;
         }
         Op::End(t) => {
-            if s.offer[t] != Offer::Sailing {
+            let ashore = s.offer[t] == Offer::Started && s.stopped[t];
+            if s.offer[t] != Offer::Sailing && !ashore {
                 return None;
             }
             n.offer[t] = Offer::Ended;
@@ -304,11 +321,12 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
             log: Vec::new(),
             reply: Vec::new(),
             offer: [Offer::None; TASKS],
+            stopped: [false; TASKS],
         };
         for n in 0..STEPS_PER_EPISODE {
             let t = rng.below(TASKS);
             let i = rng.below(spec.reply.len() + 1);
-            let op = match rng.below(12) {
+            let op = match rng.below(13) {
                 0 => Op::Say,
                 // half the time the one the spec takes, or replies would hardly ever start
                 1 => Op::ReplyStart(i),
@@ -320,6 +338,7 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                 7 | 8 => Op::Sail(t),
                 9 => Op::End(t),
                 10 => Op::Dispatch(t),
+                11 => Op::Stop(t),
                 _ => Op::Crash,
             };
             let next = step(&spec, op);
