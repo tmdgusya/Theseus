@@ -67,12 +67,12 @@ fn the_builtin_crew_has_every_role_with_least_privilege_grants() {
         }
         assert!(!role.prompt.is_empty() && !role.model.is_empty());
     }
-    // Only the sovereign's own and the Navigator ask the sovereign.
+    // Who plans or builds may ask the sovereign; the others report what they could not settle.
     for role in crew.roles() {
         let asks = role.grant.functions().contains(&"petition.ask");
         assert_eq!(
             asks,
-            ["crew", "navigator"].contains(&role.name.as_str()),
+            ["crew", "navigator", "shipwright"].contains(&role.name.as_str()),
             "{}",
             role.name
         );

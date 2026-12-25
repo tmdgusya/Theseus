@@ -27,7 +27,7 @@ async fn tool_round_trip_against_real_providers() {
         let layer = format!(
             "[providers.{provider}.models.\"{model_id}\"]\ncontext_window = 100000\nmax_output = 2048"
         );
-        let catalog = Catalog::from_toml(&[Catalog::BUILTIN, &layer]).unwrap();
+        let catalog = Catalog::load(&layer).unwrap();
         let model = catalog.resolve(&format!("{provider}/{model_id}")).unwrap();
         let mut context =
             support::ask("Use the run tool to compute 21 * 2, then tell me the result.");

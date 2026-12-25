@@ -29,7 +29,7 @@ use crate::dispatch::closed_voyage;
 use crate::fleet::Aboard;
 use crate::model::{Resolved, canonical_spec, resolve};
 use crate::role::{Crew, Role, VOICE};
-use crate::{CrewEvent, Failure, Setup, Signal, fail, talk};
+use crate::{CrewEvent, Failure, Setup, Signal, Unreachable, fail, talk};
 
 /// How a question is answered by stopping the work that asked it.
 const STOPPED: &str = "stopped";
@@ -90,6 +90,57 @@ pub(crate) fn links(chain: &[String], catalog: Option<&Path>) -> Result<Vec<Link
         .collect()
 }
 
+/// Whether `spec` can be called now, as far as `setup` can tell.
+fn reach(setup: &Setup, spec: &str) -> Result<(), Unreachable> {
+    match &setup.reach {
+        Some(reach) if !spec.starts_with("mock:") => reach(spec),
+        _ => links(&[spec.to_owned()], setup.catalog.as_deref())
+            .map(|_| ())
+            .map_err(|e| Unreachable {
+                why: e.0,
+                unknown: true,
+            }),
+    }
+}
+
+/// The models of `chain` a run could call now. A fallback that is not connected is left out; one
+/// that no model goes by is an error, named, as is a chain with nothing left.
+pub(crate) fn usable(setup: &Setup, chain: &[String]) -> Result<Vec<String>, Failure> {
+    let (mut can, mut cannot) = (Vec::new(), Vec::new());
+    for spec in chain {
+        match reach(setup, spec) {
+            Ok(()) => can.push(spec.clone()),
+            Err(e) => cannot.push(e),
+        }
+    }
+    match cannot.into_iter().find(|e| can.is_empty() || e.unknown) {
+        Some(e) => Err(Failure(e.why)),
+        None => Ok(can),
+    }
+}
+
+/// Whether `role` has a model that can be called now, also before there is a World to change what
+/// the role asks for. Canned turns always can: a file that does not fit shows when they are played.
+pub fn connected(
+    setup: &Setup,
+    world: &Path,
+    role: &str,
+    model: Option<&str>,
+) -> Result<(), Failure> {
+    let chain = match model {
+        Some(spec) => vec![spec.to_owned()],
+        None => {
+            let canon = world.exists().then(|| open_world(world)).transpose()?;
+            let crew = Crew::load(canon.as_ref().map(|c| c.bundle()));
+            crew.role(role)?.chain()
+        }
+    };
+    if chain.iter().any(|spec| spec.starts_with("mock:")) {
+        return Ok(());
+    }
+    usable(setup, &chain).map(|_| ())
+}
+
 /// A role's chain, its mock files read relative to the World that defines the role.
 pub(crate) fn role_chain(role: &Role, world: &Path) -> Result<Vec<String>, Failure> {
     role.chain()
@@ -128,34 +179,8 @@ pub(crate) fn vision(canon: &Canon, world: &Path) -> Result<String, Failure> {
         })
 }
 
-/// Creates the Task and sails it. Fails before writing anything when the Goal, the role or a
-/// model of the chain is wrong.
-pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId, Exit), Failure> {
-    let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let (serves, plan) = chart(setup, world, &order)?;
-    let _berth = setup.depart()?;
-    let task = ledger
-        .create_task_with(
-            &NewTask {
-                title: order.goal,
-                serves,
-                status: TaskStatus::Active,
-                parent: None,
-                created_by: None,
-            },
-            &Orders {
-                role: Some(plan.role.clone()),
-                after: Vec::new(),
-            },
-        )
-        .map_err(fail)?;
-    let exit = sail_planned(setup, task, Some(&plan)).await?;
-    settle(setup, &ledger, task)?;
-    Ok((task, exit))
-}
-
-/// What `order` serves, and the plan to work it. Fails when the Goal, the role or a model of the
-/// chain is wrong.
+/// What `order` would sail as: the Goal it serves, and the plan of its first run. `Err`: the Goal,
+/// the role or a model is wrong, or none of the models can be called.
 pub(crate) fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(String, Plan), Failure> {
     let world = std::fs::canonicalize(world).map_err(|e| {
         Failure(format!(
@@ -187,6 +212,36 @@ pub(crate) fn chart(setup: &Setup, world: &Path, order: &Order) -> Result<(Strin
     Ok((serves, plan))
 }
 
+/// Whether [`start`] would create a Task for `order` now; `Err` says why not. Nothing is written.
+pub fn can_start(setup: &Setup, world: &Path, order: &Order) -> Result<(), Failure> {
+    chart(setup, world, order).map(|_| ())
+}
+
+/// Creates the Task and sails it. Fails before writing anything when [`can_start`] does.
+pub async fn start(setup: &Setup, world: &Path, order: Order) -> Result<(TaskId, Exit), Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let (serves, plan) = chart(setup, world, &order)?;
+    let _berth = setup.depart()?;
+    let task = ledger
+        .create_task_with(
+            &NewTask {
+                title: order.goal,
+                serves,
+                status: TaskStatus::Active,
+                parent: None,
+                created_by: None,
+            },
+            &Orders {
+                role: Some(plan.role.clone()),
+                after: Vec::new(),
+            },
+        )
+        .map_err(fail)?;
+    let exit = sail_planned(setup, task, Some(&plan)).await?;
+    settle(setup, &ledger, task)?;
+    Ok((task, exit))
+}
+
 /// Sails a Task that is in the ledger and has never been worked, as [`start`] sails one it creates.
 pub async fn begin(
     setup: &Setup,
@@ -206,7 +261,8 @@ pub async fn begin(
     Ok(exit)
 }
 
-/// What a first attempt by `role` needs. Fails when the role or a model of its chain is wrong.
+/// What a first attempt by `role` needs. Fails when the role or a model of its chain is wrong, or
+/// none of them can be called.
 fn plan(
     setup: &Setup,
     canon: &Canon,
@@ -220,10 +276,9 @@ fn plan(
         Some(spec) => vec![canonical_spec(spec, Path::new(".")).map_err(Failure)?],
         None => role_chain(role, &world)?,
     };
-    links(&chain, setup.catalog.as_deref())?;
     Ok(Plan {
         role: role.name.clone(),
-        chain,
+        chain: usable(setup, &chain)?,
         world,
     })
 }
@@ -509,6 +564,15 @@ fn briefing(ledger: &Ledger, task: &Task, canon: Option<&Canon>) -> Result<Strin
         let p = ledger.task(parent).map_err(fail)?;
         out.push_str(&format!("It is part of {parent} \"{}\".\n", p.title));
     }
+    if let Some(of) = ledger.tries(task.id).map_err(fail)? {
+        let last = ledger.runs_of(of).map_err(fail)?.pop();
+        out.push_str(&match last.as_ref().and_then(report_of) {
+            Some((status, summary)) => {
+                format!("It tries again what {of} reported {status}: {summary:?}\n")
+            }
+            None => format!("It tries again {of}, which ended without a report.\n"),
+        });
+    }
     for &dep in &task.after {
         let d = ledger.task(dep).map_err(fail)?;
         let last = ledger.runs_of(dep).map_err(fail)?.pop();
@@ -682,11 +746,17 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             briefing(&ledger, &task, canon.as_deref())?,
         ),
     };
-    let config = Config {
+    let mut config = Config {
         max_turns: setup.max_turns.unwrap_or(role.turns),
         history,
         ..Config::new(system(&articles, &role, &rig), declarations)
     };
+    // Requests that repeat a prefix share a name, also after a resume, so that hosts that route by
+    // it find the cache. Each answer of a conversation is a run of its own over the same history.
+    config.options.session = Some(match &message {
+        Some(m) => m.conversation.to_string(),
+        None => run_id.to_string(),
+    });
     let mut agent = Agent::new(resolved.client, resolved.model, config);
     agent.cancel_with(setup.cancel.clone());
     let observer = setup.observer.clone();

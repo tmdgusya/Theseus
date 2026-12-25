@@ -13,10 +13,13 @@ use serde_json::Value;
 use theseus_crew::Failure;
 use theseus_host::bridge::OFFER;
 use theseus_host::canon::{Canon, ThreadEnd};
-use theseus_host::ledger::{ActOffer, ExecutionId, JournalState, Ledger, Ref, Run, SpendOf, Task};
+use theseus_host::ledger::{
+    ActOffer, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task,
+};
 
 use crate::budget;
 use crate::print::short_model;
+use crate::proposals;
 
 pub fn why(ledger: &Ledger, db: &Path, world: &Path, target: Ref) -> Result<String, Failure> {
     let mut w = Why {
@@ -79,6 +82,19 @@ impl Why<'_> {
                 self.execution(p.execution, Some(p.seq), depth + 1)
             }
             Ref::Log(id) => self.log(id, depth),
+            Ref::Proposal(id) => {
+                let p = self.ledger.proposal(id).map_err(err)?;
+                self.line(depth, proposals::headline(&p));
+                for (name, value) in proposals::facts(&p) {
+                    self.field(depth, name, value);
+                }
+                if depth == 0 {
+                    let diff = proposals::diff(&p).map_err(Failure)?;
+                    self.field(depth, "diff", format!("\n{diff}"));
+                }
+                self.line(depth, format!("◀ proposed by {}#{}", p.execution, p.seq));
+                self.execution(p.execution, Some(p.seq), depth + 1)
+            }
         }
     }
 
@@ -438,13 +454,25 @@ impl Why<'_> {
             }
             self.field(depth, "after", deps.join("; "));
         }
+        if let Some(start) = self.ledger.started(task.id).map_err(err)? {
+            let by = match start.standing {
+                Some(order) => self.order(order)?,
+                None => "by the sovereign".into(),
+            };
+            let said = format!("{} {by} ({})", start.at, start.message);
+            self.field(depth, "started", said);
+        }
         for d in self.ledger.dispatches(task.id).map_err(err)? {
             let gate = d.gate.map_or_else(String::new, |g| format!(" · gate {g}"));
+            let sent = match d.standing {
+                Some(order) => format!("\nsent {}", self.order(order)?),
+                None => String::new(),
+            };
             self.field(
                 depth,
                 "dispatch",
                 format!(
-                    "{} · {} at {} → {} ({}){gate}\n{}",
+                    "{} · {} at {} → {} ({}){gate}\n{}{sent}",
                     d.at,
                     d.decision,
                     d.autonomy,
@@ -453,6 +481,17 @@ impl Why<'_> {
                     d.reason
                 ),
             );
+        }
+        if let Some(at) = self.ledger.stopped(task.id).map_err(err)? {
+            self.field(depth, "stopped", format!("by the sovereign · {at}"));
+        }
+        if let Some(of) = self.ledger.tries(task.id).map_err(err)? {
+            let t = self.ledger.task(of).map_err(err)?;
+            let text = format!(
+                "{of} {:?} · {} · once more, at your word",
+                t.title, t.status
+            );
+            self.field(depth, "tries", text);
         }
         let children = self.ledger.children(task.id).map_err(err)?;
         if !children.is_empty() {
@@ -485,6 +524,16 @@ impl Why<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A standing order, and how the sovereign gave it.
+    fn order(&self, id: ModeChangeId) -> Result<String, Failure> {
+        let c = self.ledger.mode_change(id).map_err(err)?;
+        let was = c.was.map_or_else(String::new, |m| format!(", from {m}"));
+        Ok(format!(
+            "by itself under {id}: the {} set {}{was} at {} with {}",
+            c.who, c.mode, c.at, c.how
+        ))
     }
 
     /// The Canon path from `serves` up to the Vision, or exactly where it fails to get there.

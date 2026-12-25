@@ -28,6 +28,7 @@ id_type!(TaskId, "task");
 id_type!(RunId, "run");
 id_type!(ProposalId, "proposal");
 id_type!(DispatchId, "dispatch");
+id_type!(ModeChangeId, "autonomy");
 id_type!(OfferId, "offer");
 
 /// Position of a host call within one execution. The first call is 1.
@@ -104,6 +105,66 @@ string_enum!(RunStatus { Running = "running", Ended = "ended" });
 // L2: also propose a Voyage for a Task outside one, and dispatch it.
 string_enum!(Autonomy { L0 = "L0", L1 = "L1", L2 = "L2" });
 
+// How the sovereign lets the bridge run: an autonomy level by name. `yolo` is L2 and a standing
+// order besides: what Theseus offers after it starts by itself, and ready Tasks are sent out.
+string_enum!(Mode { Ask = "ask", Pilot = "pilot", Auto = "auto", Yolo = "yolo" });
+
+impl Mode {
+    /// Least to most done without asking.
+    pub const ALL: [Mode; 4] = [Mode::Ask, Mode::Pilot, Mode::Auto, Mode::Yolo];
+
+    pub fn level(self) -> Autonomy {
+        match self {
+            Mode::Ask => Autonomy::L0,
+            Mode::Pilot => Autonomy::L1,
+            Mode::Auto | Mode::Yolo => Autonomy::L2,
+        }
+    }
+
+    /// The next of [`Mode::ALL`], round again after the last.
+    pub fn next(self) -> Mode {
+        let at = Mode::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        Mode::ALL[(at + 1) % Mode::ALL.len()]
+    }
+
+    /// A mode by its name, or by the level it was called before it had one.
+    pub fn named(s: &str) -> Result<Mode, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "l0" => Ok(Mode::Ask),
+            "l1" => Ok(Mode::Pilot),
+            "l2" => Ok(Mode::Auto),
+            name => name
+                .parse()
+                .map_err(|_| format!("{s:?} is not one of ask, pilot, auto, yolo")),
+        }
+    }
+}
+
+/// The sovereign sets the mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewModeChange {
+    /// The change that opened the session; `None`: this one opens it.
+    pub session: Option<ModeChangeId>,
+    /// `None`: the session opened in `mode`.
+    pub was: Option<Mode>,
+    pub mode: Mode,
+    /// What the sovereign did: `Shift+Tab`, `/autonomy yolo`, an option, a configuration file.
+    pub how: String,
+    /// When (UTC, as the ledger writes times).
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeChange {
+    pub id: ModeChangeId,
+    pub session: Option<ModeChangeId>,
+    pub was: Option<Mode>,
+    pub mode: Mode,
+    pub who: String,
+    pub how: String,
+    pub at: String,
+}
+
 // What the dispatcher decided about a Task. `Dispatched` makes the Task active; `Declined` and
 // `Held` block it; `Asked` leaves it proposed until the sovereign answers the gate's petition.
 string_enum!(DispatchDecision {
@@ -125,6 +186,7 @@ pub enum Ref {
     Call(ExecutionId, Seq),
     Petition(PetitionId),
     Log(EntryId),
+    Proposal(ProposalId),
 }
 
 impl fmt::Display for Ref {
@@ -134,6 +196,7 @@ impl fmt::Display for Ref {
             Ref::Call(id, seq) => write!(f, "{id}#{seq}"),
             Ref::Petition(id) => write!(f, "{id}"),
             Ref::Log(id) => write!(f, "{id}"),
+            Ref::Proposal(id) => write!(f, "{id}"),
         }
     }
 }
@@ -141,7 +204,8 @@ impl fmt::Display for Ref {
 impl FromStr for Ref {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        let bad = || format!("not a ref (exec/N, exec/N#SEQ, petition/N, log/N): {s:?}");
+        let bad =
+            || format!("not a ref (exec/N, exec/N#SEQ, petition/N, log/N, proposal/N): {s:?}");
         let (kind, rest) = s.split_once('/').ok_or_else(bad)?;
         match kind {
             "exec" => match rest.split_once('#') {
@@ -153,6 +217,7 @@ impl FromStr for Ref {
             },
             "petition" => Ok(Ref::Petition(PetitionId(rest.parse().map_err(|_| bad())?))),
             "log" => Ok(Ref::Log(EntryId(rest.parse().map_err(|_| bad())?))),
+            "proposal" => Ok(Ref::Proposal(ProposalId(rest.parse().map_err(|_| bad())?))),
             _ => Err(bad()),
         }
     }
@@ -226,6 +291,8 @@ pub struct Petition {
     pub question: String,
     pub answer: Option<String>,
     pub answered_at: Option<String>,
+    /// The answers it offers, if any. The sovereign may give another.
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -354,16 +421,13 @@ pub struct SessionEntry {
     pub at: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct NewProposal {
-    pub execution: ExecutionId,
-    pub seq: Seq,
-    pub target: String,
-    pub change: Value,
-    pub rationale: String,
-    /// Charter article 1 applies: the change touches Philosophy or the Vision.
-    pub sovereign: bool,
-}
+// Who wrote a change to the Canon (Canon.tla `Authors`). `human`: the sovereign, in their own words.
+string_enum!(ProposalAuthor { Crew = "crew", Captain = "captain", Human = "human" });
+
+string_enum!(Verdict { Approved = "approved", Rejected = "rejected" });
+
+// Who decided about a proposal (Canon.tla `Approve`).
+string_enum!(Decider { Captain = "captain", Human = "human" });
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewDispatch {
@@ -377,6 +441,8 @@ pub struct NewDispatch {
     pub reason: String,
     /// The execution the dispatcher ran to ask the sovereign or to propose a Voyage.
     pub gate: Option<ExecutionId>,
+    /// The standing order it was sent under, without a word from the sovereign.
+    pub standing: Option<ModeChangeId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -390,6 +456,7 @@ pub struct Dispatch {
     pub reason: String,
     pub gate: Option<ExecutionId>,
     pub at: String,
+    pub standing: Option<ModeChangeId>,
 }
 
 // ── spend and budgets ───────────────────────────────────────────────────────────────────────
@@ -566,10 +633,12 @@ pub struct Talk {
     pub kind: TalkKind,
     /// `Said`: the words. `Ended`: the Task's status then.
     pub text: Option<String>,
-    /// `Said`: the petition talked over.
-    pub about: Option<PetitionId>,
+    /// `Said`: the petition or the proposal talked over.
+    pub about: Option<Ref>,
     /// The Task the other kinds are about.
     pub offer: Option<TaskId>,
+    /// `Started`: the standing order it was started under; `None`: the sovereign started it.
+    pub standing: Option<ModeChangeId>,
     pub at: String,
     /// `Said`: the first run that took it up.
     pub reply: Option<RunId>,

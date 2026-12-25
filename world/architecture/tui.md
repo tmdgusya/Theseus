@@ -22,7 +22,8 @@ The TUI has two purposes: let the user **watch the worldview grow**, and **desig
 `theseus tui` (or a bare `theseus` on a terminal) opens on the conversation, with the World, Thread, Deck and Log views behind it, on the real Ledger and World. First built at `83f8488` (2026-12-19); the conversation became the home screen on 2026-12-25.
 
 - Built: the opening screen and the conversation (see [First entry](#first-entry)); the box on every view; the list of commands `/` opens; Petition cards answered with `←→` and `Enter`; the Log view by watch, with `Enter` on a citation; corrections with `Ctrl+E` (see [Logbook §6](logbook.md)); four renderers and five palettes (`Ctrl+T`). The TUI reads the Ledger over a read-only connection and polls it, so it shares no state with the engine.
-- What the box takes: a plain line talks with Theseus, `/task <goal>` sets a goal without talking first (run by the role from `--role`), `/start task/N` and `/later task/N` decide an offer, `/stop` stops an answer, `/new` begins a new conversation, `/dispatch`, `/why <exec/N | petition/N | log/N | task/N | concept>`, `/log seal [YYYY-MM-DD]`, `/dream` (where the keeper stands), `/dream now|off|on`, and `/help`.
+- What the box takes: a plain line talks with Theseus, `/task <goal>` sets a goal without talking first (run by the role from `--role`), `/start task/N` and `/later task/N` decide an offer, `/stop` stops an answer, `/new` begins a new conversation, `/dispatch`, `/why <exec/N | petition/N | log/N | task/N | concept>`, `/log seal [YYYY-MM-DD]`, `/dream` (where the keeper stands), `/dream now|off|on`, `/models`, and `/help`.
+- Models: `/models` connects one, by the state machine of [`Connect.tla`](../../spec/Connect.tla) (see [Connecting a model](#connecting-a-model)). A message, an offer's start and `/task` are refused with the reason, and nothing is recorded, while no model they may use can be called. A first goal can be talked over without a model, because its questions are fixed; the agreement is refused the same way, and the card stays.
 - The keeper: the TUI keeps the ship while it is open, unless another process holds the keeper lock ([Dreaming](dreaming.md)). The conversation shows a dream's waking and a dream that gave way; what the keeper goes without is said by `/dream`, not on the first screen. When another process keeps the ship, `/dream` names it, and `/dream now|off|on` is sent to that keeper as an order. Sending a message, answering a Petition, or asking for a correction tells the keeper that the sovereign is aboard. After 5 minutes with none of these, it hears that they left.
 - The first goal: on a World nobody has written yet, the first message opens three short questions and one card ([Genesis](cultivation-loop.md)). `↑↓` and `Enter` pick; a typed line answers the open question, unless it ends in a question mark. At the card typing decides nothing: only "Looks right, start" agrees, and only to the version on screen. `/genesis` goes on with an agreement that was interrupted; the next start does so by itself. The opening screen names the project. On a branch without the project's World it says which branch has it, and until the first goal is stated the TUI writes no file.
 - Not built: `/goal` (`/task` does this), `/history`, `/autonomy` (use `--autonomy`), `/reindex`, Proposal review, Canon change history and git diffs in the Log view. The `ui.motion` setting is the `--no-motion` option. Since `d6e5c8b` the header meters today's spend against the daily cap (a bar only when a cap is set; dream spend marked ☾; red only when the cap is reached), and the Deck shows spend per execution, run and Task and why a run stopped for budget.
@@ -63,11 +64,20 @@ A person who opens Theseus must see at once that they can talk to it.
 - **Theseus speaks first**, says what a message does, and offers three examples. When a Petition is open, it says so there instead.
 - **The ship sails off** over the top when the first message is sent, and the box settles at the bottom.
 
+Until a model is connected, Theseus says that instead, in red, and names `/models`.
+
 The conversation is read from the Ledger, so it is there again when the bridge is reopened. How it works is in [Conversation](conversation.md). On the screen:
 
 - An answer shows as it is given. The oars beside it row while Theseus thinks or looks something up, and `Esc` stops it.
 - Work Theseus offers is a card (`◇`) with what it serves and two choices, "Start it" and "Not yet". `←→` picks one and `Enter` does it. Nothing is picked at first, so a stray `Enter` starts nothing. A started card shows its crew at work, a plank for each step, and the result comes back below it.
 - A Petition that waits is a card too: "Answer" opens it on the Deck, "Talk it over" asks about it and leaves it open.
+
+### Connecting a model
+
+- **The box says which models `deep` and `fast` are**, on its lower edge, on every view: dim when all is well, red with the reason in two or three words when one cannot be called.
+- **`/models` borrows the box.** The steps (alias, provider, key or sign-in, model) take the place of the conversation, with the rows to pick from right above the box, and what a step asks for is typed in the box: a filter, a setting, a key shown as dots. `Enter` picks, `Esc` steps back, `Tab` keys a provider anew. `F1` to `F5` leave at once, and `Ctrl+C` and `Ctrl+T` do what they always do.
+- **What was half typed waits.** `/models` may stand behind a message, as after one that was refused: the message is in the box again when the flow is over. Right behind a word, `/models` may be the end of a path, so it counts there only while Theseus cannot answer.
+- **A pasted key goes into the line that asks for it, or nowhere.** It never reaches the conversation or the Ledger.
 
 ## Views
 

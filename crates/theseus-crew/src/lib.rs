@@ -42,11 +42,13 @@ use theseus_host::ledger::{
 };
 use theseus_loop::{Exit, LoopEvent};
 
-pub use dispatch::{DispatchOptions, Tally, dispatch};
+pub use dispatch::{DispatchOptions, Level, Tally, dispatch, fixed};
 pub use fleet::Fleet;
-pub use model::{Resolved, canonical_spec, resolve};
+pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
-pub use sail::{Order, begin, left_at_sea, model_alias, rollup, sail, settle, start};
+pub use sail::{
+    Order, begin, can_start, connected, left_at_sea, model_alias, rollup, sail, settle, start,
+};
 pub use stop::{Stopped, stop};
 pub use theseus_ai::CancellationToken;
 
@@ -108,6 +110,18 @@ impl Drop for Berth {
 /// Says how the ship is set when an answer begins.
 pub type Standing = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
+/// Why a model cannot be called now, and what helps, in the words of whoever asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreachable {
+    pub why: String,
+    /// No model goes by the name. `false`: there is one, and its provider has no credential.
+    pub unknown: bool,
+}
+
+/// Says whether the model behind an alias or `provider/id` can be called right now. It answers
+/// from what is on this machine, without a request.
+pub type Reach = Arc<dyn Fn(&str) -> Result<(), Unreachable> + Send + Sync>;
+
 /// Where crew runs read and write, and who hears about them.
 #[derive(Clone)]
 pub struct Setup {
@@ -124,6 +138,9 @@ pub struct Setup {
     /// How the ship is set, in lines for the brief of an answer: what only the bridge knows, such
     /// as whether Theseus dreams. `None`: nobody says.
     pub standing: Option<Standing>,
+    /// Asked before anything is recorded for an answer, a started offer or a new Task. `None`: a
+    /// model only has to be in the catalog, and a missing credential fails the run.
+    pub reach: Option<Reach>,
     /// Cancelling it aborts every run driven with this setup.
     pub cancel: CancellationToken,
     /// The crews at sea in this process, shared by every clone of the setup.

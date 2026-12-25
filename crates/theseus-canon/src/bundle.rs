@@ -307,7 +307,7 @@ impl Bundle {
     }
 
     /// Current text of a markdown file, with or without frontmatter.
-    pub(crate) fn markdown(&self, id: &str) -> Option<&str> {
+    pub fn markdown(&self, id: &str) -> Option<&str> {
         self.concepts
             .get(id)
             .map(Concept::text)

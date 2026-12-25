@@ -12,6 +12,26 @@ use super::chat::{Said, block};
 const CAME: usize = 4;
 
 impl Tui {
+    /// The form of every card that waits for a pick: its head in bold, what to know below it,
+    /// then its buttons, on as many rows as they take.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn card(
+        &self,
+        out: &mut Vec<Said>,
+        knot: Span<'static>,
+        head: &str,
+        known: &[String],
+        choices: &[(Choice, String)],
+        w: usize,
+        s: Sty,
+    ) {
+        block(out, knot, head, s.bold, w, s);
+        for row in known.iter().flat_map(|text| wrap(text, w)) {
+            out.push(Said::new(span("│", s.dim), span(row, s.dim)));
+        }
+        out.extend(self.choice_rows(choices, w, s));
+    }
+
     /// One card. `newest`: it belongs to the newest answer.
     pub(super) fn act(&self, out: &mut Vec<Said>, a: &Act, newest: bool, w: usize, s: Sty) {
         let dim = |text: &str| Said::new(span("│", s.dim), span(fit(text, w), s.dim));
@@ -45,21 +65,19 @@ impl Tui {
                         if let Some(why) = moot(0) {
                             return gone(out, &title, why);
                         }
-                        block(out, span("◇", s.red), &title, s.bold, w, s);
                         let known = format!("{} · {}", only.note, only.line);
-                        if only.note.is_empty() || width(&known) > w {
-                            if !only.note.is_empty() {
-                                note(out, &only.note, s.dim);
-                            }
-                            out.push(dim(&only.line));
+                        let known = if only.note.is_empty() {
+                            vec![only.line.clone()]
+                        } else if width(&known) > w {
+                            vec![only.note.clone(), only.line.clone()]
                         } else {
-                            note(out, &known, s.dim);
-                        }
+                            vec![known]
+                        };
                         let row = [
-                            (Choice::Do(a.id, 0), only.button.as_str()),
-                            (Choice::NotNow(a.id), "Not now"),
+                            (Choice::Do(a.id, 0), only.button.clone()),
+                            (Choice::NotNow(a.id), "Not now".to_owned()),
                         ];
-                        out.push(self.choice_row(&row, s));
+                        self.card(out, span("◇", s.red), &title, &known, &row, w, s);
                     }
                     several => {
                         out.push(Said::new(span("◇", s.red), span("Pick one", s.bold)));

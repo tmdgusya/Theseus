@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use theseus_ai::{
     ApiId, AssistantContent, AssistantMessage, CancellationToken, Catalog, Client, Context, Cost,
-    Message, Model, ModelRef, Options, ProviderId, StreamEvent, ToolSpec, Usage,
+    Keyring, Message, Model, ModelRef, Options, ProviderId, StreamEvent, ToolSpec, Usage,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -224,6 +224,11 @@ pub fn ask(question: &str) -> Context {
         messages: vec![Message::user(question)],
         tools: vec![run_tool()],
     }
+}
+
+/// A client that reads neither this machine's environment nor its stored credentials.
+pub fn client() -> Client {
+    Client::with_keyring(Arc::new(Keyring::with_env(|_| None)))
 }
 
 pub fn no_retries() -> Options {

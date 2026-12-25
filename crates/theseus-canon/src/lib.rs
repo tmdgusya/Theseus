@@ -7,6 +7,7 @@
 
 mod bundle;
 mod canon;
+mod diff;
 mod history;
 mod id;
 mod measure;
@@ -14,9 +15,10 @@ mod thread;
 
 pub use bundle::{Bundle, Concept, Diagnostic, Edge, Relation, Status, Verification, Warning};
 pub use canon::{
-    Approver, Author, Canon, Change, Checked, Error, LogDate, Proposal, ProposalId, ProposalState,
-    Verifier,
+    Approver, Author, Canon, Change, Checked, Error, Kept, LogDate, Pen, Proposal, ProposalId,
+    ProposalState, Verifier,
 };
+pub use diff::{DiffLine, diff, diff_text};
 pub use history::{Commit, Commits, Diff, Head, History};
 pub use id::{ConceptId, InvalidId, Resolved};
 pub use measure::Measure;

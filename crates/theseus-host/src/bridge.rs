@@ -12,7 +12,7 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use theseus_ledger::{ActOption, Ref, TalkKind, Task, TaskId, TaskStatus};
+use theseus_ledger::{ActOption, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
 use theseus_script::ScriptError;
 
 use crate::registry::Call;
@@ -77,6 +77,43 @@ fn named(t: &Task) -> Arg {
         called: format!("“{}”", t.title),
     }
 }
+
+/// Work that has started. Whether it can still be stopped is weighed when the card is shown.
+pub static WORK: Wants = Wants {
+    ts: "TaskId",
+    read: |call, v| {
+        let t = task(call, v)?;
+        if call.ledger.is_conversation(t.id).unwrap_or(false) {
+            return Err(format!("{} is a conversation, not work", t.id));
+        }
+        if t.status == TaskStatus::Proposed {
+            return Err(format!("{} has not started", t.id));
+        }
+        Ok(named(&t))
+    },
+};
+
+/// Work offered in a conversation that ended undone and was not tried again.
+pub static UNDONE: Wants = Wants {
+    ts: "TaskId",
+    read: |call, v| {
+        let t = task(call, v)?;
+        let e = |e: theseus_ledger::Error| e.to_string();
+        let offered = match t.parent {
+            Some(p) => call.ledger.is_conversation(p).map_err(e)?,
+            None => false,
+        };
+        let why = match t.status {
+            _ if !offered => "was not offered in a conversation; offer the work anew instead",
+            TaskStatus::Proposed => "has not started",
+            TaskStatus::Active => "is under way",
+            TaskStatus::Done => "is done; offer new work instead",
+            _ if call.ledger.tried(t.id).map_err(e)? => "was tried again already",
+            _ => return Ok(named(&t)),
+        };
+        Err(format!("{} {why}", t.id))
+    },
+};
 
 /// Work offered in a conversation and not started: put off, or offered in an earlier one.
 pub static OFFERED: Wants = Wants {
@@ -199,7 +236,97 @@ pub static WORDS: Wants = Wants {
     },
 };
 
+/// `petition/N` and an answer to it that the sovereign gave: their own words, never the model's.
+pub static ANSWER: Wants = Wants {
+    ts: "string /* \"petition/N their words\" */",
+    read: |call, v| {
+        let line = text(v)?.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (id, answer) = line
+            .split_once(' ')
+            .ok_or("needs \"petition/N their words\"")?;
+        let n = id.strip_prefix("petition/").and_then(|n| n.parse().ok());
+        let id = theseus_ledger::PetitionId(n.ok_or("needs \"petition/N their words\"")?);
+        let e = |e: theseus_ledger::Error| e.to_string();
+        let p = call.ledger.petition(id).map_err(e)?;
+        if p.answer.is_some() {
+            return Err(format!("{id} is answered already"));
+        }
+        let run = call.ledger.run_of(call.execution.id).map_err(e)?;
+        let run = run.ok_or("only in a conversation")?;
+        let message = call.ledger.message_of(run).map_err(e)?;
+        let said = message.and_then(|m| m.text).unwrap_or_default();
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !said.to_lowercase().contains(&answer.to_lowercase()) {
+            return Err(
+                "the answer must be words of theirs, copied from their last message".into(),
+            );
+        }
+        Ok(Arg {
+            called: format!("“{answer}” to “{}”", p.question),
+            typed: line,
+        })
+    },
+};
+
+/// A change to the World that waits for the sovereign.
+pub static PROPOSAL: Wants = Wants {
+    ts: "string /* \"proposal/N\" */",
+    read: |call, v| {
+        let s = text(v)?;
+        let n = s.strip_prefix("proposal/").and_then(|n| n.parse().ok());
+        let id = ProposalId(n.ok_or_else(|| format!("{s:?} is not \"proposal/N\""))?);
+        let p = call.ledger.proposal(id).map_err(|e| e.to_string())?;
+        if !p.waits() && !p.unfinished() {
+            return Err(format!("{id} is decided already"));
+        }
+        let held = call.canon.and_then(|c| c.bundle().read(&p.target));
+        let title = held.and_then(|c| c.title.as_deref());
+        Ok(Arg {
+            typed: id.to_string(),
+            called: format!("“{}”", title.or(p.title()).unwrap_or(&p.target)),
+        })
+    },
+};
+
+// There is no entry for `/approve` or `/reject`: a change to the World is decided where it can be
+// read, so Theseus opens it and leaves the rest to the sovereign.
 pub static ACTIONS: &[Action] = &[
+    Action {
+        name: "goal",
+        wants: Some(&WORDS),
+        line: "/goal {}",
+        button: "Set the goal",
+        says: "Make {} a goal of the project",
+        note: "Work can serve it from then on. It is written into the project and saved.",
+        look: false,
+    },
+    Action {
+        name: "open.proposal",
+        wants: Some(&PROPOSAL),
+        line: "/proposals {}",
+        button: "Open it",
+        says: "The change to {}, to read and decide on",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "open.proposals",
+        wants: None,
+        line: "/proposals",
+        button: "Open them",
+        says: "The changes that wait for your yes or no",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "answer",
+        wants: Some(&ANSWER),
+        line: "/answer {}",
+        button: "Send it",
+        says: "Answer {}",
+        note: "The work that asked goes on with it. An answer stays as it is.",
+        look: false,
+    },
     Action {
         name: "dispatch",
         wants: None,
@@ -226,6 +353,132 @@ pub static ACTIONS: &[Action] = &[
         says: "Start a crew on {} right away",
         note: "",
         look: false,
+    },
+    Action {
+        name: "stop",
+        wants: Some(&WORK),
+        line: "/stop {}",
+        button: "Stop it",
+        says: "Stop {}",
+        note: "What it did so far stays. It cannot go on later, only start again.",
+        look: false,
+    },
+    Action {
+        name: "stop.all",
+        wants: None,
+        line: "/stop all",
+        button: "Stop all",
+        says: "Stop all work under way",
+        note: "What was done so far stays. It cannot go on later, only start again. If yolo is on, it ends too, or the next work would start by itself.",
+        look: false,
+    },
+    Action {
+        name: "resume",
+        wants: None,
+        line: "/resume",
+        button: "Go on",
+        says: "Go on with the work that was cut off",
+        note: "It goes on from where it was.",
+        look: false,
+    },
+    Action {
+        name: "again",
+        wants: Some(&UNDONE),
+        line: "/again {}",
+        button: "Try again",
+        says: "Try {} once more",
+        note: "It starts over. What was done before stays.",
+        look: false,
+    },
+    Action {
+        name: "show.budget",
+        wants: None,
+        line: "/budget",
+        button: "Show it",
+        says: "What was spent today, and the limits",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "show.crew",
+        wants: None,
+        line: "/crew",
+        button: "Show it",
+        says: "Who does the work, and what each may do",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "autonomy.ask",
+        wants: None,
+        line: "/autonomy ask",
+        button: "Ask me first",
+        says: "Ask you before each piece of work",
+        note: "Work under way goes on.",
+        look: false,
+    },
+    Action {
+        name: "autonomy.pilot",
+        wants: None,
+        line: "/autonomy pilot",
+        button: "Within goals",
+        says: "Start work that serves an agreed goal without asking you",
+        note: "I still ask about any other work.",
+        look: false,
+    },
+    Action {
+        name: "autonomy.auto",
+        wants: None,
+        line: "/autonomy auto",
+        button: "Go ahead",
+        says: "Start all work that is ready without asking you",
+        note: "It uses the model without asking again, within the limits set for it.",
+        look: false,
+    },
+    Action {
+        name: "autonomy.yolo",
+        wants: None,
+        line: "/autonomy yolo",
+        button: "Switch to yolo",
+        says: "Start all work, also whatever I offer in a talk, without asking you",
+        note: "I still ask when work has a question for you, and before anything changes what the project knows or is for, my own core rules, or a spending limit. To leave: Shift+Tab, or /autonomy pilot.",
+        look: false,
+    },
+    Action {
+        name: "autonomy.show",
+        wants: None,
+        line: "/autonomy",
+        button: "Show it",
+        says: "How much I may do by myself",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "improve.auto",
+        wants: None,
+        line: "/improve hull auto",
+        button: "Apply them",
+        says: "Change my own program by myself once the tests pass",
+        note: "Every change is on record and can be taken back.",
+        look: false,
+    },
+    Action {
+        name: "improve.ask",
+        wants: None,
+        line: "/improve hull sovereign",
+        button: "Ask me first",
+        says: "Change my own program only when you approve it",
+        note: "What was changed so far stays.",
+        look: false,
+    },
+    Action {
+        name: "improve.show",
+        wants: None,
+        line: "/improve",
+        button: "Show it",
+        says: "How I may change my own program",
+        note: "",
+        look: true,
     },
     Action {
         name: "dream.now",
