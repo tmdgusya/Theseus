@@ -69,5 +69,6 @@ Navigator ── Task DAG ──▶ Dispatcher (budget, dependency, concurrency 
 ```
 
 - The number of concurrent runs, retries per Task, and the Voyage budget are limited by the Ledger `budget` ([Charter Article 6](../philosophy/charter.md)).
+- Work offered in a conversation goes to the role Theseus names, picked by what the role may do, else to the Shipwright. A word in its title sends it nowhere: "the report" is not work for the Herald. Work without a role from anywhere else is still routed by the words of its title.
 - A failed Task records its cause as an Observation, and the Navigator replans. If the same failure repeats, it is raised as a Petition.
 - Crew runs execute on the provider-agnostic [Harness Engine](harness-engine.md). A role names its model only by model alias.
