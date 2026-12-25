@@ -739,9 +739,16 @@ fn changed(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
         out.push_str(&format!("; files it wrote: {named}"));
     }
     let look = &changes.meanwhile;
-    if !look.files.is_empty() {
-        let named = look.files.iter().take(FILES).map(|n| short(n, 80));
-        let named = list(named.collect(), look.files.len() + look.more);
+    if !look.is_empty() {
+        let named = look.named().take(FILES).map(|(name, gone)| {
+            let name = short(name, 80);
+            if gone {
+                format!("{name} (deleted)")
+            } else {
+                name
+            }
+        });
+        let named = list(named.collect(), look.count());
         out.push_str(&format!(
             "; changed while its commands ran, by whom nobody saw: {named}"
         ));

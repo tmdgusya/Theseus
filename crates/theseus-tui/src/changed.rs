@@ -135,10 +135,17 @@ fn note(f: &FileChange) -> String {
     out.join(" · ")
 }
 
+/// Every name there is, a deleted file marked.
+fn marked(look: &Look) -> impl Iterator<Item = String> {
+    look.named().map(|(name, gone)| match gone {
+        true => format!("{} (deleted)", revealed(name)),
+        false => revealed(name),
+    })
+}
+
 fn names(look: &Look) -> String {
-    let some: Vec<String> = look.files.iter().take(NAMES).map(|n| revealed(n)).collect();
-    let rest = look.files.len() - some.len() + look.more;
-    match rest {
+    let some: Vec<String> = marked(look).take(NAMES).collect();
+    match look.count() - some.len() {
         0 => some.join(", "),
         n => format!("{} and {n} more", some.join(", ")),
     }
@@ -156,7 +163,7 @@ fn in_brief(c: &Changes) -> Brief {
         let rest = files.split_off(FILES).len();
         more.push(format!("and {}", plural(rest, "more file", "more files")));
     }
-    let n = c.meanwhile.files.len() + c.meanwhile.more;
+    let n = c.meanwhile.count();
     if n > 0 {
         more.push(format!(
             "{} changed while its commands ran, by them or by something else: {}",
@@ -235,18 +242,16 @@ fn page(c: &Changes, folder: Option<&PathBuf>) -> Seen {
         });
     }
     let look = &c.meanwhile;
-    if !look.files.is_empty() {
+    if !look.is_empty() {
         let mut text = "Its commands may have done it, or other work, or you: nobody saw who, so \
-                        no lines are shown. A file that was deleted, or that git is told to leave \
-                        out, is not told."
+                        no lines are shown. Files that git is told to leave out are not looked at."
             .to_owned();
         if look.more > 0 {
             let more = plural(look.more, "more file is", "more files are");
             text = format!("{more} not named. {text}");
         }
         let head = "Changed while its commands ran".to_owned();
-        let files = look.files.iter().map(|n| revealed(n)).collect();
-        out.unseen.push((head, text, files));
+        out.unseen.push((head, text, marked(look).collect()));
     }
     let mut gaps = Vec::new();
     if look.cut {
@@ -255,6 +260,10 @@ fn page(c: &Changes, folder: Option<&PathBuf>) -> Seen {
     if c.unlooked > 0 {
         let n = plural(c.unlooked, "command", "commands");
         gaps.push(format!("Nobody looked at what {n} changed."));
+    }
+    if c.unmissed > 0 {
+        let n = plural(c.unmissed, "command", "commands");
+        gaps.push(format!("Whether {n} deleted files is not on record."));
     }
     if c.unkept > 0 {
         let n = plural(c.unkept, "write to a file is", "writes to files are");
@@ -308,7 +317,9 @@ impl Tui {
         let changes = changes_of(conn, task).map_err(|e| e.to_string())?;
         let seen = page(&changes, folder(conn, task).as_ref());
         if seen.files.is_empty() && seen.unseen.is_empty() {
-            return Ok("No change to a file is on record for it.".into());
+            let line = "No change to a file is on record for it. Files that git is told to leave out \
+                        are not looked at.";
+            return Ok(line.into());
         }
         self.close_pages();
         self.show_task(task)?;

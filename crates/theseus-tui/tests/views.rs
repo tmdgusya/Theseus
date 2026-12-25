@@ -3185,6 +3185,7 @@ fn a_result_names_the_files_it_changed_and_opens_their_lines() {
     talk.l.commit_intent(id, 4, &sh, Grade::Once).unwrap();
     let look = Look {
         files: vec!["built.txt".into()],
+        gone: vec!["old.md".into()],
         ..Look::default()
     };
     talk.l.record_look(id, 4, &look).unwrap();
@@ -3198,9 +3199,7 @@ fn a_result_names_the_files_it_changed_and_opens_their_lines() {
     assert!(s.contains("b.md  +1 -0 · new"), "{s}");
     assert!(s.contains(".env  not shown, it may hold secrets"), "{s}");
     assert!(
-        s.contains(
-            "1 file changed while its commands ran, by them or by something else: built.txt"
-        ),
+        s.contains("2 files changed while its commands ran, by them or by something else: old.md"),
         "{s}"
     );
     assert!(s.contains(" Show changes    Why "), "{s}");
@@ -3209,7 +3208,14 @@ fn a_result_names_the_files_it_changed_and_opens_their_lines() {
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert!(s.contains("What it changed"), "{s}");
-    for line in ["- two", "+ three", "+ four", "+ hello", "built.txt"] {
+    for line in [
+        "- two",
+        "+ three",
+        "+ four",
+        "+ hello",
+        "built.txt",
+        "old.md (deleted)",
+    ] {
         assert!(s.contains(line), "{line}: {s}");
     }
     assert!(

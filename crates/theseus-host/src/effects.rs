@@ -265,7 +265,7 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let began = SystemTime::now();
+    let before = folder::Before::of(&home(call));
     let mut child = command.spawn().map_err(|e| io_error("sh", e))?;
     #[cfg(unix)]
     let guard = match Guard::over(child.id()) {
@@ -310,8 +310,8 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         #[cfg(unix)]
         call.background.left.borrow_mut().extend(guard.dismiss());
     }
-    // nobody saw what it changed: the files that changed meanwhile are named (CommandBack)
-    let look = folder::look(call.ledger, &home(call), began);
+    // nobody saw what it changed: the files that changed or went meanwhile are named (CommandBack)
+    let look = before.look(call.ledger, &home(call));
     call.ledger
         .record_look(call.execution.id, call.seq, &look)
         .map_err(ledger_error)?;
