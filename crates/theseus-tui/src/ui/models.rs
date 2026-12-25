@@ -23,6 +23,29 @@ pub(super) fn unreadable(why: &str) -> String {
     format!("✗ I can't read {why}")
 }
 
+/// What it thinks with, in at most `room` columns, while nothing is wrong with that. Two models
+/// are told apart by what each is for: `deep` and `fast` are names for who sets them.
+fn thinks_with(roster: &roster::Roster, room: usize) -> Option<String> {
+    let id = |a: &roster::Alias| {
+        let model = a.model.as_deref().filter(|_| a.trouble.is_none())?;
+        Some(model.split_once('/').map_or(model, |(_, id)| id).to_owned())
+    };
+    let (deep, fast) = match (&roster.only, roster.aliases.as_slice()) {
+        (Some(only), _) => (id(only)?, None),
+        (None, [deep, fast, ..]) => (id(deep)?, Some(id(fast)?)),
+        (None, [deep]) => (id(deep)?, None),
+        (None, []) => return None,
+    };
+    let alone = format!("thinks with {}", fit(&deep, room.saturating_sub(12)));
+    let both = fast.filter(|fast| *fast != deep);
+    Some(
+        match both.map(|fast| format!("{alone} · {fast} for short jobs")) {
+            Some(both) if width(&both) <= room => both,
+            _ => alone,
+        },
+    )
+}
+
 impl Tui {
     /// What Enter does while Theseus cannot answer.
     pub(super) fn connects(&self) -> &'static str {
@@ -42,6 +65,9 @@ impl Tui {
         if roster.unread.is_some() {
             let words = span(" ✗ models.toml unreadable ", s.red);
             return clip(vec![words], w.saturating_sub(4));
+        }
+        if let Some(words) = thinks_with(roster, w.saturating_sub(6)) {
+            return Line::from(span(format!(" {words} "), s.dim));
         }
         // ` ✗ deep … · ✗ fast … ` and the troubles share what the names leave
         let room = (w.saturating_sub(24) / 2).clamp(8, 32);

@@ -565,7 +565,7 @@ fn reply(conn: &Connection, first: i64) -> rusqlite::Result<Reply> {
     })
 }
 
-fn assistant_text(message: &Value) -> String {
+pub(crate) fn assistant_text(message: &Value) -> String {
     if message["role"] != "assistant" {
         return String::new();
     }
@@ -579,7 +579,7 @@ fn assistant_text(message: &Value) -> String {
 }
 
 /// Why a run ended without what was asked of it, in words.
-fn failure(stop: &Value) -> Option<String> {
+pub(crate) fn failure(stop: &Value) -> Option<String> {
     match stop["reason"].as_str()? {
         "error" => {
             let e = &stop["error"];

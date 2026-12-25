@@ -1,5 +1,6 @@
-//! Work: a row for each piece of work, with the runs and steps it took beside it. What Theseus
-//! runs for its own talk and its dreams is one quiet row each.
+//! Work: the goals, and under each the work that serves it, a row each that says how it stands.
+//! Enter opens a row (`session.rs`). What Theseus runs for its own talk and its dreams is no work
+//! that somebody gave, and is not listed.
 
 use theseus_ledger::TaskId;
 
@@ -10,6 +11,13 @@ use crate::sea::Standing;
 /// How many runs, and steps of each, stand beside a row.
 const RUNS: usize = 4;
 const STEPS: usize = 8;
+/// How many pieces of ended work are listed, and how many parts under one that is under way.
+const ENDED: usize = 50;
+const PARTS: usize = 4;
+/// Widest what a part waits for gets beside its title; longer, it stands below.
+const WAITS: usize = 30;
+/// Most rows a title takes.
+const TITLE: usize = 2;
 
 /// What a row of Work is about, and what of the ledger belongs to it, newest first.
 pub(crate) struct Piece<'a> {
@@ -26,45 +34,40 @@ impl Piece<'_> {
         let step = self.steps.first().map(|e| e.started_at.as_str());
         run.max(step).unwrap_or(self.made)
     }
-
-    fn role(&self) -> &str {
-        match (self.key, self.runs.first(), self.steps.first()) {
-            (DeckKey::Talk | DeckKey::Dreams, ..) => "",
-            (_, Some(run), _) => &run.role,
-            (_, None, Some(e)) => &e.role,
-            _ => "",
-        }
-    }
 }
 
-/// How a piece of work stands. The summary counts them in this order.
+/// A line of Work.
+enum Entry<'a> {
+    /// A goal, and whether there is work under it.
+    Goal(&'a Concept, bool),
+    /// The heading of the work that serves no goal of its own.
+    Other(bool),
+    /// A piece of work, and how deep it stands under what it is a part of.
+    Work(Piece<'a>, Shown, usize),
+    /// Parts that are not listed.
+    Parts(usize),
+    /// There is more in History.
+    Older,
+}
+
+/// What a goal is called among the rows.
+fn goal_key(id: &str) -> DeckKey {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    DeckKey::Goal(h.finish())
+}
+
+/// How a piece of work stands, what is listed first first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Stand {
     Asks,
     Works,
     Left,
     Waits,
-    Blocked,
+    /// It has ended, whichever way.
+    Ended,
     Failed,
-    Stopped,
-    Part,
-    Done,
-}
-
-impl Stand {
-    fn counted(self, n: usize) -> &'static str {
-        match self {
-            Stand::Asks => needs(n),
-            Stand::Works => "working",
-            Stand::Left => "cut off",
-            Stand::Waits => "waiting",
-            Stand::Blocked => "blocked",
-            Stand::Failed => "failed",
-            Stand::Stopped => "stopped",
-            Stand::Part => "done in part",
-            Stand::Done => "done",
-        }
-    }
 }
 
 struct Shown {
@@ -137,6 +140,7 @@ impl Tui {
             DeckKey::Proposal(p) => Some(Cite::Ref(Ref::Proposal(p))),
             DeckKey::Work(t) => Some(Cite::Task(t)),
             DeckKey::Exec(e) => Some(Cite::Ref(Ref::Exec(e))),
+            DeckKey::Goal(_) => None,
             DeckKey::Talk | DeckKey::Dreams => {
                 let mut execs = self.snap.execs.iter();
                 let newest = execs.find(|e| self.row_of(e) == key)?;
@@ -147,11 +151,149 @@ impl Tui {
 
     fn title_of(&self, key: DeckKey) -> String {
         match key {
-            DeckKey::Work(t) => (self.snap.task(t)).map_or_else(String::new, |t| t.title.clone()),
-            DeckKey::Talk => reader::TALK.into(),
-            DeckKey::Dreams => "☾ Dreams".into(),
-            _ => "Outside any work".into(),
+            DeckKey::Work(t) => {
+                (self.snap.task(t)).map_or_else(String::new, |t| self.work_title(t).to_owned())
+            }
+            _ => "A script of its own".into(),
         }
+    }
+
+    /// The goal a row of Work is the heading of.
+    pub(crate) fn goal_of(&self, key: DeckKey) -> Option<String> {
+        let mut goals = self.bundle.concepts().filter(|c| c.is_type("Goal"));
+        let goal = goals.find(|c| goal_key(c.id.as_str()) == key)?;
+        Some(goal.id.to_string())
+    }
+
+    /// Everything Work lists under what needs the person, in its order: the goal whose work needs
+    /// them first, then those with work under way, then the rest, and last what serves no goal.
+    fn entries(&self) -> Vec<Entry<'_>> {
+        use std::collections::HashMap;
+        let snap = &self.snap;
+        let mut pieces: HashMap<DeckKey, Piece> =
+            self.pieces().into_iter().map(|p| (p.key, p)).collect();
+        let ended = |t: &Task| !matches!(t.status, TaskStatus::Active | TaskStatus::Proposed);
+        let mut parts: HashMap<TaskId, Vec<&Task>> = HashMap::new();
+        let (mut open, mut past): (Vec<&Task>, Vec<&Task>) = (Vec::new(), Vec::new());
+        for t in snap.tasks.iter().filter(|t| !snap.talks.contains(&t.id)) {
+            match t.parent.filter(|work| !snap.talks.contains(work)) {
+                Some(work) => parts.entry(work).or_default().push(t),
+                None if ended(t) => past.push(t),
+                None => open.push(t),
+            }
+        }
+        let mut piece = |t: &'_ Task| {
+            let key = DeckKey::Work(t.id);
+            let p = pieces.remove(&key).unwrap_or_else(|| Piece {
+                key,
+                runs: Vec::new(),
+                steps: Vec::new(),
+                made: snap.task(t.id).map_or("", |t| &t.created_at),
+            });
+            let shown = self.stand_of(&p);
+            (p, shown)
+        };
+        // the newest of what has ended, by when it was written down
+        let mut older = past.len() > ENDED;
+        let past = past.into_iter().rev().take(ENDED);
+        let mut works: Vec<(Option<String>, Piece, Shown)> = Vec::new();
+        let mut under: HashMap<DeckKey, Vec<(Piece, Shown)>> = HashMap::new();
+        for t in open.into_iter().chain(past) {
+            let (p, shown) = piece(t);
+            if t.status == TaskStatus::Active
+                && let Some(parts) = parts.remove(&t.id)
+            {
+                let parts = parts.into_iter().filter(|t| !ended(t));
+                under.insert(p.key, parts.map(&mut piece).collect());
+            }
+            works.push((self.goal_above(&t.serves), p, shown));
+        }
+        // a part that goes on although what it is a part of has ended
+        for (work, parts) in parts {
+            if snap.task(work).is_none_or(ended) {
+                for t in parts.into_iter().filter(|t| !ended(t)) {
+                    let (p, shown) = piece(t);
+                    works.push((self.goal_above(&t.serves), p, shown));
+                }
+            }
+        }
+        for p in pieces.into_values() {
+            if matches!(p.key, DeckKey::Exec(_)) {
+                let shown = self.stand_of(&p);
+                works.push((None, p, shown));
+            }
+        }
+        let rank = |s: &Shown| match s.stand {
+            Stand::Failed => Stand::Ended,
+            other => other,
+        };
+        works.sort_by(|(_, a, x), (_, b, y)| {
+            (rank(x).cmp(&rank(y))).then_with(|| b.began().cmp(a.began()))
+        });
+        older |= snap.runs.len() == reader::EXEC_LIMIT;
+
+        // the goals in the order of their work, then those without any
+        let mut goals: Vec<Option<String>> = Vec::new();
+        for (goal, ..) in &works {
+            if !goals.contains(goal) {
+                goals.push(goal.clone());
+            }
+        }
+        goals.sort_by_key(Option::is_none);
+        let rest = self.bundle.concepts().filter(|c| c.is_type("Goal"));
+        let mut rest: Vec<&Concept> = rest
+            .filter(|c| !goals.iter().flatten().any(|g| g == c.id.as_str()))
+            .collect();
+        rest.sort_by_key(|c| model::goal_rank(c));
+        let mut out = Vec::new();
+        let alone = goals.iter().all(Option::is_none) && rest.is_empty();
+        for goal in goals {
+            match goal.as_deref().and_then(|g| self.bundle.read(g)) {
+                Some(c) => out.push(Entry::Goal(c, true)),
+                None => out.push(Entry::Other(alone)),
+            }
+            let (own, others) = std::mem::take(&mut works)
+                .into_iter()
+                .partition(|(g, ..)| *g == goal);
+            works = others;
+            for (_, p, shown) in own {
+                let mut parts = under.remove(&p.key).unwrap_or_default();
+                out.push(Entry::Work(p, shown, 0));
+                let more = parts.len().saturating_sub(PARTS);
+                parts.sort_by_key(|(_, shown)| rank(shown));
+                parts.truncate(PARTS);
+                out.extend(parts.into_iter().map(|(p, shown)| Entry::Work(p, shown, 1)));
+                if more > 0 {
+                    out.push(Entry::Parts(more));
+                }
+            }
+        }
+        out.extend(rest.iter().map(|c| Entry::Goal(c, false)));
+        if older {
+            out.push(Entry::Older);
+        }
+        out
+    }
+
+    /// The nearest goal that `serves` leads to; the purpose of the whole project is none.
+    fn goal_above(&self, serves: &str) -> Option<String> {
+        let goal = |id: &str| (self.bundle.read(id)).is_some_and(|c| c.is_type("Goal"));
+        if goal(serves) {
+            return Some(serves.to_owned());
+        }
+        let why = self.bundle.why(serves)?;
+        let mut hops = why.hops.iter().map(|h| h.to.as_str());
+        hops.find(|id| goal(id)).map(str::to_owned)
+    }
+
+    /// The rows of Work the cursor can be on, after what needs the person.
+    pub(crate) fn work_keys(&self) -> Vec<DeckKey> {
+        let key = |e: &Entry| match e {
+            Entry::Goal(c, _) => Some(goal_key(c.id.as_str())),
+            Entry::Work(p, ..) => Some(p.key),
+            _ => None,
+        };
+        self.entries().iter().filter_map(key).collect()
     }
 
     fn stand_of(&self, p: &Piece) -> Shown {
@@ -167,35 +309,49 @@ impl Tui {
         };
         let why = || {
             let run = p.runs.first().and_then(|r| r.said.clone());
-            run.or_else(|| p.steps.first().and_then(|e| e.cause()))
+            let why = run.or_else(|| p.steps.first().and_then(|e| e.cause()));
+            why.map(|w| md::flat(&w))
         };
         match status {
             TaskStatus::Active => match self.stands(id) {
                 Standing::Stopping => shown(Stand::Works, "█", "stopping…"),
                 Standing::Asks => shown(Stand::Asks, "▒", "needs you"),
                 Standing::Works => shown(Stand::Works, "█", "working"),
-                Standing::Parts => shown(Stand::Waits, "▒", "waits for its parts"),
+                Standing::Parts => Shown {
+                    why: Some(self.parts_so_far(id)),
+                    ..shown(Stand::Works, "▒", "waits for its parts")
+                },
                 Standing::Starting => shown(Stand::Waits, "▒", "setting out"),
                 Standing::Left => Shown {
                     why: Some(self.why_left(id)),
                     ..shown(Stand::Left, "▒", "cut off")
                 },
             },
-            TaskStatus::Proposed => shown(Stand::Waits, "▒", "not started"),
+            TaskStatus::Proposed => Shown {
+                why: self.part_waits(id),
+                ..shown(Stand::Waits, "▒", "not started")
+            },
             TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(id) => {
-                shown(Stand::Stopped, "░", "stopped")
+                shown(Stand::Ended, "░", "stopped")
             }
             TaskStatus::Blocked => Shown {
                 why: why(),
-                ..shown(Stand::Blocked, "▒", "blocked")
+                ..shown(Stand::Failed, "▒", "blocked")
             },
-            TaskStatus::Partial => shown(Stand::Part, "▒", "done in part"),
-            TaskStatus::Done => shown(Stand::Done, "░", "done"),
+            TaskStatus::Partial => shown(Stand::Ended, "▒", "done in part"),
+            TaskStatus::Done => shown(Stand::Ended, "░", "done"),
             TaskStatus::Failed => Shown {
                 why: why(),
                 ..shown(Stand::Failed, "✗", "failed")
             },
         }
+    }
+
+    /// What a part that has not started waits for; an offer has its choices.
+    fn part_waits(&self, task: TaskId) -> Option<String> {
+        let parent = self.snap.task(task)?.parent?;
+        let part = !self.snap.talks.contains(&parent);
+        part.then(|| self.waits_for(task)).flatten()
     }
 
     fn step_stand(&self, e: &Exec) -> Shown {
@@ -207,8 +363,8 @@ impl Tui {
             Status::Running => (Stand::Waits, "▒", "setting out"),
             Status::Parked if self.snap.asks(e.id).is_some() => (Stand::Asks, "▒", "needs you"),
             Status::Parked => (Stand::Waits, "▒", "waiting"),
-            Status::Done => (Stand::Done, "░", "done"),
-            Status::Failed if !failed => (Stand::Stopped, "░", "stopped"),
+            Status::Done => (Stand::Ended, "░", "done"),
+            Status::Failed if !failed => (Stand::Ended, "░", "stopped"),
             Status::Failed => (Stand::Failed, "✗", "failed"),
             Status::Diverged => (Stand::Failed, "✗", "did not repeat as recorded"),
         };
@@ -220,143 +376,173 @@ impl Tui {
         }
     }
 
-    /// How long the work has been going (`quiet` once nothing came of it for a while), and when it
-    /// ended once it has.
-    fn time_of(&self, p: &Piece, stand: Stand) -> String {
+    /// How it stands in words, and for how long or since when: `working · 4 min`, `done 14:02`.
+    fn said_of(&self, p: &Piece, shown: &Shown) -> String {
+        let word = shown.word;
         if let Some(q) = p.steps.first().and_then(|e| self.quiet(e)) {
-            return format!("quiet {}", elapsed(q));
+            return format!("{word} · quiet {}", session::lasted(q));
         }
         let (run, step) = (p.runs.first(), p.steps.first());
-        let going = matches!(stand, Stand::Asks | Stand::Works);
-        let since = run.and_then(|r| r.started).or(step.and_then(|e| e.started));
-        if let Some(since) = since.filter(|_| going) {
-            return elapsed(app::now() - since);
-        }
-        let ended = run.map_or(step.and_then(|e| e.ended_at.as_deref()), |r| {
-            r.ended_at.as_deref()
-        });
-        stamp(ended.unwrap_or_else(|| p.began()))
-    }
-
-    /// `Work   1 needs you · 1 working · 4 done`: no zeros, and what needs you first, so a narrow
-    /// pane drops the done before the failed. Theseus's own rows are not counted.
-    fn work_summary(&self, pieces: &[Piece], w: usize, s: Sty) -> Line<'static> {
-        let mut counts = std::collections::BTreeMap::<Stand, usize>::new();
-        for p in pieces {
-            if matches!(p.key, DeckKey::Work(_) | DeckKey::Exec(_)) {
-                *counts.entry(self.stand_of(p).stand).or_default() += 1;
-            }
-        }
-        let mut tail = String::new();
-        for (stand, n) in counts {
-            let gap = if tail.is_empty() { "   " } else { " · " };
-            let part = format!("{gap}{n} {}", stand.counted(n));
-            if width("Work") + width(&tail) + width(&part) > w {
-                break;
-            }
-            tail.push_str(&part);
-        }
-        Line::from(vec![span("Work", s.bold), span(tail, s.dim)])
-    }
-
-    /// The heading and the rows of the work, `sel` marked.
-    pub(super) fn work_rows(&self, rows: &mut Vec<Row>, sel: Option<DeckKey>, w: usize, s: Sty) {
-        let pieces = self.pieces();
-        if pieces.is_empty() {
-            rows.push((Line::from(span("No work yet", s.dim)), false));
-            return;
-        }
-        rows.push((self.work_summary(&pieces, w, s), false));
-        let stands: Vec<Shown> = pieces.iter().map(|p| self.stand_of(p)).collect();
-        let times: Vec<String> = (pieces.iter().zip(&stands))
-            .map(|(p, shown)| self.time_of(p, shown.stand))
-            .collect();
-        let widest = |of: &mut dyn Iterator<Item = usize>| of.max().unwrap_or(0);
-        let role_w = widest(&mut pieces.iter().map(|p| width(p.role()))).min(12);
-        let time_w = widest(&mut times.iter().map(|t| width(t))).max(5);
-        // the gutter, the glyph and the two slots; the rest is the work's
-        let flex = w.saturating_sub(3 + role_w + 2 + 1 + time_w);
-        for ((p, shown), time) in pieces.iter().zip(&stands).zip(&times) {
-            let marks = (p.runs.iter().map(|r| Fresh::Run(r.id)))
-                .chain(p.steps.iter().map(|e| Fresh::Exec(e.id)));
-            // every mark is asked for: what is on screen has been seen
-            let marks: Vec<char> = marks.filter_map(|f| self.mark(f)).collect();
-            let mark = marks.first().copied();
-            let gutter = mark.map_or_else(|| " ".to_owned(), String::from);
-            let failed = shown.stand == Stand::Failed;
-            let own = !matches!(p.key, DeckKey::Work(_));
-            let title = fit(&self.title_of(p.key), flex);
-            let mut used = width(&title);
-            let mut spans = vec![
-                span(gutter, s.base),
-                span(
-                    format!("{} ", shown.glyph),
-                    if failed { s.red } else { s.base },
-                ),
-                span(title, if own { s.dim } else { s.base }),
-            ];
-            let full = match &shown.why {
-                Some(why) => format!("{}: {why}", shown.word),
-                None => shown.word.to_owned(),
-            };
-            let quiet = !matches!(p.key, DeckKey::Work(_)) && shown.stand == Stand::Done;
-            let mut below = None;
-            for note in [full.as_str(), shown.word].into_iter().filter(|_| !quiet) {
-                if flex >= used + 3 + width(note) {
-                    used += 3 + width(note);
-                    spans.push(span(format!(" · {note}"), s.dim));
-                    below = shown.why.as_ref().filter(|_| note != full);
-                    break;
+        match shown.stand {
+            Stand::Asks | Stand::Works => {
+                let since = run.and_then(|r| r.started);
+                match since.or(step.and_then(|e| e.started)) {
+                    Some(since) => format!("{word} · {}", session::lasted(app::now() - since)),
+                    None => word.to_owned(),
                 }
-                below = Some(&full);
             }
-            spans.push(span(" ".repeat(flex.saturating_sub(used)), s.base));
-            spans.push(span(format!("  {}", cell(p.role(), role_w)), s.dim));
-            let going = shown.stand == Stand::Works;
-            let look = if going { s.base } else { s.dim };
-            spans.push(span(format!(" {time:>time_w$}"), look));
-            let here = sel == Some(p.key);
-            rows.push((Line::from(spans), here));
-            if let Some(why) = below.filter(|_| failed || shown.why.is_some()) {
-                let why = span(fit(why, w.saturating_sub(3)), s.dim);
-                rows.push((Line::from(vec![span("   ", s.base), why]), here));
+            Stand::Left | Stand::Waits => word.to_owned(),
+            Stand::Ended | Stand::Failed => {
+                let ended = run.map_or(step.and_then(|e| e.ended_at.as_deref()), |r| {
+                    r.ended_at.as_deref()
+                });
+                format!("{word} {}", stamp(ended.unwrap_or_else(|| p.began())))
             }
-        }
-        let full = |n: usize| n == reader::EXEC_LIMIT;
-        if full(self.snap.runs.len()) || full(self.snap.execs.len()) {
-            let line = span("   Older work is not shown", s.dim);
-            rows.push((Line::from(line), false));
         }
     }
 
-    /// What stands beside a row: how the work is, what ran for it, and how it came to this.
-    pub(super) fn work_pane(&self, key: DeckKey, w: usize, s: Sty) -> Vec<Line<'static>> {
-        let pieces = self.pieces();
-        let Some(p) = pieces.iter().find(|p| p.key == key) else {
-            return Vec::new();
-        };
-        let shown = self.stand_of(p);
-        let time = self.time_of(p, shown.stand);
-        let mut about = vec![shown.word, p.role(), &time];
-        about.retain(|part| !part.is_empty());
-        let mut out = Vec::new();
-        let mut say = |text: &str, style| {
-            let lines = wrap(text, w).into_iter();
-            out.extend(lines.map(|l| Line::from(span(l, style))));
-        };
-        say(&self.title_of(key), s.bold);
-        say(&about.join(" · "), s.dim);
-        if let Some(why) = &shown.why {
-            out.extend(md::lines(why, s.base, w, s));
+    /// The goals and the work, `sel` marked. Returned: how many rows of choices stand under it.
+    pub(super) fn work_rows(
+        &self,
+        rows: &mut Vec<Row>,
+        sel: Option<DeckKey>,
+        w: usize,
+        s: Sty,
+    ) -> usize {
+        let mut below = 0;
+        let mut air = false;
+        for entry in self.entries() {
+            match entry {
+                Entry::Goal(c, busy) => {
+                    if air {
+                        rows.push((Line::default(), false));
+                    }
+                    let here = sel == Some(goal_key(c.id.as_str()));
+                    let mut line = vec![span(format!(" {}", why::title(c)), s.bold)];
+                    if !busy {
+                        line.push(span(" · nothing was started for it yet", s.dim));
+                    }
+                    rows.push((clip(line, w), here));
+                    air = busy;
+                }
+                Entry::Other(alone) => {
+                    if air && !alone {
+                        rows.push((Line::default(), false));
+                    }
+                    if !alone {
+                        rows.push((Line::from(span(" Other work", s.bold)), false));
+                    }
+                }
+                Entry::Parts(n) => {
+                    let parts = if n == 1 { "part waits" } else { "parts wait" };
+                    let line = span(format!("     {n} more {parts}"), s.dim);
+                    rows.push((Line::from(line), false));
+                }
+                Entry::Older => {
+                    let line = span(" Older work is in History", s.dim);
+                    rows.push((Line::default(), false));
+                    rows.push((Line::from(line), false));
+                }
+                Entry::Work(p, shown, deep) => {
+                    let here = sel == Some(p.key);
+                    self.work_row(rows, &p, &shown, deep, here, w, s);
+                    if let DeckKey::Work(task) = p.key
+                        && here
+                    {
+                        let choices = self.deck_choice_rows(self.work_acts(task), w, s);
+                        below = choices.len();
+                        rows.extend(choices.into_iter().map(|line| (line, false)));
+                    }
+                    air = true;
+                }
+            }
         }
-        out.push(Line::default());
-        out.extend(self.ran(&p.runs, &p.steps, w, s));
-        out.push(Line::default());
-        if let Some(cite) = self.cite_of(key) {
-            let chain = why::chain(self.reader.conn(), &self.bundle, &cite);
-            out.extend(why_rows(&chain, "", w, s));
+        below
+    }
+
+    /// A piece of work: what it is, whole or nearly, how it stands, and what goes on in it.
+    #[allow(clippy::too_many_arguments)]
+    fn work_row(
+        &self,
+        rows: &mut Vec<Row>,
+        p: &Piece,
+        shown: &Shown,
+        deep: usize,
+        here: bool,
+        w: usize,
+        s: Sty,
+    ) {
+        let marks = (p.runs.iter().map(|r| Fresh::Run(r.id)))
+            .chain(p.steps.iter().map(|e| Fresh::Exec(e.id)));
+        // every mark is asked for: what is on screen has been seen
+        let marks: Vec<char> = marks.filter_map(|f| self.mark(f)).collect();
+        let gutter = marks
+            .first()
+            .map_or_else(|| " ".to_owned(), char::to_string);
+        let pad = "  ".repeat(deep);
+        let failed = shown.stand == Stand::Failed;
+        let mut said = self.said_of(p, shown);
+        let mut why = shown.why.clone();
+        // what a part waits for says more than that it has not started
+        if shown.stand == Stand::Waits
+            && let Some(waits) = why.take_if(|why| width(why) <= WAITS)
+        {
+            said = waits;
         }
-        out
+        let lead = 3 + pad.len();
+        let room = w.saturating_sub(lead + width(&said) + 3).max(8);
+        let mut title = wrap(&self.title_of(p.key), room);
+        if title.len() > TITLE {
+            title.truncate(TITLE);
+            if let Some(last) = title.last_mut() {
+                *last = fit(&format!("{last} …"), room);
+            }
+        }
+        for (i, part) in title.into_iter().enumerate() {
+            let mut line = match i {
+                0 => vec![
+                    span(format!("{gutter}{pad}"), s.base),
+                    span(
+                        format!("{} ", shown.glyph),
+                        if failed { s.red } else { s.base },
+                    ),
+                ],
+                _ => vec![span(" ".repeat(lead), s.base)],
+            };
+            let gap = w.saturating_sub(lead + width(&part) + width(&said) + 1);
+            line.push(span(part, s.base));
+            if i == 0 {
+                let look = match shown.stand {
+                    Stand::Asks => s.red,
+                    Stand::Works => s.base,
+                    _ => s.dim,
+                };
+                line.extend([span(" ".repeat(gap), s.base), span(said.clone(), look)]);
+            }
+            rows.push((Line::from(line), here));
+        }
+        let goes = match p.key {
+            DeckKey::Work(t) if shown.stand == Stand::Works => {
+                self.doing.get(&t).map(|(what, _)| what.clone())
+            }
+            _ => None,
+        };
+        if let Some(what) = why.or(goes) {
+            let what = fit(&md::flat(&what), w.saturating_sub(lead + 2));
+            let line = vec![span(" ".repeat(lead + 2), s.base), span(what, s.dim)];
+            rows.push((Line::from(line), here));
+        }
+    }
+
+    /// A Task by its title, unless that only says its goal's over again, right under it.
+    fn work_title<'a>(&self, t: &'a Task) -> &'a str {
+        let goal = self.bundle.read(&t.serves).filter(|c| c.is_type("Goal"));
+        let same = goal.is_some_and(|g| g.title.as_deref() == Some(t.title.as_str()));
+        let part = t.parent.is_some_and(|p| !self.snap.talks.contains(&p));
+        match same && !part {
+            true => "The work on it",
+            false => &t.title,
+        }
     }
 
     /// The runs of a Task, each with its steps: the newest run first, its steps in their order.
@@ -419,7 +605,7 @@ impl Tui {
 }
 
 /// `14:02` today, `Dec 19` before that.
-fn stamp(at: &str) -> String {
+pub(super) fn stamp(at: &str) -> String {
     let day = when::day(at);
     if day == when::today() {
         when::clock(at)

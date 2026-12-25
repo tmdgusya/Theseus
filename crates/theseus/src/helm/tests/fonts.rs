@@ -82,8 +82,8 @@ fn the_line_is_there_when_something_is_missing_and_not_after_not_now() {
     let Some(Line::Offer { text, yes, .. }) = bridge.fonts() else {
         panic!("{:?}", bridge.fonts());
     };
-    assert_eq!(text, "Korean text and some signs have no font here yet.");
-    assert_eq!(yes, "Install");
+    assert_eq!(text, "Korean and symbols may show as boxes.");
+    assert_eq!(yes, "Get a font");
     assert!(
         !d.join("home/.local").exists(),
         "nothing is written before the pick"

@@ -1,11 +1,13 @@
 //! The folder work is in: what a file there is called, which files are not to be read out, and
 //! which of them changed while a command ran (`spec/Changes.tla`).
 
+use std::collections::HashSet;
 use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ignore::WalkBuilder;
+use ignore::{DirEntry, WalkBuilder};
 use theseus_ledger::{Ledger, LeftOut, Look, content_hash};
 
 /// Most of a file whose lines are kept, in bytes.
@@ -145,59 +147,105 @@ fn known(ledger: &Ledger, name: &str, path: &Path, meta: &Metadata) -> bool {
     meta.len() <= 64 * TEXT && std::fs::read(path).is_ok_and(|bytes| content_hash(&bytes) == put)
 }
 
-/// The files of `folder` that changed since `since`, but for those whose change is on record.
-/// Files git is told to leave out are not looked at.
-pub fn look(ledger: &Ledger, folder: &Path, began: SystemTime) -> Look {
-    let began = began.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let since = began.saturating_sub(TICK);
-    let until = Instant::now() + LOOKING;
-    let walk = WalkBuilder::new(folder)
+/// The files of `folder`. Those git is told to leave out are not looked at.
+fn walk(folder: &Path) -> impl Iterator<Item = DirEntry> {
+    WalkBuilder::new(folder)
         .hidden(false)
         .parents(true)
         .require_git(false)
         .git_global(false)
         .filter_entry(|e| !SKIPPED.iter().any(|s| e.file_name() == *s))
-        .build();
-    let mut out = Look::default();
-    for entry in walk {
-        if Instant::now() > until {
-            out.cut = true;
-            break;
-        }
+        .build()
         // one that went meanwhile, or cannot be read, tells nothing
-        let Ok(entry) = entry else { continue };
-        if entry.file_type().is_none_or(|t| t.is_dir()) {
-            continue;
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| !t.is_dir()))
+}
+
+/// The folder as it is before a command runs (Changes.tla `CommandRun`).
+pub struct Before {
+    began: SystemTime,
+    files: HashSet<PathBuf>,
+    cut: bool,
+}
+
+impl Before {
+    pub fn of(folder: &Path) -> Before {
+        let until = Instant::now() + LOOKING / 2;
+        let (mut files, mut cut) = (HashSet::new(), false);
+        for entry in walk(folder) {
+            if Instant::now() > until {
+                cut = true;
+                break;
+            }
+            files.insert(entry.into_path());
         }
-        let Ok(meta) = entry.metadata() else { continue };
-        let Some(at) = changed(&meta) else { continue };
-        // a file system that keeps whole seconds only
-        let late = match at.subsec_nanos() {
-            0 => at.as_secs() >= since.as_secs(),
-            _ => at >= since,
-        };
-        if !late {
-            continue;
-        }
-        let name = called(folder, entry.path());
-        // stamped before the command began, and a call wrote it just then
-        let millis = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
-        let before = at < began && ledger.put_since(&name, millis).unwrap_or(false);
-        if before
-            || own(&name)
-            || ledger.is_own_file(entry.path())
-            || known(ledger, &name, entry.path(), &meta)
-        {
-            continue;
-        }
-        if out.files.len() < NAMED {
-            out.files.push(name);
-        } else {
-            out.more += 1;
+        Before {
+            began: SystemTime::now(),
+            files,
+            cut,
         }
     }
-    out.files.sort();
-    out
+
+    /// The files of `folder` that changed or went since, but for those whose change is on record
+    /// (Changes.tla `CommandBack`).
+    pub fn look(mut self, ledger: &Ledger, folder: &Path) -> Look {
+        let began = self.began.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let since = began.saturating_sub(TICK);
+        let mut until = Instant::now() + LOOKING;
+        let mut out = Look {
+            cut: self.cut,
+            ..Look::default()
+        };
+        for entry in walk(folder) {
+            if Instant::now() > until {
+                out.cut = true;
+                break;
+            }
+            self.files.remove(entry.path());
+            let Ok(meta) = entry.metadata() else { continue };
+            let Some(at) = changed(&meta) else { continue };
+            // a file system that keeps whole seconds only
+            let late = match at.subsec_nanos() {
+                0 => at.as_secs() >= since.as_secs(),
+                _ => at >= since,
+            };
+            if !late {
+                continue;
+            }
+            let name = called(folder, entry.path());
+            // stamped before the command began, and a call wrote it just then
+            let millis = i64::try_from(since.as_millis()).unwrap_or(i64::MAX);
+            let before = at < began && ledger.put_since(&name, millis).unwrap_or(false);
+            if before || own(&name) || known(ledger, &name, entry.path(), &meta) {
+                continue;
+            }
+            if ledger.is_own_file(entry.path()) {
+                continue;
+            }
+            out.files.push(name);
+        }
+        until += LOOKING / 2;
+        for path in self.files {
+            if Instant::now() > until {
+                out.cut = true;
+                break;
+            }
+            // not met again is not gone yet: git may be told to leave it out now
+            let gone = std::fs::symlink_metadata(&path)
+                .is_err_and(|e| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
+            let name = called(folder, &path);
+            if gone && !own(&name) && !ledger.is_own_file(&path) {
+                out.gone.push(name);
+            }
+        }
+        out.gone.sort();
+        out.files.sort();
+        let all = out.count();
+        out.gone.truncate(NAMED);
+        out.files.truncate(NAMED - out.gone.len());
+        out.more = all - out.count();
+        out
+    }
 }
 
 /// A file a call is just writing, before it gets its name.

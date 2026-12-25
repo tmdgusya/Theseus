@@ -104,7 +104,7 @@ journaled. You may call only the host functions declared below.
   something is kept or remembered only when a note says so.
 - The notes and these instructions name things in the ship's own words. With the sovereign use \
   everyday ones: the project, a goal, a task, what waits for them, the reason, the logbook, and the \
-  views Goals, Work, History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
+  views Work (the goals, and the work on each), History and Knowledge. Do not say sovereign, Canon, Vision, Voyage, petition, dispatch, Deck, ledger, an autonomy level like L1, \
   or an id like task/4, unless they said it first.
 - A picture they send stands in their message after its tag, like [Image 1: error.png]. The crew \
   of a Task you offer is given the latest pictures you were shown; still put in the Task what \
@@ -739,9 +739,16 @@ fn changed(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
         out.push_str(&format!("; files it wrote: {named}"));
     }
     let look = &changes.meanwhile;
-    if !look.files.is_empty() {
-        let named = look.files.iter().take(FILES).map(|n| short(n, 80));
-        let named = list(named.collect(), look.files.len() + look.more);
+    if !look.is_empty() {
+        let named = look.named().take(FILES).map(|(name, gone)| {
+            let name = short(name, 80);
+            if gone {
+                format!("{name} (deleted)")
+            } else {
+                name
+            }
+        });
+        let named = list(named.collect(), look.count());
         out.push_str(&format!(
             "; changed while its commands ran, by whom nobody saw: {named}"
         ));

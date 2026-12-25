@@ -40,7 +40,8 @@ impl Tui {
         out
     }
 
-    fn part_stands(&self, task: TaskId) -> Option<(&'static str, String)> {
+    /// A part's glyph, and where it stands in a few words.
+    pub(crate) fn part_stands(&self, task: TaskId) -> Option<(&'static str, String)> {
         let status = self.snap.task(task)?.status;
         let (glyph, state) = match status {
             TaskStatus::Proposed => return Some(("▒", self.waits_for(task)?)),
@@ -69,9 +70,10 @@ impl Tui {
         }
         let after = self.after(task);
         let asks = self.parts_to_start();
+        let offered = t.parent.is_some_and(|p| self.snap.talks.contains(&p));
         Some(if self.snap.asking.contains(&task) {
             "for your answer".to_owned()
-        } else if asks.values().flatten().any(|p| p.task == task) {
+        } else if offered || asks.values().flatten().any(|p| p.task == task) {
             match after {
                 Some(after) => format!("for you to start, {after}"),
                 None => "for you to start".to_owned(),

@@ -23,7 +23,7 @@ use serde_json::{Map, Value};
 use theseus_canon::Canon;
 use theseus_ledger::{
     CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
-    PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, VERDICTS, Verdict, content_hash,
+    PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, VERDICTS, Verdict, args_hash,
 };
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
 
@@ -617,24 +617,6 @@ impl Host for Pass<'_> {
     fn halted(&self) -> bool {
         (self.stopped)()
     }
-}
-
-/// Hash of the call's arguments, independent of object key order.
-fn args_hash(args: &[Value]) -> String {
-    fn canonical(v: &Value) -> Value {
-        match v {
-            Value::Object(m) => {
-                let sorted: std::collections::BTreeMap<_, _> =
-                    m.iter().map(|(k, v)| (k.clone(), canonical(v))).collect();
-                Value::Object(sorted.into_iter().collect())
-            }
-            Value::Array(a) => Value::Array(a.iter().map(canonical).collect()),
-            v => v.clone(),
-        }
-    }
-    let text =
-        serde_json::to_string(&canonical(&Value::Array(args.to_vec()))).expect("JSON serializes");
-    content_hash(text.as_bytes())
 }
 
 fn interrupted(name: &str, seq: Seq) -> ScriptError {

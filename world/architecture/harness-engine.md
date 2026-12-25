@@ -383,9 +383,9 @@ Crews share one folder with each other, with their commands and with the user, s
 
 - **A write is recorded before it is made.** `fs.write` and `fs.edit` commit what the file holds and what they put there (`file_changes`, with each text kept once by its hash), and only then write. When a write runs again after a crash and finds its own text, the first record stands. Whether the call came to pass is the journal's word: a refused or failed call changed nothing, and one cut off while writing is told as unsure.
 - **What a work changed** is the recorded calls of its Task and its parts, file by file. Calls that follow on each other are one change. When something else changed the file in between, that is said, and its lines are not shown as the work's own.
-- **What a command changed nobody sees.** After `sh`, the files of the folder that changed while it ran are named (`command_looks`), except those that hold what a recorded call put there. Nobody is said to have done it.
-- **Not known, and said so:** files a command deleted, files that git is told to leave out, what tools fetch or build (`node_modules`, `target` and the like), files outside the folder, commands cut off by a crash, and a folder too large to look over in half a second.
-- **Of a file that may hold secrets** (known by its name, such as `.env`) only the name is kept. Files that are no text, or over 256 KB, are named without their lines.
+- **What a command changed nobody sees.** After `sh`, the files of the folder that changed while it ran are named (`command_looks`), except those that hold what a recorded call put there. A deleted file leaves nothing to see, so the names in the folder are taken before the command as well, and one that is there no more is named as deleted. Nobody is said to have done it.
+- **Not known, and said so:** files that git is told to leave out, what tools fetch or build (`node_modules`, `target` and the like), files outside the folder, commands cut off by a crash, and a folder too large to look over in half a second (a quarter before the command).
+- **Of a file that may hold secrets** (known by its name, such as `.env`) only the name is kept here. The journal still holds what a script read from it, and the code of a script that wrote it: a run that was cut off is taken up from them. Files that are no text, or over 256 KB, are named without their lines.
 
 ### 4.5 Policy hooks
 

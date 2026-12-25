@@ -176,7 +176,7 @@ pub(crate) struct FirstGoal {
     /// Words typed on the card, which may be the new wording of one of its lines.
     pub reworded: Option<String>,
     /// The version of the card that is agreed to as soon as a model is connected.
-    agreeing: Option<u32>,
+    pub(crate) agreeing: Option<u32>,
     /// What an agreement writes and commits, for the card.
     pub writes: String,
 }

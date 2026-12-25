@@ -13,7 +13,7 @@ use theseus_ledger::{ExecutionId, Origin, Ref, Status, TaskId, TaskStatus, answe
 use crate::genesis::{CARD, label, line};
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
 use crate::when::moment;
-use crate::{talk, why};
+use crate::{flat, talk, why};
 
 /// One thing that happened: the mark the conversation gives it, and the sentence.
 pub(crate) type Told = (&'static str, String);
@@ -33,6 +33,8 @@ const WAITS: &str = "It waits for your answer";
 
 /// Longest a quote gets.
 const QUOTE: usize = 160;
+/// The same on the page of a piece of work, which begins with it.
+const WHOLE: usize = 4_000;
 /// Most questions told; the records have the rest.
 const QUESTIONS: usize = 6;
 
@@ -91,13 +93,13 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
     if is_conversation(conn, task.id) {
         // a step of an answer: what was said is its whole beginning
         if let Some(e) = step {
-            asked(conn, e.id, &mut out);
+            asked(conn, e.id, QUOTE, &mut out);
             for title in offered_by(conn, e.id) {
                 out.push((WORK, format!("Theseus offered: “{}”", short(&title, QUOTE))));
             }
         }
     } else {
-        beginning(conn, task, &mut out);
+        beginning(conn, task, QUOTE, &mut out);
         questions(conn, task.id, &mut out);
         if let Some(at) = stopped(conn, task.id) {
             out.push((YOU, format!("You stopped it · {}", moment(&at))));
@@ -127,16 +129,24 @@ fn of_task(conn: &Connection, bundle: &Bundle, task: &Task, step: Option<&Exec>)
     out
 }
 
-fn asked(conn: &Connection, exec: ExecutionId, out: &mut Vec<Told>) -> bool {
+fn asked(conn: &Connection, exec: ExecutionId, quote: usize, out: &mut Vec<Told>) -> bool {
     let said = reader::run_of(conn, exec).and_then(|(run, _)| talk::message_of(conn, run.id));
     if let Some((_, text)) = &said {
-        out.push((YOU, format!("You said: “{}”", short(text, QUOTE))));
+        out.push((YOU, format!("You said: “{}”", short(text, quote))));
     }
     said.is_some()
 }
 
-/// How the work came to be: from the words that asked for it down to `task`.
-fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
+/// How `task` came to be, with what was said about it whole.
+pub(crate) fn begun(conn: &Connection, task: &Task) -> Vec<Told> {
+    let mut out = Vec::new();
+    beginning(conn, task, WHOLE, &mut out);
+    out
+}
+
+/// How the work came to be: from the words that asked for it down to `task`. `quote`: the most
+/// characters of what was said.
+fn beginning(conn: &Connection, task: &Task, quote: usize, out: &mut Vec<Told>) {
     let mut line = vec![task.clone()];
     let mut offered = false;
     while let Some(parent) = line.last().and_then(|t| t.parent) {
@@ -153,7 +163,7 @@ fn beginning(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
     let first = line.pop().unwrap_or_else(|| task.clone());
     let title = short(&first.title, QUOTE);
     let by = creator(conn, first.id);
-    let said = by.is_some_and(|(exec, _)| asked(conn, exec, out));
+    let said = by.is_some_and(|(exec, _)| asked(conn, exec, quote, out));
     if let Some(of) = tries(conn, first.id) {
         let ended = reader::task(conn, of).map_or_else(String::new, |t| match stopped(conn, of) {
             Some(_) => ", which you had stopped".into(),
@@ -226,7 +236,7 @@ fn first_goal(conn: &Connection, task: &Task, out: &mut Vec<Told>) {
         return;
     };
     if let Some((id, exec)) = picked(conn, task) {
-        asked(conn, exec, out);
+        asked(conn, exec, QUOTE, out);
         let goal = short(&g.goal, QUOTE);
         out.push((
             THESEUS,
@@ -356,7 +366,7 @@ fn changes(conn: &Connection, task: TaskId, step: Option<&Exec>, out: &mut Vec<T
 fn this_step(conn: &Connection, task: TaskId, e: &Exec) -> Told {
     let report = e.outcome.as_ref().and_then(|o| {
         let said = o.pointer("/completion/report/summary")?.as_str()?;
-        (!said.is_empty()).then(|| said.to_owned())
+        (!said.is_empty()).then(|| flat(said))
     });
     let tail = |text: Option<String>| text.map_or_else(String::new, |t| format!(": {t}"));
     match e.status {
@@ -412,7 +422,7 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
         return Some((ENDED, "What it did until then stays".into()));
     }
     let report = talk::report(conn, task.id.0).ok().flatten();
-    let tail = report.map_or_else(String::new, |r| format!(": {r}"));
+    let tail = report.map_or_else(String::new, |r| format!(": {}", flat(&r)));
     Some(match task.status {
         TaskStatus::Proposed => return None,
         TaskStatus::Active => (GOING, format!("{UNFINISHED}{tail}")),
@@ -423,7 +433,7 @@ fn ending(conn: &Connection, task: &Task) -> Option<Told> {
     })
 }
 
-/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the Vision`: the way up.
+/// `It serves “Repo hygiene”, for “Halve the burden”, for “Theseus”, the purpose of this project`: the way up.
 fn serves(bundle: &Bundle, task: &Task) -> String {
     let id = task.serves.as_str();
     let Some(first) = bundle.read(id) else {
@@ -450,7 +460,7 @@ fn serves(bundle: &Bundle, task: &Task) -> String {
         }
     }
     text.push_str(match up.end {
-        ThreadEnd::Vision => ", the Vision",
+        ThreadEnd::Vision => ", the purpose of this project",
         _ => ", and nothing says yet what that is for",
     });
     text

@@ -5,6 +5,7 @@
 use super::*;
 use crate::changed::{Part, Seen};
 use crate::git::Change;
+use crate::reader::Ended;
 use crate::sheet::{Loaded, Page};
 use crate::story;
 use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
@@ -250,10 +251,47 @@ pub(super) fn change_rows(
     out
 }
 
+/// Work that ended, as the Log shows it among the logbook's entries: how, by its title, and its
+/// result in one line. Enter opens it.
+pub(super) fn ended_rows(
+    t: &Task,
+    ended: &Ended,
+    chosen: bool,
+    w: usize,
+    s: Sty,
+) -> Vec<Line<'static>> {
+    let how = match t.status {
+        _ if t.was_stopped() => "You stopped",
+        TaskStatus::Partial => "Finished in part:",
+        TaskStatus::Blocked => "Could not go on with",
+        TaskStatus::Failed => "Could not finish",
+        _ => "Finished",
+    };
+    let time = format!("{}  ", when::clock(&ended.at));
+    let time = span(time, if chosen { s.bold } else { s.dim });
+    let pad = || span(" ".repeat(8), s.base);
+    let title = format!("{how} “{}”", clean(&t.title));
+    let lead = [span(" ", s.base), time];
+    let mut out = flow(&[(title, s.base)], &lead, &[pad()], w);
+    let said = match &ended.said {
+        Some(said) => md::flat(said),
+        None if t.was_stopped() => "What it did until then stays".into(),
+        None => String::new(),
+    };
+    out.push(Line::from(vec![
+        pad(),
+        span(fit(&said, w.saturating_sub(8)), s.dim),
+    ]));
+    out
+}
+
 impl Tui {
     /// The keys of the page being read, if one is.
     pub(super) fn sheet_keys(&self) -> Option<Vec<(String, String)>> {
         let sheet = self.sheet()?;
+        if let Page::Work(task) = sheet.page {
+            return Some(self.session_keys(task));
+        }
         let longer = sheet.rows > sheet.height;
         let mut out = pairs(&[("Esc", "back")]);
         out.extend(match &sheet.page {
@@ -264,11 +302,17 @@ impl Tui {
             _ if longer => pairs(&[("↑↓ PgUp PgDn", "scroll")]),
             _ => Vec::new(),
         });
-        if let Page::Concept(id) = &sheet.page
-            && self.view == View::World
-            && !self.relations(id).is_empty()
-        {
-            out.extend(pairs(&[("Enter", "relations")]));
+        if let Page::Concept { id, rel } = &sheet.page {
+            if rel.is_some() {
+                return Some(pairs(&[
+                    ("Enter", "open"),
+                    ("←→", "choose"),
+                    ("Esc", "leave it"),
+                ]));
+            }
+            if !self.relations(id).is_empty() {
+                out.extend(pairs(&[("→", "what it goes with")]));
+            }
         }
         Some(out)
     }
@@ -309,7 +353,9 @@ impl Tui {
         let mark = self.at(s);
         let Some(sheet) = self.sheet() else { return };
         let (head, rows) = match &sheet.page {
-            Page::Concept(id) => self.concept_page(id, w, s),
+            // it is drawn in `ui/session.rs`
+            Page::Work(_) => return,
+            Page::Concept { id, rel } => self.concept_page(id, *rel, w, s),
             Page::History { id, commits, at } => {
                 let c = self.bundle.read(id.as_str());
                 let title = c.map_or(id.as_str(), why::title);
@@ -360,6 +406,10 @@ impl Tui {
                     _ => Vec::new(),
                 };
                 rows.extend(why_rows(&why::chain(conn, &self.bundle, cite), "", w, s));
+                if let Cite::Task(task) = cite {
+                    rows.push(Line::default());
+                    rows.extend(self.ran_for(*task, w, s));
+                }
                 (head, plain(rows))
             }
             Page::Changes { task, seen } => {
@@ -437,7 +487,13 @@ impl Tui {
     }
 
     /// A concept, whole: what it is, how far it is when it is a goal, and its text.
-    fn concept_page(&self, id: &str, w: usize, s: Sty) -> (Vec<Line<'static>>, Vec<Row>) {
+    fn concept_page(
+        &self,
+        id: &str,
+        rel: Option<usize>,
+        w: usize,
+        s: Sty,
+    ) -> (Vec<Line<'static>>, Vec<Row>) {
         let Some(c) = self.bundle.read(id) else {
             let said = format!("{id} is not in this World any more");
             return (vec![Line::from(span(said, s.base))], Vec::new());
@@ -463,12 +519,37 @@ impl Tui {
             rows.extend(standing);
             rows.push(Line::default());
         }
+        // only a goal has to lead to what the project is for; for anything else no way is no alarm
+        let reaches = |w: theseus_canon::Why| w.end == theseus_canon::ThreadEnd::Vision;
+        if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
+            rows.push(Line::from(span("What it is for", s.dim)));
+            rows.extend(why_rows(&why::concept(&self.bundle, id), "  ", w, s));
+            rows.push(Line::default());
+        }
         let text = concept_text(c, w, s);
         if text.is_empty() {
             rows.push(Line::from(span("Nothing more is written here.", s.dim)));
         }
         rows.extend(text);
-        (head, plain(rows))
+        let mut rows = plain(rows);
+        let with = self.relations(id);
+        if !with.is_empty() {
+            rows.push((Line::default(), false));
+            rows.push((Line::from(span("What it goes with", s.dim)), false));
+        }
+        for (i, (kind, other, outgoing)) in with.iter().enumerate() {
+            let arrow = if *outgoing { "→" } else { "←" };
+            let mut line = vec![span(format!("  {arrow} {kind:<13} "), s.dim)];
+            match self.bundle.read(other) {
+                Some(t) => {
+                    line.push(span(format!("{} ", why::kind(t)), s.dim));
+                    line.push(span(why::title(t).to_owned(), s.base));
+                }
+                None => line.push(span(format!("✗ {other} (missing)"), s.red)),
+            }
+            rows.push((clip(line, w), rel == Some(i)));
+        }
+        (head, rows)
     }
 
     fn commit_rows(

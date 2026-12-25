@@ -174,6 +174,7 @@ fast = "demo/scripted"
                   "set", "-g", "status", "off", ";", "set", "-g", "allow-passthrough", "on", ";", "set", "-g", "default-terminal", "tmux-256color", ";",
                   "set", "-ga", "terminal-features", ",foot:RGB:sixel", ";", "set", "-sg", "escape-time", "0")
         ground = "f4efe6" if light else "05070c"
+        self.ground = int(ground[:2], 16)
         self.foot = subprocess.Popen(["foot", "-c", "/dev/null", "-W", f"{COLS}x{ROWS}", "-f", f"Cascadia Mono:pixelsize={FONT},D2Coding:pixelsize={FONT}", "-o", "pad=14x14",
                                       "-o", f"colors-dark.background={ground}", "-o", "cursor.blink=no", "tmux", "-L", "p", "attach"],
                                      env=self.wayland | {"TMUX_TMPDIR": str(self.run_dir)}, stderr=subprocess.DEVNULL)
@@ -208,6 +209,35 @@ fast = "demo/scripted"
             if time.time() > end:
                 raise SystemExit(f"never on screen: {what}\n{self.screen()}")
             time.sleep(0.1)
+
+    def chosen(self, label):
+        """Whether the cursor is on `label`: then its ground is far from the ground of the terminal."""
+        ground = None
+        for piece in re.split(r"(\x1b\[[0-9;]*m)", self.tmux("capture-pane", "-e", "-p")):
+            if not piece.startswith("\x1b["):
+                if piece.strip() == label and ground is not None:
+                    return abs(ground - self.ground) > 128
+                continue
+            codes = [int(c or 0) for c in piece[2:-1].split(";")]
+            while codes:
+                code = codes.pop(0)
+                if code in (0, 49):
+                    ground = None
+                elif code in (38, 48):
+                    n = 4 if codes[0] == 2 else 2
+                    if code == 48:
+                        ground = max(codes[1:n]) if n == 4 else None
+                    codes = codes[n:]
+        return False
+
+    def pick(self, label, key="Right"):
+        """Moves the cursor onto a choice by its words, so that a new choice beside it does no harm."""
+        self.see(re.escape(label))
+        for _ in range(20):
+            if self.chosen(label):
+                return
+            self.key(key)
+        raise SystemExit(f"cannot be picked: {label}\n{self.screen()}")
 
     def film(self, name, seconds=4.0):
         """What moves in the first seconds, once; it stops at the last picture, as the ship rests."""
@@ -267,17 +297,16 @@ def begin(stage, goal, answers, shot=lambda *_: None):
     """From the first goal to work under way."""
     stage.see("Talk to Theseus")
     stage.say(goal)
-    stage.see("first goal")
-    stage.key("Down", "Enter")
+    stage.pick("Yes, start with this", "Down")
+    stage.key("Enter")
     stage.see("Who will use it first")
     stage.say(answers[0])
     stage.see("What gets better")
     shot("goal")
     stage.say(answers[1])
-    stage.see("which wins")
-    stage.key("Down", "Enter")
-    stage.see("Looks right")
-    stage.key("Down")
+    stage.pick("Easy to use, over doing more", "Down")
+    stage.key("Enter")
+    stage.pick("Looks right, start", "Down")
     shot("card")
     stage.key("Enter")
 
@@ -291,31 +320,31 @@ def session(stage, look, args):
         stage.picture(f"{name}-{look}", rest)
 
     begin(stage, GOAL, ANSWERS, shot)
-    stage.see("step")
+    stage.see("1 step done")
     shot("work")
-    stage.see("Which cup")
-    stage.key("Right")
+    stage.pick("Her teacup, 150 ml")
     shot("question")
     stage.key("Enter")
     stage.see("Three recipes are in")
     stage.say("Show me the first page")
     stage.see("about 40 minutes")
     shot("answer", 3)
-    stage.key("Right", "Enter")
+    stage.pick("Read it")
+    stage.key("Enter")
     stage.see("What changes")
-    stage.key("Right", "Right")
+    stage.pick("Approve")
     shot("change")
-    stage.key("Left", "Enter")
+    stage.pick("Why", "Left")
+    stage.key("Enter")
     stage.see("You asked for it yourself")
     shot("why")
-    stage.key("Escape", "Right")
-    stage.see("Enter approve")
+    stage.key("Escape")
+    stage.pick("Approve")
     stage.key("Enter")
-    stage.see("in the World")
+    stage.see("✓ in the World")
     stage.key("Escape", "F1")
     stage.say("Can you ask me less?")
-    stage.see("Not now")
-    stage.key("Right", "Right", "Right")
+    stage.pick("Switch to yolo")
     shot("ask-less")
 
 

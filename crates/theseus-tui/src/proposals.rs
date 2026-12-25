@@ -14,14 +14,12 @@ use crate::reader::Cite;
 
 #[derive(Default)]
 pub(crate) struct ProposalSel {
-    /// The proposal read on a page of its own, on a screen too narrow for a pane beside the cards.
+    /// The proposal read on a page of its own.
     pub read: Option<ProposalId>,
     /// The first row of its pane on screen.
     pub scroll: usize,
     /// How many rows the last frame had of it, and how many it had room for.
     pub rows: Cell<(usize, usize)>,
-    /// The last frame had no room beside the cards, so what is read takes the whole view.
-    pub page: Cell<bool>,
     /// The rejection that waits to be read once more, with its reason if there is one: it is
     /// final, so nothing is sent before it is picked again.
     pub no: Option<(ProposalId, String)>,
@@ -87,10 +85,9 @@ impl Tui {
         (*of == id).then_some(why.as_str())
     }
 
-    /// What can be picked about `p` where its card is. Nothing is decided before the change itself is on screen, so on a narrow one
-    /// it is opened first.
+    /// What can be picked about `p` where its card is. Nothing is decided before the change itself
+    /// is on screen, so it is opened first.
     pub(crate) fn change_choices(&self, p: &Proposal) -> Vec<(Choice, String)> {
-        let paged = self.proposals.page.get();
         if let Some(why) = self.rejecting(p.id) {
             let other = if why.is_empty() {
                 "Say why not…"
@@ -107,20 +104,13 @@ impl Tui {
         }
         let picks: &[Pick] = if self.writing(p.id) {
             &[Pick::Why, Pick::Talk]
-        } else if paged && self.proposals.read != Some(p.id) {
+        } else if self.proposals.read != Some(p.id) {
             &[Pick::Open, Pick::Why, Pick::Talk]
         } else if p.decision.is_some() {
             &[Pick::Why, Pick::Again, Pick::Talk]
         } else {
-            let all = &[
-                Pick::Why,
-                Pick::Approve,
-                Pick::Reject,
-                Pick::Because,
-                Pick::Talk,
-            ];
-            // a page keeps its rows for the change; the card behind it has the talk
-            &all[..if paged { 4 } else { 5 }]
+            // the page keeps its rows for the change; the card behind it has the talk
+            &[Pick::Why, Pick::Approve, Pick::Reject, Pick::Because]
         };
         (picks.iter())
             .filter(|pick| **pick != Pick::Approve || !p.baseless())
@@ -152,7 +142,7 @@ impl Tui {
         self.decide_change(id, &word);
     }
 
-    /// The change itself: beside its card, or on a page where there is no room for that.
+    /// The change itself, on a page.
     fn show_change(&mut self, id: ProposalId) {
         self.go(View::Deck);
         self.deck_to(DeckKey::Proposal(id));
@@ -214,17 +204,14 @@ impl Tui {
             }
             KeyCode::Enter if open => self.read_why(Cite::Ref(Ref::Proposal(id))),
             KeyCode::Enter => self.show_change(id),
-            KeyCode::PageDown if self.proposals.page.get() && !open => self.show_change(id),
             code => self.scroll_proposal(code),
         }
     }
 
-    /// Back from a change that is read to the cards. `false`: none was, or there is nothing else
-    /// to go to on a screen that has it beside them.
+    /// Back from a change that is read to the cards. `false`: none was.
     pub(crate) fn close_proposal(&mut self) -> bool {
         self.proposals.scroll = 0;
         self.proposals.read.take().is_some()
-            && (self.proposals.page.get() || self.deck_rows().len() > 1)
     }
 
     pub(crate) fn scroll_proposal(&mut self, code: KeyCode) {
@@ -255,7 +242,9 @@ impl Tui {
     pub(crate) fn decided(&mut self, id: ProposalId) {
         self.answer = None;
         self.proposals.scroll = 0;
-        self.proposals.read = None;
+        // one that is still to be decided or written stays open, for its page says what went wrong
+        let waits = self.proposal(id).is_some() && !self.writing(id);
+        self.proposals.read = self.proposals.read.filter(|_| waits);
         self.proposals.no = None;
         // one that is being written gets its receipt when it is there
         self.proposals.decided.retain(|d| *d != id);

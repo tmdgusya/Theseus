@@ -12,7 +12,7 @@ use serde_json::Value;
 use toml::de::{DeTable, DeValue};
 
 use crate::auth::{Auth, Secret};
-use crate::error::{AiError, line_at, toml_flaw};
+use crate::error::{AiError, place, toml_flaw};
 use crate::model::{Compat, Endpoint, Modality, Model, ThinkingLevel};
 use crate::types::{ApiId, Pricing, ProviderId};
 
@@ -46,9 +46,12 @@ impl Catalog {
         merge(&mut merged, layer(user, name)?);
         // Alone, for the line of what has no place in a catalog.
         toml::from_str::<CatalogFile>(user).map_err(|e| wrong(name, user, &e))?;
-        Self::parse(merged)?.build().map_err(|flaw| {
-            let place = match line_of(user, &flaw.at) {
-                Some(line) => format!("{name}, line {line}"),
+        // Each layer is well-formed here, and so is what they make together.
+        let whole = Self::parse(merged)
+            .map_err(|_| AiError::config(format!("{name}: it does not fit the models I know")))?;
+        whole.build().map_err(|flaw| {
+            let place = match place_of(user, &flaw.at) {
+                Some(place) => format!("{name}, {place}"),
                 None => name.to_owned(),
             };
             AiError::config(format!("{place}: {}", flaw.why))
@@ -104,40 +107,115 @@ fn layer(text: &str, name: &str) -> Result<Value, AiError> {
 }
 
 fn wrong(name: &str, text: &str, e: &toml::de::Error) -> AiError {
-    AiError::config(format!("{name}, {}", toml_flaw(text, e)))
+    AiError::config(format!("{name}, {}", toml_flaw(text, e, SETTINGS)))
 }
 
-/// The line of `text` that sets the key at `path`, or as much of the path as it sets.
-fn line_of(text: &str, path: &[String]) -> Option<usize> {
+/// Every name `models.toml` may hold that Theseus gave, and the words its settings take: all of
+/// the file that is ever told in a message.
+const SETTINGS: &[&str] = &[
+    "providers",
+    "aliases",
+    "deep",
+    "fast",
+    // a provider, and a model
+    "name",
+    "api",
+    "base_url",
+    "base_url_env",
+    "api_key_env",
+    "key_env",
+    "auth",
+    "aws",
+    "gcp",
+    "login",
+    "vars",
+    "api_key",
+    "headers",
+    "models",
+    "context_window",
+    "max_output",
+    "input",
+    "text",
+    "image",
+    "thinking",
+    "thinking_words",
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "pricing",
+    "output",
+    "cache_read",
+    "cache_write",
+    "tiers",
+    "above",
+    "compat",
+    // compat
+    "thinking_format",
+    "reasoning_effort",
+    "max_tokens_field",
+    "thinking_budget_field",
+    "chat_template_args",
+    "requires_reasoning_content",
+    "requires_assistant_content",
+    "zai_tool_stream",
+    "cache_control",
+    "cache_control_on_tools",
+    "allow_empty_signature",
+    "requires_tool_call_id",
+    "reasoning_replay",
+    "session_headers",
+    "session_format",
+    "adaptive",
+    "budget",
+    "level",
+    "openai",
+    "openrouter",
+    "deepseek",
+    "qwen",
+    "together",
+    "zai",
+    "baseten",
+    "openai-nosession",
+    "affinity",
+    "opencode",
+];
+
+/// Where `text` sets the key at `path`, or as much of the path as it sets.
+fn place_of(text: &str, path: &[String]) -> Option<String> {
     let root = DeTable::parse(text).ok()?;
     let mut table = root.get_ref();
-    let mut line = None;
+    let mut at = None;
     for name in path {
         let Some((key, value)) = table.iter().find(|(key, _)| key.get_ref() == name.as_str())
         else {
             break;
         };
-        line = Some(line_at(text, key.span().start));
+        at = Some(place(text, key.span().start));
         match value.get_ref() {
             DeValue::Table(inner) => table = inner,
             _ => break,
         }
     }
-    line
+    at
 }
 
 /// What makes a catalog of well-formed parts unusable.
 struct Flaw {
     /// The keys down to it.
     at: Vec<String>,
+    /// Without a name out of the file: it may be a key in the wrong place.
     why: String,
 }
 
 impl Flaw {
-    fn new(at: &[&str], why: String) -> Flaw {
+    fn new(at: &[&str], why: impl Into<String>) -> Flaw {
         Flaw {
             at: at.iter().map(|key| (*key).to_owned()).collect(),
-            why,
+            why: why.into(),
         }
     }
 }
@@ -225,12 +303,10 @@ impl CatalogFile {
         let mut providers = BTreeMap::new();
         for (provider_name, provider) in self.providers {
             let here = ["providers", &provider_name];
-            let base_url = provider.base_url.ok_or_else(|| {
-                let why = format!("provider `{provider_name}` has no base_url");
-                Flaw::new(&here, why)
-            })?;
+            let base_url = (provider.base_url)
+                .ok_or_else(|| Flaw::new(&here, "this provider has no `base_url`"))?;
             if provider.api_key.is_some() && provider.api_key_env.is_some() {
-                let why = format!("provider `{provider_name}` sets both api_key and api_key_env");
+                let why = "this provider sets both `api_key` and `api_key_env`";
                 return Err(Flaw::new(&here, why));
             }
             let names = match provider.api_key_env {
@@ -263,14 +339,14 @@ impl CatalogFile {
             );
             for (model_id, model) in provider.models {
                 let lacks = |what: &str| {
-                    let why = format!("model `{provider_name}/{model_id}` has no {what}");
+                    let why = format!("this model has no {what}");
                     Flaw::new(&["providers", &provider_name, "models", &model_id], why)
                 };
                 let api = (model.api.or_else(|| provider.api.clone()))
-                    .ok_or_else(|| lacks("api and its provider sets none"))?;
+                    .ok_or_else(|| lacks("`api`, and its provider sets none"))?;
                 let context_window =
-                    (model.context_window).ok_or_else(|| lacks("context_window"))?;
-                let max_output = model.max_output.ok_or_else(|| lacks("max_output"))?;
+                    (model.context_window).ok_or_else(|| lacks("`context_window`"))?;
+                let max_output = model.max_output.ok_or_else(|| lacks("`max_output`"))?;
                 let mut endpoint = endpoint.clone();
                 endpoint.headers.extend(model.headers);
                 if let Some(base_url) = model.base_url {
@@ -295,7 +371,7 @@ impl CatalogFile {
         }
         for (alias, target) in &self.aliases {
             if !models.contains_key(target) {
-                let why = format!("alias `{alias}` points to unknown model `{target}`");
+                let why = "this alias names a model I do not know";
                 return Err(Flaw::new(&["aliases", alias], why));
             }
         }
@@ -429,38 +505,166 @@ mod tests {
         let good = "[providers.anthropic.models.\"claude-opus-5-5\"]\nmax_output = 5\n";
         let model =
             "[providers.x]\nbase_url = \"http://x\"\napi = \"mock\"\n[providers.x.models.m]\n";
+        // whatever holds `sk-` or `1234567890` is a key where it does not belong
         let cases = [
-            ("[aliases]\ndeep = [\"fake/voice\"]", 4, "expected a string"),
             (
-                "[aliases]\nfast = \"nope/none\"",
-                4,
-                "unknown model `nope/none`",
-            ),
-            ("[providers.x]\nname = \"X\"", 3, "no base_url"),
-            (
-                "[providers.x]\napi_kye = \"k\"",
-                4,
-                "unknown field `api_kye`",
+                "[aliases]\ndeep = [\"sk-1\"]",
+                (4, 8),
+                "`deep` takes text in quotes",
             ),
             (
-                "[providers.x]\nheaders = \"Bearer sk-very\"",
-                4,
-                "string, expected a map",
+                "[aliases]\nfast = \"sk-1\"",
+                (4, 1),
+                "this alias names a model I do not know",
             ),
-            (&format!("{model}max_output = 1"), 6, "no context_window"),
             (
-                &format!("{model}context_window = \"big\""),
-                7,
-                "expected u32",
+                "[aliases]\nsk-1 = \"x/y\"",
+                (4, 1),
+                "this alias names a model I do not know",
+            ),
+            ("[aliases]\nsk-1 = 5", (4, 8), "this takes text in quotes"),
+            (
+                "[providers.sk-1]\nname = \"X\"",
+                (3, 12),
+                "this provider has no `base_url`",
+            ),
+            (
+                "[providers.x]\nsk-1 = \"k\"",
+                (4, 1),
+                "there is no such setting here; there are name, api",
+            ),
+            (
+                "[providers.x]\n\"sk-1, expected `name`\" = 5",
+                (4, 1),
+                "there is no such setting here; there are name, api",
+            ),
+            (
+                "[providers.x]\napi_key = 1234567890",
+                (4, 11),
+                "`api_key` takes text in quotes",
+            ),
+            (
+                "[providers.x]\napi_key = sk-1",
+                (4, 11),
+                "text needs quotes around it",
+            ),
+            (
+                "[providers.x]\napi_key = \"sk-1",
+                (4, 16),
+                "the quotes around this text do not close",
+            ),
+            (
+                "[providers.x]\napi_key sk-1",
+                (4, 9),
+                "there is no `=` here",
+            ),
+            ("sk-1", (3, 5), "there is no `=` here"),
+            (
+                "[providers.x]\napi_key = \"a\" sk-1",
+                (4, 15),
+                "this is not TOML",
+            ),
+            (
+                "[providers.x]\nsk-1 = 1\nsk-1 = 1",
+                (5, 1),
+                "this name is set twice",
+            ),
+            (
+                "[providers.x]\nheaders = \"Bearer sk-1\"",
+                (4, 11),
+                "`headers` takes a table of names and values",
+            ),
+            (
+                "[providers.x]\nheaders = { authorization = 1234567890 }",
+                (4, 29),
+                "this takes text in quotes",
+            ),
+            (
+                "[providers.x]\nauth = \"sk-1\"",
+                (4, 8),
+                "`auth` takes aws, gcp",
+            ),
+            (
+                "[providers.x]\nvars = \"sk-1, expected a map\"",
+                (4, 8),
+                "`vars` takes a list in `[ ]`",
+            ),
+            // every table tells all of its settings, so none is missing in SETTINGS
+            (
+                &format!("{model}sk-1 = 1"),
+                (7, 1),
+                "there is no such setting here; there are name, api, base_url, headers, context_window",
+            ),
+            (
+                &format!("{model}pricing = {{ sk-1 = 1 }}"),
+                (7, 13),
+                "there is no such setting here; there are input, output",
+            ),
+            (
+                &format!("{model}pricing = {{ tiers = [{{ sk-1 = 1 }}] }}"),
+                (7, 24),
+                "there is no such setting here; there are above",
+            ),
+            (
+                &format!("{model}max_output = 1"),
+                (6, 21),
+                "this model has no `context_window`",
+            ),
+            (
+                &format!("{model}context_window = \"sk-1\""),
+                (7, 18),
+                "`context_window` takes a whole number from 0 up",
+            ),
+            (
+                &format!("{model}input = [\"sk-1\"]"),
+                (7, 10),
+                "`input` takes text, image",
+            ),
+            (
+                &format!("{model}thinking = [\"low\", \"sk-1\"]"),
+                (7, 20),
+                "`thinking` takes off, minimal, low, medium, high",
+            ),
+            (
+                &format!("{model}thinking_words = {{ sk-1 = \"x\" }}"),
+                (7, 20),
+                "this takes off, minimal, low",
+            ),
+            (
+                &format!("{model}pricing = {{ input = \"sk-1\" }}"),
+                (7, 21),
+                "`input` takes a number",
+            ),
+            (
+                &format!("{model}compat = {{ sk-1 = true }}"),
+                (7, 12),
+                "there is no such setting here; there are thinking_format",
+            ),
+            (
+                &format!("{model}compat = {{ thinking_format = \"sk-1\" }}"),
+                (7, 30),
+                "`thinking_format` takes adaptive, budget",
+            ),
+            (
+                &format!("{model}compat = {{ session_format = \"sk-1\" }}"),
+                (7, 29),
+                "`session_format` takes openai, ",
             ),
         ];
-        for (bad, line, why) in cases {
+        let mut wrong = Vec::new();
+        for (bad, (line, column), why) in cases {
             let error = Catalog::load_from("/home/me/models.toml", &format!("{good}{bad}"));
-            let said = error.unwrap_err().to_string();
-            let place = format!("/home/me/models.toml, line {line}: ");
-            assert!(said.contains(&place) && said.contains(why), "{bad}\n{said}");
-            assert!(!said.contains("sk-very"), "{said}");
+            let error = error.unwrap_err();
+            let said = error.to_string();
+            let told = format!("/home/me/models.toml, line {line}, column {column}: {why}");
+            if !said.contains(&told) {
+                wrong.push(format!("{bad}\n  {said}\n  is not {told}"));
+            }
+            for said in [said, format!("{error:?}")] {
+                assert!(!said.contains("sk-") && !said.contains("1234"), "{said}");
+            }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

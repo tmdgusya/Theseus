@@ -3,6 +3,7 @@
 //! the opening screen it comes from the ship. The thread is red there, where the first message
 //! is what to do next, and dim once the talk is under way.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU16;
@@ -135,7 +136,7 @@ pub(super) struct Field<'a> {
 }
 
 /// One row of the conversation: what hangs on the thread, and what was said.
-pub(super) struct Said {
+pub(crate) struct Said {
     pub knot: Span<'static>,
     line: Words,
     /// It holds the choice under the cursor.
@@ -171,7 +172,7 @@ impl Said {
         }
     }
 
-    fn line(&self) -> Line<'static> {
+    pub(super) fn line(&self) -> Line<'static> {
         match &self.line {
             Words::Line(line) => line.clone(),
             Words::Of(rows, i, style) => Line::from(span(rows[*i].clone(), *style)),
@@ -183,7 +184,7 @@ impl Said {
         }
     }
 
-    fn links(&self) -> &[Link] {
+    pub(super) fn links(&self) -> &[Link] {
         match &self.line {
             Words::Md(rows, i) => match &rows[*i] {
                 md::Row::Text(_, links) => links,
@@ -280,7 +281,7 @@ impl Wrapped {
     }
 
     /// Lets go of what the last frame did not show.
-    fn sweep(&mut self) {
+    pub(super) fn sweep(&mut self) {
         self.0.retain(|_, kept| {
             kept.retain_mut(|k| std::mem::take(&mut k.used));
             !kept.is_empty()
@@ -295,7 +296,7 @@ fn name_columns(list: &[(&str, &str)]) -> usize {
 
 /// Lets the terminal open what the `cols` cells from `(x, y)` lead to. Each cell carries the
 /// whole address, because only the cells that change are sent.
-fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
+pub(super) fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
     let mut at = x;
     while at < (x + cols).min(buf.area.right()) {
         let Some(cell) = buf.cell_mut((at, y)) else {
@@ -746,10 +747,15 @@ impl Tui {
 
     /// Draws the pictures among `rows`, the first of which is at `(x, y)`: of each, the part
     /// that is in sight.
-    fn draw_pictures(&self, buf: &mut Buffer, rows: &[Said], (x, y): (u16, u16)) {
+    pub(super) fn draw_pictures<R: Borrow<Said>>(
+        &self,
+        buf: &mut Buffer,
+        rows: &[R],
+        (x, y): (u16, u16),
+    ) {
         let mut i = 0;
         while i < rows.len() {
-            let Some((picture, skip, from)) = &rows[i].picture else {
+            let Some((picture, skip, from)) = &rows[i].borrow().picture else {
                 i += 1;
                 continue;
             };
@@ -850,8 +856,8 @@ impl Tui {
             .filter_map(|p| Some((self.snap.asked.get(&p.id)?.after?, p)))
             .collect();
         if self.is_blank() && self.project.is_some() && self.talks() {
-            let kept = "I keep this talk in .theseus/, which git does not see. Nothing else here \
-                changes until you agree to a goal.";
+            let kept = "I keep this talk on this computer, in the folder .theseus/, which git skips. \
+                Nothing else here changes until you agree to a goal.";
             self.block(&mut out, span("│", s.dim), kept, s.dim, w, s);
             out.push(bare(s));
         }
@@ -1027,17 +1033,7 @@ impl Tui {
                     }
                     if let Some(changed) = self.changed.of(*task) {
                         out.push(bare(s));
-                        for (name, note) in &changed.files {
-                            let room = w.saturating_sub(width(note) + 2);
-                            let name = fit(name, room.max(8));
-                            let spans = vec![span(name, s.base), span(format!("  {note}"), s.dim)];
-                            out.push(Said::new(span("│", s.dim), spans));
-                        }
-                        for text in &changed.more {
-                            for row in wrap(text, w) {
-                                out.push(Said::new(span("│", s.dim), span(row, s.dim)));
-                            }
-                        }
+                        super::session::changed_brief(&mut out, changed, w, s);
                     }
                     let again = if *stopped {
                         "Start it again"
@@ -1105,7 +1101,7 @@ impl Tui {
             .bundle
             .read(&o.serves)
             .map_or(o.serves.as_str(), why::title);
-        let mut about = format!("{} · serves {goal}", o.task);
+        let mut about = format!("serves {goal}");
         if let Some(role) = &o.role {
             about.push_str(&format!(" · for the {role}"));
         }
@@ -1199,7 +1195,7 @@ impl Tui {
 
     /// What its crew is told besides the title: the sovereign's words, and apart from them what
     /// Theseus added (Briefing.tla `AgreedIsTold`).
-    fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
+    pub(super) fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
         let said = brief.said.iter();
         let said = said.map(|q| match q.pasted {
             true => format!("you said (pasted): “{}”", q.words),
