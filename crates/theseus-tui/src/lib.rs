@@ -33,6 +33,7 @@ mod fonts;
 mod genesis;
 mod git;
 mod globe;
+mod keys;
 mod mode;
 mod model;
 mod opener;
@@ -310,16 +311,17 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
         tui.draw_with(picker);
     }
     execute!(io::stdout(), EnableBracketedPaste)?;
+    let mut keys = keys::Keys::default();
     let result = (|| -> io::Result<()> {
         loop {
             tui.refresh_if_due();
             if tui.needs_draw() {
                 terminal.draw(|f| tui.render(f))?;
             }
-            if !event::poll(tui.wait())? {
+            let Some(event) = keys.next(tui.wait())? else {
                 continue;
-            }
-            match event::read()? {
+            };
+            match event {
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     if !tui.key(k) {
                         return Ok(());
