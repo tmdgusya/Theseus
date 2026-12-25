@@ -1154,7 +1154,7 @@ impl Bridge for Helm {
             Said::FirstGoal => Ok(self.ctx.go(Voyage::FirstGoal)),
             Said::Words(words) => self.words(words),
             // a part has no card of its own to be started from
-            Said::Decide(task, true) if self.ctx.is_part(task) => self.start_parts(&[task]),
+            Said::Decide(task, true) if self.ctx.is_part(task)? => self.start_parts(&[task]),
             Said::Decide(task, start) => self.decide(task, start, false),
             Said::Parts(parts) => self.start_parts(&parts),
             Said::Stop if self.hush() => Ok(String::new()),

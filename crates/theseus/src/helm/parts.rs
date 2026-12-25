@@ -60,13 +60,13 @@ impl Context {
     }
 
     /// `task` is a part of started work, not an offer.
-    pub(super) fn is_part(&self, task: TaskId) -> bool {
-        self.ledger().is_ok_and(|l| {
-            l.task(task).is_ok_and(|t| {
-                let parent = t.parent.filter(|_| t.status == TaskStatus::Proposed);
-                parent.is_some_and(|p| !l.is_conversation(p).unwrap_or(true))
-            })
-        })
+    pub(super) fn is_part(&self, task: TaskId) -> Result<bool, String> {
+        let ledger = self.ledger()?;
+        let task = ledger.task(task).map_err(text)?;
+        match task.parent.filter(|_| task.status == TaskStatus::Proposed) {
+            Some(parent) => Ok(!ledger.is_conversation(parent).map_err(text)?),
+            None => Ok(false),
+        }
     }
 
     /// Why `parts` cannot be started now, for a card that offers it.

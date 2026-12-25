@@ -253,3 +253,19 @@ fn theseus_offers_the_parts_when_asked() {
     until("all of it is done", || status(d, 2) == TaskStatus::Done);
     quiet(&helm);
 }
+
+/// What does not exist is said to be missing, and looking for it writes nothing.
+#[test]
+fn starting_what_is_not_there_says_so_and_creates_no_ledger() {
+    let dir = planned(TWO);
+    let d = dir.path();
+    let mut empty = helm(d, None, Mode::Pilot);
+    for line in ["/start task/9", "/start task/8 task/9"] {
+        assert!(empty.submit(line).is_err());
+    }
+    assert!(!d.join("ledger.db").exists());
+    drop(empty);
+    let mut helm = offered(d, Mode::Pilot);
+    let none = helm.submit("/start task/9").unwrap_err();
+    assert!(none.contains("task/9"), "{none}");
+}
