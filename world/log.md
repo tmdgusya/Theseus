@@ -2,6 +2,8 @@
 
 ## 2026-12-26
 
+- Update: what waits for a stopped or failed part starts again from it with one pick, and nothing is offered that cannot start ([Conversation](architecture/conversation.md#parts-of-started-work)). A plan tried again keeps the promise its card shows. `spec/DispatchAgain.tla` is new and passes TLC (1,596,953 states), 8 mutations detected; `Parts.tla` has the retry, 4 more. Ledger schema v24.
+
 - Update: the drawing thread of the bridge waits for nothing, and says all the same when the folder, the disk, the ledger's file or git gives way ([TUI](architecture/tui.md)). Work shows a goal's day and sign, and how a goal ended.
 
 - Update: a random walk presses keys on the bridge that nobody would think of, and checks after each what must always hold (`crates/theseus-tui/src/walk.rs`, [how to run it](../docs/development.md)). What it found is mended, each with its steps as a test. A key pressed before something new could be seen decides nothing about it.
