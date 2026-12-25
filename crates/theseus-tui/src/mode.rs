@@ -1,13 +1,13 @@
 //! How the autonomy mode looks. It is always beside the box, by name and in a colour of its own:
-//! ask teal, pilot plain ink, auto amber, yolo magenta. None is a palette's red thread, which
-//! means "act now" and nothing else, so each palette has its own shade where its thread is near.
+//! ask teal, pilot plain ink, auto amber, yolo magenta. None is near a palette's thread, which
+//! means "act now" and nothing else: where the thread is bronze or gold, auto is blue.
 
 use ratatui::style::{Modifier, Style};
 use theseus_ledger::Mode;
 
 use crate::art::{ColorMode, Palette, Rgb};
 
-/// Teal, amber and magenta on `palette`'s surface; pilot is its ink.
+/// Teal, amber or blue, and magenta on `palette`'s surface; pilot is its ink.
 pub(crate) fn rgb(palette: Palette, mode: Mode) -> Rgb {
     let (ask, auto, yolo) = match palette.name {
         // light: deep shades
@@ -16,16 +16,16 @@ pub(crate) fn rgb(palette: Palette, mode: Mode) -> Rgb {
             Rgb(0x7a, 0x52, 0x00),
             Rgb(0x9c, 0x1a, 0xa6),
         ),
-        // a bronze thread: amber leans to yellow
+        // a bronze thread: amber would read as "act now", so auto is blue
         "labyrinth" => (
             Rgb(0x4f, 0xc4, 0xb8),
-            Rgb(0xff, 0xdb, 0x3d),
+            Rgb(0x7a, 0xa2, 0xff),
             Rgb(0xf0, 0x6b, 0xe8),
         ),
-        // a gold thread: amber leans to orange
+        // a gold thread: blue for the same reason
         "athena" => (
             Rgb(0x4f, 0xc4, 0xb8),
-            Rgb(0xff, 0x8a, 0x30),
+            Rgb(0x7a, 0xa2, 0xff),
             Rgb(0xf0, 0x6b, 0xe8),
         ),
         // a warm red thread and a wine surface: magenta leans to violet

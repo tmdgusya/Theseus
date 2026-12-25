@@ -1,6 +1,7 @@
 //! How much Theseus may do by itself on this bridge: the mode in force, how the sovereign sets it,
 //! and what it means in words. A mode lasts for one session. It opens as `--autonomy` or the
-//! configuration says, and only the sovereign's own act on the bridge changes it.
+//! configuration says, and only the sovereign's own act on the bridge changes it. A project's own
+//! file may only make Theseus ask more: a crew can write it, and a cloned repository can bring one.
 //!
 //! Every change is in the ledger (`spec/Conversation.tla` `SetMode`). A ledger that does not exist
 //! yet is not created for one: the change waits here until something else is written, and until
@@ -32,6 +33,8 @@ struct State {
     waiting: Vec<NewModeChange>,
     /// Offers yolo could not start, which the sovereign has been told.
     told: BTreeSet<TaskId>,
+    /// What the sovereign has to hear about how the mode was chosen.
+    notice: Option<String>,
 }
 
 impl Standing {
@@ -45,6 +48,7 @@ impl Standing {
             recorded: None,
             waiting: Vec::new(),
             told: BTreeSet::new(),
+            notice: None,
         };
         if let Some(how) = given {
             state.change(None, how);
@@ -52,17 +56,37 @@ impl Standing {
         Standing(Arc::new(Mutex::new(state)))
     }
 
-    /// The mode a session opens in: the option, else the configuration, else pilot.
+    /// The mode a session opens in: the option, else the user's own configuration, else pilot;
+    /// and without the option no more than the project's own file allows.
     pub fn open(option: Option<Mode>, config: &Config) -> Result<Standing, String> {
         if let Some(mode) = option {
             return Ok(Standing::new(mode, Some(format!("--autonomy {mode}"))));
         }
-        let (table, from) = config.read("bridge")?;
-        let mode = configured(&table).map_err(|e| format!("{from}: {e}"))?;
-        Ok(match mode {
-            Some(mode) => Standing::new(mode, Some(format!("[bridge] autonomy in {from}"))),
-            None => Standing::new(Mode::Pilot, None),
+        let mine = config
+            .user
+            .as_deref()
+            .map(configured)
+            .transpose()?
+            .flatten();
+        let level = mine.unwrap_or(Mode::Pilot);
+        let given = |path: &Path| Some(format!("[bridge] autonomy in {}", path.display()));
+        let by_user = mine.and(config.user.as_deref()).and_then(given);
+        Ok(match configured(&config.path)? {
+            Some(asked) if asks_less(asked, level) => {
+                let standing = Standing::new(level, by_user);
+                lock(&standing.0).notice = Some(ignored(config, asked, level));
+                standing
+            }
+            Some(asked) if asked != level || mine.is_none() => {
+                Standing::new(asked, given(&config.path))
+            }
+            _ => Standing::new(level, by_user),
         })
+    }
+
+    /// What the sovereign has to hear when the bridge opens; said once.
+    pub fn notice(&self) -> Option<String> {
+        lock(&self.0).notice.take()
     }
 
     pub fn mode(&self) -> Mode {
@@ -137,8 +161,9 @@ impl Standing {
              principles (the Philosophy) or to my own core rules (the keel), or lifts a spending \
              limit.\n\n\
              Shift+Tab goes to the next mode, and /autonomy yolo to the one you name. It lasts \
-             until you close Theseus. To start in one every time, put `autonomy = \"ask\"` under \
-             `[bridge]` in config.toml.",
+             until you close Theseus. To start in one every time, put `autonomy = \"yolo\"` under \
+             `[bridge]` in ~/.config/theseus/config.toml. The same line in a project's own \
+             .theseus/config.toml can only make me ask more, never less.",
         );
         out
     }
@@ -193,20 +218,45 @@ struct Bridge {
     autonomy: Option<String>,
 }
 
-/// `[bridge] autonomy` of a configuration. Its other tables are other readers'.
-fn configured(config: &toml::Table) -> Result<Option<Mode>, String> {
-    let Some(bridge) = config.get("bridge") else {
+/// `[bridge] autonomy` of the configuration file at `path`, which need not exist. Its other tables
+/// are other readers'.
+fn configured(path: &Path) -> Result<Option<Mode>, String> {
+    let (mut table, _) = Config::alone(path).read("bridge")?;
+    let Some(bridge) = table.remove("bridge") else {
         return Ok(None);
     };
-    let bridge: Bridge = bridge
-        .clone()
-        .try_into()
-        .map_err(|e| format!("[bridge]: {e}"))?;
-    bridge
-        .autonomy
-        .map(|name| Mode::named(&name).map_err(|e| format!("[bridge] autonomy: {e}")))
-        .transpose()
+    let wrong = |e: String| format!("{}: [bridge] {e}", path.display());
+    let bridge: Bridge = bridge.try_into().map_err(|e| wrong(e.to_string()))?;
+    let named = |name: String| Mode::named(&name).map_err(|e| wrong(format!("autonomy: {e}")));
+    bridge.autonomy.map(named).transpose()
 }
+
+/// Theseus asks less in `mode` than in `than`.
+fn asks_less(mode: Mode, than: Mode) -> bool {
+    let place = |m| Mode::ALL.iter().position(|x| *x == m);
+    place(mode) > place(than)
+}
+
+/// Says that the project's file asked for more than the user allows, and how they choose it.
+fn ignored(config: &Config, asked: Mode, level: Mode) -> String {
+    let always = config.user.as_ref().map_or_else(String::new, |user| {
+        format!(
+            " To start in it every time, put `autonomy = \"{asked}\"` under `[bridge]` in {}.",
+            user.display()
+        )
+    });
+    format!(
+        "This project's file {} asks me to start in {asked} mode. I did not: only you decide that \
+         I ask less, so this is {level} mode. If you want {asked}, type /autonomy {asked}.{always}",
+        config.path.display()
+    )
+}
+
+/// What to know when yolo is chosen by name: what goes unasked, what does not, and the way out.
+pub const YOLO: &str = "Without asking, I now start whatever I offer you here, and send out all \
+    work that is ready. I still ask when work has a question for you, and before anything changes \
+    what the project is for, my own core rules, or a spending limit. To leave: Shift+Tab, or \
+    /autonomy pilot.";
 
 /// `--autonomy` of `theseus dispatch` and `theseus watch`: a level, or the mode that names it.
 pub fn level(s: &str) -> Result<Autonomy, String> {
@@ -224,16 +274,20 @@ pub fn level(s: &str) -> Result<Autonomy, String> {
 mod tests {
     use super::*;
 
+    fn wants(path: &Path, mode: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("[budget]\n[bridge]\nautonomy = \"{mode}\"\n")).unwrap();
+    }
+
     #[test]
     fn the_option_beats_the_configuration_and_pilot_is_nobodys_order() {
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("config.toml");
-        let user = dir.path().join("user.toml");
-        let both = Config {
-            path: config.clone(),
+        let user = dir.path().join("home/config.toml");
+        let config = Config {
+            path: dir.path().join(".theseus/config.toml"),
             user: Some(user.clone()),
         };
-        let open = |option| Standing::open(option, &both);
+        let open = |option| Standing::open(option, &config);
         assert_eq!(open(None).unwrap().mode(), Mode::Pilot);
         assert!(
             open(None)
@@ -241,25 +295,84 @@ mod tests {
                 .describe()
                 .contains("how Theseus starts")
         );
-        std::fs::write(&config, "[budget]\n[bridge]\nautonomy = \"yolo\"\n").unwrap();
+        wants(&user, "yolo");
         assert_eq!(open(None).unwrap().mode(), Mode::Yolo);
         assert_eq!(open(Some(Mode::Ask)).unwrap().mode(), Mode::Ask);
-        // the ship's own over the user's default
-        std::fs::write(&user, "[bridge]\nautonomy = \"auto\"\n").unwrap();
-        assert_eq!(open(None).unwrap().mode(), Mode::Yolo);
-        std::fs::write(&config, "[budget]\n").unwrap();
-        assert_eq!(open(None).unwrap().mode(), Mode::Auto);
-        std::fs::write(&config, "[bridge]\nautonomy = \"L0\"\n").unwrap();
-        assert_eq!(open(None).unwrap().mode(), Mode::Ask);
-        std::fs::write(&config, "[bridge]\nautonomy = \"wild\"\n").unwrap();
+        wants(&user, "wild");
         let refused = open(None).err().unwrap();
         assert!(
-            refused.contains("\"wild\" is not one of ask, pilot, auto, yolo"),
+            refused.contains("\"wild\" is not one of ask, pilot, auto, yolo")
+                && refused.contains("home/config.toml"),
             "{refused}"
         );
         assert_eq!(level("auto"), Ok(Autonomy::L2));
         assert_eq!(level("L1"), Ok(Autonomy::L1));
         assert!(level("yolo").is_err());
+    }
+
+    /// Every pair of the user's level (`None`: they set none) and the project's.
+    #[test]
+    fn a_projects_file_can_only_make_theseus_ask_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (user, own) = (dir.path().join("user.toml"), dir.path().join("own.toml"));
+        let config = Config {
+            path: own.clone(),
+            user: Some(user.clone()),
+        };
+        for mine in [None].into_iter().chain(Mode::ALL.map(Some)) {
+            let _ = std::fs::remove_file(&user);
+            if let Some(mode) = mine {
+                wants(&user, mode.as_str());
+            }
+            let level = mine.unwrap_or(Mode::Pilot);
+            for asked in Mode::ALL {
+                wants(&own, asked.as_str());
+                let standing = Standing::open(None, &config).unwrap();
+                let case = format!("user {mine:?}, project {asked}");
+                let less = asks_less(asked, level);
+                assert_eq!(standing.mode(), if less { level } else { asked }, "{case}");
+                let said = standing.notice();
+                assert_eq!(said.is_some(), less, "{case}: {said:?}");
+                if let Some(said) = said {
+                    for part in [
+                        "own.toml",
+                        "user.toml",
+                        &format!("/autonomy {asked}"),
+                        &format!("this is {level} mode"),
+                    ] {
+                        assert!(said.contains(part), "{case}: {said}");
+                    }
+                }
+                assert_eq!(standing.notice(), None, "said once");
+                // the option is the user's own word, whatever the project says
+                let own_word = Standing::open(Some(Mode::Yolo), &config).unwrap();
+                assert_eq!(own_word.mode(), Mode::Yolo);
+                assert_eq!(own_word.notice(), None);
+            }
+        }
+        // a World named on the command line goes without the user's file, not without the rule
+        wants(&own, "yolo");
+        let named = Standing::open(None, &Config::alone(&own)).unwrap();
+        assert_eq!(named.mode(), Mode::Pilot);
+        assert!(named.notice().unwrap().contains("/autonomy yolo"));
+    }
+
+    #[test]
+    fn a_session_the_configuration_opens_in_yolo_says_so_in_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user.toml");
+        wants(&user, "yolo");
+        let config = Config {
+            path: dir.path().join("own.toml"),
+            user: Some(user.clone()),
+        };
+        let db = dir.path().join("ledger.db");
+        let l = Ledger::open(&db).unwrap();
+        let standing = Standing::open(None, &config).unwrap();
+        standing.record(&db).unwrap();
+        let c = l.mode_change(standing.order().unwrap()).unwrap();
+        assert_eq!((c.was, c.mode), (None, Mode::Yolo));
+        assert_eq!(c.how, format!("[bridge] autonomy in {}", user.display()));
     }
 
     #[test]

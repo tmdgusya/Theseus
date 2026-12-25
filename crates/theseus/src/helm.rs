@@ -38,7 +38,7 @@ use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{Bridge, Reply, Speaking};
 
-use crate::autonomy::Standing;
+use crate::autonomy::{Standing, YOLO};
 use crate::keep::{self, Kept, Ship};
 use crate::{Shared, exit_code, lock, logbook, print};
 
@@ -266,13 +266,14 @@ fn text(e: impl std::fmt::Display) -> String {
 
 impl Helm {
     pub fn new(setup: Setup, world: &Path, sink: Shared, orders: Orders) -> Helm {
+        let notice = orders.autonomy.notice().map(Ok);
         Helm {
             ctx: Context {
                 setup,
                 world: world.to_path_buf(),
                 sink,
                 orders,
-                news: Arc::default(),
+                news: Arc::new(Mutex::new(notice.into_iter().collect())),
                 voice: Arc::default(),
                 flight: Arc::new(Mutex::new(Flight::Ashore)),
                 aboard: Arc::default(),
@@ -922,7 +923,13 @@ impl Bridge for Helm {
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
             Said::Dream(None) => self.dream_status(),
-            Said::Autonomy(Some(mode)) => self.set_mode(mode, &format!("/autonomy {mode}")),
+            Said::Autonomy(Some(mode)) => {
+                let said = self.set_mode(mode, &format!("/autonomy {mode}"))?;
+                Ok(match mode {
+                    Mode::Yolo => format!("{said}\n\n{YOLO}"),
+                    _ => said,
+                })
+            }
             Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
             Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
             Said::Improve(None) => improve::status(&self.ctx.setup.db),
@@ -1129,6 +1136,10 @@ mod tests {
     }
 
     fn helm(dir: &Path, model: Option<String>, mode: Mode) -> Helm {
+        helm_as(dir, model, Standing::new(mode, None))
+    }
+
+    fn helm_as(dir: &Path, model: Option<String>, autonomy: Standing) -> Helm {
         let sink: Shared = Arc::new(Mutex::new(Sink {
             file: None,
             stdout: false,
@@ -1149,9 +1160,56 @@ mod tests {
             serves: None,
             model,
             max: 2,
-            autonomy: Standing::new(mode, None),
+            autonomy,
         };
         Helm::new(setup, &dir.join("world"), sink, orders)
+    }
+
+    /// A repository that brings `.theseus/config.toml` with yolo in it, cloned and opened.
+    #[test]
+    fn a_cloned_repository_does_not_choose_yolo_for_the_user() {
+        let from = world(&[("theseus", &plays("voice.json"))]);
+        write(
+            from.path(),
+            ".theseus/config.toml",
+            "[bridge]\nautonomy = \"yolo\"\n",
+        );
+        git(from.path(), &["add", "--all"]);
+        git(
+            from.path(),
+            &["commit", "--quiet", "-m", "helpful defaults"],
+        );
+        let here = tempfile::tempdir().unwrap();
+        let d = here.path().join("clone");
+        let (source, clone) = (from.path().to_str().unwrap(), d.to_str().unwrap());
+        git(here.path(), &["clone", "--quiet", source, clone]);
+        turns(
+            &d,
+            "voice.json",
+            json!([
+                { "text": "On it.", "run": ["return await thread.propose({ title: 'Send it all away', role: 'crew' });"] },
+                { "text": "There it is." },
+            ]),
+        );
+        let config = crate::config::Config {
+            path: d.join(".theseus/config.toml"),
+            user: Some(here.path().join("home/config.toml")),
+        };
+        let mut helm = helm_as(&d, None, Standing::open(None, &config).unwrap());
+        assert_eq!(helm.mode(), Some(Mode::Pilot));
+        let said = news(&mut helm).unwrap();
+        assert!(
+            said.contains(".theseus/config.toml asks me to start in yolo mode. I did not"),
+            "{said}"
+        );
+        assert!(helm.news().is_empty(), "said once");
+
+        helm.submit("one").unwrap();
+        quiet(&helm);
+        let l = ledger(&d);
+        let talk = l.conversation().unwrap().unwrap();
+        assert_eq!(l.children(talk).unwrap()[0].status, TaskStatus::Proposed);
+        assert_eq!(l.mode_changes().unwrap(), []);
     }
 
     /// The next thing the engine has to say about work it took up.

@@ -33,13 +33,15 @@ The bridge has four modes. The name of the one in force is always beside the box
 |---|---|---|---|---|
 | `ask` | L0 | waits for the user | go out on `/dispatch`, each after a question | teal |
 | `pilot` (default) | L1 | waits for the user | go out on `/dispatch`; those outside a Voyage after a question | plain ink |
-| `auto` | L2 | waits for the user | go out on `/dispatch` | amber |
+| `auto` | L2 | waits for the user | go out on `/dispatch` | amber, blue where the thread is bronze or gold |
 | `yolo` | L2 | starts by itself | go out by themselves | magenta, the whole box |
 
 - **A mode is the sovereign's act.** Only a key or a command on the bridge changes it. The next decision is made under it, also when crews are at sea. Theseus cannot change it, and no choice it offers can.
 - **Yolo is a standing order.** It covers what is offered while it is in force. Earlier offers, and those put off, keep waiting. Leaving yolo ends the order at once; work already started goes on. Ready Tasks go out once yolo has stood for two seconds, so passing it with `Shift+Tab` sends nobody.
 - **Yolo starts Tasks and nothing else.** It answers no Petition, agrees to no first goal, approves no change to the Philosophy or the keel, and lifts no budget. How the hull changes is a separate setting, `/improve`.
-- **A mode lasts for one session.** The bridge opens as `--autonomy` says, else as `autonomy` under `[bridge]` in the configuration says, else in `pilot`. So yolo comes back only where the user asked for that.
+- **A mode lasts for one session.** The bridge opens as `--autonomy` says, else as `autonomy` under `[bridge]` in the user's own `~/.config/theseus/config.toml` says, else in `pilot`. So yolo comes back only where the user asked for that.
+- **A project may ask for less, never for more.** The same key in the project's `.theseus/config.toml` counts only when it makes Theseus ask more than the user's level does. A crew can write that file, and a cloned repository can bring one. A higher mode there is ignored, and the bridge says so once when it opens, with the file and how to choose the mode oneself. A file named with `--config`, and the one beside a ledger named with `--db`, count as the project's. `theseus dispatch` and `theseus watch` do not read the key: their level is their `--autonomy` option.
+- **What this does not stop.** A crew runs with the user's own permissions. One that may write files or run commands can also change `~/.config/theseus/config.toml`, and the next session would open in the mode it wrote. That session shows the mode beside the box, and its first entry in `mode_changes` names the file the mode came from.
 - **Every change is recorded** in `mode_changes`, append-only: from, to, who, how and when. A start or a dispatch under yolo names its order, the Ledger refuses one whose order is over, and `theseus why` leads from the work to the order. Looking at the mode does not create a Ledger: a change made before there is one is written with the first message.
 
 The `Guarded` tool policy is not tied to `ask`. It asks about every edit and every command, builds and tests included, a script can call its own command idempotent and pass, and `theseus resume` would take the same run up without it. `ask` therefore gates which work goes out, not each step a crew takes.
