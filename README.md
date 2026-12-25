@@ -61,14 +61,14 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/change-light.png">
-  <img src="docs/images/change-dark.png" alt="The proposed change in full: a cup on her cards is her teacup, 150 ml. The choices are Why, Approve, Reject, Say why not, and Talk it over. Approve is selected.">
+  <img src="docs/images/change-dark.png" alt="The proposed change in full: a cup on her cards is her teacup, 150 ml. The choices are Why, Approve, Reject, and Say why not. Approve is selected.">
 </picture>
 
 **Ask why.** Every piece of work, every answer and every change leads back to what you said at the start.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-light.png">
-  <img src="docs/images/why-dark.png" alt="The way back from the change: you asked for it, why it matters, what wins, who it is for, the question you were asked, your answer, and what the work did.">
+  <img src="docs/images/why-dark.png" alt="The way back from the change: you asked for it, why it matters, what to keep to, who it is for, the question you were asked, your answer, and what the work did.">
 </picture>
 
 <sub>These are real screens of a scripted session: the project is made up, and the model's words come from [a script](scripts/pictures.py), not from a model.</sub>
