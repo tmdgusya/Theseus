@@ -220,7 +220,7 @@ fn what_was_cut_off_is_said_once_and_goes_on_when_told_to() {
     let mut helm = helm(d, None, Autonomy::L1).take_up();
     assert_eq!(
         news(&mut helm).unwrap(),
-        "“Sort the notes” was cut off when Theseus last closed. Nothing runs now; /resume goes on."
+        "“Sort the notes” was cut off when Theseus last closed. /resume goes on with it."
     );
     thread::sleep(Duration::from_millis(300));
     assert!(helm.news().is_empty(), "said once");

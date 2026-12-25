@@ -1510,6 +1510,20 @@ fn an_answer_shows_under_its_message_and_an_offer_waits_for_a_choice() {
     assert!(s.contains("│  12 labelled"), "{s}");
 }
 
+#[test]
+fn why_a_command_was_refused_is_not_covered_by_the_list() {
+    let mut h = opened(120, 50);
+    h.keys("/why ");
+    assert!(h.screen().contains("Show the reason behind something"));
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(s.contains("✗  /why <exec/N"), "{s}");
+    assert!(!s.contains("Show the reason behind something"), "{s}");
+    // the line is still there to mend, and the list is back once it changes
+    h.press(KeyCode::Backspace);
+    assert!(h.screen().contains("Show the reason behind something"));
+}
+
 /// Work offered and started here, its crew's first script under way in the ledger.
 fn under_way(h: &Harness) -> (Talk, TaskId, RunId) {
     let talk = Talk::new(h);

@@ -99,6 +99,8 @@ pub(crate) enum Choice {
 const OFFERS: usize = 3;
 
 pub(crate) struct Console {
+    /// A line that was refused and is still in the box: the reason shows, not the list.
+    pub refused: Option<String>,
     pub input: String,
     /// Cursor position in chars.
     pub cursor: usize,
@@ -316,6 +318,7 @@ impl Tui {
             cast_off: None,
             view: View::Chat,
             console: Console {
+                refused: None,
                 input: String::new(),
                 cursor: 0,
                 prompt: Prompt::Say,
@@ -387,7 +390,8 @@ impl Tui {
     /// The commands that match what is typed, while a command is being typed.
     pub(crate) fn commands(&self) -> Vec<(&'static str, &'static str)> {
         let c = &self.console;
-        if c.prompt != Prompt::Say || !c.input.starts_with('/') {
+        let refused = c.refused.as_ref() == Some(&c.input);
+        if c.prompt != Prompt::Say || !c.input.starts_with('/') || refused {
             return Vec::new();
         }
         self.all_commands()
@@ -1011,6 +1015,7 @@ impl Tui {
             };
         }
         self.hear(reply);
+        self.console.refused = (!sent).then(|| self.console.input.clone());
         if !sent {
             return;
         }

@@ -314,6 +314,7 @@ impl Helm {
             .filter(|id| matches!(ledger.dispatch_by_gate(**id), Ok(None)))
             .map(ExecutionId::to_string)
             .collect();
+        let many = tasks.len() + scripts.len() > 1;
         let mut what = Vec::new();
         if !tasks.is_empty() {
             what.push(names(&ledger, &tasks));
@@ -322,10 +323,13 @@ impl Helm {
         if what.is_empty() {
             return None;
         }
-        let many = tasks.len() + what.len() > 2;
-        let was = if many { "were" } else { "was" };
+        let (was, it) = if many {
+            ("were", "them")
+        } else {
+            ("was", "it")
+        };
         Some(format!(
-            "{} {was} cut off when Theseus last closed. Nothing runs now; /resume goes on.",
+            "{} {was} cut off when Theseus last closed. /resume goes on with {it}.",
             listed(&what)
         ))
     }
