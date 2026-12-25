@@ -774,6 +774,7 @@ impl<'a> Dispatcher<'a> {
             standing: self
                 .standing
                 .filter(|_| decision == DispatchDecision::Dispatched && gate.is_none()),
+            pick: None,
         }
     }
 

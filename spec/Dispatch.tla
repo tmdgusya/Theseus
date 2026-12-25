@@ -20,7 +20,10 @@
 (* is aborted (AgentLoop's Abort). They may stop the parent while its      *)
 (* children go on: a child not sent yet is then declined.                  *)
 (* The sovereign asks for a dispatcher (a word), or their standing order   *)
-(* sends one (yolo, which decides at L2 while it stands).                  *)
+(* sends one (yolo, which decides at L2 while it stands). Or they picked   *)
+(* P's parts: with P itself, on a card that said that it starts what it    *)
+(* plans, or later, on a card that named them (Parts.tla). Such a pick     *)
+(* sends those parts and no others, and nobody asks about them again.      *)
 (*                                                                         *)
 (* Safety:                                                                 *)
 (*  - never more than Max crews at sea, nor more Tasks sent out than that  *)
@@ -30,10 +33,13 @@
 (*  - only dispatched Tasks sail; a decision is made once (SailOnly-       *)
 (*    Dispatched, DecidedOnce)                                             *)
 (*  - outside its autonomy, a Task sails only if the sovereign approved    *)
-(*    it (AskedFirst; Charter Article 1). The sovereign may change the     *)
-(*    level while crews are at sea; it holds from the next decision on     *)
-(*  - without a word only the standing order decides a Task                *)
-(*    (NothingUnasked; Article 1)                                          *)
+(*    it, on its own or with the parts they picked (AskedFirst; Charter    *)
+(*    Article 1). The sovereign may change the level while crews are at    *)
+(*    sea; it holds from the next decision on                              *)
+(*  - without a word only the standing order decides a Task, or a pick     *)
+(*    that covers it (NothingUnasked; Article 1). What P's own start said  *)
+(*    covers only parts that serve what P serves, and none once the        *)
+(*    sovereign wants to be asked before any work starts (L0)              *)
 (*  - a Task is held only for a cause that cannot change (HeldForGood)     *)
 (*  - a retry follows only a provider failure, within the chain, and       *)
 (*    nothing settles a Task while one is due (RetryOnlyOnError,           *)
@@ -65,6 +71,10 @@ CONSTANTS P,          \* the parent Task, whose own run already reported done
           MaxChanges, \* times the sovereign may change the level
           InVoyage,   \* the children that serve inside a Voyage
           Orders,     \* whether a standing order may send the dispatcher, without a word
+          Plans,      \* what the card P was started from may have said: {TRUE} "and starts what
+                      \* it plans", {FALSE} nothing of it, BOOLEAN either
+          SameGoal,   \* the children that serve what P serves
+          Cards,      \* whether a card may name children for the sovereign to start
           MaxCrashes, \* times the dispatcher process may die
           MaxStops    \* Tasks the sovereign may stop
 
@@ -87,11 +97,14 @@ VARIABLES status,    \* [Tasks -> "proposed" | "active" | Finished]
           level,     \* the autonomy level in force
           under,     \* [Children -> the level t was decided under, "none" before]
           changes,
-          word       \* the sovereign asked for this dispatcher; otherwise their standing order did
+          word,      \* the sovereign asked for this dispatcher; otherwise their standing order did
+          plans,     \* the card P was started from said that it starts what it plans
+          named      \* children the sovereign started from a card that named them
 
 vars == <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level, under,
-          changes, word>>
-levels == <<level, under, changes, word>>
+          changes, word, plans, named>>
+picks == <<plans, named>>
+levels == <<level, under, changes, word, picks>>
 
 DepsOf(t) == {a \in Children : <<a, t>> \in Deps}
 
@@ -123,11 +136,16 @@ Rollup(t) ==
     ELSE IF own = "failed" /\ ks \subseteq {"failed"} THEN "failed"
     ELSE "partial"
 
-\* The autonomy level lets the dispatcher send t without asking.
-Free(t) == level = "L2" \/ (level = "L1" /\ t \in InVoyage)
+\* The sovereign picked t: by name, or with P, whose card said so. The latter gives way to a later
+\* wish to be asked before any work starts.
+Covered(t) == t \in named \/ (plans /\ t \in SameGoal /\ level # "L0")
 
-\* The dispatcher may decide: the sovereign asked for it, or their standing order is in force.
-MayDecide == word \/ level = "L2"
+\* The dispatcher may send t without asking: by the autonomy level, or because it was picked.
+Free(t) == level = "L2" \/ (level = "L1" /\ t \in InVoyage) \/ Covered(t)
+
+\* The dispatcher may decide t: the sovereign asked for it, their standing order is in force, or
+\* they picked t.
+MayDecide(t) == word \/ level = "L2" \/ Covered(t)
 
 \* A crew can take one more Task at once.
 SeatFree == Cardinality(sent) < Max
@@ -151,20 +169,31 @@ Init ==
     /\ under = [t \in Children |-> "none"]
     /\ changes = 0
     /\ word \in Senders
+    /\ plans \in Plans
+    /\ named = {}
 
 \* The sovereign sets the autonomy level. What was decided stays; the next decision follows it.
 SetLevel(v) ==
     /\ changes < MaxChanges /\ v # level
     /\ level' = v
     /\ changes' = changes + 1
-    /\ UNCHANGED <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, under, word>>
+    /\ UNCHANGED <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, under, word, picks>>
 
 \* `/dispatch` or `/resume` after a standing order sent the dispatcher.
 Word ==
     /\ ~word
     /\ word' = TRUE
     /\ UNCHANGED <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level,
-                   under, changes>>
+                   under, changes, picks>>
+
+\* The sovereign starts the children a card names, with one pick. It shows those that nobody has
+\* decided and that no pick covers; one that came after it was drawn is not among them.
+StartParts(S) ==
+    /\ Cards /\ P \notin stopped
+    /\ S # {} /\ \A t \in S : decision[t] = "none" /\ ~Covered(t)
+    /\ named' = named \cup S
+    /\ UNCHANGED <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level,
+                   under, changes, word, plans>>
 
 \* A child of a stopped parent is not sent, whatever it waits for: the sovereign's word stands.
 DeclinedWithParent(t) ==
@@ -173,12 +202,12 @@ DeclinedWithParent(t) ==
     /\ decision' = [decision EXCEPT ![t] = "declined"]
     /\ status' = [status EXCEPT ![t] = "blocked"]
     /\ under' = [under EXCEPT ![t] = level]
-    /\ UNCHANGED <<asked, sent, atSea, runs, open, ended, stopped, crashes, level, changes, word>>
+    /\ UNCHANGED <<asked, sent, atSea, runs, open, ended, stopped, crashes, level, changes, word, picks>>
 
 \* Decide a Task whose dependencies have all finished. Without a seat it is not sent yet, and stays
 \* undecided.
 DecidedOnItsOwn(t) ==
-    /\ MayDecide
+    /\ MayDecide(t)
     /\ P \notin stopped
     /\ decision[t] = "none"
     /\ \A a \in DepsOf(t) : status[a] \in Finished
@@ -201,7 +230,7 @@ DecidedOnItsOwn(t) ==
                 /\ status' = [status EXCEPT ![t] = "blocked"]
                 /\ UNCHANGED <<asked, sent>>
     /\ under' = [under EXCEPT ![t] = level]
-    /\ UNCHANGED <<atSea, runs, open, ended, stopped, crashes, level, changes, word>>
+    /\ UNCHANGED <<atSea, runs, open, ended, stopped, crashes, level, changes, word, picks>>
 
 TaskDecided(t) == DecidedOnItsOwn(t) \/ DeclinedWithParent(t)
 
@@ -286,7 +315,7 @@ TaskSettled(t) ==
 
 \* The process dies: its crews die with it; the ledger (runs, decisions, stops) stays. The next one
 \* goes on with what was cut off. It decides more only if the sovereign asks it to, if theirs was the
-\* word this one was sent with, or under their standing order.
+\* word this one was sent with, under their standing order, or what they picked.
 Crash ==
     /\ crashes < MaxCrashes
     /\ sent # {}
@@ -294,7 +323,7 @@ Crash ==
     /\ atSea' = {}
     /\ crashes' = crashes + 1
     /\ word' \in Senders
-    /\ UNCHANGED <<status, decision, asked, runs, open, ended, stopped, level, under, changes>>
+    /\ UNCHANGED <<status, decision, asked, runs, open, ended, stopped, level, under, changes, picks>>
 
 \* Nothing left to do: every crew is back, every child decided and answered, every
 \* dispatched one worked through, every status settled.
@@ -311,6 +340,7 @@ Next ==
     \/ Crash
     \/ Word
     \/ \E v \in {"L0", "L1", "L2"} : SetLevel(v)
+    \/ \E S \in SUBSET Children : StartParts(S)
     \/ \E t \in Children :
         TaskDecided(t) \/ Answer(t) \/ CrewStart(t) \/ RunStart(t) \/ RunEnd(t) \/ CrewEnd(t)
     \/ \E t \in Tasks : Stop(t) \/ TaskSettled(t)
@@ -332,6 +362,8 @@ TypeOK ==
     /\ sent \subseteq Children
     /\ atSea \subseteq Children
     /\ word \in BOOLEAN
+    /\ plans \in Plans
+    /\ named \subseteq Children
     /\ runs \in [Children -> 0..Chain]
     /\ open \in [Children -> BOOLEAN]
     /\ ended \in [Children -> {"none", "error", "done", "failed", "stopped"}]
@@ -350,13 +382,17 @@ SailOnlyDispatched ==
     \A t \in Children : (t \in atSea \/ runs[t] > 0) => decision[t] = "dispatched"
 
 \* Charter Article 1: what the autonomy level in force when a Task was decided does not cover, the
-\* sovereign approves. (Stated
-\* from the levels' definitions, not from Free, so that a wrong Free is caught.)
+\* sovereign approves or has picked. (Stated from the levels' definitions, not from Free, so that a
+\* wrong Free is caught.)
 AskedFirst ==
     \A t \in Children :
         /\ decision[t] # "none" => under[t] # "none"
-        /\ under[t] = "L0" /\ decision[t] = "dispatched" => t \in asked
-        /\ under[t] = "L1" /\ decision[t] = "dispatched" /\ t \notin InVoyage => t \in asked
+        /\ under[t] = "L0" /\ decision[t] = "dispatched" => t \in asked \cup named
+        /\ under[t] = "L1" /\ decision[t] = "dispatched" /\ t \notin InVoyage =>
+             t \in asked \cup named \/ (plans /\ t \in SameGoal)
+
+\* Charter Article 1: a pick counts once, and nobody asks again about what it covers.
+PickedNotAsked == \A t \in named : t \notin asked
 
 \* Charter Article 5: a Task is held only for a cause that cannot change any more.
 HeldForGood == \A t \in Children : decision[t] = "held" => \A a \in DepsOf(t) : status[a] \in Finished
@@ -378,7 +414,8 @@ StoppedHonest ==
         status[t] = (IF ended[t] = "done" THEN "done" ELSE "failed")
 
 Invariants ==
-    /\ TypeOK /\ AtMostMax /\ SeatsBounded /\ DepsFirst /\ SailOnlyDispatched /\ AskedFirst /\ HeldForGood
+    /\ TypeOK /\ AtMostMax /\ SeatsBounded /\ DepsFirst /\ SailOnlyDispatched /\ AskedFirst /\ PickedNotAsked
+    /\ HeldForGood
     /\ AttemptsBounded /\ SailingIsActive /\ ParentHonest
     /\ StoppedBySovereign /\ StoppedHonest
 
@@ -393,10 +430,17 @@ LevelStands ==
         /\ level' # level => \E v \in {"L0", "L1", "L2"} : SetLevel(v) ]_vars
 
 \* Charter Article 1: without the sovereign's word a Task is decided only while their standing order
-\* is in force. (A crew sails only on a decided one: SailOnlyDispatched.)
+\* is in force, or if they picked it. (A crew sails only on a decided one: SailOnlyDispatched.)
 NothingUnasked ==
     [][\A t \in Children :
-        decision[t] = "none" /\ decision'[t] = "dispatched" => word \/ level = "L2"]_vars
+        decision[t] = "none" /\ decision'[t] = "dispatched" =>
+            word \/ level = "L2" \/ t \in named \/ (plans /\ t \in SameGoal /\ level = "L1")]_vars
+
+\* What was said when P was started stays as it was, and only the sovereign's pick names a child:
+\* one that is not decided, of work that is not stopped.
+PicksStand ==
+    [][ /\ plans' = plans /\ named \subseteq named'
+        /\ \A t \in named' \ named : decision[t] = "none" /\ P \notin stopped ]_vars
 
 RetryOnlyOnError ==
     [][\A t \in Children : runs'[t] > runs[t] /\ runs[t] > 0 => ended[t] = "error"]_vars

@@ -767,6 +767,7 @@ fn a_dispatch_decision_moves_its_task_and_stays_written() {
         reason: "because".into(),
         gate,
         standing: None,
+        pick: None,
     };
     l.record_dispatch(&decide(sent, DispatchDecision::Asked, Some(gate)))
         .unwrap();
@@ -925,6 +926,7 @@ fn no_part_of_stopped_work_is_sent_out() {
         reason: "because".into(),
         gate: None,
         standing: None,
+        pick: None,
     };
     let refused = l
         .record_dispatch(&decide(deep, DispatchDecision::Dispatched))

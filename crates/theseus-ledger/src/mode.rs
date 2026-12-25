@@ -140,7 +140,7 @@ impl Ledger {
     /// Theseus starts an offered Task under the sovereign's standing `order` (Conversation.tla
     /// `StartByOrder`). Refused unless the order is in force and covers the offer.
     pub fn start_by_order(&self, task: TaskId, order: ModeChangeId) -> Result<MessageId> {
-        self.decide(task, TalkKind::Started, Some(order))
+        self.decide(task, TalkKind::Started, Some(order), false)
     }
 
     /// Who started `task`; `None` for one that was not offered in a conversation or not started.

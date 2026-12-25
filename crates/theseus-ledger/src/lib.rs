@@ -9,6 +9,7 @@ mod brief;
 mod hold;
 mod images;
 mod mode;
+mod parts;
 mod proposals;
 mod spend;
 mod stop;
@@ -36,6 +37,7 @@ pub use images::{
     picture_bytes, picture_sends, pictures_of, pictures_offered, pictures_shown, said_again,
 };
 pub use mode::Start;
+pub use parts::waiting_parts;
 pub use proposals::*;
 pub use talk::CONVERSATION;
 pub use text::{disguises, plain, plain_json, revealed};
@@ -44,7 +46,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -59,6 +61,7 @@ const MIGRATIONS: [&str; 14] = [
     include_str!("schema_v12.sql"),
     include_str!("schema_v13.sql"),
     include_str!("schema_v14.sql"),
+    include_str!("schema_v17.sql"),
 ];
 
 #[derive(Debug)]
@@ -1184,7 +1187,7 @@ fn task_row(row: &Row) -> Result<Task> {
 const RUN_COLUMNS: &str = "id, task_id, origin, role, model, plank_set, world, status, stop, started_at, ended_at, chain, retry_of, branch_from";
 
 const DISPATCH_COLUMNS: &str =
-    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing";
+    "id, task_id, autonomy, role, rule, decision, reason, gate, at, standing, pick";
 
 fn dispatch_row(row: &Row) -> Result<Dispatch> {
     Ok(Dispatch {
@@ -1198,6 +1201,7 @@ fn dispatch_row(row: &Row) -> Result<Dispatch> {
         gate: row.get::<_, Option<i64>>(7)?.map(ExecutionId),
         at: row.get(8)?,
         standing: row.get::<_, Option<i64>>(9)?.map(ModeChangeId),
+        pick: row.get::<_, Option<i64>>(10)?.map(PickId),
     })
 }
 
@@ -1260,8 +1264,8 @@ fn complete(conn: &Connection, id: ExecutionId, seq: Seq, result: &Value) -> Res
 /// `record_dispatch`'s writes, inside the caller's transaction.
 fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
     conn.execute(
-        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, gate, standing, pick)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             d.task.0,
             d.autonomy.as_str(),
@@ -1270,7 +1274,8 @@ fn insert_dispatch(conn: &Connection, d: &NewDispatch) -> Result<DispatchId> {
             d.decision.as_str(),
             d.reason,
             d.gate.map(|g| g.0),
-            d.standing.map(|o| o.0)
+            d.standing.map(|o| o.0),
+            d.pick.map(|p| p.0)
         ],
     )?;
     let id = DispatchId(conn.last_insert_rowid());
