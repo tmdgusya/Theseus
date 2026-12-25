@@ -368,6 +368,18 @@ impl Harness {
         assert!(self.tui.key(KeyEvent::new(code, KeyModifiers::NONE)));
     }
 
+    /// Goes down a list until the screen says `what`.
+    fn down_to(&mut self, what: &str) -> String {
+        for _ in 0..20 {
+            let s = self.screen();
+            if s.contains(what) {
+                return s;
+            }
+            self.press(KeyCode::Down);
+        }
+        panic!("no {what:?}:\n{}", self.screen());
+    }
+
     /// Writes a night-watch entry for the dream execution, as the engine would.
     fn log(&self, seq: u32, text: &str) {
         let l = Ledger::open(&self.fx.ledger).unwrap();
@@ -2370,6 +2382,36 @@ fn the_card_of_a_plan_says_that_it_starts_what_it_plans() {
     h.tui.refresh();
     let s = h.screen();
     assert!(s.contains("Start it") && !s.contains("plans"), "{s}");
+}
+
+/// Work says the same before its button, also of a plan from an earlier talk.
+#[test]
+fn a_plan_under_work_says_that_it_starts_what_it_plans() {
+    let mut h = opened(120, 60);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let task = plan(&talk);
+    talk.l.open_conversation("Talk", "world.md").unwrap();
+    h.tui.refresh();
+    assert!(!h.screen().contains("Plan the survey"), "{}", h.screen());
+    h.go(View::Deck);
+    let s = h.down_to(" Start it ");
+    assert!(
+        s.contains("it plans the work, and starts what it plans"),
+        "{s}"
+    );
+    // and on its page
+    h.press(KeyCode::Enter);
+    let s = h.screen();
+    assert!(
+        s.contains("it plans the work, and starts what it plans"),
+        "{s}"
+    );
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::StartPlans(task)]);
 }
 
 /// Parts.tla `ToAsk`, `StartParts`: one card names every part that waits, and one pick starts
@@ -5040,6 +5082,75 @@ fn work_offered_stays_beside_the_box_while_the_talk_goes_on() {
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
+}
+
+/// The card at the box is about what was said last: once. After that it stays where it was offered,
+/// and Work has it, with the same buttons.
+#[test]
+fn a_card_nobody_picked_does_not_push_itself_to_the_box_again() {
+    let mut h = opened(120, 60);
+    let talk = Talk::new(&h);
+    let stop = || serde_json::json!({ "reason": "stop" });
+    let run = talk.answer(talk.say("What needs work?"), "The issues.");
+    let task = talk.offer(run, "c1", "Every open issue has a label");
+    talk.end(run, stop());
+    // not while the next answer is still being given: it may change the work
+    let run = talk.answer(talk.say("only the new ones though"), "Hm.");
+    h.tui.refresh();
+    assert!(!h.screen().contains("its card is below"), "{}", h.screen());
+    talk.end(run, stop());
+    h.tui.refresh();
+    assert!(h.screen().contains("its card is below"), "{}", h.screen());
+    let run = talk.answer(talk.say("what is the weather"), "I cannot see it.");
+    talk.end(run, stop());
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("its card is below"), "{s}");
+    assert!(
+        row_of(&s, "serves Repo hygiene") < row_of(&s, "what is the weather"),
+        "{s}"
+    );
+    assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
+
+    h.go(View::Deck);
+    let s = h.down_to(" Start it ");
+    let row = s
+        .lines()
+        .find(|l| l.contains("▒ Every open issue has a label"));
+    assert!(row.is_some_and(|r| r.contains("not started")), "{s}");
+    assert!(s.contains(" Not yet "), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(task, true)]);
+}
+
+/// The card whose place another took says so, has no button, and its terms are gone from sight.
+#[test]
+fn a_replaced_card_says_what_took_its_place() {
+    let mut h = opened(120, 60);
+    let talk = Talk::new(&h);
+    let run = talk.answer(talk.say("label them"), "Here.");
+    let old = talk.offer(run, "c1", "Every open issue has a label");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    let run = talk.answer(talk.say("only the new ones"), "Changed.");
+    // the same title, written a little differently
+    let new = talk.offer(run, "c2", "every open issue has a label.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert_eq!(s.matches(" Start it    Not yet").count(), 1, "{s}");
+    assert!(
+        row_of(&s, "replaced by the card below") < row_of(&s, "only the new ones"),
+        "{s}"
+    );
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Decide(new, true)]);
+    assert_eq!(talk.l.newer_offer(old).unwrap(), Some(new));
+    h.go(View::Deck);
+    let s = h.screen();
+    assert!(s.contains("▒ every open issue has a label."), "{s}");
+    assert!(!s.contains("Every open issue has a label"), "{s}");
 }
 
 #[test]

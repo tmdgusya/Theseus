@@ -122,7 +122,11 @@ impl Tui {
                 Standing::Starting => dim("setting out".into()),
                 Standing::Left => dim(self.why_left(task)),
             },
-            TaskStatus::Proposed => dim("not started".into()),
+            TaskStatus::Proposed => dim(match self.waits_for(task) {
+                Some(waits) => format!("not started · {waits}"),
+                None => "not started".into(),
+            }),
+            TaskStatus::Replaced => dim("a newer offer took its place".into()),
             _ if self.snap.stopped(task) => dim(format!("stopped{}", took())),
             TaskStatus::Done => dim(format!("done{}", took())),
             TaskStatus::Partial => dim(format!("done in part{}", took())),
@@ -378,6 +382,9 @@ impl Tui {
         };
         let thread = || span("│", s.dim);
         out.push(bare(s));
+        if t.status == TaskStatus::Proposed && self.promises(task) {
+            self.block(out, thread(), chat::PLANS, s.base, w, s);
+        }
         if t.status == TaskStatus::Active {
             for p in self.asked_by(task).into_iter().take(1) {
                 if let Some(p) = self.snap.petition(p) {

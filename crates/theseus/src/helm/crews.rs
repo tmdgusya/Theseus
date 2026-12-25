@@ -232,6 +232,9 @@ impl Helm {
                         Ok(t) if t.status == TaskStatus::Proposed => {
                             format!("{what} has not started yet; /start {task} starts it")
                         }
+                        Ok(t) if t.status == TaskStatus::Replaced => {
+                            format!("{what} never started: a newer card took its place")
+                        }
                         Ok(t) if t.status == TaskStatus::Active => {
                             format!("{what} was not cut off; it waits for other work")
                         }
@@ -501,6 +504,7 @@ impl Context {
             Ask::Stop(t) => match status(t)? {
                 TaskStatus::Active => return None,
                 TaskStatus::Proposed => "it has not started",
+                TaskStatus::Replaced => "a newer card took its place",
                 _ => "it is over already",
             },
             Ask::Day(cost) if ledger.budgets().ok()?.daily.cost == *cost => "it is so already",
@@ -525,6 +529,7 @@ impl Context {
             Ask::Again(t) => match status(t)? {
                 TaskStatus::Active => "it is under way",
                 TaskStatus::Proposed => "it has not started",
+                TaskStatus::Replaced => "a newer card took its place",
                 TaskStatus::Done => "it is done",
                 _ => return None,
             },

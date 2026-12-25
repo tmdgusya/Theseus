@@ -61,7 +61,7 @@ journaled. You may call only the host functions declared below.
   button, so say what it waits for.
 - The crew hears nothing of this talk but the title and the `brief`. Put in the brief every condition \
   that holds for this work. `said`: their words, copied exactly from their messages, typos too, one \
-  condition each; the whole sentence it stands in goes along. `added`: what you decided, or what you promise them in your answer; also what their words \
+  condition each; the whole sentence or list it stands in goes along. `added`: what you decided, or what you promise them in your answer; also what their words \
   point at, when they do not say it (\"those days\"). Leave out what you only suppose they would \
   like. The card shows both, apart. Write the title and `added` in their language.
 - Work too large for one crew goes to a role that plans it: one that may offer more work and cannot \
@@ -88,10 +88,14 @@ journaled. You may call only the host functions declared below.
   choose between, put up to four actions on one card. An action marked `opens at once` only shows \
   them something: use it when they ask to see something, and still answer in words.
 - Only a pick on a card decides; words never do. When they answer a card in words (\"yes\", \"do \
-  it\"), nothing has started: the card of the work you offered last is still just above their box, so \
-  say which button to pick. Offer other work that waits, put off or from an earlier talk, with \
-  `{ do: \"start\" }`, and anything else again. When they want it changed, offer it anew as they \
-  want it.
+  it\"), nothing has started: the card of the work your last answer offered is still just above their \
+  box, so say which button to pick. Offer other work that waits, put off or from before that, with \
+  `{ do: \"start\" }`, and anything else again.
+- When they want work changed that has not started, or add a condition to it, offer it anew as they \
+  want it, with the whole brief, and name the offer it changes: `replaces: \"task/N\"`, or a list when \
+  it takes the place of several. That closes the earlier card, so they cannot start the old one by \
+  mistake. Leave `replaces` out when it is other work: the earlier card stays open for them. Work \
+  that has started is not replaced: offer to stop it, and offer the work anew once it is stopped.
 - A crew's question (a petition) waits on a card in the talk, with its options. Only the sovereign \
   answers it, by a pick. When they talk one over with you, help them decide; you cannot decide it. \
   When their last message gives the answer in words of their own, offer `answer` with those words, but not to a \
@@ -496,6 +500,19 @@ pub fn start_by_order(
         .map_err(fail)
 }
 
+/// Why nobody starts `task`, an offer whose place a newer one took.
+fn replaced(ledger: &Ledger, task: &Task) -> Result<Failure, Failure> {
+    let newer = ledger.newer_offer(task.id).map_err(fail)?;
+    let newer = newer.map(|n| ledger.task(n)).transpose().map_err(fail)?;
+    Ok(Failure(match newer {
+        Some(n) => format!(
+            "“{}” was replaced by the newer card “{}” ({}), so it does not start",
+            task.title, n.title, n.id
+        ),
+        None => format!("“{}” was replaced by a newer card", task.title),
+    }))
+}
+
 /// The ledger, once it is sure that a crew can take up `task` if it is still an offer.
 fn sailable(
     setup: &Setup,
@@ -505,8 +522,12 @@ fn sailable(
 ) -> Result<Ledger, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let t = ledger.task(task).map_err(fail)?;
-    if t.status == TaskStatus::Proposed {
-        offer_plan(setup, &ledger, world, &t, model)?;
+    match t.status {
+        TaskStatus::Proposed => {
+            offer_plan(setup, &ledger, world, &t, model)?;
+        }
+        TaskStatus::Replaced => return Err(replaced(&ledger, &t)?),
+        _ => {}
     }
     Ok(ledger)
 }
@@ -540,6 +561,7 @@ pub fn try_again(
             )));
         }
         TaskStatus::Active => return Err(Failure(format!("“{title}” has not ended yet"))),
+        TaskStatus::Replaced => return Err(replaced(&ledger, &old)?),
         _ => {}
     }
     offer_plan(setup, &ledger, world, &old, model)?;

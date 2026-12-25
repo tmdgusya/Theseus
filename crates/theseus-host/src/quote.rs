@@ -14,8 +14,8 @@ pub struct Quote {
     pub message: MessageId,
     /// What was quoted, out to the ends of its first and last word.
     pub words: String,
-    /// The whole sentence it stands in. This is what goes on a card and to a crew: what was quoted
-    /// may leave out the "never" before it, or the "not" after it.
+    /// The whole sentence it stands in, or the whole list ([`sentences`]). This is what goes on a
+    /// card and to a crew: what was quoted may leave out the "never" before it, or the "not" after.
     pub sentence: String,
     /// What of that sentence they pasted, the longest piece of it.
     pub pasted: Option<String>,
@@ -80,11 +80,8 @@ pub fn nearest(spoken: &[Spoken], said: &str) -> Option<String> {
     let wanted = pairs(said);
     let mut best: Option<(usize, &str)> = None;
     for m in spoken.iter().rev() {
-        let mut from = 0;
-        while from < m.text.len() {
-            let (start, end) = sentence(&m.text, from, from);
+        for (start, end) in sentences(&m.text) {
             let one = &m.text[start..end];
-            from = end.max(after(&m.text, from));
             let shared = pairs(one).intersection(&wanted).count();
             // a third of it, or it only happens to share some letters
             if shared * 3 >= wanted.len().max(1) && best.is_none_or(|(most, _)| shared > most) {
@@ -290,35 +287,34 @@ fn nearly(text: &str, said: &str, wanted: &[Word], typed: &HashSet<String>) -> V
 
 /// How many of `theirs` the words `wanted` take up, one after the other, and how many slipped.
 fn along(wanted: &[Word], theirs: &[Word], typed: &HashSet<String>) -> Option<(usize, usize)> {
-    let Some((w, rest)) = wanted.split_first() else {
-        return Some((0, 0));
-    };
-    let (t, more) = theirs.split_first()?;
-    let on = |rest: &[Word], more: &[Word], took: usize, slips: usize| {
-        along(rest, more, typed).map(|(n, s)| (n + took, s + slips))
-    };
-    // a space more, or one less
-    if let Some((second, more)) = more.split_first()
-        && w.letters == format!("{}{}", t.letters, second.letters)
-    {
-        return on(rest, more, 2, 0);
+    let (mut at, mut took, mut slips) = (0, 0, 0);
+    while let Some(w) = wanted.get(at) {
+        let t = theirs.get(took)?;
+        let two = |one: &str, all: &[Word], n: usize, second: usize| {
+            all.get(second)
+                .is_some_and(|s| all[n].letters.len() + s.letters.len() == one.len())
+                && one.starts_with(&all[n].letters)
+                && one.ends_with(&all[second].letters)
+        };
+        let particle = |left: &str| at + 1 == wanted.len() && PARTICLES.contains(&left);
+        let left = t.letters.strip_prefix(&w.letters);
+        // a space more, or one less
+        if two(&w.letters, theirs, took, took + 1) {
+            (at, took) = (at + 1, took + 2);
+        } else if two(&t.letters, wanted, at, at + 1) {
+            (at, took) = (at + 2, took + 1);
+        } else if w.letters == t.letters
+            || left.is_some_and(|l| w.letters.ends_with(char::is_alphabetic) && particle(l))
+        {
+            (at, took) = (at + 1, took + 1);
+        // a word they typed that way elsewhere is another word, not a better spelling of this one
+        } else if !typed.contains(&w.letters) && slipped(&w.letters, &t.letters) {
+            (at, took, slips) = (at + 1, took + 1, slips + 1);
+        } else {
+            return None;
+        }
     }
-    if let Some((second, rest)) = rest.split_first()
-        && t.letters == format!("{}{}", w.letters, second.letters)
-    {
-        return on(rest, more, 1, 0);
-    }
-    let particle = |left: &str| rest.is_empty() && PARTICLES.contains(&left);
-    let ends_in_a_letter = w.letters.ends_with(char::is_alphabetic);
-    let left = t.letters.strip_prefix(&w.letters);
-    if w.letters == t.letters || left.is_some_and(|l| ends_in_a_letter && particle(l)) {
-        return on(rest, more, 1, 0);
-    }
-    // a word they typed that way elsewhere is another word, not a better spelling of this one
-    if !typed.contains(&w.letters) && slipped(&w.letters, &t.letters) {
-        return on(rest, more, 1, 1);
-    }
-    None
+    Some((took, slips))
 }
 
 /// Words that turn a sentence round, and are never a slip of another. Shorter ones are not needed:
@@ -333,12 +329,15 @@ const TURNS: [&str; 17] = [
 /// longer the word, the less likely that another one is as near. Korean and other scripts carry
 /// too much in one letter for this.
 fn slipped(a: &str, b: &str) -> bool {
+    /// No word is longer; what is, is an address or a key, and has no slips.
+    const LONGEST: usize = 40;
     let plain = |w: &str| w.bytes().all(|c| c.is_ascii_lowercase()) && !TURNS.contains(&w);
     let (a_, b_) = (a.as_bytes(), b.as_bytes());
     let shorter = a.len().min(b.len());
     plain(a)
         && plain(b)
         && shorter >= 6
+        && a.len().max(b.len()) <= LONGEST
         && (a_[0], a_[a.len() - 1]) == (b_[0], b_[b.len() - 1])
         && mends(a_, b_, (0, 0), shorter, if shorter >= 9 { 2 } else { 1 })
 }
@@ -378,42 +377,153 @@ const SHORT: [&str; 18] = [
 /// Whether the stop at `at` only shortens a word or trails off ("i.e.", "no. 5", "never... that"),
 /// so that the sentence goes on. When in doubt it does: too much of a sentence misleads nobody.
 fn goes_on(text: &str, at: usize) -> bool {
-    let word = text[..at].rsplit(char::is_whitespace).next().unwrap_or("");
-    let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let typed = text[..at].rsplit(char::is_whitespace).next().unwrap_or("");
+    let word = typed.trim_start_matches(|c: char| !c.is_alphanumeric());
     let word = word.to_lowercase();
     // a Korean word of one letter ("마.") is a whole one
     let one = |part: &str| part.len() == 1 && part.chars().all(|c| c.is_ascii_alphabetic());
     let next = text[at + 1..].trim_start().chars().next();
+    // "1. push 2. delete"
+    let number = (1..=3).contains(&typed.len()) && typed.chars().all(|c| c.is_ascii_digit());
     text[..at].ends_with('.')
+        || number
         || word.split('.').all(one)
         || SHORT.contains(&word.as_str())
         || word == "no" && next.is_some_and(char::is_numeric)
 }
 
-/// The sentence, or the sentences, around `from..to`: from where to where. A line break ends one, and
-/// so does a stop with a space after it. One without an end is whole, however long.
-fn sentence(text: &str, from: usize, to: usize) -> (usize, usize) {
-    let ends = |i: usize, c: char| {
-        let after = text[i + c.len_utf8()..].chars().next();
-        c == '\n'
-            // the full stop, ! and ? of Chinese and Japanese, which no space follows
-            || matches!(u32::from(c), 0x3002 | 0xff01 | 0xff1f)
-            || (".!?".contains(c) && after.is_none_or(char::is_whitespace))
-                && !(c == '.' && goes_on(text, i))
+/// Lines with no empty one between them.
+struct Block {
+    from: usize,
+    to: usize,
+    /// It is told whole: there is a list in it, or something that it introduces.
+    whole: bool,
+    /// Its last line introduces what comes after it.
+    leads: bool,
+}
+
+/// `text` in the pieces that are told whole: its sentences, and its lists together with what stands
+/// around them. Too much of what they said misleads nobody, too little may say the opposite. So:
+///
+/// - A line break ends nothing: people break lines anywhere, and many never type a stop.
+/// - A stop with a space after it ends a sentence, and so does an empty line. A question goes on
+///   to its answer, and what has a colon in it to the end of the paragraph.
+/// - "Never do these:" may stand above a list, over an item with others below it, or after the last
+///   one. So a list is never taken apart, and the lines before and after it come along.
+fn sentences(text: &str) -> Vec<(usize, usize)> {
+    let mut blocks: Vec<Block> = Vec::new();
+    let (mut at, mut apart) = (0, true);
+    for one in text.split_inclusive('\n') {
+        let to = at + one.len();
+        at = to;
+        let words = one.trim();
+        if words.is_empty() {
+            apart = true;
+            // nobody quotes an empty line; it goes with what is above it
+            if let Some(last) = blocks.last_mut() {
+                last.to = to;
+            }
+            continue;
+        }
+        let item = is_item(words);
+        let leads = words.starts_with('#')
+            || (words.chars().next_back()).is_some_and(|c| is_colon(c) || is_comma(c));
+        let inside = one.starts_with(char::is_whitespace);
+        match blocks.last_mut() {
+            Some(last) if !apart || item || last.leads || inside && last.whole => {
+                last.whole |= apart || item;
+                last.leads = leads;
+                last.to = to;
+            }
+            before => {
+                let from = before.map_or(0, |b| b.to);
+                blocks.push(Block {
+                    from,
+                    to,
+                    whole: item,
+                    leads,
+                })
+            }
+        }
+        apart = false;
+    }
+    let mut found = Vec::new();
+    for b in &blocks {
+        let first = found.len();
+        let mut from = b.from;
+        let mut colon = false;
+        for (i, c) in text[b.from..b.to].char_indices() {
+            let (at, end) = (b.from + i, b.from + i + c.len_utf8());
+            let spaced = text[end..].chars().next().is_none_or(char::is_whitespace);
+            colon |= is_colon(c) && spaced;
+            // the full stop and ! of Chinese and Japanese, which no space follows
+            let stop = matches!(u32::from(c), 0x3002 | 0xff01)
+                || ".!".contains(c) && spaced && !(c == '.' && goes_on(text, at));
+            if stop && !colon && !text[end..b.to].trim().is_empty() {
+                found.push((from, end));
+                from = end;
+            }
+        }
+        found.push((from, b.to));
+        // "Never do these. 1) push to main. 2) delete files."
+        let listed = |&(from, to): &(usize, usize)| is_item(text[from..to].trim_start());
+        if b.whole || found[first..].iter().any(listed) {
+            found.truncate(first);
+            found.push((b.from, b.to));
+        }
+    }
+    found
+}
+
+fn is_colon(c: char) -> bool {
+    c == ':' || u32::from(c) == 0xff1a
+}
+
+fn is_comma(c: char) -> bool {
+    c == ',' || matches!(u32::from(c), 0xff0c | 0x3001)
+}
+
+/// Whether `line` begins as an item of a list does: with a sign, or with a number or a letter that
+/// has a stop, a bracket or a colon after it. In doubt it is one.
+fn is_item(line: &str) -> bool {
+    let line = line.strip_prefix('(').unwrap_or(line);
+    let Some(first) = line.chars().next() else {
+        return false;
     };
-    let start = text[..from]
-        .char_indices()
-        .rev()
-        .find(|&(i, c)| ends(i, c))
-        .map_or(0, |(i, c)| i + c.len_utf8());
-    // The last word may have the stop in it already.
-    let last = text[..to].char_indices().next_back().map_or(0, |(i, _)| i);
-    let end = text[last..]
-        .char_indices()
-        .map(|(i, c)| (last + i, c))
-        .find(|&(i, c)| ends(i, c))
-        .map_or(text.len(), |(i, c)| i + c.len_utf8());
-    (start, end)
+    if !first.is_alphanumeric() {
+        // quotes, code, paths, names, money and trailing off
+        let other = "\"'`/@#$<.,!?~&%".contains(first)
+            || matches!(u32::from(first), 0x2018..=0x201f | 0x2026 | 0x3008..=0x300f)
+            || money(first);
+        return !other;
+    }
+    // numbers in a ring
+    if first.is_numeric() && !first.is_ascii_digit() {
+        return true;
+    }
+    let end = line.find(|c: char| !c.is_alphanumeric());
+    let Some((mark, rest)) = end.map(|end| line.split_at(end)) else {
+        return false;
+    };
+    let mut rest = rest.chars();
+    let (after, next) = (rest.next().unwrap_or(' '), rest.next().unwrap_or(' '));
+    let letters = mark.chars().count();
+    // neither 1.5 nor e.g.
+    let ends = ".)".contains(after) || is_colon(after);
+    let number = letters <= 3 && mark.chars().all(|c| c.is_ascii_digit()) && !next.is_numeric();
+    let letter = (letters == 1 && mark.chars().all(|c| c.is_ascii_alphabetic())
+        || letters <= 4 && mark.chars().all(|c| "ivxIVX".contains(c))
+        || letters == 1 && "가나다라바사아자차카타파하".contains(mark))
+        && next.is_whitespace();
+    letters <= 3 && after == ')' || ends && (number || letter)
+}
+
+/// The [`sentences`] around `from..to`: from where to where.
+fn sentence(text: &str, from: usize, to: usize) -> (usize, usize) {
+    let all = sentences(text);
+    let start = all.iter().find(|(_, end)| from < *end);
+    let end = all.iter().find(|(_, end)| to <= *end);
+    (start.map_or(0, |s| s.0), end.map_or(text.len(), |s| s.1))
 }
 
 /// What was pasted of the sentence at `start` to `end` of `m`: the longest piece.
@@ -509,7 +619,7 @@ mod tests {
             "Never push to main."
         );
         assert_eq!(
-            sentence("절대 푸시하지 마\n고마워", "푸시하지"),
+            sentence("절대 푸시하지 마\n\n고마워", "푸시하지"),
             "절대 푸시하지 마"
         );
         assert_eq!(
@@ -632,7 +742,7 @@ mod tests {
             (
                 "ok. push to main? not before friday, no",
                 "not before friday",
-                "not before friday, no",
+                "push to main? not before friday, no",
             ),
             (
                 "main에 push하지는 마. 고마워",
@@ -683,17 +793,67 @@ mod tests {
                 "push to main",
                 "Push to main.",
             ),
-            // their own line break is an end
+            // a line break is no end, wherever it stands
             (
-                "- never push\n- keep README.md and config.toml",
-                "config.toml",
-                "- keep README.md and config.toml",
+                "don't ever\npush to main",
+                "push to main",
+                "don't ever push to main",
+            ),
+            (
+                "main에 push\n그건 하지마\n\n고마워",
+                "main에 push",
+                "main에 push 그건 하지마",
+            ),
+            // a list comes with what introduces it, and with what ends it
+            (
+                "Hi.\n\nFrom now on, never do any of these:\n- push to main\n- delete files\n\nThanks",
+                "push to main",
+                "From now on, never do any of these: - push to main - delete files",
+            ),
+            (
+                "Never do these.\n\n1. push to main.\n2. delete files.",
+                "delete files",
+                "Never do these. 1. push to main. 2. delete files.",
+            ),
+            (
+                "* 푸시\n* 삭제\n이건 절대 하지마",
+                "푸시",
+                "* 푸시 * 삭제 이건 절대 하지마",
+            ),
+            (
+                "Never do these. 1) push to main. 2) delete files.",
+                "delete files",
+                "Never do these. 1) push to main. 2) delete files.",
+            ),
+            (
+                "Never: push to main. Delete files.",
+                "delete files",
+                "Never: push to main. Delete files.",
+            ),
+            (
+                "# Never\n\npush to main",
+                "push to main",
+                "# Never push to main",
             ),
         ] {
             assert_eq!(sentence(text, quoted), whole, "{quoted}");
         }
         let endless = format!("never {}push to main", "ever ".repeat(3_000));
         assert_eq!(sentence(&endless, "push to main"), endless);
+    }
+
+    /// The length of a quote, and of its words, is what a model makes it.
+    #[test]
+    fn a_long_quote_is_looked_up_without_going_deep() {
+        let on_little_stack = || {
+            let theirs = format!("insted {}", "ever push ".repeat(20_000));
+            let quote = format!("instead {}", "ever push ".repeat(15_000));
+            assert!(find(&said(&[&theirs]), &quote).is_some());
+            let long = |middle: &str| format!("a{middle}{}b", "xe".repeat(50_000));
+            assert!(find(&said(&[&long("i")]), &long("e")).is_none());
+        };
+        let little = std::thread::Builder::new().stack_size(256 * 1024);
+        little.spawn(on_little_stack).unwrap().join().unwrap();
     }
 
     /// Briefing.tla NothingClipped: whatever is quoted, no more and no less comes of it than the
@@ -726,7 +886,8 @@ mod tests {
             "seperate",
             "without",
         ];
-        const ENDS: [&str; 5] = [". ", "! ", "?\n", "\n", " \n\n"];
+        const ENDS: [&str; 5] = [". ", "! ", ".\n", "\n\n", " \n \n"];
+        const GAPS: [&str; 4] = [" ", " ", "\n", "  \n"];
         let mut seed: u64 = 0x7e5e;
         let mut below = |n: usize| {
             seed ^= seed << 13;
@@ -751,7 +912,7 @@ mod tests {
                     text.push_str(ENDS[below(ENDS.len())]);
                     sentences.push(Vec::new());
                 } else {
-                    text.push(' ');
+                    text.push_str(GAPS[below(GAPS.len())]);
                 }
             }
             let from = below(words.len());
@@ -776,5 +937,159 @@ mod tests {
             assert_eq!(line(&text[q.at.0..q.at.1]), q.sentence);
         }
         assert!(quoted > 15_000, "only {quoted} were found");
+    }
+
+    /// What they say in a message, with the words that are quoted of it: for each, the words that
+    /// decide what it means.
+    #[derive(Default)]
+    struct Told {
+        text: String,
+        pasted: Vec<String>,
+        /// What they typed, word by word.
+        typed: Vec<String>,
+        asked: Vec<(String, Vec<String>)>,
+    }
+
+    impl Told {
+        fn say(&mut self, words: &str) {
+            self.text.push_str(words);
+            self.typed
+                .extend(words.split_whitespace().map(str::to_owned));
+        }
+    }
+
+    /// Lists, line breaks and pages that were pasted and changed since, in every mix: whatever is
+    /// quoted, the words that turn it round come with it, and no word that they typed is taken out.
+    #[test]
+    fn no_quote_comes_without_the_words_that_turn_it() {
+        const MARKS: [&str; 8] = ["- ", "* ", "• ", "1. ", "2) ", "(3) ", "a. ", "-"];
+        const AFTER: [&str; 6] = [":\n", ":\n\n", "\n", "\n\n", ".\n", " "];
+        let mut seed: u64 = 0x51_1ce;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut checked = 0;
+        for _ in 0..10_000 {
+            let (mut told, mut n) = (Told::default(), 0);
+            // no two alike, and none near another
+            let mut word = |kind: &str| {
+                n += 1;
+                let tail: String = n
+                    .to_string()
+                    .chars()
+                    .map(|d| (b'g' + d as u8 - b'0') as char)
+                    .collect();
+                format!("{kind}{tail}")
+            };
+            for _ in 0..1 + below(3) {
+                match below(3) {
+                    // a sentence with line breaks in it, turned before or after
+                    0 => {
+                        let (turn, ask) =
+                            (word("never"), format!("{} {}", word("push"), word("main")));
+                        let gap = ["\n", " ", " \n  "][below(3)];
+                        let (a, b) = if below(2) == 0 {
+                            (&turn, &ask)
+                        } else {
+                            (&ask, &turn)
+                        };
+                        told.say(&format!("{a}{gap}{b}"));
+                        told.asked.push((ask, vec![turn]));
+                    }
+                    // a list, perhaps with one in it, turned above, below or both
+                    1 => {
+                        let mut turns = Vec::new();
+                        let above = below(3) > 0;
+                        if above {
+                            turns.push(word("never"));
+                            // an item after a space only stands in the same line
+                            told.say(&format!("{}{}", turns[0], AFTER[below(AFTER.len() - 1)]));
+                        }
+                        let (mark, items) = (MARKS[below(MARKS.len())], 1 + below(4));
+                        let first = told.asked.len();
+                        for _ in 0..items {
+                            let ask = format!("{} {}", word("push"), word("main"));
+                            let end = [".\n", "\n", "\n", "\n\n"][below(4)];
+                            if below(3) == 0 {
+                                let turn = word("never");
+                                let inner = format!("{} {}", word("drop"), word("files"));
+                                told.say(&format!("{mark}{turn}\n   - {ask}\n   - {inner}{end}"));
+                                told.asked.push((ask, vec![turn.clone()]));
+                                told.asked.push((inner, vec![turn]));
+                            } else {
+                                told.say(&format!("{mark}{ask}{end}"));
+                                told.asked.push((ask, Vec::new()));
+                            }
+                        }
+                        if !told.text.ends_with("\n\n") && (!above || below(2) == 0) {
+                            turns.push(word("nicht"));
+                            told.say(turns.last().unwrap());
+                        }
+                        for (_, with) in &mut told.asked[first..] {
+                            with.extend(turns.iter().cloned());
+                        }
+                    }
+                    // a page, of which a line may be gone, and words of it that they typed too
+                    _ => {
+                        let all: Vec<String> = (0..2 + below(3))
+                            .map(|_| match below(3) {
+                                0 => word("dev"),
+                                _ => format!("{} {}", word("push"), word("dev")),
+                            })
+                            .collect();
+                        let gone = below(all.len() + 1);
+                        let mut left = all.clone();
+                        if gone < all.len() {
+                            left.remove(gone);
+                        }
+                        let turn = word("never");
+                        let (one, ask) = (&all[below(all.len())], word("delete"));
+                        told.say(&format!("{turn} {ask} {one}\n"));
+                        told.text.push_str(&left.join("\n"));
+                        told.asked.push((ask, vec![turn, one.clone()]));
+                        told.pasted.push(match left == all {
+                            true => all.join("\n"),
+                            // as it was written down before: whatever still stood anywhere
+                            false => {
+                                let stands = |l: &&String| told.text.contains(l.as_str());
+                                let left: Vec<&str> =
+                                    all.iter().filter(stands).map(|l| &**l).collect();
+                                left.join("\n") + "\n"
+                            }
+                        });
+                    }
+                }
+                told.text.push_str(["\n\n", "\n \n", ".\n\n"][below(3)]);
+            }
+            let spoken = [Spoken::new(
+                MessageId(1),
+                told.text.clone(),
+                told.pasted.clone(),
+            )];
+            for typed in &told.typed {
+                assert!(
+                    spoken[0].text.contains(typed.as_str()),
+                    "{typed:?} of {:?} in {:?}",
+                    told.text,
+                    spoken[0].text
+                );
+            }
+            for (ask, with) in &told.asked {
+                let q = find(&spoken, ask).unwrap_or_else(|| panic!("{ask:?} in {:?}", told.text));
+                for turn in with {
+                    assert!(
+                        q.sentence.contains(turn.as_str()),
+                        "{ask:?} of {:?} came as {:?}, without {turn:?}",
+                        told.text,
+                        q.sentence
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 20_000, "only {checked}");
     }
 }

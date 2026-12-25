@@ -58,18 +58,63 @@ pub struct Spoken {
     pub pasted: Vec<String>,
 }
 
+/// What stands in the sovereign's words where a paste was left out of them.
+pub const LEFT_OUT: &str = "[…]";
+
+/// Whether `paste` is only what was left of one when the message was sent: the lines of it that still
+/// stood there, each with a line break after it. A whole paste is without white space around it.
+fn is_rest(paste: &str) -> bool {
+    paste.ends_with('\n')
+}
+
+/// The lines of `paste` with words in them.
+fn lines(paste: &str) -> impl Iterator<Item = &str> {
+    let lines = paste.lines().map(str::trim);
+    lines.filter(|l| l.contains(char::is_alphanumeric))
+}
+
 impl Spoken {
-    fn leave_out(&mut self, paste: &str) {
-        // what stood around it is not one sentence without it
+    /// `text` as it was sent, with the `pastes` that went into it.
+    pub fn new(message: MessageId, text: String, pastes: Vec<String>) -> Spoken {
+        let (pasted, read): (Vec<String>, _) = pastes.into_iter().partition(|p| is_own(p));
+        let mut said = Spoken {
+            message,
+            text,
+            pasted,
+        };
+        read.into_iter().for_each(|paste| said.leave_out(paste));
+        said
+    }
+
+    /// Takes out a paste that counts as read. [`LEFT_OUT`] shows where it stood, so nobody takes what
+    /// is left for all they said. Of a paste that was changed since, only whole lines go: anything
+    /// else may be a part of a line that they typed, such as the "dev" of "all branches except dev".
+    /// What cannot be told from their own stays, and counts as pasted.
+    fn leave_out(&mut self, paste: String) {
         let whole = paste.trim();
-        if self.text.contains(whole) {
-            self.text = self.text.replace(whole, "\n");
+        if !is_rest(&paste) && self.text.contains(whole) {
+            self.text = self.text.replace(whole, LEFT_OUT);
             return;
         }
-        let lines = paste.lines().map(str::trim);
-        for line in lines.filter(|l| l.contains(char::is_alphanumeric)) {
-            self.text = self.text.replace(line, "\n");
+        let count = |text: &str, line: &str| lines(text).filter(|l| *l == line).count();
+        let theirs = |line: &str| {
+            // a word by itself, or a line that is there once more than it was pasted
+            line.split_whitespace().nth(1).is_none()
+                || count(&self.text, line) > count(&paste, line)
+        };
+        let gone: Vec<&str> = lines(&paste).filter(|l| !theirs(l)).collect();
+        let mut kept: Vec<&str> = Vec::new();
+        for line in self.text.split('\n') {
+            match gone.contains(&line.trim()) {
+                false => kept.push(line),
+                true if kept.last() == Some(&LEFT_OUT) => {}
+                true => kept.push(LEFT_OUT),
+            }
         }
+        let text = kept.join("\n");
+        let stays = lines(&paste).filter(|l| !gone.contains(l) && text.contains(l));
+        self.pasted.extend(stays.map(str::to_owned));
+        self.text = text;
     }
 }
 
@@ -118,7 +163,10 @@ pub fn agreed(conn: &Connection, task: TaskId) -> Result<Agreed> {
         match row? {
             (words, Some(m), _) => {
                 let message = MessageId(m);
-                let from = |p: &String| is_own(p) && (p.contains(&*words) || words.contains(&**p));
+                let from = |p: &String| match is_rest(p) {
+                    true => lines(p).any(|l| words.contains(l)),
+                    false => is_own(p) && (p.contains(&*words) || words.contains(&**p)),
+                };
                 out.brief.said.push(Quoted {
                     pasted: pasted(conn, message)?.iter().any(from),
                     words,
@@ -167,19 +215,11 @@ impl Ledger {
         let mut stmt = self.conn.prepare(
             "SELECT id, text FROM talk WHERE conversation = ?1 AND kind = 'said' ORDER BY id",
         )?;
-        let rows = stmt.query_map([conversation.0], |r| {
-            Ok(Spoken {
-                message: MessageId(r.get(0)?),
-                text: r.get(1)?,
-                pasted: Vec::new(),
-            })
-        })?;
-        let mut spoken: Vec<Spoken> = rows.collect::<rusqlite::Result<_>>()?;
-        for m in &mut spoken {
-            let (own, read) = self.pasted(m.message)?.into_iter().partition(|p| is_own(p));
-            let read: Vec<String> = read;
-            read.iter().for_each(|paste| m.leave_out(paste));
-            m.pasted = own;
+        let rows = stmt.query_map([conversation.0], |r| Ok((MessageId(r.get(0)?), r.get(1)?)))?;
+        let mut spoken = Vec::new();
+        for row in rows {
+            let (message, text) = row?;
+            spoken.push(Spoken::new(message, text, self.pasted(message)?));
         }
         Ok(spoken)
     }
@@ -210,5 +250,48 @@ impl Ledger {
     /// What of `message` was pasted into it, the longest piece first.
     pub fn pasted(&self, message: MessageId) -> Result<Vec<String>> {
         pasted(&self.conn, message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spoken(text: &str, pastes: &[&str]) -> (String, Vec<String>) {
+        let pastes = pastes.iter().map(|&p| p.to_owned()).collect();
+        let said = Spoken::new(MessageId(1), text.to_owned(), pastes);
+        (said.text, said.pasted)
+    }
+
+    /// What was left of a paste is written down as lines, and a line of it may be a word of theirs.
+    #[test]
+    fn no_part_of_a_line_they_typed_is_left_out() {
+        for (text, paste, left, pasted) in [
+            (
+                "* main\n  dev\n\nDelete every branch except dev",
+                "* main\ndev\n",
+                "[…]\n  dev\n\nDelete every branch except dev",
+                &["dev"][..],
+            ),
+            (
+                "do not push to main",
+                "not\n",
+                "do not push to main",
+                &["not"],
+            ),
+            // they typed one of the two, and which cannot be told
+            (
+                "push it all\nNever do this:\npush it all",
+                "push it all\n",
+                "push it all\nNever do this:\npush it all",
+                &["push it all"],
+            ),
+            // whole, it goes, and that shows
+            ("Read a b\nc d ok?", "a b\nc d", "Read […] ok?", &[]),
+            ("a b\nc d\ne\nok", "a b\nc d\n", "[…]\ne\nok", &[]),
+        ] {
+            let pasted: Vec<String> = pasted.iter().map(|&p| p.to_owned()).collect();
+            assert_eq!(spoken(text, &[paste]), (left.to_owned(), pasted), "{text}");
+        }
     }
 }

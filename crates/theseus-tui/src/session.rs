@@ -423,7 +423,8 @@ impl Tui {
         };
         match t.status {
             TaskStatus::Proposed => {
-                let offer = self.snap.talk.open_offers().find(|o| o.task == task);
+                // in whichever talk it was offered
+                let offer = self.snap.offered.iter().find(|o| o.task == task);
                 if let Some(o) = offer.filter(|o| o.follows.is_none()) {
                     put(Choice::Start(task), "Start it");
                     if !o.put_off {

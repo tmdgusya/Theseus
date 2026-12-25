@@ -54,6 +54,7 @@ impl Tui {
                 Standing::Left => return Some(("▒", self.why_left(task))),
             },
             TaskStatus::Done => ("░", "done"),
+            TaskStatus::Replaced => return None,
             _ if self.snap.stopped(task) => ("·", "stopped"),
             TaskStatus::Partial => ("░", "done in part"),
             TaskStatus::Blocked => ("✗", "blocked"),
@@ -94,7 +95,7 @@ impl Tui {
     }
 
     /// The work `task` comes after and that has not ended.
-    fn after(&self, task: TaskId) -> Option<String> {
+    pub(crate) fn after(&self, task: TaskId) -> Option<String> {
         let before = self.snap.after.get(&task)?;
         let open = |t: &&Task| matches!(t.status, TaskStatus::Proposed | TaskStatus::Active);
         let mut left = before

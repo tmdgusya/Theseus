@@ -258,6 +258,8 @@ pub struct Snapshot {
     pub records: BTreeSet<ExecutionId>,
     /// Work that was started and that no crew has taken up yet.
     pub unbegun: BTreeSet<TaskId>,
+    /// Work offered in any talk that waits for the sovereign to start it, the newest first.
+    pub offered: Vec<talk::Offer>,
     /// Every petition, oldest first.
     pub petitions: Table<Petition>,
     /// Those that wait for an answer, oldest first, and the Tasks they are about.
@@ -467,7 +469,10 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     if has_table(&tx, "tasks")? {
         let tasks = collect(
             &tx,
-            "SELECT id, title, serves, status, parent, created_at FROM tasks ORDER BY id",
+            &format!(
+                "SELECT id, title, serves, {}, parent, created_at FROM tasks ORDER BY id",
+                talk::status_of(&tx, "tasks")?
+            ),
             [],
             task_row,
         )?;
@@ -528,6 +533,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     };
     if has_table(&tx, "conversations")? {
         snap.talks = tasks("SELECT task_id FROM conversations")?;
+        snap.offered = talk::waiting(&tx)?;
         let last = "SELECT t.id FROM tasks t
              JOIN runs r ON r.id = (SELECT max(id) FROM runs WHERE task_id = t.id)
              WHERE t.status = 'active' AND r.origin = 'waking'
@@ -547,10 +553,17 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         ))?;
     }
     if has_table(&tx, "task_deps")? {
+        // what waited for an offer waits for the one that took its place
+        let waits = match has_table(&tx, "replaced_offers")? {
+            true => "task_waits",
+            false => "task_deps",
+        };
         let after = collect(
             &tx,
-            "SELECT d.task_id, d.after FROM task_deps d JOIN tasks t ON t.id = d.task_id
-             WHERE t.status = 'proposed' ORDER BY d.after",
+            &format!(
+                "SELECT d.task_id, d.after FROM {waits} d JOIN tasks t ON t.id = d.task_id
+             WHERE t.status = 'proposed' ORDER BY d.after"
+            ),
             [],
             |r| Ok((TaskId(r.get(0)?), TaskId(r.get(1)?))),
         )?;
@@ -996,8 +1009,9 @@ pub fn task(conn: &Connection, id: TaskId) -> Option<Task> {
     if !has_table(conn, "tasks").unwrap_or(false) {
         return None;
     }
+    let status = talk::status_of(conn, "tasks").ok()?;
     conn.query_row(
-        "SELECT id, title, serves, status, parent, created_at FROM tasks WHERE id = ?1",
+        &format!("SELECT id, title, serves, {status}, parent, created_at FROM tasks WHERE id = ?1"),
         [id.0],
         task_row,
     )
