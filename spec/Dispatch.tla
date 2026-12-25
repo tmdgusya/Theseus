@@ -11,7 +11,10 @@
 (* model of the role's chain and, when the provider fails, a retry on the  *)
 (* next. Statuses roll up from a Task's own report and its children's.     *)
 (* The process may die with crews at sea; the next dispatch picks up from  *)
-(* the ledger.                                                             *)
+(* the ledger. The sovereign may stop a dispatched Task while work is left *)
+(* on it: that is written down first, and then its crew is aborted         *)
+(* (AgentLoop's Abort). They may stop the parent while its children go on: *)
+(* a child not sent yet is then declined.                                  *)
 (*                                                                         *)
 (* Safety:                                                                 *)
 (*  - never more than Max crews at sea (AtMostMax)                         *)
@@ -27,10 +30,14 @@
 (*    AttemptsBounded, SailingIsActive)                                    *)
 (*  - a parent is done only when all its children are (ParentHonest;       *)
 (*    Charter Article 5)                                                   *)
+(*  - no attempt starts at a Task the sovereign stopped, no run ends as    *)
+(*    stopped unless they did, and the Task settles as what became of it:  *)
+(*    done only if its crew reported done before the abort reached it      *)
+(*    (NoStartAfterStop, StoppedBySovereign, StoppedHonest; Articles 1, 5) *)
 (* Liveness: every crew comes back and every status settles (Terminates).  *)
 (*                                                                         *)
-(* Action names match the crew events 1:1 (TaskDecided, CrewStart,        *)
-(* RunStart, CrewEnd, TaskSettled); RunEnd is the loop's AgentEnd, Answer  *)
+(* Action names match the crew events 1:1 (TaskDecided, TaskStopped,      *)
+(* CrewStart, RunStart, CrewEnd, TaskSettled); RunEnd is the loop's AgentEnd, Answer  *)
 (* is `theseus answer`, Crash is the process dying.                        *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
@@ -42,7 +49,8 @@ CONSTANTS P,          \* the parent Task, whose own run already reported done
           Chain,      \* models in each role's chain: first attempt + fallbacks
           Autonomy,   \* "L0" | "L1" | "L2"
           InVoyage,   \* the children that serve inside a Voyage
-          MaxCrashes  \* times the dispatcher process may die
+          MaxCrashes, \* times the dispatcher process may die
+          MaxStops    \* Tasks the sovereign may stop
 
 \* The model's dependencies (a cfg file cannot write tuples): 3 waits for 2.
 MCDeps == {<<2, 3>>}
@@ -56,25 +64,29 @@ VARIABLES status,    \* [Tasks -> "proposed" | "active" | Finished]
           atSea,     \* children with a crew at sea
           runs,      \* [Children -> attempts started]
           open,      \* [Children -> the latest run has not ended]
-          ended,     \* [Children -> how the latest run ended: "none" | "error" | "done" | "failed"]
+          ended,     \* [Children -> how the latest run ended: "none" | "error" | "done" | "failed" | "stopped"]
+          stopped,   \* Tasks the sovereign stopped, as the ledger holds it
           crashes
 
-vars == <<status, decision, asked, atSea, runs, open, ended, crashes>>
+vars == <<status, decision, asked, atSea, runs, open, ended, stopped, crashes>>
 
 DepsOf(t) == {a \in Children : <<a, t>> \in Deps}
 
-\* The latest run failed at the provider and the chain has a model left.
-RetryLeft(t) == ended[t] = "error" /\ runs[t] < Chain
+\* The latest run failed at the provider, the chain has a model left, and nobody stopped the Task.
+RetryLeft(t) == ended[t] = "error" /\ runs[t] < Chain /\ t \notin stopped
 
-\* A dispatched Task with work left: no run yet, an open one, or a retry due.
-WorkLeft(t) == runs[t] = 0 \/ open[t] \/ RetryLeft(t)
+\* A dispatched Task with work left: no run yet, an open one, or a retry due. All that is left of
+\* a stopped Task is to end its open run.
+WorkLeft(t) == (runs[t] = 0 /\ t \notin stopped) \/ open[t] \/ RetryLeft(t)
 
 \* The status a Task's own work earned, once it earned one.
 HasOwn(t) == IF t = P THEN TRUE
-             ELSE decision[t] \in {"held", "declined"} \/ (runs[t] > 0 /\ ~open[t] /\ ~RetryLeft(t))
+             ELSE decision[t] \in {"held", "declined"}
+                 \/ ((runs[t] > 0 \/ t \in stopped) /\ ~open[t] /\ ~RetryLeft(t))
 Own(t) == IF t = P THEN "done"
           ELSE IF decision[t] \in {"held", "declined"} THEN "blocked"
           ELSE IF ended[t] = "done" THEN "done"
+          ELSE IF t \in stopped /\ ended[t] # "failed" THEN "blocked"   \* like one they declined
           ELSE "failed"   \* a failed report, or every model of the chain failed
 
 Kids(t) == IF t = P THEN Children ELSE {}
@@ -101,10 +113,20 @@ Init ==
     /\ runs = [t \in Children |-> 0]
     /\ open = [t \in Children |-> FALSE]
     /\ ended = [t \in Children |-> "none"]
+    /\ stopped = {}
     /\ crashes = 0
 
+\* A child of a stopped parent is not sent, whatever it waits for: the sovereign's word stands.
+DeclinedWithParent(t) ==
+    /\ P \in stopped
+    /\ decision[t] = "none"
+    /\ decision' = [decision EXCEPT ![t] = "declined"]
+    /\ status' = [status EXCEPT ![t] = "blocked"]
+    /\ UNCHANGED <<asked, atSea, runs, open, ended, stopped, crashes>>
+
 \* Decide a Task whose dependencies have all finished.
-TaskDecided(t) ==
+DecidedOnItsOwn(t) ==
+    /\ P \notin stopped
     /\ decision[t] = "none"
     /\ \A a \in DepsOf(t) : status[a] \in Finished
     /\ \/ /\ \E a \in DepsOf(t) : status[a] # "done"           \* it can never be done
@@ -123,16 +145,31 @@ TaskDecided(t) ==
              \/ /\ decision' = [decision EXCEPT ![t] = "held"]    \* no independent provider
                 /\ status' = [status EXCEPT ![t] = "blocked"]
                 /\ UNCHANGED asked
-    /\ UNCHANGED <<atSea, runs, open, ended, crashes>>
+    /\ UNCHANGED <<atSea, runs, open, ended, stopped, crashes>>
+
+TaskDecided(t) == DecidedOnItsOwn(t) \/ DeclinedWithParent(t)
 
 \* The sovereign answers the gate's petition; the next dispatch reads the answer.
+\* Stopping the parent answers it too: declined.
 Answer(t) ==
     /\ decision[t] = "asked"
-    /\ \/ /\ decision' = [decision EXCEPT ![t] = "dispatched"]
+    /\ \/ /\ P \notin stopped
+          /\ decision' = [decision EXCEPT ![t] = "dispatched"]
           /\ status' = [status EXCEPT ![t] = "active"]
        \/ /\ decision' = [decision EXCEPT ![t] = "declined"]
           /\ status' = [status EXCEPT ![t] = "blocked"]
-    /\ UNCHANGED <<asked, atSea, runs, open, ended, crashes>>
+    /\ UNCHANGED <<asked, atSea, runs, open, ended, stopped, crashes>>
+
+\* The sovereign stops a dispatched Task that has work left, at sea or not, or the parent while a
+\* child is not finished (theseus_crew::stop then stops each child at sea as well). It is in the ledger
+\* before the abort reaches the crew, so a process that dies in between leaves it stopped.
+TaskStopped(t) ==
+    /\ IF t = P THEN \E k \in Children : status[k] \notin Finished
+                ELSE decision[t] = "dispatched" /\ WorkLeft(t)
+    /\ t \notin stopped
+    /\ Cardinality(stopped) < MaxStops
+    /\ stopped' = stopped \cup {t}
+    /\ UNCHANGED <<status, decision, asked, atSea, runs, open, ended, crashes>>
 
 \* A crew takes up a dispatched Task with work left, if a permit is free.
 CrewStart(t) ==
@@ -141,34 +178,38 @@ CrewStart(t) ==
     /\ WorkLeft(t)
     /\ Cardinality(atSea) < Max
     /\ atSea' = atSea \cup {t}
-    /\ UNCHANGED <<status, decision, asked, runs, open, ended, crashes>>
+    /\ UNCHANGED <<status, decision, asked, runs, open, ended, stopped, crashes>>
 
 \* An attempt: the first model of the chain, or the next one after a provider failure.
 RunStart(t) ==
     /\ t \in atSea
     /\ ~open[t]
+    /\ t \notin stopped
     /\ runs[t] = 0 \/ RetryLeft(t)
     /\ runs' = [runs EXCEPT ![t] = @ + 1]
     /\ open' = [open EXCEPT ![t] = TRUE]
     /\ ended' = [ended EXCEPT ![t] = "none"]
-    /\ UNCHANGED <<status, decision, asked, atSea, crashes>>
+    /\ UNCHANGED <<status, decision, asked, atSea, stopped, crashes>>
 
-\* The run ends: a report, or a provider failure (error or refusal).
+\* The run ends: a report, or a provider failure (error or refusal), or aborted because the
+\* sovereign stopped the Task. A run may still end on its own before the abort reaches it.
 RunEnd(t) ==
     /\ t \in atSea
     /\ open[t]
-    /\ \E how \in {"error", "done", "failed"} : ended' = [ended EXCEPT ![t] = how]
+    /\ \E how \in {"error", "done", "failed"} \cup (IF t \in stopped THEN {"stopped"} ELSE {}) :
+         ended' = [ended EXCEPT ![t] = how]
     /\ open' = [open EXCEPT ![t] = FALSE]
-    /\ UNCHANGED <<status, decision, asked, atSea, runs, crashes>>
+    /\ UNCHANGED <<status, decision, asked, atSea, runs, stopped, crashes>>
 
-\* The crew comes back once its last attempt ended and no retry is due.
+\* The crew comes back once its last attempt ended and no retry is due, or before its first when
+\* it was stopped.
 CrewEnd(t) ==
     /\ t \in atSea
     /\ ~open[t]
-    /\ runs[t] > 0
+    /\ runs[t] > 0 \/ t \in stopped
     /\ ~RetryLeft(t)
     /\ atSea' = atSea \ {t}
-    /\ UNCHANGED <<status, decision, asked, runs, open, ended, crashes>>
+    /\ UNCHANGED <<status, decision, asked, runs, open, ended, stopped, crashes>>
 
 \* A Task's status follows its own work and its children's (on the dispatcher's thread only).
 TaskSettled(t) ==
@@ -176,7 +217,7 @@ TaskSettled(t) ==
     /\ HasOwn(t)
     /\ status[t] # Rollup(t)
     /\ status' = [status EXCEPT ![t] = Rollup(t)]
-    /\ UNCHANGED <<decision, asked, atSea, runs, open, ended, crashes>>
+    /\ UNCHANGED <<decision, asked, atSea, runs, open, ended, stopped, crashes>>
 
 \* The process dies: its crews die with it; the ledger (runs, decisions) stays.
 Crash ==
@@ -184,7 +225,7 @@ Crash ==
     /\ atSea # {}
     /\ atSea' = {}
     /\ crashes' = crashes + 1
-    /\ UNCHANGED <<status, decision, asked, runs, open, ended>>
+    /\ UNCHANGED <<status, decision, asked, runs, open, ended, stopped>>
 
 \* Nothing left to do: every crew is back, every child decided and answered, every
 \* dispatched one worked through, every status settled.
@@ -201,7 +242,7 @@ Next ==
     \/ Crash
     \/ \E t \in Children :
         TaskDecided(t) \/ Answer(t) \/ CrewStart(t) \/ RunStart(t) \/ RunEnd(t) \/ CrewEnd(t)
-    \/ \E t \in Tasks : TaskSettled(t)
+    \/ \E t \in Tasks : TaskStopped(t) \/ TaskSettled(t)
 
 Fairness ==
     /\ \A t \in Children :
@@ -219,7 +260,8 @@ TypeOK ==
     /\ atSea \subseteq Children
     /\ runs \in [Children -> 0..Chain]
     /\ open \in [Children -> BOOLEAN]
-    /\ ended \in [Children -> {"none", "error", "done", "failed"}]
+    /\ ended \in [Children -> {"none", "error", "done", "failed", "stopped"}]
+    /\ stopped \subseteq Tasks
 
 AtMostMax == Cardinality(atSea) <= Max
 
@@ -246,9 +288,18 @@ SailingIsActive == \A t \in atSea : status[t] = "active"
 \* Charter Article 5: a parent does not claim done for work that is not.
 ParentHonest == status[P] = "done" => \A k \in Children : status[k] = "done"
 
+\* Charter Article 1: a run is stopped by the sovereign's word and nothing else.
+StoppedBySovereign == \A t \in Children : ended[t] = "stopped" => t \in stopped
+
+\* Charter Article 5: a stopped Task is not called done unless its crew reported so.
+StoppedHonest ==
+    \A t \in stopped \ {P} : status[t] \in Finished =>
+        status[t] = (IF ended[t] \in {"done", "failed"} THEN ended[t] ELSE "blocked")
+
 Invariants ==
     /\ TypeOK /\ AtMostMax /\ DepsFirst /\ SailOnlyDispatched /\ AskedFirst /\ HeldForGood
     /\ AttemptsBounded /\ SailingIsActive /\ ParentHonest
+    /\ StoppedBySovereign /\ StoppedHonest
 
 DecidedOnce ==
     [][\A t \in Children :
@@ -256,6 +307,14 @@ DecidedOnce ==
 
 RetryOnlyOnError ==
     [][\A t \in Children : runs'[t] > runs[t] /\ runs[t] > 0 => ended[t] = "error"]_vars
+
+\* A stopped Task is not tried again: not on the next model, not by a later dispatch. It stays
+\* stopped, and nothing more is sent for a stopped parent.
+NoStartAfterStop ==
+    [][/\ stopped \subseteq stopped'
+       /\ \A t \in stopped \ {P} : runs'[t] = runs[t]
+       /\ P \in stopped => \A t \in Children :
+            decision'[t] = "dispatched" => decision[t] = "dispatched"]_vars
 
 \* Every crew comes back, every Task is decided, and every status settles to a finished one,
 \* the parent's included.

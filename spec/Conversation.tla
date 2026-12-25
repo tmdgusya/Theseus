@@ -13,6 +13,9 @@
 (*    "not yet" leaves the offer open (Charter Articles 1 and 6)           *)
 (*  - how started work ended comes back into the conversation, in the same *)
 (*    commit that ends it (Article 5)                                      *)
+(*  - the sovereign may stop started work, at sea or not; no crew sets out *)
+(*    on it after that, and it comes back as stopped unless its crew had   *)
+(*    finished first (Articles 1 and 5)                                    *)
 (*  - talking about a petition leaves it open; only the sovereign answers  *)
 (*    it (Article 1)                                                       *)
 (*                                                                         *)
@@ -24,7 +27,8 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS MaxMessages,  \* messages the sovereign says
           Tasks,        \* Tasks Theseus may offer
           MaxNotYet,    \* "not yet" answers, to keep the log finite
-          MaxCrashes
+          MaxCrashes,
+          MaxStops      \* Tasks the sovereign may stop
 
 VARIABLES log,       \* append-only: what was said and what became of offers
           reply,     \* reply[i], for a "said" entry i of the log
@@ -33,9 +37,11 @@ VARIABLES log,       \* append-only: what was said and what became of offers
           petition,  \* who answered an open petition: "nobody" until someone does
           talking,   \* volatile: a process drives the open reply
           aboard,    \* volatile: started Tasks a process sails
+          stopped,   \* Tasks the sovereign stopped, as the ledger holds it
+          told,      \* told[t]: what the conversation was told of t's end: "none" | "worked" | "stopped"
           crashes
 
-vars == <<log, reply, offer, from, petition, talking, aboard, crashes>>
+vars == <<log, reply, offer, from, petition, talking, aboard, stopped, told, crashes>>
 
 Entry(kind, task) == [kind |-> kind, task |-> task]
 Said(l) == {i \in 1..Len(l) : l[i].kind = "said"}
@@ -54,13 +60,15 @@ Init ==
     /\ petition = "nobody"
     /\ talking = FALSE
     /\ aboard = {}
+    /\ stopped = {}
+    /\ told = [t \in Tasks |-> "none"]
     /\ crashes = 0
 
 \* The sovereign says something, also while Theseus is still answering, also about a petition
 Say ==
     /\ Cardinality(Said(log)) < MaxMessages
     /\ log' = Append(log, Entry("said", 0))
-    /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, crashes>>
+    /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, stopped, told, crashes>>
 
 \* The oldest message without a reply gets one, once the reply before it is settled
 ReplyStart(i) ==
@@ -68,69 +76,85 @@ ReplyStart(i) ==
     /\ \A j \in Waiting : i <= j
     /\ reply' = [reply EXCEPT ![i] = "open"]
     /\ talking' = TRUE
-    /\ UNCHANGED <<log, offer, from, petition, aboard, crashes>>
+    /\ UNCHANGED <<log, offer, from, petition, aboard, stopped, told, crashes>>
 
 \* After a crash the open reply goes on from its transcript; it is never begun again
 ReplyResume ==
     /\ Open # {} /\ ~talking
     /\ talking' = TRUE
-    /\ UNCHANGED <<log, reply, offer, from, petition, aboard, crashes>>
+    /\ UNCHANGED <<log, reply, offer, from, petition, aboard, stopped, told, crashes>>
 
 \* While answering, Theseus offers a Task
 Propose(t) ==
     /\ talking /\ Open # {} /\ offer[t] = "none"
     /\ offer' = [offer EXCEPT ![t] = "offered"]
     /\ from' = [from EXCEPT ![t] = CHOOSE i \in Open : TRUE]
-    /\ UNCHANGED <<log, reply, petition, talking, aboard, crashes>>
+    /\ UNCHANGED <<log, reply, petition, talking, aboard, stopped, told, crashes>>
 
 \* The reply's loop ended: with an answer, for want of a model or budget, or stopped by the sovereign
 ReplyEnd(how) ==
     /\ talking /\ Open # {}
     /\ reply' = [i \in Entries |-> IF i \in Open THEN how ELSE reply[i]]
     /\ talking' = FALSE
-    /\ UNCHANGED <<log, offer, from, petition, aboard, crashes>>
+    /\ UNCHANGED <<log, offer, from, petition, aboard, stopped, told, crashes>>
 
 \* The sovereign starts an offered Task
 Start(t) ==
     /\ offer[t] = "offered"
     /\ offer' = [offer EXCEPT ![t] = "started"]
     /\ log' = Append(log, Entry("started", t))
-    /\ UNCHANGED <<reply, from, petition, talking, aboard, crashes>>
+    /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, crashes>>
 
 \* The sovereign does not start it for now: that is written down, and the offer stays open
 NotYet(t) ==
     /\ offer[t] = "offered"
     /\ Cardinality({i \in 1..Len(log) : log[i].kind = "not_yet"}) < MaxNotYet
     /\ log' = Append(log, Entry("not_yet", t))
-    /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, crashes>>
+    /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, stopped, told, crashes>>
 
-\* A crew takes up a started Task, or takes it up again after a crash
+\* The sovereign stops started work that has not ended. It is written down before anything is done
+\* about it, so a process that dies in between leaves it stopped
+Stop(t) ==
+    /\ offer[t] \in {"started", "sailing"} /\ t \notin stopped
+    /\ Cardinality(stopped) < MaxStops
+    /\ stopped' = stopped \cup {t}
+    /\ UNCHANGED <<log, reply, offer, from, petition, talking, aboard, told, crashes>>
+
+\* A crew takes up a started Task, or takes it up again after a crash; one that was stopped only
+\* to end what it had begun
 Sail(t) ==
-    /\ offer[t] \in {"started", "sailing"} /\ t \notin aboard
+    /\ \/ offer[t] = "started" /\ t \notin stopped
+       \/ offer[t] = "sailing"
+    /\ t \notin aboard
     /\ offer' = [offer EXCEPT ![t] = "sailing"]
     /\ aboard' = aboard \cup {t}
-    /\ UNCHANGED <<log, reply, from, petition, talking, crashes>>
+    /\ UNCHANGED <<log, reply, from, petition, talking, stopped, told, crashes>>
 
-\* The Task's work ended, whatever its status; the conversation is told in the same commit
+\* The Task's work ended, whatever its status; the conversation is told in the same commit. One
+\* stopped before a crew set out ends without one
 End(t) ==
-    /\ offer[t] = "sailing" /\ t \in aboard
+    /\ \/ offer[t] = "sailing" /\ t \in aboard
+       \/ offer[t] = "started" /\ t \in stopped
     /\ offer' = [offer EXCEPT ![t] = "ended"]
     /\ log' = Append(log, Entry("ended", t))
     /\ aboard' = aboard \ {t}
-    /\ UNCHANGED <<reply, from, petition, talking, crashes>>
+    /\ \E how \in (IF t \in stopped THEN {"stopped"} ELSE {})
+                 \cup (IF offer[t] = "sailing" THEN {"worked"} ELSE {}) :
+         told' = [told EXCEPT ![t] = how]
+    /\ UNCHANGED <<reply, from, petition, talking, stopped, crashes>>
 
 \* The sovereign answers the petition, whether or not it was talked over
 AnswerPetition ==
     /\ petition = "nobody"
     /\ petition' = "sovereign"
-    /\ UNCHANGED <<log, reply, offer, from, talking, aboard, crashes>>
+    /\ UNCHANGED <<log, reply, offer, from, talking, aboard, stopped, told, crashes>>
 
 \* The process dies: what is in the ledger stays
 Crash ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ talking' = FALSE /\ aboard' = {}
-    /\ UNCHANGED <<log, reply, offer, from, petition>>
+    /\ UNCHANGED <<log, reply, offer, from, petition, stopped, told>>
 
 System ==
     \/ \E i \in Said(log) : ReplyStart(i)
@@ -138,7 +162,7 @@ System ==
     \/ \E how \in Settled : ReplyEnd(how)
     \/ \E t \in Tasks : Sail(t) \/ End(t)
 
-Sovereign == Say \/ AnswerPetition \/ \E t \in Tasks : Start(t) \/ NotYet(t)
+Sovereign == Say \/ AnswerPetition \/ \E t \in Tasks : Start(t) \/ NotYet(t) \/ Stop(t)
 
 Next == System \/ Sovereign \/ Crash \/ \E t \in Tasks : Propose(t)
 
@@ -158,6 +182,8 @@ TypeOK ==
     /\ \A i \in Entries : reply[i] \in Settled \cup {"none", "open"}
     /\ \A i \in Entries : reply[i] # "none" => i \in Said(log)
     /\ \A t \in Tasks : offer[t] \in {"none", "offered", "started", "sailing", "ended"}
+    /\ stopped \subseteq Tasks
+    /\ told \in [Tasks -> {"none", "worked", "stopped"}]
 
 \* One reply at a time, and a process drives one only while it is open
 OneReplyAtATime == Cardinality(Open) <= 1 /\ (talking => Open # {})
@@ -181,11 +207,18 @@ ResultTold ==
       /\ Cardinality(Of("ended", t)) = IF offer[t] = "ended" THEN 1 ELSE 0
       /\ \A i \in Of("ended", t) : \E j \in Of("started", t) : j < i
 
+\* What it is told is how it ended: as stopped only if the sovereign stopped it, and never as
+\* worked when no crew set out
+StoppedToldAsStopped ==
+    \A t \in Tasks :
+      /\ (told[t] = "none") = (offer[t] # "ended")
+      /\ told[t] = "stopped" => t \in stopped
+
 \* Talking decides nothing: only the sovereign answers a petition
 TalkDecidesNothing == petition # "theseus"
 
 Invariants == TypeOK /\ OneReplyAtATime /\ AnsweredInOrder /\ OfferIsTraced
-              /\ NoWorkUnasked /\ ResultTold /\ TalkDecidesNothing
+              /\ NoWorkUnasked /\ ResultTold /\ StoppedToldAsStopped /\ TalkDecidesNothing
 
 LogAppendOnly ==
     [][ /\ Len(log) <= Len(log')
@@ -193,6 +226,10 @@ LogAppendOnly ==
 
 \* A settled reply is final
 RepliesFinal == [][\A i \in Entries : reply[i] \in Settled => reply'[i] = reply[i]]_vars
+
+\* No crew sets out on work the sovereign stopped before one did
+NoSailAfterStop ==
+    [][\A t \in stopped : offer[t] = "started" => offer'[t] \in {"started", "ended"}]_vars
 
 \* No message is left without an outcome, and started work always comes back
 EveryMessageSettled ==

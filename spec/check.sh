@@ -16,7 +16,7 @@ fail=0
 for cfg in *.cfg; do
   mod="${cfg%.cfg}"
   printf '%-14s ' "$mod"
-  out="$($JAVA -XX:+UseParallelGC -Djava.io.tmpdir="$meta" -cp "$TLA2TOOLS" tlc2.TLC -workers auto -nowarning \
+  out="$($JAVA -XX:+UseParallelGC -Djava.io.tmpdir="$meta" -cp "$TLA2TOOLS" tlc2.TLC -workers auto -nowarning -lncheck final \
           -metadir "$meta/$mod" -config "$cfg" "$mod.tla" 2>&1 || true)"
   if grep -q "Model checking completed. No error has been found." <<<"$out"; then
     grep -oE '[0-9,]+ distinct states found' <<<"$out" | tail -1
