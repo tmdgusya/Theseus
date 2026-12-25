@@ -9,9 +9,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use theseus_canon::Bundle;
+use theseus_genesis::{Event, Line};
 use theseus_ledger::{EntryId, ExecutionId, PetitionId, Ref, TaskId};
 
 use crate::art::{ColorMode, Ink, Palette, Renderer};
+use crate::genesis::FirstGoal;
 use crate::model::{self, Node, WatchGroup, WorldRow};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
 use crate::why;
@@ -53,6 +55,8 @@ pub(crate) enum Prompt {
     Say,
     Answer(PetitionId),
     Correct(EntryId),
+    /// A new wording for a line of the first goal's card.
+    Change(Line),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +208,8 @@ pub struct Tui {
     /// What was typed for each prompt and set aside with Esc.
     pub(crate) drafts: BTreeMap<Prompt, String>,
     pub(crate) log: LogSel,
+    /// The first goal, once it was talked over while this TUI ran.
+    pub(crate) first_goal: Option<FirstGoal>,
 }
 
 impl Tui {
@@ -257,6 +263,7 @@ impl Tui {
             answered: Vec::new(),
             drafts: BTreeMap::new(),
             log: LogSel::default(),
+            first_goal: None,
         };
         tui.refresh();
         Ok(tui)
@@ -290,7 +297,7 @@ impl Tui {
 
     /// The opening screen: nothing has been said yet.
     pub(crate) fn at_home(&self) -> bool {
-        self.view == View::Chat && self.console.transcript.is_empty()
+        self.view == View::Chat && self.console.transcript.is_empty() && self.first_goal.is_none()
     }
 
     /// The box has the keys: something is typed, or it holds an answer or a correction. When
@@ -340,6 +347,7 @@ impl Tui {
     pub fn animating(&self) -> bool {
         self.motion
             && (self.at_home()
+                || self.first_goal.as_ref().is_some_and(FirstGoal::moves)
                 || self
                     .cast_off
                     .is_some_and(|at| at.elapsed() < CAST_OFF + FRAME)
@@ -435,6 +443,7 @@ impl Tui {
         if self.reader.health != health {
             self.dirty = true;
         }
+        self.watch_first_goal();
         for news in self.bridge.news() {
             self.hear(news);
             self.unread |= self.view != View::Chat;
@@ -612,6 +621,9 @@ impl Tui {
     }
 
     fn chat_key(&mut self, k: KeyEvent) {
+        if self.first_goal_key(k) {
+            return;
+        }
         if self.at_home() {
             let last = EXAMPLES.len() - 1;
             match k.code {
@@ -651,7 +663,7 @@ impl Tui {
     }
 
     /// Opens the box on `prompt`: with `prefill`, else with what was set aside for it.
-    fn ask(&mut self, prompt: Prompt, prefill: Option<&str>) {
+    pub(crate) fn ask(&mut self, prompt: Prompt, prefill: Option<&str>) {
         self.stash();
         let c = &mut self.console;
         c.prompt = prompt;
@@ -744,6 +756,9 @@ impl Tui {
             return;
         }
         let prompt = self.console.prompt;
+        if prompt == Prompt::Say && !text.starts_with('/') && self.first_goal_said(&text) {
+            return;
+        }
         let reply = match prompt {
             Prompt::Say => {
                 if self.at_home() && self.motion {
@@ -756,6 +771,10 @@ impl Tui {
             }
             Prompt::Answer(p) => self.bridge.answer_petition(p, &text),
             Prompt::Correct(e) => self.bridge.request_correction(e, &text),
+            Prompt::Change(line) => self.bridge.first_goal(Event::Edited {
+                line,
+                text: text.clone(),
+            }),
         };
         let sent = reply.is_ok();
         if prompt != Prompt::Say {
@@ -795,11 +814,12 @@ impl Tui {
                     self.log.cite = 0;
                 }
             }
+            Prompt::Change(_) => self.card_changed(),
             Prompt::Say => {}
         }
     }
 
-    fn hear(&mut self, reply: Reply) {
+    pub(crate) fn hear(&mut self, reply: Reply) {
         let t = &mut self.console.transcript;
         match reply {
             Ok(r) if r.is_empty() => {}

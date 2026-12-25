@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use theseus_crew::{DispatchOptions, Order, Setup};
 use theseus_dream::Order as DreamOrder;
+use theseus_genesis::{Event, Genesis, Stage, Store};
 use theseus_host::ledger::{Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId};
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_loop::Exit;
@@ -46,6 +47,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/dream now", "Let Theseus review its work now"),
     ("/dream off", "Stop dreaming"),
     ("/dream on", "Dream again"),
+    (
+        "/genesis",
+        "Go on with the first goal, if its start was interrupted",
+    ),
     ("/log seal", "Close the newest day of the logbook"),
 ];
 
@@ -84,6 +89,8 @@ pub struct Helm {
     /// The ship's keeper and where it is kept; `None`: no keeper is asked.
     keeper: Option<(Ship, Keeping)>,
     presence: Presence,
+    /// What was said on the way to the first goal; opened when first asked for.
+    genesis: Option<Store>,
 }
 
 /// What a voyage's thread takes with it. Each thread opens its own ledger and runtime.
@@ -102,6 +109,8 @@ struct Context {
 enum Said<'a> {
     Goal(&'a str),
     Dispatch,
+    /// `/genesis`: carry out the agreement on the first goal.
+    FirstGoal,
     /// `None`: the newest day in the logbook.
     Seal(Option<&'a str>),
     /// `/dream now|off|on`; `None`: `/dream`, where the keeper stands.
@@ -116,6 +125,7 @@ impl Said<'_> {
         };
         match command.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["dispatch"] => Said::Dispatch,
+            ["genesis"] => Said::FirstGoal,
             ["log", "seal"] => Said::Seal(None),
             ["log", "seal", date] => Said::Seal(Some(date)),
             ["dream"] => Said::Dream(None),
@@ -138,6 +148,8 @@ enum Voyage {
     Rerun(ExecutionId),
     /// `theseus dispatch`.
     Dispatch,
+    /// The agreement on the first goal: the World written, its first Task created and sailed.
+    FirstGoal,
 }
 
 /// The dispatcher of this process. One at a time: it owns the Tasks it dispatched, and two
@@ -187,6 +199,45 @@ impl Helm {
                 last: Instant::now(),
                 away: false,
             },
+            genesis: None,
+        }
+    }
+
+    /// Goes on with an agreement a crash interrupted: the World still to be written, or a first
+    /// Task nobody has worked yet.
+    pub fn take_up(self) -> Helm {
+        if self.ctx.first_goal_waits().unwrap_or(false) {
+            self.go(Voyage::FirstGoal);
+        }
+        self
+    }
+
+    fn store(&mut self) -> Result<&Store, String> {
+        if self.genesis.is_none() {
+            self.genesis = Some(Store::open(&self.ctx.setup.db).map_err(text)?);
+        }
+        Ok(self.genesis.as_ref().expect("just opened"))
+    }
+
+    /// A message that is neither a command nor an answer: the first goal of a World nobody has
+    /// written yet, or a goal for the crew.
+    fn goal(&mut self, goal: &str) -> Reply {
+        match self.genesis() {
+            Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
+            // a question is not a goal, and must not become one
+            None if theseus_genesis::Ship::is_blank(&self.ctx.world)
+                && goal.ends_with(['?', '？']) =>
+            {
+                Ok(
+                    "I take a goal, ask what I need to know, and send a crew to work on it. \
+                    Tell me one thing you want done, and we start there."
+                        .into(),
+                )
+            }
+            None if theseus_genesis::Ship::is_blank(&self.ctx.world) => {
+                self.first_goal(Event::Begun { goal: goal.into() })
+            }
+            _ => Ok(self.go(Voyage::Start(self.order(goal)))),
         }
     }
 
@@ -257,6 +308,7 @@ impl Helm {
             ),
             Voyage::Sail(task) => format!("{task} sails on"),
             Voyage::Rerun(id) => format!("{id} runs on"),
+            Voyage::FirstGoal => String::new(),
             Voyage::Dispatch => {
                 let mut flight = lock(&self.flight);
                 if *flight != Flight::Ashore {
@@ -357,6 +409,65 @@ impl Helm {
 }
 
 impl Context {
+    /// An agreement is not carried out yet, or its Task was never worked.
+    fn first_goal_waits(&self) -> Result<bool, String> {
+        let store = Store::open(&self.setup.db).map_err(text)?;
+        Ok(match store.load().map_err(text)? {
+            Some(g) if g.stage == Stage::Agreed => true,
+            Some(Genesis {
+                stage: Stage::Launched,
+                task: Some(task),
+                ..
+            }) => self.unworked(TaskId(task))?,
+            _ => false,
+        })
+    }
+
+    fn unworked(&self, task: TaskId) -> Result<bool, String> {
+        Ok(self.ledger()?.runs_of(task).map_err(text)?.is_empty())
+    }
+
+    /// Writes what was agreed and sails its Task, from wherever a crash left it. Holding the pen
+    /// throughout keeps a second process from sailing the Task too.
+    fn first_goal(&self) -> Reply {
+        let mut ship = theseus_genesis::Ship::new(&self.setup.db, &self.world, &self.orders.role)
+            .map_err(text)?;
+        let Some(_pen) = ship.pen().map_err(text)? else {
+            return Err("another Theseus is at work on the first goal".into());
+        };
+        let store = Store::open(&self.setup.db).map_err(text)?;
+        let again = |e: theseus_genesis::Error| {
+            format!("your World is not written yet: {e}; /genesis tries again")
+        };
+        let g = match store.load().map_err(text)? {
+            Some(g) if g.stage == Stage::Agreed => {
+                ship.mend(&g).map_err(again)?;
+                theseus_genesis::carry_out(&store, &mut ship, |_| Ok(())).map_err(again)?
+            }
+            Some(g) => g,
+            None => return Err("there is no first goal yet; say what you want done".into()),
+        };
+        let task = match (g.stage, g.task) {
+            (Stage::Launched, Some(task)) => TaskId(task),
+            // the TUI says so when it sees the World
+            (Stage::Yielded, _) => return Ok(String::new()),
+            _ => return Err("the first goal waits for you to agree to its card".into()),
+        };
+        if !self.unworked(task)? {
+            return Err(format!("{task} is under way already; the Deck shows it"));
+        }
+        let o = &self.orders;
+        let exit = block_on(theseus_crew::begin(
+            &self.setup,
+            &self.world,
+            task,
+            &o.role,
+            o.model.as_deref(),
+        ))?
+        .map_err(|e| format!("{task} did not set sail: {e}; /genesis tries again"))?;
+        ended(&self.ledger()?, task, &exit)
+    }
+
     fn ledger(&self) -> Result<Ledger, String> {
         Ledger::open(&self.setup.db).map_err(text)
     }
@@ -410,6 +521,7 @@ impl Voyage {
                     Err(format!("{id} diverged from its journal at call #{seq}"))
                 }
             },
+            Voyage::FirstGoal => ctx.first_goal(),
             Voyage::Dispatch => {
                 let options = DispatchOptions {
                     max: ctx.orders.max,
@@ -475,7 +587,8 @@ impl Bridge for Helm {
             self.heard();
         }
         match said {
-            Said::Goal(goal) => Ok(self.go(Voyage::Start(self.order(goal)))),
+            Said::Goal(goal) => self.goal(goal),
+            Said::FirstGoal => Ok(self.go(Voyage::FirstGoal)),
             Said::Dispatch => Ok(self.go(Voyage::Dispatch)),
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
@@ -486,6 +599,32 @@ impl Bridge for Helm {
 
     fn commands(&self) -> &'static [(&'static str, &'static str)] {
         COMMANDS
+    }
+
+    fn genesis(&mut self) -> Option<Genesis> {
+        let world = self.ctx.world.clone();
+        let store = self.store().ok()?;
+        let g = store.load().ok()??;
+        // The World written by hand while the card was talked over: theirs stands. After an
+        // agreement, whoever holds the pen sees to that.
+        let open = matches!(g.stage, Stage::Asking | Stage::Card);
+        if open && !theseus_genesis::Ship::is_blank(&world) {
+            return store.append(&Event::Yielded).ok();
+        }
+        Some(g)
+    }
+
+    fn first_goal(&mut self, event: Event) -> Reply {
+        self.heard();
+        // only the sovereign's own events come from the bridge
+        if matches!(event, Event::Launched { .. } | Event::Yielded) {
+            return Err("that is not for the bridge to say".into());
+        }
+        let g = self.store()?.append(&event).map_err(text)?;
+        if g.stage == Stage::Agreed {
+            self.go(Voyage::FirstGoal);
+        }
+        Ok(String::new())
     }
 
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
@@ -672,6 +811,115 @@ mod tests {
         assert_eq!(decision.signer, CAPTAIN);
         assert_eq!(decision.cites, [Ref::Petition(PetitionId(1))]);
         assert!(helm.answer_petition(PetitionId(1), "again").is_err());
+    }
+
+    /// Starts from the World a first run lays down.
+    fn blank() -> tempfile::TempDir {
+        let dir = world(&[]);
+        let d = dir.path();
+        std::fs::remove_dir_all(d.join("world/goals")).unwrap();
+        write(d, "world/world.md", theseus_genesis::STARTER);
+        git(d, &["add", "world"]);
+        git(d, &["commit", "--quiet", "-m", "blank"]);
+        dir
+    }
+
+    fn talk_over(helm: &mut Helm) {
+        use theseus_genesis::Line;
+        assert_eq!(helm.submit("Build a booking app").unwrap(), "");
+        for (question, text) in [
+            (Line::Who, Some("small salons")),
+            (Line::Why, Some("No phone calls during a haircut")),
+            (Line::Rule, None),
+        ] {
+            let text = text.map(str::to_owned);
+            helm.first_goal(Event::Answered { question, text }).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_first_goal_is_talked_over_agreed_to_and_sailed_once() {
+        let dir = blank();
+        let d = dir.path();
+        let model = turns(
+            d,
+            "crew.json",
+            json!([{ "run": ["const w = await canon.why('goals/first-goal.md');\nreport({ status: 'done', summary: 'built' });"] }]),
+        );
+        let mut helm = helm(d, Some(model.clone()), Autonomy::L1);
+        assert!(helm.submit("What can you do?").unwrap().contains("Tell me"));
+        assert!(helm.genesis().is_none());
+        talk_over(&mut helm);
+        // nothing is written and nothing sails before the agreement, whatever else is said
+        assert!(helm.submit("Do it now").is_err());
+        assert!(helm.submit("/genesis").is_ok());
+        assert!(
+            news(&mut helm)
+                .unwrap_err()
+                .contains("waits for you to agree")
+        );
+        assert!(helm.first_goal(Event::Launched { task: 1 }).is_err());
+        assert!(helm.first_goal(Event::Agreed { card: 2 }).is_err());
+        let page = || std::fs::read_to_string(d.join("world/world.md")).unwrap();
+        assert_eq!(page(), theseus_genesis::STARTER);
+        assert!(ledger(d).tasks(TaskStatus::Active).unwrap().is_empty());
+
+        helm.first_goal(Event::Agreed { card: 1 }).unwrap();
+        let home = news(&mut helm).unwrap();
+        assert!(home.contains("reported done — built"), "{home}");
+        assert_eq!(helm.genesis().unwrap().stage, Stage::Launched);
+        assert!(page().contains("vision: \"No phone calls during a haircut\""));
+        let task = ledger(d).task(TaskId(1)).unwrap();
+        assert_eq!(task.serves, theseus_genesis::FIRST_GOAL);
+        assert_eq!(task.status, TaskStatus::Done);
+        // it is over: it does not sail again, and the next message is a goal like any other
+        assert!(!helm.ctx.first_goal_waits().unwrap());
+        helm.submit("/genesis").unwrap();
+        assert!(news(&mut helm).is_err());
+        assert!(
+            helm.submit("Add a calendar")
+                .unwrap()
+                .contains("a new Task")
+        );
+        news(&mut helm).unwrap();
+    }
+
+    #[test]
+    fn the_next_start_takes_up_an_agreement_that_was_interrupted() {
+        let dir = blank();
+        let d = dir.path();
+        // no such model: the World is written and the Task created, but it does not set sail
+        let mut first = helm(d, Some("mock:missing.json".into()), Autonomy::L1);
+        talk_over(&mut first);
+        first.first_goal(Event::Agreed { card: 1 }).unwrap();
+        let stopped = news(&mut first).unwrap_err();
+        assert!(stopped.contains("/genesis tries again"), "{stopped}");
+        assert_eq!(first.genesis().unwrap().stage, Stage::Launched);
+
+        let model = turns(
+            d,
+            "crew.json",
+            json!([{ "run": ["report({ status: 'done', summary: 'built' });"] }]),
+        );
+        let mut second = helm(d, Some(model), Autonomy::L1).take_up();
+        assert!(news(&mut second).unwrap().contains("reported done — built"));
+        assert_eq!(ledger(d).tasks(TaskStatus::Done).unwrap().len(), 1);
+        assert!(ledger(d).tasks(TaskStatus::Active).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_page_written_by_hand_ends_the_questions() {
+        let dir = blank();
+        let d = dir.path();
+        let mut helm = helm(d, None, Autonomy::L1);
+        talk_over(&mut helm);
+        write(
+            d,
+            "world/world.md",
+            &theseus_genesis::STARTER.replace("My ship", "Mine"),
+        );
+        assert_eq!(helm.genesis().unwrap().stage, Stage::Yielded);
+        assert!(helm.first_goal(Event::Agreed { card: 1 }).is_err());
     }
 
     #[test]

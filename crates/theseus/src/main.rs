@@ -681,7 +681,8 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     autonomy: args.autonomy,
                 },
             )
-            .keep(ship, keeping);
+            .keep(ship, keeping)
+            .take_up();
             let aboard = helm.aboard();
             let mut opts = TuiOptions::new(&cli.db, &cli.world, Box::new(helm));
             opts.palette = args.palette.unwrap_or(opts.palette);

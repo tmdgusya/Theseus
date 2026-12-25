@@ -37,7 +37,7 @@ use theseus_loop::{Exit, LoopEvent};
 pub use dispatch::{DispatchOptions, Tally, dispatch};
 pub use model::{Resolved, canonical_spec, resolve};
 pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL};
-pub use sail::{Order, model_alias, rollup, sail, settle, start};
+pub use sail::{Order, begin, model_alias, rollup, sail, settle, start};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure(pub String);

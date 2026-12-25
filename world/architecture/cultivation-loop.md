@@ -18,7 +18,10 @@ theseus:
 
 ## Status (build)
 
-As of commit `2d68708` (2026-12-19), Genesis and the seven-step loop are not built. There is no Captain state machine. What exists:
+As of commit `2d68708` (2026-12-19), the seven-step loop is not built. There is no Captain state machine. What exists:
+
+- A first Genesis is built (2026-12-25, `theseus-genesis`, [`spec/Genesis.tla`](../../spec/Genesis.tla)). While `world.md` is still the starter page, the first message in the TUI becomes the first goal. Theseus asks three fixed questions (who it is for, what gets better, which of two values wins), each of which can be skipped, and lays the answers on one card. Nothing is written before the user agrees to that card. Then `world.md`, `philosophy/what-wins.md` and `goals/first-goal.md` are written through the Canon, one commit per change, and the first Task sails. A skipped "why" leaves the World a draft. A `world.md` edited by hand meanwhile stands, and Genesis steps back.
+- It differs from the table below: steps 1, 3, 5 and 6 are folded into one short talk. Step 2 (worldview), step 4 (Minotaur), the counterarguments, and questions fitted to the goal by a model are not built.
 
 - Step 4 Dispatch is `theseus dispatch` and `/dispatch` in the TUI. The user starts it. Its autonomy levels match this page. L0 asks before every dispatch. L1 dispatches Tasks inside a Voyage and asks for the rest. L2 dispatches a Task outside any Voyage and proposes a Voyage for it. The level is the `--autonomy` option, not a stored setting.
 - Step 6 Inscribe exists as a library function in `theseus-canon` (`Canon.tla`'s propose, approve, inscribe and verify), but no command calls it.

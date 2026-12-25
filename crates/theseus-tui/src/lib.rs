@@ -24,6 +24,8 @@
 
 mod app;
 pub mod art;
+mod genesis;
+mod globe;
 mod model;
 mod reader;
 mod ui;
@@ -37,6 +39,7 @@ use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
 };
 use ratatui::crossterm::execute;
+use theseus_genesis::{Event as GenesisEvent, Genesis};
 use theseus_ledger::{EntryId, PetitionId};
 
 pub use app::{Tui, View};
@@ -69,6 +72,15 @@ pub trait Bridge {
     /// before writing anything shows only here.
     fn news(&mut self) -> Vec<Reply> {
         Vec::new()
+    }
+    /// Where the first goal stands (`spec/Genesis.tla`); `None` before one was stated. Asked at
+    /// every poll.
+    fn genesis(&mut self) -> Option<Genesis> {
+        None
+    }
+    /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
+    fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
+        Err("this bridge takes no first goal".into())
     }
     /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.

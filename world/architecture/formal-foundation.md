@@ -28,6 +28,8 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checks 12 models: the 8 spe
 - CI runs `spec/check.sh` and all four trace checks on every push.
 - `Thread.tla`, `Petition.tla` and `Ledger.tla` are still planned. The Logician role exists, but no World has used it to attach `verified: process:tlc` yet.
 
+- Added on 2026-12-25: `Genesis.tla`, the 13th model. A model-based test ties it to `theseus-genesis`.
+
 ## 1. Spec catalog
 
 | Module | What it formalizes | Charter | Status |
@@ -39,6 +41,7 @@ As of commit `2d68708` (2026-12-19), `spec/check.sh` checks 12 models: the 8 spe
 | `Dreaming.tla` | Dreaming: conditions for sleep, user and Crew come first, budget, report, no plank replacement during a voyage | Articles 1·5·6·8 | ✅ TLC passed (1,078 states, 6 mutations caught) |
 | `SelfImprove.tla` | Self-improvement: rigging, hull, keel, gates, hull mode, regression rollback | Articles 1·3·4·7·8 | ✅ TLC passed (104,120 states, 5 mutations caught) |
 | `Canon.tla` | Proposal → approval → Inscribe → verification | Articles 1·3·4 | ✅ TLC passed (113,940 states) |
+| `Genesis.tla` | Creating the World: questions, one card, the agreement, then the writing; hand edits and crashes | Articles 1·5·6 | ✅ TLC passed (3,509 states, 11 mutations caught) |
 | `Thread.tla` | Goal graph: no orphans; when a parent is deprecated, children are propagated to review | Article 2 | Planned |
 | `Dispatch.tla` | Swarm: DAG dependencies, concurrency limits, autonomy gates, provider fallback, retries, a crash mid-swarm | Articles 1·5 | ✅ TLC passed (84,742 states, 9 mutations caught) |
 | `Petition.tla` | Pause and resume while awaiting approval, crash recovery, no lost responses | Article 1 | Planned |

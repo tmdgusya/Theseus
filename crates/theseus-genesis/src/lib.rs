@@ -1,0 +1,71 @@
+//! Genesis: how a World gets its first Vision, Principle and Goal (`spec/Genesis.tla`).
+//!
+//! The sovereign states a goal, answers or skips a few questions, and agrees to one card. Only
+//! then is the World written, and the first Task created.
+//!
+//! - [`machine`]: the state machine, pure. [`Genesis::apply`] takes one [`Event`] or refuses it;
+//!   [`next`] says what an agreement still wants done, from what is already there.
+//! - [`Store`]: the events, append-only, in the ledger file.
+//! - [`Ship`]: the World on disk and the ledger's Tasks, as [`carry_out`] writes them.
+
+pub mod machine;
+mod ship;
+mod store;
+
+pub use machine::{Answer, Event, Found, Genesis, Line, Plank, Refusal, Stage, Step, World, next};
+pub use ship::{FIRST_GOAL, Pen, STARTER, Ship};
+pub use store::Store;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+    #[error(transparent)]
+    Canon(#[from] theseus_canon::Error),
+    #[error(transparent)]
+    Ledger(#[from] theseus_ledger::Error),
+    #[error(transparent)]
+    Sql(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Other(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Carries out an agreement from wherever it stands: Genesis.tla's `Write`, `Vouch`,
+/// `CreateTask`, `Launch` and `Yield`, one at a time, until Genesis is over. The caller holds the
+/// pen ([`Ship::pen`]). Stopping between any two steps loses nothing: the next call looks at
+/// what is there and goes on. `before` sees each step first and may stop the work, as a crash
+/// would.
+pub fn carry_out(
+    store: &Store,
+    world: &mut impl World,
+    mut before: impl FnMut(Step) -> Result<()>,
+) -> Result<Genesis> {
+    loop {
+        let g = store
+            .load()?
+            .ok_or_else(|| Error::Other("there is no first goal to carry out".into()))?;
+        let Some(step) = next(&g, world)? else {
+            return Ok(g);
+        };
+        before(step)?;
+        match step {
+            Step::Write(p) => world.write(&g, p)?,
+            Step::Vouch(p) => world.vouch(p)?,
+            Step::CreateTask => {
+                world.create_task(&g)?;
+            }
+            Step::Launch(task) => {
+                store.append(&Event::Launched { task })?;
+            }
+            Step::Yield => {
+                store.append(&Event::Yielded)?;
+            }
+        }
+    }
+}

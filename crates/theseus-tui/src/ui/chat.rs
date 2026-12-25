@@ -64,9 +64,18 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
 }
 
 /// One row of the conversation: what hangs on the thread, and what was said.
-struct Said {
-    knot: Span<'static>,
-    line: Line<'static>,
+pub(super) struct Said {
+    pub knot: Span<'static>,
+    pub line: Line<'static>,
+}
+
+impl Said {
+    pub fn new(knot: Span<'static>, line: impl Into<Line<'static>>) -> Said {
+        Said {
+            knot,
+            line: line.into(),
+        }
+    }
 }
 
 impl Tui {
@@ -120,7 +129,11 @@ impl Tui {
             ])
         } else {
             Line::from(span(
-                "Say what you want done, and I send a crew to do it.",
+                if self.is_blank() {
+                    "Tell me your first goal. I ask a few short questions, then start."
+                } else {
+                    "Say what you want done, and I send a crew to do it."
+                },
                 s.dim,
             ))
         };
@@ -220,7 +233,19 @@ impl Tui {
         } else {
             self.cast_off = None;
         }
-        let rows = self.said(usize::from(col.width.saturating_sub(4)), s);
+        let mut rows = self.said(usize::from(col.width.saturating_sub(4)), s);
+        let open = self.first_goal_rows(usize::from(col.width.saturating_sub(4)), s);
+        let sky = if gone < 1.0 {
+            0
+        } else {
+            self.globe(buf, body, open.len(), s)
+        };
+        rows.extend(open);
+        let body = Rect {
+            y: body.y + sky,
+            height: body.height - sky,
+            ..body
+        };
         let height = usize::from(top - body.y);
         let last = rows.len().saturating_sub(height);
         let at = self.chat.top.unwrap_or(last).min(last);
@@ -229,6 +254,11 @@ impl Tui {
         self.chat.height = height;
         let shown = rows.len().min(height);
         let first = top - shown as u16;
+        if sky > 0 {
+            for y in body.y..first {
+                buf.set_span(col.x, y, &span("│", s.dim), 1);
+            }
+        }
         for (i, said) in rows.iter().skip(at).take(shown).enumerate() {
             let y = first + i as u16;
             buf.set_string(col.x, y, " ".repeat(usize::from(col.width)), s.base);
@@ -291,7 +321,11 @@ impl Tui {
             line: Line::default(),
         };
         let mut out = Vec::new();
-        for (who, text) in &self.console.transcript {
+        let since = self.first_goal.as_ref().map(|f| f.since);
+        for (i, (who, text)) in self.console.transcript.iter().enumerate() {
+            if since == Some(i) {
+                out.extend(self.first_goal_told(w, s));
+            }
             let (knot, style) = match who {
                 Speaker::You => (span("●", s.base), s.bold),
                 Speaker::Theseus => (span("│", s.dim), s.base),
@@ -305,6 +339,9 @@ impl Tui {
             }
             out.push(bare());
         }
+        if since == Some(self.console.transcript.len()) {
+            out.extend(self.first_goal_told(w, s));
+        }
         out
     }
 
@@ -316,6 +353,7 @@ impl Tui {
         let (title, frame) = match c.prompt {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
             Prompt::Answer(p) => (format!(" ⚑ Your answer to {p} "), s.red),
+            Prompt::Change(line) => (format!(" {} ", crate::genesis::label(line)), s.bold),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log
@@ -353,8 +391,12 @@ impl Tui {
         if c.input.is_empty() {
             let mut hint = match c.prompt {
                 Prompt::Say if self.at_home() => "Type here".to_owned(),
+                Prompt::Say if self.first_goal_hint().is_some() => {
+                    self.first_goal_hint().unwrap_or_default().to_owned()
+                }
                 Prompt::Say => "Type a message, or / for commands".to_owned(),
                 Prompt::Answer(_) => "Type your answer".to_owned(),
+                Prompt::Change(_) => "Type the new wording".to_owned(),
                 Prompt::Correct(_) => "What should it say?".to_owned(),
             };
             let aside = self.drafts.keys().filter(|p| **p != Prompt::Say).count();
