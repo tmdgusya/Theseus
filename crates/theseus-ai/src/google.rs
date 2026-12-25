@@ -19,6 +19,7 @@ use crate::api::Options;
 use crate::auth::{Access, Credential};
 use crate::error::AiError;
 use crate::event::{Assembler, BlockKind, Finish};
+use crate::headers;
 use crate::http::{HttpCall, SseEvent, Wire};
 use crate::model::{Model, SessionFormat, ThinkingFormat, ThinkingLevel};
 use crate::project::{
@@ -76,14 +77,7 @@ impl Adapter for GoogleVertex {
 
 /// A POST with the key where every Google api takes it.
 fn google_call(r: &Request<'_>, path: &str, body: &Value) -> Result<HttpCall, AiError> {
-    let compat = &r.model.compat;
-    let session = r.options.session.as_deref().filter(|_| {
-        compat.session_headers && compat.session_format == Some(SessionFormat::OpenCode)
-    });
-    let headers: Vec<(&'static str, &str)> = session
-        .map(|session| ("x-opencode-session", session))
-        .into_iter()
-        .collect();
+    let headers = headers::session(r.model, r.options, SessionFormat::OpenCode);
     HttpCall::new(
         r.access,
         path,
