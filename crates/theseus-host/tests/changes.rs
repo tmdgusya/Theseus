@@ -180,6 +180,51 @@ fn the_files_that_changed_while_a_command_ran_are_named_and_not_claimed() {
 }
 
 #[test]
+fn a_file_that_a_command_deleted_is_named_as_gone() {
+    let w = Shared::new();
+    w.put("old.md", "old\n");
+    w.put("stay.md", "stay\n");
+    w.put(".gitignore", "*.log\n");
+    w.put("noise.log", "x\n");
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let (task, run) = w.work(None);
+    w.script(
+        run,
+        "await sh('rm old.md noise.log; echo x > brief.txt; rm brief.txt; echo stay.md >> .gitignore');",
+    );
+    let c = w.changes(task);
+    assert_eq!(c.meanwhile.gone, ["old.md"]);
+    // left out by git from now on is not gone
+    assert_eq!(c.meanwhile.files, [".gitignore"]);
+    assert!(!c.is_empty() && c.unmissed == 0);
+
+    // how the last command left it counts
+    w.script(run, "await sh('echo again > old.md');");
+    let c = w.changes(task);
+    assert!(c.meanwhile.gone.is_empty(), "{c:?}");
+    assert_eq!(c.meanwhile.files, [".gitignore", "old.md"]);
+    // another crew's work knows nothing of it
+    assert!(w.changes(w.work(None).0).is_empty());
+}
+
+#[test]
+fn a_look_from_before_deletions_were_noticed_does_not_say_there_were_none() {
+    let w = Shared::new();
+    let (task, run) = w.work(None);
+    w.script(run, "await sh('true');");
+    assert_eq!(w.changes(task).unmissed, 0);
+    let conn = rusqlite::Connection::open(w.db()).unwrap();
+    conn.execute_batch("DROP TRIGGER command_looks_stay; UPDATE command_looks SET gone = NULL;")
+        .unwrap();
+    assert_eq!(w.changes(task).unmissed, 1);
+    // a reader of a ledger that has no such column yet
+    conn.execute_batch("ALTER TABLE command_looks DROP COLUMN gone")
+        .unwrap();
+    let c = theseus_host::ledger::changes_of(&conn, task).unwrap();
+    assert_eq!(c.unmissed, 1);
+}
+
+#[test]
 fn a_part_of_the_work_counts_as_the_work() {
     let w = Shared::new();
     let (whole, _) = w.work(None);

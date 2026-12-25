@@ -52,20 +52,25 @@ mod questions;
 mod reader;
 mod record;
 mod roster;
+mod rules;
 mod screen;
 mod sea;
+mod session;
 mod sheet;
 mod signals;
 mod stage;
+mod steps;
 mod story;
 mod svg;
 mod table;
 mod talk;
 mod ui;
 mod voice;
+mod waits;
 pub mod when;
 mod why;
 mod woke;
+mod worlds;
 
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal};
@@ -80,7 +85,7 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use theseus_genesis::{Event as GenesisEvent, Genesis};
-use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, TaskId};
+use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, RulePick, Seen, TaskId};
 
 use engine::Engine;
 use keys::{Keys, Listener};
@@ -97,6 +102,7 @@ pub use entry::is_command;
 pub use fonts::Fonts;
 pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 pub use svg::child as draw_svg;
+pub use ui::md::flat;
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
@@ -201,9 +207,18 @@ pub trait Bridge {
     fn decide_proposal(&mut self, _proposal: ProposalId, _answer: &str) -> Reply {
         Err("nothing decides proposals here".into())
     }
+    /// The sovereign picked, on one card, what is to become of pages that say a rule they did not
+    /// decide (Canon.tla `HeldTo`). What comes of it is news.
+    fn settle_rules(&mut self, _picks: &[(Seen, RulePick)]) -> Reply {
+        Err("no rule is kept here".into())
+    }
     /// The sovereign talks a proposed change over with Theseus. It stays open.
     fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
         Err("nothing can be talked over here".into())
+    }
+    /// The sovereign talks about a piece of work. Theseus answers; the crew is not told.
+    fn discuss_work(&mut self, _work: TaskId, _text: &str) -> Reply {
+        Err("nothing answers here".into())
     }
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
     /// engine appends a correction that points back at `entry`. It is never signed by the Captain

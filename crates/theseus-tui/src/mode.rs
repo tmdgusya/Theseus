@@ -64,9 +64,9 @@ pub(crate) fn style(palette: Palette, colors: ColorMode, mode: Mode) -> Style {
 /// What the box says beside the name.
 pub(crate) fn word(mode: Mode) -> &'static str {
     match mode {
-        Mode::Ask => "asks first",
-        Mode::Pilot => "asks outside your goals",
-        Mode::Auto => "sends work out by itself",
+        Mode::Ask => "you start every piece",
+        Mode::Pilot => "you start work, its parts follow",
+        Mode::Auto => "as pilot, /dispatch never asks",
         Mode::Yolo => "starts work by itself",
     }
 }

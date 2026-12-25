@@ -511,6 +511,17 @@ fn cells((w, h): (u32, u32), grows: bool, font: (u16, u16), max: (u16, u16)) -> 
     (fit(w, fw, max.0), fit(h, fh, max.1))
 }
 
+/// The SVG at `path`, drawn as `img`, without what is left of its last cells: that is no part of
+/// the drawing, nor to be seen through.
+fn drawing(img: DynamicImage, path: &Path) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    let (dw, dh) = svg::size(path).map_or((w, h), |(size, _)| size);
+    let (dw, dh) = (f64::from(dw.max(1)), f64::from(dh.max(1)));
+    let k = (f64::from(w) / dw).min(f64::from(h) / dh);
+    let side = |n: f64, all: u32| ((n * k) as u32).clamp(1, all);
+    img.crop_imm(0, 0, side(dw, w), side(dh, h))
+}
+
 fn make(order: &Order) -> Result<Made, String> {
     let (source, (cols, rows), _) = &order.key;
     let font = order.picker.as_ref().map(Picker::font_size);
@@ -520,7 +531,9 @@ fn make(order: &Order) -> Result<Made, String> {
         u32::from(*rows) * u32::from(font.1),
     );
     let img: DynamicImage = match (order.kind, source) {
-        (Kind::Svg, Source::File(print)) => svg::draw(&print.path, (w, h))?.into(),
+        (Kind::Svg, Source::File(print)) => {
+            drawing(svg::draw(&print.path, (w, h))?.into(), &print.path)
+        }
         (Kind::Svg, Source::Sent(..)) => return Err("it cannot be drawn".into()),
         (Kind::Pixels(turn), source) => {
             let img = DynamicImage::from_decoder(decoder(source)?);
@@ -717,6 +730,21 @@ mod tests {
         assert!(!boxes(art::AEGEAN));
         // nothing to see through: a dark picture stays as it is
         assert!(on(lines(0, 255), art::AEGEAN));
+    }
+
+    #[test]
+    fn a_drawing_with_no_hole_in_it_gets_no_dark_edge() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.svg");
+        // four rows of cells and a bit
+        let text = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 84"><rect width="100" height="84" fill="#fff"/></svg>"##;
+        std::fs::write(&path, text).unwrap();
+        let img = RgbaImage::from_fn(100, 100, |_, y| {
+            Rgba([255, 255, 255, 255 * u8::from(y < 84)])
+        });
+        let img = DynamicImage::from(img);
+        assert_eq!(ground(&img, art::ARIADNE), art::ARIADNE.ink);
+        assert_eq!(ground(&drawing(img, &path), art::ARIADNE), art::ARIADNE.bg);
     }
 
     #[test]

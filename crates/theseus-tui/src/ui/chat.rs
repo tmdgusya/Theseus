@@ -3,6 +3,7 @@
 //! the opening screen it comes from the ship. The thread is red there, where the first message
 //! is what to do next, and dim once the talk is under way.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU16;
@@ -28,6 +29,8 @@ use crate::pictures::Shown;
 use crate::sea::Standing;
 use crate::talk::{Offer, Reply, What};
 
+/// The parts a card gives a row each.
+const LISTED: usize = 5;
 /// Widest the conversation gets: longer lines are hard to read.
 const COLUMN: u16 = 88;
 /// Most rows of a long message the box shows at once.
@@ -171,7 +174,12 @@ impl Said {
         }
     }
 
-    fn line(&self) -> Line<'static> {
+    /// It begins what the sovereign said.
+    fn is_theirs(&self) -> bool {
+        self.knot.content == "●"
+    }
+
+    pub(super) fn line(&self) -> Line<'static> {
         match &self.line {
             Words::Line(line) => line.clone(),
             Words::Of(rows, i, style) => Line::from(span(rows[*i].clone(), *style)),
@@ -183,7 +191,7 @@ impl Said {
         }
     }
 
-    fn links(&self) -> &[Link] {
+    pub(super) fn links(&self) -> &[Link] {
         match &self.line {
             Words::Md(rows, i) => match &rows[*i] {
                 md::Row::Text(_, links) => links,
@@ -280,7 +288,7 @@ impl Wrapped {
     }
 
     /// Lets go of what the last frame did not show.
-    fn sweep(&mut self) {
+    pub(super) fn sweep(&mut self) {
         self.0.retain(|_, kept| {
             kept.retain_mut(|k| std::mem::take(&mut k.used));
             !kept.is_empty()
@@ -295,7 +303,7 @@ fn name_columns(list: &[(&str, &str)]) -> usize {
 
 /// Lets the terminal open what the `cols` cells from `(x, y)` lead to. Each cell carries the
 /// whole address, because only the cells that change are sent.
-fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
+pub(super) fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
     let mut at = x;
     while at < (x + cols).min(buf.area.right()) {
         let Some(cell) = buf.cell_mut((at, y)) else {
@@ -309,6 +317,18 @@ fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str) {
         }
         at += w;
     }
+}
+
+/// What starting the work of a crew that only plans starts too (Parts.tla `Says`).
+pub(super) const PLANS: &str = "it plans the work, and starts what it plans";
+
+/// A brief, a line each: the sovereign's words, and apart from them what Theseus added.
+pub(super) fn agreed_lines(brief: &Brief) -> impl Iterator<Item = String> + '_ {
+    let said = brief.said.iter().map(|q| match q.pasted {
+        true => format!("you said (pasted): “{}”", q.words),
+        false => format!("you said: “{}”", q.words),
+    });
+    said.chain(brief.added.iter().map(|line| format!("I add: {line}")))
 }
 
 /// A bare stretch of thread.
@@ -646,7 +666,18 @@ impl Tui {
         let kept = self.chat.kept.take().filter(|_| self.only_glides());
         let (mut rows, open) = match kept {
             Some(rows) => (rows, Vec::new()),
-            None => (self.said(w, s), self.first_goal_rows(w, s)),
+            None => {
+                let rows = self.said(w, s);
+                // what was said last and the card under it, if there is room for both
+                let newest = rows.iter().rposition(|r| r.is_theirs()).unwrap_or(0);
+                let was = self.unfold_card();
+                let mut open = self.first_goal_rows(w, s);
+                let room = usize::from(top - body.y);
+                if self.fold_card(was, rows.len() - newest + open.len() <= room) {
+                    open = self.first_goal_rows(w, s);
+                }
+                (rows, open)
+            }
         };
         let sky = if gone < 1.0 {
             0
@@ -764,10 +795,15 @@ impl Tui {
 
     /// Draws the pictures among `rows`, the first of which is at `(x, y)`: of each, the part
     /// that is in sight.
-    fn draw_pictures(&self, buf: &mut Buffer, rows: &[Said], (x, y): (u16, u16)) {
+    pub(super) fn draw_pictures<R: Borrow<Said>>(
+        &self,
+        buf: &mut Buffer,
+        rows: &[R],
+        (x, y): (u16, u16),
+    ) {
         let mut i = 0;
         while i < rows.len() {
-            let Some((picture, skip, from)) = &rows[i].picture else {
+            let Some((picture, skip, from)) = &rows[i].borrow().picture else {
                 i += 1;
                 continue;
             };
@@ -831,15 +867,17 @@ impl Tui {
     /// on a bare stretch of thread, which joins it to the box.
     fn said(&self, w: usize, s: Sty) -> Vec<Said> {
         let mut out = Vec::new();
-        let mut goal = self.first_goal.as_ref().map(|f| (f.since, f.after));
+        let told_goal = self.first_goal.as_ref().map_or(&[][..], |f| &f.told);
+        let mut pieces = told_goal.iter().peekable();
         let asides = &self.console.asides;
         let mut told = 0;
         let mut aside = |out: &mut Vec<Said>, before: i64| {
             loop {
                 // the first goal, where it was talked over
-                if goal.is_some_and(|(since, after)| since == told && after < before) {
-                    goal = None;
-                    out.extend(self.first_goal_told(w, s));
+                while let Some((piece, ..)) = pieces.next_if(|(_, since, after)| {
+                    *after < before && (*since <= told || asides.len() <= told)
+                }) {
+                    out.extend(self.first_goal_told(*piece, w, s));
                 }
                 let Some(a) = asides.get(told).filter(|a| a.after < before) else {
                     break;
@@ -865,8 +903,8 @@ impl Tui {
         let newest = self.snap.talk.newest().map(|(id, ..)| id);
         let back = self.snap.talk.brought_back();
         if self.is_blank() && self.project.is_some() && self.talks() {
-            let kept = "I keep this talk in .theseus/, which git does not see. Nothing else here \
-                changes until you agree to a goal.";
+            let kept = "I keep this talk on this computer, in the folder .theseus/, which git skips. \
+                Nothing else here changes until you agree to a goal.";
             self.block(&mut out, span("│", s.dim), kept, s.dim, w, s);
             out.push(bare(s));
         }
@@ -890,6 +928,7 @@ impl Tui {
                     if let Some((of, words)) = about {
                         let what = match of {
                             Ref::Proposal(_) => "change",
+                            Ref::Task(_) => "work",
                             _ => "question",
                         };
                         let text = format!("about the {what}: {}", md::flat(words));
@@ -1042,17 +1081,7 @@ impl Tui {
                     }
                     if let Some(changed) = self.changed.of(*task) {
                         out.push(bare(s));
-                        for (name, note) in &changed.files {
-                            let room = w.saturating_sub(width(note) + 2);
-                            let name = fit(name, room.max(8));
-                            let spans = vec![span(name, s.base), span(format!("  {note}"), s.dim)];
-                            out.push(Said::new(span("│", s.dim), spans));
-                        }
-                        for text in &changed.more {
-                            for row in wrap(text, w) {
-                                out.push(Said::new(span("│", s.dim), span(row, s.dim)));
-                            }
-                        }
+                        super::session::changed_brief(&mut out, changed, w, s);
                     }
                     let again = if *stopped {
                         "Start it again"
@@ -1088,6 +1117,7 @@ impl Tui {
         if let Some(p) = self.change_shown() {
             self.change_card(&mut out, p, w, s);
         }
+        self.rule_cards(&mut out, w, s);
         for t in self.left_elsewhere() {
             if let Some(task) = self.snap.task(t) {
                 self.block(&mut out, span("◆", s.dim), &task.title, s.bold, w, s);
@@ -1109,6 +1139,14 @@ impl Tui {
 
     /// A Task Theseus offered: what it is, what it serves, and where it stands.
     fn offer(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
+        if o.status == TaskStatus::Replaced {
+            self.block(out, span("◇", s.dim), &o.title, s.dim, w, s);
+            let line = match &o.replaced {
+                Some((_, true)) | None => "replaced by the card below".to_owned(),
+                Some((title, false)) => format!("replaced by “{title}”, in a later talk"),
+            };
+            return self.block(out, span("│", s.dim), &line, s.dim, w, s);
+        }
         let knot = match o.status {
             TaskStatus::Proposed if o.follows.is_none() => span("◇", s.red),
             TaskStatus::Proposed => span("◇", s.dim),
@@ -1116,11 +1154,8 @@ impl Tui {
             _ => span("◆", s.dim),
         };
         self.block(out, knot, &o.title, s.bold, w, s);
-        let goal = self
-            .bundle
-            .read(&o.serves)
-            .map_or(o.serves.as_str(), why::title);
-        let mut about = format!("{} · serves {goal}", o.task);
+        let goal = self.called_at(&o.serves, o.told_at.as_deref());
+        let mut about = format!("serves {goal}");
         if let Some(role) = &o.role {
             about.push_str(&format!(" · for the {role}"));
         }
@@ -1145,8 +1180,7 @@ impl Tui {
             }
             TaskStatus::Proposed => {
                 if self.promises(o.task) {
-                    let line = "it plans the work, and starts what it plans";
-                    self.block(out, span("│", s.dim), line, s.base, w, s);
+                    self.block(out, span("│", s.dim), PLANS, s.base, w, s);
                 }
                 let mut choices = vec![(Choice::Start(o.task), "Start it")];
                 if !o.put_off {
@@ -1214,14 +1248,8 @@ impl Tui {
 
     /// What its crew is told besides the title: the sovereign's words, and apart from them what
     /// Theseus added (Briefing.tla `AgreedIsTold`).
-    fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
-        let said = brief.said.iter();
-        let said = said.map(|q| match q.pasted {
-            true => format!("you said (pasted): “{}”", q.words),
-            false => format!("you said: “{}”", q.words),
-        });
-        let added = brief.added.iter().map(|line| format!("I add: {line}"));
-        for line in said.chain(added) {
+    pub(super) fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
+        for line in agreed_lines(brief) {
             self.block(out, span("│", s.dim), &line, s.base, w, s);
         }
     }
@@ -1238,14 +1266,23 @@ impl Tui {
             n => format!("“{}” was split up, and {n} parts wait for you", task.title),
         };
         self.block(out, span("◇", s.red), &head, s.bold, w, s);
-        for part in parts {
-            let mut line = format!("• {}", part.title);
+        let mut names = parts.iter().map(|part| {
+            let mut line = part.title.clone();
             let goal = self.snap.task(part.task).map(|t| t.serves.as_str());
             if let Some(goal) = goal.filter(|g| *g != task.serves) {
                 let goal = self.bundle.read(goal).map_or(goal, why::title);
                 line.push_str(&format!(" · for another goal: {goal}"));
             }
-            self.block(out, span("│", s.dim), &line, s.base, w, s);
+            line
+        });
+        for name in names.by_ref().take(LISTED) {
+            self.block(out, span("│", s.dim), &format!("• {name}"), s.base, w, s);
+        }
+        // its button starts them too, so they are named as well, on fewer rows
+        let more: Vec<String> = names.collect();
+        if !more.is_empty() {
+            let more = format!("• {}", more.join("; "));
+            self.block(out, span("│", s.dim), &more, s.base, w, s);
         }
         let start = match parts.len() {
             1 => "Start this part".to_owned(),
@@ -1253,6 +1290,7 @@ impl Tui {
         };
         let choices = [
             (Choice::Parts(work), start.as_str()),
+            (Choice::ShowParts(work), "Show its parts"),
             (Choice::Stop(work), "Stop it"),
         ];
         out.push(self.choice_row(&choices, s));
@@ -1268,6 +1306,7 @@ impl Tui {
     fn under_way_row(&self, task: TaskId, s: Sty) -> Said {
         let word = |c: Choice| match c {
             Choice::Continue(_) => (c, "Continue"),
+            Choice::ShowParts(_) => (c, "Show its parts"),
             _ => (c, "Stop it"),
         };
         let choices: Vec<_> = self.under_way(task).into_iter().map(word).collect();
@@ -1347,13 +1386,21 @@ impl Tui {
         };
         let (title, frame) = match c.prompt {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
+            Prompt::About(task) => {
+                let title = self.snap.task(task).map_or("", |t| t.title.as_str());
+                (format!(" About “{title}” "), s.bold)
+            }
             Prompt::Discuss(p) => (format!(" Talk it over: {} ", asked(p)), s.bold),
             Prompt::Answer(p) => (format!(" ⚑ Your answer to: {} ", asked(p)), s.red),
             Prompt::DiscussChange(p) => {
                 (format!(" Talk it over: {} ", self.change_name(p)), s.bold)
             }
             Prompt::Reject(p) => (format!(" ⚑ Why not: {} ", self.change_name(p)), s.red),
-            Prompt::Change(line) => (format!(" {} ", line.question()), s.bold),
+            Prompt::Change(line) => {
+                let asked = self.first_goal.as_ref().map(|f| f.g.question(line));
+                let asked = asked.unwrap_or_else(|| line.question());
+                (format!(" {asked} "), s.bold)
+            }
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log
@@ -1366,7 +1413,7 @@ impl Tui {
         let mode = self.bridge.mode();
         // in yolo the whole box says so, unless it waits for the user's own decision
         let frame = match mode {
-            Some(Mode::Yolo) if matches!(c.prompt, Prompt::Say | Prompt::Discuss(_)) => {
+            Some(Mode::Yolo) if c.prompt.is_open() || matches!(c.prompt, Prompt::Discuss(_)) => {
                 mode::style(self.palette, self.mode, Mode::Yolo)
             }
             _ => frame,
@@ -1391,6 +1438,7 @@ impl Tui {
             }
             Prompt::Say if area.width < 48 => "Type, or / for commands".to_owned(),
             Prompt::Say => "Type a message, or / for commands".to_owned(),
+            Prompt::About(_) => "Ask about it, or say what should be different".to_owned(),
             Prompt::Discuss(_) | Prompt::DiscussChange(_) => {
                 "Ask about it, or say what you think".to_owned()
             }
@@ -1404,7 +1452,7 @@ impl Tui {
             let what = if aside == 1 { "draft" } else { "drafts" };
             hint.push_str(&format!(" · {aside} {what} set aside"));
         }
-        let act = self.at_home() || c.prompt != Prompt::Say;
+        let act = self.at_home() || !c.prompt.is_open();
         let field = Field {
             title: &title,
             frame,

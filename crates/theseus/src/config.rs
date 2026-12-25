@@ -91,9 +91,17 @@ pub fn mend(why: String) -> String {
     format!("I can't read {why}\nMend it there, then try again.")
 }
 
+pub const MODES: &str = "takes ask, pilot, auto or yolo";
+
+/// The names in the tables read here, and what is said of a mode: all of a file that is ever told
+/// in a message. (`[dreaming]` has its own.)
+const SETTINGS: &[&str] = &[
+    "budget", "daily", "task", "run", "tokens", "cost", "bridge", "autonomy", "dreaming", MODES,
+];
+
 /// `text` as TOML; a mistake comes with its line.
 pub fn typed<T: DeserializeOwned>(text: &str) -> Result<T, String> {
-    toml::from_str(text).map_err(|e| toml_flaw(text, &e))
+    toml::from_str(text).map_err(|e| toml_flaw(text, &e, SETTINGS))
 }
 
 /// `why` as [`toml_flaw`] says it, with the file it is in.
@@ -166,12 +174,48 @@ mod tests {
             user: Some(user.clone()),
         };
         let good = "[budget]\n# mine\ndaily = { tokens = 9 }\n";
-        for (bad, line, why) in [
-            ("[budget", 1, "unclosed table"),
-            ("[budget]\ndaily = \"lots\"", 2, "expected struct Cap"),
-            ("[dreaming]\nexecutions = \"many\"", 2, "expected u32"),
-            ("\n[dreaming]\ntime = \"noon\"", 3, "must be HH:MM"),
-            ("[bridge]\nautonomy = \"wild\"", 2, "not one of ask"),
+        for (bad, place, why) in [
+            ("[budget", "line 1, column 8", "a `[` has no `]`"),
+            (
+                "[budget]\ndaily = \"sk-1\"",
+                "line 2, column 9",
+                "`daily` takes a table of names and values",
+            ),
+            (
+                "[budget]\ndaily = { cost = \"sk-1\" }",
+                "line 2, column 18",
+                "`cost` takes a number",
+            ),
+            (
+                "[budget]\nsk-1 = 5",
+                "line 2, column 1",
+                "there is no such setting here; there are daily, task, run",
+            ),
+            (
+                "[dreaming]\nexecutions = \"sk-1\"",
+                "line 2, column 14",
+                "`executions` takes a whole number from 0 up",
+            ),
+            (
+                "[dreaming]\nsk-1 = 1",
+                "line 2, column 1",
+                "there is no such setting here; there are time, idle_minutes",
+            ),
+            (
+                "\n[dreaming]\ntime = \"sk-1\"",
+                "line 3, column 8",
+                "`time` takes a time as HH:MM",
+            ),
+            (
+                "[bridge]\nautonomy = \"sk-1\"",
+                "line 2, column 12",
+                "`autonomy` takes ask, pilot, auto or yolo",
+            ),
+            (
+                "[bridge]\nautonomy = sk-1",
+                "line 2, column 12",
+                "text needs quotes",
+            ),
         ] {
             for (broken, other) in [(&user, &own), (&own, &user)] {
                 std::fs::write(broken, bad).unwrap();
@@ -181,9 +225,9 @@ mod tests {
                     crate::autonomy::Standing::open(None, &config).err(),
                 ];
                 let said = said.into_iter().flatten().next().expect(bad);
-                let place = format!("{}, line {line}: ", broken.display());
-                assert!(said.starts_with(&place) && said.contains(why), "{said}");
-                assert!(!said.contains('\n'), "{said}");
+                let said_at = format!("{}, {place}: {why}", broken.display());
+                assert!(said.starts_with(&said_at), "{said}");
+                assert!(!said.contains('\n') && !said.contains("sk-1"), "{said}");
             }
         }
     }

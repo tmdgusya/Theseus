@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use serde::Deserialize;
 use theseus_host::ledger::{Autonomy, Ledger, Mode, ModeChangeId, NewModeChange, TaskId};
 
-use crate::config::{Config, typed};
+use crate::config::{Config, MODES, typed};
 use crate::lock;
 
 /// The mode of this session, shared by everything on the bridge that decides by it.
@@ -225,10 +225,12 @@ fn name() -> String {
 /// What a mode does, in a line.
 fn means(mode: Mode) -> &'static str {
     match mode {
-        Mode::Ask => "I ask you before each piece of work goes to a crew",
-        Mode::Pilot => "work under a goal you set goes out, and I ask about the rest",
-        Mode::Auto => "all ready work goes out without asking",
-        Mode::Yolo => "as in auto all ready work goes out, and what I offer starts by itself",
+        Mode::Ask => "every piece of work waits until you start it, the parts of a plan too",
+        Mode::Pilot => {
+            "you start what I offer; the parts of its plan for the same goal follow by themselves"
+        }
+        Mode::Auto => "as in pilot, and /dispatch sends out all ready work without a question",
+        Mode::Yolo => "what I offer starts by itself, and so does all other ready work",
     }
 }
 
@@ -247,7 +249,7 @@ impl TryFrom<String> for Named {
     type Error = String;
 
     fn try_from(name: String) -> Result<Named, String> {
-        let mode = Mode::named(&name).map_err(|e| format!("autonomy: {e}"))?;
+        let mode = Mode::named(&name).map_err(|_| MODES.to_owned())?;
         Ok(Named(mode))
     }
 }
@@ -337,7 +339,7 @@ mod tests {
         wants(&user, "wild");
         let refused = open(None).err().unwrap();
         assert!(
-            refused.contains("\"wild\" is not one of ask, pilot, auto, yolo")
+            refused.contains("`autonomy` takes ask, pilot, auto or yolo")
                 && refused.contains("home/config.toml"),
             "{refused}"
         );

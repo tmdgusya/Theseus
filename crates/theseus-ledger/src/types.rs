@@ -32,6 +32,7 @@ id_type!(ProposalId, "proposal");
 id_type!(DispatchId, "dispatch");
 id_type!(ModeChangeId, "autonomy");
 id_type!(OfferId, "offer");
+id_type!(RulePickId, "rule-pick");
 id_type!(AttachmentId, "picture");
 id_type!(PickId, "pick");
 
@@ -91,9 +92,11 @@ string_enum!(Status {
 });
 
 // A Task's state. `proposed`: registered by a script, not yet taken up. `active`: a run serves it.
+// `replaced`: offered, and a newer offer took its place before it was started; it never is.
 // The rest mirror the report that ended the run serving it.
 string_enum!(TaskStatus {
     Proposed = "proposed",
+    Replaced = "replaced",
     Active = "active",
     Done = "done",
     Partial = "partial",
@@ -191,6 +194,8 @@ pub enum Ref {
     Petition(PetitionId),
     Log(EntryId),
     Proposal(ProposalId),
+    /// What a message may be about. Nothing cites a Task, so this is not read from text.
+    Task(TaskId),
 }
 
 impl fmt::Display for Ref {
@@ -201,6 +206,7 @@ impl fmt::Display for Ref {
             Ref::Petition(id) => write!(f, "{id}"),
             Ref::Log(id) => write!(f, "{id}"),
             Ref::Proposal(id) => write!(f, "{id}"),
+            Ref::Task(id) => write!(f, "{id}"),
         }
     }
 }
@@ -355,6 +361,9 @@ pub struct Orders {
     pub after: Vec<TaskId>,
     /// What was agreed about it. A quote is refused if it is not from the talk that offers the work.
     pub brief: Brief,
+    /// Open offers whose place it takes. One of the same talk with the same title gives way to it
+    /// without being named.
+    pub replaces: Vec<TaskId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -451,6 +460,9 @@ pub struct NewDispatch {
     pub standing: Option<ModeChangeId>,
     /// The sovereign's pick that covers it, for a part of work they started.
     pub pick: Option<PickId>,
+    /// The sovereign had said to send whatever is ready: the number of the last time they had
+    /// stopped everything when they said it ([`crate::Ledger::last_all_stop`]).
+    pub word: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -466,6 +478,8 @@ pub struct Dispatch {
     pub at: String,
     pub standing: Option<ModeChangeId>,
     pub pick: Option<PickId>,
+    /// `None` also where the ledger did not keep it yet.
+    pub word: Option<i64>,
 }
 
 /// What the sovereign picked of the parts of some work (`spec/Parts.tla`).

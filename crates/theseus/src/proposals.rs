@@ -18,15 +18,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use theseus_genesis::{Rules, Stands};
 use theseus_host::canon::{
     self, Approver, Author, Bundle, Canon, Change, ConceptId, Error as CanonError, Kept,
-    ProposalState, Verifier, Way,
+    ProposalState, Verifier, Vouch, Way,
 };
 use theseus_host::keep::room;
 use theseus_host::ledger::{
     ALTERED, Base, CAPTAIN, Decider, Execution, Hold, Inscription, KeptRule, Ledger, OfferId,
-    Origin, Proposal, ProposalAuthor, ProposalId, Verdict, content_hash, held, read_older,
-    revealed, waiting,
+    Origin, PickedPage, Proposal, ProposalAuthor, ProposalId, RulePick, RuleWords, Verdict,
+    content_hash, held, read_older, revealed, waiting,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_tui::Reply;
@@ -47,6 +48,8 @@ const DROPPED: &str = "// The sovereign dropped this goal.";
 const PICKED: &str = "// The sovereign holds work to this from now on, by their pick on ";
 /// How the one begins that drops a rule.
 const FORGOTTEN: &str = "// The sovereign dropped this rule.";
+/// What is told when that is done.
+const STILL_FOLLOWED: &str = "Work under way still follows it";
 /// Longest name of a goal's file, in characters.
 const NAME: usize = 48;
 
@@ -230,6 +233,12 @@ impl Scribe<'_> {
         if let Err(e) = self.finish_goals() {
             return vec![Err(e)];
         }
+        let mut told = self.finish_proposals();
+        told.extend(self.finish_picks());
+        told
+    }
+
+    fn finish_proposals(&self) -> Vec<Reply> {
         let left = || -> Result<Vec<ProposalId>, String> {
             let Some(ledger) = Ledger::open_existing(self.db).map_err(text)? else {
                 return Ok(Vec::new());
@@ -327,19 +336,204 @@ impl Scribe<'_> {
         let card = engine.ledger.act_offer(offer).map_err(text)?;
         let rule = card.chosen().and_then(|o| o.keeps.as_ref());
         let rule = rule.ok_or_else(|| format!("no rule was picked on {offer}"))?;
+        let mut engine = engine;
+        if let Some((old, _)) = &rule.replaces {
+            self.clear(old)?;
+            engine = self.engine()?;
+        }
+        let rules = self.rules()?;
         self.pick(engine, &format!("{PICKED}{offer}."), |bundle| {
-            kept(bundle, rule)
+            kept(bundle, &rules, rule)
         })
     }
 
     /// The sovereign drops a rule, on a card or with `/forget`. Its page stays.
     pub fn forget(&self, id: &str) -> Reply {
+        if self.rules()?.get(id).is_none() {
+            return Err(format!("{id} is no rule you keep"));
+        }
+        self.clear(id)?;
         self.pick(self.engine()?, FORGOTTEN, |bundle| {
-            let held = bundle.read(id).filter(|c| c.in_force().is_some());
-            held.ok_or_else(|| format!("{id} does not hold any more"))?;
             let up = purpose(bundle)?;
             Ok(json!({ "op": "deprecate", "id": id, "supersededBy": up.as_str() }))
         })
+    }
+
+    /// The rules of this World, by the ledger.
+    fn rules(&self) -> Result<Rules, String> {
+        let ledger = Ledger::open(self.db).map_err(text)?;
+        let world = Bundle::load(self.world).map_err(text)?;
+        Rules::read(ledger.reading(), &world).map_err(text)
+    }
+
+    /// Makes room on the page `id` for what the sovereign picked about it: what somebody wrote there
+    /// and did not commit goes, and the page of a rule they keep reads again as they decided it. The
+    /// change that follows is then made to a page that git has. `true`: that took a commit.
+    fn clear(&self, id: &str) -> Result<bool, String> {
+        let mut canon = Canon::open(self.world).map_err(text)?;
+        let _pen = canon.pen(self.patience).map_err(text)?;
+        let page = ConceptId::new(id).map_err(text)?;
+        let waiting = Ledger::open(self.db).and_then(|l| waiting(l.reading()));
+        let waiting = waiting.map_err(text)?;
+        if waiting.iter().any(|p| p.unfinished() && p.target == id) {
+            return Err(format!(
+                "a change to {id} is approved and not written yet. Try that again first"
+            ));
+        }
+        if canon.require_clean(&page).is_err() {
+            canon.put_back(&page).map_err(text)?;
+        }
+        let rules = self.rules()?;
+        let Some(rule) = rules.get(id).filter(|r| r.page != Stands::AsDecided) else {
+            return Ok(false);
+        };
+        let record = rule.decided.to_string();
+        let done = canon.put_right(&page, &rule.text, &rule.at, &record);
+        done.map(|_| true).map_err(text)
+    }
+
+    /// Carries out what the sovereign picked about a page that says something else than they decided,
+    /// or a rule that nobody picked here. It has to be the page they were shown.
+    pub fn settle_page(&self, picked: &PickedPage) -> Reply {
+        let id = picked.seen.page.as_str();
+        let rules = self.rules()?;
+        let held = rules.get(id);
+        let now = match held {
+            Some(rule) => Some(rule.seen()),
+            None => (rules.loose.iter())
+                .find(|l| l.id.as_str() == id)
+                .map(|l| l.seen()),
+        };
+        if now.as_ref() != Some(&picked.seen) {
+            return Err(format!(
+                "{id} has changed since you were asked about it, so nothing was done"
+            ));
+        }
+        match &picked.pick {
+            RulePick::Leave => Ok(String::new()),
+            RulePick::Restore => {
+                // what nobody had committed only goes away
+                let to = match self.clear(id)? {
+                    true => committed_to(&Canon::open(self.world).map_err(text)?),
+                    false => String::new(),
+                };
+                Ok(format!(
+                    "The page reads as you decided it again{to}. The rule held all along"
+                ))
+            }
+            RulePick::Drop => self.forget(id),
+            RulePick::Hold(words) => {
+                self.clear(id)?;
+                let rules = self.rules()?;
+                let opening = format!("{PICKED}{}.", picked.id);
+                self.pick(self.engine()?, &opening, |bundle| {
+                    taken(bundle, &rules, id, words)
+                })
+            }
+        }
+    }
+
+    /// What the sovereign picked on a card, and about a page of a rule, that an earlier process wrote
+    /// down and did not begin (Canon.tla `Pick`), or did not tell the end of.
+    fn finish_picks(&self) -> Vec<Reply> {
+        let read = || -> Result<_, String> {
+            let Some(ledger) = Ledger::open_existing(self.db).map_err(text)? else {
+                return Ok(Default::default());
+            };
+            let cards = ledger.acts_without_end().map_err(text)?;
+            Ok((cards, ledger.rule_picks().map_err(text)?))
+        };
+        let (cards, picks) = match read() {
+            Ok(left) => left,
+            Err(e) => return vec![Err(e)],
+        };
+        let mut told = Vec::new();
+        for card in cards {
+            let Some(chosen) = card.chosen() else {
+                continue;
+            };
+            let forgets = chosen.line.strip_prefix("/forget ");
+            if chosen.keeps.is_none() && forgets.is_none() {
+                continue;
+            }
+            // somebody is at it now, and it is theirs to end
+            let Ok(Ok(_hold)) = Hold::try_take(self.db, &card.id) else {
+                continue;
+            };
+            let came = match forgets {
+                Some(id) => self.forgotten(id),
+                None => self.kept_on(card.id),
+            };
+            let ledger = Ledger::open(self.db).map_err(text);
+            // it may have come to its end while this waited
+            let open = |l: &Ledger| {
+                l.act_offer(card.id)
+                    .is_ok_and(|c| c.choice.is_some_and(|c| c.came.is_none()))
+            };
+            match ledger {
+                Ok(l) if open(&l) => {
+                    told.extend(l.act_came(card.id, &came).map_err(text).err().map(Err))
+                }
+                Ok(_) => {}
+                Err(e) => told.push(Err(e)),
+            }
+        }
+        // of what was picked about one page, the last counts
+        let last: BTreeMap<&str, &PickedPage> =
+            picks.iter().map(|p| (p.seen.page.as_str(), p)).collect();
+        for picked in last.into_values() {
+            let Ok(Ok(_hold)) = Hold::try_take(self.db, &picked.id) else {
+                continue;
+            };
+            told.extend(self.settle_again(picked).transpose());
+        }
+        told
+    }
+
+    /// `None`: nothing is left to do about `picked`.
+    fn settle_again(&self, picked: &PickedPage) -> Result<Option<String>, String> {
+        if picked.pick == RulePick::Leave {
+            return Ok(None);
+        }
+        let rules = self.rules()?;
+        let held = rules.get(&picked.seen.page);
+        let loose = rules.loose.iter().map(|l| l.seen());
+        let as_seen = match held {
+            Some(rule) => rule.page != Stands::AsDecided && rule.seen() == picked.seen,
+            None => loose.into_iter().any(|seen| seen == picked.seen),
+        };
+        let ledger = Ledger::open(self.db).map_err(text)?;
+        let opening = format!("{PICKED}{}.", picked.id);
+        let begun = ledger.begun_with(OPERATOR, &opening).map_err(text)?;
+        if !as_seen || begun.is_some() {
+            return Ok(None);
+        }
+        self.settle_page(picked).map(Some)
+    }
+
+    /// The rule picked on `offer`: written now, or what came of it when that was begun.
+    fn kept_on(&self, offer: OfferId) -> Reply {
+        let mut engine = self.engine()?;
+        let opening = format!("{PICKED}{offer}.");
+        let begun = engine.ledger.begun_with(OPERATOR, &opening).map_err(text)?;
+        let Some(begun) = begun else {
+            return self.keep(offer);
+        };
+        let all = engine.ledger.proposals().map_err(text)?;
+        match all.into_iter().find(|p| p.execution == begun) {
+            Some(p) => {
+                let _hold = self.hold(p.id)?;
+                self.carry_out(&mut engine, p.id)
+            }
+            None => Err("it could not be written down. Tell me again what is to hold".into()),
+        }
+    }
+
+    fn forgotten(&self, id: &str) -> Reply {
+        match self.rules()?.get(id) {
+            Some(_) => self.forget(id),
+            None => Ok(format!("Dropped. {STILL_FOLLOWED}")),
+        }
     }
 
     /// A change to the rules that the sovereign picked. Theseus is its author, so their pick is an
@@ -496,17 +690,16 @@ impl Scribe<'_> {
         let own = p.author == ProposalAuthor::Human;
         let but = altered(&engine.ledger, &canon, id).map(|but| format!(". {but}"));
         let but = but.unwrap_or_default();
-        let way = canon.bundle().read(&p.target).filter(|c| c.is_way());
+        let rules = Rules::read(engine.ledger.reading(), canon.bundle()).map_err(text)?;
+        let about_a_rule = is_picked(&engine.ledger.execution(p.execution).map_err(text)?);
         let reply = match end {
-            End::Applied if way.is_some() => Ok(match way.and_then(|c| c.in_force()) {
-                Some(_) => "Kept. Work that starts from now on is held to it".to_owned(),
-                None if p.op() == "deprecate" => {
-                    "Dropped. Work under way still follows it".to_owned()
-                }
-                None => format!(
-                    "It is written down in {}, but it does not hold{but}",
-                    p.target
+            // by what they decided, whatever a hook made of the page
+            End::Applied if about_a_rule => Ok(match rules.get(&p.target) {
+                Some(_) => format!(
+                    "Kept{}. Work that starts from now on is held to it{but}",
+                    committed_to(&canon)
                 ),
+                None => format!("Dropped{}. {STILL_FOLLOWED}{but}", committed_to(&canon)),
             }),
             End::Applied if own && p.op() == "deprecate" => Ok(format!(
                 "The goal is dropped, and new work no longer serves it. Its page stays: {}{but}",
@@ -602,7 +795,8 @@ impl Scribe<'_> {
         canon.approve(kept, approver).map_err(text)?;
         // git reads the work tree as it is now; the closure must not borrow the Canon it is given to
         let tree = Canon::open(self.world).map_err(text)?;
-        let written = canon.inscribe_marked(kept, Some(&decision.mark), |files| {
+        let picks = [(kept, whole(&tree, &p)?)];
+        let written = canon.inscribe_all(&picks, Some(&decision.mark), |files| {
             for (file, _) in files {
                 tree.require_clean(file)?;
             }
@@ -633,16 +827,15 @@ impl Scribe<'_> {
     }
 
     /// The sovereign approved `p` as it was shown to them; if it says what they want, that verifies
-    /// it too.
+    /// it too. Nothing is due any more when the commit had the verification in it ([`whole`]).
     fn vouch(
         &self,
         canon: &mut Canon,
         p: &Proposal,
         begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), Stop>,
     ) -> Result<(), Stop> {
-        let theirs = p.decision.as_ref().is_some_and(|d| d.by == Decider::Human);
         let change = change(p).map_err(Stop::Ledger)?;
-        if !theirs || matches!(change, Change::Deprecate { .. }) {
+        if !theirs(p) || matches!(change, Change::Deprecate { .. }) {
             return Ok(());
         }
         let owner = Verifier::Human(OWNER.into());
@@ -801,8 +994,35 @@ pub fn altered(ledger: &Ledger, canon: &Canon, id: ProposalId) -> Option<String>
     })
 }
 
+/// The sovereign approved `p` themselves.
+fn theirs(p: &Proposal) -> bool {
+    p.decision.as_ref().is_some_and(|d| d.by == Decider::Human)
+}
+
+/// Their verification of `p`, to go in with its content: only where nothing can change that on the
+/// way, or their name would stand under what they were not shown (Canon.tla `Commit`).
+fn whole(canon: &Canon, p: &Proposal) -> Result<Option<Vouch>, String> {
+    let Some(decision) = p.decision.as_ref().filter(|_| theirs(p)) else {
+        return Ok(None);
+    };
+    let page = ConceptId::new(&p.target).map_err(text)?;
+    if canon.may_change(&page).map_err(text)? {
+        return Ok(None);
+    }
+    let at = decision.at.get(..19).unwrap_or(&decision.at);
+    Ok(Some(Vouch {
+        by: Verifier::Human(OWNER.into()),
+        at: format!("{at}Z"),
+    }))
+}
+
 fn change(p: &Proposal) -> Result<Change, String> {
     Change::from_fields(|name| p.change[name].as_str())
+}
+
+/// Where a commit went, for whoever keeps their history themselves.
+fn committed_to(canon: &Canon) -> String {
+    (canon.branch()).map_or_else(String::new, |to| format!(", and committed to {to}"))
 }
 
 fn short(commit: &str) -> &str {
@@ -821,29 +1041,54 @@ fn purpose(bundle: &Bundle) -> Result<&ConceptId, String> {
 
 /// The change that writes `rule` down: a page of its own, or a new text on the page of the one it
 /// takes the place of.
-fn kept(bundle: &Bundle, rule: &KeptRule) -> Result<Value, String> {
+fn kept(bundle: &Bundle, rules: &Rules, rule: &KeptRule) -> Result<Value, String> {
     let way = Way {
         said: rule.said.clone(),
         means: rule.means.clone(),
         when: rule.when.clone(),
         said_in: Some(rule.said_in.to_string()),
     };
-    let mut others = bundle.ways();
     let (op, id) = match &rule.replaces {
         Some((id, read)) => {
-            let id = ConceptId::new(id).map_err(text)?;
-            let same = |c: &&canon::Concept| c.in_force().is_some() && c.text() == read;
-            if bundle.read(id.as_str()).filter(same).is_none() {
+            if rules.get(id).is_none_or(|r| r.text != *read) {
                 return Err("the rule it was to take the place of has changed since. Tell me again what is to hold".into());
             }
-            others.retain(|(c, _)| c.id != id);
-            ("update", id)
+            ("update", ConceptId::new(id).map_err(text)?)
         }
-        None => ("create", bundle.next_way()),
+        None => ("create", rules.next(bundle)),
     };
-    room(&others, &way)?;
+    written(bundle, rules, op, &id, &way)
+}
+
+/// The change that makes a rule of `words`, which the page `id` says and the sovereign picked.
+fn taken(bundle: &Bundle, rules: &Rules, id: &str, words: &RuleWords) -> Result<Value, String> {
+    let way = Way {
+        said: words.said.clone(),
+        means: words.means.clone(),
+        when: words.when.clone(),
+        // the talk it names is one of another ledger, or of nobody's
+        said_in: None,
+    };
+    let live = |c: &canon::Concept| c.status != Some(canon::Status::Deprecated);
+    let (op, id) = match bundle.read(id) {
+        Some(c) if live(c) => ("update", c.id.clone()),
+        None if !bundle.contains_file(id) => ("create", ConceptId::new(id).map_err(text)?),
+        _ => ("create", rules.next(bundle)),
+    };
+    written(bundle, rules, op, &id, &way)
+}
+
+fn written(
+    bundle: &Bundle,
+    rules: &Rules,
+    op: &str,
+    id: &ConceptId,
+    way: &Way,
+) -> Result<Value, String> {
+    let others = rules.held.iter().filter(|h| h.id != *id);
+    room(&others.map(|h| &h.way).collect::<Vec<_>>(), way)?;
     let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let page = way.page(&id, purpose(bundle)?, &at);
+    let page = way.page(id, purpose(bundle)?, &at);
     Ok(json!({ "op": op, "id": id.as_str(), "text": page }))
 }
 
@@ -936,8 +1181,9 @@ pub fn diff(p: &Proposal) -> Result<String, String> {
 }
 
 /// `theseus proposals`: what waits for the sovereign. The ledger at `db` may be one that an older
-/// Theseus wrote: it has the proposals, and no decisions.
-pub fn list(db: &Path) -> Result<String, String> {
+/// Theseus wrote: it has the proposals, and no decisions. After them the pages that say a rule the
+/// sovereign did not decide: the bridge asks about each.
+pub fn list(db: &Path, world: &Path) -> Result<String, String> {
     let all = read_older(db).and_then(|conn| waiting(&conn));
     let mut out = String::new();
     for p in &all.map_err(text)? {
@@ -965,8 +1211,42 @@ pub fn list(db: &Path) -> Result<String, String> {
         }
     }
     if out.is_empty() {
-        return Ok("no changes to the World are waiting for you\n".into());
+        out.push_str("no changes to the World are waiting for you\n");
+    } else {
+        out.push_str("\ntheseus why proposal/N shows one with its diff; theseus approve or theseus reject decides it\n");
     }
-    out.push_str("\ntheseus why proposal/N shows one with its diff; theseus approve or theseus reject decides it\n");
+    out.push_str(&unasked(db, world));
     Ok(out)
+}
+
+fn unasked(db: &Path, world: &Path) -> String {
+    let mut out = String::new();
+    // a World or a ledger that cannot be read says so elsewhere
+    let (Ok(bundle), Ok(conn)) = (Bundle::load(world), read_older(db)) else {
+        return out;
+    };
+    let Ok(rules) = Rules::read(&conn, &bundle) else {
+        return out;
+    };
+    let (loose, otherwise) = rules.unasked(&conn).unwrap_or_default();
+    for l in &loose {
+        let _ = writeln!(
+            out,
+            "\n{} has a rule that you did not pick here, so no work is held to it:\n    {}",
+            l.id,
+            under(&l.way.line(), "    ")
+        );
+    }
+    for h in &otherwise {
+        let _ = writeln!(
+            out,
+            "\n{} no longer reads as you picked it. Work is still held to:\n    {}",
+            h.id,
+            under(&h.way.line(), "    ")
+        );
+    }
+    if !out.is_empty() {
+        out.push_str("\ntheseus asks you about this on the bridge\n");
+    }
+    out
 }

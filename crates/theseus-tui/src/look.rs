@@ -4,7 +4,7 @@
 //!
 //! [`Tui`]: crate::Tui
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,11 +12,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use theseus_canon::{Bundle, Head, History};
+use theseus_ledger::TaskId;
 
 use crate::app::Fresh;
 use crate::changed::Changed;
 use crate::reader::{Health, Reader, Snapshot};
+use crate::rules::Weighed;
 use crate::sea::Sea;
+use crate::session;
 use crate::woke::{Woke, worker};
 
 /// How often to ask whether there is something new. Asking costs next to nothing.
@@ -35,6 +38,8 @@ pub(crate) struct Look {
     pub health: Health,
     /// The ledger, when it changed, and what is new in it.
     pub ledger: Option<Read>,
+    /// How the rules stand, when the World or the ledger changed.
+    pub rules: Option<Weighed>,
     pub sea: Sea,
     /// Where the World's repository stands. `None`: it is in none.
     pub head: Option<Head>,
@@ -48,6 +53,7 @@ pub(crate) struct Read {
     pub snap: Arc<Snapshot>,
     pub fresh: Vec<Fresh>,
     pub changed: Changed,
+    pub doing: BTreeMap<TaskId, (String, i64)>,
 }
 
 /// Looks, and remembers what it saw.
@@ -55,18 +61,21 @@ pub(crate) struct Eyes {
     world: PathBuf,
     history: History,
     print: Print,
+    /// The World as it was when it could last be read.
+    bundle: Bundle,
     reader: Reader,
     snap: Arc<Snapshot>,
     changed: Changed,
 }
 
 impl Eyes {
-    /// `print`: the World as it was last seen.
-    pub fn new(world: &Path, print: Print, ledger: &Path) -> Eyes {
+    /// `print` and `bundle`: the World as it was last seen.
+    pub fn new(world: &Path, print: Print, bundle: Bundle, ledger: &Path) -> Eyes {
         Eyes {
             world: world.to_owned(),
             history: History::new(world.to_owned()),
             print,
+            bundle,
             reader: Reader::new(ledger),
             snap: Arc::default(),
             changed: Changed::default(),
@@ -79,12 +88,20 @@ impl Eyes {
             self.print = print;
             (print, load(&self.world).map_err(|e| e.to_string()))
         });
-        let ledger = self.read();
+        if let Some((_, Ok(bundle))) = &world {
+            self.bundle = bundle.clone();
+        }
+        let polled = self.reader.poll();
+        let weigh = world.is_some() || polled.is_some();
+        let ledger = self.read(polled);
+        let rules = (self.reader.conn().filter(|_| weigh))
+            .and_then(|conn| Weighed::read(conn, &self.bundle));
         let path = self.reader.path();
         Look {
             world,
             health: self.reader.health.clone(),
             ledger,
+            rules,
             sea: Sea::look(path, &self.snap),
             head: self.history.head(),
             elsewhere: self.reader.answered_elsewhere(),
@@ -92,17 +109,20 @@ impl Eyes {
         }
     }
 
-    fn read(&mut self) -> Option<Read> {
-        let snap = self.reader.poll().filter(|snap| *snap != *self.snap)?;
+    fn read(&mut self, polled: Option<Snapshot>) -> Option<Read> {
+        let snap = polled.filter(|snap| *snap != *self.snap)?;
         let fresh = arrivals(&self.snap, &snap);
         self.snap = Arc::new(snap);
+        let mut doing = BTreeMap::new();
         if let Some(conn) = self.reader.conn() {
             self.changed.read(conn, &self.snap.talk);
+            doing = session::doing(conn, &self.snap);
         }
         Some(Read {
             snap: self.snap.clone(),
             fresh,
             changed: self.changed.clone(),
+            doing,
         })
     }
 }
@@ -146,7 +166,8 @@ fn watch(mut eyes: Eyes, asked: &Receiver<u64>, told: &Sender<Woke>) {
         look.answers = answers;
         let (health, sea, head) = (look.health.clone(), look.sea.clone(), look.head.clone());
         let now = (health, sea, head, look.elsewhere);
-        let news = look.world.is_some() || look.ledger.is_some() || last.as_ref() != Some(&now);
+        let read = look.world.is_some() || look.ledger.is_some() || look.rules.is_some();
+        let news = read || last.as_ref() != Some(&now);
         if (news || answers > 0) && told.send(Woke::Look(Box::new(look))).is_err() {
             return;
         }

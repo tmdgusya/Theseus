@@ -2,7 +2,7 @@
 //! it came from and what it does, line by line. What comes is bright, what goes is dim: red stays
 //! for what stands in the way.
 
-use theseus_canon::{Change, DiffLine};
+use theseus_canon::{Change, ConceptId, DiffLine};
 use theseus_ledger::{ALTERED, Base, Inscription, Proposal, ProposalId, Ref, Verdict, revealed};
 
 use super::chat::{Said, bare};
@@ -13,13 +13,24 @@ use crate::reader::Entry;
 
 /// Most rows a card takes: the pane has the whole of it.
 const CARD: usize = 3;
-/// Below this width a change is not read beside the cards but on a page of its own.
-const BESIDE: u16 = 90;
 
 impl Tui {
     /// `Add “Pears”`, `Change “Be tidy”`, `Retire “Old rule”`.
     fn proposal_title(&self, p: &Proposal) -> String {
-        let known = self.bundle.read(&p.target).map(why::title);
+        // a change that is over is named by the page it was made to
+        let was = match &p.base {
+            Base::Text(text) => ConceptId::new(&p.target)
+                .ok()
+                .and_then(|id| Concept::parse(&id, text)?.title),
+            Base::Absent | Base::Unknown => None,
+        };
+        let now = || {
+            self.bundle
+                .read(&p.target)
+                .map(|c| why::title(c).to_owned())
+        };
+        let known = was.or_else(now);
+        let known = known.as_deref();
         let (verb, title) = match p.op() {
             "create" => ("Add", p.title()),
             "deprecate" => ("Retire", known),
@@ -95,13 +106,8 @@ impl Tui {
                 span("⚑ ", s.red)
             };
             let mut lines = wrap(&text, w.saturating_sub(3));
-            let most = if self.proposals.page.get() {
-                CARD - 1
-            } else {
-                CARD
-            };
-            if lines.len() > most {
-                lines.truncate(most);
+            if lines.len() > CARD {
+                lines.truncate(CARD);
                 let last = lines.pop().unwrap_or_default();
                 lines.push(fit(&format!("{last} …"), w.saturating_sub(3)));
             }
@@ -195,7 +201,7 @@ impl Tui {
         rows
     }
 
-    /// On a narrow screen an opened proposal takes the whole view, its choices on the last row.
+    /// An opened proposal takes the whole view, its choices on the last row.
     /// Whether this one did.
     pub(super) fn proposal_page(
         &self,
@@ -204,13 +210,11 @@ impl Tui {
         sel: Option<DeckKey>,
         s: Sty,
     ) -> bool {
-        let narrow = area.width < BESIDE;
-        self.proposals.page.set(narrow);
         let open = match sel {
             Some(DeckKey::Proposal(id)) => self.proposal(id),
             _ => None,
         };
-        let Some(p) = open.filter(|p| narrow && self.proposals.read == Some(p.id)) else {
+        let Some(p) = open.filter(|p| self.proposals.read == Some(p.id)) else {
             return false;
         };
         if area.width < 4 || area.height < 2 {
@@ -426,9 +430,6 @@ impl Tui {
         }
         if !read && picked.is_none() {
             out.extend(pairs(&[("↑↓", "move")]));
-            if rows > height && !self.proposals.page.get() {
-                out.extend(pairs(&[("PgUp PgDn", "read")]));
-            }
         }
         if rejecting || picked.is_some() {
             out.extend(pairs(&[("Esc", "leave it")]));

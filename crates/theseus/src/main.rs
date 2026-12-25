@@ -1137,8 +1137,19 @@ fn watch(
         Ok(s) => say!("{} {s}", stamp()),
         Err(s) => complain!("{} {s}", stamp()),
     };
+    // Starting it was the word to send what is ready. That ends when they stop everything.
+    let stops = || Ledger::open(&setup.db)?.last_all_stop();
+    let (began, mut told) = (stops()?, false);
     loop {
         kept.news().into_iter().for_each(say);
+        if stops()? != began {
+            if !told {
+                say(Ok("everything was stopped, so nothing is dispatched any more; start `theseus watch` again to go on".into()));
+                told = true;
+            }
+            pause(kept, every, say);
+            continue;
+        }
         match runtime.block_on(theseus_crew::dispatch(setup, options)) {
             Ok(tally)
                 if tally.decided.is_empty()
@@ -1155,11 +1166,16 @@ fn watch(
             }
             Err(e) => say(Err(format!("dispatch: {e}"))),
         }
-        let until = Instant::now() + every;
-        while Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(250).min(every));
-            kept.news().into_iter().for_each(say);
-        }
+        pause(kept, every, say);
+    }
+}
+
+/// Waits for `every`, and says what the keeper has to tell meanwhile.
+fn pause(kept: &keep::Kept, every: Duration, say: impl Fn(theseus_tui::Reply)) {
+    let until = Instant::now() + every;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(250).min(every));
+        kept.news().into_iter().for_each(&say);
     }
 }
 

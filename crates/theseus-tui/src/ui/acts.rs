@@ -91,9 +91,17 @@ impl Tui {
                                 out.push(dim(&format!("{} · {why}", o.button)));
                                 continue;
                             }
-                            let row = [(Choice::Do(a.id, n), o.button.as_str())];
-                            out.push(self.choice_row(&row, s));
-                            let known = format!("{}. {}", o.says, o.note);
+                            // two buttons with one word on them say nothing: these say what they do
+                            let twin = several.iter().filter(|x| x.button == o.button).count() > 1;
+                            let (button, known) = match twin {
+                                true => (o.says.as_str(), o.note.clone()),
+                                false => (o.button.as_str(), format!("{}. {}", o.says, o.note)),
+                            };
+                            out.extend(self.choice_rows(
+                                &[(Choice::Do(a.id, n), button.to_owned())],
+                                w,
+                                s,
+                            ));
                             note(out, known.trim_end(), s.dim);
                         }
                         out.push(self.choice_row(&[(Choice::NotNow(a.id), "Not now")], s));

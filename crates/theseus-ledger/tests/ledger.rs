@@ -501,6 +501,18 @@ fn old_ledger(path: &Path, version: i64, rows: &str) {
         include_str!("../src/schema_v4.sql"),
         include_str!("../src/schema_v5.sql"),
         include_str!("../src/schema_v6.sql"),
+        include_str!("../src/schema_v7.sql"),
+        include_str!("../src/schema_v8.sql"),
+        include_str!("../src/schema_v9.sql"),
+        include_str!("../src/schema_v10.sql"),
+        include_str!("../src/schema_v11.sql"),
+        include_str!("../src/schema_v12.sql"),
+        include_str!("../src/schema_v13.sql"),
+        include_str!("../src/schema_v14.sql"),
+        include_str!("../src/schema_v15.sql"),
+        include_str!("../src/schema_v16.sql"),
+        include_str!("../src/schema_v17.sql"),
+        include_str!("../src/schema_v18.sql"),
     ];
     let conn = Connection::open(path).unwrap();
     for sql in &schemas[..version as usize] {
@@ -590,6 +602,44 @@ fn released_ledgers_migrate_with_their_work_and_their_stops() {
         .unwrap();
         assert!(l.stop_task(dreams).is_err(), "dreams are not stopped so");
     }
+}
+
+/// The table of picks is made anew for a later version, while the dispatches that name them stay.
+#[test]
+fn picks_and_what_was_sent_under_them_survive_the_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let picked = r#"
+        INSERT INTO tasks (id, title, serves, status, parent) VALUES
+          (4, 'Ask ten', 'world.md', 'proposed', 2), (5, 'Ask more', 'world.md', 'proposed', 2);
+        INSERT INTO part_picks (work, part) VALUES (2, 4), (2, 5);
+        INSERT INTO dispatches (task_id, autonomy, role, rule, decision, reason, pick)
+          VALUES (4, 'L1', 'crew', 'default', 'dispatched', 'picked', 1);
+    "#;
+    old_ledger(&path, 18, &format!("{TALKED}{picked}"));
+    let l = Ledger::open(&path).unwrap();
+    let sent = l.dispatches(TaskId(4)).unwrap().pop().unwrap();
+    assert_eq!((sent.pick, sent.word), (Some(PickId(1)), None));
+    assert!(
+        !l.word_holds(&sent).unwrap(),
+        "nobody can say that a word sent it"
+    );
+    assert_eq!(l.part_pick(PickId(1)).unwrap().work, TaskId(2));
+    let holds = l.pick_for(TaskId(5), Autonomy::L0).unwrap().unwrap();
+    assert_eq!(holds.id, PickId(2));
+    let conn = raw(dir.path());
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let broken = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+        r.get::<_, i64>(0)
+    });
+    assert_eq!(broken.unwrap(), 0);
+    assert!(
+        rejected(
+            &conn,
+            "INSERT INTO part_picks (work, part, after_stop) VALUES (2, 99, 0)"
+        )
+        .contains("part_picks")
+    );
 }
 
 fn new_task(title: &str, status: TaskStatus, parent: Option<TaskId>) -> NewTask {
@@ -770,6 +820,7 @@ fn a_dispatch_decision_moves_its_task_and_stays_written() {
         gate,
         standing: None,
         pick: None,
+        word: None,
     };
     l.record_dispatch(&decide(sent, DispatchDecision::Asked, Some(gate)))
         .unwrap();
@@ -929,6 +980,7 @@ fn no_part_of_stopped_work_is_sent_out() {
         gate: None,
         standing: None,
         pick: None,
+        word: None,
     };
     let refused = l
         .record_dispatch(&decide(deep, DispatchDecision::Dispatched))

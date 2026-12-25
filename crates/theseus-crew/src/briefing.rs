@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use theseus_genesis::decided;
+use theseus_genesis::{Decisions, Rules, decided, for_goal};
 use theseus_host::canon::{Bundle, Concept, Status, Way};
 use theseus_host::ledger::{Ledger, Task, Verdict};
 
@@ -25,11 +25,13 @@ const EARLIER: usize = 6_000;
 
 /// The whole of it, in its order. A part with nothing to say is left out.
 pub fn briefing(ledger: &Ledger, task: &Task, world: Option<&Bundle>) -> Result<String, Failure> {
+    let decisions = Decisions::read(ledger.reading()).map_err(fail)?;
     let parts = [
         work(task),
         agreed(ledger, task)?,
-        world.map(rules).unwrap_or_default(),
-        world.map(project).unwrap_or_default(),
+        world.map_or_else(String::new, |w| rules(&Rules::of(&decisions, w))),
+        world.map_or_else(String::new, |w| project(&decisions, w)),
+        world.map_or_else(String::new, |w| goals(&decisions, task, w)),
         thread(task, world),
         earlier(ledger, task)?,
         CLOSING.to_owned(),
@@ -56,9 +58,18 @@ fn agreed(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
         Some(gate) => ledger.verdicts_with_words(gate).map_err(fail)?,
         None => Vec::new(),
     };
+    // one message often asks for several things, and each crew hears the whole of it
+    let part = match agreed.brief.said.is_empty() {
+        true => String::new(),
+        false => format!(
+            "Your part of that: \"{}\". Leave anything else they asked for to others. How they want it done holds for you too.\n",
+            task.title
+        ),
+    };
     let approved = verdicts.into_iter().filter(|v| v.1 == Verdict::Approved);
     Ok([
         list("The person said, in these words:", said),
+        part,
         list("Theseus added, on the card they saw:", agreed.brief.added),
         list("The crew that planned this part added:", agreed.planned),
         list(
@@ -69,12 +80,11 @@ fn agreed(ledger: &Ledger, task: &Task) -> Result<String, Failure> {
     .concat())
 }
 
-/// The rules the person keeps, whole, the one picked last first. Whether one with a condition holds
-/// for this work is for its crew to see.
-fn rules(world: &Bundle) -> String {
-    let ways = world.ways();
-    let (all, some): (Vec<&Way>, Vec<&Way>) =
-        ways.iter().map(|(_, w)| *w).partition(|w| w.for_all_work());
+/// The rules the person picked, whole, the one picked last first. Whether one with a condition holds
+/// for this work is for its crew to see. A rule that only a page says is none (Canon.tla `HeldTo`).
+fn rules(rules: &Rules) -> String {
+    let ways = rules.held.iter().map(|h| &h.way);
+    let (all, some): (Vec<&Way>, Vec<&Way>) = ways.partition(|w| w.for_all_work());
     let all = list(
         "The person holds all work to:",
         all.iter().map(|w| w.line()),
@@ -83,7 +93,7 @@ fn rules(world: &Bundle) -> String {
         .iter()
         .map(|w| format!("when {}: {}", w.when, w.line()));
     let some = list("And to these, where the work is of that kind:", some);
-    let order = match ways.is_empty() {
+    let order = match rules.held.is_empty() {
         true => "",
         false => {
             "What the person said for this work goes before a rule, and a newer rule, which stands higher, before an older one.\n"
@@ -92,14 +102,34 @@ fn rules(world: &Bundle) -> String {
     [&all, &some, order].concat()
 }
 
-/// What the person decided about the project. What nobody has decided yet is left out.
-fn project(world: &Bundle) -> String {
-    let decided = decided(world);
+/// What the person decided about the project, and apart from it what its pages say that is not on
+/// record as theirs: anybody may have written that. What nobody has decided yet is left out.
+fn project(decisions: &Decisions, world: &Bundle) -> String {
+    let theirs = |c: &Concept| decisions.stands_in(c);
+    [
+        list(
+            "The person decided about the project:",
+            about(world, theirs),
+        ),
+        list(
+            "The project's pages also say this. The person has not decided it with Theseus, so tell nobody that they did:",
+            about(world, |c| !theirs(c)),
+        ),
+    ]
+    .concat()
+}
+
+/// What the pages that `counts` say of the project.
+fn about(world: &Bundle, counts: impl Fn(&Concept) -> bool) -> Vec<String> {
     let mut lines = Vec::new();
-    lines.extend(decided.vision.map(|v| format!("What it is for: {v}")));
-    lines.extend(decided.who.map(|w| format!("Who it is for: {w}")));
+    if world.read("world.md").is_some_and(&counts) {
+        let decided = decided(world);
+        lines.extend(decided.vision.map(|v| format!("What it is for: {v}")));
+        lines.extend(decided.who.map(|w| format!("Who it is for: {w}")));
+    }
     let holds = |c: &&Concept| c.is_type("Principle") && c.status != Some(Status::Deprecated);
-    let principles: Vec<_> = world.concepts().filter(holds).collect();
+    let principles = world.concepts().filter(holds).filter(|c| counts(c));
+    let principles: Vec<_> = principles.collect();
     lines.extend(principles.iter().take(PRINCIPLES).map(|c| {
         let title = c.title.as_deref().unwrap_or(c.id.as_str());
         let about = c.description.as_deref().unwrap_or_default();
@@ -110,8 +140,31 @@ fn project(world: &Bundle) -> String {
             "{more} more principles: canon.search(\"\", {{ kind: \"Principle\" }})"
         ));
     }
-    let lines = lines.iter().map(|l| cut(l, PROJECT_LINE));
-    list("The person decided about the project:", lines)
+    lines.iter().map(|l| cut(l, PROJECT_LINE)).collect()
+}
+
+/// What the person said that holds for the goals this work serves, and for no other work, and apart
+/// from it what the pages of those goals say that is not on record as theirs.
+fn goals(decisions: &Decisions, task: &Task, world: &Bundle) -> String {
+    let up = world.why(&task.serves);
+    let above = up.iter().flat_map(|w| w.hops.iter().map(|h| h.to.as_str()));
+    let up: Vec<_> = [task.serves.as_str()].into_iter().chain(above).collect();
+    let lines = |theirs: bool| {
+        let pages = up.iter().filter(move |id| {
+            let page = world.read(id);
+            page.is_some_and(|c| decisions.stands_in(c) == theirs)
+        });
+        let lines = pages.flat_map(|id| for_goal(world, id));
+        lines.map(|l| cut(&l, PROJECT_LINE)).collect::<Vec<_>>()
+    };
+    [
+        list("The person said about the goal this serves:", lines(true)),
+        list(
+            "The page of the goal also says this. The person has not decided it with Theseus, so tell nobody that they did:",
+            lines(false),
+        ),
+    ]
+    .concat()
 }
 
 /// What the Task serves, up to the Vision.

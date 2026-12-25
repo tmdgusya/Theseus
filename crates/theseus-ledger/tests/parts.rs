@@ -90,6 +90,7 @@ impl Ship {
             gate: None,
             standing: None,
             pick,
+            word: None,
         })
     }
 
@@ -224,5 +225,80 @@ fn a_pick_is_the_sovereigns_and_stays_as_it_was() {
         ),
     ] {
         assert!(conn.execute(&sql, []).is_err(), "{sql}");
+    }
+}
+
+/// Parts.tla `StopAll`: a pick from before sends nothing, and the part can be picked again.
+#[test]
+fn a_pick_holds_until_everything_is_stopped() {
+    let ship = Ship::new();
+    let work = ship.task("Plan the survey", ship.talk, GOAL);
+    ship.l.start_with_plans(work).unwrap();
+    let near = ship.task("Ask ten readers", work, GOAL);
+    let far = ship.task("Send the letters", work, "world.md");
+    ship.worked(work, "done");
+    ship.l.start_parts(work, &[near, far]).unwrap();
+    let old = [near, far].map(|t| ship.l.pick_for(t, Autonomy::L1).unwrap().unwrap().id);
+
+    assert_eq!(ship.l.last_all_stop().unwrap(), 0);
+    assert_eq!(ship.l.stop_all(&[]).unwrap(), []);
+    assert_eq!(ship.waiting(), [(near, false), (far, false)]);
+    for (task, pick) in [near, far].into_iter().zip(old) {
+        assert_eq!(ship.l.pick_for(task, Autonomy::L1).unwrap(), None);
+        assert!(ship.dispatch(task, Autonomy::L1, Some(pick)).is_err());
+    }
+    assert_eq!(ship.l.start_parts(work, &[far]).unwrap(), [far]);
+    let new = ship.l.pick_for(far, Autonomy::L0).unwrap().unwrap();
+    ship.dispatch(far, Autonomy::L0, Some(new.id)).unwrap();
+    // it may be asked about again: all that is missing here is the question
+    let asked = ship.decide(near, Autonomy::L0, DispatchDecision::Asked, None);
+    let why = asked.unwrap_err().to_string();
+    assert!(why.contains("gate"), "{why}");
+}
+
+/// Dispatch.tla `heard`: only a decision made under a word is a reason to send the rest, and a
+/// word from before everything was stopped decides nothing.
+#[test]
+fn a_word_holds_until_everything_is_stopped() {
+    let ship = Ship::new();
+    let [a, b, c] = ["a", "b", "c"].map(|t| {
+        let new = NewTask {
+            title: t.into(),
+            serves: GOAL.into(),
+            status: TaskStatus::Proposed,
+            parent: None,
+            created_by: None,
+        };
+        ship.l.create_task(&new).unwrap()
+    });
+    let sent = |task, word| {
+        let d = NewDispatch {
+            task,
+            autonomy: Autonomy::L1,
+            role: "crew".into(),
+            rule: "default".into(),
+            decision: DispatchDecision::Dispatched,
+            reason: "it is ready".into(),
+            gate: None,
+            standing: None,
+            pick: None,
+            word,
+        };
+        ship.l.record_dispatch(&d)?;
+        Ok::<_, Error>(ship.l.dispatches(task)?.pop().unwrap())
+    };
+    let by_word = sent(a, Some(0)).unwrap();
+    let by_answer = sent(b, None).unwrap();
+    assert!(ship.l.word_holds(&by_word).unwrap());
+    assert!(!ship.l.word_holds(&by_answer).unwrap());
+    ship.begin(a);
+    assert_eq!(ship.l.stop_all(&[a, b]).unwrap(), [a, b]);
+    assert!(ship.l.is_stopped(a).unwrap() && ship.l.is_stopped(b).unwrap());
+    assert!(!ship.l.word_holds(&by_word).unwrap());
+    assert!(sent(c, Some(0)).is_err(), "it was said before");
+    sent(c, Some(1)).unwrap();
+    let conn = rusqlite::Connection::open(&ship.path).unwrap();
+    for sql in ["UPDATE all_stops SET at = ''", "DELETE FROM all_stops"] {
+        assert!(conn.execute(sql, []).is_err(), "{sql}");
     }
 }

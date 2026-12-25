@@ -49,13 +49,21 @@ pub struct Concept {
     pub due: Option<String>,
     /// `theseus.measures` on a Goal.
     pub measures: Vec<Measure>,
-    /// The rule a `Way` holds; whether it is in force is [`Concept::in_force`].
+    /// The rule a `Way` says. Whether work is held to it only the ledger knows.
     pub way: Option<Way>,
     text: String,
     body_start: usize,
 }
 
 impl Concept {
+    /// `text` as the page `id`; `None` when it is no concept.
+    pub fn parse(id: &ConceptId, text: &str) -> Option<Concept> {
+        match parse(id, text.to_owned(), &mut Vec::new()) {
+            Parsed::Concept(c) => Some(*c),
+            _ => None,
+        }
+    }
+
     /// The whole file as it sits on disk.
     pub fn text(&self) -> &str {
         &self.text
@@ -263,7 +271,7 @@ impl Bundle {
     }
 
     /// Builds a bundle from file contents alone; `root` is only consulted for links that leave it.
-    fn build(
+    pub(crate) fn build(
         root: PathBuf,
         files: BTreeSet<ConceptId>,
         markdown: BTreeMap<ConceptId, String>,

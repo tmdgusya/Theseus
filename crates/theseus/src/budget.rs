@@ -194,7 +194,10 @@ pub fn today(ledger: Option<&Ledger>, limits: &Limits) -> Result<String, String>
         out.push(format!("  {of}: {}", cap(c)));
     }
     out.push(String::new());
-    out.push("A day begins at 00:00 UTC.".to_owned());
+    out.push(format!(
+        "A day begins at {} on your clock.",
+        theseus_host::bridge::day_begins()
+    ));
     let picked = match ledger {
         Some(l) => l
             .budgets_set()

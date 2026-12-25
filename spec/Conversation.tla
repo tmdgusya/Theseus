@@ -11,6 +11,11 @@
 (*    order said, one reply at a time, across crashes                      *)
 (*  - an offered Task sails only after the sovereign started it, once;     *)
 (*    "not yet" leaves the offer open (Charter Articles 1 and 6)           *)
+(*  - when they want offered work changed, Theseus offers it anew. The     *)
+(*    newer offer takes the place of the one it names, and of one with the *)
+(*    same title, in the commit that makes it: from then on nobody can     *)
+(*    start the older one, no order either. An offer that is only other    *)
+(*    work stays open, and work that started stays started (Article 1)     *)
 (*  - the sovereign may consent ahead of time: the mode "yolo" is a        *)
 (*    standing order, under which offers made after it start by            *)
 (*    themselves. Only the sovereign gives or ends it, it lasts for one     *)
@@ -54,12 +59,13 @@ CONSTANTS MaxMessages,  \* messages the sovereign says
           Others,       \* who else may answer: "other", another bridge or a `theseus say`
           Retries,      \* 1 if an attempt may fail and be made again, 0 to leave that out
           Ordered,      \* Tasks the sovereign may order outright
+          SameTitle,    \* the Tasks among those that have the same title
           Petitions     \* 1 if they may answer the petition that waits, 0 to leave it be
 
 VARIABLES log,       \* append-only: what was said and what became of offers
           reply,     \* reply[i], for a "said" entry i of the log: "none", "open", "between" a
                      \* failed attempt and the next, "last" for that one, or how it settled
-          offer,     \* offer[t]: "none" | "offered" | "started" | "sailing" | "ended"
+          offer,     \* offer[t]: "none" | "offered" | "replaced" | "started" | "sailing" | "ended"
           from,      \* from[t]: the message whose reply offered t, 0 before
           giver,     \* giver[t]: who gave the answer that offered t: "bridge" | "other", "nobody" before
           petition,  \* who answered an open petition: "nobody" until someone does
@@ -68,13 +74,14 @@ VARIABLES log,       \* append-only: what was said and what became of offers
           stopped,   \* Tasks the sovereign stopped, as the ledger holds it
           told,      \* told[t]: what the conversation was told of t's end: "none" | "worked" | "stopped"
           again,     \* again[t]: the Task that tries t's work once more, 0 if none does
+          newer,     \* newer[t]: the offer that took the place of t's, 0 if none did
           crashes,
           orders,    \* append-only: every mode set, by whom; the last one is in force
           since,     \* since[t]: the standing order in force when t was offered, 0 without one
           startedBy, \* startedBy[t]: 0 the sovereign's own start, k the order that covered it
           startedAt  \* startedAt[t]: the standing order in force when t was started, 0 without one
 
-vars == <<log, reply, offer, from, giver, petition, talking, aboard, stopped, told, again, crashes, orders, since, startedBy, startedAt>>
+vars == <<log, reply, offer, from, giver, petition, talking, aboard, stopped, told, again, newer, crashes, orders, since, startedBy, startedAt>>
 standing == <<orders, giver, since, startedBy, startedAt>>
 
 Entry(kind, task) == [kind |-> kind, task |-> task]
@@ -105,17 +112,19 @@ Init ==
     /\ stopped = {}
     /\ told = [t \in Tasks |-> "none"]
     /\ again = [t \in Tasks |-> NoTask]
+    /\ newer = [t \in Tasks |-> NoTask]
     /\ crashes = 0
     /\ orders = <<[to |-> Configured, who |-> "sovereign", how |-> "session"]>>
     /\ since = [t \in Tasks |-> 0]
     /\ startedBy = [t \in Tasks |-> 0]
     /\ startedAt = [t \in Tasks |-> 0]
 
-\* The sovereign says something, also while Theseus is still answering, also about a petition
+\* The sovereign says something, also while Theseus is still answering, also about a petition or
+\* a piece of work. That changes neither: the crew goes on with what was agreed
 Say ==
     /\ Cardinality(Said(log)) < MaxMessages
     /\ log' = Append(log, Entry("said", 0))
-    /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, stopped, told, again, newer, crashes, standing>>
 
 \* The oldest message without a reply gets one, once the reply before it is settled
 ReplyStart(i) ==
@@ -123,31 +132,42 @@ ReplyStart(i) ==
     /\ \A j \in Waiting : i <= j
     /\ reply' = [reply EXCEPT ![i] = "open"]
     /\ talking' \in Answerers
-    /\ UNCHANGED <<log, offer, from, petition, aboard, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<log, offer, from, petition, aboard, stopped, told, again, newer, crashes, standing>>
 
 \* After a crash the open reply goes on from its transcript, whoever takes it up; it is never
 \* begun again
 ReplyResume ==
     /\ Open # {} /\ talking = "nobody"
     /\ talking' \in Answerers
-    /\ UNCHANGED <<log, reply, offer, from, petition, aboard, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<log, reply, offer, from, petition, aboard, stopped, told, again, newer, crashes, standing>>
 
 \* An attempt at the reply failed, and there is another model to try
 AttemptFails ==
     /\ Retries > 0 /\ talking # "nobody"
     /\ \E i \in Open : reply[i] = "open" /\ reply' = [reply EXCEPT ![i] = "between"]
-    /\ UNCHANGED <<log, offer, from, petition, talking, aboard, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<log, offer, from, petition, talking, aboard, stopped, told, again, newer, crashes, standing>>
 
 \* The next attempt goes on from what the one before had done
 Retry ==
     /\ talking # "nobody"
     /\ \E i \in Between : reply' = [reply EXCEPT ![i] = "last"]
-    /\ UNCHANGED <<log, offer, from, petition, talking, aboard, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<log, offer, from, petition, talking, aboard, stopped, told, again, newer, crashes, standing>>
 
-\* While answering, Theseus offers a Task
+\* Started, and not ended yet
+AtWork(t) == offer[t] \in {"started", "sailing"}
+Twins(t) == IF t \in SameTitle THEN SameTitle \ {t} ELSE {}
+
+\* While answering, Theseus offers a Task, in the place of the open offers it names and of one with
+\* the same title, which it may have forgotten to name. One that merely looks alike stays open: to
+\* close other work without a word would lose it, and to leave it open starts nothing. Work under
+\* way has no offer to replace; Theseus does not offer it a second time
 Propose(t) ==
     /\ talking # "nobody" /\ Answering # {} /\ offer[t] = "none"
-    /\ offer' = [offer EXCEPT ![t] = "offered"]
+    /\ \A u \in Twins(t) : ~AtWork(u)
+    /\ \E named \in SUBSET {u \in Tasks : offer[u] = "offered"} :
+         LET old == named \cup {u \in Twins(t) : offer[u] = "offered"} IN
+         /\ offer' = [u \in Tasks |-> IF u = t THEN "offered" ELSE IF u \in old THEN "replaced" ELSE offer[u]]
+         /\ newer' = [u \in Tasks |-> IF u \in old THEN t ELSE newer[u]]
     /\ from' = [from EXCEPT ![t] = CHOOSE i \in Answering : TRUE]
     /\ giver' = [giver EXCEPT ![t] = talking]
     /\ since' = [since EXCEPT ![t] = Standing]
@@ -158,7 +178,7 @@ ReplyEnd(how) ==
     /\ talking # "nobody" /\ Answering # {}
     /\ reply' = [i \in Entries |-> IF i \in Open THEN how ELSE reply[i]]
     /\ talking' = "nobody"
-    /\ UNCHANGED <<log, offer, from, petition, aboard, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<log, offer, from, petition, aboard, stopped, told, again, newer, crashes, standing>>
 
 \* The sovereign starts an offered Task
 Start(t) ==
@@ -166,7 +186,7 @@ Start(t) ==
     /\ offer' = [offer EXCEPT ![t] = "started"]
     /\ log' = Append(log, Entry("started", t))
     /\ startedAt' = [startedAt EXCEPT ![t] = Standing]
-    /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, again, crashes, orders, giver, since, startedBy>>
+    /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, again, newer, crashes, orders, giver, since, startedBy>>
 
 \* The standing order in force covers t: an answer of the bridge's own session offered it after the
 \* order was given, that answer is over, and the sovereign neither stopped it nor said "not yet"
@@ -182,13 +202,13 @@ StartByOrder(t) ==
     /\ log' = Append(log, Entry("started", t))
     /\ startedBy' = [startedBy EXCEPT ![t] = Len(orders)]
     /\ startedAt' = [startedAt EXCEPT ![t] = Standing]
-    /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, again, crashes, orders, giver, since>>
+    /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, again, newer, crashes, orders, giver, since>>
 
 \* The sovereign sets the mode: the order before it is over at once
 SetMode(m) ==
     /\ Changes < MaxChanges /\ m # Mode
     /\ orders' = Append(orders, [to |-> m, who |-> "sovereign", how |-> "change"])
-    /\ UNCHANGED <<log, reply, offer, from, petition, talking, aboard, stopped, told, again, crashes, giver, since, startedBy, startedAt>>
+    /\ UNCHANGED <<log, reply, offer, from, petition, talking, aboard, stopped, told, again, newer, crashes, giver, since, startedBy, startedAt>>
 
 \* The sovereign orders work outright: the Task and the line that says they started it are one
 \* commit. The first goal's Task is ordered so when they agree to its card (Genesis.tla CreateTask)
@@ -199,14 +219,14 @@ Order(t) ==
     /\ from' = [from EXCEPT ![t] = Len(log')]
     /\ since' = [since EXCEPT ![t] = Standing]
     /\ startedAt' = [startedAt EXCEPT ![t] = Standing]
-    /\ UNCHANGED <<reply, petition, talking, aboard, stopped, told, again, crashes, orders, giver, startedBy>>
+    /\ UNCHANGED <<reply, petition, talking, aboard, stopped, told, again, newer, crashes, orders, giver, startedBy>>
 
 \* The sovereign does not start it for now: that is written down, and the offer stays open
 NotYet(t) ==
     /\ offer[t] = "offered"
     /\ Cardinality({i \in 1..Len(log) : log[i].kind = "not_yet"}) < MaxNotYet
     /\ log' = Append(log, Entry("not_yet", t))
-    /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, stopped, told, again, newer, crashes, standing>>
 
 \* The sovereign stops started work that has not ended, whether or not a crew is at it now. It is
 \* written down before anything is done about it, so a process that dies in between leaves it
@@ -215,14 +235,14 @@ Stop(t) ==
     /\ offer[t] \in {"started", "sailing"} /\ t \notin stopped
     /\ Cardinality(stopped) < MaxStops
     /\ stopped' = stopped \cup {t}
-    /\ UNCHANGED <<log, reply, offer, from, petition, talking, aboard, told, again, crashes, standing>>
+    /\ UNCHANGED <<log, reply, offer, from, petition, talking, aboard, told, again, newer, crashes, standing>>
 
 \* A crew takes up a started Task, or takes it up again after a crash: nobody has to ask twice
 Sail(t) ==
     /\ offer[t] \in {"started", "sailing"} /\ t \notin aboard /\ t \notin stopped
     /\ offer' = [offer EXCEPT ![t] = "sailing"]
     /\ aboard' = aboard \cup {t}
-    /\ UNCHANGED <<log, reply, from, petition, talking, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<log, reply, from, petition, talking, stopped, told, again, newer, crashes, standing>>
 
 \* The Task's work ended, whatever its status; the conversation is told in the same commit.
 \* Stopped work ends without a crew too: none will take it up again
@@ -235,7 +255,7 @@ End(t) ==
     /\ \E how \in (IF t \in stopped THEN {"stopped"} ELSE {})
                  \cup (IF offer[t] = "sailing" THEN {"worked"} ELSE {}) :
          told' = [told EXCEPT ![t] = how]
-    /\ UNCHANGED <<reply, from, petition, talking, stopped, again, crashes, standing>>
+    /\ UNCHANGED <<reply, from, petition, talking, stopped, again, newer, crashes, standing>>
 
 \* The sovereign has ended work tried again. What ended stays as it is: the new try is another
 \* Task, which they start by asking for it
@@ -247,13 +267,13 @@ Again(t, u) ==
     /\ log' = Append(log, Entry("started", u))
     /\ since' = [since EXCEPT ![u] = Standing]
     /\ startedAt' = [startedAt EXCEPT ![u] = Standing]
-    /\ UNCHANGED <<reply, petition, talking, aboard, stopped, told, crashes, orders, giver, startedBy>>
+    /\ UNCHANGED <<reply, petition, talking, aboard, stopped, told, newer, crashes, orders, giver, startedBy>>
 
 \* The sovereign answers the petition, whether or not it was talked over
 AnswerPetition ==
     /\ petition = "nobody" /\ Petitions > 0
     /\ petition' = "sovereign"
-    /\ UNCHANGED <<log, reply, offer, from, talking, aboard, stopped, told, again, crashes, standing>>
+    /\ UNCHANGED <<log, reply, offer, from, talking, aboard, stopped, told, again, newer, crashes, standing>>
 
 \* The process dies: what is in the ledger stays. The session and its mode are over; the next
 \* one opens in the configured mode, as an order of its own
@@ -262,14 +282,14 @@ Crash ==
     /\ crashes' = crashes + 1
     /\ talking' = (IF talking = "bridge" THEN "nobody" ELSE talking) /\ aboard' = {}
     /\ orders' = Append(orders, [to |-> Configured, who |-> "sovereign", how |-> "session"])
-    /\ UNCHANGED <<log, reply, offer, from, petition, stopped, told, again, giver, since, startedBy, startedAt>>
+    /\ UNCHANGED <<log, reply, offer, from, petition, stopped, told, again, newer, giver, since, startedBy, startedAt>>
 
 \* Whoever else was answering dies; the bridge, its mode and its crews go on
 OtherDies ==
     /\ talking = "other" /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ talking' = "nobody"
-    /\ UNCHANGED <<log, reply, offer, from, petition, aboard, stopped, told, again, standing>>
+    /\ UNCHANGED <<log, reply, offer, from, petition, aboard, stopped, told, again, newer, standing>>
 
 System ==
     \/ \E i \in Said(log) : ReplyStart(i)
@@ -301,7 +321,8 @@ TypeOK ==
          /\ (log[i].kind = "said") = (log[i].task = 0)
     /\ \A i \in Entries : reply[i] \in Settled \cup {"none", "open", "between", "last"}
     /\ \A i \in Entries : reply[i] # "none" => i \in Said(log)
-    /\ \A t \in Tasks : offer[t] \in {"none", "offered", "started", "sailing", "ended"}
+    /\ \A t \in Tasks : offer[t] \in {"none", "offered", "replaced", "started", "sailing", "ended"}
+    /\ newer \in [Tasks -> Tasks \cup {NoTask}]
     /\ talking \in Answerers \cup {"nobody"} /\ giver \in [Tasks -> Answerers \cup {"nobody"}]
     /\ stopped \subseteq {t \in Tasks : offer[t] \in {"started", "sailing", "ended"}}
     /\ told \in [Tasks -> {"none", "worked", "stopped"}]
@@ -327,6 +348,20 @@ OfferIsTraced ==
 NoWorkUnasked ==
     \A t \in Tasks :
       Cardinality(Of("started", t)) = IF offer[t] \in {"started", "sailing", "ended"} THEN 1 ELSE 0
+
+\* An offer whose place a newer one took never starts, by nobody's word and by no order, and the
+\* newer one is known (NoWorkUnasked: there is no start in the log either)
+ReplacedIsClosed ==
+    \A t \in Tasks :
+      /\ (offer[t] = "replaced") = (newer[t] # NoTask)
+      /\ offer[t] = "replaced" =>
+           /\ t \notin aboard /\ startedAt[t] = 0 /\ startedBy[t] = 0
+           /\ offer[newer[t]] # "none" /\ from[t] <= from[newer[t]]
+
+\* No two cards offer work of the same title, nor does one offer what a crew was sent to by another
+OneCardForOneTitle ==
+    \A t, u \in SameTitle :
+      (t # u /\ offer[t] = "offered" /\ giver[u] # "nobody") => offer[u] \in {"replaced", "ended"}
 
 \* Every start is the sovereign's own, or covered by a standing order of theirs: a yolo that was
 \* in force when the work started and was already in force when it was offered
@@ -378,7 +413,7 @@ TriedAgainOnce ==
 TalkDecidesNothing == petition # "theseus"
 
 Invariants == TypeOK /\ OneReplyAtATime /\ AnsweredInOrder /\ OfferIsTraced
-              /\ NoWorkUnasked /\ ResultTold /\ StoppedToldAsStopped
+              /\ NoWorkUnasked /\ ReplacedIsClosed /\ OneCardForOneTitle /\ ResultTold /\ StoppedToldAsStopped
               /\ TriedAgainOnce /\ TalkDecidesNothing
               /\ EveryStartCovered /\ NotYetHolds /\ StoppedAnswerWaits /\ OwnAnswersOnly
               /\ ModeOnlyBySovereign /\ SessionOpensAsConfigured
@@ -390,6 +425,15 @@ LogAppendOnly ==
 OrdersAppendOnly ==
     [][ /\ Len(orders) <= Len(orders')
         /\ SubSeq(orders', 1, Len(orders)) = orders ]_vars
+
+\* An offer closes only because it is started or because a newer offer names it: other work stays
+\* open. What was replaced stays so
+OffersCloseForAReason ==
+    [][ \A t \in Tasks :
+          /\ (offer[t] = "offered" /\ offer'[t] = "replaced") =>
+               /\ newer'[t] # NoTask /\ offer[newer'[t]] = "none" /\ offer'[newer'[t]] = "offered"
+          /\ offer[t] = "offered" => offer'[t] \in {"offered", "replaced", "started"}
+          /\ offer[t] = "replaced" => offer'[t] = "replaced" /\ newer'[t] = newer[t] ]_vars
 
 \* The mode changes only by the sovereign's step, or because the session is over
 ModeSteps == [][orders' # orders => Crash \/ \E m \in Modes : SetMode(m)]_vars

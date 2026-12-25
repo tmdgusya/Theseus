@@ -170,7 +170,10 @@ fn a_mistyped_budget_is_refused_before_anything_runs() {
     let out = theseus(d, &["budget"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("config.toml") && err.contains("daly"), "{err}");
+    assert!(
+        err.contains("config.toml, line 2, column 1: ") && err.contains("there are daily"),
+        "{err}"
+    );
 }
 
 #[test]

@@ -495,6 +495,9 @@ fn sail(s: &Scenario, crash: Option<&Crash>) -> Trace {
             .filter(|k| k.process == process)
             .map(|k| k.at.as_str());
         let args = ["dispatch", "--max", &max, "--autonomy", s.autonomy];
+        if process > 0 {
+            events.push(ev("Word", 0, "", 0, 0));
+        }
         let crashed = theseus(d, &args, at);
         assert_eq!(crashed, at.is_some(), "{name}: the planned crash fired");
         let mut names = Vec::new();

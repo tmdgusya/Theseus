@@ -1,7 +1,8 @@
 //! A crew's question (a petition) in the conversation: the options it can be answered with, and
 //! what becomes of words typed while it waits (`spec/ConversationAnswers.tla`).
 //!
-//! Only a pick answers a question: one of its options, or "Send it" under words that were typed.
+//! Only a pick answers a question: one of its options, or "Answer with this" under words
+//! that were typed.
 //! Which typed words come back to be asked about is [`Tui::hold`]'s rule. It is there so that an
 //! answer is never lost in the talk, and so that talk is not asked about over and over:
 //!
@@ -17,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params};
+use theseus_genesis::{Asks, asks};
 use theseus_ledger::{PetitionId, Ref, TaskId, VERDICTS, Verdict};
 
 use crate::Reply;
@@ -145,6 +147,7 @@ pub(crate) fn agrees(text: &str) -> bool {
             | "send"
             | "send it"
             | "yes, send it"
+            | "answer with this"
     )
 }
 
@@ -193,7 +196,7 @@ impl Tui {
                 (Choice::Verdict(Verdict::Approved, !named), "Approve"),
                 (Choice::Verdict(Verdict::Rejected, false), "Reject"),
             ],
-            true => vec![(Choice::Send, "Send it")],
+            true => vec![(Choice::Send, "Answer with this")],
             false => Vec::new(),
         };
         if options == VERDICTS && !named && !out.is_empty() {
@@ -217,7 +220,7 @@ impl Tui {
         if let Some(p) = open.iter().rev().find(is_option) {
             return Some(*p);
         }
-        if text.ends_with(['?', '？']) {
+        if asks(text) == Asks::Yes {
             return None;
         }
         // agreement with something else on offer: Theseus says how to pick it
@@ -260,7 +263,7 @@ impl Tui {
             words: words.to_owned(),
             meant,
         });
-        if self.console.prompt == Prompt::Say {
+        if self.console.prompt.is_open() {
             self.clear_box();
         } else {
             self.console.line = Typed::default();

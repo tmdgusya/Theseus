@@ -224,6 +224,11 @@ impl Tui {
         }
     }
 
+    /// Why the engine has no crew for `task`, where it knows.
+    pub(crate) fn engine_says(&self, task: TaskId) -> Option<&str> {
+        self.sea.refused.get(&task).map(String::as_str)
+    }
+
     /// Work that was cut off and that the conversation on screen does not show by itself.
     pub(crate) fn left_elsewhere(&self) -> Vec<TaskId> {
         let shown: BTreeSet<TaskId> = self.snap.talk.offers().map(|o| o.task).collect();
@@ -238,7 +243,8 @@ impl Tui {
     /// What can be done with `task`, which is under way as far as the ledger knows.
     pub(crate) fn under_way(&self, task: TaskId) -> Vec<Choice> {
         match self.stands(task) {
-            Standing::Works | Standing::Asks | Standing::Parts => vec![Choice::Stop(task)],
+            Standing::Works | Standing::Asks => vec![Choice::Stop(task)],
+            Standing::Parts => vec![Choice::ShowParts(task), Choice::Stop(task)],
             Standing::Left => vec![Choice::Continue(task), Choice::Stop(task)],
             Standing::Stopping | Standing::Starting => Vec::new(),
         }
@@ -285,64 +291,6 @@ impl Tui {
             DeckKey::Talk => self.sea.talking,
             _ => false,
         }
-    }
-
-    /// The first of two steps to stop what the cursor of Work is on: it says what Enter does now.
-    pub(crate) fn arm(&mut self, row: DeckKey) {
-        let live = |e: &Exec| self.row_of(e) == row && self.live(e);
-        let (say, act) = match row {
-            DeckKey::Work(t) => {
-                let title = (self.snap.task(t)).map_or_else(String::new, |t| t.title.clone());
-                let active = |t: &crate::reader::Task| t.status == TaskStatus::Active;
-                match self.stands(t) {
-                    _ if !self.snap.task(t).is_some_and(active) => {
-                        ("it has ended: there is nothing to stop".into(), false)
-                    }
-                    Standing::Stopping => ("it is stopping already".into(), false),
-                    Standing::Starting => ("it is only setting out: try again".into(), false),
-                    Standing::Parts => (
-                        format!(
-                            "Enter stops “{title}” and its parts · any other key lets it go on"
-                        ),
-                        true,
-                    ),
-                    Standing::Works | Standing::Asks | Standing::Left => (
-                        format!("Enter stops “{title}” · any other key lets it go on"),
-                        true,
-                    ),
-                }
-            }
-            DeckKey::Talk if self.sea.talking => (
-                "Enter stops Theseus's answer · any other key lets it go on".into(),
-                true,
-            ),
-            DeckKey::Dreams if self.sea.dreaming => {
-                ("Theseus is dreaming; /dream off stops it".into(), false)
-            }
-            DeckKey::Exec(_) if self.snap.execs.iter().any(live) => {
-                ("it belongs to no work and ends by itself".into(), false)
-            }
-            _ => ("it has ended: there is nothing to stop".into(), false),
-        };
-        self.armed = act.then_some(row);
-        self.notice = Some((say, act));
-    }
-
-    /// The second step.
-    pub(crate) fn stop_row(&mut self, row: DeckKey) {
-        let reply = match row {
-            DeckKey::Talk => {
-                self.hush();
-                Ok("Stopping the answer.".to_owned())
-            }
-            DeckKey::Work(task) => self.submits(&format!("/stop {task}")),
-            _ => return,
-        };
-        self.notice = Some(match reply {
-            Ok(said) => (said, false),
-            Err(why) => (format!("✗ {why}"), true),
-        });
-        self.refresh();
     }
 
     /// Stops the answer being given; the screen says so at once.

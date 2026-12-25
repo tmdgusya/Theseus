@@ -207,7 +207,7 @@ pub(super) fn page(text: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
 
 /// The words of `text` in one line, without the marks: for where there is a line and no more,
 /// and the whole of it is read elsewhere.
-pub(super) fn flat(text: &str) -> String {
+pub fn flat(text: &str) -> String {
     let text = theseus_ledger::plain(text);
     let mut out = String::new();
     let events = Parser::new_ext(&text, OPTIONS).into_offset_iter();

@@ -8,7 +8,6 @@ use std::process::{Command, Stdio};
 
 use rusqlite::{Connection, OpenFlags};
 
-use crate::machine::Plank;
 use crate::store::recall;
 
 /// Where a project's World goes; the second when the first cannot take it.
@@ -35,7 +34,8 @@ pub fn is_world(dir: &Path) -> bool {
 /// An agreement can write its pages into the folder `world`. `Err`: why not, to follow its name.
 pub fn room(world: &Path) -> Result<(), &'static str> {
     // what an agreement had written when it was cut off is a World's too
-    let begun = || !world.join(PAGE).exists() && world.join(Plank::Principle.path()).is_file();
+    let begun =
+        || !world.join(PAGE).exists() && crate::ship::RULES.iter().any(|p| world.join(p).is_file());
     if world.is_file() {
         return Err("is a file");
     }
@@ -109,13 +109,27 @@ pub fn kept(db: &Path, project: &Path) -> Option<String> {
     });
     named.or_else(|| {
         recall(&conn).filter(|g| g.agreed.is_some())?;
-        let has = |n: &&str, p: Plank| project.join(n).join(p.path()).is_file();
+        let has = |n: &&str, page: &str| project.join(n).join(page).is_file();
         // only Theseus gives a folder the second name
         let mut names = WORLDS.into_iter().rev();
         names
-            .find(|n| has(n, Plank::World) || has(n, Plank::Principle))
+            .find(|n| has(n, PAGE) || crate::ship::RULES.iter().any(|p| has(n, p)))
             .map(str::to_owned)
     })
+}
+
+/// What the project whose World is kept in the folder `world` is called: by its own folder.
+pub fn name(world: &Path) -> String {
+    if std::fs::read_to_string(world.join("world.md")).is_ok_and(|t| t == crate::STARTER) {
+        // the ship that is in no project
+        return "My ship".into();
+    }
+    let world = std::path::absolute(world).unwrap_or_else(|_| world.to_path_buf());
+    let folder = world.parent().and_then(Path::file_name);
+    folder.map_or_else(
+        || "This project".into(),
+        |f| f.to_string_lossy().into_owned(),
+    )
 }
 
 /// Where git has the World of `folders`, relative to `at`, when the folder does not: `HEAD` when it

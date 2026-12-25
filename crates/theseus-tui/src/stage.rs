@@ -261,7 +261,6 @@ impl Tui {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::mpsc::{Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -282,7 +281,10 @@ mod tests {
     #[derive(Clone, Default)]
     struct Slow {
         took: Arc<Mutex<Vec<String>>>,
-        busy: Arc<AtomicUsize>,
+        /// What the terminal got before the first message was taken, and what it has to have got
+        /// by then.
+        frames: Arc<Mutex<String>>,
+        until: &'static str,
     }
 
     impl Live for Slow {
@@ -303,9 +305,13 @@ mod tests {
     impl Bridge for Slow {
         fn submit(&mut self, line: &str) -> Reply {
             assert!(line != "break", "as it was told to");
-            self.busy.fetch_add(1, SeqCst);
             thread::sleep(LONG);
-            self.busy.fetch_sub(1, SeqCst);
+            // on a busy machine the screen may take longer than that
+            let since = Instant::now();
+            let seen = |all: &str| self.until.chars().all(|c| all.contains(c));
+            while !seen(&self.frames.lock().unwrap()) && since.elapsed() < LONG * 25 {
+                thread::sleep(Duration::from_millis(5));
+            }
             self.took.lock().unwrap().push(line.to_owned());
             Ok(format!("took {line}"))
         }
@@ -320,14 +326,14 @@ mod tests {
         }
     }
 
-    /// A terminal that notes what it gets while the engine is at work.
-    struct Notes(Arc<AtomicUsize>, Arc<Mutex<String>>);
+    /// A terminal that notes what it gets until the engine has taken a message.
+    struct Notes(Slow);
 
     impl io::Write for Notes {
         fn write(&mut self, some: &[u8]) -> io::Result<usize> {
-            if self.0.load(SeqCst) > 0 {
+            if self.0.took.lock().unwrap().is_empty() {
                 let some = String::from_utf8_lossy(some);
-                self.1.lock().unwrap().push_str(&some);
+                self.0.frames.lock().unwrap().push_str(&some);
             }
             Ok(some.len())
         }
@@ -337,7 +343,7 @@ mod tests {
     }
 
     /// The bridge in `dir`, run as on a terminal, while `plays` presses keys. How it looks at the
-    /// end, and what went out to the terminal while the engine was busy.
+    /// end, and what went out to the terminal before the engine had taken a message.
     fn run(
         dir: &Path,
         engine: &Slow,
@@ -349,8 +355,7 @@ mod tests {
         let world = concat!(env!("CARGO_MANIFEST_DIR"), "/../../world");
         let mut tui = Tui::new(TuiOptions::aside(&db, world, Box::new(engine.clone()))).unwrap();
         let (told, woke) = channel();
-        let frames = Arc::new(Mutex::new(String::new()));
-        let notes = Notes(engine.busy.clone(), frames.clone());
+        let notes = Notes(engine.clone());
         let screen = Screen::new(notes, false, told.clone()).unwrap();
         let fixed = TerminalOptions {
             viewport: Viewport::Fixed(Rect::new(0, 0, 100, 30)),
@@ -368,9 +373,11 @@ mod tests {
         });
         turns(&mut tui).unwrap();
         keys.join().unwrap();
+        // what the screen comes to, and not the ship on its way out
+        tui.cast_off = None;
         let mut seen = Terminal::new(TestBackend::new(100, 30)).unwrap();
         seen.draw(|f| tui.render(f)).unwrap();
-        let frames = frames.lock().unwrap().clone();
+        let frames = engine.frames.lock().unwrap().clone();
         (seen.backend().to_string(), frames)
     }
 
@@ -393,29 +400,31 @@ mod tests {
 
     #[test]
     fn the_screen_goes_on_while_the_engine_works_and_no_key_is_lost() {
-        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (dir, mut engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        engine.until = "~";
         let (seen, frames) = run(dir.path(), &engine, |told| {
-            types(told, "one\ntwo\nthree");
+            types(told, "one\ntw~\nthree");
         });
         assert_eq!(
             *engine.took.lock().unwrap(),
-            ["one", "two"],
+            ["one", "tw~"],
             "in their order"
         );
         assert!(
-            seen.contains("took one") && seen.contains("took two"),
+            seen.contains("took one") && seen.contains("took tw~"),
             "{seen}"
         );
         assert!(
             seen.contains("› three"),
             "what was typed meanwhile is in the box: {seen}"
         );
-        assert!(!frames.is_empty(), "the box says that it is on its way");
+        assert!(frames.contains('~'), "the next is seen meanwhile");
     }
 
     #[test]
     fn what_is_typed_while_a_message_goes_out_is_seen_at_once() {
-        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (dir, mut engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        engine.until = "~#";
         let (seen, frames) = run(dir.path(), &engine, |told| types(told, "one\n~#"));
         assert!(frames.contains('~') && frames.contains('#'), "{frames}");
         assert!(seen.contains("› ~#"), "{seen}");

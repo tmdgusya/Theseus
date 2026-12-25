@@ -41,8 +41,8 @@ use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store, place};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, TalkKind,
-    TaskId, Verdict, answered_elsewhere,
+    EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, RulePick,
+    Seen, TalkKind, TaskId, Verdict, answered_elsewhere,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
@@ -97,7 +97,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/stop", "Stop the answer Theseus is giving"),
     ("/stop ", "Stop a task that is at work, such as task/4"),
-    ("/stop all", "Stop all work under way here"),
+    (
+        "/stop all",
+        "Stop all work: nothing goes on until you say so",
+    ),
     ("/resume", "Go on with work that was cut off"),
     (
         "/again ",
@@ -107,10 +110,16 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/back", "Go back to the conversation before this one"),
     ("/dispatch", "Send crews to the tasks that are ready"),
     ("/autonomy", "Show how much Theseus may do by itself"),
-    ("/autonomy ask", "Ask me before each piece of work"),
-    ("/autonomy pilot", "Ask me only about work outside a goal"),
-    ("/autonomy auto", "Send out all ready work without asking"),
-    ("/autonomy yolo", "Also start whatever Theseus offers"),
+    (
+        "/autonomy ask",
+        "You start each piece of work, parts of a plan too",
+    ),
+    (
+        "/autonomy pilot",
+        "You start work, and the parts of its plan follow",
+    ),
+    ("/autonomy auto", "As pilot, and /dispatch never asks"),
+    ("/autonomy yolo", "What Theseus offers starts by itself"),
     (
         "/dream",
         "Show whether Theseus is dreaming, and what it may spend",
@@ -547,6 +556,7 @@ impl Helm {
             None if self.is_blank() => self.first_goal(Event::Begun {
                 goal: goal.into(),
                 offer,
+                project: None,
             }),
             _ => Err("this project has its first goal already; /goal adds another".into()),
         }
@@ -575,16 +585,17 @@ impl Helm {
         if let Some(why) = self.elsewhere() {
             return Err(why);
         }
+        let asks = theseus_genesis::asks(words) == theseus_genesis::Asks::Yes;
         match self.genesis() {
             Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
             None if self.is_blank() && self.talks() => self.say(words, None),
             // a question is not a goal, and must not become one
-            None if self.is_blank() && words.ends_with(['?', '？']) && !self.can_answer() => Ok(
+            None if self.is_blank() && asks && !self.can_answer() => Ok(
                 "I take a goal, ask what I need to know, and send a crew to work on it. \
                     Tell me one thing you want done, and we start there."
                     .into(),
             ),
-            None if self.is_blank() && !words.ends_with(['?', '？']) => self.begin(words, None),
+            None if self.is_blank() && !asks => self.begin(words, None),
             _ => self.say(words, None),
         }
     }
@@ -599,6 +610,7 @@ impl Helm {
             None if self.is_blank() => self.first_goal(Event::Begun {
                 goal: goal.into(),
                 offer: None,
+                project: None,
             }),
             _ => {
                 let order = self.order(goal);
@@ -621,6 +633,7 @@ impl Helm {
             None if self.is_blank() => self.first_goal(Event::Begun {
                 goal: words.into(),
                 offer: None,
+                project: None,
             }),
             _ => {
                 self.moor()?;
@@ -1111,6 +1124,7 @@ impl Voyage {
                     Flight::Ashore => Errand::new(sender),
                 };
                 let mode = ctx.orders.autonomy.clone();
+                let halts = ctx.setup.fleet.halts();
                 let options = DispatchOptions {
                     max: ctx.orders.max,
                     autonomy: Arc::new(move || mode.level()),
@@ -1119,7 +1133,8 @@ impl Voyage {
                 };
                 let mut tally =
                     block_on(theseus_crew::dispatch(&ctx.setup, &options))?.map_err(text)?;
-                if !tally.ashore.is_empty() {
+                // unless everything was stopped meanwhile
+                if !tally.ashore.is_empty() && ctx.setup.fleet.halts() == halts {
                     ctx.keep_back(Voyage::Dispatch(errand.sender()));
                 }
                 // said when it was found
@@ -1155,18 +1170,22 @@ fn offered(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
 /// What `theseus resume` would do for `asked`, whose petition was just answered: sail on the
 /// Task of its run, or run it again if it belongs to no run. A Task the dispatcher sent out, and
 /// a gate it asked through, go back to the dispatcher: it owns them, and one owner sails a Task.
+/// An answer speaks for that Task alone, unless the dispatcher was out for whatever is ready.
 fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
+    let back = |d| {
+        let word = ledger.word_holds(&d).map_err(text)?;
+        let sender = if word { Sender::Word } else { Sender::Picks };
+        Ok(Voyage::Dispatch(sender))
+    };
     if let Some(run) = ledger.run_of(asked).map_err(text)? {
         let task = ledger.run(run).map_err(text)?.task;
-        let dispatched = !ledger.dispatches(task).map_err(text)?.is_empty();
-        return Ok(if dispatched {
-            Voyage::Dispatch(Sender::Word)
-        } else {
-            Voyage::Sail(task)
-        });
+        return match ledger.dispatches(task).map_err(text)?.pop() {
+            Some(dispatched) => back(dispatched),
+            None => Ok(Voyage::Sail(task)),
+        };
     }
-    if ledger.dispatch_by_gate(asked).map_err(text)?.is_some() {
-        return Ok(Voyage::Dispatch(Sender::Word));
+    if let Some(gate) = ledger.dispatch_by_gate(asked).map_err(text)? {
+        return back(gate);
     }
     Ok(Voyage::Rerun(asked))
 }
@@ -1319,7 +1338,7 @@ impl Bridge for Helm {
         left_out.collect()
     }
 
-    fn first_goal(&mut self, event: Event) -> Reply {
+    fn first_goal(&mut self, mut event: Event) -> Reply {
         self.heard();
         // only the sovereign's own events come from the bridge
         if matches!(event, Event::Launched { .. } | Event::Yielded) {
@@ -1329,7 +1348,8 @@ impl Bridge for Helm {
         if matches!(event, Event::Begun { .. } | Event::Agreed { .. }) {
             place::berth(&self.ctx.world)?;
         }
-        if let Event::Begun { goal, .. } = &event {
+        if let Event::Begun { goal, project, .. } = &mut event {
+            *project = Some(place::name(&self.ctx.world));
             self.fonts_read(goal);
         }
         // The questions need no model. The agreement sends a crew, so it waits for one.
@@ -1487,10 +1507,27 @@ impl Bridge for Helm {
         self.say(words, Some(Ref::Proposal(proposal)))
     }
 
+    fn discuss_work(&mut self, work: TaskId, words: &str) -> Reply {
+        self.heard();
+        self.say(words, Some(Ref::Task(work)))
+    }
+
     fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
         self.heard();
         let decided = self.ctx.scribe().answer(proposal, answer)?;
         Ok(self.ctx.carry_out(decided))
+    }
+
+    fn settle_rules(&mut self, picks: &[(Seen, RulePick)]) -> Reply {
+        self.heard();
+        let ledger = self.ctx.ledger()?;
+        let ids = ledger.pick_rules(picks).map_err(text)?;
+        let mut all = ledger.rule_picks().map_err(text)?;
+        all.retain(|p| ids.contains(&p.id) && p.pick != RulePick::Leave);
+        if !all.is_empty() {
+            self.ctx.write(Writing::Pages(all), None);
+        }
+        Ok(String::new())
     }
 
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
@@ -1614,6 +1651,7 @@ impl Bridge for Helm {
 
 #[cfg(test)]
 mod tests {
+    mod anew;
     mod crews;
     mod fonts;
     mod parts;
@@ -2029,7 +2067,7 @@ mod tests {
         let run = l.runs_of(talk).unwrap().pop().unwrap();
         let seen = l.session(run.id).unwrap()[0].body.to_string();
         assert!(
-            seen.contains("is being settled") && seen.contains("Who will use it first?"),
+            seen.contains("is being settled") && seen.contains("Who is it for?"),
             "{seen}"
         );
 
@@ -2463,6 +2501,58 @@ mod tests {
         }
         assert!(shown(1).contains("proposal/1 waits for the sovereign"));
         assert!(!shown(1).contains("+ Keep pears."), "shown once");
+    }
+
+    /// Theseus knows which piece of work is talked about, what was agreed about it and what its crew
+    /// did, and that the crew is not told.
+    #[test]
+    fn work_is_talked_about_with_the_work_in_view() {
+        let dir = world(&[
+            ("theseus", &plays("voice.json")),
+            ("crew", &plays("crew.json")),
+        ]);
+        let d = dir.path();
+        turns(
+            d,
+            "voice.json",
+            json!([{ "text": "It is done: say so and I offer it anew." }]),
+        );
+        turns(
+            d,
+            "crew.json",
+            json!([{ "text": "I sort them.", "run": ["report({ status: 'done', summary: 'All notes are sorted.', evidence: ['exec/1'] });"] }]),
+        );
+        let mut helm = helm(d, None, Mode::Pilot);
+        helm.submit("/task Sort the notes").unwrap();
+        quiet(&helm);
+        let l = ledger(d);
+        let work = l
+            .tasks(TaskStatus::Done)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.title == "Sort the notes");
+        let work = work.expect("it was done").id;
+        helm.discuss_work(work, "Leave out the old ones").unwrap();
+        quiet(&helm);
+        let talk = l.conversation().unwrap().unwrap();
+        let said = l.talk(talk).unwrap();
+        let said = said
+            .iter()
+            .rfind(|t| t.text.as_deref() == Some("Leave out the old ones"));
+        assert_eq!(said.unwrap().about, Some(Ref::Task(work)));
+        let run = l.runs_of(talk).unwrap().pop().unwrap();
+        let shown = l.session(run.id).unwrap()[0].body.to_string();
+        for part in [
+            &format!("They have {work} \\\"Sort the notes\\\" open and talk about it"),
+            "All notes are sorted.",
+            "Leave out the old ones",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(
+            !shown.contains("Its crew hears nothing"),
+            "it is over: {shown}"
+        );
     }
 
     /// A goal cut off before it was proposed is still the sovereign's word: only the scribe goes on
@@ -3738,6 +3828,15 @@ mod tests {
             }
         }
 
+        /// Waits until it does not say it any more.
+        fn gone(&mut self, what: &str) {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while self.screen().contains(what) {
+                assert!(Instant::now() < deadline, "{what:?} is still there");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
         fn press(&mut self, code: KeyCode) {
             assert!(self.tui.key(code.into()));
         }
@@ -3831,7 +3930,7 @@ mod tests {
         // The message goes out by itself, and its answer shows under it.
         let screen = bridge.until("│  By date, I would say.");
         assert!(screen.contains("●  How do I sort the notes?"), "{screen}");
-        assert!(screen.contains("deep mini · fast mini"), "{screen}");
+        assert!(screen.contains("thinks with mini"), "{screen}");
         let written = std::fs::read_to_string(config().join("models.toml")).unwrap();
         assert_eq!(
             written,
@@ -4021,7 +4120,7 @@ mod tests {
         bridge.until("Is this your first goal?");
         bridge.press(KeyCode::Down);
         bridge.press(KeyCode::Enter);
-        for question in ["Who will use it first?", "What gets better", "which wins"] {
+        for question in ["Who is it for?", "What gets better", "What must it keep to"] {
             bridge.until(question);
             bridge.press(KeyCode::Up); // the last choice: Start over
             bridge.press(KeyCode::Up); // Skip

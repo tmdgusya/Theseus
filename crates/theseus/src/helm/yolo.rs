@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use theseus_crew::{NoSeat, Sender, talk};
-use theseus_host::ledger::ModeChangeId;
+use theseus_host::ledger::{Mode, ModeChangeId};
 
 use super::{Aboard, Context, Flight, Voyage, block_on, text};
 use crate::lock;
@@ -73,6 +73,15 @@ impl Context {
             return Ok(());
         }
         let ledger = self.ledger()?;
+        if !ledger.in_force(order).map_err(text)? && self.orders.autonomy.order() == Some(order) {
+            let how = "/stop all in another window";
+            self.orders.autonomy.set(&self.setup.db, Mode::Pilot, how)?;
+            self.tell(Ok(
+                "Everything was stopped in another window, so this one is in pilot mode now."
+                    .into(),
+            ));
+            return Ok(());
+        }
         for task in ledger.covered_offers(order).map_err(text)? {
             // counted before it starts: this may be a thread that nothing else counts
             let _aboard = Aboard::new(&self.aboard);

@@ -1,12 +1,14 @@
 //! The first message where nobody has stated a goal yet. A greeting or a call for help looks like
 //! a goal, and no list of words tells them apart in every language. So what is typed comes back
-//! once, with "Is this your first goal?", and only a pick makes it one. A line that ends in a
-//! question mark is answered, and an example that was picked has been picked already.
+//! once, with "Is this your first goal?", and only a pick makes it one. A line that asks
+//! something is answered, and an example that was picked has been picked already.
 //!
 //! With a model connected Theseus answers for real (`spec/GenesisTalk.tla`), and once it has, all
 //! that is typed is talk: it puts a goal on a card itself when that is what is wanted.
 
 use std::time::Instant;
+
+use theseus_genesis::{Asks, asks};
 
 use crate::app::{Speaker, Tui};
 use crate::attach::WithPictures;
@@ -51,7 +53,7 @@ impl Tui {
     /// A line typed before there is a goal. `true`: it came back, and nothing was sent.
     pub(crate) fn first_words(&mut self, text: &str) -> bool {
         let picked = self.example.is_some_and(|i| self.examples()[i] == text);
-        let asks = text.ends_with(['?', '？']);
+        let asks = asks(text) == Asks::Yes;
         if self.first_goal.is_some() || !self.is_blank() || picked || asks {
             return false;
         }
@@ -101,9 +103,7 @@ impl Tui {
                 return;
             }
             TALK => {
-                let words = o.words.clone();
-                self.opener = None;
-                self.aside(Speaker::You, words);
+                self.leave_opener("");
                 return self.hear(Ok(ABOUT.into()));
             }
             EARLIER => o.before.clone().unwrap_or_default(),
@@ -112,7 +112,7 @@ impl Tui {
         let reply = self.submits(&format!("/genesis {words}"));
         // refused, it waits to be picked again
         if reply.is_ok() {
-            self.opener = None;
+            self.leave_opener(&words);
         }
         self.hear(reply);
         self.chat.top = None;
@@ -135,10 +135,25 @@ impl Tui {
         sent
     }
 
-    /// Esc: the words are in the box again, as they were before they were sent.
+    /// Nothing waits to be asked about any more, because `goal` was stated or it was all talk.
+    /// What was typed on the way and is not the goal stays in the talk.
+    pub(crate) fn leave_opener(&mut self, goal: &str) {
+        let Some(o) = self.opener.take() else {
+            return;
+        };
+        for words in o.before.into_iter().chain([o.words]) {
+            if plain(&words) != plain(goal) {
+                self.aside(Speaker::You, words);
+            }
+        }
+    }
+
+    /// Esc: the words are in the box again, as they were before they were sent, and those before
+    /// them wait again.
     pub(crate) fn unsay(&mut self) {
         if let Some(o) = self.opener.take() {
             self.console.line = Typed::new(o.words);
+            self.opener = o.before.map(Opener::new);
         }
     }
 

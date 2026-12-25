@@ -43,14 +43,33 @@ pub struct NewChange<'a> {
     pub left_out: Option<LeftOut>,
 }
 
-/// The files that changed while a command ran.
+/// The files that changed, or went, while a command ran.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Look {
     pub files: Vec<String>,
+    /// Those that were there before it and not after.
+    pub gone: Vec<String>,
     /// How many more there were.
     pub more: usize,
     /// The folder was not looked over whole.
     pub cut: bool,
+}
+
+impl Look {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.gone.is_empty()
+    }
+
+    /// How many files, those not named included.
+    pub fn count(&self) -> usize {
+        self.files.len() + self.gone.len() + self.more
+    }
+
+    /// Each name, and whether the file was deleted: those first, for nothing else tells of them.
+    pub fn named(&self) -> impl Iterator<Item = (&str, bool)> {
+        let gone = self.gone.iter().map(|n| (&**n, true));
+        gone.chain(self.files.iter().map(|n| (&**n, false)))
+    }
 }
 
 /// What stood in a file, and what the work made of it.
@@ -85,13 +104,15 @@ pub struct Changes {
     pub meanwhile: Look,
     /// Commands after which nobody looked: they were cut off, or ran before looks were kept.
     pub unlooked: usize,
+    /// Commands after which nobody looked for deleted files: looks from before that was done.
+    pub unmissed: usize,
     /// Writes from before their lines were kept.
     pub unkept: usize,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.meanwhile.files.is_empty()
+        self.files.is_empty() && self.meanwhile.is_empty()
     }
 }
 
@@ -194,24 +215,36 @@ impl Ledger {
     /// Changes.tla `CommandBack`. A command that ran again after a crash adds to what was seen.
     pub fn record_look(&self, id: ExecutionId, seq: Seq, look: &Look) -> Result<()> {
         let tx = self.write()?;
-        let earlier: Option<(String, usize, bool)> = tx
+        let earlier: Option<(String, Option<String>, usize, bool)> = tx
             .query_row(
-                "SELECT files, more, cut FROM command_looks WHERE execution_id = ?1 AND seq = ?2",
+                "SELECT files, gone, more, cut FROM command_looks WHERE execution_id = ?1 AND seq = ?2",
                 params![id.0, seq],
-                |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as usize, r.get(2)?)),
+                |r| {
+                    let more = r.get::<_, i64>(2)?.max(0) as usize;
+                    Ok((r.get(0)?, r.get(1)?, more, r.get(3)?))
+                },
             )
             .optional()?;
-        let mut files: BTreeSet<String> = look.files.iter().cloned().collect();
+        let mut all = Seen::default();
         let (mut more, mut cut) = (look.more, look.cut);
-        if let Some((was, n, c)) = earlier {
-            files.extend(serde_json::from_str::<Vec<String>>(&was)?);
+        if let Some((files, gone, n, c)) = earlier {
+            all.add(names(&files)?, names(gone.as_deref().unwrap_or("[]"))?);
             (more, cut) = (more.max(n), cut || c);
         }
+        all.add(look.files.clone(), look.gone.clone());
         tx.execute(
-            "INSERT INTO command_looks (execution_id, seq, files, more, cut) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO command_looks (execution_id, seq, files, gone, more, cut)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (execution_id, seq) DO UPDATE SET files = excluded.files,
-               more = excluded.more, cut = excluded.cut",
-            params![id.0, seq, serde_json::to_string(&files)?, more as i64, cut],
+               gone = excluded.gone, more = excluded.more, cut = excluded.cut",
+            params![
+                id.0,
+                seq,
+                serde_json::to_string(&all.files)?,
+                serde_json::to_string(&all.gone)?,
+                more as i64,
+                cut
+            ],
         )?;
         tx.commit()?;
         Ok(())
@@ -223,11 +256,38 @@ impl Ledger {
     }
 }
 
+fn names(json: &str) -> Result<Vec<String>> {
+    serde_json::from_str(json).map_err(Error::from)
+}
+
+/// The looks after several commands, as one: how the last of them found a file counts.
+#[derive(Default)]
+struct Seen {
+    files: BTreeSet<String>,
+    gone: BTreeSet<String>,
+}
+
+impl Seen {
+    fn add(&mut self, files: Vec<String>, gone: Vec<String>) {
+        for name in files {
+            self.gone.remove(&name);
+            self.files.insert(name);
+        }
+        for name in gone {
+            self.files.remove(&name);
+            self.gone.insert(name);
+        }
+    }
+}
+
 /// The executions of a Task and of the parts it was split into.
 const EXECUTIONS: &str = "WITH RECURSIVE part (id) AS (
       SELECT ?1 UNION SELECT t.id FROM tasks t JOIN part p ON t.parent = p.id),
     done (id) AS (SELECT c.execution_id FROM run_calls c JOIN runs r ON r.id = c.run_id
       WHERE r.task_id IN (SELECT id FROM part))";
+
+/// One execution alone.
+const ALONE: &str = "WITH done (id) AS (SELECT ?1)";
 
 /// One recorded call, as the journal says it went.
 struct Step {
@@ -243,10 +303,19 @@ struct Step {
 /// [`Ledger::changes_of`], for a reader of its own. On an older ledger nothing was kept, and only
 /// how many calls there were is told.
 pub fn changes_of(conn: &Connection, task: TaskId) -> Result<Changes> {
+    changes(conn, EXECUTIONS, task.0)
+}
+
+/// What one execution changed.
+pub fn changes_in(conn: &Connection, id: ExecutionId) -> Result<Changes> {
+    changes(conn, ALONE, id.0)
+}
+
+fn changes(conn: &Connection, those: &str, of: i64) -> Result<Changes> {
     let mut out = Changes::default();
     let kept = has_table(conn, "file_changes")?;
     let count = |sql: &str| -> Result<usize> {
-        let n: i64 = conn.query_row(&format!("{EXECUTIONS} {sql}"), [task.0], |r| r.get(0))?;
+        let n: i64 = conn.query_row(&format!("{those} {sql}"), [of], |r| r.get(0))?;
         Ok(n.max(0) as usize)
     };
     let without = |table: &str| match kept {
@@ -271,13 +340,13 @@ pub fn changes_of(conn: &Connection, task: TaskId) -> Result<Changes> {
         return Ok(out);
     }
     let mut stmt = conn.prepare(&format!(
-        "{EXECUTIONS} SELECT c.path, c.new, a.text, b.text, c.became_hash, c.left_out, j.state = 'done',
+        "{those} SELECT c.path, c.new, a.text, b.text, c.became_hash, c.left_out, j.state = 'done',
            json_extract(j.result, '$.err.name')
          FROM file_changes c JOIN journal j ON j.execution_id = c.execution_id AND j.seq = c.seq
          LEFT JOIN texts a ON a.hash = c.was LEFT JOIN texts b ON b.hash = c.became
          WHERE c.execution_id IN (SELECT id FROM done) ORDER BY c.id"
     ))?;
-    let rows = stmt.query_map([task.0], |r| {
+    let rows = stmt.query_map([of], |r| {
         let left_out: Option<String> = r.get(5)?;
         let step = Step {
             path: r.get(0)?,
@@ -315,25 +384,34 @@ pub fn changes_of(conn: &Connection, task: TaskId) -> Result<Changes> {
         .collect();
     out.files.sort_by(|a, b| a.path.cmp(&b.path));
 
+    let looks_for_gone: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('command_looks') WHERE name = 'gone'",
+        [],
+        |r| r.get(0),
+    )?;
+    let gone = if looks_for_gone { "gone" } else { "NULL" };
     let mut stmt = conn.prepare(&format!(
-        "{EXECUTIONS} SELECT files, more, cut FROM command_looks
-         WHERE execution_id IN (SELECT id FROM done)"
+        "{those} SELECT files, {gone}, more, cut FROM command_looks
+         WHERE execution_id IN (SELECT id FROM done) ORDER BY execution_id, seq"
     ))?;
-    let rows = stmt.query_map([task.0], |r| {
+    let rows = stmt.query_map([of], |r| {
         Ok((
             r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, bool>(2)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, bool>(3)?,
         ))
     })?;
-    let mut seen = BTreeSet::new();
+    let mut all = Seen::default();
     for row in rows {
-        let (names, more, cut) = row?;
-        seen.extend(serde_json::from_str::<Vec<String>>(&names).map_err(Error::from)?);
+        let (files, gone, more, cut) = row?;
+        out.unmissed += usize::from(gone.is_none());
+        all.add(names(&files)?, names(gone.as_deref().unwrap_or("[]"))?);
         out.meanwhile.more = out.meanwhile.more.max(more.max(0) as usize);
         out.meanwhile.cut |= cut;
     }
-    out.meanwhile.files = seen.into_iter().collect();
+    out.meanwhile.files = all.files.into_iter().collect();
+    out.meanwhile.gone = all.gone.into_iter().collect();
     Ok(out)
 }
 
