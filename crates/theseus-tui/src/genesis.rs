@@ -27,8 +27,6 @@ const LEAVE: Duration = Duration::from_millis(900);
 const FLIGHT: Duration = Duration::from_millis(2600);
 
 const AGREE: &str = "Looks right, start";
-const CHANGE: &str = "Change it…";
-const BACK: &str = "Back";
 const SKIP: &str = "Skip";
 const AGAIN: &str = "Try again";
 const OVER: &str = "Start over";
@@ -182,8 +180,6 @@ pub(crate) struct FirstGoal {
     held: Option<Instant>,
     /// The choice under the cursor.
     pub pick: Option<usize>,
-    /// The card offers its lines to change.
-    pub changing: bool,
     /// The version of the card the last frame drew: the only one that can be agreed to.
     pub shown: u32,
     /// Words typed on the card, which may be the new wording of one of its lines.
@@ -201,7 +197,6 @@ impl FirstGoal {
             globe: None,
             held: None,
             pick: None,
-            changing: false,
             shown: 0,
             reworded: None,
             agreeing: None,
@@ -304,7 +299,6 @@ impl Tui {
         // a card that changed is picked on afresh: Enter must not land on what was read before
         if was != is || answered || f.g.card != g.card {
             f.pick = None;
-            f.changing = false;
             f.reworded = None;
         }
         f.g = g;
@@ -377,9 +371,14 @@ impl Tui {
             (Stage::Card, _) if f.reworded.is_some() => {
                 CARD.map(label).into_iter().chain([TALK]).collect()
             }
-            (Stage::Card, _) if f.changing => CARD.map(label).into_iter().chain([BACK]).collect(),
-            (Stage::Card, _) if self.blocked().is_some() => vec![CONNECT_FIRST, CHANGE, OVER],
-            (Stage::Card, _) => vec![AGREE, CHANGE, OVER],
+            // each line is a choice where it stands: picking it changes it
+            (Stage::Card, _) => {
+                let agree = match self.blocked() {
+                    Some(_) => CONNECT_FIRST,
+                    None => AGREE,
+                };
+                CARD.map(label).into_iter().chain([agree, OVER]).collect()
+            }
             // agreed, and nobody is at it: what went wrong was said above
             (Stage::Agreed, _) if self.bridge.at_sea() == 0 => vec![AGAIN],
             _ => Vec::new(),
@@ -395,7 +394,7 @@ impl Tui {
             _ if f.g.is_over() => None,
             _ if f.holds() => Some("Type a message"),
             Stage::Asking => Some("↑ ↓ to choose, or type your own"),
-            Stage::Card => Some("↑ ↓ to choose, or say what to change"),
+            Stage::Card => Some("↑ a line to change it · ↓ to agree"),
             _ => None,
         }
     }
@@ -423,9 +422,15 @@ impl Tui {
             (None, None) => return false,
         };
         let last = choices.len() - 1;
+        // on the card the arrows begin between its lines and the agreement
+        let agree = choices
+            .iter()
+            .position(|c| [AGREE, CONNECT_FIRST].contains(c));
+        let (down, up) = agree.map_or((0, last), |i| (i, i - 1));
+        self.chat.reveal = true;
         match (k.code, *pick) {
-            (Down | Right, at) => *pick = Some(at.map_or(0, |i| (i + 1).min(last))),
-            (Up | Left, at) => *pick = Some(at.map_or(last, |i| i.saturating_sub(1))),
+            (Down | Right, at) => *pick = Some(at.map_or(down, |i| (i + 1).min(last))),
+            (Up | Left, at) => *pick = Some(at.map_or(up, |i| i.saturating_sub(1))),
             (Enter, None) => self.notice = Some(("pick with ← → first".into(), false)),
             (Enter, Some(i)) if self.opener.is_some() => self.choose_opener(choices[i.min(last)]),
             (Enter, Some(i)) => self.choose_goal(choices[i.min(last)]),
@@ -447,7 +452,7 @@ impl Tui {
             self.console.line = Typed::new(words);
             return;
         }
-        if f.changing || !f.g.is_open() {
+        if !f.g.is_open() {
             return self.card_changed();
         }
         let Some(last) = f.g.last_answered() else {
@@ -501,12 +506,6 @@ impl Tui {
                 self.aside(Speaker::You, words);
                 return self.hear(Ok(self.how_to_agree()));
             }
-            (CHANGE, _) => {
-                f.changing = true;
-                f.pick = Some(0);
-                return;
-            }
-            (BACK, _) => return self.card_changed(),
             (AGAIN, _) => {
                 f.pick = None;
                 let reply = self.bridge.submit("/genesis");
@@ -546,8 +545,8 @@ impl Tui {
             None => AGREE,
         };
         format!(
-            "Nothing is saved yet. Pick “{agree}” to agree, “{CHANGE}” to change a line, or \
-             “{OVER}” to drop it."
+            "Nothing is saved yet. Pick “{agree}” to agree, a line to change it, or “{OVER}” to \
+             drop it."
         )
     }
 
@@ -570,7 +569,7 @@ impl Tui {
         if self.blocked().is_some() && says(CONNECT) {
             self.clear_box();
             self.connect_one();
-        } else if let Some(choice) = [SKIP, OVER, BACK]
+        } else if let Some(choice) = [SKIP, OVER]
             .into_iter()
             .find(|c| says(c) && choices.contains(c))
         {
@@ -578,10 +577,12 @@ impl Tui {
             self.choose_goal(choice);
         } else if agrees(text) && !choices.is_empty() && !self.asks_first_goal() {
             self.clear_box();
-            let how = format!(
-                "Pick “{}” with ← → and Enter: words alone decide nothing",
-                choices[0]
-            );
+            let agree = |c: &&&str| [AGREE, CONNECT_FIRST].contains(*c);
+            let how = match choices.iter().find(agree) {
+                Some(choice) => format!("Pick “{choice}”: words alone decide nothing"),
+                None if self.opener.is_none() => "Pick the line it is for with ↑ ↓".into(),
+                None => format!("Pick “{}”: words alone decide nothing", choices[0]),
+            };
             self.notice = Some((how, false));
         } else {
             return false;
@@ -600,7 +601,6 @@ impl Tui {
     /// The card shows again what it offers.
     pub(crate) fn card_changed(&mut self) {
         if let Some(f) = &mut self.first_goal {
-            f.changing = false;
             f.reworded = None;
             f.pick = None;
         }
@@ -645,7 +645,6 @@ impl Tui {
                 // the sovereign typed on: what came back before was talk
                 let earlier = f.reworded.replace(text.to_owned());
                 f.pick = None;
-                f.changing = false;
                 self.clear_box();
                 if let Some(earlier) = earlier {
                     self.aside(Speaker::You, earlier);

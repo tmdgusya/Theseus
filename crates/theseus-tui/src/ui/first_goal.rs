@@ -148,7 +148,7 @@ impl Tui {
                 span("○", s.dim),
                 span("What we agreed on", s.dim),
             ));
-            out.extend(card(&f.g, None, w, s));
+            out.extend(card(&f.g, w, s));
             out.push(bare());
             say(
                 &mut out,
@@ -200,7 +200,8 @@ impl Tui {
                     span("⚑", s.red),
                     span("This is what I understood", red),
                 ));
-                out.extend(card(&f.g, f.preview(), w, s));
+                let lines = self.under_their_questions(f, w, s);
+                out.extend(lines);
                 if let Some(words) = &f.reworded {
                     self.block(&mut out, span("●", s.base), words, s.bold, w, s);
                     let ask = "Which line shall say that?";
@@ -209,7 +210,43 @@ impl Tui {
             }
             _ => {}
         }
-        self.with_choices(out, choices, f.pick, s)
+        // the lines of the card are choices too, drawn where they stand
+        let drawn = if f.g.stage == Stage::Card {
+            CARD.len()
+        } else {
+            0
+        };
+        let pick = f.pick.and_then(|i| i.checked_sub(drawn));
+        self.with_choices(out, choices.into_iter().skip(drawn).collect(), pick, s)
+    }
+
+    /// The lines of the open card, each under the question it answers: nothing here can tell
+    /// whether it does, so whoever agrees to it must see at once when it does not.
+    fn under_their_questions(&self, f: &crate::genesis::FirstGoal, w: usize, s: Sty) -> Vec<Said> {
+        let mut out = Vec::new();
+        let new = f.preview();
+        for (i, l) in CARD.into_iter().enumerate() {
+            let ask = wrap(question(l), w).into_iter();
+            out.extend(ask.map(|part| Said::new(span("│", s.dim), span(part, s.dim))));
+            let picked = f.pick == Some(i);
+            let words = new.filter(|(at, _)| *at == l).map(|(_, words)| words);
+            let (text, style) = match words.or(line(&f.g, l)) {
+                Some(text) => (text, s.bold),
+                None => (UNDECIDED, s.dim),
+            };
+            for (k, part) in wrap(text, w.saturating_sub(4)).into_iter().enumerate() {
+                let mark = if picked && k == 0 { "› " } else { "  " };
+                let part = format!(" {part} ");
+                let line = vec![
+                    span(mark, s.red),
+                    span(part, if picked { s.sel } else { style }),
+                ];
+                let mut said = Said::new(span("│", s.dim), Line::from(line));
+                said.picked = picked;
+                out.push(said);
+            }
+        }
+        out
     }
 
     /// `out` with what can be picked under it, one to a line.
@@ -226,21 +263,20 @@ impl Tui {
                 span(if picked { "› " } else { "  " }, s.red),
                 span(format!(" {choice} "), if picked { s.sel } else { s.base }),
             ]);
-            out.push(Said::new(span("│", s.dim), line));
+            let mut said = Said::new(span("│", s.dim), line);
+            said.picked = picked;
+            out.push(said);
         }
         out.push(Said::new(span("│", s.dim), ""));
         out
     }
 }
 
-/// The lines of the card, with `new` where it would stand. Who it is for shows only when it was
-/// said.
-fn card(g: &Genesis, new: Option<(theseus_genesis::Line, &str)>, w: usize, s: Sty) -> Vec<Said> {
+/// The lines of the card that was agreed to. Who it is for shows only when it was said.
+fn card(g: &Genesis, w: usize, s: Sty) -> Vec<Said> {
     let mut out = Vec::new();
     for l in CARD {
-        let new = new.filter(|(at, _)| *at == l).map(|(_, words)| words);
-        let (text, style) = match new.or(line(g, l)) {
-            Some(text) if new.is_some() => (text, s.sel),
+        let (text, style) = match line(g, l) {
             Some(text) => (text, s.bold),
             None if l == theseus_genesis::Line::Who => continue,
             None => (UNDECIDED, s.dim),
