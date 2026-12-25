@@ -10,7 +10,7 @@ use std::thread;
 
 use common::{git, read, real_world, world_repo, write};
 use theseus_canon::{
-    Approver, Author, Bundle, Canon, Change, ConceptId, Error, Status, Verifier, Warning,
+    Approver, Author, Bundle, Canon, Change, ConceptId, Error, Status, Verifier, Vouch, Warning,
 };
 
 fn id(s: &str) -> ConceptId {
@@ -556,4 +556,111 @@ fn the_core_vocabulary_is_the_one_theseus_world_defines() {
     let bundle = Bundle::load(tmp.path()).unwrap();
     assert_eq!(bundle.related("a.md", None).len(), names.len());
     assert_eq!(bundle.warnings(), []);
+}
+
+/// What the sovereign agreed to in one go is one commit: written, and verified by them where they
+/// say so. Each page has a provenance of its own in it.
+#[test]
+fn an_agreement_is_written_and_verified_in_one_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let mut canon = Canon::open(&root).unwrap();
+    let page = |kind: &str, title: &str, to: &str| {
+        format!(
+            "---\ntype: {kind}\ntitle: {title}\nstatus: draft\ntheseus:\n  relations:\n    - {{rel: serves, to: {to}}}\n---\n\n{title}\n"
+        )
+    };
+    let create = |at: &str, text: String| Change::Create { id: id(at), text };
+    // the second leads to the first, which is not there yet
+    let changes = vec![
+        create("goals/one.md", page("Goal", "One", "../world.md")),
+        create("goals/two.md", page("Goal", "Two", "one.md")),
+        create("goals/fact.md", page("Decision", "A fact", "one.md")),
+    ];
+    let two = changes[1].clone();
+    assert!(canon.propose(two, "alone", Author::Captain).is_err());
+    let ids = canon
+        .propose_all(changes, "They agreed", Author::Captain)
+        .unwrap();
+    let at = "2026-12-25T10:00:00Z";
+    let vouch = || {
+        Some(Vouch {
+            by: owner(),
+            at: at.into(),
+        })
+    };
+    let picks = [(ids[0], vouch()), (ids[1], None), (ids[2], vouch())];
+    let go = |canon: &mut Canon| canon.inscribe_all(&picks, Some("m"), |_| Ok::<_, Error>(()));
+    assert!(matches!(go(&mut canon), Err(Error::NotApproved(_))));
+    for p in ids {
+        canon.approve(p, Approver::Human).unwrap();
+    }
+    let head = || git(tmp.path(), &["rev-list", "--count", "HEAD"]);
+    let before: usize = head().trim().parse().unwrap();
+    let commit = go(&mut canon).unwrap();
+    assert_eq!(head().trim().parse::<usize>().unwrap(), before + 1);
+    assert_eq!(canon.inscribed("m").unwrap(), Some(commit));
+    let status = |canon: &Canon, at: &str| canon.bundle().read(at).unwrap().status;
+    assert_eq!(status(&canon, "goals/one.md"), Some(Status::Stable));
+    // nobody vouched for this one, and wanting cannot make that one true
+    assert_eq!(status(&canon, "goals/two.md"), Some(Status::Draft));
+    assert_eq!(status(&canon, "goals/fact.md"), Some(Status::Draft));
+    assert_eq!(
+        canon.bundle().read("goals/one.md").unwrap().verified[0].at,
+        at
+    );
+    for name in ["one", "two", "fact"] {
+        let log = read(&root, "log.md");
+        assert_eq!(log.matches(&format!("(goals/{name}.md)")).count(), 1, "{log}");
+    }
+    // the commit says of each page who wrote it and who vouched for it
+    let mut verify = |at: &str, by| canon.verify(&id(at), by).map(|_| ());
+    assert!(matches!(
+        verify("goals/one.md", owner()),
+        Err(Error::AlreadyVerified(..))
+    ));
+    assert!(matches!(
+        verify("goals/two.md", Verifier::Captain),
+        Err(Error::SelfVerification(_))
+    ));
+    verify("goals/two.md", owner()).unwrap();
+    verify("goals/one.md", Verifier::Auditor).unwrap();
+}
+
+/// Only a human who approved vouches so, and one commit has one author and one approver.
+#[test]
+fn nobody_else_vouches_with_an_approval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let mut canon = Canon::open(&root).unwrap();
+    let mut goal = |name: &str, by, approver| {
+        let change = Change::Create {
+            id: id(&format!("goals/{name}.md")),
+            text: format!(
+                "---\ntype: Goal\ntitle: {name}\nstatus: draft\ntheseus:\n  relations:\n    - {{rel: serves, to: ../world.md}}\n---\n\n{name}\n"
+            ),
+        };
+        let p = canon.propose(change, "r", by).unwrap();
+        canon.approve(p, approver).unwrap();
+        p
+    };
+    let a = goal("a", Author::Crew, Approver::Captain);
+    let b = goal("b", Author::Crew, Approver::Human);
+    let vouch = |by| {
+        Some(Vouch {
+            by,
+            at: "2026-12-25T10:00:00Z".into(),
+        })
+    };
+    let mut go = |picks: &[_]| canon.inscribe_all(picks, None, |_| Ok::<_, Error>(()));
+    assert!(matches!(
+        go(&[(a, vouch(owner()))]),
+        Err(Error::NeedsHuman(_))
+    ));
+    assert!(matches!(
+        go(&[(b, vouch(Verifier::Captain))]),
+        Err(Error::NeedsHuman(_))
+    ));
+    assert!(matches!(go(&[(a, None), (b, None)]), Err(Error::Apart(_))));
+    assert!(!root.join("goals/a.md").exists() && !root.join("goals/b.md").exists());
 }

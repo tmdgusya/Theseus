@@ -225,6 +225,22 @@ pub struct Kept {
     pub base: Option<String>,
 }
 
+/// The sovereign's verification of what they approve, in the commit that writes it. They saw it as
+/// it is and said yes, so nothing is left to look at again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Vouch {
+    pub by: Verifier,
+    /// When they said so, as `%Y-%m-%dT%H:%M:%SZ`.
+    pub at: String,
+}
+
+impl Vouch {
+    /// `text` as it reads with this verification: stable, and with who vouched for it.
+    pub fn on(&self, text: &str) -> String {
+        with_verification(text, &self.by, &self.at, true)
+    }
+}
+
 /// The right to write the Canon of one work tree, held until dropped (Canon.tla `pen`). It is a
 /// lock on a file in the git directory, so it falls from the hand of a process that dies.
 #[derive(Debug)]
@@ -280,6 +296,8 @@ pub enum Error {
     SelfApproval(ProposalId),
     #[error("{0}: Philosophy and Vision change only with a human's approval (charter article 1)")]
     NeedsHuman(ProposalId),
+    #[error("{0} is by somebody else than the others, so it cannot be in one commit with them")]
+    Apart(ProposalId),
     #[error("{0} is not a markdown path")]
     NotMarkdown(ConceptId),
     #[error("{0} already exists")]
@@ -399,20 +417,45 @@ impl Canon {
         by: Author,
     ) -> Result<ProposalId, Error> {
         let candidate = check(&self.bundle, &change)?;
-        let id = ProposalId(self.proposals.len() as u64 + 1);
-        self.proposals.push(Proposal {
-            id,
-            base: self
-                .bundle
-                .markdown(change.target().as_str())
-                .map(str::to_owned),
+        Ok(self.open_new(change, rationale.into(), by, candidate.sovereign))
+    }
+
+    /// [`Canon::propose`] for changes that belong together, for [`Canon::inscribe_all`]: each may
+    /// link to what the ones before it bring.
+    pub fn propose_all(
+        &mut self,
+        changes: Vec<Change>,
+        rationale: &str,
+        by: Author,
+    ) -> Result<Vec<ProposalId>, Error> {
+        let mut after = self.bundle.clone();
+        let mut checked = Vec::new();
+        for change in changes {
+            let candidate = check(&after, &change)?;
+            after = after.with(change.target(), candidate.text);
+            checked.push((change, candidate.sovereign));
+        }
+        Ok((checked.into_iter())
+            .map(|(change, sovereign)| self.open_new(change, rationale.into(), by, sovereign))
+            .collect())
+    }
+
+    fn open_new(
+        &mut self,
+        change: Change,
+        rationale: String,
+        by: Author,
+        sovereign: bool,
+    ) -> ProposalId {
+        let base = self.bundle.markdown(change.target().as_str());
+        let base = base.map(str::to_owned);
+        self.restore(Kept {
             change,
-            rationale: rationale.into(),
+            rationale,
             by,
-            state: ProposalState::Open,
-            sovereign: candidate.sovereign,
-        });
-        Ok(id)
+            sovereign,
+            base,
+        })
     }
 
     /// Canon.tla `Approve`: never by the author, and only by a human for Philosophy or Vision.
@@ -456,59 +499,221 @@ impl Canon {
         mark: Option<&str>,
         begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), E>,
     ) -> Result<String, E> {
-        let p = self
-            .proposals
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or(Error::UnknownProposal(id))?
-            .clone();
-        let ProposalState::Approved(approver) = p.state else {
-            return Err(Error::NotApproved(id).into());
-        };
+        self.inscribe_all(&[(id, None)], mark, begin)
+    }
+
+    /// [`Canon::inscribe_marked`] for several changes that were approved together: one commit has
+    /// all of them or none. A change with a [`Vouch`] is written verified, if it says what the
+    /// sovereign wants ([`Concept::is_wanted`]): Canon.tla `Inscribe` and `Vouch` as one. If a commit
+    /// hook makes it different, a second commit withdraws that ([`Canon::withdraw_altered`]).
+    pub fn inscribe_all<E: From<Error>>(
+        &mut self,
+        picks: &[(ProposalId, Option<Vouch>)],
+        mark: Option<&str>,
+        begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), E>,
+    ) -> Result<String, E> {
         let current = Bundle::load(self.root()).map_err(Error::from)?;
-        let target = p.change.target();
-        let checked = if current.markdown(target.as_str()) != p.base.as_deref() {
-            Err(Error::Conflict(target.clone()))
-        } else {
-            check(&current, &p.change)
-        };
-        let candidate = match checked {
-            Ok(c) => c,
-            Err(e) => {
-                self.proposals[index(id)].state = ProposalState::Rejected(e.to_string());
-                return Err(e.into());
+        let mut after = current.clone();
+        let mut touched: Vec<ConceptId> = Vec::new();
+        let mut seen: Vec<(ConceptId, String)> = Vec::new();
+        let mut verifiers: Vec<String> = Vec::new();
+        let (mut subjects, mut reasons) = (Vec::new(), Vec::new());
+        let mut hands = None;
+        for (id, vouch) in picks {
+            let p = self
+                .proposal(*id)
+                .ok_or(Error::UnknownProposal(*id))?
+                .clone();
+            let ProposalState::Approved(approver) = p.state else {
+                return Err(Error::NotApproved(*id).into());
+            };
+            if *hands.get_or_insert((p.by, approver)) != (p.by, approver) {
+                return Err(Error::Apart(*id).into());
             }
-        };
-        let verb = p.change.verb();
-        let entry = Entry {
-            verb,
-            target,
-            title: &candidate.title,
-            note: &format!(" — {}", one_line(&p.rationale)),
-        };
-        let message = format!(
-            "canon: {} {target}\n\n{}\n\nProposed-by: {}\nApproved-by: {approver}\n{}",
-            verb.to_lowercase(),
-            p.rationale.trim(),
-            p.by,
-            mark.map_or_else(String::new, |m| format!("{MARK}: {m}\n")),
-        );
-        let mut writes = vec![(target.clone(), candidate.text)];
-        if matches!(p.change, Change::Create { .. }) {
-            writes.extend(index_entry(&current, target, &candidate.title));
+            let target = p.change.target();
+            let checked = if current.markdown(target.as_str()) != p.base.as_deref() {
+                Err(Error::Conflict(target.clone()))
+            } else {
+                check(&after, &p.change)
+            };
+            let candidate = match checked {
+                Ok(c) => c,
+                Err(e) => {
+                    self.proposals[index(*id)].state = ProposalState::Rejected(e.to_string());
+                    return Err(e.into());
+                }
+            };
+            let is_new = matches!(p.change, Change::Create { .. });
+            let mut note = format!(" — {}", one_line(&p.rationale));
+            let mut text = candidate.text;
+            let wanted = !matches!(p.change, Change::Deprecate { .. })
+                && after
+                    .with(target, text.clone())
+                    .read(target.as_str())
+                    .is_some_and(Concept::is_wanted);
+            if let Some(vouch) = vouch.as_ref().filter(|_| wanted) {
+                let by = &vouch.by;
+                if approver != Approver::Human || !by.is_human() {
+                    return Err(Error::NeedsHuman(*id).into());
+                }
+                if !by.is_well_formed() {
+                    return Err(Error::BadVerifier(by.to_string()).into());
+                }
+                if by.wrote(p.by) {
+                    return Err(Error::SelfVerification(target.clone()).into());
+                }
+                text = vouch.on(&text);
+                let recorded = after.with(target, text.clone());
+                let recorded = recorded.read(target.as_str()).is_some_and(|c| {
+                    c.status == Some(Status::Stable)
+                        && (c.verified.last())
+                            .is_some_and(|v| v.by == by.to_string() && v.at == vouch.at)
+                });
+                if !recorded {
+                    return Err(unappendable(target).into());
+                }
+                note.push_str(&format!("; verified by {by}"));
+                seen.push((target.clone(), text.clone()));
+                if !verifiers.contains(&by.to_string()) {
+                    verifiers.push(by.to_string());
+                }
+            }
+            let mut put = |after: &mut Bundle, (id, text): (ConceptId, String)| {
+                *after = after.with(&id, text);
+                if !touched.contains(&id) {
+                    touched.push(id);
+                }
+            };
+            put(&mut after, (target.clone(), text));
+            if let Some(entry) = is_new
+                .then(|| index_entry(&after, target, &candidate.title))
+                .flatten()
+            {
+                put(&mut after, entry);
+            }
+            let verb = p.change.verb();
+            let entry = Entry {
+                verb,
+                target,
+                title: &candidate.title,
+                note: &note,
+            };
+            let entry = log_write(&after, &entry);
+            put(&mut after, entry);
+            subjects.push(format!("{} {target}", verb.to_lowercase()));
+            let reason = p.rationale.trim().to_owned();
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
         }
-        writes.push(log_write(&current, &entry));
+        let Some((by, approver)) = hands else {
+            return Err(Error::Git("commit: there is nothing to write".into()).into());
+        };
+        let mut message = format!(
+            "canon: {}\n\n{}\n\nProposed-by: {by}\nApproved-by: {approver}\n",
+            subjects.join(", "),
+            reasons.join("\n\n"),
+        );
+        for by in &verifiers {
+            message.push_str(&format!("Verified-by: {by}\n"));
+        }
+        for (id, _) in &seen {
+            message.push_str(&format!("{VERIFIED}: {id}\n"));
+        }
+        if let Some(mark) = mark {
+            message.push_str(&format!("{MARK}: {mark}\n"));
+        }
+        let text = |id: &ConceptId| after.markdown(id.as_str()).unwrap_or_default().to_owned();
+        let writes: Vec<_> = (touched.into_iter())
+            .map(|id| (id.clone(), text(&id)))
+            .collect();
         begin(&writes)?;
         let written = self.write_and_commit(&current, writes, &message);
-        if let Err(e @ Error::Exists(_)) = &written {
-            self.proposals[index(id)].state = ProposalState::Rejected(e.to_string());
+        if let Err(e @ Error::Exists(at)) = &written {
+            for (id, _) in picks {
+                let p = &mut self.proposals[index(*id)];
+                if p.change.target() == at || picks.len() == 1 {
+                    p.state = ProposalState::Rejected(e.to_string());
+                }
+            }
         }
         let commit = written?;
-        self.proposals[index(id)].state = ProposalState::Applied {
-            approver,
-            commit: commit.clone(),
-        };
+        for (id, _) in picks {
+            self.proposals[index(*id)].state = ProposalState::Applied {
+                approver,
+                commit: commit.clone(),
+            };
+        }
+        self.withdraw_altered(&commit, &seen)?;
         Ok(commit)
+    }
+
+    /// Takes back a verification that went into `commit` with a page that says something else than
+    /// `seen`, because a commit hook changed it: nobody vouched for that (Canon.tla
+    /// `VerifiedAsShown`). Such a page is a draft again. For [`Canon::inscribe_all`], and for its
+    /// caller after a crash between the two commits. `None`: every page is as it was seen, or
+    /// has changed since.
+    pub fn withdraw_altered(
+        &mut self,
+        commit: &str,
+        seen: &[(ConceptId, String)],
+    ) -> Result<Option<String>, Error> {
+        let current = Bundle::load(self.root())?;
+        let mut after = current.clone();
+        let mut altered = Vec::new();
+        let format = format!("--format=%(trailers:key={VERIFIED},valueonly)");
+        let vouched = git(self.root(), &["show", "--no-patch", &format, commit])?;
+        let vouched = |id: &ConceptId| vouched.lines().any(|l| l.trim() == id.as_str());
+        for (id, text) in seen.iter().filter(|(id, _)| vouched(id)) {
+            let has = self.committed(commit, id)?;
+            let page = current.read(id.as_str());
+            let still = page.filter(|c| {
+                same(c.text(), &has) && (c.status == Some(Status::Stable) || !c.verified.is_empty())
+            });
+            let Some(page) = still.filter(|_| !same(&has, text)) else {
+                continue;
+            };
+            let mut front = Front::new(page.text());
+            front.set("status", vec!["status: draft".into()], None);
+            // what was verified before this content is void as well
+            front.set("verified", Vec::new(), None);
+            after = after.with(id, front.text());
+            let is_draft = after
+                .read(id.as_str())
+                .is_some_and(|c| c.status == Some(Status::Draft) && c.verified.is_empty());
+            if !is_draft {
+                return Err(unappendable(id));
+            }
+            let title = page
+                .title
+                .as_deref()
+                .map_or_else(|| id.to_string(), one_line);
+            let entry = Entry {
+                verb: "Withdrawal",
+                target: id,
+                title: &title,
+                note: " — a commit hook changed what was approved; a draft again",
+            };
+            let (log, text) = log_write(&after, &entry);
+            after = after.with(&log, text);
+            altered.extend([id.clone(), log]);
+        }
+        let Some(first) = altered.first() else {
+            return Ok(None);
+        };
+        let author = provenance(self.root(), first)?.author;
+        let by = author.map_or_else(String::new, |a| format!("\nProposed-by: {a}\n"));
+        altered.sort();
+        altered.dedup();
+        let ids = altered.iter().filter(|id| !id.as_str().ends_with("log.md"));
+        let ids: Vec<_> = ids.map(ToString::to_string).collect();
+        let message = format!(
+            "canon: withdraw the verification of {}\n\nA commit hook changed what was approved, so nobody has vouched for what it says now.\n{by}",
+            ids.join(", ")
+        );
+        let text = |id: &ConceptId| after.markdown(id.as_str()).unwrap_or_default().to_owned();
+        let writes = altered.iter().map(|id| (id.clone(), text(id))).collect();
+        self.write_and_commit(&current, writes, &message).map(Some)
     }
 
     /// Canon.tla `Verify`: `by` vouches for the committed content of `id`. Appends `{by, at}` to
@@ -535,10 +740,7 @@ impl Canon {
         begin: impl FnOnce(&[(ConceptId, String)]) -> Result<(), E>,
     ) -> Result<Option<String>, E> {
         let current = Bundle::load(self.root()).map_err(Error::from)?;
-        let as_shown = |c: &Concept| {
-            // git may give every line the ending this machine uses
-            c.is_wanted() && c.text().replace("\r\n", "\n") == shown.replace("\r\n", "\n")
-        };
+        let as_shown = |c: &Concept| c.is_wanted() && same(c.text(), shown);
         if !current.read(id.as_str()).is_some_and(as_shown) {
             return Ok(None);
         }
@@ -596,11 +798,7 @@ impl Canon {
                 && c.status == Some(if promoted { Status::Stable } else { status })
         });
         if !recorded {
-            let error = "a verification cannot be appended to this form of `verified`".to_owned();
-            return Err(Error::Invalid(vec![Diagnostic::BadFrontmatter {
-                id: id.clone(),
-                error,
-            }]));
+            return Err(unappendable(id));
         }
         let title = concept
             .title
@@ -796,6 +994,18 @@ impl Canon {
     }
 }
 
+/// The same text: git may give every line the ending this machine uses.
+fn same(a: &str, b: &str) -> bool {
+    a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
+}
+
+fn unappendable(id: &ConceptId) -> Error {
+    Error::Invalid(vec![Diagnostic::BadFrontmatter {
+        id: id.clone(),
+        error: "a verification cannot be appended to this form of `verified`".to_owned(),
+    }])
+}
+
 /// The commit message of a verification.
 fn verified_by(id: &ConceptId, by: &Verifier) -> String {
     format!("canon: verify {id}\n\nVerified-by: {by}\n")
@@ -808,6 +1018,9 @@ struct Entry<'a> {
     title: &'a str,
     note: &'a str,
 }
+
+/// The trailer that names a page which its `Verified-by` is about, in a commit that wrote it too.
+const VERIFIED: &str = "Verified";
 
 /// The trailer that carries an inscription's mark.
 const MARK: &str = "Inscription";
@@ -873,39 +1086,42 @@ fn commit<'a>(
 struct Provenance {
     /// `Proposed-by` of the commit that last changed the content; none if a hand made it.
     author: Option<Author>,
-    /// `Verified-by` of each verification committed since. Earlier ones are void.
+    /// `Verified-by` of that commit, where it names this page, and of each verification committed
+    /// since. Earlier ones are void.
     verified_by: Vec<Verifier>,
 }
 
 /// Reads [`Provenance`] from commit trailers, newest commit first. Git takes trailers only from a
 /// message's last paragraph, so a rationale cannot pass for one.
 fn provenance(root: &Path, id: &ConceptId) -> Result<Provenance, Error> {
-    const FORMAT: &str = "--format=%(trailers:key=Verified-by,valueonly,separator=%x1f)%x1d%(trailers:key=Proposed-by,valueonly)%x1e";
-    let log = git(root, &["log", FORMAT, "--", id.as_str()])?;
-    let mut verified_by = Vec::new();
+    const SPLIT: &str = "valueonly,separator=%x1f";
+    let format = format!(
+        "--format=%(trailers:key=Verified-by,{SPLIT})%x1d%(trailers:key={VERIFIED},{SPLIT})%x1d%(trailers:key=Proposed-by,valueonly)%x1e"
+    );
+    let log = git(root, &["log", &format, "--", id.as_str()])?;
+    let mut found = Provenance {
+        author: None,
+        verified_by: Vec::new(),
+    };
     for commit in log.split('\x1e') {
-        let Some((verifiers, proposer)) = commit.trim_start().split_once('\x1d') else {
+        let mut parts = commit.trim_start_matches('\n').split('\x1d');
+        let (Some(by), Some(pages), Some(proposer)) = (parts.next(), parts.next(), parts.next())
+        else {
             continue;
         };
-        if verifiers.is_empty() {
-            let author = [Author::Crew, Author::Captain, Author::Human]
+        let verification = proposer.trim().is_empty() && !by.is_empty();
+        if verification || pages.split('\x1f').any(|p| p.trim() == id.as_str()) {
+            let by = by.split('\x1f').filter_map(|v| v.trim().parse().ok());
+            found.verified_by.extend(by);
+        }
+        if !verification {
+            found.author = [Author::Crew, Author::Captain, Author::Human]
                 .into_iter()
                 .find(|a| a.to_string() == proposer.trim());
-            return Ok(Provenance {
-                author,
-                verified_by,
-            });
+            break;
         }
-        verified_by.extend(
-            verifiers
-                .split('\x1f')
-                .filter_map(|v| v.trim().parse().ok()),
-        );
     }
-    Ok(Provenance {
-        author: None,
-        verified_by,
-    })
+    Ok(found)
 }
 
 fn index(id: ProposalId) -> usize {
