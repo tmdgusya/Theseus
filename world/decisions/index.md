@@ -7,4 +7,5 @@
 - [2026-12-19-fantasy-tasks.md](2026-12-19-fantasy-tasks.md) — Fantasy tasks are anchored to reality, and dreams do not become knowledge
 - [2026-12-19-dreaming.md](2026-12-19-dreaming.md) — Self-improvement happens in Dreaming
 - [2026-12-19-self-improvement.md](2026-12-19-self-improvement.md) — Theseus improves itself, except for the keel
+- [2026-12-25-world-per-project.md](2026-12-25-world-per-project.md) — Each project folder has its own World (draft)
 - [2026-12-19-tla-foundation.md](2026-12-19-tla-foundation.md) — TLA+ formal specs are the foundation

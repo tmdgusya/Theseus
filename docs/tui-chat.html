@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Theseus chat home</title>
-<meta name="claude:search" content="Clickable mock-up of a chat-first terminal interface for Theseus. A red thread leaves a black ship before a moon and ends in the message box. Type a message, start a task, answer a decision, open the reason behind a result, and browse goals, work, history and knowledge. Dark night-sea look drawn on a character grid, with notes on what each animation means.">
+<meta name="claude:search" content="Clickable mock-up of a chat-first terminal interface for Theseus. A red thread leaves a black ship before a moon and ends in the message box. Type a message, watch a globe gather as Theseus learns your goal, start a task, answer a decision, open the reason behind a result, and browse goals, work, history and knowledge. Dark night-sea look drawn on a character grid, with notes on what each animation means.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Sans+KR:wght@400;700&display=swap" rel="stylesheet">
@@ -40,6 +40,7 @@ small{display:block;font-size:14px;color:var(--soft);margin-top:10px}
 <p>Type in the terminal as you would in the real one. Enter sends, <code>/</code> lists commands, Tab looks around.</p>
 <nav aria-label="Screen">
 <button type="button" id="s-first" data-s="first">First launch</button>
+<button type="button" id="s-goal" data-s="goal">First goal</button>
 <button type="button" id="s-nomodel" data-s="nomodel">No model yet</button>
 <button type="button" id="s-working" data-s="working">Working</button>
 <button type="button" id="s-ask" data-s="ask">Needs you</button>
@@ -60,14 +61,23 @@ small{display:block;font-size:14px;color:var(--soft);margin-top:10px}
 <dt>It never goes away</dt><dd>After your first message the box settles at the bottom and stays there on every screen. Typing a letter anywhere goes to it.</dd>
 </dl>
 
+<h2>How a world gets made without naming it</h2>
+<dl>
+<dt>It starts with your goal</dt><dd>There is no setup screen. The first time you ask for work, Theseus asks up to three short questions, and skips what you already said. Plain questions are just answered.</dd>
+<dt>One card to agree on</dt><dd>Why it matters, what wins when two good things conflict, and the first goal. Nothing is saved and no work starts until you pick “Looks right, start”.</dd>
+<dt>Typing never decides</dt><dd>On a decision, words are always conversation. Only picking an option decides, so asking “why?” is safe. A change you type comes back for you to confirm.</dd>
+<dt>The rest waits</dt><dd>Risks, long goals and new principles come up later, one at a time, when the work makes them matter.</dd>
+</dl>
+
 <h2>What moves, and what it means</h2>
 <dl>
+<dt>The globe gathers</dt><dd>The ship is Theseus; the globe is your world. When you state a goal, dots stream in from both sides and become a turning globe that fills the screen, then it makes room for the question. Each answer brings another stream and lights the land. When you agree to the card it grows, shines and sends out a wave; then work begins. Enter skips the wait.</dd>
 <dt>The thread reaches you</dt><dd>Ariadne’s thread: it leaves the ship and ends in the message box, because intent begins with you. Plays once, 1.4 seconds.</dd>
 <dt>The thread runs on</dt><dd>The same line continues down the margin and ties each message, task and result together. Its lower end is always the box.</dd>
-<dt>Light climbs the thread</dt><dd>Open “why” on a result and its reasons appear one by one, back up to the Vision.</dd>
+<dt>Light climbs the thread</dt><dd>Open “why” on a result and its reasons appear one by one, back to why the project exists.</dd>
 <dt>Planks are replaced</dt><dd>Ship of Theseus: each finished step swaps one <code>▒</code> plank for <code>█</code>. It moves only when real work finishes, so it never fakes progress.</dd>
 <dt>Oars row</dt><dd>They move only while a crew is working. When they stop, nothing is running.</dd>
-<dt>The sail rises</dt><dd>Without a model the ship has no sail. Connecting one raises it and fills the moon.</dd>
+<dt>The moon lights up</dt><dd>Without a model the moon is dark. Press Enter to connect one, and Theseus goes on with the message you already typed.</dd>
 </dl>
 <p style="margin-top:14px">Red still means one thing: act now. On the first screen that is your first message; later it is a decision or a failure. Motion stays at 10 frames a second or less, and with motion off every screen shows its final state.</p>
 </main>
@@ -152,13 +162,14 @@ function ship(x, y, t, st) {
   return null;
 }
 
+let moon = 1; // 0.3 without a model, 1 with one
 // Brightness 0-1 at a coordinate, plus a red flag
 function field(x, y, t, st) {
   const s = Math.abs(x - 0.5) < 0.26 ? ship(x, y, t, st) : null;
   if (s === 'red') return [1, true];
   if (s === 'eye') return [1, false];
   if (s === 'hull') return [0, false];
-  const full = st >= 6 ? 1 : 0.5 + st * 0.06;
+  const full = moon;
   const [mx, my, R] = MOON;
   if (y < HZ) {
     const r = Math.hypot(x - mx, y - my);
@@ -171,7 +182,7 @@ function field(x, y, t, st) {
       return [m * full, false];
     }
     let b = 0.42 * Math.exp(-(r - R) / 0.022) * full;
-    if (st >= 6) {
+    if (moon > 0.9) {
       for (const [sx, sy, n] of STARS) {
         if (Math.hypot(sx - mx, sy - my) < R + 0.06) continue;
         if (Math.abs(x - sx) < 0.003 && Math.abs(y - sy) < 0.003) b = Math.max(b, 0.5 + 0.5 * Math.sin(t * 0.7 + n));
@@ -227,6 +238,91 @@ function grid(mode, cols, rows, t, st, cx, cy, s) {
   return out;
 }
 
+// The globe: the user's world. Every dot of its disc has a home and flies there from the left or right edge.
+const LANDS = [
+  [-168,66,-156,71,-128,70,-110,68,-95,72,-82,70,-80,64,-94,60,-92,57,-82,55,-79,51,-77,62,-65,59,-56,52,-66,49,-61,46,-70,43,-75,38,-81,31,-80,25,-83,29,-90,30,-97,27,-97,21,-91,18,-87,21,-88,15,-83,14,-82,9,-78,8,-85,10,-95,16,-105,20,-110,27,-117,32,-124,41,-124,48,-134,57,-150,60,-160,56,-165,61],
+  [-78,8,-72,12,-62,10,-51,4,-44,-2,-35,-6,-39,-15,-41,-22,-48,-26,-54,-34,-58,-38,-65,-42,-68,-50,-69,-55,-74,-51,-73,-38,-70,-19,-76,-14,-81,-5,-78,1],
+  [-6,35,10,37,11,33,20,31,32,31,37,22,43,12,51,12,42,-2,40,-15,35,-24,32,-29,26,-34,18,-34,12,-17,13,-6,9,1,9,4,-8,4,-17,14,-16,22,-10,30],
+  [-9,37,-9,43,-2,44,-4,48,3,51,8,54,12,54,20,55,24,59,30,60,22,61,24,65,18,62,16,57,12,56,6,58,5,62,14,68,25,71,41,67,45,68,68,69,80,73,104,77,113,74,140,73,160,70,180,69,178,63,163,60,162,56,157,51,156,58,143,59,135,55,141,52,135,44,129,41,129,35,126,35,125,39,118,39,122,37,119,34,122,30,117,23,109,21,108,16,109,11,105,9,101,13,103,2,99,8,98,16,94,17,90,22,80,15,78,8,73,17,70,21,66,25,57,26,50,30,52,24,59,22,52,16,43,13,35,28,35,36,27,37,28,41,40,41,38,47,30,45,28,42,23,40,22,37,13,45,18,40,16,38,9,44,3,42,-1,37],
+  [-55,60,-43,60,-22,70,-18,80,-35,83,-60,81,-70,77,-54,70],
+  [114,-22,122,-18,130,-12,136,-12,140,-17,142,-11,146,-19,153,-27,150,-37,141,-38,135,-34,124,-33,115,-34],
+  [-6,50,2,51,-2,56,-3,59,-6,57], [130,31,140,35,142,42,146,44,140,45,138,38,131,35], [43,-25,47,-26,50,-15,44,-17],
+  [109,1,117,7,119,1,115,-4,110,-3], [95,6,106,-5,115,-8,105,-8], [131,-1,141,-3,150,-10,139,-8], [173,-35,178,-38,168,-47,166,-45,172,-41]];
+const landAt = (lon, lat) => lat < -70 || LANDS.some(p => {
+  let on = false;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2)
+    if ((p[i + 1] > lat) !== (p[j + 1] > lat) && lon < (p[j] - p[i]) * (lat - p[i + 1]) / (p[j + 1] - p[i + 1]) + p[i]) on = !on;
+  return on;
+});
+const MAP = Array.from({length: 90}, (_, y) => Array.from({length: 180}, (_, x) => landAt(x * 2 - 179, 89 - y * 2)));
+const BIG = 41, SMALL = 29; // radius in dots: the show, and beside a question
+const frac = v => v - Math.floor(v);
+const mix = (a, b, k) => '#' + [0, 1, 2].map(i => Math.round(a[i] + (b[i] - a[i]) * Math.min(1, Math.max(0, k))).toString(16).padStart(2, '0')).join('');
+const DISCS = {};
+const disc = R => DISCS[R] ||= (() => {
+  const out = [];
+  for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) if (x * x + y * y <= R * R + 8) {
+    const n = out.length, h = k => frac(Math.sin((n + 1) * k) * 43758.5453);
+    out.push({x, y, rim: x * x + y * y > (R - 1) ** 2, wait: h(78.233), side: h(39.425) < 0.5 ? 0 : 1, from: h(93.989), pick: h(12.9898)});
+  }
+  return out;
+})();
+// g: {b: start times, the first gathers the globe and the rest each bring a stream; done; lit: 0-1}
+// → cells of [bits, colour]. Land is near solid and shaded by the sun; the sea is a dark, even weave.
+function globe(cols, rows, R, spin, g, since) {
+  const W = cols * 2, H = rows * 4, cx = cols, cy = R + 2, cell = new Map();
+  const dot = (X, Y, kind, v) => {
+    X = Math.round(X); Y = Math.round(Y);
+    if (X < 0 || Y < 0 || X >= W || Y >= H) return;
+    const k = (Y >> 2) * cols + (X >> 1);
+    let c = cell.get(k); if (!c) cell.set(k, c = {sea: 0, land: 0, fly: 0, n: 0, sun: 0, glow: 0});
+    c[kind] |= DOT[Y & 3][X & 1];
+    if (kind === 'land') { c.n++; c.sun += v; } else c.glow = Math.max(c.glow, v);
+  };
+  const fly = (d, go) => { // a stream from each side that bends into the turn of the globe, with a tail
+    for (let k = 0; k < 3; k++) {
+      const u = go - k * 0.035; if (u <= 0) break;
+      const e = 1 - (1 - u) ** 3, sx = d.side ? W : 0, sy = cy + (d.from - 0.5) * R * 1.5;
+      dot(sx + (cx + d.x - sx) * e, sy + (cy + d.y - sy) * e + (d.side ? 1 : -1) * Math.sin(u * Math.PI) * R * 0.45, 'fly', 0.95 - k * 0.3);
+    }
+  };
+  for (let n = 0; n < 70; n++) { // stars behind
+    const X = Math.floor(frac(Math.sin(n * 12.9898) * 43758.5453) * W), Y = Math.floor(frac(Math.sin(n * 78.233) * 12345.678) * H);
+    if (Math.hypot(X - cx, Y - cy) > R + 6) dot(X, Y, 'sea', 0.3 + 0.3 * Math.sin(spin * 5 + n));
+  }
+  const tilt = 0.32, ct = Math.cos(tilt), sn = Math.sin(tilt), t0 = since(g.b[0]);
+  for (const d of disc(R)) {
+    const go = (t0 - d.wait * 1200) / 1100;
+    if (go <= 0) continue;
+    if (go < 1) { fly(d, go); continue; }
+    const nx = Math.max(-1, Math.min(1, d.x / R)), ny = Math.max(-1, Math.min(1, -d.y / R)), nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
+    const qx = nx * ct - ny * sn, qy = nx * sn + ny * ct;
+    const lat = Math.asin(Math.max(-1, Math.min(1, qy))) * 180 / Math.PI, lon = (((Math.atan2(qx, nz) + spin) * 180 / Math.PI + 180) % 360 + 360) % 360 - 180;
+    const land = MAP[Math.min(89, Math.floor((90 - lat) / 2))][Math.min(179, Math.floor((lon + 180) / 2))];
+    const sun = Math.max(0, -0.5 * nx + 0.45 * ny + 0.74 * nz), X = cx + d.x, Y = cy + d.y;
+    const by = BAYER[(Y & 3) * 4 + (X & 3)];
+    if (land) { if (0.72 + 0.4 * sun > by) dot(X, Y, 'land', sun); }
+    else if (d.rim || 0.3 + 0.32 * sun > by) dot(X, Y, 'sea', d.rim ? 0.5 + 0.4 * sun : 0.12 + 0.3 * sun);
+  }
+  g.b.slice(1).forEach(at => { // each answer: another stream
+    const a = since(at); if (a > 2000) return;
+    for (const d of disc(R)) if (d.pick < 0.3) { const go = (a - d.wait * 700) / 1000; if (go > 0 && go < 1) fly(d, go); }
+  });
+  const ring = g.done ? since(g.done) - 900 : -1; // agreed: two waves of light run outward
+  if (ring > 0 && ring < 2200) for (const lag of [0, 350]) {
+    const q = (ring - lag) / 1600; if (q <= 0 || q >= 1) continue;
+    for (let a = 0; a < 720; a++) if (frac(Math.sin(a * 91.7) * 4375.85) > q * 0.8) {
+      const rr = R + 3 + q * cols * 0.9; dot(cx + Math.cos(a * Math.PI / 360) * rr, cy + Math.sin(a * Math.PI / 360) * rr, 'fly', 1 - q);
+    }
+  }
+  const out = new Map();
+  for (const [k, c] of cell) {
+    if (c.land && c.n > 1) { const v = c.sun / c.n; out.set(k, [c.land, mix([72, 80, 98], [255, 255, 255], (0.25 + 0.75 * v) * (0.5 + 0.5 * g.lit))]); }
+    else if (c.fly) out.set(k, [c.fly | c.sea, mix([60, 68, 86], [238, 241, 246], c.glow)]);
+    else out.set(k, [c.sea | c.land, mix([28, 35, 50], [150, 162, 186], c.glow)]);
+  }
+  return out;
+}
 
 const $ = id => document.getElementById(id);
 const cv = $('cv'), inp = $('in'), term = $('term');
@@ -272,7 +368,7 @@ function flush() {
   buf.forEach((row, r) => row.forEach(([c, f, , bold], k) => {
     const X = k * cw, Y = r * ch;
     if (c === ' ' || c === '') return;
-    x.fillStyle = COL[f];
+    x.fillStyle = COL[f] || f;
     const o = c.codePointAt(0);
     if (o >= 0x2800 && o <= 0x28ff) {
       const rad = Math.min(cw, ch / 2) * 0.2;
@@ -294,80 +390,173 @@ function flush() {
 }
 
 // ── state and script ──
-const EXAMPLES = ['What can you do?', 'Tell me what needs work here', 'Triage the open issues'];
+const EXAMPLES = ['What can you do?', 'Tell me what needs work here', 'Build a booking app for small salons'];
+const MODELS = ['Use Anthropic (key found)', 'Use Ollama (running here)', 'Use another provider'];
 const CMDS = [['/connect', 'Choose the model Theseus uses'], ['/why', 'Show the reason behind something'], ['/dispatch', 'Start the tasks that are ready'],
   ['/dream', 'Let Theseus review its work while you are away'], ['/log seal', 'Close the day in the logbook'], ['/help', 'Keys, and what the words mean']];
 const VIEWS = ['Chat', 'Goals', 'Work', 'History', 'Knowledge'];
 const later = (ms, fn) => timers.push(setTimeout(() => { fn(); draw(); }, ms));
 const say = (k, o) => { const it = {k, at: now(), ...o}; S.items.push(it); S.sel = -1; speak(it); return it; };
 const speak = it => { const d = document.createElement('div'); d.textContent = (it.k === 'you' ? 'You: ' : 'Theseus: ') + (it.t || it.q || it.title); $('log').append(d); };
-const fresh = model => ({items: [], view: 0, pick: -1, sel: -1, cmd: 0, row: 0, model, born: now(), left: 0, hint: ''});
-const STEPS = [['Scout', 'read 14 open issues'], ['Navigator', 'group them by cause'], ['Scribe', 'label and assign']];
-const WHY = ['your message: “Triage the open issues”', 'Voyage   Repo hygiene', 'Epoch    Halve the maintenance burden', 'Vision   Turn goals into a world, and run it'];
-const pending = () => S.items.find(i => (i.k === 'ask' || i.k === 'plan') && !i.answer);
-const working = () => S.items.some(i => i.k === 'work' && i.done < STEPS.length && !i.wait);
+const fresh = model => ({items: [], view: 0, pick: -1, sel: -1, cmd: 0, row: 0, model, world: null, globe: null, edit: null, kept: '', born: now(), left: 0, hint: ''});
+// What Theseus knows about a project. Sample data; the second maker fills it from the first conversation.
+const TRIAGE = {name: 'My project', title: 'Triage the open issues', goal: 'Repo hygiene',
+  steps: [['Scout', 'read 14 open issues'], ['Navigator', 'group them by cause'], ['Scribe', 'label and assign']],
+  why: ['You asked     “Triage the open issues”', 'This goal     Repo hygiene', 'Bigger goal   Halve the maintenance burden', 'Why it exists Turn goals into a world, and run it'],
+  ask: 'Three issues ask for the same feature, but it conflicts with your principle “Simplicity”. Close them?',
+  because: 'All three ask for custom colour themes. Each adds a setting to maintain, and your principle prefers fewer.',
+  done: {Approve: 'Done. 14 issues triaged: 9 labelled, 3 closed, 2 need an owner.', Reject: 'Done. 14 issues triaged: 12 labelled, none closed, 2 need an owner.'},
+  goals: [['◆', 'Turn goals into a world, and run it', 'why it exists'], ['└ ◇', 'Halve the maintenance burden', 'bigger goal'], ['  └ ○', 'Repo hygiene', 'this goal']],
+  history: [['☾', 'Rehearsed issue triage on 12 practice tasks', '02:10'], ['☀', 'Read the project', '09:41'], ['☀', 'You asked for the open issues to be triaged', '09:44']],
+  know: [['●', 'Simplicity over features', 'principle'], ['●', 'User data belongs to the user', 'principle'], ['▒', 'Issues without an owner go stale', 'draft']]};
+const NONE = 'not decided yet';
+const worldFrom = g => ({name: g.goal, title: g.goal, goal: g.goal,
+  steps: [['Scout', 'look at what exists'], ['Navigator', 'choose the smallest first version'], ['Shipwright', 'build it and try it']],
+  why: [`You asked     “${g.asked}”`, `This goal     ${g.goal}`, `Why it exists ${g.why || NONE}`],
+  ask: g.rule ? `One idea would add a second screen, but it conflicts with what you said wins: “${g.rule}”. Leave it out for now?` : 'One idea would add a second screen. Leave it out for now?',
+  because: 'It would do more, but there would be more to learn before the first use.',
+  done: {Approve: 'Done. The first version is ready to try, with one screen.', Reject: 'Done. The first version is ready to try, with two screens.'},
+  goals: [['◆', g.why || NONE, 'why it exists'], ['└ ○', g.goal, 'this goal']],
+  history: [['☀', 'You agreed on the first goal', 'today']],
+  know: [...(g.who ? [['●', g.who, 'who it is for']] : []), ['●', g.rule || NONE, 'what wins']]});
+const CARDS = ['q', 'world', 'conn', 'plan', 'ask'];
+const pending = () => S.items.find(i => CARDS.includes(i.k) && !i.answer);
+const working = () => S.items.some(i => i.k === 'work' && i.done < i.steps.length && !i.wait);
+const asks = t => /[?？]\s*$|^(what|why|how|who|when|where|which|is|are|can|could|does|do|should)\b/i.test(t);
+// an open card stays the last thing said, however long the talk about it runs
+const resurface = it => { if (it.answer) return; const i = S.items.indexOf(it); if (i >= 0) { S.items.splice(i, 1); S.items.push(it); } };
 
-const plan = () => say('plan', {t: 'That is work, so I would start a task for it:', title: 'Triage the open issues', opts: ['Start it', 'Not yet']});
-function work(done = 0) {
-  const w = say('work', {title: 'Triage the open issues', done, swap: 0});
-  return w;
-}
+const plan = () => say('plan', {t: 'That is work, so I would start a task for it:', title: S.world.title, opts: ['Start it', 'Not yet']});
+const work = (done = 0) => say('work', {title: S.world.title, steps: S.world.steps, done, swap: 0});
 const advance = w => { w.done++; w.swap = now(); };
-const ask = w => { if (w) w.wait = true; say('ask', {t: 'Theseus needs your decision', q: 'Three issues ask for the same feature, but it conflicts with your principle “Simplicity”. Close them?', opts: ['Approve', 'Reject', 'Change it…', 'Talk it over'], w}); };
-const finish = () => say('done', {t: 'Done. 14 issues triaged: 9 labelled, 3 closed, 2 need an owner.'});
+const ASK = ['Approve', 'Reject', 'Change it…'];
+const ask = w => { if (w) w.wait = true; say('ask', {t: 'Theseus needs your decision', q: S.world.ask, opts: ASK, w}); };
+const finish = (how = 'Approve') => say('done', {t: S.world.done[how] || S.world.done.Approve + ' I followed your change.', why: S.world.why});
 function run(w) {
   later(2200, () => advance(w));
   later(4400, () => { advance(w); });
   later(5000, () => ask(w));
 }
+
+// ── the first goal: a few questions, one card, and a globe that gathers as they are answered ──
+const LINES = [['why', 'Why it matters'], ['rule', 'What wins'], ['goal', 'First goal']];
+const AGREE = ['Looks right, start', 'Change it…'];
+function genesis(t) {
+  const salon = /salon/i.test(t), g = {asked: t, goal: t, who: (t.match(/\bfor (.+)$/i) || [])[1] || '', why: '', rule: ''};
+  const qs = [
+    ...(g.who ? [] : [{key: 'who', t: 'Who will use it first?', opts: ['Just me', 'My team', 'Other people', 'Skip'], b: 'The first user decides what “good enough” means.'}]),
+    {key: 'why', t: 'What gets better when it works?', opts: salon ? ['No phone calls during a haircut', 'Fewer missed bookings', 'Skip'] : ['It saves time', 'It earns money', 'I learn something', 'Skip'], b: 'I check every later step against this, so I can stop work that does not help.'},
+    {key: 'rule', t: 'If I can’t have both, which wins: easy to use, or doing more?', opts: ['Easy to use, over doing more', 'Doing more, over easy to use', 'Skip'], b: 'It lets me settle small choices myself instead of asking you each time.'}];
+  S.gen = {g, qs, n: qs.length};
+  S.globe = {b: [now()], done: 0, lit: 0, was: 0, size: [BIG, BIG, now()]};
+  say('th', {t: `Good. ${qs.length === 2 ? 'Two' : 'Three'} short questions, then I start.`});
+  soon(motion ? 3400 : 300);
+}
+// the next question comes after its show, or at once when Enter is pressed
+function soon(ms) { const go = S.next = () => { if (S.next === go) { S.next = null; nextQ(); } }; later(ms, go); }
+const resize = to => { const g = S.globe; g.size = [Math.round(radius(g)), to, now()]; };
+const radius = g => g.size[0] + (g.size[1] - g.size[0]) * ease(age(g.size[2]) / 800);
+function nextQ() {
+  if (S.globe.size[1] !== SMALL) resize(SMALL);
+  const q = S.gen.qs.shift();
+  if (q) say('q', q); else say('world', {t: 'This is what I understood', g: S.gen.g, opts: AGREE});
+}
+function agree(it) {
+  S.world = worldFrom(it.g);
+  S.globe.b.push(now()); S.globe.was = S.globe.lit; S.globe.lit = 1; S.globe.done = now(); resize(BIG);
+  later(motion ? 1500 : 200, () => say('th', {t: 'Agreed. I will hold the work to this, and ask you before I change it.'}));
+  later(motion ? 5300 : 900, () => { S.globe = null; run(work()); });
+}
+
+function connect(which) {
+  if (which === MODELS[2]) { leave(); later(300, () => { say('th', {t: 'Add it to ~/.config/theseus/models.toml and I will pick it up.'}); say('conn', {t: 'Or use one I found:', opts: MODELS.slice(0, 2)}); }); return; }
+  S.model = true; S.lit = now(); S.pick = -1; S.hint = '';
+  const t = S.kept; S.kept = '';
+  if (t) { later(500, () => say('th', {t: 'Connected. Back to what you said.'})); later(700, () => reply(t)); }
+  else if (S.left) later(500, () => say('th', {t: 'Connected. What shall we work on?'}));
+}
 function reply(t) {
-  if (!S.model) return later(500, () => say('th', {t: 'I can’t think yet: no model is connected. Type /connect to choose one. I kept your message.'}));
+  if (!S.model) { S.kept = t; return later(500, () => { say('th', {t: 'I need a model to think. I kept your message and will answer it next.'}); say('conn', {t: 'Which one shall I use?', opts: MODELS}); }); }
   const x = t.toLowerCase();
   later(motion ? 900 : 200, () => {
-    if (/triage|fix|build|write|make|add |start|create|update/.test(x)) plan();
-    else if (/project|needs work/.test(x)) say('th', {t: 'I read the project. The biggest gap is the open issues: 14 are waiting and none has an owner. Shall I triage them?'});
-    else if (/what can|help|who are|hello|hi\b/.test(x)) say('th', {t: 'Hello. Ask me about this project, or tell me what you want done. I plan the work, send a crew, and ask you only when a decision is yours. You can always ask me why.'});
-    else if (/^(yes|ok|sure|go)/.test(x)) plan();
-    else say('th', {t: 'Tell me a little more. What should be different when this is done?'});
+    const start = () => S.world ? plan() : genesis(/^(yes|ok|sure|go)\b/.test(x) ? 'Triage the open issues' : t);
+    if (/what can|help|who are|^hello|^hi\b/.test(x)) say('th', {t: 'Hello. Ask me about this project, or tell me what you want done. I plan the work, send a crew, and ask you only when a decision is yours. You can always ask me why.'});
+    else if (/needs work/.test(x)) say('th', {t: 'I read the project. The biggest gap is the open issues: 14 are waiting and none has an owner. Shall I triage them?'});
+    else if (/triage|fix|build|write|make|add |start|create|update/.test(x) || /^(yes|ok|sure|go)\b/.test(x)) start();
+    else if (S.world || asks(t)) say('th', {t: 'Tell me a little more. What should be different when this is done?'});
+    else start();
   });
+}
+// words said while a card is open: conversation, never a decision
+function talk(p, t) {
+  const yes = /^(yes|ok|okay|sure|go|start|approve|no|reject)\b/i.test(t);
+  let a;
+  if (p.k === 'conn') { S.kept = t; a = 'I kept that too. Pick a model and I will answer.'; }
+  else if (p.k === 'q') a = p.b + ' You can also skip it.';
+  else if (p.k === 'world') a = asks(t) ? 'These three lines guide every choice I make. Nothing is saved until you pick “Looks right, start”.' : 'Nothing is saved yet. Pick “Looks right, start” to agree, or “Change it…” to edit a line.';
+  else if (p.k === 'plan') { if (yes) a = 'Pick “Start it” and I will begin.'; else if (asks(t)) a = 'A crew would work on it, step by step. Nothing starts until you pick “Start it”.'; else { p.note = t; a = 'I added that to the plan.'; } }
+  else a = asks(t) ? S.world.because + ' The decision is still yours, and still open.' : yes ? 'To be sure I do not misread you, pick it on the card.' : 'Understood. Nothing is decided yet. To give me a different instruction, pick “Change it…”.';
+  later(motion ? 700 : 200, () => { say('th', {t: a}); resurface(p); });
 }
 function command(t) {
   const c = t.split(' ')[0];
-  if (c === '/connect') { S.model = true; S.sail = now(); say('th', {t: 'Connected. The sail is up. What shall we work on?'}); }
+  if (c === '/connect') { if (S.model) say('th', {t: 'A model is already connected.'}); else { const p = pending(); if (p) resurface(p); else say('conn', {t: 'Which one shall I use?', opts: MODELS}); } }
   else if (c === '/why') { const d = S.items.findLast(i => i.k === 'done'); if (d) { d.open = now(); } else say('th', {t: 'Nothing has been done yet, so there is nothing to explain.'}); }
   else if (c === '/dispatch') say('th', {t: 'No task is ready to start.'});
   else if (c === '/dream') say('th', {t: 'I will review today’s work once you have been away for a while.'});
   else if (c === '/log') say('th', {t: 'Today is sealed in the logbook.'});
-  else if (c === '/help') say('th', {t: 'Just type to talk. Enter sends, Tab looks around, ↑ goes back through the conversation, Esc returns here. A Vision is why the project exists; an Epoch is a long goal; a Voyage is a short one.'});
+  else if (c === '/help') say('th', {t: 'Just type to talk. Enter sends, Tab looks around, ↑ goes back through the conversation, Esc returns here. When I need a decision, pick it on the card; anything you type is just talk.'});
   else say('th', {t: `${c} is not a command. Type / to see them all.`});
 }
 function answer(it, text) {
-  it.answer = text; S.pick = -1;
+  const typed = (hint, fn) => { S.pick = -1; S.hint = hint; S.edit = v => { S.edit = null; S.hint = ''; fn(v); }; };
+  if (it.k === 'world') {
+    const line = LINES.find(l => l[1] === text);
+    if (text === 'Change it…') { it.opts = [...LINES.map(l => l[1]), 'Back']; S.pick = 0; return; }
+    if (text === 'Back') { it.opts = AGREE; S.pick = -1; return; }
+    if (line) return typed(`Type the new “${line[1]}”`, v => { it.g[line[0]] = v; it.opts = AGREE; });
+  }
+  if (it.k === 'ask') {
+    if (text === 'Change it…') return typed('Type what to do instead', v => { it.change = v; it.opts = ['Yes, do that', 'Back']; });
+    if (text === 'Back') { it.change = ''; it.opts = ASK; S.pick = -1; return; }
+  }
+  it.answer = text; S.pick = -1; S.hint = '';
   speak({k: 'you', t: text});
+  if (it.k === 'conn') return connect(text);
+  if (it.k === 'q') {
+    S.gen.g[it.key] = text === 'Skip' ? '' : text;
+    S.globe.b.push(now()); S.globe.was = S.globe.lit; S.globe.lit = 0.7 * (1 - S.gen.qs.length / S.gen.n);
+    return soon(motion ? 1500 : 200);
+  }
+  if (it.k === 'world') return agree(it);
   if (it.k === 'plan') { if (text === 'Start it') { later(250, () => run(work())); } else later(400, () => say('th', {t: 'All right. We can keep talking it through.'})); return; }
   later(500, () => {
-    if (it.w) it.w.wait = false;
-    if (it.w) { later(1600, () => advance(it.w)); later(2300, finish); }
+    if (it.w) { it.w.wait = false; later(1600, () => advance(it.w)); later(2300, () => finish(text)); }
+    else say('th', {t: 'Thank you. I will carry on with that.'});
   });
 }
+const homeList = () => S.model ? EXAMPLES : MODELS;
 function send() {
   const t = inp.value.trim(), p = pending();
+  if (S.edit) { if (t) { inp.value = ''; S.view = 0; speak({k: 'you', t}); S.edit(t); } return; }
+  if (S.next) { S.next(); return; } // what is typed stays in the box, ready for the question
   if (t.startsWith('/')) {
     const m = CMDS.filter(c => c[0].startsWith(t));
     const c = m.length ? m[Math.min(S.cmd, m.length - 1)][0] : t;
-    leave(); inp.value = ''; S.view = 0; say('you', {t: c}); command(c); return;
+    leave(); inp.value = ''; S.view = 0; say('you', {t: c}); command(c); if (p) resurface(p); return;
   }
-  if (t) { leave(); inp.value = ''; S.view = 0;
-    if (p && p.k === 'ask' && S.talk) { S.talk = false; say('you', {t}); later(700, () => say('th', {t: 'All three ask for custom colour themes. Each adds a setting to maintain, and your principle prefers fewer. The decision is still yours, and still open.'})); }
-    else if (p && p.k === 'ask') answer(p, t); else { if (p) p.answer = 'Not yet'; say('you', {t}); reply(t); }
-    return; }
+  if (t) {
+    leave(); inp.value = ''; S.view = 0;
+    if (p && p.k === 'q' && !asks(t)) return answer(p, t); // an open question, not a decision
+    say('you', {t});
+    return p ? talk(p, t) : reply(t);
+  }
   if (S.view) return;
   if (p) {
-    if (S.pick < 0) { S.hint = 'Pick with ↑ ↓, or type an answer'; return; }
-    const o = p.opts[S.pick];
-    if (o === 'Change it…' || o === 'Talk it over') { S.talk = o === 'Talk it over'; S.hint = S.talk ? 'Ask away. Nothing is decided yet' : 'Type what to change'; return; }
-    return answer(p, o);
+    if (S.pick < 0) { S.hint = 'Pick with ↑ ↓ first'; return; }
+    return answer(p, p.opts[S.pick]);
   }
+  if (!S.left && !S.model) return connect(MODELS[Math.max(0, S.pick)]);
   if (!S.left && S.pick >= 0) { const e = EXAMPLES[S.pick]; S.pick = -1; leave(); say('you', {t: e}); return reply(e); }
   const d = S.items[S.sel];
   if (d && d.k === 'done') d.open = d.open ? 0 : now();
@@ -399,39 +588,47 @@ function rows(w) {
     if (it.k === 'th') wrap(it.t, w - 2).forEach((l, i) => add(idx, !i && mark || '│', [l, 'i']));
     if (it.k === 'plan') {
       wrap(it.t, w).forEach(l => add(idx, '│', [l, 'i']));
-      add(idx, '│', ['▒ ', 'i'], [it.title, 'i', 1], ['  for Repo hygiene', 'd']);
+      add(idx, '│', ['▒ ', 'i'], [it.title, 'i', 1], ['  for ' + S.world.goal, 'd']);
+      if (it.note) wrap('with: ' + it.note, w - 2).forEach(l => add(idx, '│', ['  ' + l, 'd']));
       options(it, idx, add, 'i');
     }
+    if (it.k === 'q' || it.k === 'conn') { wrap(it.t, w).forEach((l, i) => add(idx, !i && mark || '│', [l, 'i', 1])); options(it, idx, add, 'i'); }
+    if (it.k === 'world') {
+      add(idx, it.answer ? '○' : '⚑', [it.t, it.answer ? 'd' : 'p', 1]);
+      LINES.forEach(([k, n]) => wrap(it.g[k] || NONE, w - 16).forEach((l, i) => add(idx, '│', [(i ? '' : n).padEnd(16), 'd'], [l, it.g[k] ? 'i' : 'd', it.g[k] ? 1 : 0])));
+      options(it, idx, add, 'p');
+    }
     if (it.k === 'work') {
-      const row = it.done < STEPS.length && !it.wait;
-      const planks = STEPS.map((_, i) => i < it.done ? (i === it.done - 1 && age(it.swap) < 900 ? '░▒▓'[Math.floor(age(it.swap) / 300)] : '█') : '▒').map(c => c.repeat(4)).join(' ');
+      const row = it.done < it.steps.length && !it.wait;
+      const planks = it.steps.map((_, i) => i < it.done ? (i === it.done - 1 && age(it.swap) < 900 ? '░▒▓'[Math.floor(age(it.swap) / 300)] : '█') : '▒').map(c => c.repeat(4)).join(' ');
       add(idx, mark || '│', [it.title, 'i', 1]);
-      add(idx, '│', [planks, 'i'], [`  ${it.done} of ${STEPS.length} `, 'd'], [row ? oars() : '', 'i'], [it.wait ? ' waiting for you' : row ? ' working' : ' finished', it.wait ? 'p' : 'd']);
-      STEPS.forEach(([who, what], i) => { const live = i === it.done && !it.wait;
+      add(idx, '│', [planks, 'i'], [`  ${it.done} of ${it.steps.length} `, 'd'], [row ? oars() : '', 'i'], [it.wait ? ' waiting for you' : row ? ' working' : ' finished', it.wait ? 'p' : 'd']);
+      it.steps.forEach(([who, what], i) => { const live = i === it.done && !it.wait;
         add(idx, '│', [i < it.done ? '░ ' : live ? '█ ' : '▒ ', 'i'], [who.padEnd(11), live ? 'i' : 'd'], [what, live ? 'i' : 'd']); });
     }
     if (it.k === 'ask') {
       add(idx, it.answer ? '○' : '⚑', [it.t, it.answer ? 'd' : 'p', 1]);
-      wrap(it.q, w).forEach(l => add(idx, '│', [l, 'i']));
+      wrap(it.change ? `Do this instead: “${it.change}”?` : it.q, w).forEach(l => add(idx, '│', [l, 'i']));
       options(it, idx, add, 'p');
     }
     if (it.k === 'done') {
       wrap(it.t, w).forEach((l, i) => add(idx, i ? '│' : mark || '○', [l, 'i']));
-      const n = it.open ? Math.min(WHY.length, 1 + Math.floor(age(it.open) / 280)) : 0;
+      const n = it.open ? Math.min(it.why.length, 1 + Math.floor(age(it.open) / 280)) : 0;
       add(idx, '│', [it.open ? '▾ why' : '▸ why', 'i', S.sel === idx ? 2 : 0], [S.sel === idx ? '  Enter' : '', 'd']);
-      WHY.slice(0, n).forEach((l, i) => add(idx, '│', ['  ' + '  '.repeat(i) + '╰ ', 'd'], [l, i === n - 1 && age(it.open) < 280 * 5 ? 'i' : 'd', i === 3]));
+      it.why.slice(0, n).forEach((l, i) => add(idx, '│', ['  ' + '  '.repeat(i) + '╰ ', 'd'], [l, i === n - 1 && age(it.open) < 280 * 5 ? 'i' : 'd', i === it.why.length - 1]));
     }
   });
   if (out.length) add(-1, '│');
   return out;
 }
 function options(it, idx, add, f) {
-  if (it.answer) return add(idx, '│', ['you  ', 'd'], [it.answer, 'i', 1]);
+  if (it.answer) return add(idx, '│', ['you  ', 'd'], [it.change || it.answer, 'i', 1]);
   it.opts.forEach((o, i) => add(idx, '│', [S.pick === i ? '› ' : '  ', f], [` ${o} `, 'i', S.pick === i ? 2 : 0]));
 }
 
 function table(gx, y, w, title, note, list) {
   put(gx, y, title, 'i', 1); put(gx + width(title) + 2, y, note.slice(0, w - width(title) - 2), 'd');
+  if (!list.length) return put(gx + 1, y + 2, 'Nothing here yet. Tell Theseus what you want done.'.slice(0, w - 1), 'd');
   S.row = Math.min(S.row, list.length - 1);
   list.forEach(([g, a, b, f], i) => {
     const Y = y + 2 + i, on = S.row === i;
@@ -441,13 +638,13 @@ function table(gx, y, w, title, note, list) {
     if (x + width(b) + 2 < gx + w) put(gx + w - width(b) - 1, Y, b, f || 'd', 0, on ? 'sf' : '');
   });
 }
-const waits = () => pending()?.k === 'ask';
+const waits = () => ['ask', 'world'].includes(pending()?.k);
 function views(gx, y, w) {
-  const run = working();
-  if (S.view === 1) table(gx, y, w, 'Goals', 'what the work is for', [['◆', 'Turn goals into a world, and run it', 'Vision'], ['└ ◇', 'Halve the maintenance burden', 'Epoch'], ['  └ ○', 'Repo hygiene', 'Voyage'], ['    └ ' + (run ? '█' : '░'), 'Triage the open issues', run ? 'working' : 'task']]);
-  if (S.view === 2) table(gx, y, w, 'Work', 'who is doing what', [...(waits() ? [['⚑', 'Close three feature requests?', 'needs you', 'p']] : []), [run ? '█' : '░', 'Triage the open issues', run ? 'working' : 'no crew out'], ['░', 'Read the project', 'done']]);
-  if (S.view === 3) table(gx, y, w, 'History', 'the logbook, newest last', [['☾', 'Rehearsed issue triage on 12 practice tasks', '02:10'], ['☀', 'Read the project', '09:41'], ['☀', 'You asked for the open issues to be triaged', '09:44']]);
-  if (S.view === 4) table(gx, y, w, 'Knowledge', 'what Theseus believes about this project', [['●', 'Simplicity over features', 'principle'], ['●', 'User data belongs to the user', 'principle'], ['▒', 'Issues without an owner go stale', 'draft']]);
+  const run = working(), o = S.world, job = S.items.some(i => i.k === 'work' || i.k === 'done'), p = pending();
+  if (S.view === 1) table(gx, y, w, 'Goals', 'what the work is for', o ? [...o.goals, ...(job ? [['    └ ' + (run ? '█' : '░'), o.title, run ? 'working' : 'task']] : [])] : []);
+  if (S.view === 2) table(gx, y, w, 'Work', 'who is doing what', [...(waits() ? [['⚑', p.k === 'world' ? 'Agree on the first goal' : 'A decision about the work', 'needs you', 'p']] : []), ...(job ? [[run ? '█' : '░', o.title, run ? 'working' : 'no crew out']] : [])]);
+  if (S.view === 3) table(gx, y, w, 'History', 'the logbook, newest last', o ? o.history : []);
+  if (S.view === 4) table(gx, y, w, 'Knowledge', 'what Theseus believes about this project', o ? o.know : []);
 }
 
 function draw() {
@@ -465,21 +662,22 @@ function draw() {
   const by = Math.round(high + (low - high) * (home ? 0 : L));
 
   if (L < 1) { // the scene: ship, moon, sea
-    const st = S.model ? S.sail && age(S.sail) < 900 ? 5 : 6 : 4, off = Math.round(L * (ART + 6));
+    moon = S.model ? S.lit ? 0.3 + 0.7 * ease(age(S.lit) / 1200) : 1 : 0.3;
+    const st = 6, off = Math.round(L * (ART + 6));
     grid('braille', C, ART, motion ? sea : 1.2, st, 0.5, 0.42, 0.0195).forEach((r, y) => r.forEach(([c, red], x) => { if (c !== '⠀' && y - off >= 0) buf[y - off][x] = [c, red ? 'p' : 'm', '', 0]; }));
     if (home) {
       const path = threadPath(gx, by), n = motion ? Math.floor(path.length * Math.min(1, Math.max(0, age(S.born) - 300) / 1100)) : path.length;
       path.slice(0, n).forEach(([x, y, c]) => put(x, y, c, 'p'));
-      const g = S.model ? ['I’m Theseus. What shall we work on?', 'Ask me anything, or give me work.'] : ['I’m Theseus. I need a model to think.', 'Type /connect to choose one.'];
+      const g = S.model ? ['I’m Theseus. What shall we work on?', 'Ask me anything, or give me work.'] : ['I’m Theseus. I need a model to think.', 'Press Enter to use the one I found.'];
       put(tx, ART + 2, g[0], 'i', 1); put(tx, ART + 3, g[1].slice(0, tw), 'd');
-      if (!v && S.model && !S.view) EXAMPLES.forEach((e, i) => { const on = S.pick === i, y = by + bh + 1 + i; put(tx, y, on ? '›' : ' ', 'p'); put(tx + 2, y, e.slice(0, tw - 2), on ? 'i' : 'd', on ? 1 : 0); hits.push([y, () => { S.pick = i; send(); }]); });
+      if (!v && !S.view) homeList().forEach((e, i) => { const on = (S.model ? S.pick : Math.max(0, S.pick)) === i, y = by + bh + 1 + i; put(tx, y, on ? '›' : ' ', 'p'); put(tx + 2, y, e.slice(0, tw - 2), on ? 'i' : 'd', on ? 1 : 0); hits.push([y, () => { S.pick = i; send(); }]); });
     }
   }
   if (!home || S.view) { // header
     const top = home ? 0 : 0;
     if (S.view && home) for (let y = 0; y < by; y++) wipe(0, y, C);
     [0, 1, 2].forEach(y => wipe(0, y, C));
-    put(gx, top, 'Theseus', 'i', 1); put(gx + 8, top, '· My ship', 'd');
+    put(gx, top, 'Theseus', 'i', 1); put(gx + 8, top, '· ' + (S.world ? S.world.name.slice(0, W - 26) : 'no goal yet'), 'd');
     const s = waits() ? ['⚑ 1 needs you', 'p'] : working() ? ['1 working', 'i'] : S.model ? ['ready', 'd'] : ['no model', 'p'];
     put(gx + W - width(s[0]), top, s[0], s[1]);
     let x = gx; VIEWS.forEach((n, i) => { const on = i === S.view, lab = C < 60 ? n : ` ${n} `; put(x, 1, lab, on ? 'i' : 'd', on, on ? 'sf' : ''); hits.push([1, () => { S.view = i; S.row = 0; }, x, x + lab.length]); x += lab.length + 1; });
@@ -487,7 +685,20 @@ function draw() {
   }
   if (S.view) views(gx, 4, W);
   else if (!home) { // conversation, resting on the box
-    const all = rows(tw), room = by - 3; let end = all.length;
+    const G = S.globe, up = G && G.done && motion ? ease((age(G.done) - 4200) / 900) : 0;
+    const gR = G ? Math.round(radius(G)) : 0, GH = Math.ceil((2 * gR + 4) / 4) + 1, gh = G ? Math.round(GH * (1 - up)) : 0, top = 3 + gh;
+    if (G) {
+      const whirl = 4.5 * ease(age(G.b[0]) / 3400) + (G.done ? 5 * ease(age(G.done) / 3000) : 0); // it arrives spinning, then settles
+      const g = {...G, lit: G.was + (G.lit - G.was) * ease((age(G.b.at(-1)) - 700) / 900)};
+      for (const [k, [bits, col]] of globe(C, GH - 1, gR, motion ? 5.6 - sea * 0.4 - whirl : 0.35, g, age)) {
+        const y = 3 + Math.floor(k / C) - (GH - gh);
+        if (y >= 3) put(k % C, y, String.fromCharCode(0x2800 + bits), col);
+      }
+      const mid = Math.floor(C / 2), f = p?.k === 'world' ? 'p' : 'd';
+      if (top - 2 >= 3) { put(gx, top - 2, '╭' + '─'.repeat(mid - gx - 1) + '╯', f); }
+      for (let y = Math.max(3, top - 1); y < by; y++) put(gx, y, '│', f);
+    }
+    const all = rows(tw), room = by - top; let end = all.length;
     if (S.sel >= 0) end = Math.min(all.length, Math.max(room, all.findLastIndex(r => r.it === S.sel) + 1));
     const vis = all.slice(Math.max(0, end - room), end), y0 = by - vis.length;
     vis.forEach((r, i) => {
@@ -500,13 +711,13 @@ function draw() {
     });
   }
   // the box: heavy while it has your words, always the end of the thread
-  const hot = waits(), fc = hot ? 'p' : 'i', name = hot ? ' ⚑ Your answer ' : ' Talk to Theseus ';
+  const hot = !!S.edit, fc = 'i', name = hot ? ' Your change ' : ' Talk to Theseus ';
   for (let y = by; y < by + bh; y++) wipe(gx, y, W, 'sf');
   put(gx, by, (S.view || (!home && !S.items.length) ? '┏' : '┢') + '━' + name, fc, 1, 'sf');
   put(gx + 2 + width(name), by, '━'.repeat(W - 3 - width(name)) + '┓', fc, 0, 'sf');
   show.forEach((l, i) => { put(gx, by + 1 + i, '┃', fc, 0, 'sf'); put(gx + W - 1, by + 1 + i, '┃', fc, 0, 'sf'); if (!i) put(gx + 2, by + 1, '›', home || hot ? 'p' : 'i', 1, 'sf'); put(gx + 4, by + 1 + i, l.join(''), 'i', 0, 'sf'); });
   put(gx, by + bh - 1, '┗' + '━'.repeat(W - 2) + '┛', fc, 0, 'sf');
-  if (!v) put(gx + 5, by + 1, (S.hint || (hot ? 'Pick with ↑ ↓, or type an answer' : p ? '↑ ↓ to choose, or keep talking' : home ? 'Type here' : 'Type a message')).slice(0, W - 7), 'd', 0, 'sf');
+  if (!v) put(gx + 5, by + 1, (S.hint || (p?.k === 'q' ? '↑ ↓ to choose, or type your own' : p ? '↑ ↓ to choose, or ask about it' : home ? 'Type here' : 'Type a message')).slice(0, W - 7), 'd', 0, 'sf');
   const blink = !motion || Math.floor(now() / 530) % 2 === 0;
   if (blink) { const cx = gx + 4 + cur[1], cy = by + 1 + cur[0], c = buf[cy][cx]; buf[cy][cx] = [c[0], 'bg', 'i', c[3]]; }
   // commands open upward from the box
@@ -526,8 +737,10 @@ function draw() {
 function scene(s) {
   timers.forEach(clearTimeout); timers = []; $('log').textContent = ''; inp.value = '';
   S = fresh(s !== 'nomodel');
+  if (!['first', 'goal', 'nomodel'].includes(s)) S.world = TRIAGE;
   document.querySelectorAll('[data-s]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.s === s)));
-  if (s !== 'first' && s !== 'nomodel') {
+  if (s === 'goal') { S.left = -1e6; say('you', {t: EXAMPLES[2]}); later(300, () => genesis(EXAMPLES[2])); }
+  else if (s !== 'first' && s !== 'nomodel') {
     S.left = -1e6;
     const old = i => { i.at = -1e6; return i; };
     if (s === 'back') {
@@ -549,18 +762,19 @@ inp.addEventListener('keydown', e => {
   const k = e.key, v = inp.value, p = pending();
   if (k === 'Enter') { e.preventDefault(); send(); }
   else if (k === 'Tab' && !e.shiftKey) { e.preventDefault(); S.view = (S.view + 1) % VIEWS.length; S.row = 0; }
-  else if (k === 'Escape') { if (v) inp.value = ''; else { S.view = 0; S.sel = -1; S.pick = -1; S.hint = ''; } }
+  else if (k === 'Escape') { if (v) inp.value = ''; else { S.view = 0; S.sel = -1; S.pick = -1; S.hint = ''; S.edit = null; } }
   else if (k === 'ArrowUp' || k === 'ArrowDown') {
     e.preventDefault(); const d = k === 'ArrowUp' ? -1 : 1, cl = (x, n) => Math.max(0, Math.min(n - 1, x));
     if (v.startsWith('/')) S.cmd = Math.max(0, S.cmd + d);
     else if (S.view) S.row = Math.max(0, S.row + d);
-    else if (p) { S.hint = ''; S.talk = false; S.pick = S.pick < 0 ? (d > 0 ? 0 : p.opts.length - 1) : cl(S.pick + d, p.opts.length); }
-    else if (!S.left) S.pick = cl(S.pick + d, EXAMPLES.length);
+    else if (S.edit) return;
+    else if (p) { S.hint = ''; S.pick = S.pick < 0 ? (d > 0 ? 0 : p.opts.length - 1) : cl(S.pick + d, p.opts.length); }
+    else if (!S.left) S.pick = cl((S.model ? S.pick : Math.max(0, S.pick)) + d, homeList().length);
     else { const n = S.items.length; S.sel = S.sel < 0 ? (d < 0 ? n - 1 : -1) : S.sel + d >= n ? -1 : Math.max(0, S.sel + d); }
   }
   draw();
 });
-inp.addEventListener('input', () => { S.born = Math.min(S.born, now() - 2000); S.cmd = 0; S.hint = ''; if (inp.value) S.view = 0; draw(); });
+inp.addEventListener('input', () => { S.born = Math.min(S.born, now() - 2000); S.cmd = 0; if (!S.edit) S.hint = ''; if (inp.value) S.view = 0; draw(); });
 term.addEventListener('mousedown', e => {
   e.preventDefault(); inp.focus({preventScroll: true});
   const b = cv.getBoundingClientRect(), x = Math.floor((e.clientX - b.left) / cw), y = Math.floor((e.clientY - b.top) / ch);

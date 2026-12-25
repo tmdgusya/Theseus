@@ -240,13 +240,8 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
                 }
                 None => refused += 1,
             }
-            for a in 0..ACTS {
-                assert_eq!(
-                    ship.state(a),
-                    spec.act[a],
-                    "episode {episode} step {n}: {op:?}"
-                );
-            }
+            let state: [Act; ACTS] = std::array::from_fn(|a| ship.state(a));
+            assert_eq!(state, spec.act, "episode {episode} step {n}: {op:?}");
         }
     }
     assert!(
