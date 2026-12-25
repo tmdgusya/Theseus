@@ -48,9 +48,9 @@ struct Screen {
 
 fn offer() -> Fonts {
     Fonts::Offer {
-        text: "Korean text and some signs have no font here yet.".into(),
-        short: "Font missing".into(),
-        yes: "Install".into(),
+        text: "Korean and symbols may show as boxes.".into(),
+        short: "Boxes?".into(),
+        yes: "Get a font".into(),
     }
 }
 
@@ -99,7 +99,7 @@ fn the_offer_takes_one_row_moves_nothing_and_is_whole_at_every_size() {
         let mut s = open(w, h, Some(offer()));
         let shown = s.shows();
         assert!(
-            shown.contains(" Install ") && shown.contains(" Not now"),
+            shown.contains(" Get a font ") && shown.contains(" Not now"),
             "{shown}"
         );
         assert!(!shown.contains('…'), "{w}x{h}:\n{shown}");
@@ -129,7 +129,7 @@ fn it_is_picked_with_the_arrows_and_enter_and_never_by_the_way() {
     for _ in 0..4 {
         s.press(KeyCode::Down);
     }
-    assert!(s.shows().contains("› Korean text"));
+    assert!(s.shows().contains("› Korean and symbols"));
     assert!(s.shows().contains("←→ choose"));
     s.press(KeyCode::Right);
     s.press(KeyCode::Enter);
