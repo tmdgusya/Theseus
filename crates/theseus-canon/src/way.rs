@@ -51,6 +51,20 @@ impl Way {
             let text = text.as_deref();
             text.map_or_else(String::new, |t| format!("  {name}: {}\n", quoted(t)))
         };
+        format!(
+            "---\ntype: Way\ntitle: {}\nstatus: draft\ngenerated: {{by: \"theseus\", at: \"{at}\"}}\ntheseus:\n  said: {}\n{}  when: {}\n{}  relations:\n    - {{rel: serves, to: {}}}\n---\n\n{}",
+            quoted(&title),
+            quoted(&self.said),
+            field("means", &self.means),
+            quoted(&self.when),
+            field("said_in", &self.said_in),
+            quoted(&serves.relative_from(id)),
+            self.body(),
+        )
+    }
+
+    /// The same for whoever reads the page.
+    fn body(&self) -> String {
         let holds = match self.for_all_work() {
             true => "It holds for all work.".to_owned(),
             false => format!("It holds when {}.", prose(&self.when)),
@@ -61,16 +75,7 @@ impl Way {
         let means = means.map_or_else(String::new, |m| {
             format!("Theseus takes it as: {}\n\n", prose(m))
         });
-        format!(
-            "---\ntype: Way\ntitle: {}\nstatus: draft\ngenerated: {{by: \"theseus\", at: \"{at}\"}}\ntheseus:\n  said: {}\n{}  when: {}\n{}  relations:\n    - {{rel: serves, to: {}}}\n---\n\n> {}\n\n{means}{holds}{said_in}\n",
-            quoted(&title),
-            quoted(&self.said),
-            field("means", &self.means),
-            quoted(&self.when),
-            field("said_in", &self.said_in),
-            quoted(&serves.relative_from(id)),
-            prose(&self.said),
-        )
+        format!("> {}\n\n{means}{holds}{said_in}\n", prose(&self.said))
     }
 }
 
@@ -81,6 +86,21 @@ impl Concept {
         let signed = self.verified.iter().any(|v| v.by.starts_with("human:"));
         let claims = signed && self.status == Some(Status::Stable);
         self.way.as_ref().filter(|_| claims)
+    }
+
+    /// What the page says besides the rule: what somebody wrote under it, such as why they want it.
+    /// `rules`: whatever the host may have written there as the rule itself.
+    pub fn besides(&self, rules: &[&Way]) -> String {
+        let ours: Vec<String> = rules.iter().map(|w| w.body()).collect();
+        let ours: Vec<&str> = (ours.iter().flat_map(|body| body.lines()))
+            .filter(|l| !l.is_empty())
+            .collect();
+        let rest = self
+            .body()
+            .lines()
+            .filter(|l| !ours.contains(&l.trim_end()));
+        let rest: Vec<&str> = rest.collect();
+        rest.join("\n").trim_matches('\n').to_owned()
     }
 
     /// It reads as `decided`, apart from what a verification changes.

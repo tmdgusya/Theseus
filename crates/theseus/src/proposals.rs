@@ -26,7 +26,7 @@ use theseus_host::canon::{
 use theseus_host::keep::room;
 use theseus_host::ledger::{
     ALTERED, Base, CAPTAIN, Decider, Execution, Hold, Inscription, KeptRule, Ledger, OfferId,
-    Origin, PickedPage, Proposal, ProposalAuthor, ProposalId, RulePick, RuleWords, Verdict,
+    Origin, PickedPage, Proposal, ProposalAuthor, ProposalId, RulePick, RuleWords, Seen, Verdict,
     content_hash, held, read_older, revealed, waiting,
 };
 use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
@@ -47,6 +47,9 @@ const SET: &str = "The sovereign set this goal.";
 const PICKED: &str = "// The sovereign holds work to this from now on, by their pick on ";
 /// How the one begins that drops a rule.
 const FORGOTTEN: &str = "// The sovereign dropped this rule.";
+/// How the script begins that tells of a page put back at a pick; the pick follows.
+const RESTORED: &str =
+    "// The page of a rule reads again as the sovereign decided it, by their pick on ";
 /// What is told when that is done.
 const STILL_FOLLOWED: &str = "Work under way still follows it";
 /// Longest name of a goal's file, in characters.
@@ -100,6 +103,30 @@ impl Decided {
                 format!("The change to {target} is approved. I am writing it into the World.")
             }
             Verdict::Rejected => format!("The change to {target} is rejected. Nothing changed"),
+        }
+    }
+}
+
+/// What [`Scribe::clear`] did before a page could be written.
+#[derive(Default)]
+struct Cleared {
+    /// Somebody's text went into git first.
+    found: bool,
+    /// The page reads as decided again, by a commit.
+    restored: bool,
+}
+
+impl Cleared {
+    /// `reply`, and what became of the text that was there.
+    fn told(self, reply: Reply) -> Reply {
+        let Self { found: true, .. } = self else {
+            return reply;
+        };
+        let kept =
+            "What the page said before was not committed, so it went into git first, as it was";
+        match reply {
+            Ok(said) => Ok(format!("{said}. {kept}")),
+            Err(said) => Err(format!("{said}. {kept}")),
         }
     }
 }
@@ -346,27 +373,39 @@ impl Scribe<'_> {
         let card = engine.ledger.act_offer(offer).map_err(text)?;
         let rule = card.chosen().and_then(|o| o.keeps.as_ref());
         let rule = rule.ok_or_else(|| format!("no rule was picked on {offer}"))?;
-        let mut engine = engine;
-        if let Some((old, _)) = &rule.replaces {
-            self.clear(old)?;
-            engine = self.engine()?;
-        }
+        let cleared = match &rule.replaces {
+            Some((old, _)) => self.clear(old, true, None)?,
+            None => Cleared::default(),
+        };
         let rules = self.rules()?;
-        self.pick(engine, &format!("{PICKED}{offer}."), |bundle| {
+        let came = self.pick(self.engine()?, &format!("{PICKED}{offer}."), |bundle| {
             kept(bundle, &rules, rule)
-        })
+        });
+        cleared.told(came)
     }
 
     /// The sovereign drops a rule, on a card or with `/forget`. Its page stays.
     pub fn forget(&self, id: &str) -> Reply {
-        if self.rules()?.get(id).is_none() {
+        self.drop_rule(id, None)
+    }
+
+    /// `mark`: of the pick about its page, if it was one.
+    fn drop_rule(&self, id: &str, mark: Option<&str>) -> Reply {
+        let rules = self.rules()?;
+        let Some(rule) = rules.get(id) else {
             return Err(format!("{id} is no rule you keep"));
-        }
-        self.clear(id)?;
-        self.pick(self.engine()?, FORGOTTEN, |bundle| {
+        };
+        // a page that still says the rule is retired as it stands, with all that is written under it
+        let world = Bundle::load(self.world).map_err(text)?;
+        let live = |c: &canon::Concept| c.status != Some(canon::Status::Deprecated);
+        let page = world.read(id).filter(|c| live(c));
+        let says = page.is_some_and(|c| c.way.as_ref() == Some(&rule.way));
+        let cleared = self.clear(id, !says, mark)?;
+        let came = self.pick(self.engine()?, FORGOTTEN, |bundle| {
             let up = purpose(bundle)?;
             Ok(json!({ "op": "deprecate", "id": id, "supersededBy": up.as_str() }))
-        })
+        });
+        cleared.told(came)
     }
 
     /// The rules of this World, by the ledger.
@@ -376,10 +415,10 @@ impl Scribe<'_> {
         Rules::read(ledger.reading(), &world).map_err(text)
     }
 
-    /// Makes room on the page `id` for what the sovereign picked about it: what somebody wrote there
-    /// and did not commit goes, and the page of a rule they keep reads again as they decided it. The
-    /// change that follows is then made to a page that git has. `true`: that took a commit.
-    fn clear(&self, id: &str) -> Result<bool, String> {
+    /// Makes room on the page `id` for what the sovereign picked about it. What somebody wrote there
+    /// and did not commit goes into git first, as it was found (Canon.tla `KeepFound`). `restore`:
+    /// then the page of a rule they keep reads again as they decided it.
+    fn clear(&self, id: &str, restore: bool, mark: Option<&str>) -> Result<Cleared, String> {
         let mut canon = Canon::open(self.world).map_err(text)?;
         let _pen = canon.pen(self.patience).map_err(text)?;
         let page = ConceptId::new(id).map_err(text)?;
@@ -390,16 +429,20 @@ impl Scribe<'_> {
                 "a change to {id} is approved and not written yet. Try that again first"
             ));
         }
-        if canon.require_clean(&page).is_err() {
-            canon.put_back(&page).map_err(text)?;
-        }
-        let rules = self.rules()?;
-        let Some(rule) = rules.get(id).filter(|r| r.page != Stands::AsDecided) else {
-            return Ok(false);
+        let mut cleared = Cleared {
+            found: canon.keep_found(&page).map_err(text)?.is_some(),
+            restored: false,
         };
-        let record = rule.decided.to_string();
-        let done = canon.put_right(&page, &rule.text, &rule.at, &record);
-        done.map(|_| true).map_err(text)
+        let rules = self.rules()?;
+        let other = rules.get(id).filter(|r| r.page != Stands::AsDecided);
+        if let Some(rule) = other.filter(|_| restore) {
+            let record = rule.decided.to_string();
+            canon
+                .put_right(&page, &rule.text, &rule.at, &record, mark)
+                .map_err(text)?;
+            cleared.restored = true;
+        }
+        Ok(cleared)
     }
 
     /// Carries out what the sovereign picked about a page that says something else than they decided,
@@ -415,32 +458,52 @@ impl Scribe<'_> {
                 .map(|l| l.seen()),
         };
         if now.as_ref() != Some(&picked.seen) {
-            return Err(format!(
-                "{id} has changed since you were asked about it, so nothing was done"
-            ));
+            return Err(changed(id));
         }
+        let mark = mark_of(picked);
         match &picked.pick {
             RulePick::Leave => Ok(String::new()),
             RulePick::Restore => {
-                // what nobody had committed only goes away
-                let to = match self.clear(id)? {
+                let cleared = self.clear(id, true, Some(&mark))?;
+                // a page that was only taken away takes no commit
+                let to = match cleared.restored {
                     true => committed_to(&Canon::open(self.world).map_err(text)?),
                     false => String::new(),
                 };
-                Ok(format!(
-                    "The page reads as you decided it again{to}. The rule held all along"
-                ))
+                let told = self.tell_restored(picked);
+                let reply =
+                    format!("The page reads as you decided it again{to}. The rule held all along");
+                said(cleared.told(Ok(reply)), told)
             }
-            RulePick::Drop => self.forget(id),
+            RulePick::Drop => self.drop_rule(id, Some(&mark)),
             RulePick::Hold(words) => {
-                self.clear(id)?;
+                let cleared = self.clear(id, false, None)?;
                 let rules = self.rules()?;
                 let opening = format!("{PICKED}{}.", picked.id);
-                self.pick(self.engine()?, &opening, |bundle| {
-                    taken(bundle, &rules, id, words)
-                })
+                let came = self.pick(self.engine()?, &opening, |bundle| {
+                    taken(bundle, &rules, &picked.seen, words)
+                });
+                cleared.told(came)
             }
         }
+    }
+
+    /// Writes into the logbook that the page was put back at the pick `picked`: then that pick is
+    /// carried out, and the same words on the page another day are asked about again.
+    fn tell_restored(&self, picked: &PickedPage) -> Result<(), String> {
+        let (id, by) = (&picked.seen.page, picked.seen.decided);
+        let by = by.ok_or("nobody decided that page")?;
+        let line = json!({
+            "kind": "decision",
+            "text": format!("The page {id} reads again as the sovereign decided it in {by}, by their pick on {}.", picked.id),
+            "cites": [by.to_string()],
+        });
+        let code = format!(
+            "{RESTORED}{}.\nreturn await log.write({line});\n",
+            picked.id
+        );
+        self.operate(&mut self.engine()?, "log.write", code)
+            .map(|_| ())
     }
 
     /// What the sovereign picked on a card, and about a page of a rule, that an earlier process wrote
@@ -513,12 +576,30 @@ impl Scribe<'_> {
             None => loose.into_iter().any(|seen| seen == picked.seen),
         };
         let ledger = Ledger::open(self.db).map_err(text)?;
-        let opening = format!("{PICKED}{}.", picked.id);
-        let begun = ledger.begun_with(OPERATOR, &opening).map_err(text)?;
-        if !as_seen || begun.is_some() {
-            return Ok(None);
+        for opening in [PICKED, RESTORED] {
+            let opening = format!("{opening}{}.", picked.id);
+            if ledger
+                .begun_with(OPERATOR, &opening)
+                .map_err(text)?
+                .is_some()
+            {
+                return Ok(None);
+            }
         }
-        self.settle_page(picked).map(Some)
+        // the crash came after the page was put right, and before what follows from that
+        let mark = mark_of(picked);
+        let put_right = || {
+            let canon = Canon::open(self.world).map_err(text)?;
+            Ok::<_, String>(canon.inscribed(&mark).map_err(text)?.is_some())
+        };
+        match picked.pick {
+            RulePick::Restore if put_right()? => self.tell_restored(picked).map(|()| None),
+            RulePick::Drop if held.map(|h| h.decided) == picked.seen.decided && put_right()? => {
+                self.drop_rule(&picked.seen.page, Some(&mark)).map(Some)
+            }
+            _ if as_seen => self.settle_page(picked).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// The rule picked on `offer`: written now, or what came of it when that was begun.
@@ -1065,7 +1146,7 @@ fn purpose(bundle: &Bundle) -> Result<&ConceptId, String> {
 }
 
 /// The change that writes `rule` down: a page of its own, or a new text on the page of the one it
-/// takes the place of.
+/// takes the place of. What they approved under that one stays under it.
 fn kept(bundle: &Bundle, rules: &Rules, rule: &KeptRule) -> Result<Value, String> {
     let way = Way {
         said: rule.said.clone(),
@@ -1073,20 +1154,35 @@ fn kept(bundle: &Bundle, rules: &Rules, rule: &KeptRule) -> Result<Value, String
         when: rule.when.clone(),
         said_in: Some(rule.said_in.to_string()),
     };
-    let (op, id) = match &rule.replaces {
+    let (op, id, besides) = match &rule.replaces {
         Some((id, read)) => {
-            if rules.get(id).is_none_or(|r| r.text != *read) {
-                return Err("the rule it was to take the place of has changed since. Tell me again what is to hold".into());
-            }
-            ("update", ConceptId::new(id).map_err(text)?)
+            let old = rules.get(id).filter(|r| r.text == *read);
+            let old = old.ok_or("the rule it was to take the place of has changed since. Tell me again what is to hold")?;
+            ("update", old.id.clone(), old.besides.as_str())
         }
-        None => ("create", rules.next(bundle)),
+        None => ("create", rules.next(bundle), ""),
     };
-    written(bundle, rules, op, &id, &way)
+    written(bundle, rules, op, &id, &way, besides)
 }
 
-/// The change that makes a rule of `words`, which the page `id` says and the sovereign picked.
-fn taken(bundle: &Bundle, rules: &Rules, id: &str, words: &RuleWords) -> Result<Value, String> {
+/// The change that makes a rule of `words`, which the page `seen` says and the sovereign picked. What
+/// else it says was on the card too, and stays.
+fn taken(bundle: &Bundle, rules: &Rules, seen: &Seen, words: &RuleWords) -> Result<Value, String> {
+    let id = seen.page.as_str();
+    let held = rules.get(id);
+    let loose = rules.loose.iter().find(|l| l.id.as_str() == id);
+    let (now, says, besides) = match (held, loose) {
+        (Some(h), _) => match &h.page {
+            Stands::Otherwise(says) => (h.seen(), says.as_ref(), &h.besides),
+            _ => (h.seen(), None, &h.besides),
+        },
+        (None, Some(l)) => (l.seen(), Some(&l.way), &l.besides),
+        (None, None) => return Err(format!("{id} says no rule any more")),
+    };
+    let same = |w: &&Way| (&w.said, &w.means, &w.when) == (&words.said, &words.means, &words.when);
+    if now != *seen || says.filter(same).is_none() {
+        return Err(changed(id));
+    }
     let way = Way {
         said: words.said.clone(),
         means: words.means.clone(),
@@ -1094,13 +1190,18 @@ fn taken(bundle: &Bundle, rules: &Rules, id: &str, words: &RuleWords) -> Result<
         // the talk it names is one of another ledger, or of nobody's
         said_in: None,
     };
-    let live = |c: &canon::Concept| c.status != Some(canon::Status::Deprecated);
-    let (op, id) = match bundle.read(id) {
-        Some(c) if live(c) => ("update", c.id.clone()),
-        None if !bundle.contains_file(id) => ("create", ConceptId::new(id).map_err(text)?),
-        _ => ("create", rules.next(bundle)),
-    };
-    written(bundle, rules, op, &id, &way)
+    let id = ConceptId::new(id).map_err(text)?;
+    written(bundle, rules, "update", &id, &way, besides)
+}
+
+/// What marks the commit that put a page right at `picked`. Another ledger of the same project, a
+/// colleague's or one that was lost, has picks of the same number.
+fn mark_of(picked: &PickedPage) -> String {
+    format!("{} {}", picked.id, picked.at)
+}
+
+fn changed(page: &str) -> String {
+    format!("{page} has changed since you were asked about it, so nothing was done")
 }
 
 fn written(
@@ -1109,11 +1210,15 @@ fn written(
     op: &str,
     id: &ConceptId,
     way: &Way,
+    besides: &str,
 ) -> Result<Value, String> {
     let others = rules.held.iter().filter(|h| h.id != *id);
     room(&others.map(|h| &h.way).collect::<Vec<_>>(), way)?;
     let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let page = way.page(id, purpose(bundle)?, &at);
+    let mut page = way.page(id, purpose(bundle)?, &at);
+    if !besides.is_empty() {
+        let _ = writeln!(page, "\n{besides}");
+    }
     Ok(json!({ "op": op, "id": id.as_str(), "text": page }))
 }
 

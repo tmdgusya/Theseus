@@ -199,6 +199,10 @@ mod tests {
             "theseus-tui/src/lib.rs",
             "// The sovereign holds work to this from now on",
         ),
+        (
+            "theseus-tui/src/lib.rs",
+            "// The page of a rule reads again as the sovereign",
+        ),
         // the logbook's record, which the bridge tells in its own words (record.rs)
         ("theseus/src/proposals.rs", "The sovereign rejected {what}"),
         ("theseus/src/proposals.rs", "The goal the sovereign "),
@@ -207,6 +211,10 @@ mod tests {
         ("theseus-tui/src/record.rs", "The sovereign rejected "),
         ("theseus-tui/src/record.rs", "The sovereign {did}: "),
         ("theseus-tui/src/record.rs", "The goal the sovereign "),
+        (
+            "theseus-tui/src/record.rs",
+            " reads again as the sovereign decided it",
+        ),
         // `theseus why proposal/N`, on the command line
         (
             "theseus/src/proposals.rs",

@@ -5,12 +5,33 @@ use theseus_genesis::{HeldRule, Stands};
 
 use super::chat::{Said, bare};
 use super::*;
-use crate::rules::{LOOSE, choices_of};
+use crate::rules::{choices_about, choices_of};
 
 fn says(way: &Way) -> String {
     match way.for_all_work() {
         true => format!("in all work: {}", way.line()),
         false => format!("when {}: {}", way.when, way.line()),
+    }
+}
+
+/// What else a page says: they approve that too when they take its words.
+fn under(besides: &str) -> Option<String> {
+    let besides = theseus_ledger::revealed(besides);
+    (!besides.is_empty()).then(|| format!("Under it, the page also says:\n{besides}"))
+}
+
+/// What becomes of all that the page says now.
+fn rest(rule: &HeldRule) -> Option<String> {
+    let kept = "git keeps the page as it is now";
+    match &rule.page {
+        Stands::Otherwise(Some(_)) if rule.besides.is_empty() => {
+            Some(format!("If you put yours back, {kept}."))
+        }
+        Stands::Otherwise(Some(_)) => Some(format!(
+            "If you take the new words, that stays under them. If you put yours back, {kept}."
+        )),
+        Stands::Otherwise(None) => Some(format!("If you put it back or drop the rule, {kept}.")),
+        _ => None,
     }
 }
 
@@ -31,15 +52,20 @@ impl Tui {
                 1 => "This project has a rule that you did not pick here".to_owned(),
                 n => format!("This project has {n} rules that you did not pick here"),
             };
-            let mut known: Vec<String> = (loose.iter())
-                .map(|l| format!("• {} ({})", says(&l.way), l.id))
-                .collect();
+            let mut known = Vec::new();
+            for l in loose {
+                known.push(format!("• {} ({})", says(&l.way), l.id));
+                known.extend(under(&l.besides));
+            }
+            if loose.iter().any(|l| !l.besides.is_empty()) {
+                known.push("If you hold work to it, all of that stays on the page.".into());
+            }
             known.push(
                 "Somebody else may have written this. No work is held to it unless you pick that."
                     .into(),
             );
             known.push(self.commits());
-            let choices = LOOSE.map(|(c, word)| (c, word.to_owned()));
+            let choices = choices_about(loose).map(|(c, word)| (c, word.to_owned()));
             self.card(out, span("⚑", s.red), &head, &known, &choices, w, s);
             out.push(bare(s));
         }
@@ -84,6 +110,8 @@ impl Tui {
             Stands::Otherwise(None) => Some(format!("What it says now is in {}", rule.id)),
             _ => None,
         });
+        known.extend(under(&rule.besides));
+        known.extend(rest(rule));
         known.push("Work is still held to what you picked.".into());
         known.push(self.commits());
         let choices = choices_of(rule);

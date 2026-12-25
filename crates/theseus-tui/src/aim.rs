@@ -135,9 +135,9 @@ impl Tui {
                 let parts = self.parts_to_start().remove(&task).unwrap_or_default();
                 parts.iter().map(|p| p.task.to_string()).collect()
             }
-            Choice::Rule(None, _) => {
-                let rules = self.kept.loose.iter();
-                rules.map(|l| format!("{} {}", l.id, l.hash)).collect()
+            Choice::Rule(shown, _) => {
+                let pages = self.pages_on(shown.of).into_iter();
+                pages.map(|s| format!("{} {}", s.page, s.hash)).collect()
             }
             _ => Vec::new(),
         }
@@ -229,7 +229,7 @@ impl Tui {
         same(from, now)
     }
 
-    fn missed(&mut self) -> bool {
+    pub(crate) fn missed(&mut self) -> bool {
         self.notice = Some(("that changed just now · press it again".into(), false));
         self.touch();
         true

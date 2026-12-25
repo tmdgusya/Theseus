@@ -129,6 +129,15 @@ fn change(id: ProposalId, text: &str, called: &dyn Fn(&str) -> Option<String>) -
             return Some(yours(format!("You {did}: {}", goal(rest)?)));
         }
     }
+    if let Some(rest) = text.strip_prefix("The page ") {
+        let (page, _) = rest.split_once(&format!(
+            " reads again as the sovereign decided it in {id}, "
+        ))?;
+        return Some(yours(format!(
+            "You had the page of {} put back",
+            called(page)
+        )));
+    }
     let of = |head: &str| text.strip_prefix(head)?.strip_prefix(&format!("{id}, "));
     if let Some(what) = of("The sovereign approved ") {
         return agreed("You agreed", what);
@@ -192,6 +201,10 @@ mod tests {
             (
                 "The sovereign said a goal is reached: goals/a.md is in the World: commit 0123456789.",
                 "You said a goal is reached: “Tidy up” is in the World.",
+            ),
+            (
+                "The page goals/a.md reads again as the sovereign decided it in proposal/1, by their pick on rule-pick/3.",
+                "You had the page of “Tidy up” put back",
             ),
         ];
         let came = [
