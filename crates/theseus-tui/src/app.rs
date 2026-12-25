@@ -16,8 +16,7 @@ use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::genesis::FirstGoal;
 use crate::model::{self, Node, WatchGroup, WorldRow};
 use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch};
-use crate::why;
-use crate::{Bridge, Reply, Speaking, TuiOptions};
+use crate::{Bridge, Reply, Speaking, TuiOptions, entry, is_command, why};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -84,6 +83,10 @@ pub(crate) enum Choice {
     Later(TaskId),
     Answer(PetitionId),
     Discuss(PetitionId),
+    /// The newest message, whose answer never finished, sent again as it was.
+    Resend,
+    /// The same message, back in the box.
+    Rewrite,
 }
 
 /// Offers with a choice in the conversation: the newest. `/start` takes any.
@@ -199,13 +202,17 @@ pub struct Tui {
     /// One line on the footer until the next key: why a key did nothing, or what it did.
     /// `true`: in the thread colour.
     pub(crate) notice: Option<(String, bool)>,
-    /// Ctrl+C was pressed with voyages at sea; a second one quits.
+    /// Ctrl+C was pressed with something to lose; a second one quits.
     quitting: bool,
 
     world_root: PathBuf,
     world_print: (usize, u64, Option<SystemTime>),
     pub(crate) bundle: Bundle,
     pub(crate) world_error: Option<String>,
+    /// Files of the World that Theseus goes on without, and what is wrong with each.
+    pub(crate) broken: Vec<String>,
+    /// What the World was last called, for when its page cannot be read.
+    pub(crate) titled: Option<String>,
     pub(crate) reader: Reader,
     pub(crate) snap: Snapshot,
 
@@ -219,9 +226,13 @@ pub struct Tui {
     pub(crate) example: Option<usize>,
     /// The command under the cursor in the list `/` opens.
     pub(crate) command: usize,
+    /// The arrows chose it, rather than what was typed.
+    commanded: bool,
     pub(crate) chat: ChatScroll,
     /// The answer being given, as last heard.
     pub(crate) speaking: Option<Speaking>,
+    /// Another process is answering.
+    pub(crate) elsewhere: bool,
     /// The engine said something while another view was open.
     pub(crate) unread: bool,
     pub(crate) world: WorldSel,
@@ -275,6 +286,8 @@ impl Tui {
             world_root: opts.world,
             bundle,
             world_error: None,
+            broken: Vec::new(),
+            titled: None,
             reader: Reader::new(&opts.ledger),
             snap: Snapshot::default(),
             opening: (opts.splash && opts.motion).then(Instant::now),
@@ -288,8 +301,10 @@ impl Tui {
             },
             example: None,
             command: 0,
+            commanded: false,
             chat: ChatScroll::default(),
             speaking: None,
+            elsewhere: false,
             unread: false,
             world: WorldSel::default(),
             thread: None,
@@ -483,7 +498,11 @@ impl Tui {
                 true => self.bridge.adrift(),
                 false => None,
             };
+            self.inspect_world();
         }
+        let elsewhere = self.speaking.is_none() && self.reader.answered_elsewhere();
+        self.dirty |= elsewhere != self.elsewhere;
+        self.elsewhere = elsewhere;
         let health = self.reader.health.clone();
         if let Some(snap) = self.reader.poll()
             && snap != self.snap
@@ -530,6 +549,34 @@ impl Tui {
             self.fresh.retain(|_, at| at.elapsed() < SETTLE);
             self.dirty |= self.fresh.len() != before;
         }
+    }
+
+    /// The World's own page is there and cannot be read.
+    pub(crate) fn world_page_broken(&self) -> bool {
+        let mut broken = self.bundle.unreadable();
+        broken.any(|(id, _)| id.as_str() == "world.md")
+    }
+
+    /// Notes what the World is called and which of its files are left out.
+    fn inspect_world(&mut self) {
+        let world = self.bundle.concepts().find(|c| c.is_type("World"));
+        if let Some(title) = world.and_then(|c| c.title.clone()) {
+            self.titled = Some(title);
+        }
+        // the page that says what the project is for comes first
+        let mut files: Vec<_> = self.bundle.unreadable().collect();
+        files.sort_by_key(|(id, _)| id.as_str() != "world.md");
+        let mut broken: Vec<String> = files
+            .into_iter()
+            .map(|(id, why)| format!("{id} is left out: {why}"))
+            .collect();
+        let told = |line: &String| {
+            let mut files = self.bundle.unreadable();
+            files.any(|(id, _)| line.starts_with(&format!("{id} ")))
+        };
+        let more = self.bridge.trouble();
+        broken.extend(more.into_iter().filter(|line| !told(line)));
+        self.broken = broken;
     }
 
     /// Stamps what `snap` brings that the screen does not show yet: new logbook entries, new
@@ -605,6 +652,14 @@ impl Tui {
             return true;
         }
         match k.code {
+            KeyCode::Enter
+                if k.modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                if !self.console.input.is_empty() {
+                    self.insert("\n");
+                }
+            }
             KeyCode::F(n @ 1..=5) => self.go(VIEWS[usize::from(n - 1)].0),
             KeyCode::Tab if !self.commands().is_empty() => self.complete(),
             KeyCode::Tab => self.turn(1),
@@ -619,13 +674,12 @@ impl Tui {
         true
     }
 
-    /// Text pasted into the terminal goes into the box as one piece: a line break in it is a
-    /// space, never an Enter.
+    /// Text pasted into the terminal goes into the box as one piece, its line breaks and tabs
+    /// with it: a line break in it is never an Enter.
     pub fn paste(&mut self, text: &str) {
         self.dirty = true;
         self.opening = None;
-        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.insert(&line);
+        self.insert(&entry::pasted(text));
     }
 
     fn insert(&mut self, text: &str) {
@@ -634,6 +688,7 @@ impl Tui {
         c.input.insert_str(i, text);
         c.cursor += text.chars().count();
         self.command = 0;
+        self.commanded = false;
         self.example = None;
     }
 
@@ -664,13 +719,16 @@ impl Tui {
             self.console.input = (*name).to_owned();
             self.console.cursor = name.chars().count();
             self.command = 0;
+            self.commanded = false;
         }
     }
 
-    /// `false` quits. With voyages at sea, the first press only says what quitting does.
+    /// `false` quits. With voyages at sea or a message not sent, the first press only says what
+    /// quitting does.
     fn quit(&mut self, confirmed: bool) -> bool {
         let n = self.bridge.at_sea();
-        if n == 0 || confirmed {
+        let unsent = !self.console.input.trim().is_empty() || !self.drafts.is_empty();
+        if (n == 0 && !unsent) || confirmed {
             return false;
         }
         let what = if n == 1 {
@@ -678,10 +736,12 @@ impl Tui {
         } else {
             format!("{n} voyages at sea stop")
         };
-        self.notice = Some((
-            format!("{what} where it stands if you quit · Ctrl+C again to quit"),
-            true,
-        ));
+        let what = match (n, unsent) {
+            (0, _) => "What you typed is not sent yet".to_owned(),
+            (_, false) => format!("{what} where it stands if you quit"),
+            (_, true) => format!("What you typed is not sent, and {what}"),
+        };
+        self.notice = Some((format!("{what} · Ctrl+C again to quit"), true));
         self.quitting = true;
         true
     }
@@ -777,6 +837,9 @@ impl Tui {
                 out.push(Choice::Later(o.task));
             }
         }
+        if self.snap.talk.unanswered().is_some() {
+            out.extend([Choice::Resend, Choice::Rewrite]);
+        }
         for p in self.snap.open_petitions() {
             out.extend([Choice::Answer(p.id), Choice::Discuss(p.id)]);
         }
@@ -795,8 +858,28 @@ impl Tui {
             Choice::Discuss(p) => return self.ask(Prompt::Discuss(p), None),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
+            Choice::Resend | Choice::Rewrite => return self.say_again(choice),
         };
         let reply = self.bridge.decide(task, start);
+        self.hear(reply);
+        self.refresh();
+    }
+
+    /// The newest message once more: sent as it was, or back in the box to be changed.
+    fn say_again(&mut self, how: Choice) {
+        let Some((_, text, about)) = self.snap.talk.unanswered() else {
+            return;
+        };
+        let text = text.to_owned();
+        // a question answered meanwhile is not talked over any more
+        let about = about.filter(|p| self.snap.open_petitions().any(|q| q.id == *p));
+        if how == Choice::Rewrite {
+            return self.ask(about.map_or(Prompt::Say, Prompt::Discuss), Some(&text));
+        }
+        let reply = match about {
+            Some(p) => self.bridge.discuss(p, &text),
+            None => self.bridge.submit(&text),
+        };
         self.hear(reply);
         self.refresh();
     }
@@ -864,8 +947,14 @@ impl Tui {
             KeyCode::Right => c.cursor = (c.cursor + 1).min(c.input.chars().count()),
             KeyCode::Home => c.cursor = 0,
             KeyCode::End => c.cursor = c.input.chars().count(),
-            KeyCode::Up if listed > 0 => self.command = self.command.saturating_sub(1),
-            KeyCode::Down if listed > 0 => self.command = (self.command + 1).min(listed - 1),
+            KeyCode::Up if listed > 0 => {
+                self.command = self.command.saturating_sub(1);
+                self.commanded = true;
+            }
+            KeyCode::Down if listed > 0 => {
+                self.command = (self.command + 1).min(listed - 1);
+                self.commanded = true;
+            }
             // reading on while a message is half written
             KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
                 if c.prompt == Prompt::Say && !home =>
@@ -880,22 +969,32 @@ impl Tui {
     /// message goes to the conversation; an answer or a correction stays with the row it was
     /// about, and what came of it shows on the footer.
     fn submit(&mut self) {
-        // a command chosen from the list; one that wants more is only filled in
+        // A command chosen from the list runs. The start of one is only filled in: whoever typed
+        // it has not said yet that this is the one. So is one that wants more.
         if let Some((name, _)) = self.commands().get(self.command)
             && *name != self.console.input
         {
+            let chosen = self.commanded;
             self.complete();
             if name.ends_with(' ') {
                 return;
             }
+            if !chosen {
+                self.notice = Some((format!("Enter again runs {name}"), false));
+                return;
+            }
         }
-        let text = self.console.input.trim().to_owned();
+        let mut text = entry::message(&self.console.input);
+        let talk = matches!(self.console.prompt, Prompt::Say | Prompt::Discuss(_));
+        if !talk || is_command(&text) {
+            text = entry::one_line(&text);
+        }
         if text.is_empty() {
             self.notice = Some(("nothing to send yet".into(), false));
             return;
         }
         let prompt = self.console.prompt;
-        if prompt == Prompt::Say && !text.starts_with('/') && self.first_goal_said(&text) {
+        if prompt == Prompt::Say && !is_command(&text) && self.first_goal_said(&text) {
             return;
         }
         let reply = match prompt {
@@ -908,7 +1007,7 @@ impl Tui {
                 if reply.as_ref().map_or(true, |said| !said.is_empty()) {
                     self.aside(Speaker::You, text.clone());
                 }
-                let went = home && !(text.starts_with('/') && reply == Ok(String::new()));
+                let went = home && !(is_command(&text) && reply == Ok(String::new()));
                 self.cast_off = (went && self.motion).then(Instant::now);
                 reply
             }
@@ -1008,7 +1107,7 @@ impl Tui {
              Thread      the goals, and the work that serves each\n\
              Deck        what needs you, and what the crews are doing\n\
              Log         what happened, and why\n\n\
-             Ctrl+T changes the theme. Ctrl+C quits.",
+             Alt+Enter starts a new line. Ctrl+T changes the theme. Ctrl+C quits.",
         );
         out
     }

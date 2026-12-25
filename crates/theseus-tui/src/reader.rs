@@ -3,7 +3,7 @@
 //! `PRAGMA data_version`. Tables a ledger may not have yet (the v2 thread: tasks, runs) read as
 //! empty.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -203,6 +203,8 @@ pub struct Snapshot {
     pub exec_task: BTreeMap<ExecutionId, TaskId>,
     /// The conversation opened last.
     pub talk: Conversation,
+    /// The Tasks that conversations are kept under.
+    pub talks: BTreeSet<TaskId>,
     /// `None`: the ledger predates metering.
     pub today: Option<Today>,
 }
@@ -241,6 +243,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Another process is answering the sovereign now.
+    pub fn answered_elsewhere(&self) -> bool {
+        theseus_ledger::answered_elsewhere(&self.path)
+    }
+
     pub fn new(path: &Path) -> Reader {
         Reader {
             path: path.to_path_buf(),
@@ -357,6 +364,12 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         });
     }
     snap.talk = talk::read(&tx)?;
+    if has_table(&tx, "conversations")? {
+        let ids: Vec<TaskId> = collect(&tx, "SELECT task_id FROM conversations", [], |r| {
+            r.get(0).map(TaskId)
+        })?;
+        snap.talks = ids.into_iter().collect();
+    }
     tx.finish()?;
     Ok(snap)
 }

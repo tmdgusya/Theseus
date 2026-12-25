@@ -821,8 +821,16 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("› /why "));
     h.press(KeyCode::Esc);
+    // the start of one is filled in too: a slip of a letter must not send crews out
     h.keys("/di");
     assert!(!h.screen().contains("/why"));
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty());
+    let s = h.screen();
+    assert!(
+        s.contains("› /dispatch") && s.contains("Enter again runs /dispatch"),
+        "{s}"
+    );
     h.press(KeyCode::Enter);
     assert_eq!(
         h.sent.sent.borrow().as_slice(),
@@ -834,13 +842,79 @@ fn a_slash_lists_the_commands_and_enter_runs_the_one_chosen() {
     let s = h.screen();
     assert!(s.contains("/dispatch   Send crews"), "{s}");
     assert_eq!(h.sent.sent.borrow().len(), 1);
+    // one that the arrows chose runs at once
+    h.keys("/");
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    let line = Sent::Submit("/dispatch".into());
+    assert_eq!(h.sent.sent.borrow().as_slice(), [line.clone(), line]);
+}
+
+#[test]
+fn quitting_with_a_message_half_written_asks_once_more() {
+    let mut h = opened(80, 24);
+    h.keys("half a mess");
+    assert!(h.ctrl('c'), "the first press must not lose it");
+    let s = h.screen();
+    assert!(
+        s.contains("What you typed is not sent yet · Ctrl+C again to quit"),
+        "{s}"
+    );
+    assert!(s.contains("› half a mess"), "{s}");
+    // any other key goes on writing
+    h.keys("age");
+    assert!(h.ctrl('c'));
+    assert!(!h.ctrl('c'));
+    // both reasons fit on one line
+    h.keys("x");
+    h.sent.at_sea.set(2);
+    assert!(h.ctrl('c'));
+    assert!(
+        h.screen()
+            .contains("2 voyages at sea stop · Ctrl+C again to quit")
+    );
+    // with nothing to lose it quits at once
+    h.sent.at_sea.set(0);
+    h.press(KeyCode::Esc);
+    assert!(!h.ctrl('c'));
+}
+
+#[test]
+fn a_message_can_have_several_lines() {
+    let mut h = opened(100, 30);
+    h.keys("Fix this:");
+    let alt = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+    assert!(h.tui.key(alt));
+    // terminals paste a line break as a carriage return
+    h.tui.paste("if done:\r\treturn\r");
+    assert!(h.sent.sent.borrow().is_empty(), "neither sends");
+    let s = h.screen();
+    let first = row_of(&s, "› Fix this:");
+    assert_eq!(row_of(&s, "  if done:"), first + 1, "{s}");
+    assert_eq!(row_of(&s, "      return"), first + 2, "{s}");
+    assert!(s.contains("Alt+Enter new line"), "{s}");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.sent.sent.borrow().as_slice(),
+        [Sent::Submit("Fix this:\nif done:\n\treturn".into())]
+    );
+    // a command is one line
+    h.tui.paste("/dispatch\n  now");
+    h.press(KeyCode::Enter);
+    let last = h.sent.sent.borrow().last().cloned();
+    assert_eq!(last, Some(Sent::Submit("/dispatch now".into())));
 }
 
 #[test]
 fn pasted_lines_are_typed_not_sent() {
     let mut h = opened(120, 40);
     h.tui.paste("first line\nsecond line\n");
-    assert!(h.screen().contains("› first line second line"));
+    let s = h.screen();
+    assert_eq!(
+        row_of(&s, "second line"),
+        row_of(&s, "› first line") + 1,
+        "{s}"
+    );
     assert!(h.sent.sent.borrow().is_empty());
 }
 
@@ -1511,12 +1585,200 @@ fn an_answer_is_seen_as_it_is_given_and_esc_stops_it() {
     h.press(KeyCode::Esc);
     assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Hush]);
     // what is over is read from the ledger at once, and says that it was stopped
-    talk.end(run, serde_json::json!({ "reason": "aborted" }));
+    talk.end(
+        run,
+        serde_json::json!({ "reason": "aborted", "said": "Hello th" }),
+    );
     *h.sent.speaking.borrow_mut() = None;
     h.tui.refresh_if_due();
+    let buf = h.draw();
+    let s = text(&buf);
+    assert!(
+        s.contains("│  Hello th") && s.contains("│  You stopped it here."),
+        "{s}"
+    );
+    assert!(!s.contains("answering") && !s.contains("✗"), "{s}");
+}
+
+#[test]
+fn a_message_whose_answer_never_finished_can_be_sent_again() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let first = talk.begin(talk.say("one"));
+    talk.end(first, serde_json::json!({ "reason": "aborted" }));
+    h.tui.refresh();
     let s = h.screen();
-    assert!(s.contains("✗  No answer: stopped"), "{s}");
-    assert!(!s.contains("answering"), "{s}");
+    assert!(s.contains("You stopped it before it answered."), "{s}");
+    assert!(
+        s.contains(" Send it again ") && s.contains(" Change it "),
+        "{s}"
+    );
+    let text = "two\n\twith a tab";
+    let run = talk.begin(talk.say(text));
+    let error = serde_json::json!({ "kind": "network", "message": "connection reset" });
+    talk.end(
+        run,
+        serde_json::json!({ "reason": "error", "error": error, "said": "Two is" }),
+    );
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("│  Two is") && s.contains("✗  The answer broke off here: "),
+        "{s}"
+    );
+    assert_eq!(
+        s.matches(" Send it again ").count(),
+        1,
+        "only the newest:\n{s}"
+    );
+    // back in the box as it was
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert!(h.sent.sent.borrow().is_empty());
+    let s = h.screen();
+    assert!(s.contains("› two") && s.contains("      with a tab"), "{s}");
+    h.press(KeyCode::Esc);
+    // or sent as it was
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.sent.sent.borrow().as_slice(), [Sent::Submit(text.into())]);
+    // an answer in full leaves nothing to send again
+    let run = talk.answer(talk.say("three"), "Three.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    assert!(!h.screen().contains("Send it again"));
+}
+
+#[test]
+fn an_answer_given_in_another_window_says_so_and_offers_no_stop() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let first = talk.say("hello");
+    talk.say("and another thing");
+    h.tui.refresh();
+    let elsewhere = "another Theseus window is answering this";
+    assert!(!h.screen().contains(elsewhere));
+    let mut lock = h.fx.ledger.clone().into_os_string();
+    lock.push(".talk");
+    let lock = std::fs::File::create(lock).unwrap();
+    lock.lock().unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert_eq!(s.matches(elsewhere).count(), 1, "{s}");
+    assert!(s.contains("waits its turn"), "{s}");
+    talk.turn(talk.begin(first), "Let me look.");
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains(elsewhere) && !s.contains("not finished"), "{s}");
+    assert!(!s.contains("Esc stop"), "{s}");
+    // that window died
+    drop(lock);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("not finished") && !s.contains(elsewhere), "{s}");
+}
+
+#[test]
+fn work_ordered_outright_stays_in_the_conversation() {
+    let mut h = opened(120, 50);
+    let talk = Talk::new(&h);
+    let task = talk
+        .l
+        .order_task(talk.id, "Sort the notes", "goals/voyage-hygiene.md", "crew")
+        .unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("●  Sort the notes") && s.contains("at work"),
+        "{s}"
+    );
+    assert!(!s.contains("Start it"), "{s}");
+    // it hangs under its goal, not under the conversation
+    h.go(View::Thread);
+    let s = h.screen();
+    let tree: String = s.lines().skip(4).map(|l| format!("{l}\n")).collect();
+    let (goal, work) = (
+        row_of(&tree, "Repo hygiene"),
+        row_of(&tree, "Sort the notes"),
+    );
+    assert!(goal < work, "{tree}");
+    let talks = tree.lines().position(|l| l.contains(" Talk "));
+    assert!(talks.is_none_or(|at| at < goal || at > work), "{tree}");
+    let crew = talk.l.create_run(&talk.run(task)).unwrap();
+    talk.end(
+        crew,
+        serde_json::json!({ "reason": "concluded", "call": "c", "value": { "report": { "status": "done", "summary": "4 sorted" } } }),
+    );
+    talk.l.set_task_status(task, TaskStatus::Done).unwrap();
+    // and whoever opens Theseus later finds it there
+    h.tui = again(&h);
+    let s = h.screen();
+    assert!(s.contains("●  Sort the notes"), "{s}");
+    assert!(
+        s.contains("░  Sort the notes · done") && s.contains("│  4 sorted"),
+        "{s}"
+    );
+}
+
+#[test]
+fn the_first_goal_and_its_work_are_there_when_theseus_is_opened_again() {
+    let mut h = Harness::at_card(110, 60);
+    h.screen(); // only the card on screen can be agreed to
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().stage, Stage::Agreed);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    let id = l.open_conversation("Talk", "world.md").unwrap();
+    let task = l
+        .order_task(id, "Build a booking app", "goals/first-goal.md", "crew")
+        .unwrap();
+    let store = Store::open(&h.fx.ledger).unwrap();
+    store.append(&Event::Launched { task: task.0 }).unwrap();
+    h.tui.refresh();
+    let live = h.screen();
+    h.tui = again(&h);
+    let later = h.screen();
+    for s in [live, later] {
+        let agreed = row_of(&s, "What we agreed on");
+        assert!(row_of(&s, "small salons") < agreed, "{s}");
+        assert!(agreed < row_of(&s, "◆  Build a booking app"), "{s}");
+        assert!(s.contains("at work"), "{s}");
+    }
+    // a new conversation does not open on the last one's goal
+    l.open_conversation("Talk", "world.md").unwrap();
+    h.tui.refresh();
+    assert!(!h.screen().contains("What we agreed on"));
+}
+
+#[test]
+fn a_world_file_that_cannot_be_read_is_named_and_nothing_else_changes() {
+    let mut h = opened(120, 40);
+    let title = world_title(&Bundle::load(&h.fx.world).unwrap(), "world.md");
+    h.go(View::Log);
+    assert!(h.screen().contains(&title));
+    std::fs::write(h.fx.world.join("world.md"), b"---\ntype: World\n\xff\xfe").unwrap();
+    std::fs::write(h.fx.world.join("extra.md"), "---\ntype: [\n---\n").unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains(&title), "the same World as before:\n{s}");
+    let wrong = "world.md is left out: it is not UTF-8 text (and 1 more)";
+    assert!(s.contains(wrong), "{s}");
+    // and it opens so, without taking the World for a blank one
+    h.tui = again(&h);
+    let s = h.screen();
+    assert!(
+        s.contains(wrong) && !s.contains("Tell me your first goal"),
+        "{s}"
+    );
+    std::fs::remove_file(h.fx.world.join("extra.md")).unwrap();
+    std::fs::write(
+        h.fx.world.join("world.md"),
+        "---\ntype: World\ntitle: Mended\n---\n",
+    )
+    .unwrap();
+    h.tui.refresh();
+    assert!(!h.screen().contains("left out"));
 }
 
 #[test]

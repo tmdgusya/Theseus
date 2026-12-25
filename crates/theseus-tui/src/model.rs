@@ -131,7 +131,9 @@ pub fn thread_rows(bundle: &Bundle, snap: &Snapshot) -> Vec<ThreadRow> {
     }
     let known: BTreeSet<TaskId> = snap.tasks.iter().map(|t| t.id).collect();
     for t in &snap.tasks {
-        let (parent, via) = match t.parent.filter(|p| known.contains(p)) {
+        // work that came out of a conversation hangs under the goal it serves
+        let under = |p: &TaskId| known.contains(p) && !snap.talks.contains(p);
+        let (parent, via) = match t.parent.filter(under) {
             Some(p) => (Node::Task(p), None),
             None => match bundle.read(&t.serves) {
                 Some(c) if is_goal(c) => (Node::Goal(t.serves.clone()), None),

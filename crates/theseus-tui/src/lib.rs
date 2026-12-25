@@ -24,6 +24,7 @@
 
 mod app;
 pub mod art;
+mod entry;
 mod genesis;
 mod globe;
 mod model;
@@ -45,6 +46,7 @@ use theseus_ledger::{EntryId, PetitionId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
+pub use entry::is_command;
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
@@ -110,6 +112,11 @@ pub trait Bridge {
     /// Asked when the World's files change and none is there.
     fn adrift(&mut self) -> Option<String> {
         None
+    }
+    /// What is wrong with the World besides files that cannot be read, a line each that names its
+    /// file: Theseus goes on without it. Asked when the World's files change.
+    fn trouble(&mut self) -> Vec<String> {
+        Vec::new()
     }
     /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
     fn first_goal(&mut self, _event: GenesisEvent) -> Reply {

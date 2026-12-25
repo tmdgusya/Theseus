@@ -15,6 +15,13 @@ use crate::talk::{Offer, Reply, What};
 const COLUMN: u16 = 88;
 /// Most rows of a long message the box shows at once.
 const BOX_ROWS: usize = 4;
+/// What stands under a message that another process is answering.
+const ELSEWHERE: &str = "another Theseus window is answering this";
+/// What can be done about the newest message when its answer never finished.
+const AGAIN: [(Choice, &str); 2] = [
+    (Choice::Resend, "Send it again"),
+    (Choice::Rewrite, "Change it"),
+];
 /// Rows of the opening scene: below the least it is not drawn.
 const SCENE: (u16, u16) = (8, 22);
 
@@ -35,12 +42,24 @@ fn eased(at: Instant, of: std::time::Duration) -> f64 {
 }
 
 /// The rows of `input` as the box shows them, `max` columns wide, and where the cursor is among
-/// them. Rows break anywhere: what is typed is shown as it is.
+/// them. Rows break anywhere: what is typed is shown as it is, a line break as a new row and a
+/// tab as the spaces up to its stop.
 fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)) {
     let mut rows = vec![String::new()];
     let (mut w, mut at) = (0, (0, 0));
     for (i, ch) in input.chars().enumerate() {
-        let cw = ch.width().unwrap_or(0);
+        if ch == '\n' {
+            if i == cursor {
+                at = (rows.len() - 1, w.min(max));
+            }
+            rows.push(String::new());
+            w = 0;
+            continue;
+        }
+        let cw = match ch {
+            '\t' => (TAB - w % TAB).min(max),
+            _ => ch.width().unwrap_or(0),
+        };
         if w + cw > max {
             rows.push(String::new());
             w = 0;
@@ -49,7 +68,10 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
             at = (rows.len() - 1, w);
         }
         if let Some(row) = rows.last_mut() {
-            row.push(ch);
+            match ch {
+                '\t' => row.extend(std::iter::repeat_n(' ', cw)),
+                _ => row.push(ch),
+            }
         }
         w += cw;
     }
@@ -381,8 +403,10 @@ impl Tui {
                 told += 1;
             }
         };
+        let again = self.snap.talk.unanswered();
         // the answer being given belongs to the first message without one
         let mut speaking = self.speaking.as_ref();
+        let mut waits = false;
         for line in &self.snap.talk.lines {
             aside(&mut out, line.id);
             match &line.what {
@@ -399,14 +423,32 @@ impl Tui {
                     }
                     out.push(bare(s));
                     match reply {
-                        Reply::Given { text, failed } => {
+                        Reply::Given {
+                            text,
+                            failed,
+                            stopped,
+                        } => {
                             if !text.is_empty() {
                                 block(&mut out, span("│", s.dim), text, s.base, w, s);
                                 out.push(bare(s));
                             }
                             if let Some(why) = failed {
-                                let why = format!("No answer: {why}");
+                                let what = if text.is_empty() {
+                                    "No answer"
+                                } else {
+                                    "The answer broke off here"
+                                };
+                                let why = format!("{what}: {why}");
                                 block(&mut out, span("✗", s.red), &why, s.red, w, s);
+                                out.push(bare(s));
+                            }
+                            if *stopped {
+                                let note = if text.is_empty() {
+                                    "You stopped it before it answered."
+                                } else {
+                                    "You stopped it here."
+                                };
+                                out.push(Said::new(span("│", s.dim), span(note, s.dim)));
                                 out.push(bare(s));
                             }
                         }
@@ -434,12 +476,22 @@ impl Tui {
                         }
                         Reply::Open(text) => {
                             block(&mut out, span("│", s.dim), text, s.base, w, s);
-                            let line = "not finished · it goes on when Theseus next answers";
+                            let line = if self.elsewhere {
+                                ELSEWHERE
+                            } else {
+                                "not finished · it goes on when Theseus next answers"
+                            };
                             out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                             out.push(bare(s));
                         }
                         Reply::Waiting => {
                             let line = "waits its turn";
+                            let next = !std::mem::replace(&mut waits, true);
+                            let line = if self.elsewhere && next {
+                                ELSEWHERE
+                            } else {
+                                line
+                            };
                             out.push(Said::new(span("│", s.dim), span(line, s.dim)));
                             out.push(bare(s));
                         }
@@ -448,6 +500,20 @@ impl Tui {
                         self.offer(&mut out, o, w, s);
                         out.push(bare(s));
                     }
+                    if again.is_some_and(|(id, ..)| id.0 == line.id) {
+                        out.push(self.choice_row(&AGAIN, s));
+                        out.push(bare(s));
+                    }
+                }
+                What::Ordered(o) => {
+                    let from = out.len();
+                    self.offer(&mut out, o, w, s);
+                    // the sovereign's own words, but for the first goal, told just above
+                    let first = self.first_goal.as_ref().and_then(|f| f.g.task);
+                    if first != Some(o.task.0) {
+                        out[from].knot = span("●", s.base);
+                    }
+                    out.push(bare(s));
                 }
                 What::Ended {
                     task,
@@ -663,6 +729,19 @@ impl Tui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_box_shows_line_breaks_and_tabs() {
+        let (rows, at) = typed("if x:\n\ty\n", 8, 20);
+        assert_eq!(rows, ["if x:", "    y", ""]);
+        assert_eq!(at, (1, 5));
+        // on the break itself, and at the end
+        assert_eq!(typed("ab\ncd", 2, 20).1, (0, 2));
+        assert_eq!(typed("ab\n", 3, 20).1, (1, 0));
+        // a tab goes to its stop, not a fixed way
+        assert_eq!(typed("a\tb", 2, 20).1, (0, 4));
+        assert_eq!(wrap("a\tb\n\tc", 20), ["a   b", "    c"]);
+    }
 
     #[test]
     fn the_box_breaks_rows_and_keeps_the_cursor_in_sight() {

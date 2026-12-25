@@ -20,6 +20,7 @@ use crate::app::{
     self, ANSWERS, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
 };
 use crate::art::{self, Ink};
+use crate::entry::TAB;
 use crate::model::{self, Node, ThreadRow, WorldRow};
 use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
 use crate::why::{self, Mark};
@@ -123,11 +124,28 @@ fn clip(spans: Vec<Span<'static>>, max: usize) -> Line<'static> {
     Line::from(out)
 }
 
+/// `line` with its tabs as spaces up to the next tab stop.
+fn untab(line: &str) -> String {
+    let (mut out, mut w) = (String::with_capacity(line.len()), 0);
+    for ch in line.chars() {
+        if ch == '\t' {
+            let n = TAB - w % TAB;
+            out.extend(std::iter::repeat_n(' ', n));
+            w += n;
+        } else {
+            out.push(ch);
+            w += ch.width().unwrap_or(0);
+        }
+    }
+    out
+}
+
 /// Greedy wrap by columns, breaking at spaces when it can and anywhere when it must.
 fn wrap(text: &str, max: usize) -> Vec<String> {
     let max = max.max(4);
     let mut lines = Vec::new();
     for para in text.split('\n') {
+        let para = untab(para);
         let mut line = String::new();
         let mut w = 0;
         for word in para.split_inclusive(' ') {
@@ -394,6 +412,8 @@ impl Tui {
             .concepts()
             .find(|c| c.is_type("World"))
             .and_then(|c| c.title.clone())
+            // the page cannot be read now: it is still the same World
+            .or_else(|| self.titled.clone().filter(|_| self.world_page_broken()))
             .or_else(|| self.project.clone())
             .unwrap_or_else(|| {
                 self.bundle
@@ -418,6 +438,13 @@ impl Tui {
         }
         if let Some(e) = &self.world_error {
             out.push(span(format!("canon error: {e}"), s.red));
+        }
+        if let Some(first) = self.broken.first() {
+            let more = match self.broken.len() - 1 {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            out.push(span(format!("⚑ {first}{more}"), s.red));
         }
         (!out.is_empty()).then(|| Line::from(out))
     }
@@ -1427,7 +1454,11 @@ impl Tui {
                 Prompt::Say if self.awaits_agreement() => {
                     &[("Enter", "send · it decides nothing"), ("Esc", "clear")]
                 }
-                Prompt::Say => &[("Enter", "send"), ("Esc", "clear")],
+                Prompt::Say => &[
+                    ("Enter", "send"),
+                    ("Alt+Enter", "new line"),
+                    ("Esc", "clear"),
+                ],
                 Prompt::Discuss(_) => &[("Enter", "send · it stays open"), ("Esc", "set aside")],
                 Prompt::Answer(_) => {
                     &[("Enter", "send · an answer is final"), ("Esc", "set aside")]
