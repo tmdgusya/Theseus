@@ -513,3 +513,51 @@ fn yolo_does_not_start_what_a_stopped_answer_offered() {
     quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Done, "their own start counts");
 }
+
+/// Two bridges on one ledger: yolo in one is no order to the other, whose sovereign is asked.
+#[test]
+fn yolo_starts_only_what_this_bridges_own_answers_offered() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = |title: &str| {
+        let run = format!("await thread.propose({{ title: '{title}', role: 'crew' }});");
+        json!({ "run": [run] })
+    };
+    let done = json!({ "text": "There it is." });
+    turns(
+        d,
+        "voice.json",
+        json!([
+            offer("Sort the notes"),
+            done,
+            offer("Count the notes"),
+            done
+        ]),
+    );
+    let sorted = json!([{ "run": ["report({ status: 'done', summary: 'sorted' });"] }]);
+    turns(d, "crew.json", sorted);
+    let mut asks = helm(d, None, Mode::Ask);
+    let mut yolo = helm(d, None, Mode::Pilot);
+    let l = ledger(d);
+    yolo.submit("/autonomy yolo").unwrap();
+    let order = yolo.ctx.orders.autonomy.order();
+    assert!(order.is_some(), "given before anything is offered");
+    asks.submit("Sort my notes").unwrap();
+    quiet(&asks);
+    yolo.ctx.yolo(true);
+    quiet(&yolo);
+    assert_eq!(status(d, 2), TaskStatus::Proposed);
+
+    yolo.submit("Count them too").unwrap();
+    quiet(&yolo);
+    assert_eq!(status(d, 3), TaskStatus::Done);
+    assert_eq!(l.started(TaskId(3)).unwrap().unwrap().standing, order);
+    assert_eq!(status(d, 2), TaskStatus::Proposed, "still the other's");
+    // whichever window it is started from, by hand it starts
+    yolo.decide(TaskId(2), true).unwrap();
+    quiet(&yolo);
+    assert_eq!(status(d, 2), TaskStatus::Done);
+}

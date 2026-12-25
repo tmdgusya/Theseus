@@ -164,7 +164,10 @@ fn open_reply(ledger: &Ledger, talk: TaskId) -> Result<Option<RunId>, Failure> {
 /// The one process that answers. Several may record messages in one ledger (a bridge beside a
 /// `theseus say`); this lock, freed when the process ends however it ends, keeps two from
 /// driving one reply.
-pub struct Talker(#[allow(dead_code)] File);
+pub struct Talker {
+    _lock: File,
+    bridge: Option<String>,
+}
 
 impl Talker {
     /// Waits for whoever is answering now. They answer everything that waits, so there may be
@@ -185,7 +188,19 @@ impl Talker {
         file.set_len(0)
             .and_then(|()| write!(&file, "{}", std::process::id()))
             .map_err(shown)?;
-        Ok(Talker(file))
+        Ok(Talker {
+            _lock: file,
+            bridge: None,
+        })
+    }
+
+    /// It is the bridge named so that answers, and its standing order covers what it offers. An
+    /// answer nobody claims, such as that of a `theseus say`, is covered by none.
+    pub fn of(self, bridge: &str) -> Talker {
+        Talker {
+            bridge: Some(bridge.to_owned()),
+            ..self
+        }
     }
 
     /// Settles one reply of `talk`: one left open first, else the oldest message without one
@@ -218,6 +233,10 @@ impl Talker {
                 )?
             }
         };
+        // before anything can be offered in it
+        ledger
+            .record_answerer(run, self.bridge.as_deref())
+            .map_err(fail)?;
         // The sovereign is here, so Theseus is awake; a keeper that wants to sleep before more
         // crews sail holds back work, not an answer.
         let _berth = setup.depart().ok();

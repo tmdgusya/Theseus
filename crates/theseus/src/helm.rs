@@ -889,7 +889,9 @@ impl Context {
     /// Gives every answer that waits, telling [`Voice`] how each one goes.
     fn converse(&self) -> Result<(), String> {
         let model = self.orders.model.as_deref();
-        let talker = Talker::take(&self.setup).map_err(text)?;
+        let talker = Talker::take(&self.setup)
+            .map_err(text)?
+            .of(&self.orders.autonomy.bridge());
         let _mine = Speaks::here(&self.voice);
         for conversation in talk::unfinished(&self.ledger()?).map_err(text)? {
             loop {
