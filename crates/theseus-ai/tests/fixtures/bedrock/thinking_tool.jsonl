@@ -1,0 +1,14 @@
+{"event": "messageStart", "data": {"role": "assistant", "p": "abcd"}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "Let me "}}}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "think."}}}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": "c2ln"}}}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": "bmVk"}}}}
+{"event": "contentBlockStop", "data": {"contentBlockIndex": 0}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 1, "delta": {"text": "Computing."}}}
+{"event": "contentBlockStop", "data": {"contentBlockIndex": 1}}
+{"event": "contentBlockStart", "data": {"contentBlockIndex": 2, "start": {"toolUse": {"toolUseId": "tooluse_1", "name": "run"}}}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": "{\"code\":"}}}}
+{"event": "contentBlockDelta", "data": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": " \"1 + 1\"}"}}}}
+{"event": "contentBlockStop", "data": {"contentBlockIndex": 2}}
+{"event": "messageStop", "data": {"stopReason": "tool_use"}}
+{"event": "metadata", "data": {"usage": {"inputTokens": 8, "outputTokens": 5, "totalTokens": 17, "cacheReadInputTokens": 4, "cacheWriteInputTokens": 2}, "metrics": {"latencyMs": 321}}}
