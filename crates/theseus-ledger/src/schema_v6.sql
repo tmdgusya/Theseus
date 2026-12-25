@@ -1,6 +1,8 @@
--- Version 6: work can be stopped, and goes on where it began. The sovereign stops a Task (spec/Dispatch.tla TaskStopped, spec/Conversation.tla
--- Stop). A stop is written before its crew is aborted, so a process that dies in between leaves
--- the Task stopped, and no later dispatch or resume starts another run of it.
+-- Version 6: work can be stopped, tried again, and goes on where it began.
+
+-- The sovereign stops a Task (spec/Dispatch.tla TaskStopped, spec/Conversation.tla Stop). A stop
+-- is written before its crew is aborted, so a process that dies in between leaves the Task
+-- stopped, and no later dispatch or resume starts another run of it.
 
 CREATE TABLE stops (
   task_id  INTEGER PRIMARY KEY REFERENCES tasks (id),
@@ -44,6 +46,27 @@ BEGIN
          THEN 'stopped' ELSE NEW.status END,
     NEW.id);
 END;
+
+-- Conversation.tla Again: `task_id` tries once more what `of`, offered in the same conversation,
+-- ended without. It is started in the commit that makes it.
+CREATE TABLE tries (
+  task_id  INTEGER PRIMARY KEY REFERENCES tasks (id),
+  of       INTEGER NOT NULL UNIQUE REFERENCES tasks (id)
+);
+
+CREATE TRIGGER tries_no_update BEFORE UPDATE ON tries
+BEGIN SELECT RAISE(ABORT, 'tries: append-only'); END;
+
+CREATE TRIGGER tries_no_delete BEFORE DELETE ON tries
+BEGIN SELECT RAISE(ABORT, 'tries: append-only'); END;
+
+CREATE TRIGGER tries_follow_an_end BEFORE INSERT ON tries
+WHEN NOT EXISTS (
+  SELECT 1 FROM tasks n JOIN tasks o ON o.id = NEW.of AND o.parent = n.parent
+    JOIN conversations c ON c.task_id = n.parent
+  WHERE n.id = NEW.task_id AND n.status = 'proposed' AND n.serves = o.serves
+    AND o.status NOT IN ('proposed', 'active'))
+BEGIN SELECT RAISE(ABORT, 'tries: only offered work that has ended is tried again'); END;
 
 -- The folder the work began in. A run's scripts name files relative to it, so it goes on there
 -- wherever Theseus is opened again. An execution of a run has its run's; NULL: not known.

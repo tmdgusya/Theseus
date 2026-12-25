@@ -197,6 +197,46 @@ impl Ledger {
         Ok(id)
     }
 
+    /// The sovereign has the work of `task`, an offer that ended, tried again (Conversation.tla
+    /// `Again`): a new Task of the same title, goal and role, started at once. Refused for any
+    /// other Task, and for one that was tried again already.
+    pub fn try_again(&self, task: TaskId) -> Result<TaskId> {
+        let old = self.task(task)?;
+        let tx = self.write()?;
+        let new = NewTask {
+            title: old.title,
+            serves: old.serves,
+            status: TaskStatus::Proposed,
+            parent: old.parent,
+            created_by: None,
+        };
+        let orders = Orders {
+            role: old.role,
+            after: Vec::new(),
+        };
+        let id = crate::insert_task(&tx, &new, &orders)?;
+        tx.execute(
+            "INSERT INTO tries (task_id, of) VALUES (?1, ?2)",
+            params![id.0, task.0],
+        )?;
+        tx.execute(
+            "INSERT INTO talk (conversation, kind, offer) SELECT parent, 'started', id FROM tasks WHERE id = ?1",
+            [id.0],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// The Task whose work `task` tries again, if it does.
+    pub fn tries(&self, task: TaskId) -> Result<Option<TaskId>> {
+        Ok(self
+            .conn
+            .query_row("SELECT of FROM tries WHERE task_id = ?1", [task.0], |r| {
+                r.get(0).map(TaskId)
+            })
+            .optional()?)
+    }
+
     /// Started offers whose work has not ended and that no run works on now.
     pub fn started_idle(&self) -> Result<Vec<TaskId>> {
         let mut stmt = self.conn.prepare(

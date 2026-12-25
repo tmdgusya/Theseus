@@ -37,6 +37,7 @@ struct Spec {
     reply: Vec<Reply>,
     offer: [Offer; TASKS],
     stopped: [bool; TASKS],
+    again: [Option<usize>; TASKS],
 }
 
 impl Spec {
@@ -57,6 +58,7 @@ enum Op {
     Start(usize),
     NotYet(usize),
     Stop(usize),
+    Again(usize, usize),
     Sail(usize),
     End(usize),
     /// What a dispatcher would do to an offer: no action of the spec.
@@ -163,6 +165,16 @@ impl Ship {
             Op::Start(t) | Op::NotYet(t) => self.tasks[t]
                 .is_some_and(|task| l.decide_offer(task, matches!(op, Op::Start(_))).is_ok()),
             Op::Stop(t) => self.tasks[t].is_some_and(|task| l.stop_task(task).unwrap_or(false)),
+            Op::Again(t, u) => {
+                let Some(task) = self.tasks[t] else {
+                    return false;
+                };
+                if self.tasks[u].is_some() {
+                    return false;
+                }
+                self.tasks[u] = l.try_again(task).ok();
+                self.tasks[u].is_some()
+            }
             Op::Sail(t) => {
                 let Some(task) = self.tasks[t] else {
                     return false;
@@ -178,6 +190,10 @@ impl Ship {
                 let Some(task) = self.tasks[t] else {
                     return false;
                 };
+                // writing the status it has already is no end
+                if l.task(task).unwrap().status != TaskStatus::Active {
+                    return false;
+                }
                 let status = match l.stopped(task).unwrap() {
                     Some(_) => TaskStatus::Blocked,
                     None => TaskStatus::Done,
@@ -216,6 +232,12 @@ impl Ship {
         Spec {
             stopped: std::array::from_fn(|t| {
                 self.tasks[t].is_some_and(|task| self.l.stopped(task).unwrap().is_some())
+            }),
+            again: std::array::from_fn(|t| {
+                let of = |n: &Option<TaskId>| {
+                    n.is_some_and(|n| self.l.tries(n).unwrap() == self.tasks[t])
+                };
+                self.tasks[t].and_then(|_| self.tasks.iter().position(of))
             }),
             reply: log
                 .iter()
@@ -285,6 +307,14 @@ fn step(s: &Spec, op: Op) -> Option<Spec> {
             }
             n.stopped[t] = true;
         }
+        Op::Again(t, u) => {
+            if s.offer[t] != Offer::Ended || s.again[t].is_some() || s.offer[u] != Offer::None {
+                return None;
+            }
+            n.again[t] = Some(u);
+            n.offer[u] = Offer::Started;
+            n.log.push((TalkKind::Started, u + 1));
+        }
         Op::Sail(t) => {
             if s.offer[t] != Offer::Started || s.stopped[t] {
                 return None;
@@ -322,25 +352,35 @@ fn the_ledger_takes_a_step_exactly_when_the_spec_does() {
             reply: Vec::new(),
             offer: [Offer::None; TASKS],
             stopped: [false; TASKS],
+            again: [None; TASKS],
         };
         for n in 0..STEPS_PER_EPISODE {
-            let t = rng.below(TASKS);
-            let i = rng.below(spec.reply.len() + 1);
-            let op = match rng.below(13) {
-                0 => Op::Say,
-                // half the time the one the spec takes, or replies would hardly ever start
-                1 => Op::ReplyStart(i),
-                2 => Op::ReplyStart(spec.waiting().unwrap_or(i)),
-                3 => Op::Propose(t),
-                4 => Op::ReplyEnd,
-                5 => Op::Start(t),
-                6 => Op::NotYet(t),
-                7 | 8 => Op::Sail(t),
-                9 => Op::End(t),
-                10 => Op::Dispatch(t),
-                11 => Op::Stop(t),
-                _ => Op::Crash,
+            let mut draw = || {
+                let t = rng.below(TASKS);
+                let i = rng.below(spec.reply.len() + 1);
+                let op = match rng.below(14) {
+                    0 => Op::Say,
+                    // half the time the one the spec takes, or replies would hardly ever start
+                    1 => Op::ReplyStart(i),
+                    2 => Op::ReplyStart(spec.waiting().unwrap_or(i)),
+                    3 => Op::Propose(t),
+                    4 => Op::ReplyEnd,
+                    5 => Op::Start(t),
+                    6 => Op::NotYet(t),
+                    7 | 8 => Op::Sail(t),
+                    9 => Op::End(t),
+                    10 => Op::Dispatch(t),
+                    11 => Op::Stop(t),
+                    12 => Op::Again(t, rng.below(TASKS)),
+                    _ => Op::Crash,
+                };
+                (t, op)
             };
+            let (mut t, mut op) = draw();
+            // a second draw now and then, or most steps would be refusals once the work is over
+            if step(&spec, op).is_none() && n % 3 == 0 {
+                (t, op) = draw();
+            }
             let next = step(&spec, op);
             // An End the spec refuses for a started Task no crew took up: the ledger leaves a
             // status to whoever settles, so only the spec's own order is walked there.
