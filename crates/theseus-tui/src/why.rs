@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::Connection;
 use serde_json::Value;
-use theseus_canon::{Bundle, Concept, ThreadEnd};
+use theseus_canon::{ALL_WORK, Bundle, Concept, ThreadEnd};
 use theseus_genesis::UNDECIDED;
 use theseus_ledger::{
     Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId, Seq,
@@ -86,6 +86,11 @@ pub fn concept(bundle: &Bundle, id: &str) -> Vec<Line> {
         seen: BTreeSet::new(),
         out: Vec::new(),
     };
+    if let Some(way) = bundle.read(id).and_then(|c| c.way.as_ref()) {
+        let from = way.said_in.as_ref();
+        let from = from.map_or_else(String::new, |m| format!(" · {m}"));
+        w.push(0, Mark::Field, "you said", format!("“{}”{from}", way.said));
+    }
     w.thread(id, None, 0);
     w.out
 }
@@ -95,7 +100,15 @@ pub fn kind(c: &Concept) -> String {
     if c.is_vision() {
         return "Vision".into();
     }
-    c.ty.clone().unwrap_or_else(|| "concept".into())
+    called_type(c.ty.as_deref().unwrap_or("concept")).to_owned()
+}
+
+/// A type as people call it: what holds from now on has no name but "Always".
+pub fn called_type(ty: &str) -> &str {
+    match ty {
+        "Way" => "Always",
+        other => other,
+    }
 }
 
 pub fn title(c: &Concept) -> &str {
@@ -456,6 +469,21 @@ impl Why<'_> {
         if let Some(conn) = self.conn {
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
             self.origin(conn, t, depth);
+            let held = theseus_ledger::held_to(conn, t.id).unwrap_or_default();
+            if let Some(held) = held {
+                for rule in &held.rules {
+                    self.push(depth, Mark::Field, "held to", rule.reason(ALL_WORK));
+                }
+                if let Some(commit) = &held.commit {
+                    let commit = commit.get(..10).unwrap_or(commit);
+                    self.push(
+                        depth,
+                        Mark::Field,
+                        "world",
+                        format!("as of commit {commit}"),
+                    );
+                }
+            }
             if let Some(said) = talk::by_order(conn, t.id) {
                 self.push(depth, Mark::Field, "order", said);
             }

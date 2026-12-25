@@ -694,6 +694,23 @@ pub struct ActOption {
     /// It only shows something.
     #[serde(default)]
     pub look: bool,
+    /// The rule that choosing it keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeps: Option<KeptRule>,
+}
+
+/// A rule on a card, as it is written into the World once the sovereign picks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptRule {
+    /// Their whole sentence.
+    pub said: String,
+    /// The message it stands in.
+    pub said_in: MessageId,
+    /// How Theseus takes it, if the sentence alone does not say it.
+    pub means: Option<String>,
+    pub when: String,
+    /// The page of the rule it takes the place of, and how that read when the card was made.
+    pub replaces: Option<(String, String)>,
 }
 
 /// A card Theseus put in a conversation: something the bridge can do, for the sovereign to choose.

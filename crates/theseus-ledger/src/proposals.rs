@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
 use crate::{
-    Decider, Error, ExecutionId, Ledger, ProposalAuthor, ProposalId, Result, Seq, Verdict,
+    Decider, Error, ExecutionId, Ledger, ProposalAuthor, ProposalId, Ref, Result, Seq, Verdict,
 };
 
 /// What the logbook line of a change says, besides where it is, when its commit does not hold the
@@ -99,7 +99,7 @@ impl Proposal {
         Some(title.trim().trim_matches(['"', '\''])).filter(|t| !t.is_empty())
     }
 
-    fn approved(&self) -> bool {
+    pub fn approved(&self) -> bool {
         self.decision
             .as_ref()
             .is_some_and(|d| d.verdict == Verdict::Approved)
@@ -270,7 +270,8 @@ impl Ledger {
         proposal(&self.conn, id)?.ok_or_else(|| Error::Invalid(format!("no {id}")))
     }
 
-    /// Records the decision on an open proposal: Canon.tla `Approve` or `Reject`. It is final.
+    /// Records the decision on an open proposal: Canon.tla `Approve` or `Reject`. It is final, and
+    /// the sovereign's own goes into the logbook with it.
     pub fn decide_proposal(
         &self,
         id: ProposalId,
@@ -287,6 +288,15 @@ impl Ledger {
             "INSERT INTO proposal_decisions (proposal, verdict, decided_by, reason) VALUES (?1, ?2, ?3, ?4)",
             params![id.0, verdict.as_str(), by.as_str(), reason],
         )?;
+        if by == Decider::Human {
+            let why = reason.map(|r| format!(": {r}")).unwrap_or_default();
+            let text = format!(
+                "Captain's decision on {id} (to {} {}): {verdict}{why}",
+                p.op(),
+                p.target
+            );
+            self.log_captain(&tx, Ref::Proposal(id), &text)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -315,13 +325,12 @@ impl Ledger {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
 
-    /// When the logbook last heard of `id` from a line `role` signed, if it has.
-    pub fn told_of(&self, id: ProposalId, role: &str) -> Result<Option<String>> {
+    /// When the logbook last heard of `id` from a line `signer` signed, if it has.
+    pub fn told_of(&self, id: ProposalId, signer: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row(
-            "SELECT max(l.at) FROM logbook l
-             JOIN executions e ON e.id = l.execution_id
-             WHERE e.role = ?2 AND EXISTS (SELECT 1 FROM json_each(l.cites) WHERE value = ?1)",
-            params![id.to_string(), role],
+            "SELECT max(at) FROM logbook
+             WHERE signer = ?2 AND EXISTS (SELECT 1 FROM json_each(cites) WHERE value = ?1)",
+            params![id.to_string(), signer],
             |r| r.get(0),
         )?)
     }

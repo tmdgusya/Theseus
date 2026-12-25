@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
-    Brief, EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, Quoted, Ref, TaskId,
-    TaskStatus,
+    Brief, EntryId, Ledger, NewLogEntry, NewProposal, NewTask, Orders, Origin, ProposalAuthor,
+    Quoted, Ref, TaskId, TaskStatus,
 };
 use theseus_script::ScriptError;
 
@@ -694,7 +694,7 @@ pub fn canon_why(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> 
 }
 
 /// Parses the `Change` a script passes to `canon.propose`.
-pub(crate) fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
+fn parse_change(v: Option<&Value>) -> Result<Change, ScriptError> {
     let v = v.ok_or_else(|| type_error("canon.propose(change) needs a change"))?;
     Change::from_fields(|name| v.get(name).and_then(Value::as_str)).map_err(type_error)
 }
@@ -706,6 +706,12 @@ pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErr
     let checked = canon
         .check(&change)
         .map_err(|e| ScriptError::new("Rejected", e.to_string()))?;
+    if checked.way && call.author != ProposalAuthor::Captain {
+        return Err(ScriptError::new(
+            "Rejected",
+            "how work is to be done from now on is for the person to say: only their own pick in a talk makes or drops a rule. Say in your report what you would keep",
+        ));
+    }
     let id = call
         .ledger
         .record_proposal(&NewProposal {
@@ -819,8 +825,10 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
         let spoken = call.ledger.spoken(parent).map_err(ledger_error)?;
         for words in quotes {
             let q = quote::find(&spoken, &words).ok_or_else(|| {
+                let near = quote::nearest(&spoken, &words)
+                    .map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
                 type_error(format!(
-                    "brief.said: the person did not say {words:?} in this talk. Copy their words exactly, one piece each, or put it in brief.added as yours"
+                    "brief.said: the person did not say {words:?} in this talk.{near} Copy their words exactly, one piece each, or put it in brief.added as yours"
                 ))
             })?;
             if !said.iter().any(|s| s.words == q.words) {

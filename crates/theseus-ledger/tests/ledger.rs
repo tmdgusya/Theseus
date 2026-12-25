@@ -300,7 +300,7 @@ fn the_captain_signature_cannot_be_forged() {
             "INSERT INTO logbook (watch, kind, text, cites, signer, dream) VALUES ('day', 'decision', 'x', '{cites}', 'captain', 0)"
         );
         assert!(
-            rejected(&conn, &sql).contains("only answered petitions"),
+            rejected(&conn, &sql).contains("only what the sovereign decided"),
             "{sql}"
         );
     }

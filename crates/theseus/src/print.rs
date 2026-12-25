@@ -229,8 +229,12 @@ pub fn reply(
     for card in cards.iter().filter(|c| c.message == message.id) {
         for o in &card.options {
             out.push_str(&format!("\n◇ {}\n", o.says));
-            if !o.note.is_empty() {
-                out.push_str(&format!("  {}\n", o.note));
+            for line in o.note.lines() {
+                out.push_str(&format!("  {line}\n"));
+            }
+            if o.keeps.is_some() {
+                out.push_str("  pick it on the bridge: run theseus\n");
+                continue;
             }
             let how = if card.look { "open it" } else { "choose it" };
             out.push_str(&format!(

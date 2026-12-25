@@ -84,6 +84,7 @@ The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks
 
 - **Ask for anything in your own words**, such as "stop dreaming". It comes on a card, and nothing happens until you pick it. `/` lists the commands you need most, and typing a letter finds the others; they do the same. `/help all` has every command, view and key.
 - **The card shows what the crew will be told**: your own words, quoted, and apart from them what Theseus adds. If a condition is missing, say so, and Theseus offers the work again. `/why task/N` shows them later.
+- **To have something hold from now on**, say it: "from now on, always commit when you are done". Theseus shows your sentence on a card, and work that starts after you pick "Always" is held to it. Say what should change to replace it, or that it should go to drop it. What you paste is never taken for your own word. Your sentences are pages in the World, under `always/`.
 - **To drop a goal**, say so, or type `/goal drop <its page>`. Its page stays, and new work no longer serves it.
 - **A crew's question shows in the talk**, with answers to pick from. Typing never answers it.
 - **Large work is planned first.** Its card says "it plans the work, and starts what it plans". Parts that serve another goal wait on one card that names them, and so do all parts in ask mode: "Start its 3 parts" starts them with one choice.

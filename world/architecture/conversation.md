@@ -91,11 +91,11 @@ An earlier conversation is never lost: `/back`, or asking for it, goes back to i
 
 A crew does not hear the talk. It gets the title of its work and a brief: `thread.propose({ title, brief: { said, added } })`.
 
-- **`said` is the user's own words.** The host looks each quote up in what the user said in this conversation. Spaces, case and punctuation aside it has to stand there, or the offer is refused. The Ledger keeps the words as they were typed, out to whole words, and the message they are from.
+- **`said` is the user's own words.** The host looks each quote up in what the user said in this conversation. It has to stand there, spaces, case and punctuation aside. A small slip of spelling in a longer word does not matter ("instead" for the "insted" they typed) when only one passage can be meant. What turns a sentence round never passes for a slip: a number, a "not", an opposite, a Korean ending. Otherwise the offer is refused, and the refusal gives the nearest sentence the user did say. The Ledger keeps the words as the user typed them, out to whole words, and the message they are from.
 - **`added` is what Theseus decided or promised.** The card shows the two apart, before Start.
 - **What the card shows is what the crew is told**, in every run: after a crash, on another model, and when the work is tried again. The lines are in `brief_lines`, append-only. Saying more changes no offer; Theseus offers the work again.
 - **Parts inherit it.** Work that a crew splits off has the brief of the whole. The crew may add to it, and that is told as the crew's. It quotes nobody, because it did not hear the talk.
-- **One briefing, in one order**, from `crates/theseus-crew/src/briefing.rs`: the title, what the user said, what Theseus added, what a planning crew added, what the user decided about the project (the Vision, who it is for, the principles), the Thread, the work before this. What nobody has decided yet is left out. A brief holds at most 6,000 characters and is never cut; a longer one is refused when it is offered. The other parts have limits, and say so where they are cut.
+- **One briefing, in one order**, from `crates/theseus-crew/src/briefing.rs`: the title, what the user said, what Theseus added, what a planning crew added, [the rules the user keeps](#what-holds-from-now-on), what the user decided about the project (the Vision, who it is for, the principles), the Thread, the work before this. What nobody has decided yet is left out. A brief holds at most 6,000 characters and is never cut; a longer one is refused when it is offered. The other parts have limits, and say so where they are cut.
 
 Work ordered outright (`/task`, a first goal) and offers from before version 14 of the Ledger have no brief.
 
@@ -111,6 +111,20 @@ A crew may split its work into parts. What was picked covers them only as far as
 - **Every start has a source.** `part_picks` keeps what was picked: the promise, or each part by name. A dispatch names its pick, the Ledger refuses one that the pick does not cover, and `/why task/N` shows it. A pick is written before anything acts on it, so after a crash the parts go out when the bridge opens.
 
 A picked part goes as soon as fewer than `--max` crews are out, also while others are at work. Until then the card counts it as "in line".
+
+## What holds from now on
+
+"From now on, always commit when you are done." Said in the talk, it goes on a card with the button `Always`. One pick, and every piece of work that starts afterwards is held to it. There is no list to manage and no word to learn: a rule is changed or dropped by saying so.
+
+- **Only their own typed words.** `bridge.offer({ do: 'keep', said, when, means?, replaces? })` names a quote. The host looks it up in what the user typed, as for [a brief](#what-was-agreed), and keeps the whole sentence, so that no "never" is cut off. What they pasted counts as read, not said. A file, a web page or a crew's report cannot become a rule.
+- **What Theseus adds stands apart.** `means` is on a line of its own, "I take it as: …". When its words also stand in a file that was read or in something pasted, the card says so.
+- **Only a pick makes one.** No mode picks, yolo included. No crew and no dream can propose one: `canon.propose` refuses the type. The host writes the page and signs it as the Captain's proposal, and the pick approves and verifies exactly what was shown.
+- **Told whole, to everyone.** Every rule in force is in the first message of every crew and in what the talk is told, the newest first, and a newer one goes before an older one. Nothing chooses which rules matter. So there are at most 12, with 3,000 characters in all; past that the card asks which one to replace.
+- **Changing is replacing.** `replaces` names the page, and the card shows what gives way. `forget` makes a page `deprecated`; it is not deleted.
+- **Work under way keeps what it was told.** A run records the rules it was given and the commit of the World they came from (`run_worlds`). `theseus why` names them with the message each was said in, also after the rule is gone.
+- **A crash after the pick loses nothing.** The pick is on record first. Whoever comes next finishes it.
+
+The page is the core type `Way` ([meta-model](../ontology/meta-model.md)), in `always/`.
 
 ## Pictures
 

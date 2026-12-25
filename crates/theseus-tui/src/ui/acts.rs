@@ -77,10 +77,7 @@ impl Tui {
                         if let Some(why) = moot(0) {
                             return gone(out, &title, why);
                         }
-                        let known: Vec<String> = Some(only.note.clone())
-                            .filter(|note| !note.is_empty())
-                            .into_iter()
-                            .collect();
+                        let known: Vec<String> = only.note.lines().map(str::to_owned).collect();
                         let row = [
                             (Choice::Do(a.id, 0), only.button.clone()),
                             (Choice::NotNow(a.id), "Not now".to_owned()),
