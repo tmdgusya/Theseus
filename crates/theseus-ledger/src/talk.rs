@@ -439,7 +439,8 @@ fn same_title(a: &str, b: &str) -> bool {
 }
 
 /// Closes the offers whose place `id`, which is being made in `tx` as `new`, takes: those in `named`,
-/// and of its own talk one with the same title (Conversation.tla `Propose`).
+/// and of its own talk one with the same title (Conversation.tla `Propose`). Writes down that it has
+/// the title of work that was stopped (`TwinStopped`).
 pub(crate) fn replace_offers(
     tx: &Connection,
     id: TaskId,
@@ -500,11 +501,15 @@ pub(crate) fn replace_offers(
                 r.get::<_, String>(2)?,
             ))
         })?;
+        let mut last = None;
         for row in rows {
             let (task, title, status) = row?;
             if !same_title(&title, &new.title) {
                 continue;
             }
+            let start = "SELECT id FROM talk WHERE offer = ?1 AND kind = 'started'";
+            let start: Option<i64> = tx.query_row(start, [task.0], |r| r.get(0)).optional()?;
+            last = last.max(start.map(|at| (at, task.0)));
             match status.as_str() {
                 "proposed" if !old.contains(&task) => old.push(task),
                 "active" => {
@@ -514,6 +519,12 @@ pub(crate) fn replace_offers(
                 }
                 _ => {}
             }
+        }
+        if let Some((_, last)) = last {
+            tx.execute(
+                "INSERT INTO offers_again (task_id, of) SELECT ?1, task_id FROM stops WHERE task_id = ?2",
+                params![id.0, last],
+            )?;
         }
     }
     for task in old {

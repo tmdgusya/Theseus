@@ -10,6 +10,7 @@ use theseus_dream::{Order as DreamOrder, Store};
 use theseus_genesis::{Rules, Store as Goals};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
+use theseus_host::quote;
 use theseus_improve::Store as Improvements;
 use theseus_tui::{Bridge, Reply};
 
@@ -56,6 +57,12 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
         Said::Begin(goal) => helm
             .begin(goal, Some(offer.0))
             .map(|_| "its three questions came next".into()),
+        Said::Tell(task, words) => {
+            let spoken = ledger.spoken(card.conversation).map_err(text)?;
+            helm.heard();
+            let pasted = quote::pasted_in(&spoken, words);
+            helm.ctx.tell_by_line(task, words, &pasted)
+        }
         _ => helm.submit(line),
     };
     let sends = matches!(
@@ -186,7 +193,7 @@ impl Context {
                         "work you offer waits for their pick; the parts of a started plan for the same goal follow by themselves, other parts wait for a pick; /dispatch sends all ready tasks without asking, and Theseus sets goals for them itself (mode auto)"
                     }
                     Mode::Yolo => {
-                        "ready tasks go to a crew without asking, and a task Theseus offers now starts by itself (mode yolo); a card with an action still waits for their pick"
+                        "ready tasks go to a crew without asking, and a task Theseus offers now starts by itself (mode yolo), but not when it brings back work they stopped: that waits for their pick, and so does a card with an action"
                     }
                 }
                 .to_owned(),

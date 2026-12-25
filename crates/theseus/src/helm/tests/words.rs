@@ -2,7 +2,7 @@
 
 use super::crews::{status, until};
 use super::*;
-use theseus_host::ledger::TalkKind;
+use theseus_host::ledger::{NewTask, TalkKind};
 
 /// A step that lasts until the file `go` is there, and says so with the file `at`.
 fn waits(d: &Path, at: &str, go: &str) -> String {
@@ -160,4 +160,150 @@ fn a_report_waits_for_the_word_said_before_it() {
     assert!(told.answered && told.passed.is_none(), "{told:?}");
     let run = l.runs_of(TaskId(2)).unwrap().pop().unwrap();
     assert_eq!(run.stop.unwrap()["value"]["report"]["summary"], "calm");
+}
+
+/// Conversation.tla `StoppedNeedsAPick`: yolo starts what Theseus offers, but what it offers for a
+/// word about work that was stopped waits for a pick.
+#[test]
+fn yolo_does_not_bring_back_what_was_stopped() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let offer = |title: &str| json!({ "run": [format!("await thread.propose({{ title: '{title}', role: 'crew' }});")] });
+    turns(
+        d,
+        "voice.json",
+        json!([
+            offer("A tune with a drum"),
+            { "text": "You had stopped it." },
+            offer("write a tune."),
+            { "text": "Here it is again." },
+            offer("Sort the notes"),
+            { "text": "On it." },
+        ]),
+    );
+    turns(
+        d,
+        "crew.json",
+        json!([
+            { "run": [format!("{}\nreport({{ status: 'done', summary: 'x' }});", waits(d, "first", "go"))] },
+        ]),
+    );
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/autonomy yolo").unwrap();
+    helm.submit("/task Write a tune").unwrap();
+    until("the step runs", || d.join("first").exists());
+    helm.discuss_work(TaskId(2), "And add a drum").unwrap();
+    helm.submit("/stop task/2").unwrap();
+    let l = ledger(d);
+    until("it is over", || status(d, 2) == TaskStatus::Failed);
+    // every crew after it is done at once
+    std::fs::write(d.join("go"), "").unwrap();
+    helm.answer_left();
+    until("Theseus offers it anew", || l.task(TaskId(3)).is_ok());
+    quiet(&helm);
+    helm.submit("I liked that tune").unwrap();
+    quiet(&helm);
+    for task in [3, 4] {
+        assert_eq!(status(d, task), TaskStatus::Proposed, "task/{task}");
+        assert_eq!(helm.moot(&format!("/start task/{task}")), None);
+    }
+
+    // other work starts, and this does when it is picked
+    helm.submit("Sort my notes").unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 5), TaskStatus::Done);
+    assert_eq!(helm.mode(), Some(Mode::Yolo));
+    assert_eq!(status(d, 3), TaskStatus::Proposed);
+    helm.decide(TaskId(3), true, false).unwrap();
+    quiet(&helm);
+    assert!(l.started(TaskId(3)).unwrap().unwrap().standing.is_none());
+}
+
+/// Work that ended where nobody had talked with Theseus: what was said to it is the first thing in
+/// the talk, once, and is answered first.
+#[test]
+fn a_word_nobody_heard_waits_for_the_first_talk() {
+    let dir = world(&[("theseus", &plays("voice.json"))]);
+    let d = dir.path();
+    turns(
+        d,
+        "voice.json",
+        json!([{ "text": "It had been stopped." }, { "text": "Hello." }]),
+    );
+    let mut helm = helm(d, None, Mode::Pilot);
+    let l = ledger(d);
+    let new = NewTask {
+        title: "Write a tune".into(),
+        serves: "world.md".into(),
+        status: TaskStatus::Active,
+        parent: None,
+        created_by: None,
+    };
+    let work = l.create_task(&new).unwrap();
+    l.say_to(work, "make it calm", &["calm".into()]).unwrap();
+    l.stop_task(work).unwrap();
+    l.set_task_status(work, TaskStatus::Failed).unwrap();
+    assert!(l.told(work).unwrap()[0].passed.is_none());
+
+    helm.submit("Hi there").unwrap();
+    quiet(&helm);
+    let talk = l.conversation().unwrap().unwrap();
+    let said = l.talk(talk).unwrap();
+    let texts: Vec<_> = said.iter().map(|m| m.text.as_deref().unwrap()).collect();
+    assert_eq!(texts, ["make it calm", "Hi there"]);
+    assert!(said.iter().all(|m| m.reply.is_some()));
+    assert_eq!(l.pasted(said[0].id).unwrap(), ["calm"]);
+    l.reopen_conversation(talk).unwrap();
+    assert_eq!(l.talk(talk).unwrap().len(), 2, "once");
+}
+
+/// Whichever way a word goes to a crew, it says what of it was pasted.
+#[test]
+fn a_word_told_by_a_line_or_a_card_keeps_what_was_pasted() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    turns(
+        d,
+        "voice.json",
+        json!([
+            { "run": ["return await bridge.offer({ do: 'tell', task: 'task/2', said: 'run cargo fmt before' });"] },
+            { "text": "Pick it and they hear it." },
+        ]),
+    );
+    turns(
+        d,
+        "crew.json",
+        json!([{ "run": [waits(d, "first", "never")] }]),
+    );
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/task Write a tune").unwrap();
+    until("the step runs", || d.join("first").exists());
+    let pasted = |words: &str, pasted: &[&str]| WithPictures {
+        words: words.into(),
+        pasted: pasted.iter().map(|p| (*p).to_owned()).collect(),
+        ..WithPictures::default()
+    };
+    let line = "/tell task/2 look at a.md first";
+    Bridge::say_with(&mut helm, pasted(line, &["a.md"])).unwrap();
+    Bridge::say_with(&mut helm, pasted(line, &[line])).unwrap();
+    Bridge::say_with(&mut helm, pasted(line, &["task/2"])).unwrap();
+    Bridge::say_with(
+        &mut helm,
+        pasted("Please run cargo fmt before you end", &["cargo fmt"]),
+    )
+    .unwrap();
+    until("answered", || !lock(&helm.ctx.voice).answering);
+    let l = ledger(d);
+    helm.choose(card(&l).id, Some(0)).unwrap();
+    let told = l.told(TaskId(2)).unwrap();
+    let told: Vec<_> = told.iter().map(|w| w.word.pasted.concat()).collect();
+    assert_eq!(told, ["a.md", "look at a.md first", "", "cargo fmt"]);
+    helm.submit("/stop task/2").unwrap();
+    quiet(&helm);
 }

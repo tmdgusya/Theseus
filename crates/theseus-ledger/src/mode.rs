@@ -97,8 +97,8 @@ impl Ledger {
     }
 
     /// The offers `order` covers and that can start now: made after it by an answer of its own
-    /// bridge that is over and was not stopped, not put off, waiting for no other Task. Oldest
-    /// first.
+    /// bridge that is over and was not stopped, not put off, waiting for no other Task, and not
+    /// bringing back work that the sovereign stopped. Oldest first.
     pub fn covered_offers(&self, order: ModeChangeId) -> Result<Vec<TaskId>> {
         self.task_ids(
             "SELECT t.id FROM tasks t JOIN conversations c ON c.task_id = t.parent
@@ -110,6 +110,7 @@ impl Ledger {
                AND NOT EXISTS (SELECT 1 FROM task_waits d JOIN tasks a ON a.id = d.after
                                WHERE d.task_id = t.id AND a.status <> 'done')
                AND t.id NOT IN (SELECT task_id FROM offers_not_settled)
+               AND t.id NOT IN (SELECT task_id FROM offers_of_stopped_work)
              ORDER BY t.id",
             order.0,
         )

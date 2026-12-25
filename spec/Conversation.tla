@@ -21,6 +21,8 @@
 (*    themselves. Only the sovereign gives or ends it, it lasts for one     *)
 (*    session of the bridge, and every start is the sovereign's own or     *)
 (*    covered by an order in force when it was made                        *)
+(*  - what they stopped starts again only by a pick of theirs, whatever    *)
+(*    the mode: no order covers an offer that brings it back               *)
 (*  - how started work ended comes back into the conversation, in the same *)
 (*    commit that ends it (Article 5)                                      *)
 (*  - work goes on after a crash without being asked for again, until the  *)
@@ -59,6 +61,7 @@ CONSTANTS MaxMessages,  \* messages the sovereign says
           Others,       \* who else may answer: "other", another bridge or a `theseus say`
           Retries,      \* 1 if an attempt may fail and be made again, 0 to leave that out
           Ordered,      \* Tasks the sovereign may order outright
+          Discussed,    \* Tasks a message may be about, {} to leave that out
           SameTitle,    \* the Tasks among those that have the same title
           Petitions     \* 1 if they may answer the petition that waits, 0 to leave it be
 
@@ -120,10 +123,12 @@ Init ==
     /\ startedAt = [t \in Tasks |-> 0]
 
 \* The sovereign says something, also while Theseus is still answering, also about a petition or
-\* a piece of work. That changes neither. What is said to a crew at work is in Words.tla
+\* a piece of work. That changes neither. What is said to a crew at work is in Words.tla; what no
+\* crew answered of it comes here when the work ends, as a message about that work
 Say ==
     /\ Cardinality(Said(log)) < MaxMessages
-    /\ log' = Append(log, Entry("said", 0))
+    /\ \E t \in {NoTask} \cup {u \in Discussed : offer[u] # "none"} :
+         log' = Append(log, Entry("said", t))
     /\ UNCHANGED <<reply, offer, from, petition, talking, aboard, stopped, told, again, newer, crashes, standing>>
 
 \* The oldest message without a reply gets one, once the reply before it is settled
@@ -188,12 +193,28 @@ Start(t) ==
     /\ startedAt' = [startedAt EXCEPT ![t] = Standing]
     /\ UNCHANGED <<reply, from, petition, talking, aboard, stopped, told, again, newer, crashes, orders, giver, since, startedBy>>
 
+\* The work of t's title that was started last was stopped
+LastStart(t) == CHOOSE i \in Of("started", t) : TRUE
+TwinStopped(t) ==
+    \E u \in Twins(t) \cap stopped :
+      \A v \in Twins(t) \ {u} : Of("started", v) # {} => LastStart(v) < LastStart(u)
+
+\* The offer t may bring back work that the sovereign stopped: it answers a message about that work,
+\* has its title, or took the place of such an offer
+RECURSIVE BringsBack(_)
+BringsBack(t) ==
+    \/ from[t] # 0 /\ log[from[t]].kind = "said" /\ log[from[t]].task \in stopped
+    \/ TwinStopped(t)
+    \/ \E u \in Tasks : newer[u] = t /\ BringsBack(u)
+
 \* The standing order in force covers t: an answer of the bridge's own session offered it after the
-\* order was given, that answer is over, and the sovereign neither stopped it nor said "not yet"
+\* order was given, that answer is over, and the sovereign neither stopped it nor said "not yet",
+\* and has not stopped that work before
 Covered(t) ==
     /\ Mode = "yolo" /\ since[t] = Standing /\ Of("not_yet", t) = {}
     /\ giver[t] = "bridge"
     /\ reply[from[t]] \in Settled \ {"stopped"}
+    /\ ~BringsBack(t)
 
 \* Theseus starts an offered Task under the sovereign's standing order
 StartByOrder(t) ==
@@ -318,7 +339,8 @@ Spec == Safety /\ Talks /\ Ends /\ Works
 TypeOK ==
     /\ \A i \in 1..Len(log) :
          /\ log[i].kind \in {"said", "started", "not_yet", "ended"}
-         /\ (log[i].kind = "said") = (log[i].task = 0)
+         /\ log[i].kind = "said" => log[i].task \in {NoTask} \cup Discussed
+         /\ log[i].kind # "said" => log[i].task \in Tasks
     /\ \A i \in Entries : reply[i] \in Settled \cup {"none", "open", "between", "last"}
     /\ \A i \in Entries : reply[i] # "none" => i \in Said(log)
     /\ \A t \in Tasks : offer[t] \in {"none", "offered", "replaced", "started", "sailing", "ended"}
@@ -437,6 +459,10 @@ OffersCloseForAReason ==
 
 \* The mode changes only by the sovereign's step, or because the session is over
 ModeSteps == [][orders' # orders => Crash \/ \E m \in Modes : SetMode(m)]_vars
+
+\* What the sovereign stopped does not start again under an order: they pick it, in every mode
+StoppedNeedsAPick ==
+    [][\A t \in Tasks : startedBy'[t] # startedBy[t] => ~BringsBack(t)]_vars
 
 \* A settled reply is final
 RepliesFinal == [][\A i \in Entries : reply[i] \in Settled => reply'[i] = reply[i]]_vars

@@ -14,8 +14,9 @@
 (*  - a run that begins later is told them in its briefing, as a part of   *)
 (*    what was agreed                                                      *)
 (*  - when work ends and no crew spoke after a word, Theseus gets it, in   *)
-(*    the commit that ends the work. Nobody says that it was heard         *)
-(*    (Articles 3 and 5)                                                   *)
+(*    the commit that ends the work, or, where nobody ever talked with     *)
+(*    Theseus, in the one that opens the first talk. Nobody says that it   *)
+(*    was heard (Articles 3 and 5)                                         *)
 (*  - a word decides nothing: it starts and stops nothing, and answers no  *)
 (*    question that a crew asked (Article 1)                               *)
 (***************************************************************************)
@@ -39,13 +40,14 @@ VARIABLES
     tries,     \* ledger: tries[t]: the ended Task that t tries again
     runs,      \* ledger: runs[r]: [task, log, open]. A run on the next model has the log so far
     asked,     \* ledger: runs that wait for the sovereign's answer
+    talk,      \* ledger: somebody has opened a talk with Theseus
     passed,    \* ledger: words given to Theseus
     draft,     \* volatile: draft[t]: the briefing somebody writes, with the words on record then
     thinks,    \* volatile: thinks[r]: how many words there were when it asked its model, or Idle
     aboard,    \* volatile: runs with a process
     crashes
 
-vars == <<words, state, part, tries, runs, asked, passed, draft, thinks, aboard, crashes>>
+vars == <<words, state, part, tries, runs, asked, talk, passed, draft, thinks, aboard, crashes>>
 
 NoDraft == [on |-> FALSE, ws |-> <<>>, upto |-> 0]
 Idle == MaxWords + 1
@@ -85,6 +87,7 @@ Takes(t) == state[t] = "started"
 ---------------------------------------------------------------------------
 Init ==
     /\ words = <<>> /\ runs = <<>> /\ asked = {} /\ passed = {} /\ aboard = {} /\ crashes = 0
+    /\ talk \in BOOLEAN
     /\ state = [t \in Tasks |-> IF t = 1 THEN "started" ELSE "none"]
     /\ part = [t \in Tasks |-> None] /\ tries = [t \in Tasks |-> None]
     /\ draft = [t \in Tasks |-> NoDraft]
@@ -95,7 +98,7 @@ Init ==
 Say(t) ==
     /\ Takes(t) /\ Len(words) < MaxWords
     /\ words' = Append(words, t)
-    /\ UNCHANGED <<state, part, tries, runs, asked, passed, draft, thinks, aboard, crashes>>
+    /\ UNCHANGED <<state, part, tries, runs, asked, passed, draft, thinks, aboard, crashes, talk>>
 
 RunsOf(t) == {r \in R : runs[r].task = t}
 
@@ -103,7 +106,7 @@ RunsOf(t) == {r \in R : runs[r].task = t}
 Write(t) ==
     /\ state[t] = "started" /\ RunsOf(t) = {} /\ ~draft[t].on /\ Len(runs) < MaxRuns
     /\ draft' = [draft EXCEPT ![t] = [on |-> TRUE, ws |-> Waiting(t, {}), upto |-> Len(words)]]
-    /\ UNCHANGED <<words, state, part, tries, runs, asked, passed, thinks, aboard, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, runs, asked, passed, thinks, aboard, crashes, talk>>
 
 Begin(t) ==
     /\ draft[t].on /\ state[t] = "started" /\ RunsOf(t) = {} /\ Len(runs) < MaxRuns
@@ -111,7 +114,7 @@ Begin(t) ==
                              log |-> <<Entry("brief", draft[t].ws, draft[t].upto)>>])
     /\ aboard' = aboard \cup {Len(runs) + 1}
     /\ draft' = [draft EXCEPT ![t] = NoDraft]
-    /\ UNCHANGED <<words, state, part, tries, asked, passed, thinks, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, asked, passed, thinks, crashes, talk>>
 
 At(r) == r \in aboard /\ runs[r].open /\ state[runs[r].task] # "stopped"
 Log(r, new) == runs' = [runs EXCEPT ![r].log = @ \o new]
@@ -123,24 +126,24 @@ Request(r) ==
     /\ At(r) /\ r \notin asked /\ thinks[r] = Idle /\ Steps(runs[r].log) < MaxSteps
     /\ Log(r, Hears(WaitsFor(r)))
     /\ thinks' = [thinks EXCEPT ![r] = Len(words)]
-    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, aboard, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, aboard, crashes, talk>>
 
 \* The model has answered, in words or without, and what it did is on record
 Step(r, how) ==
     /\ At(r) /\ r \notin asked /\ thinks[r] # Idle
     /\ Log(r, <<Entry(how, <<>>, thinks[r])>>)
     /\ thinks' = [thinks EXCEPT ![r] = Idle]
-    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, aboard, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, aboard, crashes, talk>>
 
 \* What it does asks the sovereign something. The step goes on once they have picked an answer
 Ask(r) ==
     /\ At(r) /\ r \notin asked /\ thinks[r] # Idle /\ \A q \in R : q \notin asked
     /\ asked' = asked \cup {r}
-    /\ UNCHANGED <<words, state, part, tries, runs, passed, draft, thinks, aboard, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, runs, passed, draft, thinks, aboard, crashes, talk>>
 Pick(r) ==
     /\ r \in asked
     /\ asked' = asked \ {r}
-    /\ UNCHANGED <<words, state, part, tries, runs, passed, draft, thinks, aboard, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, runs, passed, draft, thinks, aboard, crashes, talk>>
 
 \* The crew reports. What was said meanwhile it hears first, instead of ending, unless it has no
 \* step left to act on it
@@ -152,14 +155,14 @@ Report(r) ==
            THEN Log(r, step \o Hears(waits)) /\ UNCHANGED aboard
            ELSE Close(r, step, "report") /\ aboard' = aboard \ {r}
     /\ thinks' = [thinks EXCEPT ![r] = Idle]
-    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, crashes, talk>>
 
 \* Its steps or its money ran out, or its last model failed
 CutShort(r) ==
     /\ At(r) /\ r \notin asked
     /\ Close(r, <<>>, "cut") /\ aboard' = aboard \ {r}
     /\ thinks' = [thinks EXCEPT ![r] = Idle]
-    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, crashes, talk>>
 
 \* Its model failed: a run on the next one goes on from the log so far
 NextModel(r) ==
@@ -169,7 +172,7 @@ NextModel(r) ==
                       [task |-> runs[r].task, open |-> TRUE, log |-> runs[r].log])
     /\ aboard' = (aboard \ {r}) \cup {Len(runs) + 1}
     /\ thinks' = [thinks EXCEPT ![r] = Idle]
-    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, crashes, talk>>
 
 Unused(t) == state[t] = "none" /\ \A u \in Tasks : u < t => state[u] # "none"
 
@@ -178,31 +181,41 @@ Split(r, u) ==
     /\ At(r) /\ r \notin asked /\ thinks[r] # Idle /\ Unused(u)
     /\ part' = [part EXCEPT ![u] = runs[r].task]
     /\ state' = [state EXCEPT ![u] = "started"]
-    /\ UNCHANGED <<words, tries, runs, asked, passed, draft, thinks, aboard, crashes>>
+    /\ UNCHANGED <<words, tries, runs, asked, passed, draft, thinks, aboard, crashes, talk>>
 
 \* The sovereign stops work with its parts. A question it asked is closed by that
 Stop(t) ==
     /\ state[t] = "started" /\ part[t] = None
     /\ state' = [u \in Tasks |-> IF u \in Under(t) /\ state[u] = "started" THEN "stopped" ELSE state[u]]
     /\ asked' = {r \in asked : runs[r].task \notin Under(t)}
-    /\ UNCHANGED <<words, part, tries, runs, passed, draft, thinks, aboard, crashes>>
+    /\ UNCHANGED <<words, part, tries, runs, passed, draft, thinks, aboard, crashes, talk>>
 Halt(r) ==
     /\ runs[r].open /\ state[runs[r].task] = "stopped"
     /\ Close(r, <<>>, "cut") /\ aboard' = aboard \ {r}
     /\ thinks' = [thinks EXCEPT ![r] = Idle]
-    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, asked, passed, draft, crashes, talk>>
+
+\* The words of a Task after which no crew spoke, once it is over
+Left(t) == {w \in DOMAIN words : words[w] = t /\ ~Answered(w)}
 
 \* The work is over: its own run and its parts. In the same commit Theseus gets the words after
-\* which no crew spoke
+\* which no crew spoke, if there is a talk
 Settle(t) ==
     /\ state[t] \in {"started", "stopped"}
     /\ RunsOf(t) # {} \/ state[t] = "stopped"
     /\ \A r \in RunsOf(t) : ~runs[r].open
     /\ \A u \in Tasks : part[u] = t => state[u] = "ended"
     /\ state' = [state EXCEPT ![t] = "ended"]
-    /\ passed' = passed \cup {w \in DOMAIN words : words[w] = t /\ ~Answered(w)}
+    /\ passed' = IF talk THEN passed \cup Left(t) ELSE passed
     /\ draft' = [draft EXCEPT ![t] = NoDraft]
-    /\ UNCHANGED <<words, part, tries, runs, asked, thinks, aboard, crashes>>
+    /\ UNCHANGED <<words, part, tries, runs, asked, thinks, aboard, crashes, talk>>
+
+\* The first talk is opened. What was said to work that is over by then, and reached nobody, is the
+\* first thing in it
+Open ==
+    /\ ~talk /\ talk' = TRUE
+    /\ passed' = passed \cup UNION {Left(t) : t \in {u \in Tasks : state[u] = "ended"}}
+    /\ UNCHANGED <<words, state, part, tries, runs, asked, draft, thinks, aboard, crashes>>
 
 \* The sovereign has ended work tried again: what they started, or a part of work under way that
 \* another part waits for (Dispatch.tla StartParts). The new try is part of the same work
@@ -213,7 +226,7 @@ Again(t, u) ==
     /\ state' = [state EXCEPT ![u] = "started"]
     /\ tries' = [tries EXCEPT ![u] = t]
     /\ part' = [part EXCEPT ![u] = part[t]]
-    /\ UNCHANGED <<words, runs, asked, passed, draft, thinks, aboard, crashes>>
+    /\ UNCHANGED <<words, runs, asked, passed, draft, thinks, aboard, crashes, talk>>
 
 \* Only the ledger is left. A run that was open is taken up again, and asks its model anew
 Crash ==
@@ -221,11 +234,11 @@ Crash ==
     /\ crashes' = crashes + 1
     /\ aboard' = {} /\ draft' = [t \in Tasks |-> NoDraft]
     /\ thinks' = [r \in 1..MaxRuns |-> IF r \in asked THEN thinks[r] ELSE Idle]
-    /\ UNCHANGED <<words, state, part, tries, runs, asked, passed>>
+    /\ UNCHANGED <<words, state, part, tries, runs, asked, passed, talk>>
 Resume(r) ==
     /\ runs[r].open /\ r \notin aboard /\ state[runs[r].task] = "started"
     /\ aboard' = aboard \cup {r}
-    /\ UNCHANGED <<words, state, part, tries, runs, asked, passed, draft, thinks, crashes>>
+    /\ UNCHANGED <<words, state, part, tries, runs, asked, passed, draft, thinks, crashes, talk>>
 
 Works(r) == \/ Request(r) \/ Step(r, "spoke") \/ Step(r, "silent") \/ Report(r) \/ CutShort(r)
             \/ Halt(r) \/ Resume(r)
@@ -233,7 +246,7 @@ Next ==
     \/ \E t \in Tasks : Say(t) \/ Write(t) \/ Begin(t) \/ Stop(t) \/ Settle(t)
     \/ \E r \in R : Works(r) \/ NextModel(r) \/ Ask(r) \/ Pick(r) \/ \E u \in Tasks : Split(r, u)
     \/ \E t, u \in Tasks : Again(t, u)
-    \/ Crash
+    \/ Open \/ Crash
 
 Spec == Init /\ [][Next]_vars
 
@@ -246,6 +259,7 @@ TypeOK ==
     /\ part \in [Tasks -> Tasks \cup {None}] /\ tries \in [Tasks -> Tasks \cup {None}]
     /\ asked \subseteq R /\ aboard \subseteq R /\ passed \subseteq DOMAIN words
     /\ thinks \in [1..MaxRuns -> 0..Idle] /\ crashes \in 0..MaxCrashes
+    /\ talk \in BOOLEAN /\ (passed # {} => talk)
 
 \* A transcript has each word once, and the words in the order they were said
 HeardOnceInOrder ==
@@ -263,9 +277,10 @@ NothingSkipped ==
         IN  log[i].k \in {"brief", "spoke", "silent"} \/ (log[i].k = "report" /\ Steps(log) < MaxSteps)
             => \A w \in 1..log[i].upto : words[w] \in Line(runs[r].task) => w \in before
 
-\* Work that has ended leaves no word without an answer: a crew spoke after it, or Theseus has it
+\* Work that has ended leaves no word without an answer: a crew spoke after it, or Theseus has it,
+\* once there is a talk
 NobodyLeftWaiting ==
-    \A w \in DOMAIN words : state[words[w]] = "ended" => Answered(w) \/ w \in passed
+    \A w \in DOMAIN words : (state[words[w]] = "ended" /\ talk) => Answered(w) \/ w \in passed
 
 Invariants == TypeOK /\ HeardOnceInOrder /\ OnlyItsWork /\ NothingSkipped /\ NobodyLeftWaiting
 
@@ -281,6 +296,6 @@ NotPretended == [][\A w \in passed' \ passed : ~Answered(w)]_vars
 
 \* To say something decides nothing
 DecidesNothing ==
-    [][words' # words => UNCHANGED <<state, part, tries, runs, asked, passed>>]_vars
+    [][words' # words => UNCHANGED <<state, part, tries, runs, asked, passed, talk>>]_vars
 
 =============================================================================

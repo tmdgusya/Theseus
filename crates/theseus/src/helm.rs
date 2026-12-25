@@ -484,6 +484,26 @@ impl Drop for Aboard {
     }
 }
 
+/// What of the `pasted` pieces of `line` is in `words`, with which it ends.
+fn pasted_into(line: &str, words: &str, pasted: &[String]) -> Vec<String> {
+    let line = line.trim_end();
+    let from = line.len() - words.len();
+    let cut = |piece: &String| {
+        let whole = piece.trim();
+        let ends = line.match_indices(whole).map(|(at, _)| at + whole.len());
+        match ends.max() {
+            Some(end) if end < from + whole.len() => {
+                let part = line.get(from..end).filter(|p| !p.trim().is_empty())?;
+                // what is left of a page is still a page's
+                let own = theseus_host::ledger::is_own(piece);
+                Some(part.to_owned() + if own { "" } else { "\n" })
+            }
+            _ => Some(piece.clone()),
+        }
+    };
+    pasted.iter().filter_map(cut).collect()
+}
+
 fn text(e: impl std::fmt::Display) -> String {
     words::error(e)
 }
@@ -1035,6 +1055,12 @@ impl Context {
         crate::engine(&self.setup.db, &self.world, &self.sink).map_err(text)
     }
 
+    /// `/tell`, typed or picked on a card.
+    fn tell_by_line(&self, task: TaskId, words: &str, pasted: &[String]) -> Reply {
+        self.tell_crew(task, words, pasted)?;
+        Ok("Told. It hears this after the step it is on.".into())
+    }
+
     /// Words.tla `Say`: the crew of `task` hears it after the step it is on.
     fn tell_crew(&self, task: TaskId, words: &str, pasted: &[String]) -> Reply {
         self.ledger()?.say_to(task, words, pasted).map_err(text)?;
@@ -1329,10 +1355,7 @@ impl Bridge for Helm {
             }
             Said::Stop => Err(self.nothing_to_hush()?),
             Said::Short(what) => Err(what.into()),
-            Said::Tell(task, words) => {
-                self.ctx.tell_crew(task, words, &[])?;
-                Ok("Told. It hears this after the step it is on.".into())
-            }
+            Said::Tell(task, words) => self.ctx.tell_by_line(task, words, &[]),
             Said::New => match self.genesis() {
                 // the talk so far is about a goal that is not agreed on: it goes with the talk
                 Some(g) if g.is_open() => {
@@ -1465,6 +1488,11 @@ impl Bridge for Helm {
                     }
                 }
                 Said::Words(_) => {}
+                Said::Tell(task, words) => {
+                    self.heard();
+                    let pasted = pasted_into(&said.words, words, &said.pasted);
+                    return self.ctx.tell_by_line(task, words, &pasted);
+                }
                 _ => return self.submit(&said.words),
             }
         }

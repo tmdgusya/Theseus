@@ -6,6 +6,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use crate::brief::stands_in;
 use crate::proposals::has_table;
 use crate::{
     EntryKind, Error, ExecutionId, Ledger, MessageId, Result, RunId, TaskId, TaskStatus, WordId,
@@ -274,8 +275,7 @@ impl Ledger {
                 t.title
             ));
         }
-        let mut pasted: Vec<&str> = pasted.iter().map(|p| p.trim()).collect();
-        pasted.retain(|p| !p.is_empty() && text.contains(p));
+        let mut pasted: Vec<&String> = pasted.iter().filter(|p| stands_in(p, text)).collect();
         pasted.sort_by_key(|p| std::cmp::Reverse(p.len()));
         tx.execute(
             "INSERT INTO words (task_id, text, pasted) VALUES (?1, ?2, ?3)",
