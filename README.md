@@ -40,7 +40,7 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/opened-light.png">
-  <img src="docs/images/opened-dark.png" alt="The same work, opened: what was asked and agreed, what it says, and the steps it took. The box below says About Turn my grandmother's recipe cards into a little cookbook.">
+  <img src="docs/images/opened-dark.png" alt="The same work, opened: what was asked and agreed, what it says, and the steps it took. The box below talks to the crew at work on it, which hears this after the step it is on.">
 </picture>
 
 **Answer with a pick.** What only you can know, Theseus asks. The work waits, and the question stands in the talk with its answers. You can type about it as long as you like; only a pick decides.
