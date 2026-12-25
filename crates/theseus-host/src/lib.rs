@@ -7,6 +7,7 @@
 
 pub mod bridge;
 mod effects;
+pub mod keep;
 mod listing;
 mod policy;
 pub mod quote;
@@ -26,7 +27,7 @@ use theseus_ledger::{
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
 
 pub use effects::{MAX_BRIEF, servable, thread_path};
-pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Sovereign, Yolo};
+pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Yolo};
 pub use registry::{Grant, declarations, host_api_hash, host_functions};
 pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;

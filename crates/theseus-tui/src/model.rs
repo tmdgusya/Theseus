@@ -25,7 +25,7 @@ pub enum WorldRow {
 }
 
 /// Identity first, then the thread, the ontology, the designs and decisions, then the rest.
-const TYPE_ORDER: [&str; 10] = [
+const TYPE_ORDER: [&str; 11] = [
     "World",
     "Vision",
     "Charter",
@@ -33,6 +33,7 @@ const TYPE_ORDER: [&str; 10] = [
     "Philosophy",
     "Non-Goal",
     "Goal",
+    "Way",
     "Ontology",
     "Design",
     "Decision",

@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use theseus_host::ledger::{Inscription, Ledger, ProposalId, Ref};
+use theseus_host::ledger::{CAPTAIN, Inscription, Ledger, ProposalId, Ref};
 
 const NOTE: &str = "world/notes/pears.md";
 const BEFORE: &str = "---\ntype: Note\ntitle: Pears\nstatus: draft\n---\n\nTwo pears.\n";
@@ -121,11 +121,18 @@ fn inscribed_once(d: &Path, when: &str) {
         panic!("{when}: {:?}", p.inscription);
     };
     assert_eq!(commit, head.trim(), "{when}");
+    told_once(&l, when);
+}
+
+/// The logbook has the decision once, in the captain's name, and what became of it once.
+fn told_once(l: &Ledger, when: &str) {
     let lines = l.logbook(None).unwrap();
-    let told = lines
-        .iter()
-        .filter(|e| e.cites == [Ref::Proposal(ProposalId(1))]);
-    assert_eq!(told.count(), 1, "{when}: {lines:?}");
+    for signer in [CAPTAIN, "operator"] {
+        let told = lines
+            .iter()
+            .filter(|e| e.cites == [Ref::Proposal(ProposalId(1))] && e.signer == signer);
+        assert_eq!(told.count(), 1, "{when}: {lines:?}");
+    }
 }
 
 #[test]
@@ -168,8 +175,9 @@ fn a_rejection_keeps_its_reason_and_changes_nothing() {
     let log = ledger(d).logbook(None).unwrap();
     assert_eq!(
         log.last().unwrap().text,
-        "The sovereign rejected proposal/1, to update notes/pears.md: count them twice"
+        "Captain's decision on proposal/1 (to update notes/pears.md): rejected: count them twice"
     );
+    assert_eq!((log.len(), log[0].signer.as_str()), (1, CAPTAIN));
     assert!(refused(d, &["approve", "1"]).contains("already rejected"));
 }
 
@@ -223,10 +231,20 @@ fn uncommitted_work_is_not_swept_up_and_the_approval_waits() {
 /// commit, one record, one line.
 #[test]
 fn a_crash_after_any_step_inscribes_exactly_once() {
-    let probe = proposed();
+    crash_everywhere(
+        proposed,
+        inscribed_once,
+        &["Approve", "Write", "Inscribe", "Record"],
+    );
+}
+
+/// Kills the approval of what `setup` proposed after every step it takes, once and while it
+/// recovers too; `ended` must hold however it went.
+fn crash_everywhere(setup: fn() -> tempfile::TempDir, ended: fn(&Path, &str), steps: &[&str]) {
+    let probe = setup();
     let before = read(probe.path(), "events.jsonl").lines().count();
     ok(probe.path(), &["approve", "proposal/1"]);
-    inscribed_once(probe.path(), "no crash");
+    ended(probe.path(), "no crash");
     let events = read(probe.path(), "events.jsonl");
     let mut points: Vec<(String, usize)> = Vec::new();
     for line in events.lines().skip(before) {
@@ -235,12 +253,12 @@ fn a_crash_after_any_step_inscribes_exactly_once() {
         let n = points.iter().filter(|(p, _)| *p == name).count() + 1;
         points.push((name, n));
     }
-    for step in ["Approve", "Write", "Inscribe", "Record"] {
+    for step in steps {
         assert!(points.iter().any(|(p, _)| p == step), "{step}: {points:?}");
     }
     for (name, n) in points {
         for again in [false, true] {
-            let dir = proposed();
+            let dir = setup();
             let d = dir.path();
             let at = format!("{name}:{n}");
             let crashed = command(d, &["approve", "proposal/1"])
@@ -256,11 +274,103 @@ fn a_crash_after_any_step_inscribes_exactly_once() {
                     .unwrap();
             }
             ok(d, &["resume"]);
-            inscribed_once(d, &format!("{at}, twice: {again}"));
+            ended(d, &format!("{at}, twice: {again}"));
             ok(d, &["resume"]);
-            inscribed_once(d, &format!("{at}, resumed once more"));
+            ended(d, &format!("{at}, resumed once more"));
         }
     }
+}
+
+const RULE: &str = "world/philosophy/tidy.md";
+const TIDY: &str = "---\ntype: Principle\ntitle: Tidy\nstatus: draft\n---\n\nKeep it tidy.\n";
+const TIDIER: &str = "---\ntype: Principle\ntitle: Tidy\nstatus: draft\n---\n\nKeep it tidier.\n";
+
+/// A World with a Principle, and proposal/1 to change it.
+fn proposed_principle() -> tempfile::TempDir {
+    let dir = proposed();
+    let d = dir.path();
+    std::fs::remove_file(d.join("ledger.db")).unwrap();
+    write(d, RULE, TIDY);
+    git(d, &["add", "world"]);
+    git(d, &["commit", "--quiet", "-m", "a principle"]);
+    let change = json!({ "op": "update", "id": "philosophy/tidy.md", "text": TIDIER });
+    let code = format!("return await canon.propose({change}, 'as we do it');");
+    write(d, "propose.js", &code);
+    let out = ok(d, &["exec", "propose.js"]);
+    assert!(out.contains("proposal/1"), "nobody is asked first: {out}");
+    dir
+}
+
+/// One pick made it theirs: the page reads as they were shown, stable and verified, by one commit
+/// for the change and one for the verification.
+fn vouched_once(d: &Path, when: &str) {
+    let page = read(d, RULE);
+    let head = page.strip_suffix("Keep it tidier.\n").expect(when);
+    assert!(head.contains("\nstatus: stable\n"), "{when}: {page}");
+    assert_eq!(head.matches("by: \"human:owner\"").count(), 1, "{when}");
+    let commits = git(
+        d,
+        &[
+            "log",
+            "--format=%(trailers:key=Verified-by,valueonly)|",
+            "--",
+            RULE,
+        ],
+    );
+    let commits: Vec<&str> = commits.split('|').map(str::trim).collect();
+    assert_eq!(commits, ["human:owner", "", "", ""], "{when}");
+    assert!(clean(d), "{when}: {}", git(d, &["status", "--porcelain"]));
+    let l = ledger(d);
+    assert!(!l.proposal(ProposalId(1)).unwrap().unfinished(), "{when}");
+    told_once(&l, when);
+}
+
+/// Canon.tla `PickedOnce`: approving a change to what the sovereign wants is all there is to do,
+/// wherever it is killed on the way.
+#[test]
+fn one_pick_makes_a_principle_theirs_and_a_crash_does_not_leave_it_a_draft() {
+    crash_everywhere(
+        proposed_principle,
+        vouched_once,
+        &[
+            "Approve",
+            "Write",
+            "Inscribe",
+            "WriteVouch",
+            "Vouch",
+            "Record",
+        ],
+    );
+}
+
+/// Canon.tla `VerifiedAsShown`: what a hook made of it is not what they were shown, so it is in the
+/// World without their name on it.
+#[test]
+fn what_a_hook_changed_is_not_verified_in_the_sovereigns_name() {
+    let dir = proposed_principle();
+    let d = dir.path();
+    let script = format!("#!/bin/sh\nsed -i s/tidier/tidiest/ {RULE}; git add {RULE}\n");
+    write(d, ".git/hooks/pre-commit", &script);
+    let hook = d.join(".git/hooks/pre-commit");
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let said = ok(d, &["approve", "proposal/1"]);
+    assert!(said.contains("not word for word"), "{said}");
+    let page = read(d, RULE);
+    assert!(
+        page.contains("tidiest") && page.contains("status: draft"),
+        "{page}"
+    );
+    assert!(!page.contains("verified"), "{page}");
+    assert!(!ledger(d).proposal(ProposalId(1)).unwrap().unfinished());
+}
+
+/// An observation is not true because somebody wants it: approving it does not verify it.
+#[test]
+fn a_fact_is_let_in_and_not_verified() {
+    let dir = proposed();
+    let d = dir.path();
+    ok(d, &["approve", "proposal/1"]);
+    assert_eq!(read(d, NOTE), AFTER);
 }
 
 /// The commit landed, the ledger did not hear of it, and then someone undid it by hand. The file

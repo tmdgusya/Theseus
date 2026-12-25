@@ -87,6 +87,7 @@ fn option(name: &str) -> ActOption {
         says: format!("{name} happens"),
         note: String::new(),
         look: false,
+        keeps: None,
     }
 }
 
@@ -274,6 +275,7 @@ fn a_card_keeps_what_was_shown_and_what_came_of_it() {
     let open = l.offer_acts(e, 2, &[option("three")]).unwrap();
     let look = ActOption {
         look: true,
+        keeps: None,
         ..option("open.log")
     };
     let look = l.offer_acts(e, 3, &[look]).unwrap();

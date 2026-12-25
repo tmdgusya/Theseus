@@ -82,6 +82,18 @@ pub fn nearest(spoken: &[Spoken], said: &str) -> Option<String> {
     })
 }
 
+/// Whether `words` stand in `text`, spaces, case and punctuation aside.
+pub fn stands_in(text: &str, words: &str) -> bool {
+    let wanted: String = letters(words).map(|(_, c)| c).collect();
+    let all: String = letters(text).map(|(_, c)| c).collect();
+    !wanted.is_empty() && all.contains(&wanted)
+}
+
+/// Whether both say the same in the same words.
+pub fn same(a: &str, b: &str) -> bool {
+    letters(a).map(|(_, c)| c).eq(letters(b).map(|(_, c)| c))
+}
+
 /// The letters and digits of `text`, in lower case, each with the place of the one it is from.
 fn letters(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
     text.char_indices()

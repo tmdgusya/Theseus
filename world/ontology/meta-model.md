@@ -31,6 +31,7 @@ These types exist in every World. They fall into three layers.
 | `Principle` | Values, axioms, criteria for judgment | `priority` (precedence on conflict) |
 | `Charter` | Checkable rules derived from Principles | — |
 | `Non-Goal` | What we explicitly will not do | — |
+| `Way` | A rule for how work is done from now on, in the user's own words | `said`, `means`, `when`, `said_in` |
 
 ### Knowledge layer — describes the world
 
@@ -79,6 +80,19 @@ theseus:
 
 A measure is written by hand, so a wrong one is never an error: an entry without a name and two numbers
 is shown as the text it is, and the concept stays valid.
+
+A `Way` is written by the host when the user picks it on a card, never by a model:
+
+| Field | Meaning |
+|---|---|
+| `said` | The whole sentence the user said. A page without it is reported, and holds nobody |
+| `means` | Optional. How Theseus takes it, when the sentence alone does not say it |
+| `when` | `all work`, or what the work has to be for the rule to hold |
+| `said_in` | The message they said it in, `talk/N` |
+
+It is in force while it is `stable` and verified by a human, which only their pick makes it. A crew, a dream
+or a mode that works without asking can neither propose nor approve one (`OnlyAPickMakesAWay`). On screen the
+type has no name: the heading says "Always".
 
 > **Task is not a Canon type.** Tasks are operational state that changes often, so they live in the Ledger (SQLite).
 > When a Task finishes and leaves a result that matters to the world, that result enters the Canon as an Observation, Decision, or Artifact.

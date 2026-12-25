@@ -38,7 +38,12 @@ fn every_character_theseus_prints_has_a_font() {
     }
     let mut seen = BTreeSet::new();
     let mut without = Vec::new();
-    for file in files.iter().filter(|f| !f.ends_with("fonts/mod.rs")) {
+    // the money signs in quote.rs are compared with what people typed, and never printed
+    let silent = ["fonts/mod.rs", "theseus-host/src/quote.rs"];
+    for file in files
+        .iter()
+        .filter(|f| !silent.iter().any(|s| f.ends_with(s)))
+    {
         let source = std::fs::read_to_string(file).unwrap();
         for c in printed(&source) {
             if plain(&c.to_string()).is_empty() {

@@ -21,6 +21,10 @@ pub(super) enum Writing {
     Goal(String),
     /// The goal of this page is dropped.
     Drop(String),
+    /// The rule the sovereign picked on this card holds from now on.
+    Keep(OfferId),
+    /// The rule of this page holds no more.
+    Forget(String),
     /// `None`: the newest day in the logbook.
     Seal(Option<String>),
 }
@@ -31,6 +35,7 @@ impl Writing {
         match said {
             Said::SetGoal(words) => Some(Writing::Goal((*words).to_owned())),
             Said::DropGoal(id) => Some(Writing::Drop((*id).to_owned())),
+            Said::Forget(id) => Some(Writing::Forget((*id).to_owned())),
             Said::Seal(date) => Some(Writing::Seal(date.map(str::to_owned))),
             _ => None,
         }
@@ -68,6 +73,8 @@ impl Context {
             let came = match writing {
                 Writing::Goal(words) => ctx.scribe().goal(&words),
                 Writing::Drop(id) => ctx.scribe().drop_goal(&id),
+                Writing::Keep(offer) => ctx.scribe().keep(offer),
+                Writing::Forget(id) => ctx.scribe().forget(&id),
                 Writing::Seal(date) => ctx.seal(date),
             };
             let Some((offer, hold)) = card else {
