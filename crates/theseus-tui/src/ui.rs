@@ -776,6 +776,7 @@ impl Tui {
         // the cursor stays on what it is on, however the rows move
         let sel = self.deck_at(&keys);
         self.deck = sel;
+        self.deck_whole = None;
         if self.proposal_page(buf, area, sel, s) {
             return;
         }
@@ -816,6 +817,15 @@ impl Tui {
             let room = usize::from(area.height)
                 .saturating_sub(choices.len())
                 .max(1);
+            // a line and a button end with their row
+            let mut options = self.snap.options(p.id).iter();
+            if here
+                && question.len() + choices.len() <= usize::from(area.height)
+                && question.iter().all(|l| l.width() <= w.saturating_sub(3))
+                && options.all(|o| width(o) <= w.saturating_sub(4))
+            {
+                self.deck_whole = Some(p.id);
+            }
             if here && question.len() > room {
                 question.truncate(room);
                 if let Some(last) = question.last_mut() {
@@ -1339,6 +1349,7 @@ impl Tui {
                         return out;
                     }
                     Some(Choice::Why(_)) => "why",
+                    Some(c) if !self.decides_here(c) => "read it first",
                     Some(Choice::Reply(..)) => "answer · it is final",
                     Some(Choice::Other(_) | Choice::Discuss(_)) => "write",
                     Some(_) => "do it",

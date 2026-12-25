@@ -964,12 +964,14 @@ fn the_card_shows_what_else_the_page_says_and_what_becomes_of_it() {
     let mine = format!(
         "{}\nMay was enough.\n",
         ours.replace("never push", "always ask")
+            .replace("theseus:\n", "theseus:\n  due: 2027-03-31\n")
     );
     put(d, RULE, &mine);
     put(
         d,
         "always/rule-9.md",
-        &format!("{}\nMy reader is Korean.\n", forged("Answer in Korean")),
+        &format!("{}\nMy reader is Korean.\n", forged("Answer in Korean"))
+            .replace("type: Way\n", "type: Way\ntags: [home, unattended]\n"),
     );
     let mut b = Bridged::new(d, h);
     b.term = Terminal::new(TestBackend::new(110, 60)).unwrap();
@@ -982,9 +984,52 @@ fn the_card_shows_what_else_the_page_says_and_what_becomes_of_it() {
         "If you hold work to it, all of that stays on the page.",
         "May was enough.",
         "If you take the new words, that stays under them. If you put yours back, git keeps",
+        "The header of always/rule-9.md holds more: It also says tags: [\"home\",\"unattended\"].",
+        "That goes from the page if you hold work to it, and git keeps it.",
+        "The header of always/rule-1.md holds more: It is due on 2027-03-31.",
+        "That goes from the page with any pick but “Leave the page”, and git keeps it.",
     ] {
         assert!(screen.contains(part), "{part}: {screen}");
     }
+}
+
+/// Where a commit is checked out by itself, what a pick writes is on no branch, and git shows it
+/// nowhere once something else is checked out. The card says so before the pick, the reply after it.
+#[test]
+fn a_pick_on_no_branch_says_so() {
+    let adrift = || {
+        let (dir, h) = kept(vec![]);
+        let d = dir.path();
+        git(d, &["checkout", "--quiet", "--detach"]);
+        put(d, RULE, &page(d, RULE).replace("never push", "always push"));
+        (dir, h)
+    };
+    let (dir, h) = adrift();
+    let mut b = Bridged::new(dir.path(), h);
+    b.term = Terminal::new(TestBackend::new(110, 60)).unwrap();
+    b.until("Somebody changed the page");
+    b.until("committed to no branch: you have a single commit");
+
+    let (dir, h) = adrift();
+    let l = ledger(dir.path());
+    l.pick_rules(&[(seen(dir.path()), RulePick::Restore)])
+        .unwrap();
+    let told = h.ctx.scribe().finish();
+    let [Ok(told)] = &told[..] else {
+        panic!("{told:?}")
+    };
+    for part in [
+        "again, and committed, but on no branch. The rule held all along. You have",
+        "`git switch -c <name>` makes one that does",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    let dropped = h.ctx.scribe().forget(RULE).unwrap();
+    assert!(
+        dropped.starts_with("Dropped, and committed, but on no branch. Work under way"),
+        "{dropped}"
+    );
+    assert!(dropped.contains("`git switch -c <name>`"), "{dropped}");
 }
 
 /// A page put back at a pick is put back once: the same words on it another day are asked about

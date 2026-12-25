@@ -28,6 +28,26 @@ fn still_answers(said: &talk::What) -> bool {
     )
 }
 
+/// Something it offers can still be picked, and what that does may change meanwhile.
+fn waits_for_a_pick(said: &talk::What) -> bool {
+    matches!(said, talk::What::Said { offers, acts, .. }
+        if offers.iter().any(|o| o.status == TaskStatus::Proposed)
+            || acts.iter().any(|a| a.state == State::Open))
+}
+
+/// Says that the rows of `out` from `from` on are what the choices of the card `of` are about.
+fn about(out: &mut [Said], from: usize, of: Choice) {
+    out[from..]
+        .iter_mut()
+        .for_each(|row| row.about = Some(of.card()));
+}
+
+/// The rows of the page, whether they are in sight or not.
+fn all_rows<'a>(session: &'a Session, end: &'a [Said]) -> Vec<&'a Said> {
+    let entries = session.entries.iter().filter_map(|e| e.rows.as_ref());
+    entries.flatten().chain(end).collect()
+}
+
 /// Most rows the title takes.
 const TITLE: usize = 2;
 /// Rows a page must have for a row of air above what can be done.
@@ -150,7 +170,8 @@ impl Tui {
 
     fn session_body(&self, buf: &mut Buffer, body: Rect, session: &mut Session, w: usize, s: Sty) {
         let mut look = DefaultHasher::new();
-        (w, format!("{:?}{:?}", s.base, s.dim)).hash(&mut look);
+        let status = self.snap.task(session.task).map(|t| t.status);
+        (w, format!("{:?}{:?}{status:?}", s.base, s.dim)).hash(&mut look);
         let look = look.finish();
         if look != session.look {
             session.look = look;
@@ -160,7 +181,7 @@ impl Tui {
             // a picture may still be on its way
             let moves = match &session.entries[i].what {
                 What::Words(text) => text.contains("!["),
-                What::Asked(said) => still_answers(said),
+                What::Asked(said) => still_answers(said) || waits_for_a_pick(said),
                 What::Told(word, _) => word.heard.is_empty(),
                 _ => false,
             };
@@ -201,6 +222,18 @@ impl Tui {
             first = row.saturating_sub(session.height / 3);
         }
         session.first = first.min(last);
+        let takes = session.pick.filter(|c| c.takes_words());
+        let to = takes.filter(|_| std::mem::take(&mut session.goes_on));
+        let to = to.and_then(|choice| {
+            let all = all_rows(session, &end);
+            let cards = read::about(&all);
+            let card = read::card_of(&cards, choice.card())?;
+            let new = session.read.unread(&all, card)?;
+            Some(read::goes_on(card, new, session.height))
+        });
+        if let Some(row) = to {
+            session.scroll(row);
+        }
         let first = session.first;
 
         // the entries in sight, and what stands under them
@@ -223,11 +256,20 @@ impl Tui {
         }
         let room = session.height - shown.len();
         shown.extend(end.iter().skip(first.saturating_sub(ends)).take(room));
-        // the last row says how much is below
-        let below = session.rows - (first + shown.len());
+        // the last row says how much is below, unless it is the only one
+        let below = match session.height {
+            0 | 1 => 0,
+            _ => session.rows - (first + shown.len()),
+        };
         if below > 0 {
             shown.pop();
         }
+        let mut read = std::mem::take(&mut session.read);
+        let all = all_rows(session, &end);
+        let cards = read::about(&all);
+        let card = takes.and_then(|c| read::card_of(&cards, c.card()));
+        read.drawn(&all, &cards, first..first + shown.len(), card);
+        let hidden = takes.is_some_and(|c| !read.whole(c.card()));
         for (i, said) in shown.iter().enumerate() {
             let y = body.y + i as u16;
             buf.set_span(body.x, y, &said.knot, 1);
@@ -261,6 +303,7 @@ impl Tui {
             let y = body.y + body.height - 1;
             buf.set_line(body.x + body.width.saturating_sub(mw), y, &more, mw);
         }
+        (session.read, session.hidden) = (read, hidden);
     }
 
     /// The rows of an entry; returned: which of them the cursor can be on.
@@ -287,10 +330,9 @@ impl Tui {
                     let own = text.starts_with("You said");
                     self.block(out, knot, text, if own { s.bold } else { s.dim }, w, s);
                 }
-                self.agreed(out, &session.agreed.brief, w, s);
-                for line in &session.agreed.planned {
-                    let line = format!("the work it is a part of adds: {line}");
-                    self.block(out, thread(), &line, s.base, w, s);
+                let task = self.snap.task(session.task);
+                if task.is_none_or(|t| t.status != TaskStatus::Proposed) {
+                    self.told_its_crew(out, session, w, s);
                 }
             }
             What::Words(text) => {
@@ -510,10 +552,32 @@ impl Tui {
                 TaskStatus::Active => "you started it",
                 _ => "it has ended",
             };
+            let from = out.len();
             let line = format!("“{}” · {how}", o.title);
             self.block(out, span("◇", s.dim), &line, s.base, w, s);
+            if o.status == TaskStatus::Proposed {
+                self.agreed(out, &o.brief, w, s);
+                if self.promises(o.task) {
+                    self.block(out, thread(), chat::PLANS, s.base, w, s);
+                }
+                about(out, from, Choice::Start(o.task));
+            }
         }
         for a in acts {
+            if a.state == State::Open && !a.look {
+                let from = out.len();
+                for (i, o) in a.options.iter().enumerate() {
+                    let knot = if i == 0 { span("◇", s.dim) } else { thread() };
+                    let line = match a.options.len() {
+                        1 => o.says.clone(),
+                        _ => format!("{}: {}", o.button, o.says),
+                    };
+                    self.block(out, knot, &line, s.base, w, s);
+                    self.block(out, thread(), o.note.trim_end(), s.dim, w, s);
+                }
+                about(out, from, Choice::NotNow(a.id));
+                continue;
+            }
             let option = |o: &theseus_ledger::ActOption| o.says.clone();
             let (which, how) = match &a.state {
                 State::Open => (None, String::new()),
@@ -584,6 +648,15 @@ impl Tui {
         Said::new(span("◇", s.dim), row)
     }
 
+    /// What was agreed about it.
+    fn told_its_crew(&self, out: &mut Vec<Said>, session: &Session, w: usize, s: Sty) {
+        self.agreed(out, &session.agreed.brief, w, s);
+        for line in &session.agreed.planned {
+            let line = format!("the work it is a part of adds: {line}");
+            self.block(out, span("│", s.dim), &line, s.base, w, s);
+        }
+    }
+
     /// What stands at the end of the page: what goes on now, what it asks, or what came of it.
     fn session_end(&self, out: &mut Vec<Said>, session: &Session, w: usize, s: Sty) {
         let task = session.task;
@@ -592,17 +665,54 @@ impl Tui {
         };
         let thread = || span("│", s.dim);
         out.push(bare(s));
-        if t.status == TaskStatus::Proposed && self.promises(task) {
-            self.block(out, thread(), chat::PLANS, s.base, w, s);
+        if t.status == TaskStatus::Proposed {
+            // what starting it takes, whole and right above that button
+            let from = out.len();
+            if wrap(&t.title, w).len() > TITLE {
+                self.block(out, thread(), &t.title, s.bold, w, s);
+            }
+            self.told_its_crew(out, session, w, s);
+            if self.promises(task) {
+                self.block(out, thread(), chat::PLANS, s.base, w, s);
+            }
+            if out.len() == from {
+                let line = "Its title is all that was agreed about it";
+                self.block(out, thread(), line, s.dim, w, s);
+            }
+            about(out, from, Choice::Start(task));
         }
-        if t.status == TaskStatus::Active {
-            for p in self.asked_by(task).into_iter().take(1) {
-                if let Some(p) = self.snap.petition(p) {
-                    self.written(out, span("⚑", s.red), &p.question, s.bold, w, s);
+        if let Some(p) = self
+            .asked_by(task)
+            .first()
+            .and_then(|p| self.snap.petition(*p))
+        {
+            let from = out.len();
+            self.written(out, span("⚑", s.red), &p.question, s.bold, w, s);
+            // a button ends with its row
+            for option in self.snap.options(p.id) {
+                if width(option) > w.saturating_sub(2) {
+                    self.block(out, thread(), &format!("• {option}"), s.base, w, s);
                 }
             }
-            if self.held.is_some() {
-                self.held_said(out, task, w, s);
+            // the words that wait to be sent are an answer to it
+            let held = self.held.as_ref().is_some_and(|h| h.petition == p.id);
+            let of = if held {
+                Choice::Send
+            } else {
+                Choice::Other(p.id)
+            };
+            about(out, from, of);
+        }
+        let from = out.len();
+        self.held_said(out, task, w, s);
+        about(out, from, Choice::Send);
+        if t.status == TaskStatus::Active {
+            if let Some(parts) = self.parts_to_start().get(&task) {
+                let from = out.len();
+                for name in self.part_names(t, parts) {
+                    self.block(out, thread(), &name, s.base, w, s);
+                }
+                about(out, from, Choice::Parts(task));
             }
             if self.stands(task) == Standing::Works {
                 let doing = doing(session.now());

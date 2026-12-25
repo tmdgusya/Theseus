@@ -1,8 +1,9 @@
 //! A pick takes the words of its card: a rule that work is held to, a brief that a crew is told. It
 //! counts only once all of them were on the screen, since they came or changed. Until then Enter
-//! brings those that were not (`ChatScroll::hidden`). Of a card higher than the window it is
-//! enough to have gone through it.
+//! brings those that were not (`ChatScroll::hidden`, `Session::hidden`). Of a card higher than the
+//! window it is enough to have gone through it.
 
+use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -11,7 +12,7 @@ use super::chat::Said;
 
 pub(super) struct Card {
     id: (u8, i64),
-    rows: Range<usize>,
+    pub rows: Range<usize>,
 }
 
 /// The cards among `rows` with a choice that takes their words: each from the knot it hangs on
@@ -39,11 +40,27 @@ pub(super) fn cards(rows: &[Said], goal: Option<(usize, (u8, i64))>) -> Vec<Card
     out
 }
 
-/// The rows of the card with the choice in row `picked`.
-#[cfg(any(test, feature = "walk"))]
-pub(super) fn card_of(cards: &[Card], picked: usize) -> Option<Range<usize>> {
-    let card = cards.iter().find(|c| c.rows.contains(&picked));
-    card.map(|c| c.rows.clone())
+/// The cards among the `rows` of a page of work, whose choices stand at its foot: each has the rows
+/// that say what they are about.
+pub(super) fn about(rows: &[&Said]) -> Vec<Card> {
+    let mut out: Vec<Card> = Vec::new();
+    for (i, id) in (rows.iter().enumerate()).filter_map(|(i, r)| Some((i, r.about?))) {
+        match out.last_mut() {
+            Some(card) if card.id == id && card.rows.end == i => card.rows.end += 1,
+            _ => out.push(Card { id, rows: i..i + 1 }),
+        }
+    }
+    out
+}
+
+/// The card with the choice in row `picked`.
+pub(super) fn card_at(cards: &[Card], picked: usize) -> Option<&Card> {
+    cards.iter().find(|c| c.rows.contains(&picked))
+}
+
+/// What the choices of the card `id` are about.
+pub(super) fn card_of(cards: &[Card], id: (u8, i64)) -> Option<&Card> {
+    cards.iter().find(|c| c.id == id)
 }
 
 /// What of the cards in the talk was on the screen, as they read now.
@@ -52,11 +69,21 @@ pub(crate) struct WasRead {
     rows: HashSet<u64>,
     /// The cards of the last frame that have no other rows.
     all: HashSet<(u8, i64)>,
+    /// The rows of the card whose words the pick takes, for a walk to look for on the screen.
+    #[cfg(any(test, feature = "walk"))]
+    pub taken: Vec<ratatui::text::Line<'static>>,
 }
 
 impl WasRead {
     /// Takes in a frame with the rows `in_sight`. What is on no card any more is forgotten.
-    pub(super) fn drawn(&mut self, rows: &[Said], cards: &[Card], in_sight: Range<usize>) {
+    /// `takes`: the card whose words the pick would take.
+    pub(super) fn drawn<R: Borrow<Said>>(
+        &mut self,
+        rows: &[R],
+        cards: &[Card],
+        in_sight: Range<usize>,
+        takes: Option<&Card>,
+    ) {
         let mut now = HashSet::new();
         let mut not = HashSet::new();
         for card in cards {
@@ -71,6 +98,13 @@ impl WasRead {
         self.rows = now;
         self.all = cards.iter().map(|c| c.id).collect();
         self.all.retain(|id| !not.contains(id));
+        #[cfg(any(test, feature = "walk"))]
+        {
+            let of = |c: &Card| rows[c.rows.clone()].iter().map(|r| r.borrow().line());
+            self.taken = takes.map_or_else(Vec::new, |c| of(c).collect());
+        }
+        #[cfg(not(any(test, feature = "walk")))]
+        let _ = takes;
     }
 
     /// Whether all of the card `id` was, by the last frame.
@@ -83,26 +117,32 @@ impl WasRead {
         self.all.remove(&id);
     }
 
-    /// The first row that was not on the screen yet of the card with the choice in row `picked`,
-    /// and that card. `None`: all were, or nobody has to read it.
-    pub(super) fn unread(
-        &self,
-        rows: &[Said],
-        cards: &[Card],
-        picked: usize,
-    ) -> Option<(usize, Range<usize>)> {
-        let card = cards.iter().find(|c| c.rows.contains(&picked))?;
-        let new = marks(rows, card).find(|(_, m)| !self.rows.contains(m))?.0;
-        Some((new, card.rows.clone()))
+    /// The first row of `card` that was not on the screen yet.
+    pub(super) fn unread<R: Borrow<Said>>(&self, rows: &[R], card: &Card) -> Option<usize> {
+        let mut marks = marks(rows, card);
+        Some(marks.find(|(_, m)| !self.rows.contains(m))?.0)
+    }
+}
+
+/// The row to put on top of a window of `height` rows so that `card` goes on from `new`: all of it
+/// is in sight if it fits, with a row to spare for what may be below.
+pub(super) fn goes_on(card: &Card, new: usize, height: usize) -> usize {
+    let (start, n) = (card.rows.start, card.rows.len());
+    match n < height {
+        true => start.saturating_sub((height - 1 - n) / 2),
+        false => new - usize::from(new > start && height > 3),
     }
 }
 
 /// Each row of `card`, and what tells it from every other: its card, its place there, its words.
-fn marks<'a>(rows: &'a [Said], card: &'a Card) -> impl Iterator<Item = (usize, u64)> + 'a {
+fn marks<'a, R: Borrow<Said>>(
+    rows: &'a [R],
+    card: &'a Card,
+) -> impl Iterator<Item = (usize, u64)> + 'a {
     card.rows.clone().map(|i| {
         let mut mark = DefaultHasher::new();
         (card.id, i - card.rows.start).hash(&mut mark);
-        rows[i].says(&mut mark);
+        rows[i].borrow().says(&mut mark);
         (i, mark.finish())
     })
 }

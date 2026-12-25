@@ -292,7 +292,11 @@ impl Tui {
     /// What an agreement to `g` writes into the project, and where it is kept.
     fn writes(&self, g: &Genesis) -> String {
         let world = self.world_root.display().to_string();
+        let adrift = self.git.kept() && self.git.branch().is_none();
         let kept = match Ship::in_git(&self.world_root) {
+            true if adrift => {
+                "commit them to git, on no branch, for you have a single commit checked out"
+            }
             true => "commit them to git, on the branch you are on",
             false => "keep every earlier version of them there, with git",
         };
