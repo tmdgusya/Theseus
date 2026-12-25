@@ -923,6 +923,10 @@ impl Action {
     }
 }
 
+/// What is done to one piece of work: never a choice between two of them, so each is on a card of
+/// its own and picking one leaves the other open.
+const APART: [&str; 4] = ["start", "start.parts", "stop", "again"];
+
 fn read(call: &Call<'_>, asked: &Value) -> Result<ActOption, String> {
     let name = asked["do"]
         .as_str()
@@ -975,6 +979,12 @@ pub(crate) fn offer(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErro
             return Err(bad(format!("{} is offered twice on one card", option.name)));
         }
         options.push(option);
+    }
+    let twice = |name: &str| options.iter().filter(|o| o.name == name).count() > 1;
+    if let Some(name) = APART.iter().find(|name| twice(name)) {
+        return Err(bad(format!(
+            "one pick closes a card, so {name} takes a card for each piece of work, in a call of its own"
+        )));
     }
     let look = options.iter().any(|o| o.look);
     if options.len() > 1 && options.iter().any(|o| o.keeps.is_some()) {

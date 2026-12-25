@@ -2503,6 +2503,36 @@ fn one_card_names_the_parts_that_wait_and_starts_them_with_one_pick() {
     assert!(s.contains(line), "the pick is seen to count:\n{s}");
 }
 
+/// Two buttons with one word on them, as older records hold them, say what each of them does.
+#[test]
+fn two_buttons_never_read_the_same() {
+    let mut h = opened(80, 50);
+    let talk = Talk::new(&h);
+    let run = talk.begin(talk.say("start both"));
+    let options = [
+        option("/start task/8", "Start it", "Start “Count the pears”"),
+        option("/start task/9", "Start it", "Start “Weigh them”"),
+        option("/stop all", "Stop all", "Stop all work"),
+    ];
+    let card = talk.card(run, &options);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(!s.contains("Start it"), "{s}");
+    assert!(
+        s.contains("Stop all work"),
+        "the others keep their word: {s}"
+    );
+    for button in [" Start “Count the pears” ", " Start “Weigh them” "] {
+        assert_eq!(s.matches(button).count(), 1, "{button}:\n{s}");
+    }
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Choose(card, Some(1))]);
+}
+
 /// Asked for in a talk, the models open as if `/models` had been typed.
 #[test]
 fn models_open_at_once_when_they_are_asked_for() {

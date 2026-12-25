@@ -1,4 +1,5 @@
 //! Work offered anew: once they want it changed, the earlier card starts nothing, whoever tries.
+//! Work offered beside other work: a pick is for its own card.
 
 use super::crews::{status, until};
 use super::*;
@@ -201,4 +202,42 @@ fn other_work_stays_open_where_it_is_and_under_work() {
     b.press(KeyCode::Right);
     b.press(KeyCode::Enter);
     until("it is done too", || status(d, 2) == TaskStatus::Done);
+}
+
+/// "Start both": a card for each, so picking one leaves the other open.
+#[test]
+fn two_starts_are_two_cards_and_a_pick_closes_its_own() {
+    let both = "await thread.propose({ title: 'Write to 정유나', role: 'crew' });
+        await thread.propose({ title: 'Write to 김서연', role: 'crew' });";
+    let starts = "const no: string[] = [];
+        try { await bridge.offer([{ do: 'start', with: 'task/2' }, { do: 'start', with: 'task/3' }]); }
+        catch (e: any) { no.push(e.message); }
+        await bridge.offer({ do: 'start', with: 'task/2' });
+        await bridge.offer({ do: 'start', with: 'task/3' });
+        return no;";
+    let dir = talks(vec![
+        [json!({ "run": [both] }), json!({ "text": "Two." })],
+        [json!({ "text": "Yes." }), json!({ "text": "Indeed." })],
+        [json!({ "run": [starts] }), json!({ "text": "Pick them." })],
+    ]);
+    let d = dir.path();
+    let mut helm = helm(d, None, Mode::Pilot);
+    for line in ["write to both", "nice day", "is it", "start both then"] {
+        helm.submit(line).unwrap();
+        quiet(&helm);
+    }
+    let l = ledger(d);
+    let told = returned(&l);
+    assert!(
+        told.contains("start takes a card for each piece of work"),
+        "{told}"
+    );
+    let cards = l.act_offers(TaskId(1)).unwrap();
+    assert_eq!(cards.len(), 2);
+    helm.choose(cards[0].id, Some(0)).unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 2), TaskStatus::Done);
+    assert_eq!(status(d, 3), TaskStatus::Proposed);
+    let cards = l.act_offers(TaskId(1)).unwrap();
+    assert!(cards[0].choice.is_some() && cards[1].choice.is_none());
 }

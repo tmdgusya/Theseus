@@ -11,9 +11,9 @@ use serde_json::{Value, json};
 use theseus_ai::{AiError, CancellationToken, Message};
 use theseus_host::canon::{Bundle, Canon, Concept, History, Way};
 use theseus_host::ledger::{
-    Attempt, EntryKind, ExecutionId, Grade, Held, Ledger, MessageId, NewRun, NewSpend, NewTask,
-    Orders, Origin, PlankSet, Rule, Run, RunId, RunStatus, Spender, Status, TaskId, TaskStatus,
-    Tokens,
+    Attachment, Attempt, EntryKind, ExecutionId, Grade, Held, Ledger, MessageId, NewRun, NewSpend,
+    NewTask, Orders, Origin, PlankSet, Rule, Run, RunId, RunStatus, Spender, Status, TaskId,
+    TaskStatus, Tokens,
 };
 use theseus_host::{
     Completion, Decision, Engine, HostCall, Launch, Policy, RunCtx, RunOutcome, Yolo, elsewhere,
@@ -59,9 +59,28 @@ would be content to see replayed.
   said, in short everyday sentences, without our words (sovereign, Canon, Vision, Task, crew) or \
   ids.";
 
-/// Before the briefing of a crew that was given pictures.
-const WITH_PICTURES: &str =
-    "The person sent the pictures above with the message that led to this Task.\n";
+/// Most of an earlier message that is told with its pictures, in characters.
+const WORDS_WITH_PICTURES: usize = 200;
+
+/// Before the briefing of a crew that was given pictures: which message they came with. Pictures of
+/// an earlier one may be about something else.
+fn with_pictures(ledger: &Ledger, task: TaskId, shown: &Attachment) -> Result<String, Failure> {
+    if ledger.asked_in(task).map_err(fail)? == Some(shown.message) {
+        return Ok(
+            "The person sent the pictures above with the message that led to this Task.\n".into(),
+        );
+    }
+    let words = ledger.message(shown.message).map_err(fail)?.text;
+    let words = words.unwrap_or_default();
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut said: String = words.chars().take(WORDS_WITH_PICTURES).collect();
+    if said.len() < words.len() {
+        said.push('…');
+    }
+    Ok(format!(
+        "The person sent the pictures above earlier in the talk, not with the message that led to this Task, and said then: {said:?}. They may be about something else.\n"
+    ))
+}
 
 /// `theseus run`: a new Task, worked by a crew run of `role`.
 pub struct Order {
@@ -781,8 +800,8 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             if !begun && let Some(world) = world {
                 ledger.hold_to(run_id, &held_to(world)).map_err(fail)?;
             }
-            if !along.is_empty() {
-                briefing.insert_str(0, WITH_PICTURES);
+            if let Some((shown, _)) = along.first() {
+                briefing.insert_str(0, &with_pictures(&ledger, task.id, shown)?);
             }
             let own = along.iter().map(|(p, _)| p.clone()).collect();
             (ARTICLES.to_owned(), Vec::new(), briefing, own, along)
