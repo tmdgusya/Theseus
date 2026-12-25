@@ -172,20 +172,20 @@ impl Tui {
             };
             self.block(&mut out, span("◇", s.base), ask, s.base, w, s);
             let said = o.before.iter().chain([&o.words]);
-            let rows = said.map(|words| fit(&format!("Start with “{words}”"), w.saturating_sub(4)));
-            return self.with_choices(out, rows.collect(), o.pick, s);
+            let rows = said.map(|words| format!("Start with “{words}”"));
+            return with_choices(out, rows.collect(), o.pick, w, s);
         }
         if let Some(o) = &self.opener {
             if let Some(before) = &o.before {
                 let text = format!("before it: {before}");
-                out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
+                self.block(&mut out, span("│", s.dim), &text, s.dim, w, s);
             }
             self.block(&mut out, span("●", s.base), &o.words, s.bold, w, s);
             out.push(Said::new(span("│", s.dim), ""));
             let ask = "Is this your first goal?";
             out.push(Said::new(span("│", s.dim), span(ask, s.bold)));
             let choices = choices.into_iter().map(str::to_owned).collect();
-            return self.with_choices(out, choices, o.pick, s);
+            return with_choices(out, choices, o.pick, w, s);
         }
         let Some(f) = self.first_goal_open() else {
             return Vec::new();
@@ -220,7 +220,7 @@ impl Tui {
                 });
                 let last = choices.into_iter().skip(CARD.len()).map(str::to_owned);
                 let rows = lines.into_iter().chain(last).collect();
-                return self.with_choices(out, rows, f.pick, s);
+                return with_choices(out, rows, f.pick, w, s);
             }
             (Stage::Card, _) => {
                 let red = s.red.add_modifier(Modifier::BOLD);
@@ -248,7 +248,7 @@ impl Tui {
         };
         let pick = f.pick.and_then(|i| i.checked_sub(drawn));
         let rest = choices.into_iter().skip(drawn).map(str::to_owned);
-        self.with_choices(out, rest.collect(), pick, s)
+        with_choices(out, rest.collect(), pick, w, s)
     }
 
     /// The lines of the open card, each under the question it answers: nothing here can tell
@@ -281,28 +281,31 @@ impl Tui {
         }
         out
     }
+}
 
-    /// `out` with what can be picked under it, one to a line.
-    fn with_choices(
-        &self,
-        mut out: Vec<Said>,
-        choices: Vec<String>,
-        pick: Option<usize>,
-        s: Sty,
-    ) -> Vec<Said> {
-        for (i, choice) in choices.into_iter().enumerate() {
-            let picked = pick == Some(i);
-            let line = Line::from(vec![
-                span(if picked { "› " } else { "  " }, s.red),
-                span(format!(" {choice} "), if picked { s.sel } else { s.base }),
-            ]);
+/// `out` with what can be picked under it, each on rows of its own: it is read whole.
+fn with_choices(
+    mut out: Vec<Said>,
+    choices: Vec<String>,
+    pick: Option<usize>,
+    w: usize,
+    s: Sty,
+) -> Vec<Said> {
+    for (i, choice) in choices.into_iter().enumerate() {
+        let picked = pick == Some(i);
+        for (k, part) in wrap(&choice, w.saturating_sub(4)).into_iter().enumerate() {
+            let mark = if picked && k == 0 { "› " } else { "  " };
+            let line = vec![
+                span(mark, s.red),
+                span(format!(" {part} "), if picked { s.sel } else { s.base }),
+            ];
             let mut said = Said::new(span("│", s.dim), line);
             said.picked = picked;
             out.push(said);
         }
-        out.push(Said::new(span("│", s.dim), ""));
-        out
     }
+    out.push(Said::new(span("│", s.dim), ""));
+    out
 }
 
 /// The lines of the card that was agreed to. Who it is for shows only when it was said.

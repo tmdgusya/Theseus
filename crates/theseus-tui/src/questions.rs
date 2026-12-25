@@ -397,6 +397,7 @@ impl Tui {
     /// `words` wait on a card for the sovereign's pick.
     pub(crate) fn put_on_card(&mut self, petition: PetitionId, words: &str, meant: bool) {
         self.type_on();
+        self.chat.read.changes(Choice::Send.card());
         // on the page of the work that asks, the card stands there
         let asks = self.snap.work_of(petition).map(|t| t.id);
         let to = self.work_open().filter(|t| Some(*t) == asks);

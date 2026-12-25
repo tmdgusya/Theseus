@@ -398,6 +398,10 @@ impl Harness {
     }
 
     fn press(&mut self, code: KeyCode) {
+        if code == KeyCode::Enter {
+            // it is for what is on the screen
+            self.draw();
+        }
         assert!(self.tui.key(KeyEvent::new(code, KeyModifiers::NONE)));
     }
 
@@ -2825,6 +2829,100 @@ fn a_card_shows_what_was_agreed_and_whose_words_they_are() {
     h.say(&format!("/why {task}"));
     let s = h.screen();
     assert!(s.contains(&format!("“use the median.” · {message}")), "{s}");
+}
+
+/// Enter takes the words of a card only once they were on the screen: until then it goes on to
+/// those that were not. Words that need more than a row are not cut on what takes them.
+#[test]
+fn a_pick_takes_no_words_that_were_never_on_the_screen() {
+    let words = |n: usize| -> Vec<String> { (0..n).map(|i| format!("word{i:04}")).collect() };
+    for (w, rows) in [(100, 24), (80, 24)] {
+        for n in [12, 60, 2000] {
+            let long = words(n);
+            let presses = |h: &mut Harness, arrow: KeyCode, arrows: usize, of: &str| {
+                let mut seen = h.screen();
+                h.sent();
+                for _ in 0..arrows {
+                    h.press(arrow);
+                    seen += &h.screen();
+                }
+                let mut sent = Vec::new();
+                for _ in 0..500 {
+                    h.press(KeyCode::Enter);
+                    sent = h.sent();
+                    if !sent.is_empty() {
+                        break;
+                    }
+                    seen += &h.screen();
+                }
+                for word in &long {
+                    assert!(
+                        seen.contains(word),
+                        "{of}, {w}x{rows}, {n}: {word} not drawn"
+                    );
+                }
+                sent
+            };
+
+            // work with a long brief
+            let mut h = at_ease(w, rows);
+            let talk = Talk::new(&h);
+            let run = talk.answer(talk.say("do it"), "I offer it.");
+            let exec = talk.script(run, "c1");
+            let added = long.chunks(n.div_ceil(12)).map(|c| c.join(" ")).collect();
+            let orders = Orders {
+                brief: Brief {
+                    said: Vec::new(),
+                    added,
+                },
+                ..Orders::default()
+            };
+            let new = talk.work("Sort it", talk.id, Some((exec, 1)));
+            let task = talk.l.create_task_with(&new, &orders).unwrap();
+            talk.end(run, serde_json::json!({ "reason": "stop" }));
+            h.tui.refresh();
+            let sent = presses(&mut h, KeyCode::Right, 1, "a brief");
+            assert_eq!(sent, [Sent::Decide(task, true)]);
+
+            // an offer to hold a rule from now on: by itself, beside another with the same name on
+            // its button, and with the words under its button, behind an empty line
+            let says = format!("Hold all work to: {}", long.join(" "));
+            let always = option("/always x", "Always", &says);
+            let other = option("/always y", "Always", "Hold it to y");
+            let noted = ActOption {
+                note: format!("It ends.\n\n{}", long.join(" ")),
+                ..option("/never", "Never", "Hold it to nothing")
+            };
+            for (options, at) in [
+                (vec![always.clone()], 0),
+                (vec![other.clone(), always], 1),
+                (vec![other, noted], 1),
+            ] {
+                let mut h = at_ease(w, rows);
+                let talk = Talk::new(&h);
+                let run = talk.answer(talk.say("always so"), "As a rule?");
+                let card = talk.card(run, &options);
+                talk.end(run, serde_json::json!({ "reason": "stop" }));
+                h.tui.refresh();
+                let sent = presses(&mut h, KeyCode::Right, at + 1, "a rule on offer");
+                assert_eq!(sent, [Sent::Choose(card, Some(at))]);
+            }
+
+            // a first goal, asked about and then offered again under an answer
+            for offered in [false, true] {
+                let mut h = blank(w, rows);
+                h.tui.paste(&long.join(" "));
+                h.press(KeyCode::Enter);
+                if offered {
+                    h.say("what can you do?");
+                    let s = h.screen();
+                    assert!(n > 60 || s.contains("Or just type on."), "{s}");
+                }
+                let sent = presses(&mut h, KeyCode::Down, 1, "a goal");
+                assert_eq!(h.first().goal.split_whitespace().count(), n, "{sent:?}");
+            }
+        }
+    }
 }
 
 /// A plan offered in the talk, for a crew that only plans.

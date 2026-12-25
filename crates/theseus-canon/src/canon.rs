@@ -796,7 +796,7 @@ impl Canon {
         let Some(status @ (Status::Draft | Status::Stable)) = concept.status else {
             return Err(Error::NoStatus(id.clone()));
         };
-        if !git(self.root(), &["status", "--porcelain", "--", id.as_str()])?.is_empty() {
+        if !self.is_clean(id)? {
             return Err(Error::Uncommitted(id.clone()));
         }
         let Provenance {
@@ -991,12 +991,46 @@ impl Canon {
     /// Refuses if git does not have `id` as it is on disk: a commit of ours would sweep up what
     /// someone else was still writing.
     pub fn require_clean(&self, id: &ConceptId) -> Result<(), Error> {
-        let status = git(self.root(), &["status", "--porcelain", "--", id.as_str()])?;
-        if status.is_empty() {
-            Ok(())
-        } else {
-            Err(Error::Dirty(id.clone()))
+        match self.is_clean(id)? {
+            true => Ok(()),
+            false => Err(Error::Dirty(id.clone())),
         }
+    }
+
+    fn is_clean(&self, id: &ConceptId) -> Result<bool, Error> {
+        Ok(self.status(id, &[])?.is_empty() && self.as_committed(id)?)
+    }
+
+    /// What git says about `id`, whatever the repository is set to leave unsaid.
+    fn status(&self, id: &ConceptId, more: &[&str]) -> Result<String, Error> {
+        let args = ["status", "--porcelain", "--untracked-files=all"];
+        git(
+            self.root(),
+            &[&args[..], more, &["--", id.as_str()]].concat(),
+        )
+    }
+
+    /// The file of `id` says what the last commit has. `git status` cannot be asked that: it says
+    /// nothing of a file that git was told to take for unchanged.
+    fn as_committed(&self, id: &ConceptId) -> Result<bool, Error> {
+        let path = id.as_str();
+        let had = format!("HEAD:./{path}");
+        let had = git(self.root(), &["rev-parse", "--verify", "--quiet", &had]).ok();
+        let had = had.as_deref().map(str::trim);
+        match fs::symlink_metadata(self.root().join(path)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(had.is_none()),
+            // git keeps where it leads, not what is there
+            Ok(there) if there.is_symlink() => return Ok(had.is_some()),
+            _ => {}
+        }
+        // as git would take it in, or byte for byte where that is what it has
+        for how in [&["hash-object"][..], &["hash-object", "--no-filters"]] {
+            let is = git(self.root(), &[how, &["--", path]].concat())?;
+            if had == Some(is.trim()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Canon.tla `KeepFound`: commits `id` by itself, as it stands on disk, if git does not have it
@@ -1006,9 +1040,14 @@ impl Canon {
     pub fn keep_found(&mut self, id: &ConceptId) -> Result<Option<String>, Error> {
         let path = id.as_str();
         let root = self.root().to_path_buf();
-        let status = git(&root, &["status", "--porcelain", "--ignored", "--", path])?;
-        if status.is_empty() {
+        if self.status(id, &["--ignored"])?.is_empty() && self.as_committed(id)? {
             return Ok(None);
+        }
+        if !git(&root, &["ls-files", "--", path])?.is_empty() {
+            // git would go on taking it for unchanged, and leave it out of the commit
+            for no in ["--no-assume-unchanged", "--no-skip-worktree"] {
+                git(&root, &["update-index", no, "--", path])?;
+            }
         }
         self.require_unstaged(id)?;
         let there = fs::symlink_metadata(root.join(path));
@@ -1032,7 +1071,7 @@ impl Canon {
     /// Refuses if text of `id` is in git's index alone: neither a commit nor the file has it, so
     /// writing the page would lose it.
     fn require_unstaged(&self, id: &ConceptId) -> Result<(), Error> {
-        let status = git(self.root(), &["status", "--porcelain", "--", id.as_str()])?;
+        let status = self.status(id, &[])?;
         let apart = |l: &str| {
             let mut stands = l.chars();
             let (index, file) = (stands.next(), stands.next());

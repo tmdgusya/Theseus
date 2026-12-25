@@ -974,7 +974,8 @@ fn the_card_shows_what_else_the_page_says_and_what_becomes_of_it() {
     b.until("Somebody changed the page");
     let screen = b.until("This project has a rule that you did not pick here");
     for part in [
-        "Under it, the page also says:",
+        "Besides the rule, always/rule-1.md says:",
+        "Besides the rule, always/rule-9.md says:",
         "My reader is Korean.",
         "If you hold work to it, all of that stays on the page.",
         "May was enough.",

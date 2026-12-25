@@ -1,6 +1,6 @@
 //! The cards about pages that say a rule nobody picked, or not in these words.
 
-use theseus_canon::{Concept, Way};
+use theseus_canon::{Concept, ConceptId, Way};
 use theseus_genesis::{HeldRule, Stands};
 
 use super::chat::{Said, bare};
@@ -14,10 +14,39 @@ fn says(way: &Way) -> String {
     }
 }
 
-/// What else a page says: they approve that too when they take its words.
-fn under(besides: &str) -> Option<String> {
-    let besides = theseus_ledger::revealed(besides);
-    (!besides.is_empty()).then(|| format!("Under it, the page also says:\n{besides}"))
+/// Rows of what else a page says; the rest is on the page.
+const BESIDES: usize = 3;
+
+/// What else a page says, as much as there is room for: the words of the rule are what a card is
+/// about.
+fn besides(page: &ConceptId, says: &str, w: usize) -> Vec<String> {
+    let says = theseus_ledger::revealed(says);
+    if says.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![format!("Besides the rule, {page} says:")];
+    let mut room = BESIDES;
+    let lines: Vec<&str> = says.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let mut rows = wrap(line, w);
+        if rows.len() <= room {
+            room -= rows.len();
+            out.extend(rows);
+            continue;
+        }
+        let cut = rows.len() > BESIDES;
+        if cut {
+            rows.truncate(room);
+            out.extend(rows);
+        }
+        out.push(match lines.len() - i {
+            _ if cut => format!("… and more in {page}"),
+            1 => format!("… and 1 more line in {page}"),
+            n => format!("… and {n} more lines in {page}"),
+        });
+        break;
+    }
+    out
 }
 
 /// What becomes of all that the page says now.
@@ -55,12 +84,12 @@ impl Tui {
                 1 => "This project has a rule that you did not pick here".to_owned(),
                 n => format!("This project has {n} rules that you did not pick here"),
             };
+            // the rules stand last, right above what can be done about them
             let mut known = Vec::new();
             for l in loose {
-                known.push(format!("• {} ({})", says(&l.way), l.id));
-                known.extend(under(&l.besides));
+                known.extend(besides(&l.id, &l.besides, w));
             }
-            if loose.iter().any(|l| !l.besides.is_empty()) {
+            if !known.is_empty() {
                 known.push("If you hold work to it, all of that stays on the page.".into());
             }
             known.push(
@@ -68,6 +97,11 @@ impl Tui {
                     .into(),
             );
             known.push(self.commits());
+            known.extend(
+                loose
+                    .iter()
+                    .map(|l| format!("• {} ({})", says(&l.way), l.id)),
+            );
             let choices = choices_about(loose).map(|(c, word)| (c, word.to_owned()));
             self.card(out, span("⚑", s.red), &head, &known, &choices, w, s);
             out.push(bare(s));
@@ -107,16 +141,17 @@ impl Tui {
             Stands::Gone => "The page of a rule you keep is gone",
             _ => "Somebody changed the page of a rule you keep",
         };
-        let mut known = vec![format!("You picked: {}", says(&rule.way))];
+        let mut known = besides(&rule.id, &rule.besides, w);
+        known.extend(rest(rule));
+        known.push("Work is still held to what you picked.".into());
+        known.push(self.commits());
+        // the words of both stand last, right above the picks between them
+        known.push(format!("You picked: {}", says(&rule.way)));
         known.extend(match &rule.page {
             Stands::Otherwise(Some(way)) => Some(format!("The page says: {}", says(way))),
             Stands::Otherwise(None) => Some(format!("What it says now is in {}", rule.id)),
             _ => None,
         });
-        known.extend(under(&rule.besides));
-        known.extend(rest(rule));
-        known.push("Work is still held to what you picked.".into());
-        known.push(self.commits());
         let choices = choices_of(rule);
         let choices: Vec<_> = (choices.into_iter())
             .map(|(c, word)| (c, word.to_owned()))

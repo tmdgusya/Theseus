@@ -17,8 +17,8 @@ use crate::connect::Typed;
 use crate::genesis::{CONNECT, plain};
 use crate::talk::What;
 
-const YES: &str = "Yes, start with this";
-const EARLIER: &str = "No, what I said before it";
+pub(crate) const YES: &str = "Yes, start with this";
+pub(crate) const EARLIER: &str = "No, what I said before it";
 const TALK: &str = "No, just talking";
 
 /// What Theseus is for, said to whoever was not stating a goal while no model can answer them.

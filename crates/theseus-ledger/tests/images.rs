@@ -206,7 +206,7 @@ fn no_answer_waits_for_all_the_others_to_be_read() {
     let talk = l.open_conversation(CONVERSATION, "world.md").unwrap();
     let m = l.say_with(talk, "look", None, &[picture(1, b"one")], None, &[]);
     let a = l.attachments(m.unwrap()).unwrap()[0].id;
-    let mut answers = |more: usize| {
+    let answers = |more: usize| {
         let mut last = None;
         for _ in 0..more {
             let next = l.waiting_message(talk).unwrap().map(|m| m.id);

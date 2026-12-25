@@ -190,6 +190,12 @@ impl Tui {
 
     /// A key that was pressed at `at`. `false`: the operator quit.
     pub(crate) fn key_at(&mut self, k: KeyEvent, at: Instant) -> bool {
+        // nor is a key that is held down an answer to words it only just brought up
+        let new = self.chat.went_on.is_some_and(|went| at < went + REACTS);
+        if k.code == KeyCode::Enter && new && !self.typing() {
+            return true;
+        }
+        self.chat.went_on = None;
         let known = |t: &Turned| t.shown.is_some_and(|shown| at >= shown + REACTS);
         if self.turned.as_ref().is_some_and(known) {
             self.turned = None;
