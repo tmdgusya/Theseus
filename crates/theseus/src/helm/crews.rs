@@ -356,8 +356,8 @@ impl Helm {
 
     /// Goes on with the work a process left in the middle that `mine` holds for, in every mode, and
     /// says which; what was stopped there is seen to its end and does not go on. Work that somebody
-    /// is at, here or in another window, stays with them.
-    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool) -> Result<(), String> {
+    /// is at, here or in another window, stays with them. `then`: when it was cut off.
+    pub(super) fn go_on(&self, mine: impl Fn(TaskId) -> bool, then: &str) -> Result<(), String> {
         let ctx = &self.ctx;
         block_on(theseus_crew::clear_up(&ctx.setup))?.map_err(text)?;
         let ledger = ctx.ledger()?;
@@ -377,7 +377,7 @@ impl Helm {
                 _ => ("were", "They go on from where they stopped."),
             };
             ctx.tell(Ok(format!(
-                "{} {was} cut off when Theseus last closed. {goes}",
+                "{} {was} cut off {then}. {goes}",
                 names(&ledger, &on)
             )));
         }
@@ -410,7 +410,7 @@ impl Helm {
             return;
         }
         let waits: Vec<TaskId> = lock(&self.ctx.refused).keys().copied().collect();
-        if let Err(e) = self.go_on(|task| waits.contains(&task)) {
+        if let Err(e) = self.go_on(|task| waits.contains(&task), "when Theseus last closed") {
             self.ctx.tell(Err(e));
         }
     }

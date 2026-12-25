@@ -98,6 +98,7 @@ The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks
 - **To send a picture**, drop its file on the terminal, paste it with `Ctrl+V`, or type its path. Position, camera and other metadata are removed before it is sent. If the model takes no pictures, Theseus says so first and offers another connected model that does. A picture goes along with your next 3 messages too, and Theseus says when that begins and ends.
 - **Longer messages.** `Alt+Enter` starts a new line. Pasted text keeps its lines and is never sent by itself.
 - **A World file that cannot be read** is named at the top and left out; Theseus opens without it.
+- **If the project's folder or Theseus's records go away while it is open**, or cannot be written (read-only, a full disk, another program that holds them), Theseus says what happened, what is safe and what to do. What you type stays in the box, and the message you sent goes out by itself once that is mended; commands wait for `Enter`. Without git, or while a left-over `index.lock` blocks it, the talk goes on, and changes to the World that you agreed to go in as soon as git is free.
 - **Colours.** `Ctrl+T` goes through the five palettes; `--palette` opens in one: `aegean` (the usual one), `labyrinth`, `minotaur`, `ariadne` (light) or `athena`.
 
 ## Dreaming

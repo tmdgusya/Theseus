@@ -37,6 +37,7 @@ mod fonts;
 mod genesis;
 mod git;
 mod globe;
+mod ground;
 mod keys;
 mod mode;
 mod model;
@@ -80,6 +81,7 @@ pub use attach::{Eyes, WithPictures};
 pub use connect::{Heard, Job, Question};
 pub use entry::is_command;
 pub use fonts::Fonts;
+pub use ground::Trouble;
 pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 pub use svg::child as draw_svg;
 pub use ui::md::flat;
@@ -235,6 +237,12 @@ pub trait Bridge {
     /// then asks once more.
     fn at_sea(&self) -> usize {
         0
+    }
+    /// What has given way under the project since it was opened: its folder, its records, the disk,
+    /// git. Asked at every poll, so it only looks; `doubt`: something was refused, and it may be for
+    /// that. `None`: it stands. What waited for it goes on by itself then.
+    fn ground(&mut self, _doubt: bool) -> Option<Trouble> {
+        None
     }
     /// What there is to say about fonts under the box of the opening screen. Asked at every poll,
     /// so it must not go looking. `None`: nothing, as when every character has one.

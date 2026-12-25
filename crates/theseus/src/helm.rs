@@ -58,6 +58,7 @@ use crate::connect::{Connector, Trouble};
 mod acts;
 
 use crate::autonomy::{Standing, yolo_begins};
+use crate::ground::Ground;
 use crate::keep::{self, Kept, Ship};
 use crate::proposals::{self, Scribe};
 use crate::{Shared, lock, words};
@@ -219,6 +220,8 @@ pub struct Helm {
     /// `/models`: how they stand, signing in, storing keys.
     desk: Desk,
     connector: Arc<Connector>,
+    /// `None` only while it is looked at.
+    ground: Option<Ground>,
     /// Whether the terminal has fonts for what the bridge shows. `None`: nobody asked.
     fonts: Option<fonts::Fonts>,
 }
@@ -232,6 +235,10 @@ struct Context {
     orders: Orders,
     /// How background work ended, oldest first, until the Console hears it.
     news: Arc<Mutex<Vec<Reply>>>,
+    /// Some of it failed, and the ground has not been looked at since.
+    hurt: Arc<AtomicBool>,
+    /// Held while the first goal is put down and worked on.
+    founding: Arc<Mutex<()>>,
     voice: Arc<Mutex<Voice>>,
     flight: Arc<Mutex<Flight>>,
     aboard: Arc<AtomicUsize>,
@@ -460,12 +467,15 @@ impl Helm {
                 orders.model.clone(),
             ),
             connector,
+            ground: Some(Ground::under(&setup.db, world)),
             ctx: Context {
                 setup,
                 world: world.to_path_buf(),
                 sink,
                 orders,
                 news: Arc::new(Mutex::new(notice.into_iter().collect())),
+                hurt: Arc::default(),
+                founding: Arc::default(),
                 voice: Arc::default(),
                 flight: Arc::new(Mutex::new(Flight::Ashore)),
                 aboard: Arc::default(),
@@ -799,21 +809,34 @@ impl Helm {
     /// Takes up what an earlier process left: an agreement on the first goal, messages without an
     /// answer, work the sovereign started that no crew took up, and work that was cut off.
     pub fn take_up(self) -> Helm {
-        if !self.ctx.setup.db.exists() {
-            return self;
+        if self.ctx.setup.db.exists() {
+            self.go_on_with_all("when Theseus last closed");
+            self.ctx.yolo_begins();
         }
+        self
+    }
+
+    /// Goes on with whatever is in the middle, cut off `then`.
+    fn go_on_with_all(&self, then: &str) {
         self.finish_proposals();
         let first = self.ctx.first_goal_waits().unwrap_or(false);
-        if first {
+        if first && self.ctx.founding.try_lock().is_ok() {
             self.ctx.go(Voyage::FirstGoal);
         }
         // the first goal's Task is started too, and its own voyage sails it
         let goal = |task: TaskId| first && self.ctx.is_first_goal(task);
-        if let Err(e) = self.go_on(|task| !goal(task)) {
+        if let Err(e) = self.go_on(|task| !goal(task), then) {
             self.ctx.tell(Err(e));
         }
-        self.ctx.yolo_begins();
-        self
+    }
+
+    /// Whether something the sovereign agreed to is not in the World yet.
+    fn waits_for_git(&self) -> bool {
+        let unfinished = |l: Ledger| Ok(l.proposals()?.iter().any(|p| p.unfinished()));
+        let unfinished = Ledger::open_existing(&self.ctx.setup.db)
+            .and_then(|l| l.map_or(Ok(false), unfinished))
+            .unwrap_or(false);
+        unfinished || self.ctx.first_goal_waits().unwrap_or(false)
     }
 
     fn order(&self, goal: &str) -> Order {
@@ -1036,6 +1059,9 @@ impl Context {
     }
 
     fn tell(&self, said: Reply) {
+        if said.is_err() {
+            self.hurt.store(true, Ordering::SeqCst);
+        }
         lock(&self.news).push(said);
     }
 }
@@ -1092,7 +1118,10 @@ impl Voyage {
                     )),
                 }
             }
-            Voyage::FirstGoal => ctx.first_goal(),
+            Voyage::FirstGoal => {
+                let _founding = lock(&ctx.founding);
+                ctx.first_goal()
+            }
             Voyage::Dispatch(sender) => {
                 let errand = match &*lock(&ctx.flight) {
                     Flight::Out(errand) => errand.clone(),
@@ -1160,6 +1189,21 @@ fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
 }
 
 impl Bridge for Helm {
+    fn ground(&mut self, doubt: bool) -> Option<theseus_tui::Trouble> {
+        let doubt = self.ctx.hurt.swap(false, Ordering::SeqCst) || doubt;
+        let mut ground = self.ground.take()?;
+        let seen = ground.look(doubt, || self.waits_for_git());
+        let trouble = ground.trouble().cloned();
+        self.ground = Some(ground);
+        for said in seen.news {
+            self.ctx.tell(Ok(said));
+        }
+        if seen.back && self.ctx.setup.db.exists() {
+            self.go_on_with_all("a moment ago");
+        }
+        trouble
+    }
+
     fn submit(&mut self, line: &str) -> Reply {
         let said = Said::parse(line);
         if said != Said::Dream(Some(DreamOrder::Now)) {
@@ -1466,8 +1510,19 @@ impl Bridge for Helm {
 
     fn news(&mut self) -> Vec<Reply> {
         let mut heard = std::mem::take(&mut *lock(&self.ctx.news));
+        // the ledger has no word to take: why is said by itself, with what to do about it
+        let of_it = |r: &Reply| r.as_ref().is_err_and(|e| e.starts_with("ledger: "));
+        if heard.iter().any(of_it)
+            && self
+                .ground(true)
+                .is_some_and(|t| theseus_tui::Trouble::keeps_nothing(&t))
+        {
+            heard.retain(|r| !of_it(r));
+        }
         // Not while a crew is out that no harbor has counted: planks are swapped only ashore.
+        let stands = |h: &Helm| h.ground.as_ref().is_none_or(|g| g.trouble().is_none());
         if self.unkept.is_some()
+            && stands(self)
             && self.at_sea() == 0
             && self.ctx.setup.db.exists()
             && !self.is_blank()
@@ -1475,7 +1530,16 @@ impl Bridge for Helm {
         {
             match Keeping::take(&ship, &mut self.ctx.setup) {
                 Ok(keeping) => self.keeper = Some((ship, keeping)),
-                Err(e) => heard.push(Err(format!("I cannot dream while you are away: {e}"))),
+                Err(e) => {
+                    // what gave way is said by itself, and this is tried again when it is back
+                    self.ground(true);
+                    match stands(self) {
+                        true => {
+                            heard.push(Err(format!("I cannot dream while you are away: {e}")));
+                        }
+                        false => self.unkept = Some(ship),
+                    }
+                }
             }
         }
         if let Some((_, Keeping::Here(kept))) = &self.keeper {
@@ -1581,6 +1645,7 @@ impl Bridge for Helm {
 mod tests {
     mod crews;
     mod fonts;
+    mod ground;
     mod parts;
     mod pictures;
     mod port;

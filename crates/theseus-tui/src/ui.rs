@@ -531,6 +531,10 @@ impl Tui {
     /// What is wrong with the records, if anything is.
     fn trouble(&self, s: Sty) -> Option<Line<'static>> {
         let mut out = Vec::new();
+        // the talk says it at length
+        if let Some(t) = self.ground.now.as_ref().filter(|_| self.view != View::Chat) {
+            out.push(span(format!("✗ {}   ", t.brief()), s.red));
+        }
         match &self.reader.health {
             Health::Ok => {}
             // nothing was started yet: the views say so themselves
@@ -664,7 +668,12 @@ impl Tui {
                 "Read this project and write down what matters",
             ),
         };
+        let hidden = { self.ground.now.as_ref() }.filter(|t| t.hides_the_past());
         let what = match &self.git.error {
+            _ if view == View::Log && hidden.is_some() => {
+                let why = hidden.map_or("", |t| t.brief());
+                format!("What happened cannot be read now: {why}.")
+            }
             Some(e) if view == View::Log => {
                 format!("What changed in the World cannot be read: {e}")
             }
