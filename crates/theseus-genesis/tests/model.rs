@@ -8,11 +8,12 @@ use theseus_genesis::{
 };
 
 const MAX_CARDS: u32 = 3;
-const MAX_CRASHES: u32 = 2;
+const MAX_CRASHES: u32 = 1;
+const MAX_SWITCHES: u32 = 2;
 /// What `tlc2.TLC -dump dot,actionlabels` reports for Genesis.cfg: distinct states, and distinct
 /// edges by action name.
-const TLC_STATES: usize = 3509;
-const TLC_EDGES: usize = 6348;
+const TLC_STATES: usize = 40808;
+const TLC_EDGES: usize = 72112;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Page {
@@ -21,11 +22,13 @@ struct Page {
     vouched: bool,
 }
 
-/// The spec's `canon` and `tasks`.
+/// The spec's `canons`, `branch`, `tasks` and `home`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Sea {
-    canon: [Page; 3],
+    canons: [[Page; 3]; 2],
+    branch: usize,
     tasks: i64,
+    home: Option<usize>,
 }
 
 fn at(p: Plank) -> usize {
@@ -33,14 +36,20 @@ fn at(p: Plank) -> usize {
 }
 
 impl Sea {
+    fn canon(&self) -> &[Page; 3] {
+        &self.canons[self.branch]
+    }
+    fn page(&mut self, p: Plank) -> &mut Page {
+        &mut self.canons[self.branch][at(p)]
+    }
     fn edited(&self) -> bool {
-        self.canon[1].by == "hand"
+        self.canon()[1].by == "hand"
     }
 }
 
 impl World for Sea {
     fn find(&self, _: &Genesis, p: Plank) -> Result<Found> {
-        Ok(match self.canon[at(p)] {
+        Ok(match self.canon()[at(p)] {
             Page { by: "none", .. } => Found::Blank,
             Page { by: "hand", .. } => Found::Hand,
             Page { vouched: true, .. } => Found::Vouched,
@@ -48,8 +57,8 @@ impl World for Sea {
         })
     }
     fn write(&mut self, g: &Genesis, p: Plank) -> Result<()> {
-        assert_eq!(self.canon[at(p)].by, "none", "written over");
-        self.canon[at(p)] = Page {
+        assert_eq!(self.canon()[at(p)].by, "none", "written over");
+        *self.page(p) = Page {
             by: "genesis",
             card: g.card,
             vouched: false,
@@ -57,7 +66,7 @@ impl World for Sea {
         Ok(())
     }
     fn vouch(&mut self, p: Plank) -> Result<()> {
-        self.canon[at(p)].vouched = true;
+        self.page(p).vouched = true;
         Ok(())
     }
     fn task(&self) -> Result<Option<i64>> {
@@ -65,6 +74,7 @@ impl World for Sea {
     }
     fn create_task(&mut self, _: &Genesis) -> Result<i64> {
         self.tasks += 1;
+        self.home = Some(self.branch);
         Ok(self.tasks)
     }
 }
@@ -76,6 +86,7 @@ struct State {
     shown: u32,
     writer: bool,
     crashes: u32,
+    switches: u32,
 }
 
 /// Every action of the spec, taken by the code that implements it.
@@ -94,7 +105,7 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
             ));
         }
     };
-    if !s.sea.edited() {
+    if s.sea.canons.iter().all(|c| c[1].by == "none") {
         event(
             "Begin",
             Event::Begun {
@@ -137,7 +148,7 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
     let over = s.g.as_ref().is_some_and(Genesis::is_over);
     if !over && !s.sea.edited() {
         let mut n = s.clone();
-        n.sea.canon[1] = Page {
+        *n.sea.page(Plank::World) = Page {
             by: "hand",
             card: 0,
             vouched: false,
@@ -154,6 +165,12 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
                 ..s.clone()
             },
         ));
+    }
+    if s.switches < MAX_SWITCHES {
+        let mut n = s.clone();
+        n.sea.branch = 1 - s.sea.branch;
+        n.switches += 1;
+        out.push(("Switch", n));
     }
     if stage == Some(Stage::Agreed) && !s.writer {
         out.push((
@@ -204,29 +221,27 @@ fn check(s: &State) {
     let agreed = g.agreed.as_ref().map_or(0, |(card, _)| *card);
     let ours = |p: &Page| p.by == "genesis";
     assert!(
-        agreed > 0 || !(s.sea.canon.iter().any(ours) || s.sea.tasks > 0),
-        "NothingBeforeAgreement {s:?}"
-    );
-    assert!(
-        s.sea
-            .canon
-            .iter()
-            .filter(|p| ours(p))
-            .all(|p| p.card == agreed),
-        "WrittenIsWhatWasAgreed {s:?}"
-    );
-    assert!(
         agreed == 0 || agreed == g.card,
         "WrittenIsWhatWasAgreed {s:?}"
     );
     assert!(
-        !s.sea.canon[1].vouched || matches!(g.why, Answer::Given(_)),
-        "SkippedIsNotSettled {s:?}"
+        agreed > 0 || s.sea.tasks == 0,
+        "NothingBeforeAgreement {s:?}"
     );
-    assert!(
-        !ours(&s.sea.canon[0]) || matches!(g.rule, Answer::Given(_)),
-        "SkippedIsNotSettled {s:?}"
-    );
+    for canon in &s.sea.canons {
+        for p in canon.iter().filter(|p| ours(p)) {
+            assert!(agreed > 0, "NothingBeforeAgreement {s:?}");
+            assert_eq!(p.card, agreed, "WrittenIsWhatWasAgreed {s:?}");
+        }
+        assert!(
+            !canon[1].vouched || matches!(g.why, Answer::Given(_)),
+            "SkippedIsNotSettled {s:?}"
+        );
+        assert!(
+            !ours(&canon[0]) || matches!(g.rule, Answer::Given(_)),
+            "SkippedIsNotSettled {s:?}"
+        );
+    }
     assert!(s.sea.tasks <= 1, "OneFirstTask {s:?}");
 }
 
@@ -240,12 +255,15 @@ fn the_code_reaches_exactly_what_the_spec_does() {
     let init = State {
         g: None,
         sea: Sea {
-            canon: [blank; 3],
+            canons: [[blank; 3]; 2],
+            branch: 0,
             tasks: 0,
+            home: None,
         },
         shown: 0,
         writer: false,
         crashes: 0,
+        switches: 0,
     };
     let mut seen = HashSet::from([init.clone()]);
     let mut edges = HashSet::new();
@@ -255,10 +273,9 @@ fn the_code_reaches_exactly_what_the_spec_does() {
         for (name, n) in steps(&s) {
             // AgreedWasShown and HandIsKept, on the step
             assert!(name != "Agree" || s.shown == n.g.as_ref().unwrap().card);
-            assert!(
-                !s.sea.edited() || n.sea.canon == s.sea.canon,
-                "HandIsKept {s:?}"
-            );
+            for (was, is) in s.sea.canons.iter().zip(&n.sea.canons) {
+                assert!(was[1].by != "hand" || was == is, "HandIsKept {s:?}");
+            }
             edges.insert((s.clone(), name, n.clone()));
             if seen.insert(n.clone()) {
                 queue.push_back(n);

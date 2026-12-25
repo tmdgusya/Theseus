@@ -13,7 +13,7 @@ mod ship;
 mod store;
 
 pub use machine::{Answer, Event, Found, Genesis, Line, Plank, Refusal, Stage, Step, World, next};
-pub use ship::{FIRST_GOAL, Pen, STARTER, Ship};
+pub use ship::{FIRST_GOAL, Pen, STARTER, Ship, identify};
 pub use store::Store;
 
 #[derive(Debug, thiserror::Error)]

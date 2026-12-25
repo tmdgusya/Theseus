@@ -172,8 +172,11 @@ impl FirstGoal {
 impl Tui {
     /// Nobody has written this World yet: what is said first becomes the first goal.
     pub(crate) fn is_blank(&self) -> bool {
-        let world = self.bundle.read("world.md");
-        world.is_some_and(|c| c.text() == STARTER)
+        let written = |c: &theseus_canon::Concept| c.is_type("World") || c.is_vision();
+        match self.bundle.read("world.md") {
+            Some(c) => c.text() == STARTER,
+            None => !self.bundle.concepts().any(written),
+        }
     }
 
     /// Takes in where the first goal stands now.

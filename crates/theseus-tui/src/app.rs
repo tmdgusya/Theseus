@@ -240,11 +240,16 @@ pub struct Tui {
     pub(crate) first_goal: Option<FirstGoal>,
     /// The ledger was looked at once.
     pub(crate) opened: bool,
+    /// The folder the ship was found in.
+    pub(crate) project: Option<String>,
+    /// Why nothing can start on this branch, and the World's files when that was asked.
+    pub(crate) adrift: Option<String>,
+    world_asked: (usize, u64, Option<SystemTime>),
 }
 
 impl Tui {
     pub fn new(opts: TuiOptions) -> io::Result<Tui> {
-        let bundle = Bundle::load(&opts.world).map_err(|e| {
+        let bundle = load(&opts.world).map_err(|e| {
             io::Error::new(
                 e.kind(),
                 format!("the World at {}: {e}", opts.world.display()),
@@ -296,6 +301,9 @@ impl Tui {
             log: LogSel::default(),
             first_goal: None,
             opened: false,
+            project: opts.project,
+            adrift: None,
+            world_asked: Default::default(),
         };
         tui.refresh();
         Ok(tui)
@@ -461,13 +469,20 @@ impl Tui {
         if print != self.world_print {
             self.world_print = print;
             self.dirty = true;
-            match Bundle::load(&self.world_root) {
+            match load(&self.world_root) {
                 Ok(b) => {
                     self.bundle = b;
                     self.world_error = None;
                 }
                 Err(e) => self.world_error = Some(e.to_string()),
             }
+        }
+        if !self.opened || self.world_asked != self.world_print {
+            self.world_asked = self.world_print;
+            self.adrift = match self.is_blank() {
+                true => self.bridge.adrift(),
+                false => None,
+            };
         }
         let health = self.reader.health.clone();
         if let Some(snap) = self.reader.poll()
@@ -1408,6 +1423,14 @@ pub(crate) fn world_key(r: &WorldRow) -> WorldKey {
 
 /// Count, total size and newest mtime of the World's visible files: enough to notice an edit
 /// without reading them.
+/// The World at `root`; an empty one while nobody has written it.
+fn load(root: &Path) -> io::Result<Bundle> {
+    match Bundle::load(root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Bundle::empty(root)),
+        loaded => loaded,
+    }
+}
+
 fn fingerprint(root: &Path) -> (usize, u64, Option<SystemTime>) {
     let mut acc = (0, 0, None);
     fn walk(dir: &Path, acc: &mut (usize, u64, Option<SystemTime>)) {

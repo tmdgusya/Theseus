@@ -12,7 +12,14 @@ git clone https://github.com/tmdgusya/Theseus && cd Theseus
 theseus               # opens the bridge (the TUI)
 ```
 
-Run anywhere, `theseus` uses `world/` in the current directory if there is one. Otherwise it uses your own ship in `~/.local/share/theseus` (or `$THESEUS_HOME`), and lays down a starter World there on first run. Edit its vision in `world/world.md`. To give the crew real models, see the catalog below.
+Run `theseus` in a project folder, or any folder inside it, and say what you want done. Theseus asks three short questions and starts. Each project has its own World:
+
+- Opening a project writes nothing. Your first goal creates `.theseus/`, which git ignores. Once you agree to what Theseus understood, the World is committed to the branch you are on, in `world/`, or in `theseus-world/` if the project already uses that name for something else.
+- The World follows the branch. On a branch without it, Theseus tells you which branch has it.
+- Outside git, `world/` becomes a small git repository of its own.
+- In your home directory itself, Theseus uses a personal World in `~/.local/share/theseus` (or `$THESEUS_HOME`).
+
+To give the crew real models, see the catalog below.
 
 ## Build and run
 
@@ -36,7 +43,7 @@ theseus why exec/1    # the execution, its journal, its spend, its Task and the 
 theseus budget        # today's spend by origin, role and model
 ```
 
-By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in the current directory. From the repository root, the World is Theseus's own design bundle. Change them with `--world` and `--db`.
+By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in the project: the nearest folder with a World, from the current one up to the top of its git repository. From the repository root, the World is Theseus's own design bundle. Change them with `--world` and `--db`.
 
 For real models, define providers, models and aliases in `~/.config/theseus/models.toml`. The bundled catalog already knows the `anthropic`, `openai`, `openrouter` and `ollama` endpoints and their key variables (for example `ANTHROPIC_API_KEY`). Roles ask for the aliases `deep` and `fast`.
 
@@ -59,6 +66,8 @@ daily = { tokens = 2000000, cost = 20.0 }
 task = { cost = 5.0 }
 run = { tokens = 400000 }
 ```
+
+Caps for every project go in `~/.config/theseus/config.toml`. A project's own file overrides them key by key. The daily cap counts each project on its own.
 
 ## Commands
 
@@ -117,7 +126,7 @@ The spec scripts need Java and `tla2tools.jar`. Set `TLA2TOOLS` to the jar, or g
 
 - `spec/check.sh` model-checks the 10 protocol specs and the 4 `*Trace.tla` modules with their sample traces.
 - The four trace checks run the real `theseus` binary through scenarios with a crash injected at every event, export what happened as traces, and have TLC replay each trace with the spec's own actions. Every check also keeps a list of known gaps that TLC must keep rejecting. All four lists are empty now. The logbook, loop and dispatch checks each found real bugs, and those bugs are fixed. See [`spec/README.md`](spec/README.md) for what each one catches.
-- Model-based tests tie the Genesis and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 3,509 `Genesis.tla` states. A BFS of the dream scheduler reaches exactly TLC's 1,078 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
+- Model-based tests tie the Genesis and night specs to the code. A BFS of the Genesis state machine reaches exactly TLC's 40,808 `Genesis.tla` states. A BFS of the dream scheduler reaches exactly TLC's 1,078 `Dreaming.tla` states. A model test drives all ten `Fantasy.tla` actions. A 10,000-step refinement test checks the improvement store against `SelfImprove.tla`, and `crates/theseus-improve/mutants.sh` confirms that three planted bugs are caught.
 - CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs four jobs on every push: `rust` (fmt, clippy, test), `specs` (`spec/check.sh`), `trace` (all four trace checks), and `world` (`scripts/validate-world.py`). The `rust` job installs Java and tla2tools, because the self-improvement gates in the tests run `spec/check.sh`.
 
 ## Not built yet

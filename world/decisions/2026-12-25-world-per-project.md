@@ -20,7 +20,7 @@ theseus:
 
 # Each project folder has its own World
 
-The user decided on 2026-12-25 that each project folder has one World. This is what [World bundle structure](../ontology/world-bundle.md) already says, and it settles Q2 in [Open Questions](../open-questions.md). The rest of this page is a proposal. Nothing here is built. Picture: [docs/worlds.html](../../docs/worlds.html).
+The user decided on 2026-12-25 that each project folder has one World. This is what [World bundle structure](../ontology/world-bundle.md) already says, and it settles Q2 in [Open Questions](../open-questions.md). The rest of this page was a proposal; the user asked for it to be built as written, and it was, the same day. Picture: [docs/worlds.html](../../docs/worlds.html).
 
 ## Which project is it
 
@@ -61,7 +61,7 @@ A World that appears during the questions was made by a hand or by a teammate. I
 ## What stays with the user
 
 - The model catalog and credentials stay in the user's configuration. A new project must not ask for them again.
-- Budgets need a user default. The configuration is beside the Ledger today, so a new project would start with no cap. `~/.config/theseus/config.toml` gives the defaults and the project's own file overrides them.
+- Budgets need a user default. The configuration is beside the Ledger, so a new project would otherwise start with no cap. `~/.config/theseus/config.toml` gives the defaults and the project's own file overrides them.
 
 ## Limits
 
@@ -70,11 +70,14 @@ A World that appears during the questions was made by a hand or by a teammate. I
 - Each open project dreams for itself.
 - A Principle learned in one project does not reach another. That is Q4, a personal Philosophy that Worlds extend.
 
-## Order of work
+## Status (build)
 
-1. `spec/Genesis.tla`: the World is created rather than updated, and a branch switch can take it away and bring it back. New properties: opening writes nothing, and a finished Genesis never asks again.
-2. Finding the project, and starting without a Ledger.
-3. Genesis without a starter page.
-4. The user's default configuration.
+Built on 2026-12-25:
+
+- `spec/Genesis.tla` has two branches and a switch between them. The World is created rather than updated. New properties: a finished Genesis never asks again (`OverIsOver`), and none is begun while any branch has a World (`BegunWhereNoneIs`). That opening writes nothing is not a property of the spec; tests of the engine and of the binary check it.
+- `crates/theseus/src/ship.rs` finds the project, and `config.rs` lays its configuration over the user's.
+- The dream keeper starts once there is a World, and not while the questions are open.
+- In a project where nothing was started, commands that only look say so and write nothing. `theseus run` and `theseus say` ask for the first goal in the TUI.
+- A World deleted from the folder but still in git is reported as such, and nothing is asked again.
 
 A personal World that is already in the home directory stays as it is. Nothing is moved.

@@ -113,6 +113,8 @@ pub struct Helm {
     presence: Presence,
     /// What was said on the way to the first goal; opened when first asked for.
     genesis: Option<Store>,
+    /// The ship nobody keeps yet, for there is no World to keep.
+    unkept: Option<Ship>,
 }
 
 /// What a voyage's thread takes with it. Each thread opens its own ledger and runtime.
@@ -245,6 +247,48 @@ impl Helm {
                 away: false,
             },
             genesis: None,
+            unkept: None,
+        }
+    }
+
+    /// The ledger, laid beside the World with the first thing the sovereign starts.
+    fn moor(&self) -> Result<(), String> {
+        let db = &self.ctx.setup.db;
+        if db.exists() {
+            return Ok(());
+        }
+        match &self.unkept {
+            Some(ship) => crate::ship::moor(db, &ship.config),
+            None => self.ctx.ledger().map(drop),
+        }
+    }
+
+    /// Why nothing can start here although the project has a World: the branch checked out does
+    /// not have it.
+    fn elsewhere(&mut self) -> Option<String> {
+        // the user's own World starts from a page, which git has too
+        if !self.is_blank() || self.ctx.world.join("world.md").exists() {
+            return None;
+        }
+        let g = self.genesis();
+        if g.as_ref().is_some_and(|g| !g.is_over()) {
+            return None;
+        }
+        let branches = theseus_genesis::Ship::elsewhere(&self.ctx.world);
+        match branches.first() {
+            Some(head) if head == "HEAD" => Some(format!(
+                "What this project is for was deleted from {}. Restore it from git.",
+                self.ctx.world.display()
+            )),
+            // one line of an 80-column screen, for a short name
+            Some(branch) => Some(format!(
+                "What this project is for is on branch {branch}. Switch to it or merge it."
+            )),
+            None if g.is_some() => Some(format!(
+                "What we agreed on is gone from {}, and no branch has it. Bring it back.",
+                self.ctx.world.display()
+            )),
+            None => None,
         }
     }
 
@@ -257,6 +301,9 @@ impl Helm {
 
     /// A plain line: the first goal of a World nobody has written yet, or talk.
     fn words(&mut self, words: &str) -> Reply {
+        if let Some(why) = self.elsewhere() {
+            return Err(why);
+        }
         match self.genesis() {
             Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
             // a question is not a goal, and must not become one
@@ -272,10 +319,16 @@ impl Helm {
 
     /// `/task`: a crew at once, unless there is no World yet for the Task to serve.
     fn task(&mut self, goal: &str) -> Reply {
+        if let Some(why) = self.elsewhere() {
+            return Err(why);
+        }
         match self.genesis() {
             Some(g) if !g.is_over() => Err("let us settle the first goal first".into()),
             None if self.is_blank() => self.first_goal(Event::Begun { goal: goal.into() }),
-            _ => Ok(self.go(Voyage::Start(self.order(goal)))),
+            _ => {
+                self.moor()?;
+                Ok(self.go(Voyage::Start(self.order(goal))))
+            }
         }
     }
 
@@ -283,9 +336,12 @@ impl Helm {
         theseus_genesis::Ship::is_blank(&self.ctx.world)
     }
 
-    /// The bridge of `ship`, kept as `keeping` says.
-    pub fn keep(mut self, ship: Ship, keeping: Keeping) -> Helm {
-        self.keeper = Some((ship, keeping));
+    /// The bridge of `ship`, kept as `keeping` says; `None`: kept once there is a World.
+    pub fn keep(mut self, ship: Ship, keeping: Option<Keeping>) -> Helm {
+        match keeping {
+            Some(keeping) => self.keeper = Some((ship, keeping)),
+            None => self.unkept = Some(ship),
+        }
         self
     }
 
@@ -395,6 +451,7 @@ impl Helm {
         let (setup, world) = (&self.ctx.setup, &self.ctx.world);
         talk::ready(setup, world, self.ctx.orders.model.as_deref())
             .map_err(|e| format!("I cannot answer yet: {e}"))?;
+        self.moor()?;
         let conversation = talk::conversation(setup, world).map_err(text)?;
         self.ctx
             .ledger()?
@@ -434,6 +491,9 @@ impl Helm {
     /// Takes up what an earlier process left: an agreement on the first goal, messages without an
     /// answer, and work the sovereign started that no crew took up.
     pub fn take_up(self) -> Helm {
+        if !self.ctx.setup.db.exists() {
+            return self;
+        }
         if self.ctx.first_goal_waits().unwrap_or(false) {
             self.go(Voyage::FirstGoal);
         }
@@ -523,6 +583,20 @@ impl Helm {
     }
 }
 
+impl Keeping {
+    /// Keeps `ship` from this process, its crews gated by the keeper, or says who does.
+    pub fn take(ship: &Ship, setup: &mut Setup) -> Result<Keeping, String> {
+        Ok(match keep::take(&ship.db, "tui")? {
+            Ok(helm) => {
+                let kept = keep::start(ship, helm)?;
+                setup.harbor = Some(Arc::new(keep::Port::new(kept.handle.clone())));
+                Keeping::Here(kept)
+            }
+            Err(holder) => Keeping::Elsewhere(holder),
+        })
+    }
+}
+
 impl Context {
     /// An agreement is not carried out yet, or its Task was never worked.
     fn first_goal_waits(&self) -> Result<bool, String> {
@@ -533,7 +607,7 @@ impl Context {
                 stage: Stage::Launched,
                 task: Some(task),
                 ..
-            }) => self.unworked(TaskId(task))?,
+            }) => !theseus_genesis::Ship::is_blank(&self.world) && self.unworked(TaskId(task))?,
             _ => false,
         })
     }
@@ -556,6 +630,7 @@ impl Context {
         };
         let g = match store.load().map_err(text)? {
             Some(g) if g.stage == Stage::Agreed => {
+                ship.moor().map_err(again)?;
                 ship.mend(&g).map_err(again)?;
                 theseus_genesis::carry_out(&store, &mut ship, |_| Ok(())).map_err(again)?
             }
@@ -775,6 +850,10 @@ impl Bridge for Helm {
         if said != Said::Dream(Some(DreamOrder::Now)) {
             self.heard();
         }
+        let starts = matches!(said, Said::Words(_) | Said::Goal(_) | Said::Unknown(_));
+        if !starts && !self.ctx.setup.db.exists() {
+            return Err("nothing has been started here yet; tell me what you want done".into());
+        }
         match said {
             Said::FirstGoal => Ok(self.go(Voyage::FirstGoal)),
             Said::Words(words) => self.words(words),
@@ -798,6 +877,9 @@ impl Bridge for Helm {
     }
 
     fn genesis(&mut self) -> Option<Genesis> {
+        if !self.ctx.setup.db.exists() {
+            return None;
+        }
         let world = self.ctx.world.clone();
         let store = self.store().ok()?;
         let g = store.load().ok()??;
@@ -810,12 +892,17 @@ impl Bridge for Helm {
         Some(g)
     }
 
+    fn adrift(&mut self) -> Option<String> {
+        self.elsewhere()
+    }
+
     fn first_goal(&mut self, event: Event) -> Reply {
         self.heard();
         // only the sovereign's own events come from the bridge
         if matches!(event, Event::Launched { .. } | Event::Yielded) {
             return Err("that is not for the bridge to say".into());
         }
+        self.moor()?;
         let g = self.store()?.append(&event).map_err(text)?;
         if g.stage == Stage::Agreed {
             self.go(Voyage::FirstGoal);
@@ -876,6 +963,18 @@ impl Bridge for Helm {
 
     fn news(&mut self) -> Vec<Reply> {
         let mut heard = std::mem::take(&mut *lock(&self.ctx.news));
+        // Not while a crew is out that no harbor has counted: planks are swapped only ashore.
+        if self.unkept.is_some()
+            && self.at_sea() == 0
+            && self.ctx.setup.db.exists()
+            && !self.is_blank()
+            && let Some(ship) = self.unkept.take()
+        {
+            match Keeping::take(&ship, &mut self.ctx.setup) {
+                Ok(keeping) => self.keeper = Some((ship, keeping)),
+                Err(e) => heard.push(Err(format!("nobody keeps the ship: {e}"))),
+            }
+        }
         if let Some((_, Keeping::Here(kept))) = &self.keeper {
             heard.extend(kept.news());
             if !self.presence.away && self.presence.last.elapsed() >= AWAY {
@@ -1038,6 +1137,115 @@ mod tests {
         assert!(helm.answer_petition(PetitionId(1), "again").is_err());
     }
 
+    /// A project under way in git that Theseus has never been in, and its bridge.
+    fn project(model: Value) -> (tempfile::TempDir, Helm) {
+        let dir = world(&[]);
+        let d = dir.path();
+        git(d, &["rm", "-r", "--quiet", "world"]);
+        write(d, "main.rs", "fn main() {}");
+        write(d, ".gitignore", "mocks/\n");
+        git(d, &["add", "--all"]);
+        git(d, &["commit", "--quiet", "-m", "a project"]);
+        let model = turns(d, "crew.json", model);
+        let mut helm = helm(d, Some(model), Autonomy::L1);
+        let ship = Ship {
+            db: d.join(".theseus/ledger.sqlite"),
+            world: d.join("world"),
+            config: crate::config::Config::alone(d.join(".theseus/config.toml")),
+            catalog: None,
+        };
+        helm.ctx.setup.db = ship.db.clone();
+        (dir, helm.keep(ship, None).take_up())
+    }
+
+    fn status(d: &Path) -> String {
+        let out = Command::new("git")
+            .args(["status", "--porcelain", "--ignored"])
+            .current_dir(d)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn opening_a_project_writes_nothing_until_a_goal_is_stated() {
+        let (dir, mut helm) =
+            project(json!([{ "run": ["report({ status: 'done', summary: 'built' });"] }]));
+        let d = dir.path();
+        let untouched = status(d);
+        assert!(helm.genesis().is_none() && helm.adrift().is_none());
+        assert!(helm.news().is_empty());
+        assert!(helm.submit("What can you do?").unwrap().contains("Tell me"));
+        for command in [
+            "/dispatch",
+            "/genesis",
+            "/dream",
+            "/dream now",
+            "/log seal 2026-01-01",
+            "/new",
+        ] {
+            assert!(helm.submit(command).is_err(), "{command}");
+        }
+        assert!(helm.submit("/launch the boats").is_err());
+        assert_eq!(status(d), untouched);
+        assert!(!d.join(".theseus").exists() && !d.join("world").exists());
+
+        talk_over(&mut helm);
+        assert!(!d.join("world").exists(), "not before the agreement");
+        assert_eq!(
+            status(d),
+            format!("{untouched}!! .theseus/\n")
+                .replace("!! mocks/\n!! .theseus/\n", "!! .theseus/\n!! mocks/\n")
+        );
+        assert!(helm.news().is_empty() && helm.keeper.is_none());
+        helm.first_goal(Event::Agreed { card: 1 }).unwrap();
+        let home = news(&mut helm).unwrap();
+        assert!(home.contains("reported done — built"), "{home}");
+        // with a World there is something to keep
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while helm.keeper.is_none() {
+            assert!(Instant::now() < deadline, "nobody keeps the ship");
+            assert!(helm.news().iter().all(Result::is_ok));
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(helm.submit("/dream").unwrap().contains("theseus tui (pid"));
+        assert!(d.join("world/world.md").exists());
+    }
+
+    #[test]
+    fn a_branch_without_the_world_is_told_where_it_is_and_asked_nothing() {
+        let (dir, mut helm) =
+            project(json!([{ "run": ["report({ status: 'done', summary: 'built' });"] }]));
+        let d = dir.path();
+        git(d, &["checkout", "--quiet", "-b", "feat"]);
+        talk_over(&mut helm);
+        helm.first_goal(Event::Agreed { card: 1 }).unwrap();
+        news(&mut helm).unwrap();
+        assert!(helm.adrift().is_none());
+
+        std::fs::rename(d.join("world"), d.join("mocks/world")).unwrap();
+        assert!(
+            helm.submit("Go on")
+                .unwrap_err()
+                .contains("Restore it from git")
+        );
+        std::fs::rename(d.join("mocks/world"), d.join("world")).unwrap();
+
+        git(d, &["checkout", "--quiet", "main"]);
+        assert!(helm.adrift().unwrap().contains("on branch feat."));
+        for line in ["Build something else", "/task Build something else"] {
+            assert!(helm.submit(line).unwrap_err().contains("feat"), "{line}");
+        }
+        assert_eq!(helm.genesis().unwrap().stage, Stage::Launched);
+        // someone new to the project, with no ledger of their own
+        std::fs::remove_dir_all(d.join(".theseus")).unwrap();
+        helm.genesis = None;
+        assert!(helm.submit("Build something").unwrap_err().contains("feat"));
+        assert!(!d.join(".theseus").exists());
+        git(d, &["checkout", "--quiet", "feat"]);
+        assert!(helm.adrift().is_none());
+    }
+
     /// Starts from the World a first run lays down.
     fn blank() -> tempfile::TempDir {
         let dir = world(&[]);
@@ -1073,7 +1281,7 @@ mod tests {
         );
         let mut helm = helm(d, Some(model.clone()), Autonomy::L1);
         assert!(helm.submit("What can you do?").unwrap().contains("Tell me"));
-        assert!(helm.genesis().is_none());
+        assert!(helm.genesis().is_none() && helm.adrift().is_none());
         talk_over(&mut helm);
         // nothing is written and nothing sails before the agreement, whatever else is said
         assert!(helm.submit("Do it now").is_err());
@@ -1403,12 +1611,12 @@ mod tests {
         let ship = Ship {
             db: d.join("ledger.db"),
             world: d.join("world"),
-            config: d.join("config.toml"),
+            config: crate::config::Config::alone(d.join("config.toml")),
             catalog: None,
         };
         let held = keep::take(&ship.db, "tui").unwrap().unwrap();
         let kept = keep::start(&ship, held).unwrap();
-        let mut helm = helm(d, None, Autonomy::L1).keep(ship.clone(), Keeping::Here(kept));
+        let mut helm = helm(d, None, Autonomy::L1).keep(ship.clone(), Some(Keeping::Here(kept)));
         // What the keeper goes without, `/dream` says, not the first screen: this World's
         // repository has no exam set.
         assert!(helm.news().is_empty());
@@ -1429,7 +1637,7 @@ mod tests {
 
         // A second bridge on the same ledger: the first keeps the ship, and orders go to it.
         let mut visitor = self::helm(d, None, Autonomy::L1)
-            .keep(ship.clone(), Keeping::Elsewhere("theseus tui".into()));
+            .keep(ship.clone(), Some(Keeping::Elsewhere("theseus tui".into())));
         assert!(visitor.news().is_empty());
         assert_eq!(
             visitor.submit("/dream off").unwrap(),

@@ -142,7 +142,13 @@ impl Tui {
             buf,
             text,
             0,
-            &Line::from(span("I'm Theseus. What shall we work on?", s.bold)),
+            &Line::from(span(
+                match &self.project {
+                    Some(name) => format!("I'm Theseus. What shall we work on in {name}?"),
+                    None => "I'm Theseus. What shall we work on?".to_owned(),
+                },
+                s.bold,
+            )),
         );
         let open = self.snap.open_petitions().count();
         let second = if open > 0 {
@@ -150,6 +156,8 @@ impl Tui {
                 span(format!("⚑ {open} {}", needs(open)), s.red),
                 span(" · F4 opens the Deck, where you answer", s.dim),
             ])
+        } else if let Some(why) = &self.adrift {
+            Line::from(span(fit(why, usize::from(text.width)), s.red))
         } else {
             Line::from(span(
                 if self.is_blank() {

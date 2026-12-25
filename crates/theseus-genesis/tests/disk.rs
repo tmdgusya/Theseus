@@ -65,6 +65,7 @@ impl Sea {
         let mut ship = self.ship();
         let _pen = ship.pen()?.expect("the pen is free");
         let store = self.store();
+        ship.moor()?;
         ship.mend(&store.load()?.unwrap())?;
         let mut taken = 0;
         carry_out(&store, &mut ship, |_| {
@@ -310,4 +311,126 @@ fn one_pen() {
     assert!(held.is_some() && b.pen().unwrap().is_none());
     drop(held);
     assert!(b.pen().unwrap().is_some());
+}
+
+/// A project somebody works in: no World, and work of their own staged and unstaged.
+fn project() -> Sea {
+    let s = Sea::new();
+    let d = s.dir.path();
+    std::fs::remove_dir_all(s.world()).unwrap();
+    std::fs::write(d.join("main.rs"), "fn main() {}").unwrap();
+    git(d, &["add", "--all"]);
+    git(d, &["commit", "--quiet", "--amend", "-m", "seed"]);
+    std::fs::write(d.join("staged.rs"), "// mine").unwrap();
+    git(d, &["add", "staged.rs"]);
+    std::fs::write(d.join("main.rs"), "fn main() { todo!() }").unwrap();
+    s
+}
+
+const NEW: [&str; 6] = [
+    "canon: creation philosophy/what-wins.md",
+    "canon: verify philosophy/what-wins.md",
+    "canon: creation world.md",
+    "canon: verify world.md",
+    "canon: creation goals/first-goal.md",
+    "canon: verify goals/first-goal.md",
+];
+
+#[test]
+fn a_project_gets_its_world_and_keeps_the_work_in_hand() {
+    for stop in 0..=8 {
+        let s = project();
+        let mine = git(s.dir.path(), &["status", "--porcelain", "*.rs"]);
+        s.agree("Build a booking app", FULL);
+        assert!(
+            !s.world().exists(),
+            "nothing before the agreement is carried out"
+        );
+        let _ = s.live(stop);
+        assert_eq!(s.live(usize::MAX).unwrap().stage, Stage::Launched);
+        assert_eq!(s.commits(), NEW, "{stop}");
+        assert_eq!(git(s.dir.path(), &["status", "--porcelain", "*.rs"]), mine);
+        let touched = git(s.dir.path(), &["log", "-6", "--name-only", "--format="]);
+        assert!(
+            touched.lines().all(|l| l.starts_with("world/")),
+            "{touched}"
+        );
+        assert!(Bundle::load(s.world()).unwrap().diagnostics().is_empty());
+    }
+}
+
+#[test]
+fn a_repository_without_a_commit_and_a_folder_without_one() {
+    for in_git in [true, false] {
+        let s = Sea::new();
+        let d = s.dir.path();
+        std::fs::remove_dir_all(s.world()).unwrap();
+        std::fs::remove_dir_all(d.join(".git")).unwrap();
+        if in_git {
+            git(d, &["init", "--quiet"]);
+            theseus_genesis::identify(d);
+        }
+        s.agree("Write an essay", FULL);
+        for stop in [1, 3, usize::MAX] {
+            let _ = s.live(stop);
+        }
+        assert_eq!(
+            s.store().load().unwrap().unwrap().stage,
+            Stage::Launched,
+            "{in_git}"
+        );
+        assert_eq!(d.join(".git").exists(), in_git);
+        assert_eq!(s.world().join(".git").exists(), !in_git);
+        assert_eq!(git(&s.world(), &["log", "--format=%s"]).lines().count(), 6);
+    }
+}
+
+#[test]
+fn what_git_refuses_is_said_and_can_be_tried_again() {
+    let s = project();
+    let d = s.dir.path();
+    s.agree("Build a booking app", FULL);
+    let ignore = d.join(".git/info/exclude");
+    std::fs::write(&ignore, "world/\n").unwrap();
+    let e = s.live(usize::MAX).unwrap_err().to_string();
+    assert!(e.contains("git ignores"), "{e}");
+    std::fs::write(&ignore, "").unwrap();
+    let hook = d.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho the tests fail >&2\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = s.live(usize::MAX).unwrap_err().to_string();
+    assert!(e.contains("the tests fail"), "{e}");
+    assert!(s.commits().is_empty());
+    std::fs::remove_file(&hook).unwrap();
+    assert_eq!(s.live(usize::MAX).unwrap().stage, Stage::Launched);
+    assert_eq!(s.commits(), NEW);
+}
+
+#[test]
+fn the_world_follows_its_branch_and_is_found_from_another() {
+    let s = project();
+    let d = s.dir.path();
+    git(d, &["commit", "--quiet", "--all", "-m", "mine"]);
+    git(d, &["checkout", "--quiet", "-b", "feat"]);
+    assert!(Ship::is_blank(&s.world()) && Ship::elsewhere(&s.world()).is_empty());
+    s.agree("Build a booking app", FULL);
+    s.live(usize::MAX).unwrap();
+    git(d, &["checkout", "--quiet", "main"]);
+    assert!(Ship::is_blank(&s.world()));
+    assert_eq!(Ship::elsewhere(&s.world()), ["feat"]);
+    assert_eq!(s.live(usize::MAX).unwrap().stage, Stage::Launched);
+    assert_eq!(s.first_tasks(), 1);
+    // switched away between two planks: the World is whole where the Task was made
+    let s = project();
+    let d = s.dir.path();
+    git(d, &["commit", "--quiet", "--all", "-m", "mine"]);
+    git(d, &["branch", "other"]);
+    s.agree("Build a booking app", FULL);
+    let _ = s.live(3);
+    git(d, &["checkout", "--quiet", "other"]);
+    assert_eq!(s.live(usize::MAX).unwrap().stage, Stage::Launched);
+    let b = Bundle::load(s.world()).unwrap();
+    assert!(b.why(FIRST_GOAL).is_some() && b.diagnostics().is_empty());
 }

@@ -106,6 +106,11 @@ pub trait Bridge {
     fn genesis(&mut self) -> Option<Genesis> {
         None
     }
+    /// Why nothing can start, when the branch checked out does not have the project's World.
+    /// Asked when the World's files change and none is there.
+    fn adrift(&mut self) -> Option<String> {
+        None
+    }
     /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
     fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
         Err("this bridge takes no first goal".into())
@@ -132,6 +137,8 @@ pub struct TuiOptions {
     /// steps (at most 10 frames a second). Off: still pictures, and arrivals keep a mark until
     /// seen.
     pub motion: bool,
+    /// The name of the project the ship was found in, for the opening screen.
+    pub project: Option<String>,
     /// Run the thread from the ship to the box when the TUI opens. Off: it is there at once.
     pub splash: bool,
     /// How often to look at the ledger and the Canon for changes.
@@ -152,6 +159,7 @@ impl TuiOptions {
             renderer: Renderer::default(),
             color: None,
             motion: true,
+            project: None,
             splash: true,
             poll: Duration::from_millis(500),
         }

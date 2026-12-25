@@ -394,6 +394,7 @@ impl Tui {
             .concepts()
             .find(|c| c.is_type("World"))
             .and_then(|c| c.title.clone())
+            .or_else(|| self.project.clone())
             .unwrap_or_else(|| {
                 self.bundle
                     .root()

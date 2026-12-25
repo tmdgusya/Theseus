@@ -11,7 +11,8 @@ use theseus_ledger::{Ledger, NewTask, Orders, TaskId, TaskStatus};
 use crate::machine::{Found, Genesis, Plank, World};
 use crate::{Error, Result};
 
-/// The World laid down on first run. While `world.md` reads exactly so, nobody has written it.
+/// The World laid down in the home directory on first run. While `world.md` reads exactly so,
+/// nobody has written it. A project has no page at all until its owner agrees to one.
 pub const STARTER: &str = "---
 type: World
 title: My ship
@@ -75,9 +76,47 @@ impl Ship {
         })
     }
 
-    /// Nobody has written this World yet, so Genesis may begin.
+    /// Nobody has written this World here. Another branch may have it ([`Ship::elsewhere`]).
     pub fn is_blank(world: &Path) -> bool {
-        std::fs::read_to_string(world.join(WORLD)).is_ok_and(|t| t == STARTER)
+        match std::fs::read_to_string(world.join(WORLD)) {
+            Ok(t) => t == STARTER,
+            // a World may keep its Vision elsewhere than in `world.md`
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match Bundle::load(world) {
+                Ok(b) => !b.concepts().any(|c| c.is_type("World") || c.is_vision()),
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            },
+            Err(_) => false,
+        }
+    }
+
+    /// Where git has this World when the folder does not: `HEAD` when it was only deleted here,
+    /// then the branches, local ones first.
+    pub fn elsewhere(world: &Path) -> Vec<String> {
+        // the nearest folder there is, for `world` itself may not be
+        let Some(at) = world.ancestors().skip(1).find(|d| d.is_dir()) else {
+            // `world` relative to the working directory
+            return elsewhere(Path::new("."), world);
+        };
+        match world.strip_prefix(at) {
+            Ok(rest) => elsewhere(at, rest),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Makes the place for a World: its folder, and a git repository around it. A project
+    /// outside git gets one in the World's folder alone. The caller holds the pen.
+    pub fn moor(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.world)?;
+        if self.git(&["rev-parse", "--is-inside-work-tree"]).is_err() {
+            self.git(&["init", "--quiet"])?;
+            identify(&self.world);
+        } else if self.git(&["check-ignore", "--quiet", WORLD]).is_ok() {
+            return Err(Error::Other(format!(
+                "git ignores {}, and the World is kept in git",
+                self.world.join(WORLD).display()
+            )));
+        }
+        Ok(())
     }
 
     /// The pen: whoever holds it may [`crate::carry_out`]. It is a file lock, so it falls from
@@ -127,18 +166,55 @@ impl Ship {
     }
 }
 
+/// Every write to the Canon is a commit, and git refuses one without an identity. Gives a
+/// repository Theseus made one of its own when the user has none.
+pub fn identify(repository: &Path) {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(repository)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    for (key, value) in [
+        ("user.name", "theseus"),
+        ("user.email", "theseus@localhost"),
+    ] {
+        if !git(&["config", key]) {
+            git(&["config", key, value]);
+        }
+    }
+}
+
+fn elsewhere(at: &Path, world: &Path) -> Vec<String> {
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(at).args(args).output();
+        out.ok().filter(|o| o.status.success())
+    };
+    let Some(refs) = git(&[
+        "for-each-ref",
+        "--format=%(refname:short)",
+        "refs/heads",
+        "refs/remotes",
+    ]) else {
+        return Vec::new();
+    };
+    let page = world.join(WORLD);
+    let refs = String::from_utf8_lossy(&refs.stdout);
+    ["HEAD"]
+        .into_iter()
+        .chain(refs.lines())
+        .filter(|name| git(&["cat-file", "-e", &format!("{name}:./{}", page.display())]).is_some())
+        .map(str::to_owned)
+        .collect()
+}
+
 impl World for Ship {
     fn find(&self, g: &Genesis, p: Plank) -> Result<Found> {
         let text = match std::fs::read_to_string(self.world.join(p.path())) {
             Ok(t) => t,
-            // the World's own page gone is a hand at work; any other is not there yet
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(if p == Plank::World {
-                    Found::Hand
-                } else {
-                    Found::Blank
-                });
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Found::Blank),
             Err(e) => return Err(e.into()),
         };
         if p == Plank::World && text == STARTER {
@@ -160,7 +236,9 @@ impl World for Ship {
     fn write(&mut self, g: &Genesis, p: Plank) -> Result<()> {
         let mut canon = Canon::open(&self.world)?;
         let (id, text) = (p.id(), page(g, p));
-        let change = if p == Plank::World {
+        // the starter page is replaced; a project has none
+        let starter = p == Plank::World && canon.bundle().read(WORLD).is_some();
+        let change = if starter {
             Change::Update { id, text }
         } else {
             Change::Create { id, text }
@@ -170,7 +248,7 @@ impl World for Ship {
         let proposal = canon.propose(change, why, Author::Captain)?;
         // `find` saw the World blank; a hand that wrote it since is seen here, and by `inscribe`
         // from here on
-        if p == Plank::World
+        if starter
             && canon
                 .bundle()
                 .read(WORLD)
