@@ -172,6 +172,7 @@ impl Why<'_> {
 
     fn reference(&mut self, r: Ref, depth: u16) {
         match r {
+            Ref::Task(id) => self.cite(&Cite::Task(id), depth),
             Ref::Exec(id) => self.execution(id, None, depth),
             Ref::Call(id, seq) => self.execution(id, Some(seq), depth),
             Ref::Petition(id) => {

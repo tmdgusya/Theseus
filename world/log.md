@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Update: every view of the bridge is a list that opens ([TUI](architecture/tui.md#views)). Goals and Work are one view. Opened work reads like the talk, goes on live, and its box talks about that work.
+
 - Update: a file that a command deleted is named under the result as well ([Harness Engine](architecture/harness-engine.md#what-work-changed)). The names in the folder are taken before the command too. `spec/Changes.tla` passes TLC (569,701 states), 5 mutations detected.
 
 - Update: started work starts [its parts](architecture/conversation.md#parts-of-started-work) as far as the user picked them. A card says so before it counts, and one card names every part that waits. `spec/Parts.tla` and `spec/DispatchParts.tla` pass TLC (17,174 and 79,419 states), 17 mutations detected.

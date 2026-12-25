@@ -730,6 +730,7 @@ impl Tui {
             return match about {
                 Some(Ref::Petition(p)) => self.bridge.discuss(p, &words),
                 Some(Ref::Proposal(p)) => self.bridge.discuss_proposal(p, &words),
+                Some(Ref::Task(t)) => self.bridge.discuss_work(t, &words),
                 _ => self.bridge.submit(&words),
             };
         }

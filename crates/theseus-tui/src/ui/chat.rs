@@ -879,6 +879,7 @@ impl Tui {
                     if let Some((of, words)) = about {
                         let what = match of {
                             Ref::Proposal(_) => "change",
+                            Ref::Task(_) => "work",
                             _ => "question",
                         };
                         let text = format!("about the {what}: {}", md::flat(words));
@@ -1326,6 +1327,10 @@ impl Tui {
         };
         let (title, frame) = match c.prompt {
             Prompt::Say => (" Talk to Theseus ".to_owned(), s.bold),
+            Prompt::About(task) => {
+                let title = self.snap.task(task).map_or("", |t| t.title.as_str());
+                (format!(" About “{title}” "), s.bold)
+            }
             Prompt::Discuss(p) => (format!(" Talk it over: {} ", asked(p)), s.bold),
             Prompt::Answer(p) => (format!(" ⚑ Your answer to: {} ", asked(p)), s.red),
             Prompt::DiscussChange(p) => {
@@ -1345,7 +1350,7 @@ impl Tui {
         let mode = self.bridge.mode();
         // in yolo the whole box says so, unless it waits for the user's own decision
         let frame = match mode {
-            Some(Mode::Yolo) if matches!(c.prompt, Prompt::Say | Prompt::Discuss(_)) => {
+            Some(Mode::Yolo) if c.prompt.is_open() || matches!(c.prompt, Prompt::Discuss(_)) => {
                 mode::style(self.palette, self.mode, Mode::Yolo)
             }
             _ => frame,
@@ -1370,6 +1375,7 @@ impl Tui {
             }
             Prompt::Say if area.width < 48 => "Type, or / for commands".to_owned(),
             Prompt::Say => "Type a message, or / for commands".to_owned(),
+            Prompt::About(_) => "Ask about it, or say what should be different".to_owned(),
             Prompt::Discuss(_) | Prompt::DiscussChange(_) => {
                 "Ask about it, or say what you think".to_owned()
             }
@@ -1383,7 +1389,7 @@ impl Tui {
             let what = if aside == 1 { "draft" } else { "drafts" };
             hint.push_str(&format!(" · {aside} {what} set aside"));
         }
-        let act = self.at_home() || c.prompt != Prompt::Say;
+        let act = self.at_home() || !c.prompt.is_open();
         let field = Field {
             title: &title,
             frame,

@@ -111,7 +111,8 @@ Init ==
     /\ startedBy = [t \in Tasks |-> 0]
     /\ startedAt = [t \in Tasks |-> 0]
 
-\* The sovereign says something, also while Theseus is still answering, also about a petition
+\* The sovereign says something, also while Theseus is still answering, also about a petition or
+\* a piece of work. That changes neither: the crew goes on with what was agreed
 Say ==
     /\ Cardinality(Said(log)) < MaxMessages
     /\ log' = Append(log, Entry("said", 0))

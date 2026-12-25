@@ -42,6 +42,7 @@ enum Sent {
     StartPlans(TaskId),
     Review(ProposalId, String),
     TalkOver(ProposalId, String),
+    About(TaskId, String),
     Choose(OfferId, Option<usize>),
     Hush,
     SignIn(Job, String),
@@ -131,6 +132,10 @@ impl Bridge for Recorder {
             ("/dream now", "Dream now"),
             ("/dream off", "Stop dreaming"),
         ]
+    }
+    fn discuss_work(&mut self, work: TaskId, text: &str) -> Reply {
+        self.push(Sent::About(work, text.to_owned()));
+        Ok(String::new())
     }
     fn discuss(&mut self, petition: PetitionId, text: &str) -> Reply {
         let sent = Sent::Discuss(petition, text.to_owned());
@@ -3229,7 +3234,7 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     h.press(KeyCode::Right);
     h.press(KeyCode::Enter);
     assert!(h.sent.sent.borrow().is_empty(), "words are only begun");
-    assert!(h.screen().contains("About “Sort the notes”:"));
+    assert!(h.screen().contains(" About “Sort the notes” "));
     h.press(KeyCode::Esc);
     // the next try shows where it was asked for, and the first offers no other
     talk.l.try_again(task).unwrap();
@@ -6516,4 +6521,82 @@ fn the_cursor_stays_on_its_row_when_other_work_begins() {
         "{s}"
     );
     assert!(on_row(&buf, "Sort the notes"), "{s}");
+}
+
+/// The box of opened work is about that work, and what is said and answered stands on its page.
+#[test]
+fn the_box_of_opened_work_talks_about_it() {
+    let mut h = at_ease(100, 44);
+    let (talk, task, _) = worked(&h);
+    let _aboard = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
+    h.tui.refresh();
+    open_row(&mut h, "Sort the notes");
+    let s = h.screen();
+    assert!(s.contains(" About “Sort the notes” "), "{s}");
+    // what is typed about it is not carried into the talk, and is there when one comes back
+    h.keys("half a thou");
+    h.press(KeyCode::F(1));
+    let s = h.screen();
+    assert!(!s.contains("half a thou") && !s.contains(" About “"), "{s}");
+    assert!(s.contains("1 draft set aside"), "{s}");
+    h.press(KeyCode::F(2));
+    let s = h.screen();
+    assert!(
+        s.contains(" About “Sort the notes” ") && s.contains("half a thou"),
+        "{s}"
+    );
+    h.press(KeyCode::Esc);
+    h.say("Leave out the old ones");
+    assert_eq!(
+        h.sent(),
+        [Sent::About(task, "Leave out the old ones".into())]
+    );
+    // the engine writes it down, and Theseus answers with a card
+    let about = Some(theseus_ledger::Ref::Task(task));
+    let said = talk
+        .l
+        .say(talk.id, "Leave out the old ones", about)
+        .unwrap();
+    let run = talk.begin(said);
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains(" About “Sort the notes” "), "it stays: {s}");
+    assert!(s.contains("●  You: Leave out the old ones"), "{s}");
+    assert!(
+        s.contains("Theseus answers. The work goes on as it was agreed"),
+        "{s}"
+    );
+    talk.turn(run, "I can begin it anew without them.");
+    let anew = talk.offer(run, "c7", "Sort the new notes");
+    let stop = [option(
+        &format!("/stop {task}"),
+        "Stop it now",
+        "Stop “Sort the notes”",
+    )];
+    let card = talk.card(run, &stop);
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    for told in [
+        "I can begin it anew without them.",
+        "◇  “Sort the new notes” · offered",
+        "◇  Stop “Sort the notes”",
+        " Start “Sort the new notes” ",
+        " Stop it now ",
+    ] {
+        assert!(s.contains(told), "{told}: {s}");
+    }
+    h.answer(1);
+    assert!(h.screen().contains("“Sort the new notes” · you started it"));
+    h.answer(1);
+    assert_eq!(
+        h.sent(),
+        [Sent::Decide(anew, true), Sent::Choose(card, Some(0))]
+    );
+    // the talk has it too, and says what it was about; and the box is the talk's again
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::F(1));
+    let s = h.screen();
+    assert!(!s.contains(" About “"), "{s}");
+    assert!(s.contains("about the work: Sort the notes"), "{s}");
 }

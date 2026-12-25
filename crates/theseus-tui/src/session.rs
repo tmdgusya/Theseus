@@ -8,13 +8,14 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use rusqlite::{Connection, params};
 use theseus_ledger::{Agreed, ExecutionId, PetitionId, Spend, SpendOf, Status, TaskId, TaskStatus};
 
+use crate::acts::State;
 use crate::app::{Choice, Tui};
 use crate::changed::{self, Brief, NOTHING};
 use crate::reader::{self, Cite, Task, collect, json};
 use crate::sheet::Page;
 use crate::steps::{self, Detail, Step};
 use crate::story::{self, Told};
-use crate::talk;
+use crate::talk::{self, Reply};
 use crate::ui::chat::Said;
 
 /// How many entries are read at a time.
@@ -33,6 +34,8 @@ pub(crate) enum What {
     Words(String),
     /// A step, what it asked, and the parts it split off.
     Step(Box<Step>, Vec<PetitionId>, Vec<TaskId>),
+    /// What was said about the work, with what Theseus answered. Its crew does not hear it.
+    Asked(Box<talk::What>),
     /// Another run took over, and why.
     Turned(String),
     /// Nothing to show: what a tool sent back.
@@ -95,7 +98,7 @@ pub(crate) struct Session {
 }
 
 /// The entries of the runs of a Task: what was said (0) and what was run (1), and that a run
-/// followed another (-1).
+/// followed another (-1). With them what the user said about it (2).
 const STREAM: &str = "WITH own (id, started_at, first) AS (
       SELECT id, started_at, id = min(id) OVER () FROM runs WHERE task_id = ?1),
     stream (at, kind, id) AS (
@@ -103,8 +106,10 @@ const STREAM: &str = "WITH own (id, started_at, first) AS (
         WHERE s.kind = 'message'
       UNION ALL SELECT e.started_at, 1, e.id FROM own o JOIN run_calls c ON c.run_id = o.id
         JOIN executions e ON e.id = c.execution_id
-      UNION ALL SELECT started_at, -1, id FROM own WHERE NOT first)
+      UNION ALL SELECT started_at, -1, id FROM own WHERE NOT first
+      {asked})
     SELECT at, kind, id FROM stream";
+const ASKED: &str = "UNION ALL SELECT at, 2, id FROM talk WHERE work = ?1";
 
 impl Session {
     pub fn read(conn: &Connection, task: &Task) -> rusqlite::Result<Session> {
@@ -171,6 +176,12 @@ impl Session {
         }
         let parts = parts(conn, self.task)?;
         for e in &mut self.entries {
+            if let What::Asked(said) = &mut e.what
+                && !settled(said)
+            {
+                **said = talk::message(conn, e.place.2)?;
+                e.rows = None;
+            }
             let What::Step(step, asked, split) = &mut e.what else {
                 continue;
             };
@@ -217,6 +228,20 @@ impl Session {
             What::Step(step, ..) if step.status == Status::Running => Some(&**step),
             _ => None,
         })
+    }
+
+    /// The newest thing said about it.
+    pub fn asked(&self) -> Option<&talk::What> {
+        self.entries.iter().rev().find_map(|e| match &e.what {
+            What::Asked(said) => Some(&**said),
+            _ => None,
+        })
+    }
+
+    /// Goes to the end, and stays with what comes.
+    pub fn follow(&mut self) {
+        self.top = None;
+        self.at = None;
     }
 
     /// The place of the row `row`, as the last frame laid them out.
@@ -278,7 +303,9 @@ fn places(
     task: TaskId,
     from: &Place,
 ) -> rusqlite::Result<Vec<Place>> {
-    let mut stmt = conn.prepare_cached(&format!("{STREAM} {which} LIMIT {PAGE}"))?;
+    let asked = if talk::talks_of_work(conn) { ASKED } else { "" };
+    let stream = STREAM.replace("{asked}", asked);
+    let mut stmt = conn.prepare_cached(&format!("{stream} {which} LIMIT {PAGE}"))?;
     let rows = stmt.query_map(params![task.0, from.0, from.1, from.2], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     })?;
@@ -340,11 +367,32 @@ fn entries(conn: &Connection, task: TaskId, places: Vec<Place>) -> rusqlite::Res
                 let step = Box::new(steps::read(conn, id)?);
                 What::Step(step, questions(conn, id)?, split_off(&parts, id))
             }
+            2 => What::Asked(Box::new(talk::message(conn, place.2)?)),
             _ => What::Turned(turned(conn, task, place.2)?),
         };
         out.push(Entry::new(place, what));
     }
     Ok(out)
+}
+
+/// Nothing more comes of a message: it was answered, and nothing in the answer waits for a pick.
+fn settled(said: &talk::What) -> bool {
+    let talk::What::Said {
+        reply,
+        offers,
+        acts,
+        ..
+    } = said
+    else {
+        return true;
+    };
+    matches!(reply, Reply::Given { .. })
+        && offers.iter().all(|o| o.status != TaskStatus::Proposed)
+        && acts.iter().all(|a| match &a.state {
+            State::Open => false,
+            State::Chosen(_, came) => came.is_some(),
+            _ => true,
+        })
 }
 
 /// What came between `run` and the one before it.
@@ -473,6 +521,10 @@ impl Tui {
             put(Choice::Changes(task), "Show changes");
         }
         put(Choice::WhyWork(task), "Why");
+        // what Theseus offers in its answer about it
+        let mut offered = self.offered_here(task);
+        offered.append(&mut out);
+        out = offered;
         // what it asks comes before everything else
         let held = self
             .held
@@ -486,6 +538,39 @@ impl Tui {
         };
         first.append(&mut out);
         first
+    }
+
+    /// What waits for a pick in the newest answer about `task`.
+    fn offered_here(&self, task: TaskId) -> Vec<(Choice, String)> {
+        let asked = self.sessions.get(&task).and_then(Session::asked);
+        let Some(talk::What::Said { offers, acts, .. }) = asked else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for o in offers.iter().filter(|o| o.status == TaskStatus::Proposed) {
+            if o.follows.is_none() {
+                let title = reader::short(&o.title, 24);
+                out.push((Choice::Start(o.task), format!("Start “{title}”")));
+                if !o.put_off {
+                    out.push((Choice::Later(o.task), "Not yet".to_owned()));
+                }
+            }
+        }
+        for a in acts.iter().filter(|a| a.state == State::Open) {
+            if a.look {
+                out.push((Choice::Look(a.id), "Open it".to_owned()));
+                continue;
+            }
+            let can = |n: &usize| !self.moot.contains_key(&(a.id, *n));
+            let before = out.len();
+            for n in (0..a.options.len()).filter(can) {
+                out.push((Choice::Do(a.id, n), a.options[n].button.clone()));
+            }
+            if out.len() > before {
+                out.push((Choice::NotNow(a.id), "Not now".to_owned()));
+            }
+        }
+        out
     }
 
     /// The questions of `task` that wait.
@@ -639,6 +724,9 @@ impl Tui {
                 Some(line) => self.bridge.submit(&line),
                 None => return,
             },
+            Choice::Do(card, n) => self.bridge.choose(card, Some(n)),
+            Choice::NotNow(card) => self.bridge.choose(card, None),
+            Choice::Look(_) => return self.pick(choice),
             Choice::Stop(task) => self.bridge.submit(&format!("/stop {task}")),
             Choice::Continue(task) => self.bridge.submit(&format!("/resume {task}")),
             Choice::Again(task) => self.bridge.submit(&format!("/again {task}")),

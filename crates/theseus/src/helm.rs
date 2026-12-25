@@ -1452,6 +1452,11 @@ impl Bridge for Helm {
         self.say(words, Some(Ref::Proposal(proposal)))
     }
 
+    fn discuss_work(&mut self, work: TaskId, words: &str) -> Reply {
+        self.heard();
+        self.say(words, Some(Ref::Task(work)))
+    }
+
     fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
         self.heard();
         let decided = self.ctx.scribe().answer(proposal, answer)?;
@@ -2428,6 +2433,58 @@ mod tests {
         }
         assert!(shown(1).contains("proposal/1 waits for the sovereign"));
         assert!(!shown(1).contains("+ Keep pears."), "shown once");
+    }
+
+    /// Theseus knows which piece of work is talked about, what was agreed about it and what its crew
+    /// did, and that the crew is not told.
+    #[test]
+    fn work_is_talked_about_with_the_work_in_view() {
+        let dir = world(&[
+            ("theseus", &plays("voice.json")),
+            ("crew", &plays("crew.json")),
+        ]);
+        let d = dir.path();
+        turns(
+            d,
+            "voice.json",
+            json!([{ "text": "It is done: say so and I offer it anew." }]),
+        );
+        turns(
+            d,
+            "crew.json",
+            json!([{ "text": "I sort them.", "run": ["report({ status: 'done', summary: 'All notes are sorted.', evidence: ['exec/1'] });"] }]),
+        );
+        let mut helm = helm(d, None, Mode::Pilot);
+        helm.submit("/task Sort the notes").unwrap();
+        quiet(&helm);
+        let l = ledger(d);
+        let work = l
+            .tasks(TaskStatus::Done)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.title == "Sort the notes");
+        let work = work.expect("it was done").id;
+        helm.discuss_work(work, "Leave out the old ones").unwrap();
+        quiet(&helm);
+        let talk = l.conversation().unwrap().unwrap();
+        let said = l.talk(talk).unwrap();
+        let said = said
+            .iter()
+            .rfind(|t| t.text.as_deref() == Some("Leave out the old ones"));
+        assert_eq!(said.unwrap().about, Some(Ref::Task(work)));
+        let run = l.runs_of(talk).unwrap().pop().unwrap();
+        let shown = l.session(run.id).unwrap()[0].body.to_string();
+        for part in [
+            &format!("They have {work} \\\"Sort the notes\\\" open and talk about it"),
+            "All notes are sorted.",
+            "Leave out the old ones",
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(
+            !shown.contains("Its crew hears nothing"),
+            "it is over: {shown}"
+        );
     }
 
     /// A goal cut off before it was proposed is still the sovereign's word: only the scribe goes on
