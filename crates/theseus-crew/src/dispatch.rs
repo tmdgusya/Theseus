@@ -20,8 +20,9 @@ use theseus_loop::Exit;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::model::canonical_spec;
 use crate::role::{Crew, Rule};
-use crate::sail::{Link, Plan, links, open_world, retry_due, role_chain, sail_planned};
+use crate::sail::{Link, Plan, links, open_world, retry_due, role_chain, sail_planned, usable};
 use crate::{CrewEvent, Failure, Setup, Signal, fail, settle};
 
 pub struct DispatchOptions {
@@ -159,6 +160,48 @@ fn finished(status: TaskStatus) -> bool {
     !matches!(status, TaskStatus::Proposed | TaskStatus::Active)
 }
 
+/// `task` was offered in a conversation (Conversation.tla `Propose`).
+fn offered(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
+    match task.parent {
+        Some(parent) => ledger.is_conversation(parent).map_err(fail),
+        None => Ok(false),
+    }
+}
+
+/// The plan the dispatcher would give `task`: the role it names or its title asks for, on the
+/// models that role may use and that can be called now, or on `model` alone.
+pub(crate) fn plan_for(
+    setup: &Setup,
+    world: &Path,
+    task: &Task,
+    model: Option<&str>,
+) -> Result<Plan, Failure> {
+    let canon = Rc::new(open_world(world)?);
+    let d = Dispatcher {
+        setup,
+        autonomy: Autonomy::L1,
+        crew: Crew::load(Some(canon.bundle()))?,
+        canon,
+        world: world.to_path_buf(),
+        ledger: Ledger::open(&setup.db).map_err(fail)?,
+        tally: Tally::default(),
+    };
+    let (role, _) = d.crew.assign(task);
+    if let Some(spec) = model {
+        let spec = canonical_spec(spec, Path::new(".")).map_err(Failure)?;
+        return Ok(Plan {
+            role,
+            chain: usable(setup, &[spec])?,
+            world: world.to_path_buf(),
+        });
+    }
+    // Asked first, because it says what helps where the sovereign is.
+    usable(setup, &role_chain(d.crew.role(&role)?, world)?)?;
+    let (mut plan, _) = d.plan(task, &role).map_err(Failure)?;
+    plan.chain = usable(setup, &plan.chain)?;
+    Ok(plan)
+}
+
 /// The Voyage a concept sails in: itself, or the first voyage-horizon Goal on its thread.
 fn voyage_of(bundle: &Bundle, serves: &str) -> Option<ConceptId> {
     let voyage = |id: &str| {
@@ -198,7 +241,9 @@ pub(crate) fn closed_voyage(ledger: &Ledger, task: TaskId) -> Result<Option<Stri
     };
     for status in [TaskStatus::Proposed, TaskStatus::Active] {
         for other in ledger.tasks(status).map_err(fail)? {
-            if voyage_of(bundle, &other.serves).as_ref() == Some(&voyage) {
+            if voyage_of(bundle, &other.serves).as_ref() == Some(&voyage)
+                && !(status == TaskStatus::Proposed && offered(ledger, &other)?)
+            {
                 return Ok(None);
             }
         }
@@ -273,7 +318,8 @@ impl Dispatcher<'_> {
                 out.push((t.id, d.role, plan));
             }
             for t in self.ledger.tasks(TaskStatus::Proposed).map_err(fail)? {
-                if taken.contains(&t.id) {
+                // an offer made in a conversation is the sovereign's to start
+                if taken.contains(&t.id) || offered(&self.ledger, &t)? {
                     continue;
                 }
                 let sail = match self.last_decision(t.id)? {

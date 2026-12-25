@@ -11,7 +11,7 @@ pub struct Roster {
     /// Those that can be called now first.
     pub providers: Vec<Provider>,
     pub models: Vec<Model>,
-    /// Why a goal typed now would not sail, and what helps.
+    /// Why Theseus cannot answer now, and what helps.
     pub blocked: Option<String>,
 }
 

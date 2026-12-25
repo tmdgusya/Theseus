@@ -1,5 +1,6 @@
 //! The engine behind `theseus tui`. What the operator does on the bridge becomes the same ledger
-//! and Canon writes the CLI makes: a goal sets sail as `theseus run` does, an answer is `theseus
+//! and Canon writes the CLI makes: a message is `theseus say`, starting what Theseus offered is
+//! `theseus start`, `/task` sets a goal sailing as `theseus run` does, an answer is `theseus
 //! answer` followed by what `theseus resume` would do for that petition, `/dispatch` is `theseus
 //! dispatch`, `/log seal` is `theseus log seal`, and a correction is `log.correct`, run for the
 //! operator.
@@ -21,15 +22,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use theseus_crew::{DispatchOptions, Order, Setup};
+use theseus_ai::StreamEvent;
+use theseus_crew::talk::{self, Talker};
+use theseus_crew::{CancellationToken, CrewEvent, DispatchOptions, Observer, Order, Setup, Signal};
 use theseus_dream::Order as DreamOrder;
 use theseus_host::ledger::{Autonomy, EntryId, ExecutionId, Ledger, Origin, PetitionId, TaskId};
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
-use theseus_loop::Exit;
-use theseus_tui::{Bridge, Heard, Hidden, Job, Reply, Roster};
+use theseus_loop::{Exit, LoopEvent};
+use theseus_tui::{Bridge, Heard, Hidden, Job, Reply, Roster, Speaking};
 
-use crate::connect::Connector;
 use crate::connect::desk::Desk;
+use crate::connect::{Connector, Trouble};
 use crate::keep::{self, Kept, Ship};
 use crate::{Shared, exit_code, lock, logbook, print};
 
@@ -38,7 +41,26 @@ use crate::{Shared, exit_code, lock, logbook, print};
 /// that name, on the line that records a petition's answer.
 pub const OPERATOR: &str = "operator";
 
-const HELP: &str = "a line sets a goal for the crew · /models · /dispatch · /why <exec/N | petition/N | log/N | task/N | concept> · /log seal [YYYY-MM-DD] · /dream [now | off | on]";
+/// The slash commands of the bridge, as the TUI lists them.
+const COMMANDS: &[(&str, &str)] = &[
+    (
+        "/task ",
+        "Give a crew a task now, without talking it through",
+    ),
+    ("/start ", "Start a task Theseus offered, such as task/4"),
+    ("/later ", "Not yet: leave an offered task for later"),
+    ("/stop", "Stop the answer Theseus is giving"),
+    ("/new", "Begin a new conversation"),
+    ("/dispatch", "Send crews to the tasks that are ready"),
+    (
+        "/dream",
+        "Show whether Theseus is dreaming, and what it may spend",
+    ),
+    ("/dream now", "Let Theseus review its work now"),
+    ("/dream off", "Stop dreaming"),
+    ("/dream on", "Dream again"),
+    ("/log seal", "Close the newest day of the logbook"),
+];
 
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
 /// keeper hears so. Its own `dreaming.idle` counts from there.
@@ -58,7 +80,18 @@ struct Presence {
     away: bool,
 }
 
-/// What a goal typed in the Console becomes, and how `/dispatch` sends Tasks out.
+/// The answer being given on this bridge, if any.
+#[derive(Default)]
+struct Voice {
+    /// A thread is answering what waits.
+    answering: bool,
+    /// Something more was said meanwhile.
+    again: bool,
+    said: Speaking,
+    cancel: CancellationToken,
+}
+
+/// What `/task` becomes, and how `/dispatch` sends Tasks out.
 #[derive(Clone)]
 pub struct Orders {
     pub role: String,
@@ -88,28 +121,47 @@ struct Context {
     orders: Orders,
     /// How background work ended, oldest first, until the Console hears it.
     news: Arc<Mutex<Vec<Reply>>>,
+    voice: Arc<Mutex<Voice>>,
 }
 
-/// A line typed in the Console. `/why` and `/models` never come here: the TUI answers the first by
-/// reading and walks the second itself.
+/// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
+/// first two and walks the third itself.
 #[derive(Debug, PartialEq, Eq)]
 enum Said<'a> {
+    Words(&'a str),
+    /// `/task`: straight to a crew.
     Goal(&'a str),
+    /// `/start` and `/later` (`false`).
+    Decide(TaskId, bool),
+    Stop,
+    New,
     Dispatch,
     /// `None`: the newest day in the logbook.
     Seal(Option<&'a str>),
     /// `/dream now|off|on`; `None`: `/dream`, where the keeper stands.
     Dream(Option<DreamOrder>),
-    Help,
     Unknown(&'a str),
 }
 
 impl Said<'_> {
     fn parse(line: &str) -> Said<'_> {
         let Some(command) = line.strip_prefix('/') else {
-            return Said::Goal(line);
+            return Said::Words(line);
         };
+        if let Some(goal) = command.strip_prefix("task ").map(str::trim)
+            && !goal.is_empty()
+        {
+            return Said::Goal(goal);
+        }
         match command.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [verb @ ("start" | "later"), task] => {
+                match task.strip_prefix("task/").unwrap_or(task).parse() {
+                    Ok(n) => Said::Decide(TaskId(n), *verb == "start"),
+                    Err(_) => Said::Unknown(line),
+                }
+            }
+            ["stop"] => Said::Stop,
+            ["new"] => Said::New,
             ["dispatch"] => Said::Dispatch,
             ["log", "seal"] => Said::Seal(None),
             ["log", "seal", date] => Said::Seal(Some(date)),
@@ -118,7 +170,6 @@ impl Said<'_> {
                 Ok(order) => Said::Dream(Some(order)),
                 Err(_) => Said::Unknown(line),
             },
-            [] | ["help"] => Said::Help,
             _ => Said::Unknown(line),
         }
     }
@@ -128,6 +179,8 @@ impl Said<'_> {
 enum Voyage {
     /// A goal from the Console: a new Task, sailed as `theseus run` sails it.
     Start(Order),
+    /// A Task offered in the conversation, which the sovereign has started.
+    Offer(TaskId),
     /// A Task whose run waited on the Captain, sailed on from where its ledger record stands.
     Sail(TaskId),
     /// An execution outside any run whose petition was answered, run again over its journal.
@@ -168,20 +221,28 @@ fn text(e: impl std::fmt::Display) -> String {
 
 impl Helm {
     pub fn new(
-        setup: Setup,
+        mut setup: Setup,
         world: &Path,
         sink: Shared,
         orders: Orders,
         connector: Connector,
     ) -> Helm {
+        let connector = Arc::new(connector);
+        setup.reach = Some(connector.reach(Trouble::on_the_bridge));
         Helm {
-            desk: Desk::new(connector, world.to_path_buf(), orders.clone()),
+            desk: Desk::new(
+                connector,
+                setup.clone(),
+                world.to_path_buf(),
+                orders.model.clone(),
+            ),
             ctx: Context {
                 setup,
                 world: world.to_path_buf(),
                 sink,
                 orders,
                 news: Arc::default(),
+                voice: Arc::default(),
             },
             flight: Arc::new(Mutex::new(Flight::Ashore)),
             aboard: Arc::default(),
@@ -195,11 +256,6 @@ impl Helm {
 
     /// The bridge of `ship`, kept as `keeping` says.
     pub fn keep(mut self, ship: Ship, keeping: Keeping) -> Helm {
-        if let Keeping::Elsewhere(holder) = &keeping {
-            self.ctx.tell(Ok(format!(
-                "{holder} keeps this ship: it dreams and gates crews; /dream goes to it"
-            )));
-        }
         self.keeper = Some((ship, keeping));
         self
     }
@@ -236,18 +292,18 @@ impl Helm {
         }
     }
 
-    /// `/dream`: where the keeper stands.
+    /// `/dream`: where the keeper stands, and what it goes without.
     fn dream_status(&self) -> Reply {
-        let (ship, _) = self
+        let (ship, keeping) = self
             .keeper
             .as_ref()
             .ok_or("no keeper keeps this ship from here")?;
         let status = keep::status(ship)?;
-        Ok(status
-            .lines()
-            .map(str::trim)
-            .collect::<Vec<_>>()
-            .join(" · "))
+        let mut lines: Vec<&str> = status.lines().map(str::trim).collect();
+        if let Keeping::Here(kept) = keeping {
+            lines.extend(kept.notes.iter().map(String::as_str));
+        }
+        Ok(lines.join("\n"))
     }
 
     /// How many threads are still at work. Quitting stops them where they stand, as a crash
@@ -263,6 +319,7 @@ impl Helm {
                 "a new Task for the {}: {:?}; it shows on the Deck as it sails",
                 order.role, order.goal
             ),
+            Voyage::Offer(_) => String::new(),
             Voyage::Sail(task) => format!("{task} sails on"),
             Voyage::Rerun(id) => format!("{id} runs on"),
             Voyage::Dispatch => {
@@ -300,6 +357,75 @@ impl Helm {
             }
         });
         said
+    }
+
+    /// Records what the sovereign said and sees that it is answered. Nothing is recorded when no
+    /// model could answer it.
+    fn say(&self, words: &str, about: Option<PetitionId>) -> Reply {
+        let (setup, world) = (&self.ctx.setup, &self.ctx.world);
+        talk::ready(setup, world, self.ctx.orders.model.as_deref())
+            .map_err(|e| format!("I cannot answer yet: {e}"))?;
+        let conversation = talk::conversation(setup, world).map_err(text)?;
+        self.ctx
+            .ledger()?
+            .say(conversation, words, about)
+            .map_err(text)?;
+        self.answer_waiting();
+        Ok(String::new())
+    }
+
+    /// Answers every message that waits, on a thread of its own; one at a time.
+    fn answer_waiting(&self) {
+        {
+            let mut voice = lock(&self.ctx.voice);
+            if voice.answering {
+                voice.again = true;
+                return;
+            }
+            voice.answering = true;
+        }
+        let ctx = self.ctx.clone();
+        let aboard = Aboard::new(&self.aboard);
+        thread::spawn(move || {
+            let _aboard = aboard;
+            loop {
+                if let Err(e) = ctx.converse() {
+                    ctx.tell(Err(e));
+                }
+                let mut voice = lock(&ctx.voice);
+                if !std::mem::take(&mut voice.again) {
+                    voice.answering = false;
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Takes up what an earlier process left: messages without an answer, and work the sovereign
+    /// started that no crew took up.
+    pub fn take_up(self) -> Helm {
+        let ready = || -> Result<(bool, Vec<TaskId>), String> {
+            let ledger = self.ctx.ledger()?;
+            let ashore = talk::left_ashore(&self.ctx.setup).map_err(text)?;
+            talk::ready(
+                &self.ctx.setup,
+                &self.ctx.world,
+                self.ctx.orders.model.as_deref(),
+            )
+            .map_err(text)?;
+            let waits = !talk::unfinished(&ledger).map_err(text)?.is_empty();
+            Ok((waits, ashore))
+        };
+        // Without a model nothing can be taken up; the first message says so.
+        if let Ok((waits, ashore)) = ready() {
+            if waits {
+                self.answer_waiting();
+            }
+            for task in ashore {
+                self.go(Voyage::Offer(task));
+            }
+        }
+        self
     }
 
     fn order(&self, goal: &str) -> Order {
@@ -373,6 +499,64 @@ impl Context {
         crate::engine(&self.setup.db, &self.world, &self.sink).map_err(text)
     }
 
+    /// Gives every answer that waits, telling [`Voice`] how each one goes.
+    fn converse(&self) -> Result<(), String> {
+        let model = self.orders.model.as_deref();
+        let talker = Talker::take(&self.setup).map_err(text)?;
+        for conversation in talk::unfinished(&self.ledger()?).map_err(text)? {
+            loop {
+                let cancel = CancellationToken::new();
+                {
+                    let mut voice = lock(&self.voice);
+                    voice.said = Speaking::default();
+                    voice.cancel = cancel.clone();
+                }
+                let mut setup = self.setup.clone();
+                setup.cancel = cancel;
+                setup.observer = self.listener();
+                let next = block_on(talker.next(&setup, &self.world, conversation, model))?;
+                lock(&self.voice).said = Speaking::default();
+                if next
+                    .map_err(|e| format!("{e}; /new begins another conversation"))?
+                    .is_none()
+                {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The setup's observer, which also hears what Theseus is saying.
+    fn listener(&self) -> Observer {
+        let (then, voice) = (self.setup.observer.clone(), self.voice.clone());
+        Arc::new(move |signal: Signal<'_>| {
+            match &signal {
+                // a retry says it anew
+                Signal::Crew(CrewEvent::RunStart { .. }) => {
+                    lock(&voice).said = Speaking::default();
+                }
+                Signal::Loop { event, .. } => match event {
+                    LoopEvent::MessageStart { .. } => {
+                        let said = &mut lock(&voice).said;
+                        if !said.text.is_empty() {
+                            said.text.push_str("\n\n");
+                        }
+                    }
+                    LoopEvent::MessageUpdate {
+                        update: StreamEvent::TextDelta { delta, .. },
+                        ..
+                    } => lock(&voice).said.text.push_str(delta),
+                    LoopEvent::ToolExecutionStart { .. } => lock(&voice).said.looking = true,
+                    LoopEvent::ToolExecutionEnd { .. } => lock(&voice).said.looking = false,
+                    _ => {}
+                },
+                _ => {}
+            }
+            then(signal);
+        })
+    }
+
     fn tell(&self, said: Reply) {
         lock(&self.news).push(said);
     }
@@ -396,6 +580,12 @@ impl Voyage {
                 let goal = order.goal.clone();
                 let (task, exit) = block_on(theseus_crew::start(&ctx.setup, &ctx.world, order))?
                     .map_err(|e| format!("{goal:?} did not set sail: {e}"))?;
+                ended(&ctx.ledger()?, task, &exit)
+            }
+            Voyage::Offer(task) => {
+                let model = ctx.orders.model.as_deref();
+                let exit = block_on(talk::sail_offer(&ctx.setup, &ctx.world, task, model))?
+                    .map_err(|e| format!("{task} did not set sail: {e}"))?;
                 ended(&ctx.ledger()?, task, &exit)
             }
             Voyage::Sail(task) => {
@@ -439,9 +629,19 @@ impl Voyage {
     }
 }
 
-/// How a Task's last run ended, in a line: an error when `theseus run` would exit failing.
+/// How a Task's last run ended, in a line: an error when `theseus run` would exit failing. The
+/// conversation it was offered in shows the end of it already.
 fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
-    let title = ledger.task(task).map(|t| t.title).unwrap_or_default();
+    let (title, parent) = ledger
+        .task(task)
+        .map(|t| (t.title, t.parent))
+        .unwrap_or_default();
+    if matches!(exit, Exit::Ended(_))
+        && parent.is_some()
+        && parent == ledger.conversation().map_err(text)?
+    {
+        return Ok(String::new());
+    }
     let how = match exit {
         Exit::Suspended { call } => match print::waiting(ledger, task, call) {
             Some(p) => format!("waits for the Captain: {} asks {:?}", p.id, p.question),
@@ -483,17 +683,57 @@ impl Bridge for Helm {
             self.heard();
         }
         match said {
-            Said::Goal(goal) => match self.desk.blocked() {
-                Some(why) => Err(why),
-                None => Ok(self.go(Voyage::Start(self.order(goal)))),
-            },
+            Said::Words(words) => self.say(words, None),
+            Said::Decide(task, start) => self.decide(task, start),
+            Said::Stop if self.hush() => Ok(String::new()),
+            Said::Stop => Err("Theseus is not answering anything now".into()),
+            Said::New => talk::open(&self.ctx.setup, &self.ctx.world)
+                .map(|_| String::new())
+                .map_err(text),
+            Said::Goal(goal) => {
+                let order = self.order(goal);
+                theseus_crew::can_start(&self.ctx.setup, &self.ctx.world, &order).map_err(text)?;
+                Ok(self.go(Voyage::Start(order)))
+            }
             Said::Dispatch => Ok(self.go(Voyage::Dispatch)),
             Said::Seal(date) => self.seal(date),
             Said::Dream(Some(order)) => self.dream(order),
             Said::Dream(None) => self.dream_status(),
-            Said::Help => Ok(HELP.into()),
             Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
         }
+    }
+
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        COMMANDS
+    }
+
+    fn discuss(&mut self, petition: PetitionId, words: &str) -> Reply {
+        self.heard();
+        self.say(words, Some(petition))
+    }
+
+    fn decide(&mut self, offer: TaskId, start: bool) -> Reply {
+        self.heard();
+        let ctx = &self.ctx;
+        if start {
+            let model = ctx.orders.model.as_deref();
+            talk::start_offer(&ctx.setup, &ctx.world, offer, model).map_err(text)?;
+            self.go(Voyage::Offer(offer));
+        } else {
+            ctx.ledger()?.decide_offer(offer, false).map_err(text)?;
+        }
+        Ok(String::new())
+    }
+
+    fn speaking(&self) -> Option<Speaking> {
+        let voice = lock(&self.ctx.voice);
+        voice.answering.then(|| voice.said.clone())
+    }
+
+    fn hush(&mut self) -> bool {
+        let voice = lock(&self.ctx.voice);
+        voice.cancel.cancel();
+        voice.answering
     }
 
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
@@ -652,6 +892,7 @@ mod tests {
         }));
         // Nothing here reads this machine's own models or credentials.
         let catalog = dir.join("models.toml");
+        write(dir, "models.toml", "");
         let models = Models {
             catalog: Some(catalog.clone()),
             max_turns: None,
@@ -703,7 +944,7 @@ mod tests {
         );
         let mut helm = helm(d, Some(model), Autonomy::L1);
 
-        let said = helm.submit("Sort the notes").unwrap();
+        let said = helm.submit("/task Sort the notes").unwrap();
         assert!(said.contains("a new Task for the crew"), "{said}");
         let parked = news(&mut helm).unwrap();
         assert!(
@@ -732,6 +973,172 @@ mod tests {
         assert!(helm.answer_petition(PetitionId(1), "again").is_err());
     }
 
+    /// A role doc that plays canned turns from `mocks/<file>`.
+    fn plays(file: &str) -> String {
+        format!(
+            "---\ntype: Crew Role\ntheseus:\n  role:\n    model: mock:../mocks/{file}\n    fallback: []\n---\n"
+        )
+    }
+
+    fn quiet(helm: &Helm) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while helm.speaking().is_some() || helm.at_sea() > 0 {
+            assert!(Instant::now() < deadline, "still at it after 60s");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_message_is_answered_and_work_waits_for_the_sovereign() {
+        let dir = world(&[
+            ("theseus", &plays("voice.json")),
+            ("scout", &plays("scout.json")),
+        ]);
+        let d = dir.path();
+        turns(
+            d,
+            "voice.json",
+            json!([
+                { "text": "Hello. What shall we work on?" },
+                { "text": "Let me look.", "run": ["return await thread.propose({ title: 'Survey the notes', role: 'scout' });"] },
+                { "text": "I would send a scout to survey them." },
+                { "text": "It is about the order. That is yours to decide." },
+                { "text": "The survey found three." },
+            ]),
+        );
+        turns(
+            d,
+            "scout.json",
+            json!([{ "run": ["report({ status: 'done', summary: 'three notes, all pears' });"] }]),
+        );
+        let mut helm = helm(d, None, Autonomy::L2);
+        assert_eq!(helm.submit("hello").unwrap(), "");
+        quiet(&helm);
+        let l = ledger(d);
+        let talk = l.conversation().unwrap().unwrap();
+        let said = |n: usize| {
+            let all = l.talk(talk).unwrap();
+            let message = all
+                .iter()
+                .filter(|m| m.text.is_some() && m.offer.is_none())
+                .nth(n);
+            talk::answer(&l, message.unwrap()).unwrap()
+        };
+        assert_eq!(said(0), "Hello. What shall we work on?");
+        assert_eq!(l.children(talk).unwrap(), [], "a greeting is not work");
+
+        helm.submit("How many notes are there?").unwrap();
+        quiet(&helm);
+        assert_eq!(
+            said(1),
+            "Let me look.\n\nI would send a scout to survey them."
+        );
+        let offer = l.children(talk).unwrap().remove(0);
+        assert_eq!(offer.status, TaskStatus::Proposed);
+        // No dispatcher takes it, at any autonomy, and "not yet" leaves it open.
+        helm.submit("/dispatch").unwrap();
+        news(&mut helm).unwrap();
+        quiet(&helm);
+        helm.decide(offer.id, false).unwrap();
+        assert_eq!(l.task(offer.id).unwrap().status, TaskStatus::Proposed);
+        assert!(l.runs_of(offer.id).unwrap().is_empty());
+
+        helm.submit(&format!("/start {}", offer.id)).unwrap();
+        quiet(&helm);
+        assert_eq!(l.task(offer.id).unwrap().status, TaskStatus::Done);
+        assert!(helm.decide(offer.id, true).is_err(), "started once");
+        // the conversation shows it, so the engine does not say it a second time
+        assert!(helm.news().iter().all(|n| n == &Ok(String::new())));
+
+        // Talking a petition over leaves it open.
+        let mut engine =
+            crate::engine(&d.join("ledger.db"), &d.join("world"), &helm.ctx.sink).unwrap();
+        let lone = engine
+            .start(Launch {
+                code: "return await petition.ask({ question: 'Sort by size?' });".into(),
+                origin: Origin::Waking,
+                role: OPERATOR.into(),
+                model: None,
+                run_id: None,
+            })
+            .unwrap();
+        engine.run(lone).unwrap();
+        helm.discuss(PetitionId(1), "What is this about?").unwrap();
+        quiet(&helm);
+        assert_eq!(said(2), "It is about the order. That is yours to decide.");
+        assert_eq!(l.open_petitions().unwrap().len(), 1);
+
+        // What the model was shown: the words, the news between them, the petition.
+        let shown = |n: usize| {
+            let runs = l.runs_of(talk).unwrap();
+            l.session(runs[n].id).unwrap()[0].body.to_string()
+        };
+        assert!(shown(0).contains("hello"), "{}", shown(0));
+        let third = shown(2);
+        for part in [
+            "the sovereign said not yet to task/2",
+            "the sovereign started task/2",
+            "ended done, reported: three notes, all pears",
+            "talking over petition/1",
+            "What is this about?",
+        ] {
+            assert!(third.contains(part), "{part}: {third}");
+        }
+        helm.submit("So how many?").unwrap();
+        quiet(&helm);
+        assert!(!shown(3).contains("not yet to"), "news is told once");
+
+        // Every request is metered against the conversation's Task.
+        let spent = l.spend(theseus_host::ledger::SpendOf::Task(talk)).unwrap();
+        assert_eq!(spent.requests, 5);
+
+        // A new conversation starts empty; the old one stays.
+        helm.submit("/new").unwrap();
+        let fresh = l.conversation().unwrap().unwrap();
+        assert_ne!(fresh, talk);
+        assert!(l.talk(fresh).unwrap().is_empty());
+    }
+
+    #[test]
+    fn without_a_model_nothing_is_recorded_and_the_reason_is_said() {
+        let doc = "---\ntype: Crew Role\ntheseus:\n  role:\n    model: mock:world.md\n    fallback: []\n---\n";
+        let dir = world(&[("theseus", doc)]);
+        let mut helm = helm(dir.path(), None, Autonomy::L1);
+        let refused = helm.submit("hello").unwrap_err();
+        assert!(
+            refused.starts_with("I cannot answer yet: no model is connected."),
+            "{refused}"
+        );
+        assert_eq!(ledger(dir.path()).conversation().unwrap(), None);
+        assert!(helm.submit("/stop").is_err());
+    }
+
+    #[test]
+    fn a_message_left_by_a_dead_process_is_answered_when_the_bridge_opens() {
+        let dir = world(&[("theseus", &plays("voice.json"))]);
+        let d = dir.path();
+        turns(
+            d,
+            "voice.json",
+            json!([{ "text": "one" }, { "text": "two" }]),
+        );
+        let first = helm(d, None, Autonomy::L1);
+        let talk = talk::conversation(&first.ctx.setup, &first.ctx.world).unwrap();
+        let l = ledger(d);
+        l.say(talk, "first", None).unwrap();
+        l.say(talk, "second", None).unwrap();
+        drop(first);
+        let helm = helm(d, None, Autonomy::L1).take_up();
+        quiet(&helm);
+        let answers: Vec<String> = l
+            .talk(talk)
+            .unwrap()
+            .iter()
+            .map(|m| talk::answer(&l, m).unwrap())
+            .collect();
+        assert_eq!(answers, ["one", "two"]);
+    }
+
     #[test]
     fn a_correction_is_appended_for_the_operator_and_never_signed_captain() {
         let dir = world(&[]);
@@ -742,7 +1149,7 @@ mod tests {
             json!([{ "run": ["await log.write({ kind: 'event', text: 'Read three notes.', cites: ['exec/1'] });\nconst a = await petition.ask({ question: 'Sort them?' });\nreport({ status: 'done', summary: a });"] }]),
         );
         let mut helm = helm(d, Some(model), Autonomy::L1);
-        helm.submit("Sort the notes").unwrap();
+        helm.submit("/task Sort the notes").unwrap();
         news(&mut helm).unwrap();
         helm.answer_petition(PetitionId(1), "yes").unwrap();
         news(&mut helm).unwrap();
@@ -788,7 +1195,7 @@ mod tests {
         );
         let mut helm = helm(d, Some(model), Autonomy::L1);
         assert!(helm.submit("/log seal").is_err(), "nothing to seal yet");
-        helm.submit("Tidy").unwrap();
+        helm.submit("/task Tidy").unwrap();
         assert!(news(&mut helm).unwrap().contains("reported done"));
 
         let day = ledger(d).logbook(None).unwrap()[0].at[..10].to_owned();
@@ -801,7 +1208,17 @@ mod tests {
             "sealed once"
         );
 
-        assert!(helm.submit("/help").unwrap().contains("/dispatch"));
+        // every command the TUI lists is one the bridge takes
+        for (command, _) in helm.commands() {
+            let line = match command.strip_suffix(' ') {
+                Some(wants) => format!("{wants} 4"),
+                None => (*command).to_owned(),
+            };
+            assert!(
+                !matches!(Said::parse(&line), Said::Unknown(_) | Said::Words(_)),
+                "{command}"
+            );
+        }
         assert!(helm.submit("/launch the boats").is_err());
     }
 
@@ -818,13 +1235,13 @@ mod tests {
         let held = keep::take(&ship.db, "tui").unwrap().unwrap();
         let kept = keep::start(&ship, held).unwrap();
         let mut helm = helm(d, None, Autonomy::L1).keep(ship.clone(), Keeping::Here(kept));
-        // What the keeper goes without, it says: this World's repository has no exam set.
-        let notes = helm.news();
+        // What the keeper goes without, `/dream` says, not the first screen: this World's
+        // repository has no exam set.
+        assert!(helm.news().is_empty());
+        let status = helm.submit("/dream").unwrap();
         assert!(
-            notes.iter().any(|n| n
-                .as_ref()
-                .is_ok_and(|n| n.starts_with("the night rehearses nothing: no exam set"))),
-            "{notes:?}"
+            status.contains("\nthe night rehearses nothing: no exam set"),
+            "{status}"
         );
 
         let refused = helm.submit("/dream now").unwrap_err();
@@ -839,14 +1256,7 @@ mod tests {
         // A second bridge on the same ledger: the first keeps the ship, and orders go to it.
         let mut visitor = self::helm(d, None, Autonomy::L1)
             .keep(ship.clone(), Keeping::Elsewhere("theseus tui".into()));
-        let welcome = visitor.news();
-        assert!(
-            welcome[0]
-                .as_ref()
-                .unwrap()
-                .starts_with("theseus tui keeps this ship"),
-            "{welcome:?}"
-        );
+        assert!(visitor.news().is_empty());
         assert_eq!(
             visitor.submit("/dream off").unwrap(),
             "/dream off goes to theseus tui"
@@ -875,7 +1285,7 @@ mod tests {
             json!([{ "run": ["await thread.propose({ title: 'Survey the notes', role: 'crew' });\nreport({ status: 'done', summary: 'proposed a survey' });"] }]),
         );
         let mut helm = helm(d, Some(parent), Autonomy::L0);
-        helm.submit("Plan the survey").unwrap();
+        helm.submit("/task Plan the survey").unwrap();
         assert!(news(&mut helm).unwrap().contains("reported done"));
 
         // L0 asks before it dispatches: the gate's petition, answered, goes back to the dispatcher.
@@ -958,8 +1368,8 @@ mod tests {
         false
     }
 
-    /// A provider's server on this machine that answers every request with one report. Returns
-    /// its address and the requests it got.
+    /// A provider's server on this machine: in a conversation it answers in text, and a crew's
+    /// request with a report. Returns its address and the requests it got.
     fn provider_server() -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -969,10 +1379,11 @@ mod tests {
         thread::spawn(move || {
             for socket in listener.incoming() {
                 let mut socket = socket.unwrap();
-                let (mut text, mut chunk) = (String::new(), [0; 4096]);
-                loop {
+                let (mut bytes, mut chunk) = (Vec::new(), [0; 4096]);
+                let text = loop {
                     let n = socket.read(&mut chunk).unwrap();
-                    text.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                    bytes.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
                     let length = text.lines().find_map(|l| {
                         let (name, value) = l.split_once(": ")?;
                         name.eq_ignore_ascii_case("content-length")
@@ -980,15 +1391,19 @@ mod tests {
                     });
                     let body = text.split_once("\r\n\r\n").map(|(_, body)| body.len());
                     if n == 0 || body.is_some_and(|got| got >= length.unwrap_or(0)) {
-                        break;
+                        break text;
                     }
-                }
+                };
+                let talk = text.contains("talking with the sovereign");
                 lock(&log).push(text);
                 let code = json!({"code": "report({ status: 'done', summary: 'sorted' });"});
                 let call = json!({"choices": [{"index": 0, "finish_reason": "tool_calls", "delta": {
                     "tool_calls": [{"index": 0, "id": "c1", "type": "function",
                         "function": {"name": "run", "arguments": code.to_string()}}]}}]});
-                let body = format!("data: {call}\n\ndata: [DONE]\n\n");
+                let words = json!({"choices": [{"index": 0, "finish_reason": "stop",
+                    "delta": {"content": "By date, I would say."}}]});
+                let reply = if talk { words } else { call };
+                let body = format!("data: {reply}\n\ndata: [DONE]\n\n");
                 let head =
                     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close";
                 write!(
@@ -1055,21 +1470,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_first_model_is_connected_on_the_bridge_and_a_goal_reaches_it() {
-        const KEY: &str = "sk-harbor-secret-1234";
-        if !at_home("helm::tests::a_first_model_is_connected_on_the_bridge_and_a_goal_reaches_it") {
-            return;
-        }
-        let dir = world(&[]);
-        let d = dir.path();
-        let (address, hits) = provider_server();
-        let config = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config/theseus");
-        let models = format!(
-            "# mine\n[providers.harbor]\nname = \"Harbor\"\napi = \"openai-completions\"\nbase_url = \"{address}/{{HARBOR_ACCOUNT}}\"\napi_key_env = \"HARBOR_KEY\"\n\n[providers.harbor.models.mini]\ncontext_window = 32000\nmax_output = 4096\n"
-        );
-        write(&config, "models.toml", &models);
+    /// What the request named `name` in its headers.
+    fn header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+        let mut lines = request.lines().take_while(|l| !l.is_empty());
+        lines
+            .find_map(|l| l.split_once(": ").filter(|(n, _)| *n == name))
+            .map(|(_, value)| value)
+    }
 
+    /// The bridge on a World with nothing given: the models and credentials are those of the
+    /// process's own home.
+    fn helm_at_home(d: &Path) -> Helm {
         let sink: Shared = Arc::new(Mutex::new(Sink {
             file: Some(std::fs::File::create(d.join("events.jsonl")).unwrap()),
             stdout: false,
@@ -1092,63 +1503,110 @@ mod tests {
             max: 1,
             autonomy: Autonomy::L1,
         };
-        let helm = Helm::new(setup, &d.join("world"), sink, orders, Connector::new(None));
-        let mut bridge = Bridged::new(d, helm);
+        Helm::new(setup, &d.join("world"), sink, orders, Connector::new(None))
+    }
 
-        // It opens saying so, and a goal is refused with the same words, before any Task.
-        let why = "✗ `deep` names no model yet; /models connects one";
-        let screen = bridge.until(why);
+    fn config() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".config/theseus")
+    }
+
+    #[test]
+    fn a_first_model_is_connected_on_the_bridge_and_a_message_reaches_it() {
+        const KEY: &str = "sk-harbor-secret-1234";
+        if !at_home(
+            "helm::tests::a_first_model_is_connected_on_the_bridge_and_a_message_reaches_it",
+        ) {
+            return;
+        }
+        let dir = world(&[]);
+        let d = dir.path();
+        let (address, hits) = provider_server();
+        let models = format!(
+            "# mine\n[providers.harbor]\nname = \"Harbor\"\napi = \"openai-completions\"\nbase_url = \"{address}/{{HARBOR_ACCOUNT}}\"\napi_key_env = \"HARBOR_KEY\"\n\n[providers.harbor.models.mini]\ncontext_window = 32000\nmax_output = 4096\ncompat = {{ session_headers = true }}\n"
+        );
+        write(&config(), "models.toml", &models);
+        let mut bridge = Bridged::new(d, helm_at_home(d));
+
+        // The opening screen says so, and a message is refused with the same words and kept.
+        let why = "no model is connected. `deep` names no model yet; /models connects one";
+        let screen = bridge.until(&format!("✗ {why}"));
+        assert!(screen.contains("What shall we work on?"), "{screen}");
         assert!(
             screen.contains("✗ deep no model · ✗ fast no model"),
             "{screen}"
         );
-        bridge.press(KeyCode::Char(':'));
-        bridge.say("Sort the notes");
+        bridge.say("How do I sort the notes?");
         let screen = bridge.screen();
-        assert!(screen.contains("you › Sort the notes"), "{screen}");
-        assert!(screen.contains(why), "{screen}");
-        assert!(ledger(d).task(TaskId(1)).is_err());
-        for _ in 0.."Sort the notes".len() {
-            bridge.press(KeyCode::Backspace);
-        }
+        assert!(
+            screen.contains(
+                "✗  I cannot answer yet: no model is connected. `deep` names no model yet;"
+            ),
+            "{screen}"
+        );
+        assert!(screen.contains("› How do I sort the notes?"), "{screen}");
+        assert_eq!(ledger(d).conversation().unwrap(), None);
 
         bridge.say("/models");
         bridge.until("Which one gets a model?");
         bridge.press(KeyCode::Enter);
         bridge.until("Whose model?");
         bridge.say("harb");
-        bridge.until("HARBOR_ACCOUNT › ");
+        bridge.until("━ HARBOR_ACCOUNT ━");
         bridge.say("a1");
-        bridge.until("key › ");
-        bridge.say(KEY);
+        bridge.until("━ API key ━");
+        bridge.tui.paste(&format!("{KEY}\n"));
+        bridge.until(&"•".repeat(KEY.len()));
+        bridge.press(KeyCode::Enter);
         bridge.until("Which model is `deep`?");
         bridge.press(KeyCode::Enter);
         let screen = bridge.until("deep is harbor/mini; fast had none and is it too");
         assert!(screen.contains("deep mini · fast mini"), "{screen}");
-        let written = std::fs::read_to_string(config.join("models.toml")).unwrap();
+        let written = std::fs::read_to_string(config().join("models.toml")).unwrap();
         assert_eq!(
             written,
             format!("{models}\n[aliases]\ndeep = \"harbor/mini\"\nfast = \"harbor/mini\"\n")
         );
 
-        // The Console has the keys, and the goal sails.
-        bridge.say("Sort the notes");
+        // The message is there again, goes out, and its answer shows under it.
+        assert!(screen.contains("› How do I sort the notes?"), "{screen}");
+        bridge.press(KeyCode::Enter);
+        let screen = bridge.until("│  By date, I would say.");
+        assert!(screen.contains("●  How do I sort the notes?"), "{screen}");
+        bridge.say("Thanks");
+        bridge.until("●  Thanks");
+        let talk = ledger(d).conversation().unwrap().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while ledger(d).waiting_message(talk).unwrap().is_some()
+            || ledger(d).runs_of(talk).unwrap().len() < 2
+        {
+            assert!(Instant::now() < deadline, "no second answer in 60s");
+            thread::sleep(Duration::from_millis(10));
+        }
+        bridge.say("/task Sort the notes");
         bridge.until("reported done — sorted");
-        assert_eq!(ledger(d).task(TaskId(1)).unwrap().status, TaskStatus::Done);
+
+        // Answers share the name of their conversation, which is what a prompt cache is found by;
+        // other work goes by its run.
         let hits = lock(&hits).clone();
-        assert_eq!(hits.len(), 1, "{hits:?}");
-        assert!(
-            hits[0].starts_with("POST /a1/chat/completions "),
-            "{}",
-            hits[0]
-        );
-        assert!(hits[0].contains(&format!("Bearer {KEY}")), "{}", hits[0]);
+        let l = ledger(d);
+        let work = l.tasks(TaskStatus::Done).unwrap().remove(0);
+        let run = l.runs_of(work.id).unwrap().remove(0).id;
+        let sessions: Vec<_> = hits.iter().map(|h| header(h, "session_id")).collect();
+        let (talk, run) = (talk.to_string(), run.to_string());
+        assert_eq!(sessions, [Some(&*talk), Some(&*talk), Some(&*run)]);
+        assert!(hits[1].contains("By date, I would say."), "{}", hits[1]);
+        for hit in &hits {
+            assert!(hit.starts_with("POST /a1/chat/completions "), "{hit}");
+            assert_eq!(
+                header(hit, "authorization"),
+                Some(&*format!("Bearer {KEY}"))
+            );
+        }
 
         // The key is in the credential store and nowhere else.
-        let stored = std::fs::read_to_string(config.join("auth.json")).unwrap();
+        let stored = std::fs::read_to_string(config().join("auth.json")).unwrap();
         assert!(stored.contains(KEY));
         assert!(!bridge.seen.contains(KEY));
-        assert!(bridge.seen.contains(&"•".repeat(KEY.len())));
         for entry in std::fs::read_dir(d).unwrap() {
             let path = entry.unwrap().path();
             if path.is_file() {
@@ -1160,24 +1618,76 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_for_a_model_that_cannot_be_called_makes_no_task() {
-        let dir = world(&[]);
+    fn a_message_an_offer_and_a_task_are_refused_alike_and_leave_nothing_behind() {
+        let dir = world(&[("theseus", &plays("voice.json"))]);
         let d = dir.path();
-        std::fs::write(
-            d.join("models.toml"),
-            "[aliases]\ndeep = \"anthropic/claude-opus-5-5\"\n",
-        )
-        .unwrap();
-        let mut helm = helm(d, None, Autonomy::L1);
-        assert_eq!(
-            helm.submit("Sort the notes").unwrap_err(),
-            "`deep` is anthropic/claude-opus-5-5, and Anthropic has no key; /models connects one"
+        turns(
+            d,
+            "voice.json",
+            json!([
+                { "text": "Yes.", "run": ["return await thread.propose({ title: 'Survey', role: 'scout' });"] },
+                { "text": "A scout could." },
+            ]),
         );
+        let catalog = "[aliases]\ndeep = \"anthropic/claude-opus-5-5\"\nfast = \"anthropic/claude-haiku-4-5\"\n";
+        let mut helm = helm(d, None, Autonomy::L1);
+        write(d, "models.toml", catalog);
+        helm.submit("Is there work?").unwrap();
+        quiet(&helm);
+        std::fs::remove_file(d.join("world/crew/theseus.md")).unwrap();
+
+        let why =
+            "`deep` is anthropic/claude-opus-5-5, and Anthropic has no key; /models connects one";
+        let l = ledger(d);
+        let talk = l.conversation().unwrap().unwrap();
+        let offer = l.children(talk).unwrap().remove(0).id;
+        let before = l.talk(talk).unwrap().len();
+        assert_eq!(
+            helm.submit("And now?").unwrap_err(),
+            format!("I cannot answer yet: no model is connected. {why}")
+        );
+        // a scout asks for `fast` first
+        let fast =
+            "`fast` is anthropic/claude-haiku-4-5, and Anthropic has no key; /models connects one";
+        assert_eq!(helm.submit(&format!("/start {offer}")).unwrap_err(), fast);
+        assert_eq!(helm.decide(offer, true).unwrap_err(), fast);
+        assert_eq!(helm.submit("/task Sort the notes").unwrap_err(), why);
         assert_eq!(helm.at_sea(), 0);
-        assert!(ledger(d).task(TaskId(1)).is_err());
-        assert!(helm.submit("/help").unwrap().contains("/models"));
+        assert_eq!(l.talk(talk).unwrap().len(), before);
+        assert_eq!(l.task(offer).unwrap().status, TaskStatus::Proposed);
+        assert_eq!(l.children(talk).unwrap().len(), 1);
+        assert!(l.tasks(TaskStatus::Failed).unwrap().is_empty());
+        assert!(l.task(TaskId(offer.0 + 1)).is_err(), "no Task was made");
         // The bridge refuses to name a model whose provider is not ready, whatever the TUI thinks.
         let refused = helm.set_alias("fast", "anthropic/claude-opus-5-5");
         assert_eq!(refused.unwrap_err(), "Anthropic has no key");
+    }
+
+    #[test]
+    fn a_fallback_that_is_connected_does_what_the_first_model_cannot() {
+        if !at_home("helm::tests::a_fallback_that_is_connected_does_what_the_first_model_cannot") {
+            return;
+        }
+        let doc =
+            "---\ntype: Crew Role\ntheseus:\n  role:\n    model: deep\n    fallback: [fast]\n---\n";
+        let dir = world(&[("crew", doc)]);
+        let d = dir.path();
+        let (address, hits) = provider_server();
+        let models = format!(
+            "[providers.dock]\napi = \"openai-completions\"\nbase_url = \"{address}\"\n[providers.dock.models.mini]\ncontext_window = 32000\nmax_output = 4096\n[aliases]\ndeep = \"anthropic/claude-opus-5-5\"\nfast = \"dock/mini\"\n"
+        );
+        write(&config(), "models.toml", &models);
+        let mut helm = helm_at_home(d);
+        helm.submit("hello").unwrap();
+        quiet(&helm);
+        helm.submit("/task Sort the notes").unwrap();
+        assert!(news(&mut helm).unwrap().contains("reported done"));
+        assert_eq!(lock(&hits).len(), 2);
+        let l = ledger(d);
+        let work = l.tasks(TaskStatus::Done).unwrap().remove(0);
+        for task in [l.conversation().unwrap().unwrap(), work.id] {
+            let runs = l.runs_of(task).unwrap();
+            assert_eq!((runs.len(), runs[0].model.as_str()), (1, "fast"), "{task}");
+        }
     }
 }

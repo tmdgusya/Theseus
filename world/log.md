@@ -2,7 +2,13 @@
 
 ## 2026-12-25
 
+- Creation: [Conversation](architecture/conversation.md) (draft). A plain line now talks with Theseus instead of setting a goal. Theseus answers, looks things up and offers work, and only the sovereign starts it. `spec/Conversation.tla` passes TLC, 10 mutations detected. [TUI](architecture/tui.md) and [Formal foundation](architecture/formal-foundation.md) updated.
+
+- Update: [TUI](architecture/tui.md). The TUI opens on the conversation, and Ariadne's thread runs from the ship to the box the user types in. Letters always go to that box, so the single-letter keys are gone and Petitions are answered with `←→` and `Enter`. The departure splash and the header emblem are replaced. The user approved the direction from the mock-up [docs/tui-chat.html](../docs/tui-chat.html).
+
 - Creation: the Decision [Theseus speaks to every chat model pi does](decisions/2026-12-25-every-model-pi-speaks-to.md) (draft, awaiting the owner). `spec/Connection.tla` and `spec/Connect.tla` pass TLC, 7 and 13 mutations detected. `/models` on the [bridge](architecture/tui.md) connects a model. The [Harness Engine](architecture/harness-engine.md) now describes the imported catalog, the eleven Apis and the keyring.
+
+- Update: the two meet. `/models` borrows the box of the conversation, the opening screen says when no model can answer, and the box always says how `deep` and `fast` stand ([TUI](architecture/tui.md#connecting-a-model)). A message, an offer's start and `/task` are refused by one check, which now also knows about missing credentials ([Conversation](architecture/conversation.md)). `spec/Connect.tla` is unchanged.
 
 ## 2026-12-19
 

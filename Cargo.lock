@@ -3164,6 +3164,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tempfile",
+ "theseus-ai",
  "theseus-canon",
  "theseus-ledger",
  "unicode-width",

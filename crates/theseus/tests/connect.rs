@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use serde_json::{Value, json};
+use theseus_host::ledger::{Ledger, NewTask, TaskStatus};
 
 const OPUS: &str = "anthropic/claude-opus-5-5";
 
@@ -145,7 +146,9 @@ fn a_key_from_stdin_connects_a_provider_and_the_first_model_is_fast_too() {
     let before = home.ok(&["model"], "");
     assert!(before.contains("deep   no model"), "{before}");
     assert!(
-        before.contains("`deep` names no model yet; `theseus model deep <provider/id>` names one"),
+        before.contains(
+            "`deep` names no model yet; `theseus login` connects a provider and `theseus model deep <provider/id>` names its model"
+        ),
         "{before}"
     );
     let refused = home.fails(&["model", "deep", OPUS], "");
@@ -288,6 +291,52 @@ fn a_run_without_a_model_or_a_key_names_the_commands_that_help() {
         said.contains("`theseus login anthropic` connects it"),
         "{said}"
     );
+}
+
+#[test]
+fn talking_and_starting_an_offer_without_a_model_name_the_same_commands_and_record_nothing() {
+    let home = Home::new(&[]);
+    let say = ["say", "hello"];
+    let refused = home.fails(&say, "");
+    assert_eq!(
+        refused,
+        "theseus: no model is connected. `deep` names no model yet; `theseus login` connects a provider and `theseus model deep <provider/id>` names its model (/models on the bridge does both)\n"
+    );
+    home.write_models(&format!(
+        "[aliases]\ndeep = \"{OPUS}\"\nfast = \"{OPUS}\"\n"
+    ));
+    let why = format!(
+        "`deep` is {OPUS}, and Anthropic has no key; `theseus login anthropic` connects it\n"
+    );
+    assert_eq!(
+        home.fails(&say, ""),
+        format!("theseus: no model is connected. {why}")
+    );
+    let db = home.dir.path().join("ledger.db");
+    let l = Ledger::open(&db).unwrap();
+    let talk = l.open_conversation("Talk", "world.md").unwrap();
+    let offer = l
+        .create_task(&NewTask {
+            title: "Tidy".into(),
+            serves: "world.md".into(),
+            status: TaskStatus::Proposed,
+            parent: Some(talk),
+            created_by: None,
+        })
+        .unwrap();
+    std::fs::create_dir(home.dir.path().join("w")).unwrap();
+    let world = "---\ntype: World\ntitle: W\nstatus: stable\n---\n\n# W\n";
+    std::fs::write(home.dir.path().join("w/world.md"), world).unwrap();
+    let ship = ["--db", "ledger.db", "--world", "w"];
+    let task = offer.to_string();
+    let start = [&["start", &*task][..], &ship].concat();
+    assert_eq!(home.fails(&start, ""), format!("theseus: {why}"));
+    assert_eq!(
+        home.fails(&[&say[..], &ship].concat(), ""),
+        format!("theseus: no model is connected. {why}")
+    );
+    assert!(l.talk(talk).unwrap().is_empty());
+    assert_eq!(l.task(offer).unwrap().status, TaskStatus::Proposed);
 }
 
 /// A key goes to the store and to its provider, never to what a run leaves behind.

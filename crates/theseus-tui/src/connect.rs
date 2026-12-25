@@ -168,6 +168,14 @@ impl Typed {
         Typed { text, cursor }
     }
 
+    /// Types `text` at the cursor.
+    pub fn insert(&mut self, text: &str) {
+        let at = self.text.char_indices().nth(self.cursor);
+        self.text
+            .insert_str(at.map_or(self.text.len(), |(i, _)| i), text);
+        self.cursor += text.chars().count();
+    }
+
     /// Does what an editing key does; `false` if `code` is not one.
     pub fn edit(&mut self, code: KeyCode) -> bool {
         let length = self.text.chars().count();

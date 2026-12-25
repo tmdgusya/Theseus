@@ -4,6 +4,9 @@
 //! and a settled concept carries no mark. Reverse video is the cursor and nothing else; what is
 //! chosen but not under the cursor sits on the surface colour.
 
+mod chat;
+mod models;
+
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -14,13 +17,11 @@ use theseus_ledger::{Origin, PetitionId, Ref, Status, TaskStatus};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
-    self, Choice, DeckKey, Focus, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
+    self, ANSWERS, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
 };
 use crate::art::{self, Ink};
-use crate::connect::{For, Step, Way};
 use crate::model::{self, Node, ThreadRow, WorldRow};
 use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
-use crate::roster;
 use crate::why::{self, Mark};
 
 #[derive(Clone, Copy)]
@@ -30,8 +31,8 @@ struct Sty {
     red: Style,
     /// The cursor: the one row the keys act on.
     sel: Style,
-    /// Chosen but not the cursor: the active tab, the watch on show, a row while the Console
-    /// has the keys. A patch, so the text keeps its own colour.
+    /// Chosen but not the cursor: the active tab, the watch on show, a row while something is
+    /// being typed. A patch, so the text keeps its own colour.
     chosen: Style,
     bold: Style,
     /// The header flag while a petition is new.
@@ -330,12 +331,6 @@ impl Tui {
         let area = f.area();
         let ink = self.ink();
         let s = Sty::new(ink);
-        if self.splash {
-            if art::splash(f.buffer_mut(), area, self.renderer, self.t(), ink).is_some() {
-                return;
-            }
-            self.splash = false;
-        }
         let buf = f.buffer_mut();
         buf.set_style(area, s.base);
         if area.height < 12 || area.width < 40 {
@@ -350,61 +345,50 @@ impl Tui {
             );
             return;
         }
-        // The emblem needs six rows to read as a moon and a sail; small terminals get four.
-        let hh = if area.height >= 30 { 6 } else { 4 };
-        // The Console takes one row, and one more for each line said, up to two.
-        let talk = self.talk(usize::from(area.width), s);
-        let ch = 1 + talk.len() as u16;
-        let header = Rect { height: hh, ..area };
-        let body = Rect {
-            y: area.y + hh + 1,
-            height: area.height - hh - 3 - ch,
-            ..area
-        };
-        let console = Rect {
-            y: area.y + area.height - 1 - ch,
-            height: ch,
-            ..area
-        };
         let footer = Rect {
             y: area.y + area.height - 1,
             height: 1,
             ..area
         };
-        self.header(buf, header, s);
-        rule(buf, area, area.y + hh, s.dim);
-        self.models_line(buf, area, area.y + hh, s);
-        let typing = if self.connect.is_open() {
-            self.connect_view(buf, body, s)
+        let cursor = if self.connect.is_open() {
+            self.models(buf, area, s)
+        } else if self.at_home() {
+            self.home(buf, area, s)
         } else {
+            let bh = self.box_height(area);
+            let header = Rect { height: 3, ..area };
+            let body = Rect {
+                y: area.y + 4,
+                height: area.height - 5 - bh,
+                ..area
+            };
+            self.header(buf, header, s);
+            rule(buf, area, area.y + 3, s.dim);
             match self.view {
+                View::Chat => {}
                 View::World => self.world_view(buf, body, s),
                 View::Thread => self.thread_view(buf, body, s),
                 View::Deck => self.deck_view(buf, body, s),
                 View::Log => self.log_view(buf, body, s),
             }
-            None
-        };
-        rule(buf, area, console.y - 1, s.dim);
-        let console = self.console_view(buf, console, talk, s);
-        let cursor = if self.connect.is_open() {
-            typing
-        } else {
-            console
+            if self.view == View::Chat {
+                self.conversation(buf, body, bh, s)
+            } else {
+                let under = Rect {
+                    y: body.y + body.height,
+                    height: bh,
+                    ..chat::column(area)
+                };
+                self.talk_box(buf, under, false, s)
+            }
         };
         self.footer(buf, footer, s);
-        if let Some(c) = cursor {
-            f.set_cursor_position(c);
-        }
+        f.set_cursor_position(cursor);
     }
 
-    /// The cursor's look: reversed while the view has the keys, chosen while the Console does.
+    /// The cursor's look: reversed while the keys move it, chosen while something is being typed.
     fn cursor(&self, s: Sty) -> Style {
-        if self.focus == Focus::View {
-            s.sel
-        } else {
-            s.chosen
-        }
+        if !self.typing() { s.sel } else { s.chosen }
     }
 
     fn world_title(&self) -> String {
@@ -420,108 +404,86 @@ impl Tui {
             })
     }
 
-    /// The world and what is wrong with its records, what needs you, the views, and the work in
-    /// hand. The emblem's sea moves only while the crew rows.
+    /// What is wrong with the records, if anything is.
+    fn trouble(&self, s: Sty) -> Option<Line<'static>> {
+        let mut out = Vec::new();
+        match &self.reader.health {
+            Health::Ok => {}
+            // on the opening screen there is nothing to miss yet
+            Health::Missing if self.at_home() => {}
+            Health::Missing => out.push(span(
+                "no ledger yet · it appears after the first run   ",
+                s.dim,
+            )),
+            Health::Error(e) => out.push(span(format!("ledger error: {e}   "), s.red)),
+        }
+        if let Some(e) = &self.world_error {
+            out.push(span(format!("canon error: {e}"), s.red));
+        }
+        (!out.is_empty()).then(|| Line::from(out))
+    }
+
+    /// The world, the work in hand (or what is wrong with the records), what runs and what
+    /// needs you; the views; today's spend. The oars move only while a crew rows.
     fn header(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
-        let ew = (area.height * 16 / 3).min(area.width / 4);
-        let t = self.sea_t();
-        art::emblem(buf, Rect { width: ew, ..area }, t, self.ink());
-        let pad = (area.height - 4) / 2;
         let text = Rect {
-            x: area.x + ew + 2,
-            y: area.y + pad,
-            width: area.width.saturating_sub(ew + 2),
-            height: 4,
+            x: area.x + 1,
+            width: area.width - 2,
+            ..area
         };
         let tw = usize::from(text.width);
-
+        let mut state = Vec::new();
+        let running = self.snap.execs.iter().filter(|e| self.live(e)).count();
+        if running > 0 {
+            state.push(span(format!("{} {running} running", self.oars()), s.dim));
+        }
         let open = self.snap.open_petitions().count();
-        let flag = (open > 0).then(|| {
+        if open > 0 {
             let new = self
                 .snap
                 .open_petitions()
                 .any(|p| self.mark(Fresh::Petition(p.id)).is_some());
-            span(
+            if running > 0 {
+                state.push(span("   ", s.base));
+            }
+            state.push(span(
                 format!("⚑ {open} {}", needs(open)),
                 if new { s.flash } else { s.red },
-            )
-        });
-        let flag_w = flag.as_ref().map_or(0, |f| width(&f.content));
-        let mut top = vec![span(self.world_title(), s.bold)];
-        let running = self.snap.execs.iter().filter(|e| self.live(e)).count();
-        if running > 0 {
-            top.push(span(format!("   {running} running"), s.dim));
+            ));
         }
-        match &self.reader.health {
-            Health::Ok => {}
-            Health::Missing => top.push(span(
-                "   no ledger yet · it appears after the first run",
-                s.dim,
-            )),
-            Health::Error(e) => top.push(span(format!("   ledger error: {e}"), s.red)),
+        let state = Line::from(state);
+        let left = tw.saturating_sub(state.width() + 2);
+        let mut top = vec![span(self.world_title(), s.bold), span("   ", s.base)];
+        let room = left.saturating_sub(top.iter().map(|sp| width(&sp.content)).sum());
+        match self.trouble(s) {
+            Some(wrong) => top.extend(wrong.spans),
+            None if room > 0 => top.extend(self.breadcrumb(s, room).spans),
+            None => {}
         }
-        if let Some(e) = &self.world_error {
-            top.push(span(format!("   canon error: {e}"), s.red));
-        }
-        put(buf, text, 0, &clip(top, tw.saturating_sub(flag_w + 2)));
-        if let Some(flag) = flag {
-            let x = text.x + tw.saturating_sub(flag_w) as u16;
-            buf.set_span(x, text.y, &flag, flag_w as u16);
-        }
+        put(buf, text, 0, &clip(top, left));
+        let sw = state.width() as u16;
+        buf.set_line(text.x + text.width.saturating_sub(sw), text.y, &state, sw);
 
         let mut tabs = Vec::new();
-        for (i, (v, name)) in VIEWS.iter().enumerate() {
-            let style = if *v == self.view {
+        for (v, name) in VIEWS {
+            let style = if v == self.view {
                 s.base.patch(s.chosen)
             } else {
-                s.base
+                s.dim
             };
-            tabs.push(span(format!(" {} {name} ", i + 1), style));
+            let new = v == View::Chat && self.unread;
+            let name = if new {
+                " Chat • ".to_owned()
+            } else {
+                format!(" {name} ")
+            };
+            tabs.push(span(name, style));
             tabs.push(span(" ", s.base));
         }
-        put(buf, text, 1, &Line::from(tabs));
-        put(buf, text, 2, &self.breadcrumb(s, tw));
+        put(buf, Rect { x: area.x, ..text }, 1, &Line::from(tabs));
         if let Some(today) = &self.snap.today {
-            put(buf, text, 3, &budget_line(today, tw, s));
+            put(buf, text, 2, &budget_line(today, tw, s));
         }
-    }
-
-    /// Which models `deep` and `fast` are, at the right end of the header's rule. Red: that one
-    /// cannot be called now, and why.
-    fn models_line(&self, buf: &mut Buffer, area: Rect, y: u16, s: Sty) {
-        let Some(roster) = &self.roster else {
-            return;
-        };
-        let w = usize::from(area.width);
-        // ` ✗ deep … · ✗ fast … ` and the troubles share what the names leave.
-        let room = (w.saturating_sub(24) / 2).clamp(8, 32);
-        let mut spans = vec![span(" ", s.base)];
-        for alias in roster.aliases.iter().take(2) {
-            if spans.len() > 1 {
-                spans.push(span(" · ", s.dim));
-            }
-            let model = alias.model.as_deref().unwrap_or_default();
-            let id = model.split_once('/').map_or(model, |(_, id)| id);
-            match &alias.trouble {
-                None => {
-                    spans.push(span(format!("{} ", alias.name), s.dim));
-                    spans.push(span(fit(id, room), s.base));
-                }
-                Some(trouble) => {
-                    let left = room.saturating_sub(width(trouble) + 1);
-                    let id = if left < 8 || id.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{} ", fit(id, left))
-                    };
-                    spans.push(span(format!("✗ {} {id}{trouble}", alias.name), s.red));
-                }
-            }
-        }
-        spans.push(span(" ", s.base));
-        let line = clip(spans, w.saturating_sub(2));
-        let lw = line.width() as u16;
-        buf.set_line(area.x + area.width - lw - 1, y, &line, lw);
     }
 
     /// The work in hand, from the goal down to the Task: the latest active Task and the goals
@@ -581,180 +543,6 @@ impl Tui {
         }
         spans.push(span(task.title.clone(), s.bold));
         clip(spans, max)
-    }
-
-    // ── Models ──────────────────────────────────────────────────────────────────
-
-    /// `/models`, one step at a time: where you are, what the step wants (or why the last one did
-    /// not work), the line to type in, then the rows to pick from.
-    fn connect_view(&self, buf: &mut Buffer, area: Rect, s: Sty) -> Option<Position> {
-        let w = usize::from(area.width);
-        let connect = &self.connect;
-        let of = |who: &For| format!("{} › {}", who.alias, who.provider.name);
-        // where, what it wants, and the line to type in: its label, and whether it hides
-        let (at, wants, line) = match &connect.step {
-            Step::Closed => return None,
-            Step::Aliases => (
-                String::new(),
-                "The crew's roles ask for `deep` or `fast`. Which one gets a model?".to_owned(),
-                None,
-            ),
-            Step::Providers { alias } => (
-                alias.clone(),
-                "Whose model? Those that are ready come first.".into(),
-                Some(("find", false)),
-            ),
-            Step::Ways(who) => (
-                of(who),
-                format!("{} can be reached in two ways.", who.provider.name),
-                None,
-            ),
-            Step::Settings { who, given } => (
-                of(who),
-                format!("{} needs this beside the key.", who.provider.name),
-                Some((who.provider.settings[given.len()].as_str(), false)),
-            ),
-            Step::Key { who, .. } => (
-                of(who),
-                "Type or paste the API key. It stays hidden, and is kept for you alone.".into(),
-                Some(("key", true)),
-            ),
-            Step::Storing { who, .. } => (of(who), "Storing the key…".into(), None),
-            Step::SigningIn { who, shown, .. } => {
-                let typed = shown.question.as_ref().filter(|q| q.options.is_empty());
-                (
-                    of(who),
-                    match (&shown.url, &shown.code) {
-                        (Some(_), Some(_)) => "Open this page on any device and enter the code.",
-                        (Some(_), None) => "Open this page in a browser and sign in there.",
-                        _ if shown.question.is_some() => "",
-                        _ => "Starting the sign-in…",
-                    }
-                    .into(),
-                    typed.map(|q| ("answer", q.secret)),
-                )
-            }
-            Step::Models(who) => (
-                of(who),
-                format!("Which model is `{}`?", who.alias),
-                Some(("find", false)),
-            ),
-        };
-        let mut top = vec![Line::from(if at.is_empty() {
-            vec![span("Models", s.bold)]
-        } else {
-            vec![span("Models › ", s.dim), span(at, s.bold)]
-        })];
-        let (words, style) = match &connect.note {
-            Some(why) => (why.as_str(), s.red),
-            None => (wants.as_str(), s.dim),
-        };
-        if !words.is_empty() {
-            top.extend(
-                wrap(words, w)
-                    .into_iter()
-                    .take(3)
-                    .map(|l| Line::from(span(l, style))),
-            );
-        }
-        if let Step::SigningIn { shown, .. } = &connect.step {
-            top.extend(sign_in_lines(shown, w, s));
-        }
-        let mut cursor = None;
-        if let Some((label, hidden)) = line {
-            let text = if hidden {
-                "•".repeat(connect.typed.text.chars().count())
-            } else {
-                connect.typed.text.clone()
-            };
-            let before: String = text.chars().take(connect.typed.cursor).collect();
-            let label = format!("{label} › ");
-            // a line longer than the row shows the part around the cursor
-            let room = w.saturating_sub(width(&label) + 1);
-            let mut skip = 0;
-            while width(&before) - width(&text.chars().take(skip).collect::<String>()) > room {
-                skip += 1;
-            }
-            let shown: String = text.chars().skip(skip).collect();
-            let to_cursor: String = before.chars().skip(skip).collect();
-            cursor = Some((top.len(), width(&label) + width(&to_cursor)));
-            top.push(Line::from(vec![span(label, s.dim), span(shown, s.base)]));
-        }
-        // What the keys act on is never pushed off a short screen by what is above it.
-        let h = usize::from(area.height);
-        let choices = self.choices();
-        let rows = if choices.is_empty() { 0 } else { 2 };
-        let cut = top.len().saturating_sub(h.saturating_sub(rows));
-        let cut = cut.min(top.len().saturating_sub(2));
-        top.drain(1..1 + cut);
-        cursor = cursor.map(|(y, x)| (y - cut, x));
-        for (y, line) in top.iter().enumerate() {
-            put(buf, area, y as u16, line);
-        }
-        let y = top.len() as u16;
-        let left = Rect {
-            y: area.y + y,
-            height: area.height.saturating_sub(y),
-            ..area
-        };
-        if choices.is_empty() {
-            let words = match &connect.step {
-                Step::Aliases | Step::Providers { .. } | Step::Models(_)
-                    if self.roster.is_none() =>
-                {
-                    "Reading the models…"
-                }
-                Step::Providers { .. } | Step::Models(_) => "Nothing matches",
-                _ => "",
-            };
-            put(buf, left, 0, &Line::from(span(words, s.dim)));
-        } else {
-            let at = connect.pick.min(choices.len() - 1);
-            // Only the rows around the cursor are drawn, however long the list is.
-            let h = usize::from(left.height).max(1);
-            let from = at.saturating_sub(h - 1);
-            let rows: Vec<Row> = choices
-                .iter()
-                .enumerate()
-                .skip(from)
-                .take(h)
-                .map(|(i, choice)| (choice_line(*choice, &connect.step, w, s), i == at))
-                .collect();
-            list(buf, left, &rows, s.sel, s);
-        }
-        cursor.map(|(y, x)| Position {
-            x: area.x + x.min(w.saturating_sub(1)) as u16,
-            y: area.y + y as u16,
-        })
-    }
-
-    /// The keys of `/models` on this step.
-    fn connect_keys(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        let choices = self.choices();
-        if choices.len() > 1 {
-            out.extend(pairs(&[("↑↓", "move")]));
-        }
-        let enter = match &self.connect.step {
-            Step::Settings { .. } => Some("next"),
-            Step::Key { .. } => Some("store it"),
-            Step::SigningIn { shown, .. } if shown.question.is_some() => Some("answer"),
-            _ if !choices.is_empty() => Some("choose"),
-            _ => None,
-        };
-        out.extend(enter.map(|what| ("Enter".to_owned(), what.to_owned())));
-        if let Step::Providers { .. } = self.connect.step
-            && !choices.is_empty()
-        {
-            out.extend(pairs(&[("Tab", "new key or sign-in")]));
-        }
-        let esc = match self.connect.step {
-            Step::SigningIn { .. } | Step::Storing { .. } => "cancel",
-            Step::Aliases => "close",
-            _ => "back",
-        };
-        out.extend(pairs(&[("Esc", esc), ("F1-F4", "views")]));
-        out
     }
 
     // ── World ───────────────────────────────────────────────────────────────────
@@ -1146,14 +934,15 @@ impl Tui {
                 rows.push((Line::from(line), here));
             }
             if here {
-                let answers = pairs(&[
-                    ("y", "approve"),
-                    ("n", "reject"),
-                    ("e", "amend"),
-                    ("d", "discuss"),
-                ]);
-                let mut line = vec![span("   ", s.base)];
-                line.extend(keys_line(&answers, s));
+                let mut line = vec![span("  ", s.base)];
+                for (i, word) in ANSWERS.iter().enumerate() {
+                    let style = if i == self.answer {
+                        self.cursor(s)
+                    } else {
+                        s.dim
+                    };
+                    line.push(span(format!(" {word} "), style));
+                }
                 rows.push((Line::from(line), false));
             }
         }
@@ -1404,7 +1193,7 @@ impl Tui {
                 right,
                 0,
                 &Line::from(span(
-                    "The log is empty. The engine has not written anything yet.",
+                    "The log is empty. What Theseus does, and why, is written here.",
                     s.dim,
                 )),
             );
@@ -1613,7 +1402,7 @@ impl Tui {
                 span("↓ ", s.dim),
                 span(format!("{below} new"), s.bold),
                 span(" · ", s.dim),
-                span("G", s.bold),
+                span("End", s.bold),
                 span(" latest", s.dim),
             ]);
             let tw = tag.width() as u16;
@@ -1625,87 +1414,21 @@ impl Tui {
 
     // ── Console and footer ──────────────────────────────────────────────────────
 
-    /// The last two rows of what was said, wrapped to `w`.
-    fn talk(&self, w: usize, s: Sty) -> Vec<Line<'static>> {
-        let mut rows = Vec::new();
-        for (who, text) in self.console.transcript.iter().rev().take(2).rev() {
-            let (label, ls, ts) = match who {
-                Speaker::You => ("you › ", s.dim, s.base),
-                Speaker::Theseus => ("theseus › ", s.dim, s.base),
-                Speaker::Refused => ("✗ ", s.red, s.red),
-            };
-            let indent = width(label);
-            for (k, part) in wrap(text, w.saturating_sub(indent)).into_iter().enumerate() {
-                let lead = if k == 0 {
-                    span(label, ls)
-                } else {
-                    span(" ".repeat(indent), s.base)
-                };
-                rows.push(Line::from(vec![lead, span(part, ts)]));
-            }
-        }
-        let skip = rows.len().saturating_sub(2);
-        rows.split_off(skip)
-    }
-
-    fn console_view(
-        &self,
-        buf: &mut Buffer,
-        area: Rect,
-        talk: Vec<Line<'static>>,
-        s: Sty,
-    ) -> Option<Position> {
-        let c = &self.console;
-        let w = usize::from(area.width);
-        let n = talk.len() as u16;
-        for (k, line) in talk.iter().enumerate() {
-            put(buf, area, k as u16, line);
-        }
-        let label = match c.prompt {
-            Prompt::Say => vec![span("you › ", s.dim)],
-            Prompt::Answer(_) => vec![span("⚑ ", s.red), span("answer › ", s.dim)],
-            Prompt::Correct(e) => {
-                let when = self
-                    .snap
-                    .log
-                    .iter()
-                    .find(|x| x.id == e)
-                    .map_or_else(|| e.to_string(), |x| x.time().to_owned());
-                vec![span(format!("correct {when} › "), s.red)]
-            }
-        };
-        let label_w: usize = label.iter().map(|sp| width(&sp.content)).sum();
-        let focused = self.focus == Focus::Console;
-        let mut line = label;
-        if focused || !c.line.text.is_empty() {
-            line.push(span(c.line.text.clone(), s.base));
-        } else {
-            let aside = self.drafts.keys().filter(|p| **p != Prompt::Say).count();
-            line.push(span("a goal for the crew, or a /command", s.dim));
-            if aside > 0 {
-                let what = if aside == 1 { "draft" } else { "drafts" };
-                line.push(span(format!(" · {aside} {what} set aside"), s.dim));
-            }
-        }
-        put(buf, area, n, &Line::from(line));
-        focused.then(|| {
-            let before: String = c.line.text.chars().take(c.line.cursor).collect();
-            let x = (label_w + width(&before)).min(w.saturating_sub(1));
-            Position {
-                x: area.x + x as u16,
-                y: area.y + n,
-            }
-        })
-    }
-
     /// The keys that do something right now, where the cursor is.
     fn keys(&self) -> Vec<(String, String)> {
         if self.connect.is_open() {
-            return self.connect_keys();
+            return self.models_keys();
         }
-        if self.focus == Focus::Console {
+        if !self.commands().is_empty() {
+            return pairs(&[("↑↓", "choose"), ("Enter", "run"), ("Esc", "clear")]);
+        }
+        if self.typing() {
             return pairs(match self.console.prompt {
-                Prompt::Say => &[("Enter", "send"), ("Esc", "close")],
+                Prompt::Say if self.console.line.text.starts_with('/') => {
+                    &[("Enter", "run"), ("Esc", "clear")]
+                }
+                Prompt::Say => &[("Enter", "send"), ("Esc", "clear")],
+                Prompt::Discuss(_) => &[("Enter", "send · it stays open"), ("Esc", "set aside")],
                 Prompt::Answer(_) => {
                     &[("Enter", "send · an answer is final"), ("Esc", "set aside")]
                 }
@@ -1716,6 +1439,26 @@ impl Tui {
             });
         }
         match self.view {
+            View::Chat if self.at_home() => {
+                pairs(&[("Enter", "send"), ("↑↓", "examples"), ("/", "commands")])
+            }
+            View::Chat => {
+                let mut out = match self.chat.pick {
+                    Some(_) => pairs(&[("←→", "choose"), ("Enter", "do it"), ("Esc", "leave it")]),
+                    None if self.speaking.is_some() => pairs(&[("Esc", "stop"), ("/", "commands")]),
+                    None => pairs(&[("Enter", "send"), ("/", "commands")]),
+                };
+                if self.chat.pick.is_none() && !self.choices().is_empty() {
+                    out.extend(pairs(&[("←→", "choose")]));
+                }
+                if self.chat.rows > self.chat.height {
+                    out.extend(pairs(&[("↑↓", "scroll")]));
+                }
+                if self.snap.open_petitions().next().is_some() {
+                    out.extend(pairs(&[("F4", "answer ⚑")]));
+                }
+                out
+            }
             View::World => {
                 let rows = self.world_rows();
                 let mut out = if self.world.rel.is_some() {
@@ -1734,7 +1477,7 @@ impl Tui {
                     out
                 };
                 if !self.world.back.is_empty() {
-                    out.extend(pairs(&[("b", "back")]));
+                    out.extend(pairs(&[("Backspace", "back")]));
                 }
                 out
             }
@@ -1747,12 +1490,11 @@ impl Tui {
                     .or_else(|| keys.first().copied());
                 match sel {
                     Some(DeckKey::Petition(p)) => {
-                        let why = if self.deck_open == Some(p) {
-                            "fold"
-                        } else {
-                            "why"
+                        let enter = match ANSWERS[self.answer] {
+                            "why" if self.deck_open == Some(p) => "fold",
+                            word => word,
                         };
-                        pairs(&[("↑↓", "move"), ("y n e d", "answer"), ("Enter", why)])
+                        pairs(&[("↑↓", "move"), ("←→", "answer"), ("Enter", enter)])
                     }
                     Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move")]),
                     None => Vec::new(),
@@ -1775,13 +1517,13 @@ impl Tui {
                 let open = self.log.open.is_some_and(|(id, _)| id == e.id);
                 out.extend(pairs(&[
                     ("Enter", if open { "fold" } else { "why" }),
-                    ("c", "correct"),
+                    ("Ctrl+E", "correct"),
                 ]));
                 if watches.len() > 1 {
-                    out.extend(pairs(&[("Tab", "watch")]));
+                    out.extend(pairs(&[("PgUp PgDn", "watch")]));
                 }
                 if g.entries.last() != Some(&i) {
-                    out.extend(pairs(&[("G", "latest")]));
+                    out.extend(pairs(&[("End", "latest")]));
                 }
                 out
             }
@@ -1796,11 +1538,12 @@ impl Tui {
             return;
         }
         let left = keys_line(&self.keys(), s);
-        let right = if self.focus == Focus::View && !self.connect.is_open() {
-            keys_line(&pairs(&[("1-4", "views"), (":", "talk"), ("q", "quit")]), s)
+        let views = if self.connect.is_open() {
+            "F1-F5"
         } else {
-            Vec::new()
+            "Tab"
         };
+        let right = keys_line(&pairs(&[(views, "views"), ("Ctrl+C", "quit")]), s);
         let lw: usize = left.iter().map(|sp| width(&sp.content)).sum();
         let rw: usize = right.iter().map(|sp| width(&sp.content)).sum();
         if lw + rw + 2 <= w {
@@ -1810,105 +1553,6 @@ impl Tui {
         } else {
             put(buf, area, 0, &clip(left, w));
         }
-    }
-}
-
-/// What a running sign-in has shown. The address starts each of its rows at the left edge, so it
-/// can be selected whole.
-fn sign_in_lines(shown: &crate::connect::Shown, w: usize, s: Sty) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
-    if let Some(url) = &shown.url {
-        out.extend(
-            wrap(url, w)
-                .into_iter()
-                .map(|l| Line::from(span(l, s.base))),
-        );
-    }
-    if let Some(code) = &shown.code {
-        out.push(Line::from(vec![
-            span("code  ", s.dim),
-            span(code.clone(), s.bold),
-        ]));
-    }
-    for notice in &shown.notices {
-        out.extend(
-            wrap(notice, w)
-                .into_iter()
-                .map(|l| Line::from(span(l, s.dim))),
-        );
-    }
-    match &shown.question {
-        Some(question) => out.extend(
-            wrap(&question.message, w)
-                .into_iter()
-                .map(|l| Line::from(span(l, s.base))),
-        ),
-        None if shown.url.is_some() => {
-            out.push(Line::from(span("Waiting for the sign-in…", s.dim)));
-        }
-        None => {}
-    }
-    out
-}
-
-/// `200k`, `1M`: a context window in a few columns.
-fn context(tokens: u32) -> String {
-    match tokens {
-        t if t >= 1_000_000 && t % 1_000_000 < 100_000 => format!("{}M", t / 1_000_000),
-        t if t >= 1_000_000 => format!("{:.1}M", f64::from(t) / 1e6),
-        t => format!("{}k", t / 1000),
-    }
-}
-
-/// A model's price as people write it: `$4 / $20`, per million tokens in and out.
-fn price(model: &roster::Model) -> String {
-    match model.price {
-        Some((input, output)) => format!("${input} / ${output}"),
-        None => String::new(),
-    }
-}
-
-/// One row to pick from: the name, then what tells it from the others.
-fn choice_line(choice: Choice<'_>, step: &Step, w: usize, s: Sty) -> Line<'static> {
-    let name_w = (w / 2).min(40);
-    match choice {
-        Choice::Alias(alias) => {
-            let mut spans = vec![
-                span(cell(&alias.name, 8), s.bold),
-                span(alias.model.clone().unwrap_or_default(), s.base),
-            ];
-            if let Some(trouble) = &alias.trouble {
-                let gap = if alias.model.is_some() { "  " } else { "" };
-                spans.push(span(format!("{gap}✗ {trouble}"), s.red));
-            }
-            clip(spans, w)
-        }
-        Choice::Provider(p) => Line::from(vec![
-            span(cell(&p.name, name_w), s.base),
-            span(
-                format!("  {}", fit(&p.standing, w.saturating_sub(name_w + 2))),
-                if p.ready { s.base } else { s.dim },
-            ),
-        ]),
-        Choice::Way(way) => {
-            let name = match step {
-                Step::Ways(who) => who.provider.name.as_str(),
-                _ => "",
-            };
-            Line::from(span(
-                match way {
-                    Way::SignIn => format!("Sign in to {name}"),
-                    Way::Key => "Use an API key".into(),
-                },
-                s.base,
-            ))
-        }
-        Choice::Model(m) => Line::from(vec![
-            span(cell(&m.id, w.saturating_sub(26).min(56)), s.base),
-            span(format!("  {:>5}", context(m.context_window)), s.dim),
-            span(format!("  {:<16}", fit(&price(m), 16)), s.dim),
-        ]),
-        Choice::Answer(_, label) => Line::from(span(label.to_owned(), s.base)),
     }
 }
 

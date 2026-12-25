@@ -17,6 +17,7 @@ use theseus_ai::{
     Auth, CancellationToken, Catalog, Keyring, Model, Provider, ProviderId, Secret, SignInEvent,
     Standing,
 };
+use theseus_crew::{Reach, Unreachable};
 use tokio::sync::mpsc::unbounded_channel;
 use toml_edit::{DocumentMut, Item, Table, Value};
 
@@ -102,10 +103,9 @@ impl Trouble {
     pub fn on_the_command_line(&self) -> String {
         match self {
             Trouble::Catalog(_) => self.to_string(),
-            Trouble::Unset { alias } => {
-                format!("{self}; `theseus model {alias} <provider/id>` names one")
+            Trouble::Unset { alias: name } | Trouble::Unknown { name } => {
+                format!("{self}; {}", theseus_crew::remedy(name))
             }
-            Trouble::Unknown { .. } => format!("{self}; `theseus models` lists them"),
             Trouble::Provider { id, .. } => format!("{self}; `theseus login {id}` connects it"),
         }
     }
@@ -230,6 +230,18 @@ impl Connector {
             id: provider.id.clone(),
             provider: provider.name.clone(),
             lack,
+        })
+    }
+
+    /// What a crew asks before it records anything; `words` says it for where the sovereign is.
+    pub fn reach(self: &Arc<Self>, words: fn(&Trouble) -> String) -> Reach {
+        let connector = self.clone();
+        Arc::new(move |name| match connector.trouble(name) {
+            None => Ok(()),
+            Some(trouble) => Err(Unreachable {
+                why: words(&trouble),
+                unknown: !matches!(trouble, Trouble::Provider { .. }),
+            }),
         })
     }
 

@@ -8,6 +8,8 @@
 //!   failed one's transcript on a new branch.
 //! - [`dispatch`] is the swarm: proposed Tasks whose dependencies are done go to crew runs, at
 //!   most `max` at once, under an autonomy level that says when to ask the sovereign first.
+//! - [`talk`] is the conversation: replies to the sovereign, and the Tasks offered in them, which
+//!   sail only once the sovereign starts them (`spec/Conversation.tla`).
 //! - [`settle`] rolls a Task's status up from its own report and its children's, and says when
 //!   the last Task of a Voyage finished.
 //! - Every crew run carries the rigging in force for its role ([`theseus_night::rigging`]): its
@@ -22,6 +24,7 @@ mod dispatch;
 mod model;
 mod role;
 mod sail;
+pub mod talk;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -35,9 +38,10 @@ use theseus_host::ledger::{
 use theseus_loop::{Exit, LoopEvent};
 
 pub use dispatch::{DispatchOptions, Tally, dispatch};
-pub use model::{Resolved, canonical_spec, catalog_path, resolve};
-pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL};
-pub use sail::{Order, model_alias, role_chain, rollup, sail, settle, start};
+pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
+pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
+pub use sail::{Order, can_start, model_alias, rollup, sail, settle, start};
+pub use theseus_ai::CancellationToken;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure(pub String);
@@ -94,6 +98,18 @@ impl Drop for Berth {
     }
 }
 
+/// Why a model cannot be called now, and what helps, in the words of whoever asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreachable {
+    pub why: String,
+    /// No model goes by the name. `false`: there is one, and its provider has no credential.
+    pub unknown: bool,
+}
+
+/// Says whether the model behind an alias or `provider/id` can be called right now. It answers
+/// from what is on this machine, without a request.
+pub type Reach = Arc<dyn Fn(&str) -> Result<(), Unreachable> + Send + Sync>;
+
 /// Where crew runs read and write, and who hears about them.
 #[derive(Clone)]
 pub struct Setup {
@@ -107,6 +123,11 @@ pub struct Setup {
     pub observer: Observer,
     /// The keeper of the ship in this process, if one keeps it here.
     pub harbor: Option<Arc<dyn Harbor>>,
+    /// Asked before anything is recorded for an answer, a started offer or a new Task. `None`: a
+    /// model only has to be in the catalog, and a missing credential fails the run.
+    pub reach: Option<Reach>,
+    /// Cancelling it aborts every run driven with this setup.
+    pub cancel: CancellationToken,
 }
 
 impl Setup {

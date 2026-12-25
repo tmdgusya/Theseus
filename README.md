@@ -12,7 +12,7 @@ git clone https://github.com/tmdgusya/Theseus && cd Theseus
 theseus               # opens the bridge (the TUI)
 ```
 
-Run anywhere, `theseus` uses `world/` in the current directory if there is one. Otherwise it uses your own ship in `~/.local/share/theseus` (or `$THESEUS_HOME`), and lays down a starter World there on first run. Edit its vision in `world/world.md`. To give the crew a real model, type `/models` there, or see [Connect a model](#connect-a-model).
+Run anywhere, `theseus` uses `world/` in the current directory if there is one. Otherwise it uses your own ship in `~/.local/share/theseus` (or `$THESEUS_HOME`), and lays down a starter World there on first run. Edit its vision in `world/world.md`. Until a model is connected, the opening screen says so: type `/models` there, or see [Connect a model](#connect-a-model).
 
 ## Build and run
 
@@ -40,7 +40,9 @@ By default the World is `world/` and the Ledger is `.theseus/ledger.sqlite` in t
 
 ### Connect a model
 
-Theseus knows the 1,752 chat models of 43 providers that the [pi coding agent](https://github.com/badlogic/pi-mono) supports, plus a local Ollama. Roles ask for the aliases `deep` and `fast`; connecting means giving a provider a credential and an alias a model. On the bridge, `/models` does both. On the command line:
+Theseus knows the 1,752 chat models of 43 providers that the [pi coding agent](https://github.com/badlogic/pi-mono) supports, plus a local Ollama. Roles ask for the aliases `deep` and `fast`; connecting means giving a provider a credential and an alias a model. On the bridge, `/models` does both: pick the alias, find the provider, type or paste its key (hidden) or sign in, find the model. It works from any view, also behind a message you have half written, which waits in the box meanwhile. The lower edge of the box always says which models `deep` and `fast` are, in red with the reason when one cannot be called.
+
+On the command line:
 
 ```bash
 theseus login                                       # lists the providers
@@ -86,7 +88,9 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 
 | Command | What it does |
 |---|---|
-| `theseus tui` | Opens the bridge: the World, Thread, Deck and Log views and the Console. A bare `theseus` on a terminal does the same. In the Console, a plain line sets a goal for the crew. `/models` connects a model, `/dispatch` and `/log seal [YYYY-MM-DD]` work as on the command line, and `/why <ref>` opens the record in its view. |
+| `theseus tui` | Opens the bridge: a conversation with Theseus, and the World, Thread, Deck and Log views (`Tab`). A bare `theseus` on a terminal does the same. Just type: Theseus answers, looks things up and offers work, and nothing starts until you choose "Start it". `/models` connects a model without leaving the bridge; until Theseus can answer, the opening screen says so and a message stays in the box. `/task <goal>` sets a goal without talking first, and `/` lists the commands. `/dispatch` and `/log seal [YYYY-MM-DD]` work as on the command line, and `/why <ref>` opens the record in its view. |
+| `theseus say <message>` | One message of the same conversation from the command line, and its answer. `--new` begins a new conversation, `--model` picks the model. |
+| `theseus start task/N` | Starts work that Theseus offered in the conversation, and waits for its result. |
 | `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
 | `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy L0\|L1\|L2` (default L1). |
 | `theseus crew [role]` | Lists the roles: what each may call, its models, its turn budget, and where it is defined. |
@@ -125,7 +129,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-spec/check.sh                 # TLC on all 14 models
+spec/check.sh                 # TLC on all 15 models
 spec/trace-check.sh           # the real binary against Journal.tla
 spec/logbook-trace-check.sh   # the real binary against Logbook.tla
 spec/loop-trace-check.sh      # the real binary against AgentLoop.tla
@@ -164,7 +168,7 @@ The design documents live in [`world/`](world/index.md). The directory is an **O
 |---|---|
 | Philosophy | [Ship of Theseus](world/philosophy/ship-of-theseus.md) · [Ariadne's Thread](world/philosophy/ariadnes-thread.md) · [Daedalus' Blueprint](world/philosophy/daedalus-blueprint.md) · [Charter](world/philosophy/charter.md) |
 | Ontology | [Meta-model](world/ontology/meta-model.md) · [Relation vocabulary](world/ontology/relations.md) · [World bundle structure](world/ontology/world-bundle.md) |
-| Architecture | [**Top-level architecture**](world/architecture/overview.md) ([visualization](docs/architecture.html), [engine](docs/engine.html), [Dreaming](docs/dreaming.html), [Logbook](docs/logbook.html)) · [Knowledge store](world/architecture/knowledge-store.md) · [Cultivation loop](world/architecture/cultivation-loop.md) · [Crew Swarm](world/architecture/crew-swarm.md) · [TUI](world/architecture/tui.md) ([design mock-up](docs/tui.html)) · [Self-improvement](world/architecture/self-improvement.md) · [Dreaming](world/architecture/dreaming.md) · [Fantasy tasks and lineage](world/architecture/fantasy-tasks.md) · [Logbook](world/architecture/logbook.md) |
+| Architecture | [**Top-level architecture**](world/architecture/overview.md) ([visualization](docs/architecture.html), [engine](docs/engine.html), [Dreaming](docs/dreaming.html), [Logbook](docs/logbook.html)) · [Knowledge store](world/architecture/knowledge-store.md) · [Cultivation loop](world/architecture/cultivation-loop.md) · [Crew Swarm](world/architecture/crew-swarm.md) · [Conversation](world/architecture/conversation.md) · [TUI](world/architecture/tui.md) ([identity](docs/tui.html), [chat mock-up](docs/tui-chat.html)) · [Self-improvement](world/architecture/self-improvement.md) · [Dreaming](world/architecture/dreaming.md) · [Fantasy tasks and lineage](world/architecture/fantasy-tasks.md) · [Logbook](world/architecture/logbook.md) |
 | Foundation | [Formal foundation (TLA+)](world/architecture/formal-foundation.md) · [`spec/`](spec/README.md) · [Harness Engine](world/architecture/harness-engine.md) · [Decision: Rust + provider-agnostic](world/decisions/2026-12-19-rust-provider-agnostic-harness.md) |
 | Open questions | [open-questions](world/open-questions.md) |
 

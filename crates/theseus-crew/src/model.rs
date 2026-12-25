@@ -137,8 +137,8 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
     })
 }
 
-/// What helps when no model goes by `name`.
-fn remedy(name: &str) -> String {
+/// What helps when no model goes by `name`, on the command line.
+pub fn remedy(name: &str) -> String {
     if name.contains('/') {
         return "`theseus models` lists those there are".into();
     }

@@ -19,13 +19,13 @@ The TUI has two purposes: let the user **watch the worldview grow**, and **desig
 
 ## Status (build)
 
-As of commit `83f8488` (2026-12-19), `theseus tui` (or a bare `theseus` on a terminal) opens the World, Thread, Deck and Log views and the Console on the real Ledger and World.
+`theseus tui` (or a bare `theseus` on a terminal) opens on the conversation, with the World, Thread, Deck and Log views behind it, on the real Ledger and World. First built at `83f8488` (2026-12-19); the conversation became the home screen on 2026-12-25.
 
-- Models (2026-12-25): `/models` connects one (alias, provider, key or sign-in, model), by the state machine of [`Connect.tla`](../../spec/Connect.tla). The rule under the header always says which models `deep` and `fast` are, in red with the reason when one cannot be called; a goal is refused with that reason. This is not in the design below.
-- Built: Petition cards with `y` `n` `e` `d`; the Log view by watch, with `Enter` on a citation; corrections with `c` (see [Logbook §6](logbook.md)); the departure splash with four renderers and five palettes; the emblem that moves only while work runs. The TUI reads the Ledger over a read-only connection and polls it, so it shares no state with the engine.
-- Console commands that exist: a plain line sets a goal (a new Task, run by the role from `--role`), `/dispatch`, `/why <exec/N | petition/N | log/N | task/N | concept>`, `/log seal [YYYY-MM-DD]`, `/dream` (where the keeper stands), `/dream now|off|on`, and `/help`.
-- The keeper: the TUI keeps the ship while it is open, unless another process holds the keeper lock ([Dreaming](dreaming.md)). The Console prints what the keeper says: its notes at start, a dream's waking, and a dream that gave way. When another process keeps the ship, the Console says `<holder> keeps this ship: it dreams and gates crews; /dream goes to it`, and `/dream now|off|on` is sent to that keeper as an order. Using the Console, answering a Petition, or asking for a correction tells the keeper that the sovereign is aboard. After 5 minutes with none of these, it hears that they left.
-- Not built: `/genesis`, `/goal` (a plain line does this), `/history`, `/autonomy` (use `--autonomy`), `/reindex`, Proposal review, Canon change history and git diffs in the Log view, and the Genesis sequence that builds the ship. The `ui.motion` setting is the `--no-motion` option. Since `d6e5c8b` the header meters today's spend against the daily cap (a bar only when a cap is set; dream spend marked ☾; red only when the cap is reached), and the Deck shows spend per execution, run and Task and why a run stopped for budget.
+- Built: the opening screen and the conversation (see [First entry](#first-entry)); the box on every view; the list of commands `/` opens; Petition cards answered with `←→` and `Enter`; the Log view by watch, with `Enter` on a citation; corrections with `Ctrl+E` (see [Logbook §6](logbook.md)); four renderers and five palettes (`Ctrl+T`). The TUI reads the Ledger over a read-only connection and polls it, so it shares no state with the engine.
+- What the box takes: a plain line talks with Theseus, `/task <goal>` sets a goal without talking first (run by the role from `--role`), `/start task/N` and `/later task/N` decide an offer, `/stop` stops an answer, `/new` begins a new conversation, `/dispatch`, `/why <exec/N | petition/N | log/N | task/N | concept>`, `/log seal [YYYY-MM-DD]`, `/dream` (where the keeper stands), `/dream now|off|on`, `/models`, and `/help`.
+- Models: `/models` connects one, by the state machine of [`Connect.tla`](../../spec/Connect.tla) (see [Connecting a model](#connecting-a-model)). A message, an offer's start and `/task` are refused with the reason, and nothing is recorded, while no model they may use can be called.
+- The keeper: the TUI keeps the ship while it is open, unless another process holds the keeper lock ([Dreaming](dreaming.md)). The conversation shows a dream's waking and a dream that gave way; what the keeper goes without is said by `/dream`, not on the first screen. When another process keeps the ship, `/dream` names it, and `/dream now|off|on` is sent to that keeper as an order. Sending a message, answering a Petition, or asking for a correction tells the keeper that the sovereign is aboard. After 5 minutes with none of these, it hears that they left.
+- Not built: `/genesis`, `/goal` (`/task` does this), `/history`, `/autonomy` (use `--autonomy`), `/reindex`, Proposal review, Canon change history and git diffs in the Log view, and the Genesis sequence that builds the ship. The `ui.motion` setting is the `--no-motion` option. Since `d6e5c8b` the header meters today's spend against the daily cap (a bar only when a cap is set; dream spend marked ☾; red only when the cap is reached), and the Deck shows spend per execution, run and Task and why a run stopped for budget.
 
 ## Layout
 
@@ -51,6 +51,33 @@ As of commit `83f8488` (2026-12-19), `theseus tui` (or a bare `theseus` on a ter
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## First entry
+
+Mock-up: [docs/tui-chat.html](../../docs/tui-chat.html)
+
+A person who opens Theseus must see at once that they can talk to it.
+
+- **There are no modes.** Letters always go to the box, on every view and from the first key, even while the opening plays. Views move with keys that type nothing: arrows, `Enter`, `Tab`, `F1` to `F5`, `Esc` back to the conversation. Pasted lines are typed, never sent.
+- **The box is the brightest object.** It has the only heavy frame and says "Talk to Theseus". The scene above it is dimmed.
+- **Ariadne's thread ends in the box.** It leaves the ship, runs once to the corner of the box (1.4 seconds), and goes on down the margin of the conversation. Intent begins with the user, so the user holds that end. It is red on the opening screen, where the first message is what to do next, and dim once the talk is under way.
+- **Theseus speaks first**, says what a message does, and offers three examples. When a Petition is open, it says so there instead.
+- **The ship sails off** over the top when the first message is sent, and the box settles at the bottom.
+
+Until a model is connected, Theseus says that instead, in red, and names `/models`.
+
+The conversation is read from the Ledger, so it is there again when the bridge is reopened. How it works is in [Conversation](conversation.md). On the screen:
+
+- An answer shows as it is given. The oars beside it row while Theseus thinks or looks something up, and `Esc` stops it.
+- Work Theseus offers is a card (`◇`) with what it serves and two choices, "Start it" and "Not yet". `←→` picks one and `Enter` does it. Nothing is picked at first, so a stray `Enter` starts nothing. A started card shows its crew at work, a plank for each step, and the result comes back below it.
+- A Petition that waits is a card too: "Answer" opens it on the Deck, "Talk it over" asks about it and leaves it open.
+
+### Connecting a model
+
+- **The box says which models `deep` and `fast` are**, on its lower edge, on every view: dim when all is well, red with the reason in two or three words when one cannot be called.
+- **`/models` borrows the box.** The steps (alias, provider, key or sign-in, model) take the place of the conversation, with the rows to pick from right above the box, and what a step asks for is typed in the box: a filter, a setting, a key shown as dots. `Enter` picks, `Esc` steps back, `Tab` keys a provider anew. `F1` to `F5` leave at once, and `Ctrl+C` and `Ctrl+T` do what they always do.
+- **What was half typed waits.** `/models` may stand behind a message, as after one that was refused: the message is in the box again when the flow is over. Right behind a word, `/models` may be the end of a path, so it counts there only while Theseus cannot answer.
+- **A pasted key goes into the line that asks for it, or nowhere.** It never reaches the conversation or the Ledger.
+
 ## Views
 
 | View | What it shows |
@@ -59,11 +86,11 @@ As of commit `83f8488` (2026-12-19), `theseus tui` (or a bare `theseus` on a ter
 | **Thread** | The Vision ▸ Epoch ▸ Voyage tree, progress, broken Threads, Risk markers |
 | **Deck** | Ledger: what needs you first, each Petition a card with its whole question; then running Crews, the Task queue, Proposals awaiting review. Spend per execution, run and Task, and budget stops |
 | **Log** | [Logbook](logbook.md): entries by watch (☀ day · ☾ night). Press `Enter` on a citation to expand the `theseus why` chain. Canon change history and git diffs (plank replacements) are also shown here |
-| **Console** | Always-on chat pane at the bottom. Design and give commands in natural language |
+| **Chat** | Where the TUI opens: what was said, scrolled with `↑↓`, `PgUp` and `PgDn`. The box under it stays on every view |
 
 ## Interaction
 
-- **Petition** (⚑): a request from Theseus for the user's decision. Respond with one of approve, reject, amend, or discuss: on the Deck `y` `n` `e` `d` start the answer, `Enter` sends it, and an answer is final. Everywhere in the TUI a Petition waiting on the user reads "needs you". Philosophy changes always arrive as Petitions.
+- **Petition** (⚑): a request from Theseus for the user's decision. Respond with one of approve, reject, amend, or discuss: on the Deck `←→` picks one and `Enter` fills it into the box, a second `Enter` sends it, and an answer is final. The first choice only shows why it was asked, so a stray `Enter` decides nothing. Everywhere in the TUI a Petition waiting on the user reads "needs you". Philosophy changes always arrive as Petitions.
 - **Proposal review**: view a Canon change proposal as a diff and approve or reject it. The user's approval is recorded as `verified: human:*`.
 - **Slash commands**: `/genesis`, `/goal`, `/why <concept>` (show the reasoning by following the Thread), `/history <concept>` (plank replacement history), `/autonomy L0|L1|L2`, `/reindex`
 - The user may edit the Canon directly in an editor. Theseus detects the change in the Sense step and takes it in.
@@ -74,14 +101,14 @@ Mock-up: [docs/tui.html](../../docs/tui.html)
 
 The face of the TUI is a galley passing in front of a huge moon half sunk below the horizon. The grandeur comes from contrast, scale, and slowness.
 
-- **The ship stays black.** The ship is drawn as a silhouette with no midtones, and it must read by shape alone against the moon and its reflection. The only color is the labyrinth pattern on the sail (the red Thread), on the departure screen; the header emblem on the work screens is drawn without it.
+- **The ship stays black.** The ship is drawn as a silhouette with no midtones, and it must read by shape alone against the moon and its reflection. The only color is the labyrinth pattern on the sail (the red Thread), on the opening screen.
 - **One brightness field, four renderers.** The scene is a pure function that returns a brightness of 0–1 for each coordinate. A renderer turns that brightness into characters.
-  - Braille `⣿`: 2×4 dots with ordered dithering. The default for the departure screen.
-  - Blocks `▀▄░▒▓█`: half-cell resolution. Used for the header and small screens.
+  - Braille `⣿`: 2×4 dots with ordered dithering. The default.
+  - Blocks `▀▄░▒▓█`: half-cell resolution.
   - Shaded ASCII `@%#*+=-:.`: for environments without Unicode.
   - Silhouette `█`: two values only.
 - **Three colors.** Background, ink, and the red Thread. On the work screens red means "act now" and nothing else: a Petition, a failure, a broken Thread, a correction. The cursor is the one reversed row and keeps a red glyph red; what is chosen but not under the cursor sits on the palette's surface color. There are five palettes: Aegean (default), Labyrinth, Minotaur, Ariadne (light terminals), and Athena. Each World can pick one.
 - **Status uses the same grammar.** █ active · ▒ review or waiting · ░ done · ✗ failed. A settled concept carries no mark, so the eye goes to drafts (▒). Progress and budget bars are drawn with block density too.
-- **Motion.** Only the moonlit ripples, the stars, and the oars move, at no more than 10 frames per second: on the departure screen, and in the header emblem only while an execution is running. At rest nothing is redrawn. A new logbook entry, Petition, or execution status arrives with a brief mark that settles in four steps (`█▓▒░`, about a second); what a key does shows at once. With `ui.motion = false`, still frames are drawn and an arrival keeps a static `•` until it has been seen.
+- **Motion.** On the opening screen the moonlit ripples, the stars, the oars and the thread move, at no more than 10 frames per second. On the work screens only the oars row, beside `N running` and beside an answer being given, and only while either lasts. At rest nothing is redrawn. A new logbook entry, Petition, or execution status arrives with a brief mark that settles in four steps (`█▓▒░`, about a second); what a key does shows at once. With `ui.motion = false`, still frames are drawn and an arrival keeps a static `•` until it has been seen.
 - **Genesis builds the ship.** Each time a step of the world-creation conversation ends, one part of the ship is built. The order is intent → hull, worldview → oars and shields, Philosophy → mast, Minotaur → the eye on the bow, Vision → sail. On ratification the moon fills and the pattern lights up.
-- **Implementation.** The `theseus-tui::art` module implements the same field function and renderers in Rust and writes directly to a ratatui `Buffer`. Without truecolor it approximates with 256 colors. If the screen is smaller than 80×24, the departure screen is skipped.
+- **Implementation.** The `theseus-tui::art` module implements the same field function and renderers in Rust and writes directly to a ratatui `Buffer`. Without truecolor it approximates with 256 colors. On a small terminal the ship gives way first; the greeting and the box stay down to 40×12.

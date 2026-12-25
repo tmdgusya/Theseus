@@ -1,13 +1,14 @@
-//! The bridge the owner looks through: the Canon and the Ledger in a terminal, under the black
-//! sail across the moon.
+//! The bridge the owner talks from: a conversation with Theseus, and behind it the Canon and the
+//! Ledger. It opens on the black sail across the moon, with a thread that runs from the ship to
+//! the box the owner types in.
 //!
 //! The TUI only reads. It opens the ledger file read-only and polls it, reloads the Canon when its
 //! files change, and shares no state with the engine. Everything the operator asks for (a goal or
-//! a command from the Console, an answer to a petition, a logbook correction) goes out through a
+//! a command from the box, an answer to a petition, a logbook correction) goes out through a
 //! [`Bridge`]; its effect comes back through the ledger the TUI polls, and what the engine has to
-//! say about it later through [`Bridge::news`]. `/why` stays in the TUI: it only reads. `/models`
-//! is a flow of its own (`spec/Connect.tla`): the TUI walks it over the [`Roster`] the bridge hands
-//! it, and the bridge signs in, stores keys and names models.
+//! say about it later through [`Bridge::news`]. `/why` and `/help` stay in the TUI: they
+//! only read. `/models` is a flow of its own (`spec/Connect.tla`): the TUI walks it over the
+//! [`Roster`] the bridge hands it, and the bridge signs in, stores keys and names models.
 //!
 //! ```no_run
 //! # use theseus_tui::{Bridge, Reply, TuiOptions};
@@ -28,6 +29,7 @@ mod connect;
 mod model;
 mod reader;
 mod roster;
+mod talk;
 mod ui;
 mod why;
 
@@ -36,26 +38,61 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
+use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-use theseus_ledger::{EntryId, PetitionId};
+use theseus_ledger::{EntryId, PetitionId, TaskId};
 
 pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
 pub use connect::{Heard, Job, Question};
 pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 
-/// Ok: what Theseus says back, shown in the Console (empty for nothing). Err: a refusal or a
+/// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
 /// failure, shown in the thread colour.
 pub type Reply = Result<String, String>;
+
+/// An answer as it is being given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Speaking {
+    /// The text so far.
+    pub text: String,
+    /// It is running a script to look something up.
+    pub looking: bool,
+}
 
 /// The actions the TUI triggers. The TUI never writes the ledger or the Canon itself.
 ///
 /// Called on the UI thread: return promptly and do long work elsewhere. What the engine does about
 /// it reaches the screen through the ledger.
 pub trait Bridge {
-    /// A line typed in the Console: a goal, or a slash command other than `/why` and `/models`.
+    /// A message, or a slash command other than `/why`, `/help` and `/models`. A message the
+    /// engine took shows in the conversation through the ledger, and so does its answer.
     fn submit(&mut self, line: &str) -> Reply;
+    /// The sovereign talks an open petition over. It is a message like any other: the petition
+    /// stays open.
+    fn discuss(&mut self, _petition: PetitionId, _text: &str) -> Reply {
+        Err("nothing answers here".into())
+    }
+    /// The sovereign starts a Task offered in the conversation, or (`false`) not yet.
+    fn decide(&mut self, _offer: TaskId, _start: bool) -> Reply {
+        Err("nothing starts here".into())
+    }
+    /// What Theseus is saying right now, before the ledger has it. `None`: it is not answering.
+    fn speaking(&self) -> Option<Speaking> {
+        None
+    }
+    /// Stops the answer being given. `false`: there was none.
+    fn hush(&mut self) -> bool {
+        false
+    }
+    /// The slash commands [`Bridge::submit`] takes, each with what it does, for the list `/`
+    /// opens. A name that ends in a space wants an argument.
+    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
     /// The sovereign answers an open petition.
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply;
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
@@ -68,7 +105,7 @@ pub trait Bridge {
     fn news(&mut self) -> Vec<Reply> {
         Vec::new()
     }
-    /// How many voyages this engine has at sea: quitting stops them where they stand, so `q`
+    /// How many voyages this engine has at sea: quitting stops them where they stand, so Ctrl+C
     /// then asks once more.
     fn at_sea(&self) -> usize {
         0
@@ -110,15 +147,15 @@ pub struct TuiOptions {
     pub world: PathBuf,
     pub bridge: Box<dyn Bridge>,
     pub palette: Palette,
-    /// How the departure splash draws the scene. The header always uses blocks.
+    /// How the opening screen draws the scene.
     pub renderer: Renderer,
     /// `None`: truecolor when `COLORTERM` says so, 256 colours otherwise.
     pub color: Option<ColorMode>,
-    /// The splash's sea moves, the header's while the crew rows, and arrivals settle in four
+    /// The opening scene moves, the oars row while a crew works, and arrivals settle in four
     /// steps (at most 10 frames a second). Off: still pictures, and arrivals keep a mark until
     /// seen.
     pub motion: bool,
-    /// Open on the departure splash. It is skipped anyway below 80×24.
+    /// Run the thread from the ship to the box when the TUI opens. Off: it is there at once.
     pub splash: bool,
     /// How often to look at the ledger and the Canon for changes.
     pub poll: Duration,
@@ -149,6 +186,7 @@ impl TuiOptions {
 pub fn run(opts: TuiOptions) -> io::Result<()> {
     let mut tui = Tui::new(opts)?;
     let mut terminal = ratatui::try_init()?;
+    execute!(io::stdout(), EnableBracketedPaste)?;
     let result = (|| -> io::Result<()> {
         loop {
             tui.refresh_if_due();
@@ -164,11 +202,13 @@ pub fn run(opts: TuiOptions) -> io::Result<()> {
                         return Ok(());
                     }
                 }
+                Event::Paste(text) => tui.paste(&text),
                 Event::Resize(..) => tui.touch(),
                 _ => {}
             }
         }
     })();
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::try_restore()?;
     result
 }

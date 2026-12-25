@@ -10,13 +10,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use theseus_ai::{CancellationToken, ProviderId, Secret, SignInEvent};
-use theseus_crew::{Crew, role_chain};
-use theseus_host::canon::Canon;
+use theseus_crew::{Setup, talk};
 use theseus_tui::{Alias, Heard, Hidden, Job, Model, Provider, Question, Roster};
 use tokio::sync::oneshot;
 
 use super::{ALIASES, Connector, provider, takes_key};
-use crate::helm::Orders;
 use crate::lock;
 
 const LOOK: Duration = Duration::from_secs(1);
@@ -29,9 +27,11 @@ pub struct Desk {
 }
 
 struct Shared {
-    connector: Connector,
+    connector: Arc<Connector>,
+    setup: Setup,
     world: PathBuf,
-    orders: Orders,
+    /// The one model the bridge was given (`--model`).
+    model: Option<String>,
     /// The roster last published, and whether the TUI has yet to see it.
     roster: Mutex<(Arc<Roster>, bool)>,
     /// Held while a roster is made and published, so an older one never replaces a newer.
@@ -48,12 +48,18 @@ struct Running {
 }
 
 impl Desk {
-    /// `orders` say which model a goal typed on the bridge goes to.
-    pub fn new(connector: Connector, world: PathBuf, orders: Orders) -> Desk {
+    /// `setup` and `model` say what Theseus answers with.
+    pub fn new(
+        connector: Arc<Connector>,
+        setup: Setup,
+        world: PathBuf,
+        model: Option<String>,
+    ) -> Desk {
         let shared = Arc::new(Shared {
             connector,
+            setup,
             world,
-            orders,
+            model,
             roster: Mutex::default(),
             publishing: Mutex::default(),
             heard: Mutex::default(),
@@ -74,11 +80,6 @@ impl Desk {
             running: None,
             _open: open,
         }
-    }
-
-    /// Why a goal typed now would not sail.
-    pub fn blocked(&self) -> Option<String> {
-        self.shared.blocked()
     }
 
     /// The roster, if it changed since the last call.
@@ -191,26 +192,6 @@ impl Shared {
         lock(&self.heard).push((job, heard));
     }
 
-    /// The first model a goal typed on the bridge goes to; `None` where that is canned turns, or
-    /// where setting sail will say what is wrong with the role or the World.
-    fn goal_model(&self) -> Option<String> {
-        let first = match &self.orders.model {
-            Some(model) => model.clone(),
-            None => {
-                let canon = Canon::open(&self.world).ok()?;
-                let crew = Crew::load(Some(canon.bundle())).ok()?;
-                let role = crew.role(&self.orders.role).ok()?;
-                role_chain(role, &self.world).ok()?.into_iter().next()?
-            }
-        };
-        (!first.starts_with("mock:")).then_some(first)
-    }
-
-    fn blocked(&self) -> Option<String> {
-        let trouble = self.connector.trouble(&self.goal_model()?)?;
-        Some(trouble.on_the_bridge())
-    }
-
     fn publish(&self) {
         let _publishing = lock(&self.publishing);
         let new = self.look();
@@ -223,7 +204,9 @@ impl Shared {
     fn look(&self) -> Roster {
         let connector = &self.connector;
         let mut roster = Roster {
-            blocked: self.blocked(),
+            blocked: talk::ready(&self.setup, &self.world, self.model.as_deref())
+                .err()
+                .map(|e| e.0),
             ..Roster::default()
         };
         let catalog = connector.catalog().unwrap_or_default();
@@ -278,8 +261,9 @@ mod tests {
     use std::time::Instant;
 
     use theseus_ai::Keyring;
-    use theseus_host::ledger::Autonomy;
+    use theseus_host::ledger::PlankSet;
 
+    use super::super::Trouble;
     use super::*;
 
     /// A desk on `home` alone. Its Radius gateway, which issues its own tokens, is on this machine.
@@ -313,18 +297,20 @@ mod tests {
         let config = home.display().to_string();
         let keyring =
             Keyring::with_env(move |name| (name == "XDG_CONFIG_HOME").then(|| config.clone()));
-        let orders = Orders {
-            role: "crew".into(),
-            serves: None,
-            model: Some("deep".into()),
-            max: 1,
-            autonomy: Autonomy::L1,
+        let connector = Arc::new(Connector::with(Some(file.clone()), keyring));
+        let setup = Setup {
+            db: home.join("ledger.db"),
+            catalog: Some(file),
+            max_turns: None,
+            planks: PlankSet::default(),
+            observer: Arc::new(|_| {}),
+            harbor: None,
+            reach: Some(connector.reach(Trouble::on_the_bridge)),
+            cancel: CancellationToken::new(),
         };
-        Desk::new(
-            Connector::with(Some(file), keyring),
-            home.join("world"),
-            orders,
-        )
+        let world = home.join("world");
+        std::fs::create_dir(&world).unwrap();
+        Desk::new(connector, setup, world, Some("deep".into()))
     }
 
     /// What the desk hears next, one at a time.
@@ -404,8 +390,13 @@ mod tests {
         held.lock().unwrap();
         let at = Instant::now();
         desk.store_key(1, "radius", Hidden::new("k1"), Vec::new());
-        assert!(desk.blocked().unwrap().contains("/models"));
         assert!(at.elapsed() < Duration::from_secs(5), "it waited");
+        // The roster is still kept while the job waits.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while desk.roster().is_none_or(|r| r.blocked.is_none()) {
+            assert!(Instant::now() < deadline, "no roster in 30s");
+            thread::sleep(Duration::from_millis(5));
+        }
         thread::sleep(Duration::from_millis(100));
         assert_eq!(desk.heard(), []);
         desk.cancel(1);
