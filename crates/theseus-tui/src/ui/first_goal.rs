@@ -151,6 +151,17 @@ impl Tui {
                     s.base,
                 );
             }
+            let tidied: Vec<_> = f.g.tidied.iter().map(|p| p.path(&f.g)).collect();
+            if let Some((last, more)) = tidied.split_last() {
+                let (pages, them) = match more {
+                    [] => ((*last).to_owned(), "it"),
+                    more => (format!("{} and {last}", more.join(", ")), "them"),
+                };
+                let line = format!(
+                    "While I committed {pages}, something in your repository changed {them}, as a commit hook does. The work starts all the same, and what became of {them} is not signed in your name."
+                );
+                say(&mut out, &line, s.base);
+            }
             out.push(bare());
         }
         out

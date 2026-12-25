@@ -15,7 +15,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
-use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
+use theseus_genesis::{Event, Genesis, Line, Plank, STARTER, Stage, Store};
 use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
     Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, NewChange, NewExecution,
@@ -7194,6 +7194,9 @@ fn the_first_goal_and_its_work_are_there_when_theseus_is_opened_again() {
         .order_task(id, "Build a booking app", "goals/first-goal.md", "crew")
         .unwrap();
     let store = Store::open(&h.fx.ledger).unwrap();
+    // a commit hook was at two of the pages
+    let planks = vec![Plank::World, Plank::Voyage];
+    store.append(&Event::Tidied { planks }).unwrap();
     store.append(&Event::Launched { task: task.0 }).unwrap();
     let _hold = Hold::take(&h.fx.ledger, &task).unwrap().unwrap();
     h.tui.refresh();
@@ -7205,6 +7208,9 @@ fn the_first_goal_and_its_work_are_there_when_theseus_is_opened_again() {
         assert!(row_of(&s, "small salons") < agreed, "{s}");
         assert!(agreed < row_of(&s, "◆  Build a booking app"), "{s}");
         assert!(s.contains("at work"), "{s}");
+        let changed = "While I committed world.md and goals/first-goal.md, something";
+        assert!(s.contains(changed), "{s}");
+        assert!(s.contains("not signed in your name"), "{s}");
     }
     // a new conversation does not open on the last one's goal
     l.open_conversation("Talk", "world.md").unwrap();

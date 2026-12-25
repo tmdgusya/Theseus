@@ -1399,7 +1399,10 @@ impl Bridge for Helm {
     fn first_goal(&mut self, mut event: Event) -> Reply {
         self.heard();
         // only the sovereign's own events come from the bridge
-        if matches!(event, Event::Launched { .. } | Event::Yielded) {
+        if matches!(
+            event,
+            Event::Tidied { .. } | Event::Launched { .. } | Event::Yielded
+        ) {
             return Err("that is not for the bridge to say".into());
         }
         // before a question is asked, and again before anything is written

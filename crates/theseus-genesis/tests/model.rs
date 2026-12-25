@@ -2,6 +2,7 @@
 //! reach is what TLC reaches, state for state and labelled edge for edge.
 
 use std::collections::{HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use theseus_genesis::{
     Answer, Event, Found, Genesis, Line, Plank, Result, Stage, Step, World, next,
@@ -12,14 +13,15 @@ const MAX_CRASHES: u32 = 1;
 const MAX_SWITCHES: u32 = 2;
 /// What `tlc2.TLC -dump dot,actionlabels` reports for Genesis.cfg: distinct states, and distinct
 /// edges by action name.
-const TLC_STATES: usize = 95248;
-const TLC_EDGES: usize = 200495;
+const TLC_STATES: usize = 580444;
+const TLC_EDGES: usize = 1096014;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Page {
     by: &'static str,
     card: u32,
     vouched: bool,
+    tidied: bool,
 }
 
 /// The spec's `canons`, `branch`, `tasks`, `home` and `hooked`.
@@ -53,6 +55,7 @@ impl World for Sea {
         Ok(match self.canon()[at(p)] {
             Page { by: "none", .. } => Found::Blank,
             Page { by: "hand", .. } => Found::Hand,
+            Page { tidied: true, .. } => Found::Tidied,
             Page { vouched: true, .. } => Found::Vouched,
             _ => Found::Written,
         })
@@ -64,6 +67,7 @@ impl World for Sea {
                     by: "genesis",
                     card: g.card,
                     vouched: p.vouchable(g) && !self.hooked,
+                    tidied: false,
                 };
             }
         }
@@ -168,6 +172,7 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
             by: "hand",
             card: 0,
             vouched: false,
+            tidied: false,
         };
         out.push(("HandEdit", n));
     }
@@ -206,11 +211,30 @@ fn steps(s: &State) -> Vec<(&'static str, State)> {
         {
             Step::Write => {
                 n.sea.write(g).unwrap();
+                let new = |p: &Plank| s.sea.canon()[at(*p)] != n.sea.canon()[at(*p)];
+                let new: Vec<Plank> = Plank::ALL.into_iter().filter(new).collect();
+                // the hook may change any of them
+                for changed in 1..1usize << if s.sea.hooked { new.len() } else { 0 } {
+                    let mut n = n.clone();
+                    for (i, p) in new.iter().enumerate() {
+                        n.sea.page(*p).tidied = changed >> i & 1 == 1;
+                    }
+                    out.push(("Write", n));
+                }
                 "Write"
             }
             Step::Vouch(p) => {
+                if s.sea.hooked {
+                    let mut n = n.clone();
+                    n.sea.page(p).tidied = true;
+                    out.push(("Vouch", n));
+                }
                 n.sea.vouch(g, p).unwrap();
                 "Vouch"
+            }
+            Step::Tell(planks) => {
+                n.g = Some(Genesis::apply(Some(g), &Event::Tidied { planks }, "").unwrap());
+                "Tell"
             }
             Step::CreateTask => {
                 n.sea.create_task(g).unwrap();
@@ -249,6 +273,8 @@ fn check(s: &State) {
         for p in canon.iter().filter(|p| ours(p)) {
             assert!(agreed > 0, "NothingBeforeAgreement {s:?}");
             assert_eq!(p.card, agreed, "WrittenIsWhatWasAgreed {s:?}");
+            let unsigned = !p.tidied || s.sea.hooked && !p.vouched;
+            assert!(unsigned, "NoNameUnderAHooksWords {s:?}");
         }
         assert!(
             !canon[1].vouched || g.holds(Line::Why, true).is_some(),
@@ -262,7 +288,7 @@ fn check(s: &State) {
     for canon in s.sea.canons.iter().filter(|c| c[1].by != "hand") {
         let stands = |p: Plank| {
             let page = &canon[at(p)];
-            !p.needed(g) || ours(page) && (page.vouched || !p.vouchable(g))
+            !p.needed(g) || ours(page) && (page.vouched || page.tidied || !p.vouchable(g))
         };
         let mut needed = Plank::ALL.into_iter().filter(|p| p.needed(g));
         let all = needed.all(|p| ours(&canon[at(p)]));
@@ -281,6 +307,7 @@ fn the_code_reaches_exactly_what_the_spec_does() {
         by: "none",
         card: 0,
         vouched: false,
+        tidied: false,
     };
     let init = |hooked| State {
         g: None,
@@ -296,7 +323,13 @@ fn the_code_reaches_exactly_what_the_spec_does() {
         crashes: 0,
         switches: 0,
     };
-    let mut seen = HashSet::from([init(false), init(true)]);
+    // half a million states, so what was seen of them is kept as a hash
+    let mark = |s: &State| {
+        let mut h = DefaultHasher::new();
+        s.hash(&mut h);
+        h.finish()
+    };
+    let mut seen: HashSet<u64> = [false, true].map(|h| mark(&init(h))).into();
     let mut edges = HashSet::new();
     let mut queue = VecDeque::from([init(false), init(true)]);
     while let Some(s) = queue.pop_front() {
@@ -329,8 +362,14 @@ fn the_code_reaches_exactly_what_the_spec_does() {
                     assert!(!unseen, "NoNameUnseen {s:?}");
                 }
             }
-            edges.insert((s.clone(), name, n.clone()));
-            if seen.insert(n.clone()) {
+            if name == "CreateTask" {
+                let g = s.g.as_ref().unwrap();
+                let needed = Plank::ALL.into_iter().filter(|p| p.needed(g));
+                let tidied: Vec<_> = needed.filter(|p| s.sea.canon()[at(*p)].tidied).collect();
+                assert_eq!(g.tidied, tidied, "ToldBeforeWork {s:?}");
+            }
+            edges.insert((mark(&s), name, mark(&n)));
+            if seen.insert(mark(&n)) {
                 queue.push_back(n);
             }
         }

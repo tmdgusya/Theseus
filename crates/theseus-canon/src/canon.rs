@@ -685,7 +685,6 @@ impl Canon {
         seen: &[(ConceptId, String)],
     ) -> Result<Option<String>, Error> {
         let current = Bundle::load(self.root())?;
-        let mut after = current.clone();
         let mut altered = Vec::new();
         let format = format!("--format=%(trailers:key={VERIFIED},valueonly)");
         let vouched = git(self.root(), &["show", "--no-patch", &format, commit])?;
@@ -696,7 +695,21 @@ impl Canon {
             let still = page.filter(|c| {
                 same(c.text(), &has) && (c.status == Some(Status::Stable) || !c.verified.is_empty())
             });
-            let Some(page) = still.filter(|_| !same(&has, text)) else {
+            if still.is_some() && !same(&has, text) {
+                altered.push(id.clone());
+            }
+        }
+        self.withdraw(&altered)
+    }
+
+    /// Takes back every verification of `ids`, whose content a commit hook changed: each is a draft
+    /// again. `None`: none of them is there.
+    pub fn withdraw(&mut self, ids: &[ConceptId]) -> Result<Option<String>, Error> {
+        let current = Bundle::load(self.root())?;
+        let mut after = current.clone();
+        let mut altered = Vec::new();
+        for id in ids {
+            let Some(page) = current.read(id.as_str()) else {
                 continue;
             };
             let mut front = Front::new(page.text());
@@ -734,7 +747,7 @@ impl Canon {
         let ids = altered.iter().filter(|id| !id.as_str().ends_with("log.md"));
         let ids: Vec<_> = ids.map(ToString::to_string).collect();
         let message = format!(
-            "canon: withdraw the verification of {}\n\nA commit hook changed what was approved, so nobody has vouched for what it says now.\n{by}",
+            "{WITHDRAWN}{}\n\nA commit hook changed what was approved, so nobody has vouched for what it says now.\n{by}",
             ids.join(", ")
         );
         let text = |id: &ConceptId| after.markdown(id.as_str()).unwrap_or_default().to_owned();
@@ -941,6 +954,44 @@ impl Canon {
             let ours = marks.split('\x1e').any(|m| m.trim() == mark);
             ours.then(|| hash.to_owned())
         }))
+    }
+
+    /// What Theseus alone committed to `id` after `commit`, the first line of each message, the last
+    /// first. `None`: somebody else did, or wrote there and did not commit it. So with `Some`, what
+    /// the page says otherwise than Theseus wrote it is what a commit hook made of it.
+    pub fn untouched(&self, commit: &str, id: &ConceptId) -> Result<Option<Vec<String>>, Error> {
+        let since = format!("{commit}..HEAD");
+        let since = ["log", "--format=%s", &since, "--", id.as_str()];
+        let steps: Vec<String> = (git(self.root(), &since)?.lines())
+            .map(str::to_owned)
+            .collect();
+        let verified = format!("canon: verify {id}");
+        let ours = |s: &String| *s == verified || s.starts_with(WITHDRAWN);
+        let left = || -> Result<bool, Error> {
+            let blob = ["hash-object", "--no-filters", "--", id.as_str()];
+            let name = format!("{FOUND}{}", git(self.root(), &blob)?.trim());
+            Ok(git(self.root(), &["rev-parse", "--verify", "--quiet", &name]).is_ok())
+        };
+        let there = self.root().join(id.as_str()).is_file();
+        let as_left = there && (self.is_clean(id)? || left()?);
+        Ok((as_left && steps.iter().all(ours)).then_some(steps))
+    }
+
+    /// The verification of `id` was taken back, by one of the `steps` of [`Canon::untouched`].
+    pub fn is_withdrawn(steps: &[String]) -> bool {
+        steps.iter().any(|s| s.starts_with(WITHDRAWN))
+    }
+
+    /// A hook may change a file and leave that out of the commit. What it left of `ids` just now is
+    /// known by a name in git from then on, so that [`Canon::untouched`] tells it from what
+    /// somebody writes there later.
+    pub fn note_left(&self, ids: &[ConceptId]) -> Result<(), Error> {
+        for id in ids {
+            if !self.is_clean(id)? {
+                aside(self.root(), id, "")?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether something may change `id` on its way into a commit: a hook that runs around one, or a
@@ -1225,6 +1276,12 @@ struct Entry<'a> {
     note: &'a str,
 }
 
+/// How the message of a commit begins that takes verifications back.
+const WITHDRAWN: &str = "canon: withdraw the verification of ";
+
+/// The names of what was found on a page and is in no commit.
+const FOUND: &str = "refs/theseus/found/";
+
 /// The trailer that names a page which its `Verified-by` is about, in a commit that wrote it too.
 const VERIFIED: &str = "Verified";
 
@@ -1257,7 +1314,7 @@ fn aside(root: &Path, id: &ConceptId, ours: &str) -> Result<Option<String>, Erro
     let args = ["hash-object", "-w", "--no-filters", "--", id.as_str()];
     let blob = git(root, &args)?.trim().to_owned();
     // without a name git would throw it away one day
-    let name = format!("refs/theseus/found/{blob}");
+    let name = format!("{FOUND}{blob}");
     git(root, &["update-ref", &name, &blob])?;
     Ok(Some(blob))
 }
@@ -1312,11 +1369,38 @@ fn commit_paths(
         let ours =
             git(root, &["log", "-1", "--format=%B"]).is_ok_and(|m| m.trim() == message.trim());
         return match head().filter(|now| ours && Some(now) != before.as_ref()) {
-            Some(now) => Ok(now.trim().to_owned()),
+            Some(now) => {
+                settle_index(root, paths, before.as_deref());
+                Ok(now.trim().to_owned())
+            }
             None => Err(e),
         };
     }
-    Ok(git(root, &["rev-parse", "HEAD"])?.trim().to_owned())
+    let commit = git(root, &["rev-parse", "HEAD"])?.trim().to_owned();
+    settle_index(root, paths, before.as_deref());
+    Ok(commit)
+}
+
+/// A commit of some files runs its hooks on an index of its own. What a hook changes and adds there
+/// is in the commit, and git's index keeps the text from before: the next commit somebody makes
+/// would undo it. So git's index takes these files from the commit, and any other that a hook put
+/// into it, unless somebody has staged something else there since `before`.
+fn settle_index(root: &Path, paths: &[&str], before: Option<&str>) {
+    let mut stale: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+    if let Some(before) = before.map(str::trim) {
+        let of = ["diff", "--name-only", "--no-renames", "-z", before, "HEAD"];
+        let others = git(root, &of).unwrap_or_default();
+        let others = others.split('\0').filter(|p| !p.is_empty());
+        // `paths` count as staged: this put them there
+        let others = others.map(|p| format!(":(top,literal){p}")).filter(|p| {
+            let is = ["diff", "--cached", "--quiet", before, "--", p];
+            git(root, &is).is_ok()
+        });
+        stale.extend(others);
+    }
+    let args = ["reset", "--quiet", "--"].into_iter();
+    let args: Vec<&str> = args.chain(stale.iter().map(String::as_str)).collect();
+    let _ = git(root, &args);
 }
 
 /// Canon.tla `author[c]` and `verifiedBy[c]` for the committed content of a file.

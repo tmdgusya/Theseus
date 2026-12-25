@@ -17,7 +17,7 @@ Run `theseus` in a project folder, or any folder inside it. Each project has its
 - Opening a project writes nothing. The first thing you say creates `.theseus/`, which git skips.
 - Before there is a goal, ask anything: with a model connected, Theseus reads the project and answers, and changes nothing. If you want what came up in the talk, say "do that" and pick it; it becomes your first goal, and three short questions follow.
 - The card says what each of your answers holds for: all work here from now on, or this goal only. Pick a line to change its words or what it holds for.
-- Once you agree to what Theseus understood, the World is committed, in one commit, to the branch you are on, in `world/`. If that folder holds other files, or git ignores it, it goes into `theseus-world/`; the card says which. If neither can be used, Theseus says so before it asks anything, and `--world` names another folder.
+- Once you agree to what Theseus understood, the World is committed, in one commit, to the branch you are on, in `world/`. If that folder holds other files, or git ignores it, it goes into `theseus-world/`; the card says which. If neither can be used, Theseus says so before it asks anything, and `--world` names another folder. If a commit hook of your repository rewrites those pages, as a formatter does, the work starts all the same; Theseus tells you which pages, and does not sign them in your name.
 - The World follows the branch. On a branch without it, Theseus tells you which branch has it.
 - Outside git, `world/` becomes a small git repository of its own.
 - In your home directory itself, Theseus uses a personal World in `~/.local/share/theseus` (or `$THESEUS_HOME`).

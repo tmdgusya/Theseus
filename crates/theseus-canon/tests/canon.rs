@@ -748,6 +748,41 @@ fn what_a_hook_leaves_running_is_not_waited_for_and_what_it_rewrote_shows() {
     assert_eq!(has, text + "Rewritten.\n");
 }
 
+/// What a hook adds to a commit is in git's index too, or the next commit would undo it. What
+/// somebody staged themselves stays staged.
+#[test]
+fn what_a_hook_adds_leaves_nothing_behind_in_the_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    for name in ["toc", "mine"] {
+        fs::write(tmp.path().join(name), "one\n").unwrap();
+    }
+    git(tmp.path(), &["add", "toc", "mine"]);
+    git(tmp.path(), &["commit", "--quiet", "-m", "two files"]);
+    fs::write(tmp.path().join("mine"), "staged\n").unwrap();
+    git(tmp.path(), &["add", "mine"]);
+    let hook = tmp.path().join(".git/hooks/pre-commit");
+    let script = format!(
+        "#!/bin/sh\necho Rewritten. >> world/{target}\necho two >> toc\necho hook > mine\ngit add world/{target} toc mine\n"
+    );
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut canon = Canon::open(&root).unwrap();
+    let change = Change::Update {
+        id: id(target),
+        text: redraft(&root, target, "Again."),
+    };
+    let p = canon.propose(change, "r", Author::Crew).unwrap();
+    canon.approve(p, Approver::Human).unwrap();
+    canon.inscribe(p).unwrap();
+    assert!(read(&root, target).ends_with("Rewritten.\n"));
+    let staged = git(tmp.path(), &["diff", "--cached", "--name-only"]);
+    assert_eq!(staged, "mine\n");
+    assert_eq!(git(tmp.path(), &["show", ":mine"]), "staged\n");
+    assert_eq!(git(tmp.path(), &["diff", "--name-only"]), "mine\n");
+}
+
 /// Canon.tla `Write`, `Inscribe` and a crash between them, seen from the files and git.
 #[test]
 fn a_marked_inscription_is_found_again_and_one_cut_off_is_put_back() {

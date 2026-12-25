@@ -8,7 +8,7 @@ use std::process::Command;
 use theseus_canon::{Approver, Author, Bundle, Canon, Change, Concept, ConceptId, Verifier, Vouch};
 use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus};
 
-use crate::machine::{Found, Genesis, Line, Plank, World};
+use crate::machine::{Found, Genesis, Line, Plank, World, planks};
 use crate::{Error, Result};
 
 /// The World laid down in the home directory on first run. While `world.md` reads exactly so,
@@ -38,7 +38,8 @@ pub(crate) const RULES: [&str; 2] = [PRINCIPLE, WINS];
 pub const FIRST_GOAL: &str = "goals/first-goal.md";
 
 impl Plank {
-    fn path(self, g: &Genesis) -> &'static str {
+    /// The page it is, in the World.
+    pub fn path(self, g: &Genesis) -> &'static str {
         match self {
             Plank::Principle if g.project.is_none() => WINS,
             Plank::Principle => PRINCIPLE,
@@ -169,7 +170,56 @@ impl Ship {
                 canon.withdraw_altered(&commit, &pages(g))?;
             }
         }
+        self.unsign(g)
+    }
+
+    /// Takes the sovereign's name from under what a commit hook made of a page in the commit that
+    /// put it there (Genesis.tla `NoNameUnderAHooksWords`).
+    fn unsign(&self, g: &Genesis) -> Result<()> {
+        let mut ids = Vec::new();
+        for p in planks(g) {
+            if self.find(g, p)? == Found::Tidied && self.is_stable(p.path(g))? {
+                ids.push(p.id(g));
+            }
+        }
+        if !ids.is_empty() {
+            Canon::open(&self.world)?.withdraw(&ids)?;
+        }
         Ok(())
+    }
+
+    fn is_stable(&self, page: &str) -> Result<bool> {
+        let world = Bundle::load(&self.world)?;
+        let status = world.read(page).map(|c| c.status);
+        Ok(status == Some(Some(theseus_canon::Status::Stable)))
+    }
+
+    /// `p`, which reads otherwise than the card has it, or lost its verification: a commit hook did
+    /// that, if nobody but Theseus was at it since the agreement was written.
+    fn by_a_hook(&self, g: &Genesis, p: Plank, agreed: bool) -> Result<Option<Found>> {
+        if g.agreed.is_none() {
+            return Ok(None);
+        }
+        let canon = Canon::open(&self.world)?;
+        let Some(commit) = canon.inscribed(&mark(g))? else {
+            return Ok(None);
+        };
+        let Some(steps) = canon.untouched(&commit, &p.id(g))? else {
+            return Ok(None);
+        };
+        if agreed {
+            return Ok(Canon::is_withdrawn(&steps).then_some(Found::Tidied));
+        }
+        // it may have left its text out of the commit: then git has what was agreed to
+        let has = canon.committed("HEAD", &p.id(g))?;
+        let signed = Concept::parse(&p.id(g), &has).and_then(|c| c.status);
+        let signed = signed == Some(theseus_canon::Status::Stable);
+        Ok(Some(
+            match signed && content(&has) == content(&page(g, p)) {
+                true => Found::Vouched,
+                false => Found::Tidied,
+            },
+        ))
     }
 
     fn is_dirty(&self, page: &str) -> Result<bool> {
@@ -228,16 +278,12 @@ impl World for Ship {
             return Ok(Found::Blank);
         }
         if content(&text) != content(&page(g, p)) {
-            return Ok(Found::Hand);
+            return Ok(self.by_a_hook(g, p, false)?.unwrap_or(Found::Hand));
         }
-        let stable = Bundle::load(&self.world)?
-            .read(p.path(g))
-            .is_some_and(|c| c.status == Some(theseus_canon::Status::Stable));
-        Ok(if stable {
-            Found::Vouched
-        } else {
-            Found::Written
-        })
+        if self.is_stable(p.path(g))? {
+            return Ok(Found::Vouched);
+        }
+        Ok(self.by_a_hook(g, p, true)?.unwrap_or(Found::Written))
     }
 
     fn write(&mut self, g: &Genesis) -> Result<()> {
@@ -275,12 +321,15 @@ impl World for Ship {
             canon.approve(*id, Approver::Human)?;
         }
         canon.inscribe_all(&picks, Some(&mark(g)), |_| Ok::<_, Error>(()))?;
-        Ok(())
+        let ids: Vec<ConceptId> = planks(g).map(|p| p.id(g)).collect();
+        Ok(canon.note_left(&ids)?)
     }
 
     fn vouch(&mut self, g: &Genesis, p: Plank) -> Result<()> {
-        Canon::open(&self.world)?.verify(&p.id(g), owner())?;
-        Ok(())
+        let mut canon = Canon::open(&self.world)?;
+        canon.verify(&p.id(g), owner())?;
+        canon.note_left(&[p.id(g)])?;
+        self.unsign(g)
     }
 
     fn task(&self) -> Result<Option<i64>> {

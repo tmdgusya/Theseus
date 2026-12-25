@@ -15,7 +15,9 @@
 (*  - a World edited by hand meanwhile is never overwritten (Article 1)    *)
 (*  - a crash at any point loses no answer, writes no plank twice, leaves  *)
 (*    no half of a World and starts the first Task once (Article 6)        *)
-(*  - an agreement is carried out                                          *)
+(*  - an agreement is carried out, also where a commit hook rewrites the   *)
+(*    pages: what it made of them is not signed as the sovereign's words,  *)
+(*    and they are told before the work starts (Article 5)                 *)
 (*  - the World lives on a git branch and Genesis in the Ledger, which is  *)
 (*    on none: another branch may lack the World, or have one a hand made, *)
 (*    and the sovereign may switch at any moment. Genesis happens once,    *)
@@ -48,22 +50,24 @@ VARIABLES stage,    \* "none" | "asking" | "card" | "agreed" | "launched" | "yie
           wide,     \* [Questions -> the answer holds for everything done in the project]
           card,     \* the version of the card laid last, 0 before there was one
           agreed,   \* the version agreed to, 0 before
-          canons,   \* [Branches -> [Planks -> [by, card, vouched]]]
+          canons,   \* [Branches -> [Planks -> [by, card, vouched, tidied]]]. tidied: a hook changed
+                    \* what was agreed to on its way into git
           branch,   \* the branch checked out
           home,     \* the branch the first Task was created on, 0 before
           tasks,    \* first Tasks created
           shown,    \* volatile: the version of the card on the sovereign's screen
           writer,   \* volatile: a process holds the pen (one at a time, by a file lock)
           crashes, switches,
-          hooked    \* git runs hooks or filters here that may change a page on its way (Canon.tla)
+          hooked,   \* git runs hooks or filters here that may change a page on its way (Canon.tla)
+          told      \* the planks the sovereign was told of that a hook changed
 
 canon == canons[branch]           \* what is on disk
 git   == <<branch, switches, hooked>>
 
-vars == <<stage, answers, wide, card, agreed, canons, branch, home, tasks, shown, writer, crashes, switches, hooked>>
+vars == <<stage, answers, wide, card, agreed, canons, branch, home, tasks, shown, writer, crashes, switches, hooked, told>>
 
-Blank == [by |-> "none", card |-> 0, vouched |-> FALSE]
-Hand  == [by |-> "hand", card |-> 0, vouched |-> FALSE]
+Blank == [by |-> "none", card |-> 0, vouched |-> FALSE, tidied |-> FALSE]
+Hand  == [by |-> "hand", card |-> 0, vouched |-> FALSE, tidied |-> FALSE]
 
 Edited == canon[World].by = "hand"
 
@@ -77,8 +81,11 @@ ForAll(q) == answers[q] = "given" /\ wide[q]
 Needed == {p \in Planks : p = Principle => ForAll(Rule)}
 \* A human's verification makes a plank stable. A Vision that nobody stated stays a draft.
 Vouchable(p) == p = World => ForAll(Why)
-SettledOn(b, p) == canons[b][p].by = "genesis" /\ (Vouchable(p) => canons[b][p].vouched)
+\* What a hook made of a plank is nobody's word: it stands as it is, unsigned
+SettledOn(b, p) == /\ canons[b][p].by = "genesis"
+                   /\ Vouchable(p) /\ ~canons[b][p].tidied => canons[b][p].vouched
 Settled(p) == SettledOn(branch, p)
+Tidied == {p \in Needed : canon[p].tidied}
 
 ---------------------------------------------------------------------------
 Init ==
@@ -89,13 +96,13 @@ Init ==
     /\ branch = 1 /\ switches = 0 /\ home = 0
     /\ tasks = 0
     /\ shown = 0 /\ writer = FALSE /\ crashes = 0
-    /\ hooked \in BOOLEAN
+    /\ hooked \in BOOLEAN /\ told = {}
 
 \* The sovereign states a goal, in a project where no branch has a World yet
 Begin ==
     /\ stage = "none" /\ \A b \in Branches : canons[b][World].by = "none"
     /\ stage' = "asking"
-    /\ UNCHANGED <<answers, wide, card, agreed, canons, tasks, shown, writer, crashes, home, git>>
+    /\ UNCHANGED <<answers, wide, card, agreed, canons, tasks, shown, writer, crashes, home, told, git>>
 
 Last(q) == \A r \in Questions : r # q => answers[r] # "none"
 
@@ -107,7 +114,7 @@ Answer(q, how) ==
     /\ IF Last(q)
          THEN stage' = "card" /\ card' = card + 1
          ELSE UNCHANGED <<stage, card>>
-    /\ UNCHANGED <<wide, agreed, canons, tasks, shown, writer, crashes, home, git>>
+    /\ UNCHANGED <<wide, agreed, canons, tasks, shown, writer, crashes, home, told, git>>
 
 \* The sovereign takes back the answer they gave last: its question is open again
 StepBack ==
@@ -117,51 +124,51 @@ StepBack ==
           /\ answers' = [answers EXCEPT ![q] = "none"]
           /\ wide' = [wide EXCEPT ![q] = WideAtFirst[q]]
     /\ stage' = "asking"
-    /\ UNCHANGED <<card, agreed, canons, tasks, shown, writer, crashes, home, git>>
+    /\ UNCHANGED <<card, agreed, canons, tasks, shown, writer, crashes, home, told, git>>
 
 \* That was not the goal: the sovereign drops it, and may state another
 StartOver ==
     /\ stage \in {"asking", "card"}
     /\ stage' = "none" /\ answers' = [q \in Questions |-> "none"] /\ wide' = WideAtFirst
-    /\ UNCHANGED <<card, agreed, canons, tasks, shown, writer, crashes, home, git>>
+    /\ UNCHANGED <<card, agreed, canons, tasks, shown, writer, crashes, home, told, git>>
 
 \* The card as it now stands reaches the screen
 Show ==
     /\ stage = "card" /\ shown # card
     /\ shown' = card
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, tasks, writer, crashes, home, git>>
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, tasks, writer, crashes, home, told, git>>
 
 \* The sovereign changes a line, here or on another screen: the card is a new version
 Edit(l) ==
     /\ stage = "card" /\ card < MaxCards
     /\ card' = card + 1
     /\ answers' = IF l = Goal THEN answers ELSE [answers EXCEPT ![l] = "given"]
-    /\ UNCHANGED <<stage, wide, agreed, canons, tasks, shown, writer, crashes, home, git>>
+    /\ UNCHANGED <<stage, wide, agreed, canons, tasks, shown, writer, crashes, home, told, git>>
 
 \* The sovereign says that an answer holds for this goal alone, or for everything done here
 Hold(q) ==
     /\ stage = "card" /\ card < MaxCards /\ answers[q] = "given"
     /\ card' = card + 1
     /\ wide' = [wide EXCEPT ![q] = ~@]
-    /\ UNCHANGED <<stage, answers, agreed, canons, tasks, shown, writer, crashes, home, git>>
+    /\ UNCHANGED <<stage, answers, agreed, canons, tasks, shown, writer, crashes, home, told, git>>
 
 \* The sovereign agrees to the version on their screen; an older one is refused
 Agree ==
     /\ stage = "card" /\ shown = card
     /\ stage' = "agreed" /\ agreed' = card
-    /\ UNCHANGED <<answers, wide, card, canons, tasks, shown, writer, crashes, home, git>>
+    /\ UNCHANGED <<answers, wide, card, canons, tasks, shown, writer, crashes, home, told, git>>
 
 \* The sovereign writes the World by hand, at any moment until Genesis is over
 HandEdit ==
     /\ stage \notin {"launched", "yielded"} /\ ~Edited
     /\ canons' = [canons EXCEPT ![branch][World] = Hand]
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, tasks, shown, writer, crashes, home, git>>
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, tasks, shown, writer, crashes, home, told, git>>
 
 \* A process takes the pen, for the first time or after a crash
 Take ==
     /\ stage = "agreed" /\ ~writer
     /\ writer' = TRUE
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, tasks, shown, crashes, home, git>>
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, tasks, shown, crashes, home, told, git>>
 
 \* Canon.tla: Propose by the Captain, Approve by the human who agreed, Inscribe and Verify by the
 \* same human, for every plank that is missing. One agreement is one commit: a crash before it
@@ -170,56 +177,70 @@ Take ==
 Write ==
     /\ writer /\ ~Edited /\ tasks = 0
     /\ \E p \in Needed : canon[p].by = "none"
-    /\ canons' = [canons EXCEPT ![branch] = [p \in Planks |->
-          IF p \in Needed /\ canon[p].by = "none"
-            THEN [by |-> "genesis", card |-> card, vouched |-> Vouchable(p) /\ ~hooked]
-            ELSE canon[p]]]
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, tasks, shown, writer, crashes, home, git>>
+    /\ \E changed \in IF hooked THEN SUBSET {p \in Needed : canon[p].by = "none"} ELSE {{}} :
+          canons' = [canons EXCEPT ![branch] = [p \in Planks |->
+              IF p \in Needed /\ canon[p].by = "none"
+                THEN [by |-> "genesis", card |-> card, vouched |-> Vouchable(p) /\ ~hooked,
+                      tidied |-> p \in changed]
+                ELSE canon[p]]]
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, tasks, shown, writer, crashes, home, told, git>>
 
-\* Canon.tla: Verify, a commit of its own for each plank, in their order
+\* Canon.tla: Verify, a commit of its own for each plank that reads as it was agreed to, in their
+\* order. Where a hook changes the plank in that commit, the verification is taken back
 Vouch ==
     /\ writer /\ ~Edited /\ tasks = 0
     /\ \A p \in Needed : canon[p].by = "genesis"
     /\ \E p \in Needed :
           /\ ~Settled(p) /\ \A q \in Needed : q < p => Settled(q)
-          /\ canons' = [canons EXCEPT ![branch][p].vouched = TRUE]
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, tasks, shown, writer, crashes, home, git>>
+          /\ \E changed \in IF hooked THEN BOOLEAN ELSE {FALSE} :
+                canons' = [canons EXCEPT ![branch][p].vouched = ~changed,
+                                         ![branch][p].tidied = changed]
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, tasks, shown, writer, crashes, home, told, git>>
 
-\* The first Task, once the World stands
+\* The sovereign is told what a hook made of the planks they agreed to
+Tell ==
+    /\ writer /\ ~Edited /\ tasks = 0
+    /\ \A p \in Needed : Settled(p)
+    /\ told # Tidied /\ told' = Tidied
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, tasks, shown, writer, crashes, home, git>>
+
+\* The first Task, once the World stands. That a hook changed a page is no reason not to start:
+\* the sovereign agreed to the work
 CreateTask ==
     /\ writer /\ ~Edited /\ tasks = 0
     /\ \A p \in Needed : Settled(p)
+    /\ told = Tidied
     /\ tasks' = tasks + 1 /\ home' = branch
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, shown, writer, crashes, git>>
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, shown, writer, crashes, told, git>>
 
 \* A Task that is already there is the first Task: a crash may come between the two
 Launch ==
     /\ writer /\ tasks > 0
     /\ stage' = "launched" /\ writer' = FALSE
-    /\ UNCHANGED <<answers, wide, card, agreed, canons, tasks, shown, crashes, home, git>>
+    /\ UNCHANGED <<answers, wide, card, agreed, canons, tasks, shown, crashes, home, told, git>>
 
 \* The World was written by hand: theirs stands, and Genesis is over
 Yield ==
     /\ stage \in {"asking", "card", "agreed"} /\ Edited /\ tasks = 0
     /\ stage = "agreed" => writer
     /\ stage' = "yielded" /\ writer' = FALSE
-    /\ UNCHANGED <<answers, wide, card, agreed, canons, tasks, shown, crashes, home, git>>
+    /\ UNCHANGED <<answers, wide, card, agreed, canons, tasks, shown, crashes, home, told, git>>
 
 \* The process dies, or git fails and it puts the pen down: what was committed stays
 Crash ==
     /\ stage \notin {"none", "launched", "yielded"} /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
     /\ shown' = 0 /\ writer' = FALSE
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, tasks, home, git>>
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, tasks, home, told, git>>
 
 \* The sovereign checks out the other branch: the World there is another one, or none. The Ledger
 \* stays as it is.
 Switch ==
     /\ switches < MaxSwitches
     /\ switches' = switches + 1 /\ branch' = 3 - branch
-    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, home, tasks, shown, writer, crashes, hooked>>
+    /\ UNCHANGED <<stage, answers, wide, card, agreed, canons, home, tasks, shown, writer, crashes, told, hooked>>
 
-Work == Take \/ Write \/ Vouch \/ CreateTask \/ Launch \/ Yield
+Work == Take \/ Write \/ Vouch \/ Tell \/ CreateTask \/ Launch \/ Yield
 
 Next ==
     \/ Begin \/ StepBack \/ StartOver \/ Show \/ Agree \/ HandEdit \/ Crash \/ Switch \/ Work
@@ -239,7 +260,9 @@ TypeOK ==
     /\ wide \in [Questions -> BOOLEAN]
     /\ card \in 0..MaxCards /\ agreed \in 0..MaxCards /\ shown \in 0..MaxCards
     /\ canons \in [Branches -> [Planks ->
-          [by : {"none", "genesis", "hand"}, card : 0..MaxCards, vouched : BOOLEAN]]]
+          [by : {"none", "genesis", "hand"}, card : 0..MaxCards, vouched : BOOLEAN,
+           tidied : BOOLEAN]]]
+    /\ told \in SUBSET Planks
     /\ branch \in Branches /\ switches \in 0..MaxSwitches /\ home \in {0} \cup Branches
     /\ hooked \in BOOLEAN /\ tasks \in Nat /\ writer \in BOOLEAN /\ crashes \in 0..MaxCrashes
 
@@ -252,6 +275,10 @@ NothingBeforeAgreement ==
 WrittenIsWhatWasAgreed ==
     /\ \A b \in Branches, p \in Planks : canons[b][p].by = "genesis" => canons[b][p].card = agreed
     /\ agreed > 0 => agreed = card
+
+\* Article 5: what a hook made of a page is not signed as the sovereign's words
+NoNameUnderAHooksWords ==
+    \A b \in Branches, p \in Planks : canons[b][p].tidied => hooked /\ ~canons[b][p].vouched
 
 \* Article 5: what was skipped is not written as if it were settled
 SkippedIsNotSettled ==
@@ -294,6 +321,7 @@ LaunchedIsWhole ==
 
 Invariants == TypeOK /\ NothingBeforeAgreement /\ WrittenIsWhatWasAgreed
               /\ SkippedIsNotSettled /\ OneGoalBindsNoOther /\ WholeOrNothing /\ AskedInOrder /\ OneFirstTask /\ NoGoalIsNothing /\ LaunchedIsWhole
+              /\ NoNameUnderAHooksWords
 
 \* Article 1: the sovereign agrees only to what is on their screen
 AgreedWasShown == [][agreed' # agreed => shown = card]_vars
@@ -312,6 +340,9 @@ PlanksAreKept ==
 WorkAfterWorld ==
     [][tasks' # tasks => \A p \in Needed : Settled(p)]_vars
 
+\* Article 5: work never starts on pages that a hook changed without a word about it
+ToldBeforeWork == [][tasks' # tasks => told = Tidied]_vars
+
 \* A finished Genesis stays finished: a branch without the World asks nothing again
 OverIsOver ==
     [][(stage \in {"launched", "yielded"}) => (stage' = stage /\ tasks' = tasks)]_vars
@@ -329,6 +360,10 @@ AnswersAreKept ==
 \* A version of the card is one text for good
 VersionIsOneCard ==
     [][(stage' = "card" /\ <<stage, answers, wide>>' # <<stage, answers, wide>>) => card' > card]_vars
+
+\* Article 1: an agreement gives way to the sovereign's own hand alone, never to what a hook did
+OnlyAHandStopsIt ==
+    [][(stage # "yielded" /\ stage' = "yielded") => canon[World].by = "hand"]_vars
 
 \* An agreement is carried out, unless the sovereign's own hand came first
 AgreementIsCarriedOut == (stage = "agreed") ~> (stage \in {"launched", "yielded"})

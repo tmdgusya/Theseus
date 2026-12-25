@@ -5,8 +5,8 @@ use std::process::Command;
 
 use theseus_canon::{Bundle, Status};
 use theseus_genesis::{
-    Decisions, Error, Event, FIRST_GOAL, Genesis, Line, Refusal, STARTER, Ship, Stage, Step, Store,
-    carry_out, decided, for_goal,
+    Decisions, Error, Event, FIRST_GOAL, Genesis, Line, Plank, Refusal, STARTER, Ship, Stage, Step,
+    Store, carry_out, decided, for_goal,
 };
 use theseus_ledger::{Ledger, TaskStatus};
 
@@ -275,34 +275,112 @@ fn what_is_about_one_goal_is_written_there() {
     assert!(for_goal(&b, "world.md").is_empty());
 }
 
-/// Nobody's name ever stood under what a commit hook made of the pages, not even for one commit.
-/// Under pages that a hook only looked at it stands, in a commit of its own for each.
-#[test]
-fn nobody_vouches_for_what_a_hook_changed() {
+fn hook(dir: &Path, does: &str) {
     use std::os::unix::fs::PermissionsExt;
-    let changes =
-        "f=world/goals/first-goal.md\ngrep -q tidied $f || { echo tidied >> $f; git add $f; }";
-    for (does, commits) in [("exit 0", 4), (changes, 1)] {
+    let hook = dir.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{does}\n")).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A commit hook that rewrites the pages stops nobody: the work they agreed to starts, wherever a
+/// crash came between. What it made of a page is told and not signed, a page that it left alone is
+/// signed, and nothing is left in git's index.
+#[test]
+fn what_a_hook_changed_is_told_and_not_signed_and_the_work_starts() {
+    let changed = "git diff --cached --name-only --diff-filter=AM";
+    let md = format!("for f in $({changed} -- '*.md'); do");
+    // what it does, what it changed, how many commits there are, and whether the tree is clean
+    let all = &Plank::ALL[..];
+    let one = "f=world/goals/first-goal.md";
+    let hooks = [
+        ("exit 0".to_owned(), &[][..], 4, true),
+        // one page alone, once
+        (
+            format!("{one}\ngrep -q tidied $f || {{ echo tidied >> $f; git add $f; }}"),
+            &[Plank::Voyage][..],
+            3,
+            true,
+        ),
+        // as a formatter does with the header of every page
+        (
+            format!("{md} sed -i 's/{{by: \\(.*\\)}}/{{ by: \\1 }}/' $f; git add $f; done"),
+            all,
+            1,
+            true,
+        ),
+        // the same, and it does not put it into the commit
+        (
+            format!("{md} sed -i 's/{{by: \\(.*\\)}}/{{ by: \\1 }}/' $f; done"),
+            all,
+            1,
+            false,
+        ),
+        // only the line that has their name: it is there with the second commit
+        (
+            format!("{md} sed -i 's/^  - {{by:/  -  {{by:/' $f; git add $f; done"),
+            all,
+            7,
+            true,
+        ),
+        // it writes another file besides, and adds it
+        ("ls world > toc; git add toc".to_owned(), &[][..], 4, true),
+    ];
+    for (does, tidied, commits, clean) in hooks {
+        // dead before each step, in one life after the other, and never
+        for crashes in [true, false] {
+            let s = Sea::new();
+            s.agree("Build a booking app", FULL);
+            hook(s.dir.path(), &does);
+            for n in (0..=8).filter(|_| crashes) {
+                let _ = s.live(n);
+            }
+            let g = s.live(usize::MAX).unwrap();
+            assert_eq!(g.stage, Stage::Launched, "{does}");
+            assert_eq!((s.first_tasks(), &g.tidied[..]), (1, tidied), "{does}");
+            let b = Bundle::load(s.world()).unwrap();
+            for p in Plank::ALL {
+                let page = b.read(p.path(&g)).unwrap();
+                let unsigned = tidied.contains(&p);
+                let status = if unsigned {
+                    Status::Draft
+                } else {
+                    Status::Stable
+                };
+                assert_eq!(page.status, Some(status), "{does}: {p:?}");
+                assert_eq!(page.verified.is_empty(), unsigned, "{does}: {p:?}");
+            }
+            assert_eq!(s.commits().len(), commits, "{does}: {:?}", s.commits());
+            let index = git(s.dir.path(), &["diff", "--cached", "--name-only"]);
+            assert_eq!(index, "", "{does}");
+            let tree = git(s.dir.path(), &["diff", "--name-only"]);
+            assert_eq!(tree.is_empty(), clean, "{does}: {tree}");
+        }
+    }
+}
+
+/// What the sovereign writes themselves is still theirs, also after a hook was at the page.
+#[test]
+fn a_hand_after_a_hook_is_a_hand() {
+    for committed in [false, true] {
         let s = Sea::new();
         s.agree("Build a booking app", FULL);
-        let hook = s.dir.path().join(".git/hooks/pre-commit");
-        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        std::fs::write(&hook, format!("#!/bin/sh\n{does}\n")).unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // dead before each step
-        for n in 0..=6 {
-            let _ = s.live(n);
+        let f = "world/world.md";
+        hook(
+            s.dir.path(),
+            &format!("grep -q tidied {f} || {{ echo tidied >> {f}; git add {f}; }}"),
+        );
+        let _ = s.live(1);
+        let page = s.world().join("world.md");
+        let text = std::fs::read_to_string(&page).unwrap();
+        assert!(text.contains("tidied"));
+        std::fs::write(&page, text.clone() + "Mine.\n").unwrap();
+        if committed {
+            git(s.dir.path(), &["commit", "--quiet", "--all", "-m", "mine"]);
         }
-        s.live(usize::MAX).unwrap();
-        let first = "philosophy/what-to-keep-to.md";
-        let b = Bundle::load(s.world()).unwrap();
-        for id in [first, "world.md", FIRST_GOAL] {
-            let is = b.read(id).unwrap().status;
-            let whole = commits > 1;
-            let status = if whole { Status::Stable } else { Status::Draft };
-            assert_eq!(is, Some(status), "{does}: {id}");
-        }
-        assert_eq!(s.commits().len(), commits, "{:?}", s.commits());
+        let g = s.live(usize::MAX).unwrap();
+        assert_eq!((g.stage, s.first_tasks()), (Stage::Yielded, 0));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), text + "Mine.\n");
     }
 }
 

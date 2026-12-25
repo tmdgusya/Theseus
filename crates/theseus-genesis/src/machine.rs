@@ -116,6 +116,11 @@ pub enum Event {
     Agreed {
         card: u32,
     },
+    /// They were told that a commit hook changed these planks on their way into git: all of them
+    /// there are now.
+    Tidied {
+        planks: Vec<Plank>,
+    },
     Launched {
         task: i64,
     },
@@ -167,6 +172,9 @@ pub struct Genesis {
     pub card: u32,
     /// The version agreed to and when.
     pub agreed: Option<(u32, String)>,
+    /// The planks that a commit hook changed on their way into git, as the sovereign was told
+    /// (Genesis.tla `told`). Nobody signed what it made of them.
+    pub tidied: Vec<Plank>,
     pub task: Option<i64>,
 }
 
@@ -300,6 +308,7 @@ impl Genesis {
                 rule: Answer::None,
                 card: last,
                 agreed: None,
+                tidied: Vec::new(),
                 task: None,
             });
         };
@@ -374,6 +383,12 @@ impl Genesis {
                 g.stage = Stage::Agreed;
                 g.agreed = Some((*card, at.to_owned()));
             }
+            Event::Tidied { planks } => {
+                if g.stage != Stage::Agreed {
+                    return Err(Refusal::OutOfPlace);
+                }
+                g.tidied.clone_from(planks);
+            }
             Event::Launched { task } => {
                 if g.stage != Stage::Agreed {
                     return Err(Refusal::OutOfPlace);
@@ -393,7 +408,8 @@ impl Genesis {
 }
 
 /// What Genesis writes, in this order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Plank {
     Principle,
     World,
@@ -427,6 +443,8 @@ pub enum Found {
     Written,
     /// This card's plank, with the sovereign's verification.
     Vouched,
+    /// This card's plank as a commit hook made it: it stands, and nobody signs it.
+    Tidied,
     /// Something else: the sovereign's own hand.
     Hand,
 }
@@ -444,12 +462,14 @@ pub trait World {
     fn create_task(&mut self, g: &Genesis) -> Result<i64>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Step {
     Write,
     /// For a plank that [`Step::Write`] left without the verification, because something may change
     /// a page on its way, or that an earlier version wrote.
     Vouch(Plank),
+    /// That a commit hook changed these.
+    Tell(Vec<Plank>),
     CreateTask,
     Launch(i64),
     Yield,
@@ -465,13 +485,18 @@ pub fn next(g: &Genesis, w: &impl World) -> Result<Option<Step>> {
         return Ok(Some(Step::Launch(task)));
     }
     let mut todo = Step::CreateTask;
+    let mut tidied = Vec::new();
     for p in Plank::ALL.into_iter().filter(|p| p.needed(g)) {
         match w.find(g, p)? {
             Found::Hand => return Ok(Some(Step::Yield)),
             Found::Blank => todo = Step::Write,
             Found::Written if p.vouchable(g) && todo == Step::CreateTask => todo = Step::Vouch(p),
             Found::Written | Found::Vouched => {}
+            Found::Tidied => tidied.push(p),
         }
+    }
+    if todo == Step::CreateTask && tidied != g.tidied {
+        todo = Step::Tell(tidied);
     }
     Ok(Some(todo))
 }
