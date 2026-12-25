@@ -180,16 +180,28 @@ mod tests {
             "theseus/src/proposals.rs",
             "// The sovereign set this goal.",
         ),
-        ("theseus/src/proposals.rs", "return await canon.propose("),
+        (
+            "theseus/src/proposals.rs",
+            "// The sovereign dropped this goal.",
+        ),
         ("theseus-tui/src/lib.rs", "// The sovereign set this goal."),
+        (
+            "theseus-tui/src/lib.rs",
+            "// The sovereign dropped this goal.",
+        ),
         // the logbook's record, which the bridge tells in its own words (record.rs)
         ("theseus/src/proposals.rs", "The sovereign rejected {what}"),
         ("theseus/src/proposals.rs", "The sovereign set a goal: "),
+        ("theseus/src/proposals.rs", "The sovereign dropped a goal: "),
         ("theseus/src/proposals.rs", "The sovereign approved {what}"),
         ("theseus/src/proposals.rs", ". It is in the World: commit "),
         ("theseus-tui/src/record.rs", "The sovereign approved "),
         ("theseus-tui/src/record.rs", "The sovereign rejected "),
         ("theseus-tui/src/record.rs", "The sovereign set a goal: "),
+        (
+            "theseus-tui/src/record.rs",
+            "The sovereign dropped a goal: ",
+        ),
         ("theseus-tui/src/record.rs", "The goal the sovereign set, "),
         // the page of a goal, as a file
         ("theseus/src/proposals.rs", "---\\ntype: Goal"),

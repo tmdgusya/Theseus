@@ -273,7 +273,7 @@ impl Ledger {
         };
         let orders = Orders {
             role: Some(role.to_owned()),
-            after: Vec::new(),
+            ..Orders::default()
         };
         let id = crate::insert_task(&tx, &task, &orders)?;
         tx.execute(
@@ -285,7 +285,8 @@ impl Ledger {
     }
 
     /// The sovereign has the work of `task`, an offer that ended, tried again (Conversation.tla
-    /// `Again`): a new Task of the same title, goal and role, started at once. Refused for any
+    /// `Again`): a new Task of the same title, goal and role, started at once. What was agreed about
+    /// the first holds for it too ([`crate::agreed`]). Refused for any
     /// other Task, and for one that was tried again already.
     pub fn try_again(&self, task: TaskId) -> Result<TaskId> {
         let old = self.task(task)?;
@@ -299,7 +300,7 @@ impl Ledger {
         };
         let orders = Orders {
             role: old.role,
-            after: Vec::new(),
+            ..Orders::default()
         };
         let id = crate::insert_task(&tx, &new, &orders)?;
         tx.execute(

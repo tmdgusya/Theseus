@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use theseus_ledger::{ActOption, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
 use theseus_script::ScriptError;
 
+use theseus_canon::Status;
+
 use crate::registry::Call;
 
 /// The one function that puts a card in the conversation. Only the role that talks with the
@@ -221,6 +223,41 @@ pub static CONCEPT: Wants = Wants {
     },
 };
 
+/// A goal that is not dropped yet.
+pub static GOAL: Wants = Wants {
+    ts: "ConceptId",
+    read: |call, v| {
+        let goal = (CONCEPT.read)(call, v)?;
+        let c = call.canon.and_then(|c| c.bundle().read(&goal.typed));
+        match c.filter(|c| c.is_type("Goal") && !c.is_vision()) {
+            None => Err(format!("{} is not a goal", goal.typed)),
+            Some(c) if c.status == Some(Status::Deprecated) => {
+                Err(format!("{} is dropped already", goal.typed))
+            }
+            Some(_) => Ok(goal),
+        }
+    },
+};
+
+/// Dollars, as the user or the model writes them: `2`, `$2.50`.
+pub fn dollars(text: &str) -> Result<f64, String> {
+    let n = text.trim().trim_start_matches('$').parse::<f64>().ok();
+    n.filter(|n| n.is_finite() && *n >= 0.01 && *n <= 1e6)
+        .ok_or_else(|| format!("{text:?} is not a number of dollars, such as 2 or 2.50"))
+}
+
+/// What a day may cost.
+pub static DOLLARS: Wants = Wants {
+    ts: "number /* US dollars */",
+    read: |_, v| {
+        let n = dollars(&v.as_str().map_or_else(|| v.to_string(), str::to_owned))?;
+        Ok(Arg {
+            typed: format!("{n:.2}"),
+            called: format!("${n:.2}"),
+        })
+    },
+};
+
 /// Words of the sovereign's, on one line.
 pub static WORDS: Wants = Wants {
     ts: "string",
@@ -250,6 +287,11 @@ pub static ANSWER: Wants = Wants {
         let p = call.ledger.petition(id).map_err(e)?;
         if p.answer.is_some() {
             return Err(format!("{id} is answered already"));
+        }
+        if p.asks_verdict() {
+            return Err(format!(
+                "{id} takes a yes or a no, which they pick on its own card: say where it is, and offer nothing"
+            ));
         }
         let run = call.ledger.run_of(call.execution.id).map_err(e)?;
         let run = run.ok_or("only in a conversation")?;
@@ -302,6 +344,15 @@ pub static ACTIONS: &[Action] = &[
         button: "Set the goal",
         says: "Make {} a goal of the project",
         note: "Work can serve it from then on. It is written into the project and saved.",
+        look: false,
+    },
+    Action {
+        name: "goal.drop",
+        wants: Some(&GOAL),
+        line: "/goal drop {}",
+        button: "Drop the goal",
+        says: "Drop the goal {}",
+        note: "New work no longer serves it. Work under way goes on, and what was done stays.",
         look: false,
     },
     Action {
@@ -400,6 +451,33 @@ pub static ACTIONS: &[Action] = &[
         line: "/budget",
         button: "Show it",
         says: "What was spent today, and the limits",
+        note: "",
+        look: true,
+    },
+    Action {
+        name: "budget.day",
+        wants: Some(&DOLLARS),
+        line: "/budget day {}",
+        button: "Set the limit",
+        says: "Spend at most {} a day",
+        note: "At the limit all work stops, and my answers too, until 00:00 UTC, or until you set a higher one with /budget day. A model whose price I do not know is not counted.",
+        look: false,
+    },
+    Action {
+        name: "budget.none",
+        wants: None,
+        line: "/budget day none",
+        button: "No limit",
+        says: "Spend as many dollars a day as the work takes",
+        note: "",
+        look: false,
+    },
+    Action {
+        name: "open.models",
+        wants: None,
+        line: "/models",
+        button: "Open it",
+        says: "Connect a model or an account, or choose another model",
         note: "",
         look: true,
     },
@@ -720,11 +798,16 @@ pub(crate) fn offer(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErro
     call.ledger
         .offer_acts(call.execution.id, call.seq, &options)
         .map_err(|e| ScriptError::new("LedgerError", e.to_string()))?;
-    Ok(json!(if look {
-        "The bridge opens it once you have answered; Esc brings them back."
-    } else {
-        "On a card under your answer. Nothing has happened: only their choice on the card does it."
-    }))
+    if look {
+        return Ok(json!(
+            "The bridge opens it once you have answered; Esc brings them back."
+        ));
+    }
+    let buttons: Vec<_> = options.iter().map(|o| format!("“{}”", o.button)).collect();
+    Ok(json!(format!(
+        "On a card under your answer, with the buttons {} and “Not now”. Nothing has happened: only their pick does it.",
+        buttons.join(", ")
+    )))
 }
 
 /// The table as the model sees it.

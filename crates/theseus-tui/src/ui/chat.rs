@@ -17,7 +17,7 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 use super::md::{self, Link};
 use super::models::{MEND, unreadable};
 use super::*;
-use theseus_ledger::{Attachment, Mode, TaskId, TaskStatus};
+use theseus_ledger::{Attachment, Brief, Mode, TaskId, TaskStatus};
 
 use super::question::rows_of;
 use crate::app::CAST_OFF;
@@ -137,7 +137,7 @@ pub(super) struct Said {
     pub knot: Span<'static>,
     line: Words,
     /// It holds the choice under the cursor.
-    picked: bool,
+    pub picked: bool,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
@@ -1100,6 +1100,9 @@ impl Tui {
             about.push_str(" · started by yolo");
         }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
+        if matches!(o.status, TaskStatus::Proposed | TaskStatus::Active) {
+            self.agreed(out, &o.brief, w, s);
+        }
         for line in &o.pictures {
             self.block(out, span("│", s.dim), line, s.dim, w, s);
         }
@@ -1165,6 +1168,17 @@ impl Tui {
                 span("│", s.dim),
                 span(format!("{status} · its report is below"), s.dim),
             )),
+        }
+    }
+
+    /// What its crew is told besides the title: the sovereign's words, and apart from them what
+    /// Theseus added (Briefing.tla `AgreedIsTold`).
+    fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
+        let said = brief.said.iter();
+        let said = said.map(|q| format!("you said: “{}”", q.words));
+        let added = brief.added.iter().map(|line| format!("I add: {line}"));
+        for line in said.chain(added) {
+            self.block(out, span("│", s.dim), &line, s.base, w, s);
         }
     }
 
@@ -1272,7 +1286,7 @@ impl Tui {
                 (format!(" Talk it over: {} ", self.change_name(p)), s.bold)
             }
             Prompt::Reject(p) => (format!(" ⚑ Why not: {} ", self.change_name(p)), s.red),
-            Prompt::Change(line) => (format!(" {} ", crate::genesis::label(line)), s.bold),
+            Prompt::Change(line) => (format!(" {} ", crate::genesis::question(line)), s.bold),
             Prompt::Correct(e) => {
                 let log = &self.snap.log;
                 let when = log

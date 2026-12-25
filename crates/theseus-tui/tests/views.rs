@@ -17,10 +17,10 @@ use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, STARTER, Stage, Store};
 use theseus_ledger::{
-    ActOption, Attempt, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId, Grade,
-    Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, NewChange, NewExecution,
+    ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
+    Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, NewChange, NewExecution,
     NewLogEntry, NewModeChange, NewProposal, NewRun, NewTask, OfferId, Orders, Origin, PetitionId,
-    PlankSet, ProposalAuthor, ProposalId, Ref, RunId, TaskId, TaskStatus, Verdict,
+    PlankSet, ProposalAuthor, ProposalId, Quoted, Ref, RunId, TaskId, TaskStatus, Verdict,
 };
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{begins, clock, day, moment};
@@ -762,6 +762,40 @@ fn an_answer_in_ones_own_words_is_read_once_more_before_it_is_sent() {
     assert!(s.contains("●  only for new customers in May"), "{s}");
     assert!(!s.contains("Send it"), "{s}");
     assert!(s.contains("›  Type a message"), "the box is free:\n{s}");
+}
+
+/// "네 좋아요" to a yes or no was sent as it was, and taken for a no.
+#[test]
+fn words_for_a_yes_or_no_go_along_with_a_verdict_that_is_picked() {
+    let said = "네 좋아요, 그렇게 바꿔주세요";
+    for (nth, sent) in [
+        (1, format!("approve: {said}")),
+        (2, "reject".to_owned()),
+        (3, format!("reject: {said}")),
+    ] {
+        let mut h = at_ease(80, 24);
+        let l = Ledger::open(&h.fx.ledger).unwrap();
+        let both = ["approve".to_owned(), "reject".to_owned()];
+        let id = l
+            .park(h.fx.ids.asking, 2, "Change the World?", None, &both)
+            .unwrap();
+        *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+        h.tui.refresh();
+        h.say(said);
+        let s = h.screen();
+        assert!(
+            s.contains("a yes or a no?") && !s.contains("Send it"),
+            "{s}"
+        );
+        h.press(KeyCode::Enter); // on nothing
+        assert!(h.sent().is_empty(), "typing decides nothing");
+        for _ in 0..nth {
+            h.press(KeyCode::Right);
+        }
+        h.press(KeyCode::Enter);
+        assert_eq!(h.sent(), [Sent::Answer(id, sent.clone())]);
+        assert!(h.screen().contains(&sent));
+    }
 }
 
 #[test]
@@ -1706,7 +1740,7 @@ fn a_first_goal_is_asked_about_and_laid_on_one_card() {
         s.contains("This is what I understood") && s.contains("Looks right, start"),
         "{s}"
     );
-    assert!(s.contains("What wins       not decided yet"), "{s}");
+    assert_eq!(s.matches("not decided yet").count(), 1, "{s}");
     for word in ["Genesis", "Voyage", "Vision", "Principle"] {
         assert!(!s.contains(word), "{word} on screen:\n{s}");
     }
@@ -1732,16 +1766,18 @@ fn talk_at_the_card_decides_nothing_and_only_the_card_on_screen_is_agreed_to() {
         row_of(&s, "is this saved?") < row_of(&s, "This is what I understood"),
         "{s}"
     );
-    // a line is changed on the card, and the card asks again
-    h.press(KeyCode::Down);
-    h.press(KeyCode::Down);
-    h.press(KeyCode::Enter);
-    h.press(KeyCode::Down);
+    // a line is changed where it stands, and the card asks again
+    for _ in 0..3 {
+        h.press(KeyCode::Up);
+    }
+    let s = h.screen();
+    assert!(s.contains("›  not decided yet"), "{s}");
     h.press(KeyCode::Enter);
     assert!(h.screen().contains("Type the new wording"));
     h.say("Quick to use, always");
     let s = h.screen();
-    assert!(s.contains("What wins       Quick to use, always"), "{s}");
+    let asks = row_of(&s, "which wins: easy to use");
+    assert_eq!(row_of(&s, "Quick to use, always"), asks + 1, "{s}");
     assert_eq!(h.first().stage, Stage::Card);
     // another screen changes it while this one shows the version before
     let store = Store::open(&h.fx.ledger).unwrap();
@@ -1842,7 +1878,11 @@ fn the_first_goal_can_be_dropped_and_stepped_back_from_until_it_is_agreed_to() {
             }
             assert!(h.screen().contains("Start over"));
             if how == "pick" {
+                // the last choice; on the card the arrows begin above it
                 h.press(KeyCode::Up);
+                for _ in 0..5 {
+                    h.press(KeyCode::Down);
+                }
                 h.press(KeyCode::Enter);
             } else {
                 h.say(how);
@@ -1890,10 +1930,7 @@ fn a_change_typed_on_the_card_shows_where_it_would_stand() {
         h.press(KeyCode::Down);
     }
     let s = h.screen();
-    assert!(
-        s.contains("Who it is for   대형 미용실용으로 바꿔줘"),
-        "{s}"
-    );
+    assert!(s.contains("›  대형 미용실용으로 바꿔줘"), "{s}");
     assert_eq!(h.first().who.text(), Some("small salons"));
     h.press(KeyCode::Enter);
     assert_eq!(h.first().who.text(), Some("대형 미용실용으로 바꿔줘"));
@@ -1982,13 +2019,46 @@ fn the_globe_gives_way_to_the_talk_and_rests() {
     assert!(!h.tui.animating(), "at rest");
 }
 
+/// Nothing here can tell that a line answers another question, so the card shows which.
+#[test]
+fn a_line_of_the_card_stands_under_its_question_and_is_changed_in_one_step() {
+    let mut h = blank(80, 24);
+    h.goal("단골 손님 문자 만들기");
+    let cry = "영어를 못 읽겠어요. 한국말로 해주세요";
+    for line in ["우리 가게 단골", cry, "짧게"] {
+        h.say(line);
+    }
+    let s = h.screen();
+    let card = row_of(&s, "This is what I understood");
+    assert!(row_of(&s, "Looks right, start") > card, "{s}");
+    let lines: Vec<&str> = s.lines().skip(card).collect();
+    let asks = lines
+        .iter()
+        .position(|l| l.contains("What gets better when it works?"));
+    assert!(lines[asks.unwrap() + 1].contains(cry), "{s}");
+    // up to it, Enter, and the new words
+    for _ in 0..4 {
+        h.press(KeyCode::Up);
+    }
+    assert!(h.screen().contains(&format!("›  {cry}")));
+    h.press(KeyCode::Enter);
+    h.say("단골이 다시 온다");
+    let g = h.first();
+    assert_eq!(
+        (g.why.text(), g.stage),
+        (Some("단골이 다시 온다"), Stage::Card)
+    );
+    h.press(KeyCode::Down);
+    assert!(h.screen().contains("›  Looks right, start"));
+}
+
 #[test]
 fn a_first_goal_fits_small_terminals_and_goes_on_after_a_restart() {
     for (w, hh) in [(80, 24), (60, 20), (40, 14), (200, 60)] {
         let mut h = Harness::at_card(w, hh);
         let s = h.screen();
         assert!(
-            s.contains("Looks right, start") && s.contains("Change it…"),
+            s.contains("Looks right, start") && s.contains("Start over"),
             "{w}x{hh}\n{s}"
         );
     }
@@ -2108,6 +2178,72 @@ impl Talk {
             })
             .unwrap()
     }
+}
+
+/// Briefing.tla: the card shows whose words are whose before the work is started, and `/why` where
+/// they are from.
+#[test]
+fn a_card_shows_what_was_agreed_and_whose_words_they_are() {
+    let mut h = opened(80, 50);
+    let talk = Talk::new(&h);
+    let message = talk.say("do it again but use the median. dont touch the old file");
+    let run = talk.answer(message, "I offer it.");
+    let exec = talk.script(run, "c1");
+    let quoted = |words: &str| Quoted {
+        words: words.into(),
+        message,
+    };
+    let orders = Orders {
+        brief: Brief {
+            said: vec![quoted("use the median."), quoted("dont touch the old file")],
+            added: vec!["The new report goes to report-2.md, beside the one from yesterday that they liked.".into()],
+        },
+        ..Orders::default()
+    };
+    let new = NewTask {
+        title: "The report uses the median".into(),
+        serves: "goals/voyage-hygiene.md".into(),
+        status: TaskStatus::Proposed,
+        parent: Some(talk.id),
+        created_by: Some((exec, 1)),
+    };
+    let task = talk.l.create_task_with(&new, &orders).unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    let places: Vec<_> = [
+        "◇  The report uses the median",
+        "│  you said: “use the median.”",
+        "│  you said: “dont touch the old file”",
+        "│  I add: The new report goes to report-2.md,",
+        "Start it",
+    ]
+    .iter()
+    .map(|line| s.find(line).unwrap_or_else(|| panic!("{line}\n{s}")))
+    .collect();
+    assert!(places.is_sorted(), "{s}");
+    h.say(&format!("/why {task}"));
+    let s = h.screen();
+    assert!(s.contains(&format!("“use the median.” · {message}")), "{s}");
+}
+
+/// Asked for in a talk, the models open as if `/models` had been typed.
+#[test]
+fn models_open_at_once_when_they_are_asked_for() {
+    let mut h = opened(100, 50);
+    let talk = Talk::new(&h);
+    let run = talk.begin(talk.say("can u use gpt instead"));
+    h.tui.refresh();
+    let look = ActOption {
+        look: true,
+        ..option("/models", "Open it", "Connect a model")
+    };
+    talk.card(run, &[look]);
+    talk.turn(run, "Pick one here.");
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(s.contains("Models"), "{s}");
 }
 
 #[test]
@@ -4131,7 +4267,13 @@ fn why_tells_the_work_from_your_words_to_the_vision() {
     let step = talk.l.create_call_execution(crew, "c1", &code).unwrap();
     let asked = talk
         .l
-        .park(step, 1, "May I relabel old ones?", None, &[])
+        .park(
+            step,
+            1,
+            "May I relabel old ones?",
+            None,
+            &["all of them".into(), "only this year".into()],
+        )
         .unwrap();
     h.tui.refresh();
     assert!(told(&h.screen()).contains("█ It waits for your answer ◀ It serves"));

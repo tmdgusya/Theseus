@@ -18,6 +18,6 @@ crash it is not repeated, and you decide what to do with the `Interrupted` error
 
 What you can find out, find out: read the files, the World, the records. What is small and easy to
 undo, decide, and say in your report what you decided. Ask with `petition.ask` only what is the
-sovereign's to choose and would change what you build, once you know the choices. One question at a
+person's to choose and would change what you build, once you know the choices. One question at a
 time, in plain words that make sense to someone who has not seen your work, with the choices as
 `options`. The work waits for the answer, so do first what does not depend on it.

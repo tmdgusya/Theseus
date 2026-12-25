@@ -30,8 +30,8 @@ fn fixture() -> tempfile::TempDir {
     );
     write(d, "world/crew/theseus.md", &role("voice.json", ""));
     write(d, "world/crew/scout.md", &role("scout.json", ""));
-    let offer =
-        "const t = await thread.propose({ title: 'Count the pears', role: 'scout' });\nreturn t;";
+    let offer = "const brief = { said: ['how many PEARS'], added: ['Count the red ones too.'] };
+        const t = await thread.propose({ title: 'Count the pears', role: 'scout', brief });\nreturn t;";
     write(
         d,
         "mocks/voice.json",
@@ -82,7 +82,7 @@ fn a_question_an_offer_the_work_and_a_word_of_thanks() {
     let said = ok(d, &["say", "How many pears?"]);
     assert_eq!(
         said,
-        "I will look.\n\nA scout can count them.\n\n◇ task/2 \"Count the pears\"\n  start it with: theseus start task/2\n"
+        "I will look.\n\nA scout can count them.\n\n◇ task/2 \"Count the pears\"\n  you said: “How many pears?”\n  I add: Count the red ones too.\n  start it with: theseus start task/2\n"
     );
     ok(d, &["dispatch", "--autonomy", "L2"]);
     ok(d, &["resume"]);
@@ -177,10 +177,20 @@ fn a_crash_anywhere_loses_nothing_and_repeats_nothing() {
                     assert_eq!(offers[0].status, TaskStatus::Done, "{at}");
                     let answer = theseus_crew::talk::answer(&l, &talk[0]).unwrap();
                     assert_eq!(answer, "I will look.\n\nA scout can count them.", "{at}");
+                    assert_agreed_is_told(&l, TaskId(2), &at);
                 }
             });
         }
     });
+}
+
+/// Briefing.tla `AgreedIsTold`, read from what the crew's model was sent.
+fn assert_agreed_is_told(l: &Ledger, task: TaskId, at: &str) {
+    let run = l.runs_of(task).unwrap().remove(0);
+    let first = l.session(run.id).unwrap()[0].body.to_string();
+    for line in [r#"- \"How many pears?\""#, "- Count the red ones too."] {
+        assert_eq!(first.matches(line).count(), 1, "{at}: {first}");
+    }
 }
 
 #[test]

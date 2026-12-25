@@ -40,9 +40,9 @@ use theseus_genesis::{Event, Genesis, Stage, Store};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, ModeChangeId, OfferId, Origin, PetitionId, ProposalId, Ref,
-    TaskId, answered_elsewhere,
+    TaskId, Verdict, answered_elsewhere,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, VERDICTS};
+use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{
@@ -73,6 +73,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "Give a crew a task now, without talking it through",
     ),
     ("/goal ", "Set a goal for the work to serve"),
+    ("/goal drop ", "Drop a goal, such as goals/faster.md"),
     (
         "/approve ",
         "Say yes to a change to the World, such as proposal/3",
@@ -116,6 +117,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/log seal", "Close the newest day of the logbook"),
     ("/budget", "Show what was spent today, and the limits"),
+    ("/budget day ", "Spend at most so many dollars a day"),
     ("/crew", "Show who does the work, and what each may do"),
     ("/crew ", "Show one of them, such as scout"),
     ("/improve", "Show how Theseus may change its own program"),
@@ -238,7 +240,7 @@ struct Context {
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
 /// first two and walks the third itself.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Said<'a> {
     Words(&'a str),
     /// `/task`: straight to a crew.
@@ -247,6 +249,8 @@ enum Said<'a> {
     Short(&'static str),
     /// `/goal`: a Goal in the World, in the sovereign's own words.
     SetGoal(&'a str),
+    /// `/goal drop goals/x.md`.
+    DropGoal(&'a str),
     /// `/approve proposal/N` and `/reject proposal/N why`: the verb, and the words after it.
     Review(ProposalId, &'a str, &'a str),
     /// `/start` and `/later` (`false`).
@@ -284,6 +288,11 @@ impl Said<'_> {
             && !goal.is_empty()
         {
             return Said::Goal(goal);
+        }
+        if let ["goal", "drop", id] = command.split_whitespace().collect::<Vec<_>>()[..]
+            && id.ends_with(".md")
+        {
+            return Said::DropGoal(id);
         }
         if let Some(goal) = command.strip_prefix("goal ").map(str::trim)
             && !goal.is_empty()
@@ -1153,6 +1162,7 @@ impl Bridge for Helm {
                 Ok(self.ctx.carry_out(decided))
             }
             Said::SetGoal(words) => self.set_goal(words),
+            Said::DropGoal(id) => Ok(self.ctx.write(Writing::Drop(id.to_owned()), None)),
             Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(Sender::Word))),
             Said::Seal(date) => {
                 let day = self.ctx.day(date.map(str::to_owned))?;
@@ -1309,7 +1319,11 @@ impl Bridge for Helm {
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         self.heard();
         let mut engine = self.ctx.engine()?;
-        let asked = engine.ledger.petition(petition).map_err(text)?.execution;
+        let question = engine.ledger.petition(petition).map_err(text)?;
+        let yes = (question.asks_verdict() || question.options.is_empty())
+            .then(|| Verdict::said(answer).map(|(v, _)| v == Verdict::Approved))
+            .flatten();
+        let asked = question.execution;
         crate::answer(&mut engine, petition, answer).map_err(text)?;
         let next = resumption(&engine.ledger, asked)?;
         let gate = engine.ledger.dispatch_by_gate(asked).map_err(text)?;
@@ -1323,14 +1337,20 @@ impl Bridge for Helm {
         // what the dispatcher sent out goes on once the crews at sea are back
         let busy = matches!(next, Voyage::Dispatch(_)) && *lock(&self.ctx.flight) != Flight::Ashore;
         self.ctx.go(next);
-        Ok(match work {
-            Some(work) if gate.is_some() && answer != VERDICTS[0] => {
-                format!("{work} does not start.")
-            }
+        let gate = gate.is_some();
+        let comes = match work {
+            Some(work) if gate && yes != Some(true) => format!("{work} does not start."),
             Some(work) if busy => format!("{work} goes on when the crews that are out are back."),
-            Some(work) if gate.is_some() => format!("{work} starts now."),
+            Some(work) if gate => format!("{work} starts now."),
+            Some(work) if yes == Some(false) => format!("{work} goes on without it."),
             Some(work) => format!("{work} goes on."),
-            None => "Thank you. What asked goes on now.".into(),
+            None if yes == Some(false) => "What asked for it leaves it.".into(),
+            None => "What asked goes on now.".into(),
+        };
+        Ok(match yes {
+            Some(true) => format!("You approved it. {comes}"),
+            Some(false) => format!("You rejected it. {comes}"),
+            None => comes,
         })
     }
 
@@ -1478,7 +1498,9 @@ mod tests {
     use ratatui::crossterm::event::KeyCode;
     use serde_json::json;
     use theseus_ai::Keyring;
-    use theseus_host::ledger::{CAPTAIN, DispatchDecision, Ref, Status, TalkKind, TaskStatus};
+    use theseus_host::ledger::{
+        CAPTAIN, DispatchDecision, Ref, Status, TalkKind, TaskStatus, VERDICTS,
+    };
 
     use theseus_tui::{Tui, TuiOptions};
 
@@ -2671,10 +2693,11 @@ mod tests {
         for a in theseus_host::bridge::ACTIONS {
             // what only shows something is the TUI's own to open
             if !a.look {
-                let with = if a.name == "answer" {
-                    "petition/4 yes"
-                } else {
-                    "task/4"
+                let with = match a.name {
+                    "answer" => "petition/4 yes",
+                    "budget.day" => "2.00",
+                    "goal.drop" => "goals/faster.md",
+                    _ => "task/4",
                 };
                 assert!(!a.line.starts_with("/approve") && !a.line.starts_with("/reject"));
                 let line = a.line.replace("{}", with);
@@ -2685,6 +2708,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A goal is dropped in the sovereign's own name: its page stays, and work no longer serves it.
+    #[test]
+    fn a_goal_is_dropped_and_stays_on_record() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Mode::Pilot);
+        helm.submit("/goal Commit every day").unwrap();
+        news(&mut helm).unwrap();
+        // words that begin alike are a goal like any other
+        assert_eq!(
+            Said::parse("/goal drop smoking"),
+            Said::SetGoal("drop smoking")
+        );
+        let id = "goals/commit-every-day.md";
+        helm.submit(&format!("/goal drop {id}")).unwrap();
+        let said = news(&mut helm).unwrap();
+        assert!(
+            said.starts_with("The goal is dropped") && said.contains(id),
+            "{said}"
+        );
+        let canon = Canon::open(d.join("world")).unwrap();
+        let page = canon.bundle().read(id).unwrap();
+        assert!(!theseus_host::servable(page), "{}", page.text());
+        assert_eq!(page.superseded_by.as_ref().unwrap().as_str(), "world.md");
+        let l = ledger(d);
+        assert!(l.proposals().unwrap().iter().all(|p| !p.waits()));
+        let told: Vec<_> = l
+            .logbook(None)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.text)
+            .collect();
+        assert!(
+            told[0].starts_with("The sovereign set a goal: "),
+            "{told:?}"
+        );
+        assert!(
+            told[1].starts_with("The sovereign dropped a goal: "),
+            "{told:?}"
+        );
+        helm.submit(&format!("/goal drop {id}")).unwrap();
+        assert_eq!(news(&mut helm).unwrap_err(), "this goal is dropped already");
+        helm.submit("/goal drop world.md").unwrap();
+        assert!(news(&mut helm).unwrap_err().contains("is not a goal"));
     }
 
     #[test]
@@ -3165,9 +3234,24 @@ mod tests {
         assert!(asked.question.contains("“Survey the notes”"), "{asked:?}");
         assert_eq!(asked.options, VERDICTS);
         quiet(&helm);
-        let said = helm.answer_petition(PetitionId(1), "approve").unwrap();
-        assert_eq!(said, "“Survey the notes” starts now.");
+        // words are not a verdict in any language, and nothing is decided by them
+        let unclear = helm
+            .answer_petition(PetitionId(1), "네 좋아요")
+            .unwrap_err();
+        assert!(unclear.contains("`approve` or `reject`"), "{unclear}");
+        assert_eq!(ledger(d).petition(PetitionId(1)).unwrap().answer, None);
+        let said = helm
+            .answer_petition(PetitionId(1), "approve: 네 좋아요")
+            .unwrap();
+        assert_eq!(said, "You approved it. “Survey the notes” starts now.");
         quiet(&helm); // its crew asks in turn
+        let told = ledger(d)
+            .dispatches(TaskId(3))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .reason;
+        assert!(told.contains("said \"네 좋아요\""), "{told}");
 
         // The crew's own petition: its Task is the dispatcher's, so the dispatcher sails it on.
         let said = helm.answer_petition(PetitionId(2), "yes").unwrap();

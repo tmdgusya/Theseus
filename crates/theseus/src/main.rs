@@ -193,6 +193,7 @@ enum Command {
         output: Output,
     },
     /// Answer a petition as the sovereign. The decision goes into the logbook, signed `captain`.
+    /// A yes or no takes `approve` or `reject`, with words after a colon if you like.
     Answer { petition: String, text: String },
     /// List the petitions waiting for the sovereign.
     Petitions,

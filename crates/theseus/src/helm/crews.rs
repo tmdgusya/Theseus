@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use theseus_crew::{Crew, NoSeat, talk};
+use theseus_host::bridge;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{ExecutionId, Hold, Ledger, Mode, TaskId, TaskStatus, held};
 use theseus_tui::Reply;
@@ -17,7 +18,7 @@ use crate::words::{self, named};
 use crate::{budget, lock, print};
 
 /// What a line asks of the crews.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum Ask<'a> {
     Stop(TaskId),
     StopAll,
@@ -25,6 +26,8 @@ pub(super) enum Ask<'a> {
     Resume(Option<TaskId>),
     Again(TaskId),
     Budget,
+    /// What a day may cost, in dollars; `None`: as much as it takes.
+    Day(Option<f64>),
     /// `None`: every role.
     Crew(Option<&'a str>),
 }
@@ -42,6 +45,8 @@ impl<'a> Ask<'a> {
             ["resume", t] => Ask::Resume(Some(task(t)?)),
             ["again", t] => Ask::Again(task(t)?),
             ["budget"] => Ask::Budget,
+            ["budget", "day", "none"] => Ask::Day(None),
+            ["budget", "day", dollars] => Ask::Day(Some(bridge::dollars(dollars).ok()?)),
             ["crew"] => Ask::Crew(None),
             ["crew", role] => Ask::Crew(Some(role)),
             _ => return None,
@@ -98,6 +103,7 @@ impl Helm {
             Ask::Resume(only) => self.resume(only),
             Ask::Again(task) => self.again(task),
             Ask::Budget => self.budget(),
+            Ask::Day(cost) => budget::pick_day(&self.ctx.ledger()?, cost),
             Ask::Crew(role) => self.crew(role),
         }
     }
@@ -442,6 +448,7 @@ impl Context {
                 TaskStatus::Proposed => "it has not started",
                 _ => "it is over already",
             },
+            Ask::Day(cost) if ledger.budgets().ok()?.daily.cost == *cost => "it is so already",
             Ask::StopAll if self.setup.fleet.aboard().is_empty() => "no work is under way",
             Ask::Resume(None) => {
                 let left = Left::read(&self.setup, &ledger).ok()?;

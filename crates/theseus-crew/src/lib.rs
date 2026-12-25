@@ -23,6 +23,7 @@
 //! with its reason, each attempt's chain and the run it retries. `spec/Dispatch.tla` states the
 //! protocol; event names are its action names.
 
+pub mod briefing;
 mod dispatch;
 mod fleet;
 mod model;

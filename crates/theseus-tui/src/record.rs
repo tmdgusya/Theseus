@@ -74,6 +74,9 @@ fn change(id: ProposalId, text: &str) -> Option<Plain> {
     if let Some(goal) = text.strip_prefix("The sovereign set a goal: ") {
         return Some(yours("set a goal", goal));
     }
+    if let Some(goal) = text.strip_prefix("The sovereign dropped a goal: ") {
+        return Some(yours("dropped a goal", goal));
+    }
     [
         ("The sovereign approved ", "approved a change"),
         ("The sovereign rejected ", "said no to a change"),
@@ -118,6 +121,10 @@ mod tests {
             (
                 "Captain's decision on proposal/1 (to update goals/a.md): rejected: too long",
                 "You said no to a change: to update goals/a.md: too long",
+            ),
+            (
+                "The sovereign dropped a goal: goals/a.md. It is in the World: commit 0123456789.",
+                "You dropped a goal: goals/a.md. It is in the World.",
             ),
         ];
         let came = [

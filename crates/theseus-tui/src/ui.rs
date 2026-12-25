@@ -1548,7 +1548,7 @@ impl Tui {
             ]),
             View::Chat => {
                 let mut out = match self.chat.pick {
-                    Some(Choice::Reply(..) | Choice::Send) => pairs(&[
+                    Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => pairs(&[
                         ("←→", "choose"),
                         ("Enter", "answer · it is final"),
                         ("Esc", "leave it"),

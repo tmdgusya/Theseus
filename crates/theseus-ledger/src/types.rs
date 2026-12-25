@@ -5,6 +5,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::Brief;
+
 macro_rules! id_type {
     ($name:ident, $prefix:literal) => {
         #[derive(
@@ -350,6 +352,8 @@ pub struct Orders {
     pub role: Option<String>,
     /// Tasks that must be done before this one is dispatched. Only older Tasks can be named.
     pub after: Vec<TaskId>,
+    /// What was agreed about it. A quote is refused if it is not from the talk that offers the work.
+    pub brief: Brief,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use serde_json::Value;
 use theseus_canon::Canon;
-use theseus_ledger::{Execution, Grade, Seq};
+use theseus_ledger::{Execution, Grade, Seq, Verdict};
 
 use crate::effects::parse_change;
 
@@ -19,14 +19,12 @@ pub struct RunCtx<'a> {
     pub answer: Option<&'a str>,
 }
 
-/// The answers a question of the engine's own offers. Only the first lets the thing happen.
-pub const VERDICTS: [&str; 2] = ["approve", "reject"];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Allow,
     /// Ask the sovereign first. The call is not journaled; after the answer the execution resumes
-    /// and the policy decides again with [`RunCtx::answer`] set. It offers [`VERDICTS`].
+    /// and the policy decides again with [`RunCtx::answer`] set. It offers
+    /// [`theseus_ledger::VERDICTS`].
     Park {
         question: String,
     },
@@ -34,6 +32,18 @@ pub enum Decision {
     Deny {
         reason: String,
     },
+}
+
+/// What the sovereign's answer makes of the call. The ledger takes nothing but a verdict; an
+/// answer from before it did so stands as the refusal it was.
+fn judged(answer: &str) -> Decision {
+    let reason = match Verdict::said(answer) {
+        Some((Verdict::Approved, _)) => return Decision::Allow,
+        Some((Verdict::Rejected, Some(words))) => format!("the sovereign said no: {words:?}"),
+        Some((Verdict::Rejected, None)) => "the sovereign said no".to_owned(),
+        None => format!("the sovereign answered {answer:?}"),
+    };
+    Decision::Deny { reason }
 }
 
 /// Consulted once per call the journal has not seen; replayed calls are never re-decided.
@@ -63,10 +73,7 @@ impl Policy for Guarded {
                     Value::from(call.args.to_vec())
                 ),
             },
-            (Grade::Once, Some("approve")) => Decision::Allow,
-            (Grade::Once, Some(answer)) => Decision::Deny {
-                reason: format!("the sovereign answered {answer:?}"),
-            },
+            (Grade::Once, Some(answer)) => judged(answer),
             _ => Decision::Allow,
         }
     }
@@ -97,10 +104,7 @@ impl Policy for Sovereign {
                     call.args.get(1).and_then(Value::as_str).unwrap_or("(none)")
                 ),
             },
-            Some("approve") => Decision::Allow,
-            Some(answer) => Decision::Deny {
-                reason: format!("the sovereign answered {answer:?}"),
-            },
+            Some(answer) => judged(answer),
         }
     }
 }

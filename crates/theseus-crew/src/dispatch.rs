@@ -13,15 +13,15 @@ use serde_json::{Value, json};
 use theseus_host::canon::{Bundle, Canon, ConceptId};
 use theseus_host::ledger::{
     Autonomy, Dispatch, DispatchDecision, ExecutionId, Hold, Ledger, ModeChangeId, NewDispatch,
-    Origin, PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus, held,
+    Origin, PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus, VERDICTS, Verdict, held,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, VERDICTS, Yolo};
+use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, Yolo};
 use theseus_loop::Exit;
 use tokio::task::JoinSet;
 
 use crate::fleet::{NoSeat, Seat};
 use crate::model::canonical_spec;
-use crate::role::{Crew, Rule};
+use crate::role::{Crew, DEFAULT_ROLE, Rule};
 use crate::sail::{
     Link, Plan, connected, end_execution, links, open_world, retry_due, role_chain, sail_aboard,
     unreachable, usable,
@@ -222,8 +222,9 @@ fn offered(ledger: &Ledger, task: &Task) -> Result<bool, Failure> {
     }
 }
 
-/// The plan the dispatcher would give `task`: the role it names or its title asks for, on the
-/// models that role may use and that can be called now, or on `model` alone.
+/// The plan for `task`, which was offered in a conversation: the role it names, or
+/// [`DEFAULT_ROLE`], on the models that role may use and that can be called now, or on `model`
+/// alone.
 pub(crate) fn plan_for(
     setup: &Setup,
     world: &Path,
@@ -231,7 +232,7 @@ pub(crate) fn plan_for(
     model: Option<&str>,
 ) -> Result<Plan, Failure> {
     let d = Dispatcher::open(setup, world, fixed(Autonomy::L1), None)?;
-    let (role, _) = d.crew.assign(task);
+    let role = task.role.clone().unwrap_or_else(|| DEFAULT_ROLE.into());
     if let Some(spec) = model {
         let spec = canonical_spec(spec, Path::new(".")).map_err(Failure)?;
         return Ok(Plan {
@@ -931,7 +932,7 @@ impl<'a> Dispatcher<'a> {
     }
 
     /// The sovereign answered (or the gate ran on since): dispatch on `approve`, decline on
-    /// anything else. `None` while the gate waits.
+    /// `reject`. `None` while the gate waits.
     fn answered(
         &mut self,
         t: &Task,
@@ -947,11 +948,13 @@ impl<'a> Dispatcher<'a> {
         let Some(outcome) = self.gate_outcome(gate)? else {
             return Ok(None);
         };
-        let petition = self
-            .ledger
-            .petition_at(gate, 1)
-            .map_err(fail)?
-            .map_or_else(|| "the petition".to_owned(), |p| p.id.to_string());
+        let asked = self.ledger.petition_at(gate, 1).map_err(fail)?;
+        let words = (asked
+            .as_ref()
+            .and_then(|p| Verdict::said(p.answer.as_deref()?)))
+        .and_then(|(_, words)| words)
+        .map_or_else(String::new, |w| format!(", and said {w:?}"));
+        let petition = asked.map_or_else(|| "the petition".to_owned(), |p| p.id.to_string());
         let answer = match &outcome {
             RunOutcome::Done {
                 completion: Completion::Return(Value::String(a)),
@@ -963,8 +966,8 @@ impl<'a> Dispatcher<'a> {
                 return Ok(None);
             }
         };
-        if answer != "approve" {
-            let reason = format!("the sovereign answered {answer:?} to {petition}");
+        if !matches!(Verdict::said(&answer), Some((Verdict::Approved, _))) {
+            let reason = format!("the sovereign answered {answer:?} to {petition}{words}");
             self.record(
                 t,
                 role,
@@ -978,7 +981,8 @@ impl<'a> Dispatcher<'a> {
         match self.plan(t, role) {
             Ok(_) if !self.takes_place(t.id) => Ok(None),
             Ok((plan, independence)) => {
-                let reason = format!("the sovereign approved it in {petition}{independence}");
+                let reason =
+                    format!("the sovereign approved it in {petition}{words}{independence}");
                 self.record(
                     t,
                     role,

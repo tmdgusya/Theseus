@@ -14,6 +14,7 @@ use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
 use theseus_ledger::{
     EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId, TaskStatus,
+    Verdict,
 };
 
 use crate::acts::State;
@@ -171,6 +172,8 @@ pub(crate) enum Choice {
     AllHelp,
     /// The words that came back are the answer, need changing, or were talk.
     Send,
+    /// The verdict on the question they are about, and whether they go along with it.
+    Verdict(Verdict, bool),
     Reword,
     JustTalk,
     /// A message whose model takes no pictures: asked of another, sent without, or changed.
@@ -205,7 +208,7 @@ impl Choice {
             Choice::Reply(p, _) | Choice::Other(p) | Choice::Discuss(p) | Choice::Why(p) => {
                 (2, p.0)
             }
-            Choice::Send | Choice::Reword | Choice::JustTalk => (3, 0),
+            Choice::Send | Choice::Verdict(..) | Choice::Reword | Choice::JustTalk => (3, 0),
             Choice::Change(p, _) => (4, p.0),
             Choice::Font(_) => (6, 0),
             Choice::AskOther(_) | Choice::Unpictured | Choice::Rework => (7, 0),
@@ -1866,6 +1869,10 @@ impl Tui {
             "/help" => return Ok(self.help()),
             "/help all" => return Ok(self.all_help()),
             _ => {}
+        }
+        if line == MODELS {
+            self.connect_one();
+            return Ok(String::new());
         }
         if let Some(rest) = line.strip_prefix("/proposals")
             && (rest.is_empty() || rest.starts_with(' '))
