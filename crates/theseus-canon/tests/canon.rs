@@ -3,6 +3,7 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use common::{git, read, world_repo, write};
 use theseus_canon::{
@@ -537,6 +538,101 @@ fn a_failed_commit_restores_the_files_and_the_proposal_can_be_retried() {
     fs::remove_file(&hook).unwrap();
     canon.inscribe(p).unwrap();
     assert!(read(&root, target).ends_with("retry\n"));
+}
+
+/// What a user's repository does at a commit can neither hold Theseus for ever nor reach its
+/// screen. Whatever goes wrong, nothing is half done, no lock is left, and it can be tried again.
+#[test]
+fn a_hook_or_a_signer_that_waits_is_ended_and_says_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let before = read(&root, target);
+    let hooks = tmp.path().join(".git/hooks");
+    let hook = |name: &str, script: &str| {
+        let at = hooks.join(name);
+        fs::write(&at, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let mut canon = Canon::open(&root).unwrap();
+    canon.set_commit_limit(Duration::from_secs(1));
+    let text = redraft(&root, target, "Again.");
+    let change = Change::Update {
+        id: id(target),
+        text: text.clone(),
+    };
+    let p = canon.propose(change, "r", Author::Crew).unwrap();
+    canon.approve(p, Approver::Human).unwrap();
+    let mut stopped = |p| {
+        let start = Instant::now();
+        let e = canon.inscribe(p).unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(20), "{e}");
+        assert_eq!(read(&root, target), before, "{e}");
+        assert_eq!(git(tmp.path(), &["status", "--porcelain"]), "", "{e}");
+        assert!(!tmp.path().join(".git/index.lock").exists(), "{e}");
+        e
+    };
+
+    // one that hears it is over, and one that does not
+    for script in ["sleep 600", "trap '' TERM\nwhile :; do sleep 1; done"] {
+        hook("pre-commit", script);
+        let e = stopped(p);
+        assert!(matches!(e, Error::Slow(..)), "{e}");
+        assert!(e.to_string().contains("took longer than 1 second"), "{e}");
+    }
+    hook("pre-commit", "read x < /dev/tty || exit 1");
+    let e = stopped(p);
+    assert!(matches!(e, Error::Terminal(_)), "{e}");
+    fs::remove_file(hooks.join("pre-commit")).unwrap();
+
+    // a signer with nowhere to ask for its passphrase
+    let signer = hooks.join("signer");
+    hook(
+        "signer",
+        "echo 'gpg: signing failed: Inappropriate ioctl for device' >&2; exit 2",
+    );
+    git(
+        tmp.path(),
+        &["config", "gpg.program", signer.to_str().unwrap()],
+    );
+    git(tmp.path(), &["config", "commit.gpgsign", "true"]);
+    let e = stopped(p);
+    assert!(matches!(e, Error::Unsigned(_)), "{e}");
+    assert!(e.to_string().contains("unlock it first"), "{e}");
+    git(tmp.path(), &["config", "commit.gpgsign", "false"]);
+
+    // stopped in a hook that runs after the commit: the commit is there, and so is the change
+    hook("post-commit", "sleep 600");
+    let commit = canon.inscribe(p).unwrap();
+    assert_eq!(git(tmp.path(), &["rev-parse", "HEAD"]).trim(), commit);
+    assert_eq!(read(&root, target), text);
+}
+
+/// A process that a hook leaves running holds git's output open; it is not waited for.
+#[test]
+fn what_a_hook_leaves_running_is_not_waited_for_and_what_it_rewrote_shows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = world_repo(tmp.path());
+    let target = "decisions/2026-12-19-yolo-execution.md";
+    let hook = tmp.path().join(".git/hooks/pre-commit");
+    let script = format!(
+        "#!/bin/sh\nsleep 30 &\necho Rewritten. >> world/{target}\ngit add world/{target}\n"
+    );
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut canon = Canon::open(&root).unwrap();
+    let text = redraft(&root, target, "Again.");
+    let change = Change::Update {
+        id: id(target),
+        text: text.clone(),
+    };
+    let p = canon.propose(change, "r", Author::Crew).unwrap();
+    canon.approve(p, Approver::Human).unwrap();
+    let start = Instant::now();
+    let commit = canon.inscribe(p).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(20));
+    let has = canon.committed(&commit, &id(target)).unwrap();
+    assert_eq!(has, text + "Rewritten.\n");
 }
 
 /// Canon.tla `Write`, `Inscribe` and a crash between them, seen from the files and git.

@@ -8,6 +8,7 @@
 mod bundle;
 mod canon;
 mod diff;
+mod git;
 mod history;
 mod id;
 mod measure;

@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use theseus_host::ledger::{Hold, NewRun, NewTask, PlankSet, RunStatus, TalkKind, held};
+use theseus_host::ledger::{
+    Autonomy, DispatchDecision, EntryKind, Hold, NewDispatch, NewRun, NewTask, Orders, PlankSet,
+    RunStatus, TalkKind, held,
+};
 
 use super::*;
 
@@ -133,7 +136,7 @@ fn stopping_a_task_stops_the_parts_nobody_was_sent_to_yet() {
 }
 
 #[test]
-fn stop_all_stops_the_crews_of_a_dispatch_and_those_still_in_line() {
+fn stop_all_stops_the_crews_of_a_dispatch_and_sends_nobody_after_them() {
     let sleeper = |d: &Path| {
         format!(
             "await sh('sleep 60 & echo $! > {}/pid-$$; wait');",
@@ -170,16 +173,19 @@ fn stop_all_stops_the_crews_of_a_dispatch_and_those_still_in_line() {
     };
     until("two crews work, as many as may", || pids().len() == 2);
     let said = helm.submit("/stop all").unwrap();
-    for shelf in ["one", "two", "three"] {
-        assert!(said.contains(&format!("“Shelf {shelf}”")), "{said}");
-    }
+    assert_eq!(
+        said,
+        "Stopping “Shelf one” and “Shelf two”. What was done so far stays."
+    );
     news(&mut helm).unwrap();
     quiet(&helm);
     assert_eq!(pids().len(), 2, "the third never set out");
     assert!(pids().iter().all(|p| gone(p)));
-    for task in 3..=5 {
+    for task in 3..=4 {
         assert_eq!(status(d, task), TaskStatus::Blocked);
     }
+    assert_eq!(status(d, 5), TaskStatus::Proposed, "it waits for a word");
+    assert_eq!(ledger(d).dispatches(TaskId(5)).unwrap(), []);
     assert!(ledger(d).open_runs().unwrap().is_empty());
 }
 
@@ -512,6 +518,226 @@ fn yolo_does_not_start_what_a_stopped_answer_offered() {
     helm.decide(TaskId(2), true).unwrap();
     quiet(&helm);
     assert_eq!(status(d, 2), TaskStatus::Done, "their own start counts");
+}
+
+/// A script that leaves its Task's name in `out/` and works until there is a file `go`.
+fn until_go(d: &Path) -> String {
+    let d = d.display();
+    format!(
+        "const t = await thread.task();\nawait sh(`mkdir -p {d}/out; touch {d}/out/${{t.id.split('/')[1]}}; while ! test -e {d}/go; do sleep 0.05; done`);\nreport({{ status: 'done', summary: 'sorted' }});"
+    )
+}
+
+/// The Tasks whose crews have set out.
+fn out(d: &Path) -> Vec<i64> {
+    let Ok(dir) = std::fs::read_dir(d.join("out")) else {
+        return Vec::new();
+    };
+    let name = |e: std::io::Result<std::fs::DirEntry>| e.unwrap().file_name();
+    let mut all: Vec<i64> = dir
+        .map(|e| name(e).to_str().unwrap().parse().unwrap())
+        .collect();
+    all.sort();
+    all
+}
+
+/// task/1 is done with its own part and was split into `n` parts that are ready.
+fn split(d: &Path, n: usize) {
+    turns(d, "crew.json", json!([{ "run": [until_go(d)] }]));
+    let l = ledger(d);
+    let task = |title: String, status, parent| {
+        let task = NewTask {
+            title,
+            serves: "world.md".into(),
+            status,
+            parent,
+            created_by: None,
+        };
+        let orders = Orders {
+            role: Some("crew".into()),
+            after: Vec::new(),
+        };
+        l.create_task_with(&task, &orders).unwrap()
+    };
+    let whole = task("Sort the notes".into(), TaskStatus::Active, None);
+    let run = l.create_run(&run(d, whole)).unwrap();
+    let report = json!({ "report": { "status": "done", "summary": "split" } });
+    let end = json!({ "reason": "concluded", "call": "c", "value": report });
+    l.append_session(run, &[(EntryKind::End, end)]).unwrap();
+    for i in 0..n {
+        task(format!("Shelf {i}"), TaskStatus::Proposed, Some(whole));
+    }
+}
+
+/// A run of `task` as the crew would begin it.
+fn run(d: &Path, task: TaskId) -> NewRun {
+    NewRun {
+        task,
+        origin: Origin::Waking,
+        role: "crew".into(),
+        model: format!("mock:{}", d.join("mocks/crew.json").display()),
+        plank_set: PlankSet::default(),
+        world: Some(d.join("world").display().to_string()),
+    }
+}
+
+/// Dispatch.tla TaskDecided: a Task is sent out only when a crew can take it at once, so whoever
+/// leaves yolo finds nothing queued behind the crews that are out.
+#[test]
+fn leaving_yolo_sends_nobody_after_the_crews_that_are_out() {
+    let dir = world(&[("crew", &plays("crew.json"))]);
+    let d = dir.path();
+    split(d, 6);
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.set_mode(Mode::Yolo, "Shift+Tab").unwrap();
+    until("two crews are out, as many as may", || out(d).len() == 2);
+    thread::sleep(Duration::from_millis(300));
+    let l = ledger(d);
+    assert_eq!(l.tasks(TaskStatus::Active).unwrap().len(), 3, "nobody else");
+    helm.set_mode(Mode::Ask, "Shift+Tab").unwrap();
+    std::fs::write(d.join("go"), "").unwrap();
+    quiet(&helm);
+    thread::sleep(Duration::from_millis(500));
+    quiet(&helm);
+    assert_eq!(out(d).len(), 2);
+    let waiting = l.tasks(TaskStatus::Proposed).unwrap();
+    assert_eq!(waiting.len(), 4);
+    for t in waiting {
+        assert_eq!(l.dispatches(t.id).unwrap(), [], "{} is not decided", t.id);
+    }
+
+    // and in yolo again the others follow, two at a time
+    helm.set_mode(Mode::Yolo, "Shift+Tab").unwrap();
+    until("all are done", || status(d, 1) == TaskStatus::Done);
+    quiet(&helm);
+}
+
+/// Work that was cut off waits for the sovereign's word: a standing order is none, and neither is
+/// an answer about other work.
+#[test]
+fn yolo_leaves_what_was_cut_off_alone() {
+    let dir = world(&[("crew", &plays("crew.json"))]);
+    let d = dir.path();
+    split(d, 4);
+    let l = ledger(d);
+    // 2 and 3 were being worked on when their process was killed, and 4 had just been decided
+    for task in [2, 3, 4].map(TaskId) {
+        l.record_dispatch(&NewDispatch {
+            task,
+            autonomy: Autonomy::L2,
+            role: "crew".into(),
+            rule: "task".into(),
+            decision: DispatchDecision::Dispatched,
+            reason: "because".into(),
+            gate: None,
+            standing: None,
+        })
+        .unwrap();
+        if task.0 < 4 {
+            l.create_run(&run(d, task)).unwrap();
+        }
+    }
+    std::fs::write(d.join("go"), "").unwrap();
+    let yolo = Standing::new(Mode::Yolo, Some("--autonomy yolo".into()));
+    yolo.record(&d.join("ledger.db")).unwrap();
+    let mut helm = helm_as(d, None, yolo).take_up();
+    until("the new one is done", || status(d, 5) == TaskStatus::Done);
+    thread::sleep(Duration::from_millis(300));
+    quiet(&helm);
+    assert_eq!(out(d), [5]);
+    let heard: Vec<String> = helm.news().into_iter().map(Result::unwrap).collect();
+    assert!(
+        heard.iter().any(|n| n.starts_with(
+            "“Shelf 0”, “Shelf 1” and “Shelf 2” were cut off when Theseus last closed."
+        )),
+        "{heard:?}"
+    );
+
+    // the word for one of them is for that one
+    helm.submit("/resume task/4").unwrap();
+    until("it goes on", || status(d, 4) == TaskStatus::Done);
+    quiet(&helm);
+    assert_eq!(out(d), [4, 5]);
+    helm.submit("/resume").unwrap();
+    until("all are done", || status(d, 1) == TaskStatus::Done);
+    quiet(&helm);
+    assert_eq!(out(d), [2, 3, 4, 5]);
+}
+
+/// What yolo starts of the talk counts against the same `--max` as what it dispatches.
+#[test]
+fn yolo_starts_no_more_offers_than_may_be_out() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    turns(d, "crew.json", json!([{ "run": [until_go(d)] }]));
+    let offers = "for (const n of [1, 2, 3, 4, 5, 6]) await thread.propose({ title: `Shelf ${n}`, role: 'crew' });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offers] }, { "text": "On it." }, { "text": "Well." }]),
+    );
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/autonomy yolo").unwrap();
+    helm.submit("Sort my notes").unwrap();
+    until("two crews are out, as many as may", || out(d).len() == 2);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(out(d).len(), 2);
+    let l = ledger(d);
+    assert_eq!(l.tasks(TaskStatus::Proposed).unwrap().len(), 4);
+
+    // left while they are out: the others wait for a pick again
+    helm.set_mode(Mode::Ask, "Shift+Tab").unwrap();
+    std::fs::write(d.join("go"), "").unwrap();
+    quiet(&helm);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(out(d).len(), 2);
+    // a pick starts one, whatever yolo may
+    let next = l.tasks(TaskStatus::Proposed).unwrap()[0].id;
+    helm.decide(next, true).unwrap();
+    quiet(&helm);
+    assert_eq!(out(d).len(), 3);
+}
+
+/// The same, and they all get their turn while it stays yolo.
+#[test]
+fn offers_that_wait_for_a_crew_to_come_back_go_out_then() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    turns(d, "crew.json", json!([{ "run": [until_go(d)] }]));
+    let offers = "for (const n of [1, 2, 3, 4, 5]) await thread.propose({ title: `Shelf ${n}`, role: 'crew' });";
+    turns(
+        d,
+        "voice.json",
+        json!([{ "run": [offers] }, { "text": "On it." }]),
+    );
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/autonomy yolo").unwrap();
+    helm.submit("Sort my notes").unwrap();
+    until("two crews are out", || out(d).len() == 2);
+    std::fs::write(d.join("go"), "").unwrap();
+    let l = ledger(d);
+    until("all are done", || {
+        l.tasks(TaskStatus::Done).unwrap().len() == 5
+    });
+    quiet(&helm);
+    let mut spans: Vec<(String, i32)> = Vec::new();
+    for t in 2..=6 {
+        let run = l.runs_of(TaskId(t)).unwrap().remove(0);
+        spans.push((run.started_at, 1));
+        spans.push((run.ended_at.unwrap(), -1));
+    }
+    spans.sort();
+    let mut now = 0;
+    for (_, step) in spans {
+        now += step;
+        assert!(now <= 2, "never more than --max");
+    }
 }
 
 /// Two bridges on one ledger: yolo in one is no order to the other, whose sovereign is asked.

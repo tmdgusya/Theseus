@@ -25,7 +25,7 @@ use theseus_loop::{
 };
 use theseus_night::Rigging;
 
-use crate::dispatch::closed_voyage;
+use crate::dispatch::{closed_voyage, dispatched_plan, not_begun};
 use crate::fleet::Aboard;
 use crate::model::{Resolved, canonical_spec, resolve};
 use crate::role::{Crew, Role, VOICE};
@@ -286,11 +286,13 @@ fn plan(
 /// Works `task` from where its ledger record stands: drives its open run, or retries its last run
 /// on the next model of the chain when that run ended by a provider failure. Returns when an
 /// attempt ends any other way, the chain runs out, or the run waits on the sovereign. The Task's
-/// status is not touched; [`settle`] does that. A Task the sovereign stopped is not worked on: all
-/// that happens is that a run left open is ended as aborted.
+/// status is not touched; [`settle`] does that. A Task that was dispatched and has no run yet
+/// begins its first. A Task the sovereign stopped is not worked on: all that happens is that a run
+/// left open is ended as aborted.
 pub async fn sail(setup: &Setup, task: TaskId) -> Result<Exit, Failure> {
     let _berth = setup.depart()?;
-    sail_planned(setup, task, None).await
+    let first = dispatched_plan(setup, task)?;
+    sail_planned(setup, task, first.as_ref()).await
 }
 
 pub(crate) async fn sail_planned(
@@ -384,13 +386,16 @@ pub(crate) async fn attempts(
     }
 }
 
-/// The Tasks a process that died left in the middle, oldest first: a run not ended, or a model left
-/// to try. Not the ones somebody works on, and not conversations or the dreams, which have their
-/// own keepers. `true`: it waits for the sovereign's answer and for nothing else.
+/// The Tasks a process that died left in the middle, oldest first: a run not ended, a model left
+/// to try, or a Task dispatched that no crew began. Not the ones somebody works on, and not
+/// conversations or the dreams, which have their own keepers. `true`: it waits for the sovereign's answer and for nothing else.
 pub fn left_at_sea(db: &Path, ledger: &Ledger) -> Result<Vec<(TaskId, bool)>, Failure> {
     let mut out = Vec::new();
     for t in ledger.tasks(TaskStatus::Active).map_err(fail)? {
         let Some(last) = ledger.runs_of(t.id).map_err(fail)?.pop() else {
+            if not_begun(ledger, t.id)? && held(db, &t.id).is_none() {
+                out.push((t.id, false));
+            }
             continue;
         };
         if last.origin != Origin::Waking

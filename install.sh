@@ -2,6 +2,7 @@
 # Installs `theseus` into ~/.local/bin (or $PREFIX/bin). Run it again to upgrade.
 #   ./install.sh                 # then: theseus
 #   PREFIX=/usr/local ./install.sh
+#   THESEUS_NO_FONTS=1 ./install.sh   # leaves your fonts alone
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,6 +25,11 @@ echo "Building theseus (the first build takes a few minutes)…"
 
 bin="$prefix/bin/theseus"
 echo "Installed $bin"
+# Adds the fonts this computer lacks for what Theseus shows, to your own font folder. It says in
+# a line how that went; Theseus is installed either way.
+if [ "${THESEUS_NO_FONTS:-}" != 1 ]; then
+  "$bin" fonts install 2>&1 || true
+fi
 case ":$PATH:" in
   *":$prefix/bin:"*) echo "Run: theseus" ;;
   *) echo "Add $prefix/bin to your PATH, for example:"

@@ -14,12 +14,14 @@
 //! [`AWAY`] of silence; crews ask it before they sail; `/dream now|off|on` is `theseus dream`.
 
 mod crews;
+mod fonts;
 mod improve;
+mod writing;
 mod yolo;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,11 +30,11 @@ use serde_json::Value;
 use theseus_ai::StreamEvent;
 use theseus_crew::talk::{self, Talker};
 use theseus_crew::{
-    CancellationToken, Crew, CrewEvent, DispatchOptions, Observer, Order, Setup, Signal,
+    CancellationToken, Crew, CrewEvent, DispatchOptions, Observer, Order, Seat, Setup, Signal,
 };
 use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store};
-use theseus_host::canon::{Canon, History};
+use theseus_host::canon::Canon;
 use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, ModeChangeId, OfferId, Origin, PetitionId, ProposalId, Ref,
     TaskId, answered_elsewhere,
@@ -51,7 +53,8 @@ mod acts;
 use crate::autonomy::{Standing, YOLO};
 use crate::keep::{self, Kept, Ship};
 use crate::proposals::{self, Scribe};
-use crate::{Shared, lock, logbook, words};
+use crate::{Shared, lock, words};
+use writing::{WRITING, Writing};
 
 /// Who signs what the engine runs at the operator's word outside any run: the scripts of `theseus
 /// exec`, and the corrections asked for on the bridge. Never the Captain: the ledger alone signs
@@ -119,6 +122,8 @@ const COMMANDS: &[(&str, &str)] = &[
         "/improve hull sovereign",
         "Approve every program change myself",
     ),
+    ("/fonts", "Show whether every character has a font here"),
+    ("/fonts install", "Install the fonts that are missing"),
 ];
 
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
@@ -191,6 +196,8 @@ pub struct Helm {
     limits: Result<Limits, String>,
     /// `/models`: how they stand, signing in, storing keys.
     desk: Desk,
+    /// Whether the terminal has fonts for what the bridge shows. `None`: nobody asked.
+    fonts: Option<fonts::Fonts>,
 }
 
 /// What a voyage's thread takes with it. Each thread opens its own ledger and runtime.
@@ -205,6 +212,8 @@ struct Context {
     voice: Arc<Mutex<Voice>>,
     flight: Arc<Mutex<Flight>>,
     aboard: Arc<AtomicUsize>,
+    /// Yolo has offers to start as soon as a crew is back.
+    offers_wait: Arc<AtomicBool>,
 }
 
 /// A line typed in the box. `/why`, `/help` and `/models` never come here: the TUI answers the
@@ -241,6 +250,8 @@ enum Said<'a> {
     Autonomy(Option<Mode>),
     /// `/improve hull <mode>`; `None`: `/improve`, how Theseus may change itself.
     Improve(Option<HullMode>),
+    /// `/fonts`: what is missing; `true`: `/fonts install`.
+    Fonts(bool),
     Unknown(&'a str),
 }
 
@@ -307,6 +318,8 @@ impl Said<'_> {
                 Ok(mode) => Said::Autonomy(Some(mode)),
                 Err(_) => Said::Unknown(line),
             },
+            ["fonts"] => Said::Fonts(false),
+            ["fonts", "install"] => Said::Fonts(true),
             ["improve"] | ["improve", "hull"] => Said::Improve(None),
             ["improve", "hull", mode] => match mode.parse() {
                 Ok(mode) => Said::Improve(Some(mode)),
@@ -326,10 +339,21 @@ enum Voyage {
     Sail(TaskId),
     /// An execution outside any run whose petition was answered, run again over its journal.
     Rerun(ExecutionId),
-    /// `theseus dispatch`. Under the standing order named, if the sovereign did not ask for it.
-    Dispatch(Option<ModeChangeId>),
+    /// `theseus dispatch`.
+    Dispatch(Sender),
     /// The agreement on the first goal: the World written, its first Task created and sailed.
     FirstGoal,
+}
+
+/// Who sends the dispatcher out. The last of these outweighs the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Sender {
+    /// Yolo, by itself: nothing that was cut off goes on, and nothing starts once it is left.
+    Order(ModeChangeId),
+    /// The sovereign answered what one Task waited for. What else was cut off stays so.
+    Answer,
+    /// The sovereign, with `/dispatch`.
+    Word,
 }
 
 /// The dispatcher of this process. One at a time: it owns the Tasks it dispatched, and two
@@ -338,9 +362,8 @@ enum Voyage {
 enum Flight {
     Ashore,
     Out,
-    /// Out, and asked for again meanwhile: it goes again as soon as its crews are back, under
-    /// that standing order unless the sovereign asked.
-    Again(Option<ModeChangeId>),
+    /// Out, and asked for again meanwhile: it goes again as soon as its crews are back.
+    Again(Sender),
 }
 
 /// One thread at work, counted while it lives.
@@ -390,6 +413,7 @@ impl Helm {
                 voice: Arc::default(),
                 flight: Arc::new(Mutex::new(Flight::Ashore)),
                 aboard: Arc::default(),
+                offers_wait: Arc::default(),
             },
             keeper: None,
             presence: Presence {
@@ -399,6 +423,7 @@ impl Helm {
             genesis: None,
             unkept: None,
             limits: Err("this bridge was given no budgets".into()),
+            fonts: None,
         }
     }
 
@@ -504,7 +529,7 @@ impl Helm {
             None if self.is_blank() => self.first_goal(Event::Begun { goal: words.into() }),
             _ => {
                 self.moor()?;
-                self.ctx.scribe().goal(words)
+                Ok(self.ctx.write(Writing::Goal(words.to_owned()), None))
             }
         }
     }
@@ -586,17 +611,22 @@ impl Helm {
 impl Context {
     /// Sends a voyage out on a thread of its own; says what went.
     fn go(&self, voyage: Voyage) -> String {
+        self.go_in(voyage, None)
+    }
+
+    /// [`Context::go`] for a voyage that has a seat, given up when it is over.
+    fn go_in(&self, voyage: Voyage, seat: Option<Seat>) -> String {
         let said = match &voyage {
             Voyage::Offer(_) | Voyage::Sail(_) | Voyage::Rerun(_) | Voyage::FirstGoal => {
                 String::new()
             }
-            Voyage::Dispatch(order) => {
+            Voyage::Dispatch(sender) => {
                 let mut flight = lock(&self.flight);
                 if *flight != Flight::Ashore {
-                    // the sovereign's word outweighs a standing order
-                    if *flight != Flight::Again(None) {
-                        *flight = Flight::Again(*order);
-                    }
+                    *flight = Flight::Again(match *flight {
+                        Flight::Again(asked) => asked.max(*sender),
+                        _ => *sender,
+                    });
                     return "Crews are out already. I look again when they are back.".into();
                 }
                 *flight = Flight::Out;
@@ -611,18 +641,19 @@ impl Context {
         let aboard = Aboard::new(&self.aboard);
         thread::spawn(move || {
             let _aboard = aboard;
-            let Voyage::Dispatch(mut order) = voyage else {
+            let Voyage::Dispatch(mut sender) = voyage else {
                 ctx.tell(voyage.sail(&ctx));
+                drop(seat);
                 return ctx.yolo(true);
             };
             loop {
-                ctx.tell(Voyage::Dispatch(order).sail(&ctx));
+                ctx.tell(Voyage::Dispatch(sender).sail(&ctx));
                 let mut flight = lock(&flight);
                 let Flight::Again(next) = *flight else {
                     *flight = Flight::Ashore;
                     break;
                 };
-                order = next;
+                sender = next;
                 *flight = Flight::Out;
             }
             // an offer may have waited for a Task that is done now
@@ -777,24 +808,6 @@ impl Helm {
             other => Err(format!("{id} ended without an entry: {other:?}")),
         }
     }
-
-    fn seal(&self, date: Option<&str>) -> Reply {
-        let ledger = self.ctx.ledger()?;
-        let date = match date {
-            Some(d) => d.to_owned(),
-            None => ledger
-                .logbook(None)
-                .map_err(text)?
-                .last()
-                .and_then(|e| e.at.get(..10))
-                .ok_or("nothing is written down yet, so there is no day to close")?
-                .to_owned(),
-        };
-        if History::new(&self.ctx.world).head().is_none() {
-            return Err("a closed day is kept in git, and this project is not in git yet; `git init` in its folder starts that".into());
-        }
-        logbook::seal(&ledger, &self.ctx.world, &date).map_err(text)
-    }
 }
 
 impl Keeping {
@@ -817,6 +830,7 @@ impl Context {
             db: &self.setup.db,
             world: &self.world,
             sink: &self.sink,
+            patience: WRITING,
         }
     }
 
@@ -1014,16 +1028,30 @@ impl Voyage {
                 }
             }
             Voyage::FirstGoal => ctx.first_goal(),
-            Voyage::Dispatch(standing) => {
+            Voyage::Dispatch(sender) => {
                 let mode = ctx.orders.autonomy.clone();
                 let options = DispatchOptions {
                     max: ctx.orders.max,
                     autonomy: Arc::new(move || mode.level()),
-                    standing,
+                    standing: match sender {
+                        Sender::Order(order) => Some(order),
+                        _ => None,
+                    },
                     world: ctx.world.clone(),
                 };
-                let tally =
-                    block_on(theseus_crew::dispatch(&ctx.setup, &options))?.map_err(text)?;
+                let tally = match sender {
+                    Sender::Word => block_on(theseus_crew::dispatch(&ctx.setup, &options)),
+                    _ => block_on(theseus_crew::dispatch_ours(&ctx.setup, &options)),
+                }?
+                .map_err(text)?;
+                let idle = tally.decided.is_empty()
+                    && tally.sailed.is_empty()
+                    && tally.ashore.is_empty()
+                    && tally.failures.is_empty();
+                // nobody asked, so there is nothing to say
+                if idle && matches!(sender, Sender::Order(_)) {
+                    return Ok(String::new());
+                }
                 words::dispatched(&ctx.ledger()?, &tally)
             }
         }
@@ -1051,13 +1079,13 @@ fn resumption(ledger: &Ledger, asked: ExecutionId) -> Result<Voyage, String> {
         let task = ledger.run(run).map_err(text)?.task;
         let dispatched = !ledger.dispatches(task).map_err(text)?.is_empty();
         return Ok(if dispatched {
-            Voyage::Dispatch(None)
+            Voyage::Dispatch(Sender::Answer)
         } else {
             Voyage::Sail(task)
         });
     }
     if ledger.dispatch_by_gate(asked).map_err(text)?.is_some() {
-        return Ok(Voyage::Dispatch(None));
+        return Ok(Voyage::Dispatch(Sender::Answer));
     }
     Ok(Voyage::Rerun(asked))
 }
@@ -1074,7 +1102,10 @@ impl Bridge for Helm {
         );
         // the mode is kept aboard until there is a ledger, and looking needs none
         let ready = starts
-            || matches!(said, Said::Autonomy(_) | Said::Improve(None))
+            || matches!(
+                said,
+                Said::Autonomy(_) | Said::Improve(None) | Said::Fonts(_)
+            )
             || matches!(&said, Said::Crews(ask) if ask.only_reads());
         if !ready && !self.ctx.setup.db.exists() {
             return Err("nothing has been started here yet; tell me what you want done".into());
@@ -1094,10 +1125,16 @@ impl Bridge for Helm {
                 .map_err(text),
             Said::Back(to) => self.ctx.back(to),
             Said::Goal(goal) => self.task(goal),
-            Said::Review(proposal, verb, words) => self.ctx.scribe().decide(proposal, verb, words),
+            Said::Review(proposal, verb, words) => {
+                let decided = self.ctx.scribe().decide(proposal, verb, words)?;
+                Ok(self.ctx.carry_out(decided))
+            }
             Said::SetGoal(words) => self.set_goal(words),
-            Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(None))),
-            Said::Seal(date) => self.seal(date),
+            Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(Sender::Word))),
+            Said::Seal(date) => {
+                let day = self.ctx.day(date.map(str::to_owned))?;
+                Ok(self.ctx.write(Writing::Seal(Some(day)), None))
+            }
             Said::Dream(Some(order)) => self.dream(order),
             Said::Dream(None) => self.dream_status(),
             Said::Crews(ask) => self.crews(ask),
@@ -1109,6 +1146,7 @@ impl Bridge for Helm {
             Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
             Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
             Said::Improve(None) => improve::status(&self.ctx.setup.db),
+            Said::Fonts(install) => self.fonts_said(install),
             Said::Answer(petition, answer) => self.answer_petition(petition, answer),
             Said::Unknown(line) => Err(format!("{line}: not a command; /help lists them")),
         }
@@ -1194,7 +1232,10 @@ impl Bridge for Helm {
     }
 
     fn moot(&self, line: &str) -> Option<String> {
-        self.ctx.moot(&Said::parse(line))
+        match Said::parse(line) {
+            Said::Fonts(true) => self.fonts_moot(),
+            said => self.ctx.moot(&said),
+        }
     }
 
     fn speaking(&self) -> Option<Speaking> {
@@ -1228,6 +1269,9 @@ impl Bridge for Helm {
             (None, Some(run)) => Some(engine.ledger.run(run).map_err(text)?.task),
             (None, None) => None,
         };
+        if let Some(task) = work {
+            self.ctx.setup.fleet.claim(task);
+        }
         let work = work.map(|task| words::named(&engine.ledger, task));
         drop(engine);
         // what the dispatcher sent out goes on once the crews at sea are back
@@ -1251,7 +1295,8 @@ impl Bridge for Helm {
 
     fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
         self.heard();
-        self.ctx.scribe().answer(proposal, answer)
+        let decided = self.ctx.scribe().answer(proposal, answer)?;
+        Ok(self.ctx.carry_out(decided))
     }
 
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
@@ -1300,6 +1345,14 @@ impl Bridge for Helm {
         self.ctx.aboard.load(Ordering::SeqCst)
     }
 
+    fn fonts(&mut self) -> Option<theseus_tui::Fonts> {
+        self.fonts.as_ref()?.line()
+    }
+
+    fn pick_fonts(&mut self, yes: bool) -> Reply {
+        self.fonts_picked(yes)
+    }
+
     fn roster(&mut self) -> Option<Arc<Roster>> {
         self.desk.roster()
     }
@@ -1343,6 +1396,7 @@ impl Bridge for Helm {
 #[cfg(test)]
 mod tests {
     mod crews;
+    mod fonts;
 
     use std::collections::BTreeMap;
     use std::process::Command;
@@ -1986,6 +2040,7 @@ mod tests {
         let d = dir.path();
         let mut first = helm(d, None, Mode::Pilot);
         first.submit("/goal Keep pears").unwrap();
+        news(&mut first).unwrap();
         let l = ledger(d);
         let done = l.execution(l.proposal(ProposalId(1)).unwrap().execution);
         let engine = first.ctx.engine().unwrap();
@@ -2086,7 +2141,8 @@ mod tests {
             "yolo approves nothing"
         );
         assert!(!d.join("world/notes/pears.md").exists());
-        let said = helm.decide_proposal(ProposalId(1), "approve").unwrap();
+        helm.decide_proposal(ProposalId(1), "approve").unwrap();
+        let said = news(&mut helm).unwrap();
         assert!(said.contains("commit"), "{said}");
         assert!(d.join("world/notes/pears.md").exists());
 
@@ -2101,6 +2157,7 @@ mod tests {
         let page = d.join("world/goals/count-every-pear.md");
         assert!(!page.exists());
         helm.choose(goal.id, Some(0)).unwrap();
+        quiet(&helm);
         assert!(page.exists());
         assert!(card(&l).choice.unwrap().came.unwrap().is_ok());
     }
@@ -2717,7 +2774,8 @@ mod tests {
         let dir = world(&[]);
         let d = dir.path();
         let mut helm = helm(d, None, Mode::Auto);
-        let said = helm.submit("/goal Never lose a note: <again>").unwrap();
+        helm.submit("/goal Never lose a note: <again>").unwrap();
+        let said = news(&mut helm).unwrap();
         assert!(
             said.contains("It is in goals/never-lose-a-note-again.md, commit "),
             "{said}"
@@ -2735,7 +2793,8 @@ mod tests {
             assert!(page.contains(has), "{has} not in {page}");
         }
         // the same goal twice is two files, never one overwritten
-        let twice = helm.submit("/goal Never lose a note: <again>").unwrap();
+        helm.submit("/goal Never lose a note: <again>").unwrap();
+        let twice = news(&mut helm).unwrap();
         assert!(
             twice.contains("goals/never-lose-a-note-again-2.md"),
             "{twice}"
@@ -2774,18 +2833,73 @@ mod tests {
         assert!(!d.join("world/goals/pears.md").exists());
         let kept = l.proposal(ProposalId(3)).unwrap().decision.unwrap();
         assert_eq!(kept.reason.as_deref(), Some("we have no pears"));
+        quiet(&helm);
+        assert!(helm.news().is_empty(), "a rejection is said once");
         let twice = helm.submit("/approve proposal/3").unwrap_err();
         assert_eq!(twice, "proposal/3 is already rejected");
 
         let but = helm.decide_proposal(ProposalId(4), "approve but shorter");
         assert!(but.unwrap_err().contains("reject it and say why"));
         assert!(l.proposal(ProposalId(4)).unwrap().decision.is_none());
-        let told = helm.decide_proposal(ProposalId(4), "approve").unwrap();
+        helm.decide_proposal(ProposalId(4), "approve").unwrap();
+        let told = news(&mut helm).unwrap();
         assert!(
             told.contains("goals/plums.md is in the World: commit"),
             "{told}"
         );
         assert!(d.join("world/goals/plums.md").exists());
+    }
+
+    /// A commit runs the hooks of the user's repository, however long they take: the bridge goes on
+    /// meanwhile, one hand is at the change, and one that is stopped can be tried again.
+    #[test]
+    fn a_change_is_written_beside_the_bridge_and_can_be_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Mode::Pilot);
+        let mut engine = helm.ctx.engine().unwrap();
+        engine.grant = Grant::only(["canon.propose"]);
+        let launch = Launch {
+            code: "return await canon.propose({op: 'create', id: 'notes/pears.md', text: '---\\ntype: Note\\ntitle: Pears\\nstatus: draft\\n---\\n\\nx\\n'}, 'because');".into(),
+            origin: Origin::Waking,
+            role: "scout".into(),
+            model: None,
+            run_id: None,
+        };
+        let id = engine.start(launch).unwrap();
+        engine.run(id).unwrap();
+        drop(engine);
+        let hook = d.join(".git/hooks/pre-commit");
+        let go = d.join("go");
+        let script = format!(
+            "#!/bin/sh\nwhile [ ! -e {} ]; do sleep 0.05; done\necho no good >&2; exit 1\n",
+            go.display()
+        );
+        write(d, ".git/hooks/pre-commit", &script);
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let one = ProposalId(1);
+        let told = helm.decide_proposal(one, "approve").unwrap();
+        assert!(told.contains("I am writing it into the World"), "{told}");
+        assert_eq!(helm.at_sea(), 1, "quitting would leave it");
+        let l = ledger(d);
+        assert!(l.proposal(one).unwrap().unfinished(), "on record at once");
+        let twice = helm.decide_proposal(one, "try again").unwrap_err();
+        assert!(twice.contains("is being written"), "{twice}");
+        std::fs::write(&go, "").unwrap();
+        let why = news(&mut helm).unwrap_err();
+        assert!(
+            why.contains("not in the World yet") && why.contains("no good"),
+            "{why}"
+        );
+        assert!(l.proposal(one).unwrap().unfinished(), "still approved");
+
+        std::fs::remove_file(&hook).unwrap();
+        helm.decide_proposal(one, "try again").unwrap();
+        news(&mut helm).unwrap();
+        assert!(d.join("world/notes/pears.md").exists());
+        assert!(!l.proposal(one).unwrap().unfinished());
     }
 
     #[test]
@@ -2811,14 +2925,13 @@ mod tests {
         let refused = helm.submit("/log seal").unwrap_err();
         assert!(refused.contains("not in git yet"), "{refused}");
         std::fs::rename(d.join("git"), d.join(".git")).unwrap();
-        let sealed = helm.submit("/log seal").unwrap();
+        helm.submit("/log seal").unwrap();
+        let sealed = news(&mut helm).unwrap();
         assert!(sealed.starts_with("sealed 1 entries at "), "{sealed}");
         let page = std::fs::read_to_string(d.join(format!("world/logbook/{day}.md"))).unwrap();
         assert!(page.contains("Tidied."), "{page}");
-        assert!(
-            helm.submit(&format!("/log seal {day}")).is_err(),
-            "sealed once"
-        );
+        helm.submit(&format!("/log seal {day}")).unwrap();
+        assert!(news(&mut helm).is_err(), "sealed once");
 
         // every command the TUI lists is one the bridge takes
         for (command, _) in helm.commands() {
@@ -2918,7 +3031,12 @@ mod tests {
             answered.contains("looks after this and took it on: Dreaming is off"),
             "{answered}"
         );
-        assert!(keep::status(&ship).unwrap().contains("dreaming  off"));
+        let l = ledger(d);
+        assert!(
+            keep::status(l, &ship.db, &ship.config)
+                .unwrap()
+                .contains("dreaming  off")
+        );
     }
 
     #[test]

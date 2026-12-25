@@ -77,8 +77,8 @@ A decision is a row in the Ledger and an inscription is a commit in git. No tran
 2. Whoever inscribes takes the pen, a file lock in the git directory that a dead process cannot keep. It first puts back files that an earlier crash left written without their commit: only files that hold exactly what the Ledger says was about to be written.
 3. If a commit with this mark exists already, the crash came after it. It is recorded, and nothing is written again.
 4. The change is checked against the Canon as it is now. If its concept no longer reads as it did when the change was made, the Proposal is refused as a conflict, for good.
-5. Files with uncommitted changes are left alone, and the approval waits for another try. Otherwise the Ledger records which files will hold what, the files are written, and one commit carries them with `Proposed-by`, `Approved-by` and the mark (`Inscription`).
-6. The Ledger records the commit, and the logbook gets one line that cites `proposal/N`. The operator signs it, because the Captain's lines cite answered Petitions only.
+5. Files with uncommitted changes are left alone, and the approval waits for another try. Otherwise the Ledger records which files will hold what, the files are written, and one commit carries them with `Proposed-by`, `Approved-by` and the mark (`Inscription`). The commit runs the user's own hooks and signing. Git gets a session without a terminal, so none of them can ask there or draw over the bridge, and ten minutes. A commit that fails or runs out of time leaves the files as they were, and the approval waits for another try with the reason beside it. The bridge does all this on a thread of its own and stays usable meanwhile.
+6. The Ledger records the commit, and the logbook gets one line that cites `proposal/N`. The operator signs it, because the Captain's lines cite answered Petitions only. If a hook or a filter made the committed text differ from the approved one, the change stands and the reply, the logbook line and `theseus why` say so.
 
 A Proposal from before the Ledger kept that text cannot be approved, only rejected, unless it creates a file.
 

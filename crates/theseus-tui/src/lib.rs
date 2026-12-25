@@ -29,6 +29,7 @@ mod app;
 pub mod art;
 mod connect;
 mod entry;
+mod fonts;
 mod genesis;
 mod git;
 mod globe;
@@ -63,6 +64,7 @@ pub use app::{Tui, View};
 pub use art::{ColorMode, Palette, Renderer};
 pub use connect::{Heard, Job, Question};
 pub use entry::is_command;
+pub use fonts::Fonts;
 pub use roster::{Alias, Filter, Hidden, Model, Provider, Roster};
 
 /// Ok: what Theseus says back, shown in the conversation (empty for nothing). Err: a refusal or a
@@ -178,6 +180,16 @@ pub trait Bridge {
     /// then asks once more.
     fn at_sea(&self) -> usize {
         0
+    }
+    /// What there is to say about fonts under the box of the opening screen. Asked at every poll,
+    /// so it must not go looking. `None`: nothing, as when every character has one.
+    fn fonts(&mut self) -> Option<Fonts> {
+        None
+    }
+    /// The sovereign picked that line, or (`false`) “Not now” on it. Ok: what to tell them in the
+    /// conversation, if anything.
+    fn pick_fonts(&mut self, _yes: bool) -> Reply {
+        Err("no fonts are installed here".into())
     }
     /// The models as they stand, if that changed since the last call. Asked at every poll.
     fn roster(&mut self) -> Option<Arc<Roster>> {

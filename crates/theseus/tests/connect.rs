@@ -42,6 +42,7 @@ impl Home {
 
     fn run(&self, args: &[&str], stdin: &str) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_theseus"))
+            .env_remove("THESEUS_UNDER")
             .args(args)
             .current_dir(self.dir.path())
             .env_clear()

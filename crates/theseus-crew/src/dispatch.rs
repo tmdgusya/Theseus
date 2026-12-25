@@ -3,7 +3,7 @@
 //! the dispatched ones as independent crew runs, at most `max` at once: each on its own thread,
 //! with its own loop, transcript and ledger connection. Task statuses roll up on this thread alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,16 +16,16 @@ use theseus_host::ledger::{
     Origin, PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome, Sovereign, VERDICTS, Yolo};
-use theseus_loop::{Exit, StopReason};
-use tokio::sync::Semaphore;
+use theseus_loop::Exit;
 use tokio::task::JoinSet;
 
+use crate::fleet::{NoSeat, Seat};
 use crate::model::canonical_spec;
 use crate::role::{Crew, Rule};
 use crate::sail::{
     Link, Plan, end_execution, links, open_world, retry_due, role_chain, sail_aboard, usable,
 };
-use crate::{CrewEvent, Failure, Setup, Signal, fail, settle};
+use crate::{Berth, CrewEvent, Failure, Setup, Signal, fail, settle};
 
 pub struct DispatchOptions {
     /// Crews at sea at once.
@@ -57,44 +57,57 @@ pub struct Tally {
     /// Crews that could not go on (the ledger or the World failed them), and gates that failed
     /// once their Task was dispatched.
     pub failures: Vec<(TaskId, Failure)>,
-    /// Dispatched Tasks whose crew the harbor kept in port, and why; the next dispatch sails them.
+    /// Tasks whose crew the harbor kept in port, and why. They are left as they were, for the next
+    /// dispatch.
     pub ashore: Vec<(TaskId, String)>,
 }
 
 /// Dispatches until nothing is at sea and nothing more can be decided: every Task left is done
 /// with, waiting on the sovereign, or waiting on a Task that is.
+///
+/// A Task is decided only once a crew can take it at once, so nobody is queued behind the crews at
+/// sea: a changed level, a standing order that ends and a process that dies all find the others
+/// undecided. Work that an earlier process was cut off from goes on too, but not under a standing
+/// order: the sovereign has to ask for it.
 pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally, Failure> {
+    run(setup, options, options.standing.is_none()).await
+}
+
+/// [`dispatch`] that leaves alone what an earlier process was cut off from, except the Tasks this
+/// one claimed ([`Fleet::claim`](crate::Fleet::claim)).
+pub async fn dispatch_ours(setup: &Setup, options: &DispatchOptions) -> Result<Tally, Failure> {
+    run(setup, options, false).await
+}
+
+async fn run(setup: &Setup, options: &DispatchOptions, cut_off: bool) -> Result<Tally, Failure> {
     let world = std::fs::canonicalize(&options.world)
         .map_err(|e| Failure(format!("{}: {e}", options.world.display())))?;
     let mut d = Dispatcher::open(setup, &world, options.autonomy.clone(), options.standing)?;
+    d.max = options.max.max(1);
+    d.cut_off = cut_off;
     // A process that died between settling a Task and settling its parent left the parent
     // behind; settling is idempotent, so settle every Task still in progress first.
     for t in d.ledger.tasks(TaskStatus::Active).map_err(fail)? {
         settle(setup, &d.ledger, t.id)?;
     }
-    let permits = Arc::new(Semaphore::new(options.max.max(1)));
     let at_sea = Arc::new(AtomicUsize::new(0));
     let mut crews: JoinSet<(TaskId, Result<Exit, Failure>)> = JoinSet::new();
-    let mut sailing: BTreeSet<TaskId> = BTreeSet::new();
+    let mut sailing: BTreeMap<TaskId, Seat> = BTreeMap::new();
     // Crews that came back waiting on the sovereign, or failed: not sent again this time.
     let mut back: BTreeSet<TaskId> = BTreeSet::new();
     let halts = setup.fleet.halts();
     loop {
+        d.waits = false;
         // Once the sovereign stopped everything, the crews at sea come back and nobody follows.
-        let ready = match setup.fleet.halts() == halts {
-            true => d.ready(&sailing, &back)?,
-            false => Vec::new(),
-        };
-        for (task, role, plan) in ready {
-            let berth = match setup.depart() {
-                Ok(berth) => berth,
-                Err(why) => {
-                    back.insert(task);
-                    d.tally.ashore.push((task, why.0));
-                    continue;
-                }
-            };
-            // Held from here on, so that one waiting for its turn can be stopped too.
+        while setup.fleet.halts() == halts
+            && let Some(sent) = d.next(&sailing, &back)?
+        {
+            let Sent {
+                task,
+                role,
+                plan,
+                place: Place { seat, port },
+            } = sent;
             let aboard = match setup.fleet.board(&setup.db, task, &setup.cancel) {
                 Ok(aboard) => aboard,
                 Err(why) => {
@@ -103,21 +116,10 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
                     continue;
                 }
             };
-            sailing.insert(task);
+            sailing.insert(task, seat);
             let setup = setup.clone();
-            let permits = permits.clone();
             let at_sea = at_sea.clone();
             crews.spawn(async move {
-                let turn = permits.acquire_owned();
-                let permit = match plan {
-                    // Nothing was begun: once stopped it need not wait to be told so.
-                    Some(_) => match aboard.cancel.run_until_cancelled(turn).await {
-                        Some(permit) => permit,
-                        None => return (task, Ok(Exit::Ended(StopReason::Aborted))),
-                    },
-                    None => turn.await,
-                }
-                .expect("the semaphore is never closed");
                 let crew = tokio::task::spawn_blocking(move || {
                     let crews = at_sea.fetch_add(1, Ordering::SeqCst) + 1;
                     setup.emit(CrewEvent::CrewStart {
@@ -140,8 +142,7 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
                         });
                     }
                     drop(aboard);
-                    drop(permit);
-                    drop(berth);
+                    drop(port);
                     result
                 })
                 .await;
@@ -150,12 +151,18 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
                 (task, result)
             });
         }
-        let Some(joined) = crews.join_next().await else {
+        if crews.is_empty() && !d.waits {
             break;
+        }
+        let joined = tokio::select! {
+            biased;
+            Some(joined) = crews.join_next() => joined,
+            // a crew somebody else sent out is back
+            () = setup.fleet.free(d.max), if d.waits => continue,
         };
         let (task, result) =
             joined.map_err(|e| Failure(format!("a crew could not be joined: {e}")))?;
-        sailing.remove(&task);
+        let seat = sailing.remove(&task);
         match result {
             Ok(exit) => {
                 if matches!(exit, Exit::Suspended { .. }) {
@@ -169,8 +176,23 @@ pub async fn dispatch(setup: &Setup, options: &DispatchOptions) -> Result<Tally,
             }
         }
         settle(setup, &d.ledger, task)?;
+        drop(seat);
     }
     Ok(d.tally)
+}
+
+/// What a crew needs before its Task is decided: one of the seats, and leave to sail.
+struct Place {
+    seat: Seat,
+    port: Berth,
+}
+
+/// A Task to send a crew to now, and its place. `plan`: of its first attempt.
+struct Sent {
+    task: TaskId,
+    role: String,
+    plan: Option<Plan>,
+    place: Place,
 }
 
 struct Dispatcher<'a> {
@@ -184,6 +206,14 @@ struct Dispatcher<'a> {
     world: PathBuf,
     ledger: Ledger,
     tally: Tally,
+    /// Crews at sea at once.
+    max: usize,
+    /// Also goes on with what an earlier process was cut off from.
+    cut_off: bool,
+    /// The place of the crew for the Task being decided.
+    place: Option<Place>,
+    /// A Task could go now and there was no seat for it.
+    waits: bool,
 }
 
 /// Done, or past the point where it could become done.
@@ -222,6 +252,40 @@ pub(crate) fn plan_for(
     let (mut plan, _) = d.plan(task, &role).map_err(Failure)?;
     plan.chain = usable(setup, &plan.chain)?;
     Ok(plan)
+}
+
+/// The plan of `task`, which was dispatched and whose process died before its crew began; `None`
+/// for any other. The World is the one the work it is part of was done in.
+pub(crate) fn dispatched_plan(setup: &Setup, task: TaskId) -> Result<Option<Plan>, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    if !not_begun(&ledger, task)? {
+        return Ok(None);
+    }
+    let t = ledger.task(task).map_err(fail)?;
+    let mut above = t.parent;
+    while let Some(id) = above {
+        let last = ledger.runs_of(id).map_err(fail)?.pop();
+        let Some(world) = last.and_then(|r| r.world) else {
+            above = ledger.task(id).map_err(fail)?.parent;
+            continue;
+        };
+        let mut d = Dispatcher::open(setup, Path::new(&world), fixed(Autonomy::L1), None)?;
+        let Some(decided) = d.last_decision(task)? else {
+            break;
+        };
+        return d.begun_late(&t, &decided)?.map(Some).map_err(Failure);
+    }
+    Ok(None)
+}
+
+/// `task` was dispatched, and no crew has begun it.
+pub(crate) fn not_begun(ledger: &Ledger, task: TaskId) -> Result<bool, Failure> {
+    let last = ledger.dispatches(task).map_err(fail)?.pop();
+    Ok(
+        last.is_some_and(|d| d.decision == DispatchDecision::Dispatched)
+            && ledger.runs_of(task).map_err(fail)?.is_empty()
+            && ledger.stopped(task).map_err(fail)?.is_none(),
+    )
 }
 
 /// The Voyage a concept sails in: itself, or the first voyage-horizon Goal on its thread.
@@ -331,7 +395,28 @@ impl<'a> Dispatcher<'a> {
             world: world.to_path_buf(),
             ledger: Ledger::open(&setup.db).map_err(fail)?,
             tally: Tally::default(),
+            max: 1,
+            cut_off: false,
+            place: None,
+            waits: false,
         })
+    }
+
+    /// Takes a place for a crew on `task`. `false`: none can sail now, so `task` is not decided.
+    fn takes_place(&mut self, task: TaskId) -> bool {
+        self.place = None;
+        let seat = match self.setup.fleet.seat(task, self.max) {
+            Ok(seat) => seat,
+            Err(why) => {
+                self.waits |= why == NoSeat::Full;
+                return false;
+            }
+        };
+        match self.setup.depart() {
+            Ok(port) => self.place = Some(Place { seat, port }),
+            Err(why) => self.tally.ashore.push((task, why.0)),
+        }
+        self.place.is_some()
     }
 
     /// The Task `t` is part of that the sovereign stopped, if there is one.
@@ -365,68 +450,37 @@ impl<'a> Dispatcher<'a> {
         end_execution(&mut self.gate_engine()?, gate)
     }
 
-    /// Tasks to sail now, with their role and, for a first attempt, its plan. Decides every Task
-    /// that can be decided, until a pass decides nothing new: a held Task can hold those that
-    /// wait for it.
-    fn ready(
+    /// The next Task to send a crew to. Decides what can be decided on the way, until a pass
+    /// decides nothing new: a held Task can hold those that wait for it.
+    fn next(
         &mut self,
-        sailing: &BTreeSet<TaskId>,
+        sailing: &BTreeMap<TaskId, Seat>,
         back: &BTreeSet<TaskId>,
-    ) -> Result<Vec<(TaskId, String, Option<Plan>)>, Failure> {
-        let mut out = Vec::new();
-        let mut taken: BTreeSet<TaskId> = sailing.union(back).copied().collect();
+    ) -> Result<Option<Sent>, Failure> {
+        let taken = |d: &Self, t: &Task| {
+            sailing.contains_key(&t.id)
+                || back.contains(&t.id)
+                || d.tally.ashore.iter().any(|(kept, _)| *kept == t.id)
+        };
         loop {
             let decided = self.tally.decided.len();
-            // Dispatched Tasks with work left: no run yet (the process stopped after deciding), an
-            // open run, or a provider failure with models left in the chain.
             for t in self.ledger.tasks(TaskStatus::Active).map_err(fail)? {
-                if taken.contains(&t.id) {
+                if taken(self, &t)
+                    || !(self.cut_off || self.setup.fleet.is_ours(t.id))
+                    || self.lapsed()?
+                {
                     continue;
                 }
-                let Some(d) = self.last_decision(t.id)? else {
-                    continue;
-                };
-                if d.decision != DispatchDecision::Dispatched {
-                    continue;
+                if let Some((role, plan)) = self.left(&t)? {
+                    return Ok(self.sent(t.id, role, plan));
                 }
-                let runs = self.ledger.runs_of(t.id).map_err(fail)?;
-                let plan = match runs.last() {
-                    None if self.ledger.stopped(t.id).map_err(fail)?.is_some() => continue,
-                    None => {
-                        // The process that wrote the decision down may have died before its
-                        // gate proposed the Voyage: the gate runs to its end before the crew sails.
-                        if let Some(gate) = d.gate
-                            && let Some(outcome) = self.gate_outcome(gate)?
-                        {
-                            self.after_gate(t.id, gate, &outcome);
-                        }
-                        match self.plan(&t, &d.role) {
-                            Ok((plan, _)) => Some(plan),
-                            Err(reason) => {
-                                self.record(
-                                    &t,
-                                    &d.role,
-                                    &d.rule,
-                                    DispatchDecision::Held,
-                                    reason,
-                                    None,
-                                )?;
-                                continue;
-                            }
-                        }
-                    }
-                    Some(r) if r.status == RunStatus::Running => None,
-                    Some(r) if retry_due(&self.ledger, r)? => None,
-                    Some(_) => continue,
-                };
-                taken.insert(t.id);
-                out.push((t.id, d.role, plan));
             }
             for t in self.ledger.tasks(TaskStatus::Proposed).map_err(fail)? {
                 // an offer made in a conversation is the sovereign's to start
-                if taken.contains(&t.id) || offered(&self.ledger, &t)? {
+                if taken(self, &t) || offered(&self.ledger, &t)? {
                     continue;
                 }
+                self.place = None;
                 self.autonomy = (self.level)();
                 let sail = match self.last_decision(t.id)? {
                     Some(d) if d.decision == DispatchDecision::Asked => {
@@ -445,14 +499,66 @@ impl<'a> Dispatcher<'a> {
                     },
                 };
                 if let Some((role, plan)) = sail {
-                    taken.insert(t.id);
-                    out.push((t.id, role, Some(plan)));
+                    return Ok(self.sent(t.id, role, Some(plan)));
                 }
             }
+            self.place = None;
             if self.tally.decided.len() == decided {
-                return Ok(out);
+                return Ok(None);
             }
         }
+    }
+
+    fn sent(&mut self, task: TaskId, role: String, plan: Option<Plan>) -> Option<Sent> {
+        self.setup.fleet.claim(task);
+        let place = self.place.take()?;
+        Some(Sent {
+            task,
+            role,
+            plan,
+            place,
+        })
+    }
+
+    /// A dispatched Task with work left, and a place for its crew: no run yet (the process stopped after
+    /// deciding), an open run, or a provider failure with models left in the chain.
+    fn left(&mut self, t: &Task) -> Result<Option<(String, Option<Plan>)>, Failure> {
+        let Some(d) = self.last_decision(t.id)? else {
+            return Ok(None);
+        };
+        if d.decision != DispatchDecision::Dispatched {
+            return Ok(None);
+        }
+        let begun = match self.ledger.runs_of(t.id).map_err(fail)?.last() {
+            None if self.ledger.stopped(t.id).map_err(fail)?.is_some() => return Ok(None),
+            None => false,
+            Some(r) if r.status == RunStatus::Running || retry_due(&self.ledger, r)? => true,
+            Some(_) => return Ok(None),
+        };
+        if !self.takes_place(t.id) {
+            return Ok(None);
+        }
+        if begun {
+            return Ok(Some((d.role, None)));
+        }
+        match self.begun_late(t, &d)? {
+            Ok(plan) => Ok(Some((d.role, Some(plan)))),
+            Err(reason) => {
+                self.record(t, &d.role, &d.rule, DispatchDecision::Held, reason, None)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// The plan of a Task decided by a process that died before its crew began. It may have died
+    /// before the gate proposed the Voyage, too: the gate runs to its end first.
+    fn begun_late(&mut self, t: &Task, d: &Dispatch) -> Result<Result<Plan, String>, Failure> {
+        if let Some(gate) = d.gate
+            && let Some(outcome) = self.gate_outcome(gate)?
+        {
+            self.after_gate(t.id, gate, &outcome);
+        }
+        Ok(self.plan(t, &d.role).map(|(plan, _)| plan))
     }
 
     /// `decided`, unless it failed because what `t` is part of was stopped while it was being
@@ -533,6 +639,9 @@ impl<'a> Dispatcher<'a> {
         let ask = |why: String| format!("Shall the {role} start on “{}”? {why}", t.title);
         match (autonomy, voyage) {
             (Autonomy::L1 | Autonomy::L2, Some(voyage)) => {
+                if !self.takes_place(t.id) {
+                    return Ok(None);
+                }
                 let reason = format!(
                     "it serves {} inside the Voyage {voyage}, and {autonomy} dispatches Tasks inside a Voyage{independence}",
                     t.serves
@@ -552,6 +661,7 @@ impl<'a> Dispatcher<'a> {
                 ));
                 self.ask(t, &role, &rule, &question)
             }
+            (Autonomy::L2, None) if !self.takes_place(t.id) => Ok(None),
             (Autonomy::L2, None) => self.propose_voyage(t, role, &rule, plan, &independence),
         }
     }
@@ -840,6 +950,7 @@ impl<'a> Dispatcher<'a> {
             return Ok(None);
         }
         match self.plan(t, role) {
+            Ok(_) if !self.takes_place(t.id) => Ok(None),
             Ok((plan, independence)) => {
                 let reason = format!("the sovereign approved it in {petition}{independence}");
                 self.record(

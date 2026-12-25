@@ -9,6 +9,7 @@
 mod acts;
 mod chat;
 mod first_goal;
+mod fonts;
 mod markdown;
 mod models;
 mod proposals;
@@ -556,7 +557,7 @@ impl Tui {
         if working > 0 {
             state.push(span(format!("{} {working} working", self.oars()), s.dim));
         }
-        let open = self.snap.needs_you();
+        let open = self.needs_you();
         if open > 0 {
             let asked = self.snap.open_petitions().map(|p| Fresh::Petition(p.id));
             let proposed = self.snap.proposals.iter().map(|p| Fresh::Proposal(p.id));
@@ -1072,7 +1073,7 @@ impl Tui {
                     .find(|p| p.id == *id && p.answer.is_some())
             })
             .collect();
-        let needs = self.snap.needs_you();
+        let needs = self.needs_you();
         if needs > 0 {
             rows.push((
                 Line::from(vec![
@@ -1134,7 +1135,7 @@ impl Tui {
         let decided = self.proposal_receipts(w, s);
         let past = receipts.len() + decided.len();
         rows.extend(decided);
-        if needs > 0 || past > 0 {
+        if needs > 0 || past > 0 || !self.snap.proposals.is_empty() {
             rows.push((Line::default(), false));
         }
         self.work_rows(&mut rows, sel, w, s);
@@ -1490,6 +1491,9 @@ impl Tui {
             return keys;
         }
         match self.view {
+            View::Chat if self.on_fonts() => {
+                pairs(&[("Enter", "do it"), ("←→", "choose"), ("Esc", "leave it")])
+            }
             View::Chat if self.at_home() => {
                 let enter = match self.blocked() {
                     Some(_) if self.example.is_none() => "connect a model",

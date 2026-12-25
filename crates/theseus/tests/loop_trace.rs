@@ -129,6 +129,7 @@ fn theseus(dir: &Path, args: &[&str], crash: Option<&str>) -> bool {
     cmd.args(args)
         .args(["--db", "ledger.db", "--events", "events.jsonl"])
         .current_dir(dir)
+        .env_remove("THESEUS_UNDER")
         .env_remove("THESEUS_CRASH_AT");
     if let Some(at) = crash {
         cmd.env("THESEUS_CRASH_AT", at);
