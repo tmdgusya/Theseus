@@ -397,6 +397,111 @@ fn stop_all_ends_the_word_to_send_what_is_ready() {
     }
 }
 
+/// A plan of two parts, the second after the first.
+fn one_after_the_other() -> tempfile::TempDir {
+    let dir = long_parts(TWO);
+    let split = "const a = await thread.propose({ title: 'Ask ten readers', role: 'crew' });\nawait thread.propose({ title: 'Count the answers', role: 'crew', after: [a] });\nreport({ status: 'done', summary: 'planned' });";
+    let turn = json!([{ "run": [split] }]);
+    turns(dir.path(), "plan.json", turn);
+    dir
+}
+
+fn crews_report(d: &Path, status: &str) {
+    let report = format!("report({{ status: '{status}', summary: 'so it went' }});");
+    turns(d, "crew.json", json!([{ "run": [report] }]));
+}
+
+/// Dispatch.tla `PickedCanStart`, `AgainWith`: after a stop of everything the part that waits is
+/// offered with the one before it, which starts again. To start it alone is refused, and that
+/// changes nothing.
+#[test]
+fn what_waits_for_a_stopped_part_starts_again_from_it() {
+    let dir = one_after_the_other();
+    let d = dir.path();
+    let mut helm = offered(d, Mode::Pilot);
+    helm.decide(TaskId(2), true, true).unwrap();
+    until("the first is out", || d.join("out/3").exists());
+    helm.submit("/stop all").unwrap();
+    quiet(&helm);
+    assert_eq!(status(d, 3), TaskStatus::Failed);
+    let l = ledger(d);
+    let part = l.waiting_parts().unwrap().pop().unwrap();
+    assert_eq!((part.task, part.again), (TaskId(4), vec![TaskId(3)]));
+
+    let why = "“Count the answers” comes after “Ask ten readers”, which was stopped; /start task/3 task/4 starts that again first";
+    assert_eq!(helm.moot("/start task/4").unwrap(), why);
+    assert_eq!(helm.submit("/start task/4").unwrap_err(), why);
+    quiet(&helm);
+    never_sent(d, 4);
+    assert_eq!(status(d, 2), TaskStatus::Active, "the work is not over");
+
+    crews_report(d, "done");
+    assert_eq!(helm.moot("/start task/3 task/4"), None);
+    helm.submit("/start task/3 task/4").unwrap();
+    until("all of it is done", || status(d, 2) == TaskStatus::Done);
+    quiet(&helm);
+    assert_eq!(l.tries(TaskId(5)).unwrap(), Some(TaskId(3)));
+    assert_eq!([4, 5].map(|t| picked(d, t)), [Some(true); 2]);
+    let began = |t| l.runs_of(TaskId(t)).unwrap()[0].id;
+    assert!(began(5) < began(4), "in their order");
+    assert_eq!(
+        status(d, 3),
+        TaskStatus::Failed,
+        "what was stopped stays so"
+    );
+    assert!(helm.submit("/start task/3 task/4").is_err(), "once");
+}
+
+/// The same for a part that failed while the one after it was not picked yet.
+#[test]
+fn what_waits_for_a_failed_part_starts_again_from_it() {
+    let dir = one_after_the_other();
+    let d = dir.path();
+    crews_report(d, "failed");
+    let mut helm = offered(d, Mode::Ask);
+    helm.decide(TaskId(2), true, false).unwrap();
+    quiet(&helm);
+    helm.submit("/start task/3").unwrap();
+    until("it failed", || status(d, 3) == TaskStatus::Failed);
+    quiet(&helm);
+    assert!(helm.moot("/start task/4").unwrap().contains("ended failed"));
+    never_sent(d, 4);
+    crews_report(d, "done");
+    helm.submit("/start task/3 task/4").unwrap();
+    until("all of it is done", || status(d, 2) == TaskStatus::Done);
+    quiet(&helm);
+}
+
+/// Parts.tla `TriedAsSaid`: a plan tried again starts its parts if its card said so. A line that
+/// said nothing of them does not, and says that.
+#[test]
+fn a_plan_tried_again_starts_its_parts_as_its_card_said() {
+    for said in [true, false] {
+        let dir = planned(TWO);
+        let d = dir.path();
+        crews_report(d, "failed");
+        let mut helm = offered(d, Mode::Pilot);
+        helm.decide(TaskId(2), true, true).unwrap();
+        until("it ended undone", || status(d, 2) == TaskStatus::Partial);
+        quiet(&helm);
+        crews_report(d, "done");
+        let reply = match said {
+            true => Bridge::again(&mut helm, TaskId(2), true),
+            false => helm.submit("/again task/2"),
+        };
+        let told = "It plans the work first. The parts it plans wait for you to start them.";
+        assert_eq!(reply.unwrap(), if said { "" } else { told });
+        quiet(&helm);
+        if said {
+            until("all of it is done", || status(d, 5) == TaskStatus::Done);
+            assert_eq!(picked(d, 6), Some(false));
+        } else {
+            assert_eq!(waiting(d), [6, 7]);
+        }
+        quiet(&helm);
+    }
+}
+
 /// Dispatch.tla `NoStartAfterStop`.
 #[test]
 fn stopping_the_work_ends_the_parts_that_wait() {

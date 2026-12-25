@@ -486,11 +486,9 @@ impl Tui {
             }
             TaskStatus::Active => {
                 if let Some(parts) = self.parts_to_start().get(&task) {
-                    let words = match parts.len() {
-                        1 => "Start this part".to_owned(),
-                        n => format!("Start its {n} parts"),
-                    };
-                    put(Choice::Parts(task), &words);
+                    if let Some(words) = self.start_parts_word(parts) {
+                        put(Choice::Parts(task), &words);
+                    }
                 }
                 // its parts are here already
                 let acts = self.under_way(task).into_iter();
@@ -746,7 +744,7 @@ impl Tui {
             Choice::Look(_) => return self.pick(choice),
             Choice::Stop(task) => self.submits(&format!("/stop {task}")),
             Choice::Continue(task) => self.submits(&format!("/resume {task}")),
-            Choice::Again(task) => self.submits(&format!("/again {task}")),
+            Choice::Again(task) => self.again(task),
             _ => return self.choose_answer(choice),
         };
         self.notice = match reply {

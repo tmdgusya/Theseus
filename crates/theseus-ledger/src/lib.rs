@@ -42,7 +42,7 @@ pub use images::{
 };
 pub use mode::Start;
 pub use opening::{PATIENCE, Saw, Step, bring_up, bring_up_tables, connect};
-pub use parts::waiting_parts;
+pub use parts::{picked_with, waiting_parts};
 pub use proposals::*;
 pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
 pub use talk::{CONVERSATION, newer_offer};
@@ -52,7 +52,7 @@ pub use verdict::VERDICTS;
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 23] = [
+const MIGRATIONS: [&str; 24] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -76,6 +76,7 @@ const MIGRATIONS: [&str; 23] = [
     include_str!("schema_v21.sql"),
     include_str!("schema_v22.sql"),
     include_str!("schema_v23.sql"),
+    include_str!("schema_v24.sql"),
 ];
 
 #[derive(Debug)]

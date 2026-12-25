@@ -221,13 +221,13 @@ Traces == <<
 \* END TRACES
 
 VARIABLES status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level, under,
-          changes, word, order, heard, plans, named, picked, halts, said,
+          changes, word, order, heard, plans, named, again, picked, halts, said,
           t,     \* which trace
           l,     \* the position of its next event
           last   \* [Children -> the latest run of each Task, 0 before its first]
 
 dvars == <<status, decision, asked, sent, atSea, runs, open, ended, stopped, crashes, level, under,
-           changes, word, order, heard, plans, named, picked, halts, said>>
+           changes, word, order, heard, plans, named, again, picked, halts, said>>
 
 \* Dispatch with one trace's constants. `theseus dispatch` keeps the level it was
 \* given. Whoever types it gives the word (Word, where a crash took the last one away). It picks no
@@ -235,7 +235,8 @@ dvars == <<status, decision, asked, sent, atSea, runs, open, ended, stopped, cra
 D(p) == INSTANCE Dispatch WITH P <- p.parent, Children <- p.children, Deps <- p.deps,
           Max <- p.max, Chain <- p.chain, Autonomy <- p.autonomy, InVoyage <- p.voyage,
           MaxCrashes <- p.crashes, MaxChanges <- 0, MaxStops <- Cardinality(p.children),
-          Orders <- FALSE, Plans <- {FALSE}, SameGoal <- {}, Cards <- FALSE, MaxHalts <- 0
+          Orders <- FALSE, Plans <- {FALSE}, SameGoal <- {}, Cards <- FALSE, MaxHalts <- 0,
+          MaxAgain <- 0
 
 \* A dispatch process returns with every crew back, every Task decided that can be, every
 \* dispatched one worked through and every status settled: what is left waits on the sovereign.

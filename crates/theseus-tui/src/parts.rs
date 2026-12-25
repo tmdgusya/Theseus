@@ -3,18 +3,23 @@
 
 use std::collections::BTreeMap;
 
-use theseus_ledger::{Mode, Part, TaskId, TaskStatus};
+use theseus_ledger::{Mode, Part, TaskId, TaskStatus, picked_with};
 
 use crate::acts::State;
 use crate::app::Tui;
+use crate::reader;
 
-fn start(parts: &[&Part]) -> String {
-    let named: Vec<String> = parts.iter().map(|p| p.task.to_string()).collect();
-    format!("/start {}", named.join(" "))
+/// The command that starts all of `parts` that can start, with what starts again before them.
+/// `None`: none of them can.
+fn start(parts: &[&Part]) -> Option<String> {
+    let named = picked_with(parts.iter().copied());
+    let named: Vec<String> = named.iter().map(ToString::to_string).collect();
+    (!named.is_empty()).then(|| format!("/start {}", named.join(" ")))
 }
 
 impl Tui {
-    /// The card of `offer` says that it starts what it plans (Parts.tla `Says`).
+    /// The card of `offer`, or of work to be tried again, says that it starts what it plans
+    /// (Parts.tla `Says`).
     pub(crate) fn promises(&self, offer: TaskId) -> bool {
         self.planners.get(&offer) == Some(&true)
             && matches!(self.bridge.mode(), Some(Mode::Pilot | Mode::Auto))
@@ -45,21 +50,67 @@ impl Tui {
             .flat_map(|a| a.options.iter().map(|o| o.line.as_str()))
             .collect();
         let mut out = self.parts_to_start();
-        out.retain(|_, parts| !lines.contains(&start(parts).as_str()));
+        out.retain(|_, parts| start(parts).is_none_or(|line| !lines.contains(&line.as_str())));
         out
     }
 
     /// The command that starts the parts the card of `work` names: those and no others, whatever
     /// its crews plan meanwhile.
     pub(crate) fn start_parts(&self, work: TaskId) -> Option<String> {
-        Some(start(&self.parts_to_start().remove(&work)?))
+        start(&self.parts_to_start().remove(&work)?)
+    }
+
+    /// The words on the button that starts the parts the card of `work` names. `None`: none of
+    /// them can start now, so there is no button (Dispatch.tla `PickedCanStart`).
+    pub(crate) fn start_parts_word(&self, parts: &[&Part]) -> Option<String> {
+        let all = picked_with(parts.iter().copied());
+        let again: Vec<TaskId> = parts.iter().flat_map(|p| p.again.clone()).collect();
+        // the ones that nothing else here has to come before
+        let waits = |t: &TaskId| {
+            let before = self.snap.after.get(t);
+            before.is_some_and(|b| b.iter().any(|b| again.contains(b)))
+        };
+        let mut first = all.iter().filter(|t| again.contains(t) && !waits(t));
+        Some(match (first.next(), first.next()) {
+            (Some(one), None) => {
+                let title = self.snap.task(*one).map_or("", |t| t.title.as_str());
+                format!("Start again from “{}”", reader::short(title, 24))
+            }
+            (Some(_), Some(_)) => format!("Start all {} of them", all.len()),
+            (None, _) => match all.len() {
+                0 => return None,
+                1 => "Start this part".to_owned(),
+                n => format!("Start its {n} parts"),
+            },
+        })
+    }
+
+    /// What ended undone among the parts of `work` and starts again with the pick on its card.
+    pub(crate) fn starts_again(&self, parts: &[&Part]) -> Vec<TaskId> {
+        let mut again = picked_with(parts.iter().copied());
+        again.retain(|t| !parts.iter().any(|p| p.task == *t));
+        again
+    }
+
+    /// How work that is over and not done came to its end: `was stopped`, `did not work out`.
+    pub(crate) fn undone_how(&self, task: TaskId) -> Option<&'static str> {
+        let t = self.snap.task(task)?;
+        Some(match t.status {
+            TaskStatus::Active if t.stopped => "is being stopped",
+            TaskStatus::Failed | TaskStatus::Blocked if t.stopped => "was stopped",
+            TaskStatus::Failed => "failed",
+            TaskStatus::Blocked => "is blocked",
+            TaskStatus::Partial => "is done only in part",
+            _ => return None,
+        })
     }
 
     /// Where the parts of `work` stand, whose own crew is back.
     pub(crate) fn parts_so_far(&self, work: TaskId) -> String {
         let count = |is: fn(TaskStatus) -> bool| {
             let parts = self.snap.tasks.iter().filter(|t| t.parent == Some(work));
-            parts.filter(|t| is(t.status)).count()
+            let now = parts.filter(|t| !self.snap.tried.contains(&t.id));
+            now.filter(|t| is(t.status)).count()
         };
         let all = count(|_| true);
         // what is picked already waits for a crew or for another part, and for nobody's word
@@ -89,9 +140,11 @@ impl Tui {
         format!("it has {all} {parts}: {}", some.join(", "))
     }
 
-    /// Asks the bridge once which of the open offers are for a crew that only plans.
+    /// Asks the bridge once which of the open offers, and of the work that can be tried again, are
+    /// for a crew that only plans.
     pub(crate) fn find_planners(&mut self) {
         let offers = self.snap.offered.iter().map(|o| o.task);
+        let offers = offers.chain(self.undone());
         let new: Vec<TaskId> = offers.filter(|t| !self.planners.contains_key(t)).collect();
         for task in new {
             let Some(plans) = self.bridge.plans(task) else {

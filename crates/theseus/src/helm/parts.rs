@@ -71,9 +71,21 @@ impl Context {
 
     /// Why `parts` cannot be started now, for a card that offers it.
     pub(super) fn parts_moot(&self, parts: &[TaskId]) -> Option<String> {
-        let waiting = self.ledger().ok()?.waiting_parts().ok()?;
-        let some = waiting.iter().any(|w| parts.contains(&w.task));
-        (!some).then(|| "they have started already, or do not wait".into())
+        self.ledger().ok()?.startable(parts).ok()?.err()
+    }
+}
+
+impl Context {
+    /// What to say of `work`, started or tried again by a line that promised nothing: the box may
+    /// say that its parts follow, and they will not. Empty where there is nothing to say.
+    pub(super) fn parts_will_wait(&self, work: TaskId) -> String {
+        let follow = matches!(self.orders.autonomy.mode(), Mode::Pilot | Mode::Auto);
+        match follow && talk::plans(&self.setup, &self.world, work).unwrap_or(false) {
+            true => {
+                "It plans the work first. The parts it plans wait for you to start them.".into()
+            }
+            false => String::new(),
+        }
     }
 }
 

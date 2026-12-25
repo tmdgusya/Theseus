@@ -38,6 +38,8 @@ enum Sent {
     Correct(EntryId, String),
     Discuss(PetitionId, String),
     Decide(TaskId, bool),
+    /// Tried again from a card that said that it starts what it plans.
+    AgainPlans(TaskId),
     /// Started from a card that said that it starts what it plans.
     StartPlans(TaskId),
     Review(ProposalId, String),
@@ -163,6 +165,11 @@ impl Bridge for Recorder {
         let ledger = self.ledger.borrow();
         let l = ledger.as_ref().map(|path| Ledger::open(path).unwrap());
         l.is_some_and(|l| l.task(offer).unwrap().role.as_deref() == Some("navigator"))
+    }
+    fn again(&mut self, work: TaskId, plans: bool) -> Reply {
+        assert!(plans, "a line does for the rest");
+        self.push(Sent::AgainPlans(work));
+        Ok(String::new())
     }
     fn decide(&mut self, offer: TaskId, start: bool, plans: bool) -> Reply {
         let sent = match plans {
@@ -2883,6 +2890,119 @@ fn one_card_names_the_parts_that_wait_and_starts_them_with_one_pick() {
     assert!(s.contains(line), "the pick is seen to count:\n{s}");
 }
 
+/// Dispatch.tla `PickedCanStart`: a part that waits for a stopped one is offered with it, named,
+/// and while that is still being stopped there is no button. Work lists the stopped one.
+#[test]
+fn a_part_after_a_stopped_one_is_offered_from_there() {
+    let mut h = opened(100, 60);
+    h.sent.mode.set(Some(Mode::Pilot));
+    let talk = Talk::new(&h);
+    let work = plan(&talk);
+    talk.l.start_with_plans(work).unwrap();
+    let run = talk.l.create_run(&talk.run(work)).unwrap();
+    let ask = talk.work("Ask ten readers", work, None);
+    let ask = talk.l.create_task(&ask).unwrap();
+    let after = Orders {
+        after: vec![ask],
+        ..Orders::default()
+    };
+    let count = talk.work("Count the answers", work, None);
+    let count = talk.l.create_task_with(&count, &after).unwrap();
+    let ended = |run: RunId, status: &str| {
+        let report = serde_json::json!({ "report": { "status": status, "summary": "" } });
+        let stop = serde_json::json!({ "reason": "concluded", "call": "c", "value": report });
+        talk.end(run, stop);
+    };
+    ended(run, "done");
+    talk.l.set_task_status(ask, TaskStatus::Active).unwrap();
+    let crew = talk.l.create_run(&talk.run(ask)).unwrap();
+    talk.l.stop_all(&[ask]).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("• Count the answers · after “Ask ten readers”, which is being stopped"),
+        "{s}"
+    );
+    assert!(
+        !s.contains("Start this part") && s.contains("Show its parts"),
+        "{s}"
+    );
+
+    talk.end(crew, serde_json::json!({ "reason": "aborted" }));
+    talk.l.set_task_status(ask, TaskStatus::Failed).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("• Ask ten readers · was stopped, starts again"),
+        "{s}"
+    );
+    assert!(
+        s.contains("• Count the answers") && !s.contains("Start this part"),
+        "{s}"
+    );
+    h.go(View::Deck);
+    let s = h.screen();
+    let at = |title: &str| {
+        let row = s.lines().position(|l| l.contains(title));
+        row.unwrap_or_else(|| panic!("{title}\n{s}"))
+    };
+    let (stopped, waits) = (at("Ask ten readers"), at("Count the answers"));
+    assert!(stopped < waits, "{s}");
+    let row = s.lines().nth(stopped).unwrap();
+    assert!(row.contains("stopped "), "{s}");
+    h.go(View::Chat);
+    let s = h.screen();
+    assert!(s.contains("Start again from “Ask ten readers”"), "{s}");
+    h.press(KeyCode::Right);
+    h.press(KeyCode::Enter);
+    let sent = h.sent.sent.borrow().clone();
+    assert_eq!(sent, [Sent::Submit(format!("/start {ask} {count}"))]);
+
+    talk.l.start_parts(work, &[ask, count]).unwrap();
+    h.tui.refresh();
+    let s = h.screen();
+    assert!(
+        s.contains("it has 2 parts: 2 in line"),
+        "one counts once:\n{s}"
+    );
+}
+
+/// Parts.tla `TriedAsSaid`: the card of a plan to be tried again says what that starts, in the
+/// talk, in Work and on its page, and the pick carries it.
+#[test]
+fn a_plan_to_be_tried_again_says_that_it_starts_what_it_plans() {
+    let promise = "it plans the work, and starts what it plans";
+    for (mode, says) in [(Mode::Pilot, true), (Mode::Ask, false)] {
+        let mut h = opened(100, 60);
+        h.sent.mode.set(Some(mode));
+        let talk = Talk::new(&h);
+        let work = plan(&talk);
+        *h.sent.ledger.borrow_mut() = Some(h.fx.ledger.clone());
+        talk.l.start_with_plans(work).unwrap();
+        talk.l.set_task_status(work, TaskStatus::Failed).unwrap();
+        h.tui.refresh();
+        let s = h.screen();
+        assert!(s.contains("Try again"), "{s}");
+        assert_eq!(s.contains(promise), says, "{mode}:\n{s}");
+        h.go(View::Deck);
+        let s = h.down_to(" Try again ");
+        assert_eq!(s.contains(promise), says, "{mode}:\n{s}");
+        h.press(KeyCode::Enter);
+        let s = h.screen();
+        assert_eq!(s.contains(promise), says, "{mode}:\n{s}");
+        h.press(KeyCode::Esc);
+        h.go(View::Chat);
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Enter);
+        let sent = h.sent.sent.borrow().clone();
+        let expected = match says {
+            true => Sent::AgainPlans(work),
+            false => Sent::Submit(format!("/again {work}")),
+        };
+        assert_eq!(sent, [expected], "{mode}");
+    }
+}
+
 /// Every part is named with what it does or waits for, one choice away from the line that counts
 /// them, and that line stays one line however many there are.
 #[test]
@@ -3822,7 +3942,7 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     h.press(KeyCode::Esc);
     assert!(h.screen().contains("Talk it over"), "back in the talk");
     // the next try shows where it was asked for, and the first offers no other
-    talk.l.try_again(task).unwrap();
+    talk.l.try_again(task, false).unwrap();
     h.tui.refresh();
     let s = h.screen();
     assert!(!s.contains("Try again"), "{s}");
@@ -7019,7 +7139,8 @@ fn a_world_whose_page_says_nothing_is_no_project_without_a_goal() {
     let mut h = blank(80, 24);
     std::fs::write(h.fx.world.join("world.md"), "nothing of the kind\n").unwrap();
     h.tui.refresh();
-    let s = h.screen();
+    // where the page is stands in the sentence, so it breaks anywhere
+    let s = h.screen().split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         s.contains("it no longer says what this project is for"),
         "{s}"

@@ -589,7 +589,7 @@ fn released_ledgers_migrate_with_their_work_and_their_stops() {
                 ("ended".into(), "done".into())
             ]
         );
-        let again = l.try_again(sort).unwrap();
+        let again = l.try_again(sort, false).unwrap();
         l.create_run(&new_run(again, "deep")).unwrap();
 
         let dreams = l

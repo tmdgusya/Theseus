@@ -35,6 +35,8 @@ impl Tui {
             // a part is younger than what it is a part of, so this ends
             let below = self.snap.tasks.iter().rev();
             let below = below.filter(|t| t.parent == Some(task) && t.id > task);
+            // the new try stands for it
+            let below = below.filter(|t| !self.snap.tried.contains(&t.id));
             open.extend(below.map(|t| (t.id, depth + 1)));
         }
         out
@@ -94,9 +96,16 @@ impl Tui {
         })
     }
 
-    /// The work `task` comes after and that has not ended.
+    /// The work `task` comes after and that is not done: what ended undone first, for that is
+    /// what holds it up.
     pub(crate) fn after(&self, task: TaskId) -> Option<String> {
         let before = self.snap.after.get(&task)?;
+        let undone = before
+            .iter()
+            .find_map(|b| Some((self.snap.task(*b)?, self.undone_how(*b)?)));
+        if let Some((first, how)) = undone {
+            return Some(format!("after “{}”, which {how}", first.title));
+        }
         let open = |t: &&Task| matches!(t.status, TaskStatus::Proposed | TaskStatus::Active);
         let mut left = before
             .iter()

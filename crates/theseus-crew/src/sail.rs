@@ -946,12 +946,13 @@ pub fn settle(setup: &Setup, ledger: &Ledger, task: TaskId) -> Result<(), Failur
     while let Some(id) = at {
         let t = ledger.task(id).map_err(fail)?;
         if let Some(own) = own(ledger, id)? {
-            let children: Vec<TaskStatus> = ledger
-                .children(id)
-                .map_err(fail)?
-                .iter()
-                .map(|c| c.status)
-                .collect();
+            let mut children = Vec::new();
+            for c in ledger.children(id).map_err(fail)? {
+                // its new try counts in its place
+                if !ledger.tried(c.id).map_err(fail)? {
+                    children.push(c.status);
+                }
+            }
             let status = rollup(own, &children);
             if status != t.status {
                 ledger.set_task_status(id, status).map_err(fail)?;

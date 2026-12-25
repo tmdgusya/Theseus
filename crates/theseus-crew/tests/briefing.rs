@@ -171,7 +171,7 @@ fn episode(rng: &mut Rng, path: &Path, steps: usize) {
             }
             (5, Some((id, State::Ended))) if room => {
                 let first = all[t].part.is_none() && all.iter().all(|w| w.tries != Some(t));
-                let made = l.try_again(id);
+                let made = l.try_again(id, false);
                 assert_eq!(made.is_ok(), first, "{made:?}");
                 if let Ok(id) = made {
                     let (brief, tries) = ((vec![], vec![]), Some(t));

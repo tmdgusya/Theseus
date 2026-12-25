@@ -109,7 +109,7 @@ impl Helm {
             Ask::Stop(task) => self.stop(task),
             Ask::StopAll => self.stop_all(),
             Ask::Resume(only) => self.resume(only),
-            Ask::Again(task) => self.again(task),
+            Ask::Again(task) => self.again(task, false),
             Ask::Budget => self.budget(),
             Ask::Day(cost) => budget::pick_day(&self.ctx.ledger()?, cost),
             Ask::Crew(role) => self.crew(role),
@@ -351,12 +351,16 @@ impl Helm {
         }
     }
 
-    fn again(&self, task: TaskId) -> Reply {
+    /// `plans`: the card said that the new try starts what it plans.
+    pub(super) fn again(&self, task: TaskId, plans: bool) -> Reply {
         let ctx = &self.ctx;
         let model = ctx.orders.model.as_deref();
-        let new = talk::try_again(&ctx.setup, &ctx.world, task, model).map_err(text)?;
+        let new = talk::try_again(&ctx.setup, &ctx.world, task, model, plans).map_err(text)?;
         self.ctx.go(Voyage::Offer(new));
-        Ok(String::new())
+        Ok(match plans {
+            true => String::new(),
+            false => ctx.parts_will_wait(new),
+        })
     }
 
     fn budget(&self) -> Reply {

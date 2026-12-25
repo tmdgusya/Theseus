@@ -1289,7 +1289,13 @@ impl Bridge for Helm {
             Said::Words(words) => self.words(words),
             // a part has no card of its own to be started from
             Said::Decide(task, true) if self.ctx.is_part(task)? => self.start_parts(&[task]),
-            Said::Decide(task, start) => self.decide(task, start, false),
+            Said::Decide(task, start) => {
+                self.decide(task, start, false)?;
+                Ok(match start {
+                    true => self.ctx.parts_will_wait(task),
+                    false => String::new(),
+                })
+            }
             Said::Parts(parts) => self.start_parts(&parts),
             Said::Stop if self.hush() => Ok(String::new()),
             Said::Stop if answered_elsewhere(&self.ctx.setup.db) => {
@@ -1469,6 +1475,11 @@ impl Bridge for Helm {
             ctx.ledger()?.decide_offer(offer, false).map_err(text)?;
         }
         Ok(String::new())
+    }
+
+    fn again(&mut self, work: TaskId, plans: bool) -> Reply {
+        self.heard();
+        Helm::again(self, work, plans)
     }
 
     fn plans(&self, offer: TaskId) -> bool {

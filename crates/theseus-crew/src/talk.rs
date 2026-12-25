@@ -423,8 +423,12 @@ fn offer_plan(
     for &dep in &task.after {
         let d = ledger.task(dep).map_err(fail)?;
         if d.status != TaskStatus::Done {
+            let then = match finished(d.status) {
+                true => "; that has to be done first",
+                false => "",
+            };
             return Err(Failure(format!(
-                "{} waits for {dep} \"{}\", which is {}",
+                "{} waits for {dep} \"{}\", which is {}{then}",
                 task.id, d.title, d.status
             )));
         }
@@ -458,30 +462,27 @@ pub fn start_with_plans(
 }
 
 /// The sovereign starts, with one pick, the parts of started work that a card named (Parts.tla
-/// `StartParts`). It is recorded only when their roles have models that can be called; a
-/// dispatcher then sends the crews. Returns those that still waited.
+/// `StartParts`), and again what ended undone before them. It is recorded only when their roles
+/// have models that can be called; a dispatcher then sends the crews. Returns the Tasks that go.
 pub fn start_parts(setup: &Setup, world: &Path, parts: &[TaskId]) -> Result<Vec<TaskId>, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
-    let waiting = ledger.waiting_parts().map_err(fail)?;
-    let mut named: Vec<_> = waiting.iter().filter(|p| parts.contains(&p.task)).collect();
+    let mut named = ledger.startable(parts).map_err(fail)?.map_err(Failure)?;
     named.sort_by_key(|p| p.work);
-    let Some(first) = named.first() else {
-        return Err(Failure("they have started already, or do not wait".into()));
-    };
+    let first = named.first().map_or(TaskId(0), |p| p.work);
     let world = canonical(world)?;
     let crew = Crew::load(Some(open_world(&world)?.bundle()));
-    for part in &named {
-        let task = ledger.task(part.task).map_err(fail)?;
+    for part in ledger::picked_with(&named) {
+        let task = ledger.task(part).map_err(fail)?;
         let (role, _) = crew.assign(&task);
         connected(setup, &world, &role, None)
             .map_err(|e| Failure(format!("“{}” cannot start: {e}", task.title)))?;
     }
-    if named.iter().any(|p| p.work != first.work) {
+    if named.iter().any(|p| p.work != first) {
         return Err(Failure(
             "they are parts of different work; start those of one at a time".into(),
         ));
     }
-    ledger.start_parts(first.work, parts).map_err(fail)
+    ledger.start_parts(first, parts).map_err(fail)
 }
 
 /// Whether the crew that `task`, an offer, is for only plans ([`Role::plans`]).
@@ -540,12 +541,14 @@ fn sailable(
 }
 
 /// The sovereign has offered work that ended tried again. Like [`start_offer`] it is recorded only
-/// when a crew can take it up; [`sail_offer`] then sends one for the Task returned.
+/// when a crew can take it up; [`sail_offer`] then sends one for the Task returned. `plans`: the
+/// card said that this also starts what it plans (Parts.tla `Again`).
 pub fn try_again(
     setup: &Setup,
     world: &Path,
     task: TaskId,
     model: Option<&str>,
+    plans: bool,
 ) -> Result<TaskId, Failure> {
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let old = ledger
@@ -573,7 +576,7 @@ pub fn try_again(
     }
     offer_plan(setup, &ledger, world, &old, model)?;
     ledger
-        .try_again(task)
+        .try_again(task, plans)
         .map_err(|e| Failure(format!("“{title}” cannot be tried again: {e}")))
 }
 
@@ -1155,9 +1158,21 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
         let part = parts.iter().find(|p| p.task == t.id);
         let mut after = Vec::new();
         for before in &t.after {
-            let before = ledger.task(*before).map_err(fail)?;
+            let id = *before;
+            let before = ledger.task(id).map_err(fail)?;
             if !finished(before.status) {
                 after.push(format!("\"{}\"", before.title));
+            } else if before.status != TaskStatus::Done {
+                let stopped = ledger.is_stopped(id).map_err(fail)?;
+                let how = match stopped {
+                    true => "was stopped".to_owned(),
+                    false => format!("ended {}", before.status),
+                };
+                let then = match part.is_some_and(|p| p.again.contains(&id)) {
+                    true => ", and starts again with it",
+                    false => "",
+                };
+                after.push(format!("\"{}\" (which {how}{then})", before.title));
             }
         }
         let after = match after.is_empty() {

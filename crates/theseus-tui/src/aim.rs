@@ -131,10 +131,7 @@ impl Tui {
 
     fn about(&self, choice: Choice) -> Vec<String> {
         match choice {
-            Choice::Parts(task) => {
-                let parts = self.parts_to_start().remove(&task).unwrap_or_default();
-                parts.iter().map(|p| p.task.to_string()).collect()
-            }
+            Choice::Parts(task) => self.start_parts(task).into_iter().collect(),
             Choice::Rule(None, _) => {
                 let rules = self.kept.loose.iter();
                 rules.map(|l| format!("{} {}", l.id, l.hash)).collect()

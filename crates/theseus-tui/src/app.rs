@@ -1870,12 +1870,9 @@ impl Tui {
         for task in self.left_elsewhere() {
             out.extend(self.under_way(task));
         }
-        for work in parts.into_keys() {
-            out.extend([
-                Choice::Parts(work),
-                Choice::ShowParts(work),
-                Choice::Stop(work),
-            ]);
+        for (work, parts) in parts {
+            out.extend(self.start_parts_word(&parts).map(|_| Choice::Parts(work)));
+            out.extend([Choice::ShowParts(work), Choice::Stop(work)]);
         }
         for p in self.snap.open_petitions() {
             out.extend(self.question_choices(p.id).into_iter().map(|(c, _)| c));
@@ -1960,7 +1957,12 @@ impl Tui {
             }
             Choice::Continue(t) => return self.order(&format!("/resume {t}")),
             Choice::Stop(t) => return self.order(&format!("/stop {t}")),
-            Choice::Again(t) => return self.order(&format!("/again {t}")),
+            Choice::Again(t) => {
+                if let Err(why) = self.again(t) {
+                    self.hear(Err(why));
+                }
+                return self.refresh();
+            }
             // its page, where the box is about it
             Choice::TalkOver(t) => return self.open_from_the_talk(t),
             Choice::Do(..) | Choice::NotNow(_) | Choice::Look(_) => return self.pick(choice),
@@ -1981,6 +1983,14 @@ impl Tui {
             _ => return self.choose_answer(choice),
         };
         self.decide(task, start);
+    }
+
+    /// Has `task`, which ended, tried again, with the promise its card shows (Parts.tla `Again`).
+    pub(crate) fn again(&mut self, task: TaskId) -> Reply {
+        match self.promises(task) {
+            true => self.has_engine(move |b| b.again(task, true)),
+            false => self.submits(&format!("/again {task}")),
+        }
     }
 
     /// Starts offered work, or says not yet.

@@ -160,7 +160,7 @@ impl Bridge for Engine {
             }
             ("/again", Some(t)) => {
                 self.decided(line.into(), &["Try again", "Start it again"]);
-                l.try_again(t).map_err(fail)?;
+                l.try_again(t, false).map_err(fail)?;
                 Ok(String::new())
             }
             ("/start", Some(t)) if !rest.contains(' ') => {
@@ -169,7 +169,10 @@ impl Bridge for Engine {
                 Ok(String::new())
             }
             ("/start", None) if rest.contains("task/") => {
-                self.decided(line.into(), &["Start its 2 parts", "Start its 3 parts"]);
+                self.decided(
+                    line.into(),
+                    &["Start its 2 parts", "Start its 3 parts", "Start again from"],
+                );
                 Ok(String::new())
             }
             ("/new", _) => {
@@ -217,6 +220,12 @@ impl Bridge for Engine {
             false => l.decide_offer(offer, start),
         }
         .map_err(fail)?;
+        Ok(String::new())
+    }
+
+    fn again(&mut self, work: TaskId, plans: bool) -> Reply {
+        self.decided(format!("/again {work}"), &["Try again", "Start it again"]);
+        self.ledger()?.try_again(work, plans).map_err(fail)?;
         Ok(String::new())
     }
 

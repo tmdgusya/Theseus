@@ -1150,6 +1150,9 @@ impl Tui {
                         out.push(bare(s));
                         super::session::changed_brief(&mut out, changed, w, s);
                     }
+                    if live.contains(&Choice::Again(*task)) && self.promises(*task) {
+                        self.block(&mut out, span("│", s.dim), PLANS, s.base, w, s);
+                    }
                     let again = if *stopped {
                         "Start it again"
                     } else {
@@ -1243,7 +1246,9 @@ impl Tui {
         match o.status {
             TaskStatus::Proposed if o.follows.is_some() => {
                 let first = o.follows.as_deref().unwrap_or_default();
-                let line = format!("comes after “{first}”");
+                let after = self.after(o.task);
+                let after = after.unwrap_or_else(|| format!("after “{first}”"));
+                let line = format!("comes {after}");
                 out.push(Said::new(span("│", s.dim), span(fit(&line, w), s.dim)));
             }
             TaskStatus::Proposed => {
@@ -1334,12 +1339,22 @@ impl Tui {
             n => format!("“{}” was split up, and {n} parts wait for you", task.title),
         };
         self.block(out, span("◇", s.red), &head, s.bold, w, s);
-        let mut names = parts.iter().map(|part| {
+        let again = self.starts_again(parts);
+        let all = again.iter().chain(parts.iter().map(|p| &p.task));
+        let mut names = all.filter_map(|id| self.snap.task(*id)).map(|part| {
             let mut line = part.title.clone();
-            let goal = self.snap.task(part.task).map(|t| t.serves.as_str());
-            if let Some(goal) = goal.filter(|g| *g != task.serves) {
-                let goal = self.bundle.read(goal).map_or(goal, why::title);
+            if part.serves != task.serves {
+                let goal = self.bundle.read(&part.serves);
+                let goal = goal.map_or(part.serves.as_str(), why::title);
                 line.push_str(&format!(" · for another goal: {goal}"));
+            }
+            if let Some(how) = self.undone_how(part.id) {
+                line.push_str(&format!(" · {how}, starts again"));
+            } else if let Some(bar) = parts.iter().find(|p| p.task == part.id)
+                && let Some(bar) = bar.barred
+                && let (Some(bar), Some(how)) = (self.snap.task(bar), self.undone_how(bar))
+            {
+                line.push_str(&format!(" · after “{}”, which {how}", bar.title));
             }
             line
         });
@@ -1352,15 +1367,14 @@ impl Tui {
             let more = format!("• {}", more.join("; "));
             self.block(out, span("│", s.dim), &more, s.base, w, s);
         }
-        let start = match parts.len() {
-            1 => "Start this part".to_owned(),
-            n => format!("Start its {n} parts"),
-        };
-        let choices = [
-            (Choice::Parts(work), start.as_str()),
+        let start = self.start_parts_word(parts);
+        let mut choices = vec![
             (Choice::ShowParts(work), "Show its parts"),
             (Choice::Stop(work), "Stop it"),
         ];
+        if let Some(start) = &start {
+            choices.insert(0, (Choice::Parts(work), start.as_str()));
+        }
         out.push(self.choice_row(&choices, s));
         out.push(bare(s));
     }

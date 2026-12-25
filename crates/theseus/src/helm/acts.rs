@@ -111,9 +111,21 @@ impl Context {
             }
             Said::Parts(parts) => self.parts_moot(parts),
             Said::Decide(task, true) => {
-                let status = self.ledger().ok()?.task(*task).ok()?.status;
-                match status {
-                    TaskStatus::Proposed => None,
+                let ledger = self.ledger().ok()?;
+                let task = ledger.task(*task).ok()?;
+                match task.status {
+                    TaskStatus::Proposed if self.is_part(task.id).ok()? => {
+                        self.parts_moot(&[task.id])
+                    }
+                    TaskStatus::Proposed => {
+                        let before = task.after.iter().filter_map(|t| ledger.task(*t).ok());
+                        let mut before = before.filter(|t| t.status != TaskStatus::Done);
+                        let first = before.next()?;
+                        Some(format!(
+                            "it comes after “{}”, which is not done",
+                            first.title
+                        ))
+                    }
                     TaskStatus::Active => Some("it has started already".into()),
                     TaskStatus::Replaced => Some("a newer card took its place".into()),
                     _ => Some("it is over already".into()),

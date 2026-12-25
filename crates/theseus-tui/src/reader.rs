@@ -291,6 +291,8 @@ pub struct Snapshot {
     pub split: BTreeSet<TaskId>,
     /// The parts of started work that nobody has decided and no card has started yet.
     pub parts: Vec<Part>,
+    /// Work that a new try has taken the place of.
+    pub tried: BTreeSet<TaskId>,
     /// The Tasks that one which has not started comes after.
     pub after: BTreeMap<TaskId, Vec<TaskId>>,
     /// The conversation opened last.
@@ -612,6 +614,9 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
                AND EXISTS (SELECT 1 FROM tasks c WHERE c.parent = t.id
                            AND c.status IN ('proposed', 'active'))"
         ))?;
+    }
+    if has_table(&tx, "tries")? {
+        snap.tried = tasks("SELECT of FROM tries")?;
     }
     if has_table(&tx, "task_deps")? {
         // what waited for an offer waits for the one that took its place

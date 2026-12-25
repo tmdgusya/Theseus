@@ -45,8 +45,8 @@ enum Entry<'a> {
     Other(bool),
     /// A piece of work, and how deep it stands under what it is a part of.
     Work(Piece<'a>, Shown, usize),
-    /// Parts that are not listed.
-    Parts(usize),
+    /// Parts that are not listed, and whether all of them wait to start.
+    Parts(usize, bool),
     /// There is more in History.
     Older,
 }
@@ -226,7 +226,9 @@ impl Tui {
             if t.status == TaskStatus::Active
                 && let Some(parts) = parts.remove(&t.id)
             {
-                let parts = parts.into_iter().filter(|t| !ended(t));
+                // one that ended undone holds up what comes after it
+                let done = |t: &Task| t.status == TaskStatus::Done || snap.tried.contains(&t.id);
+                let parts = parts.into_iter().filter(|t| !done(t));
                 under.insert(p.key, parts.map(&mut piece).collect());
             }
             works.push((self.goal_above(&t.serves), p, shown));
@@ -286,12 +288,16 @@ impl Tui {
             for (_, p, shown) in own {
                 let mut parts = under.remove(&p.key).unwrap_or_default();
                 out.push(Entry::Work(p, shown, 0));
-                let more = parts.len().saturating_sub(PARTS);
-                parts.sort_by_key(|(_, shown)| rank(shown));
-                parts.truncate(PARTS);
+                parts.sort_by_key(|(_, shown)| match shown.stand {
+                    // before those that wait, as they wait for it
+                    Stand::Ended | Stand::Failed => Stand::Left,
+                    other => other,
+                });
+                let rest = parts.split_off(parts.len().min(PARTS));
+                let waits = rest.iter().all(|(_, shown)| shown.stand == Stand::Waits);
                 out.extend(parts.into_iter().map(|(p, shown)| Entry::Work(p, shown, 1)));
-                if more > 0 {
-                    out.push(Entry::Parts(more));
+                if !rest.is_empty() {
+                    out.push(Entry::Parts(rest.len(), waits));
                 }
             }
         }
@@ -474,8 +480,13 @@ impl Tui {
                         rows.push((Line::from(span(" Other work", s.bold)), false));
                     }
                 }
-                Entry::Parts(n) => {
-                    let parts = if n == 1 { "part waits" } else { "parts wait" };
+                Entry::Parts(n, waits) => {
+                    let parts = match (n, waits) {
+                        (1, true) => "part waits",
+                        (_, true) => "parts wait",
+                        (1, false) => "part",
+                        (_, false) => "parts",
+                    };
                     let line = span(format!("     {n} more {parts}"), s.dim);
                     rows.push((Line::from(line), false));
                 }
@@ -490,7 +501,14 @@ impl Tui {
                     if let DeckKey::Work(task) = p.key
                         && here
                     {
-                        let choices = self.deck_choice_rows(self.work_acts(task), w, s);
+                        let acts = self.work_acts(task);
+                        let again = acts.iter().any(|(c, _)| matches!(c, Choice::Again(_)));
+                        let mut choices = self.deck_choice_rows(acts, w, s);
+                        // read before it is picked
+                        if again && self.promises(task) {
+                            let line = fit(chat::PLANS, w.saturating_sub(5));
+                            choices.insert(0, Line::from(span(format!("     {line}"), s.dim)));
+                        }
                         below = choices.len();
                         rows.extend(choices.into_iter().map(|line| (line, false)));
                     }

@@ -1094,7 +1094,8 @@ impl<S: Ship> Walker<S> {
                 && !tui.typing()
                 && tui.sheet().is_none()
                 && tui.chat.pick.is_none()
-                && tui.opener.is_none();
+                // offered below the talk, it gives way to a card and is not on screen then
+                && tui.opener.as_ref().is_none_or(|o| o.offered && !tui.choices().is_empty());
             if out {
                 return Ok(());
             }

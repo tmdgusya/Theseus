@@ -503,6 +503,12 @@ pub struct Part {
     /// The work was started with the promise that it starts what it plans, and that covers this
     /// part, unless the sovereign wants to be asked first.
     pub promised: bool,
+    /// What ended undone and starts again with it, oldest first (Dispatch.tla `AgainWith`): what
+    /// it waits for, and what was held because of that.
+    pub again: Vec<TaskId>,
+    /// It cannot be started now: it waits for this, which is being stopped, or which ended undone
+    /// and is not this work's to start again.
+    pub barred: Option<TaskId>,
 }
 
 // ── spend and budgets ───────────────────────────────────────────────────────────────────────

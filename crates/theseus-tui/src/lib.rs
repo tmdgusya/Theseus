@@ -167,8 +167,13 @@ pub trait Bridge {
     fn decide(&mut self, _offer: TaskId, _start: bool, _plans: bool) -> Reply {
         Err("nothing starts here".into())
     }
+    /// The sovereign has `work`, which ended, tried again. `plans`: the card they picked it on said
+    /// that this also starts what it plans (Parts.tla `Again`).
+    fn again(&mut self, _work: TaskId, _plans: bool) -> Reply {
+        Err("nothing starts here".into())
+    }
     /// The crew that `offer` is for plans work and does none itself, so its card may say that it
-    /// starts what it plans. Asked once for each offer.
+    /// starts what it plans. Asked once for each offer, and for work to be tried again.
     fn plans(&self, _offer: TaskId) -> bool {
         false
     }

@@ -5,7 +5,9 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::proposals::has_table;
-use crate::{Autonomy, Error, Ledger, Part, PartPick, PickId, Result, TaskId};
+use crate::{
+    Autonomy, Error, Ledger, NewTask, Orders, Part, PartPick, PickId, Result, TaskId, TaskStatus,
+};
 
 /// Pick `p`, of work `w`, covers Task `t`: by name, or by the promise that the work starts what it
 /// plans. The promise holds once its crew is back and reported that it is done, and either of them
@@ -43,9 +45,135 @@ pub fn waiting_parts(conn: &Connection) -> Result<Vec<Part>> {
             work: TaskId(r.get(1)?),
             title: r.get(2)?,
             promised: r.get(3)?,
+            again: Vec::new(),
+            barred: None,
         })
     })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut parts: Vec<Part> = rows.collect::<rusqlite::Result<_>>()?;
+    if has_table(conn, "replaced_offers")? {
+        for part in &mut parts {
+            let (again, barred) = again_with(conn, part.task, part.work)?;
+            (part.again, part.barred) = (again, barred);
+        }
+    }
+    Ok(parts)
+}
+
+/// What a pick of `part` of `work` starts again (Dispatch.tla `Grown`), oldest first; and what bars
+/// it, if something does.
+fn again_with(
+    conn: &Connection,
+    part: TaskId,
+    work: TaskId,
+) -> Result<(Vec<TaskId>, Option<TaskId>)> {
+    // what a Task waits for that is over, or about to be, and not done
+    let mut undone = conn.prepare_cached(
+        "SELECT d.after, a.status = 'active' FROM task_waits d JOIN tasks a ON a.id = d.after
+         WHERE d.task_id = ?1 AND (a.status IN ('failed', 'blocked', 'partial')
+           OR (a.status = 'active' AND a.id IN (SELECT task_id FROM stops)))",
+    )?;
+    // what was held because of a Task
+    let mut held = conn.prepare_cached(
+        "SELECT d.task_id FROM task_waits d JOIN tasks t ON t.id = d.task_id
+         WHERE d.after = ?1 AND t.status = 'blocked' AND t.id NOT IN (SELECT of FROM tries)
+           AND (SELECT decision FROM dispatches WHERE task_id = t.id ORDER BY id DESC LIMIT 1) = 'held'",
+    )?;
+    // a part of this work, and nothing between was stopped or has a new try
+    let mut ours = conn.prepare_cached(
+        "WITH RECURSIVE above (id) AS (
+           SELECT parent FROM tasks WHERE id = ?1
+           UNION ALL SELECT t.parent FROM tasks t JOIN above a ON t.id = a.id WHERE t.id <> ?2)
+         SELECT EXISTS (SELECT 1 FROM above WHERE id = ?2) AND NOT EXISTS (
+           SELECT 1 FROM above WHERE id IN (SELECT task_id FROM stops UNION SELECT of FROM tries))",
+    )?;
+    let (mut again, mut left) = (Vec::new(), vec![part]);
+    while let Some(task) = left.pop() {
+        let deps = undone
+            .query_map([task.0], |r| Ok((TaskId(r.get(0)?), r.get::<_, bool>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut found = Vec::new();
+        for (dep, stopping) in deps {
+            if stopping || !ours.query_row(params![dep.0, work.0], |r| r.get(0))? {
+                return Ok((Vec::new(), Some(dep)));
+            }
+            found.push(dep);
+        }
+        if task != part {
+            let held = held.query_map([task.0], |r| r.get(0).map(TaskId))?;
+            for dep in held.collect::<rusqlite::Result<Vec<_>>>()? {
+                if ours.query_row(params![dep.0, work.0], |r| r.get(0))? {
+                    found.push(dep);
+                }
+            }
+        }
+        for dep in found {
+            if !again.contains(&dep) {
+                again.push(dep);
+                left.push(dep);
+            }
+        }
+    }
+    again.sort_unstable();
+    Ok((again, None))
+}
+
+/// Everything that one pick of `parts` starts, oldest first: those that can start, and what starts
+/// again with them. A card names all of it, and so does the command it stands for.
+pub fn picked_with<'a>(parts: impl IntoIterator<Item = &'a Part>) -> Vec<TaskId> {
+    let can = parts.into_iter().filter(|p| p.barred.is_none());
+    let mut all: Vec<TaskId> = can
+        .flat_map(|p| p.again.iter().copied().chain([p.task]))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// Those of `named` that wait to be started as parts of one work, if they can start as named
+/// (Dispatch.tla `PickedCanStart`). `Err` has the reason in words for the sovereign: when
+/// nobody waits, when one waits for something that is being stopped, and when what has to start
+/// again before one is not among them.
+fn startable(
+    conn: &Connection,
+    named: &[TaskId],
+) -> Result<std::result::Result<Vec<Part>, String>> {
+    let mut parts = waiting_parts(conn)?;
+    parts.retain(|p| named.contains(&p.task));
+    if parts.is_empty() {
+        return Ok(Err("they have started already, or do not wait".into()));
+    }
+    let told = |task: TaskId| -> Result<(String, String)> {
+        let sql =
+            "SELECT title, status, id IN (SELECT task_id FROM stops) FROM tasks WHERE id = ?1";
+        let row = conn.query_row(sql, [task.0], |r| {
+            Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+        })?;
+        Ok(match row {
+            (title, status, true) if status == "active" => (title, "is being stopped".into()),
+            (title, _, true) => (title, "was stopped".into()),
+            (title, status, false) => (title, format!("ended {status}")),
+        })
+    };
+    for part in &parts {
+        let missing = part.again.iter().find(|t| !named.contains(t)).copied();
+        let Some(first) = part.barred.or(missing) else {
+            continue;
+        };
+        let (title, how) = told(first)?;
+        let then = match part.barred {
+            Some(_) => "it can start once that is done".to_owned(),
+            None => {
+                let all = picked_with(&parts);
+                let all: Vec<String> = all.iter().map(ToString::to_string).collect();
+                format!("/start {} starts that again first", all.join(" "))
+            }
+        };
+        return Ok(Err(format!(
+            "“{}” comes after “{title}”, which {how}; {then}",
+            part.title
+        )));
+    }
+    Ok(Ok(parts))
 }
 
 impl Ledger {
@@ -54,30 +182,69 @@ impl Ledger {
         waiting_parts(&self.conn)
     }
 
-    /// The sovereign starts `parts` of `work`, which a card named, with one pick. Those that have
-    /// gone their way since the card was drawn are left alone; the others are returned.
+    /// The parts among `named` that can start now, as they are named; `Err`: why not. For a card
+    /// that offers it, and for whoever picks.
+    pub fn startable(&self, named: &[TaskId]) -> Result<std::result::Result<Vec<Part>, String>> {
+        startable(&self.conn, named)
+    }
+
+    /// The sovereign starts `parts` of `work`, which a card named, with one pick (Dispatch.tla
+    /// `StartParts`). What ended undone and has to come first starts again: a new Task takes its
+    /// place. Those that have gone their way since the card was drawn are left alone; the Tasks
+    /// that go now are returned.
     pub fn start_parts(&self, work: TaskId, parts: &[TaskId]) -> Result<Vec<TaskId>> {
         let tx = self.write()?;
-        let waiting = waiting_parts(&tx)?;
-        let mut picked = Vec::new();
-        for part in parts {
-            if !waiting.iter().any(|w| w.task == *part && w.work == work) || picked.contains(part) {
-                continue;
-            }
-            tx.execute(
-                "INSERT INTO part_picks (work, part, after_stop)
-                 SELECT ?1, ?2, id FROM last_all_stop",
-                params![work.0, part.0],
-            )?;
-            picked.push(*part);
-        }
-        if picked.is_empty() {
+        let mut waiting = startable(&tx, parts)?.map_err(Error::Invalid)?;
+        waiting.retain(|p| p.work == work);
+        if waiting.is_empty() {
             return Err(Error::Invalid(format!(
                 "no part of {work} named here waits to be started"
             )));
         }
+        let mut picked = Vec::new();
+        for task in picked_with(&waiting) {
+            let again = !waiting.iter().any(|p| p.task == task);
+            let goes = match again {
+                true => self.anew(&tx, task)?,
+                false => task,
+            };
+            tx.execute(
+                "INSERT INTO part_picks (work, part, after_stop)
+                 SELECT ?1, ?2, id FROM last_all_stop",
+                params![work.0, goes.0],
+            )?;
+            if again {
+                tx.execute(
+                    "INSERT INTO tries (task_id, of) VALUES (?1, ?2)",
+                    params![goes.0, task.0],
+                )?;
+            }
+            picked.push(goes);
+        }
         tx.commit()?;
         Ok(picked)
+    }
+
+    /// The part `task` once more, to be done anew: the same title, goal, role and place, after the
+    /// same work.
+    fn anew(&self, tx: &Connection, task: TaskId) -> Result<TaskId> {
+        let old = self.task(task)?;
+        let new = NewTask {
+            title: old.title,
+            serves: old.serves,
+            status: TaskStatus::Proposed,
+            parent: old.parent,
+            created_by: None,
+        };
+        let mut stmt =
+            tx.prepare("SELECT after FROM task_deps WHERE task_id = ?1 ORDER BY after")?;
+        let after = stmt.query_map([task.0], |r| r.get(0).map(TaskId))?;
+        let orders = Orders {
+            role: old.role,
+            after: after.collect::<rusqlite::Result<_>>()?,
+            ..Orders::default()
+        };
+        crate::insert_task(tx, &new, &orders)
     }
 
     /// The pick that covers `task` under `level`, if one does.

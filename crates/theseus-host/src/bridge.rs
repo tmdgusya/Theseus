@@ -12,9 +12,7 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use theseus_ledger::{
-    ActOption, KeptRule, Part, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus,
-};
+use theseus_ledger::{ActOption, KeptRule, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
 use theseus_script::ScriptError;
 
 use theseus_canon::Status;
@@ -190,6 +188,15 @@ pub static OFFERED: Wants = Wants {
                 t.id, t.status
             ));
         };
+        for before in &t.after {
+            let before = call.ledger.task(*before).map_err(|e| e.to_string())?;
+            if before.status != TaskStatus::Done {
+                return Err(format!(
+                    "{} comes after {} \"{}\", which is {}, so it cannot start yet; its card offers it once that is done",
+                    t.id, before.id, before.title, before.status
+                ));
+            }
+        }
         if in_front(call, talk).map_err(|e| e.to_string())? == Some(t.id) {
             return Err(format!(
                 "the card of {} is already in front of them, just above the box; tell them to pick “Start it” there",
@@ -209,20 +216,36 @@ pub static SPLIT: Wants = Wants {
         let t = task(call, v)?;
         let waiting = call.ledger.waiting_parts().map_err(|e| e.to_string())?;
         let parts: Vec<_> = waiting.iter().filter(|p| p.work == t.id).collect();
-        if parts.is_empty() {
-            return Err(format!("no part of {} waits to be started", t.id));
+        let all = theseus_ledger::picked_with(parts.iter().copied());
+        if all.is_empty() {
+            return Err(match parts.iter().find_map(|p| p.barred) {
+                Some(bar) => format!(
+                    "what waits of {} comes after {bar}, which has to be over and done first",
+                    t.id
+                ),
+                None => format!("no part of {} waits to be started", t.id),
+            });
         }
-        let ids: Vec<_> = parts.iter().map(|p| p.task.to_string()).collect();
-        let named = |p: &&Part| {
-            let serves = call.ledger.task(p.task).map_or(String::new(), |t| t.serves);
-            if serves == t.serves {
-                return format!("“{}”", p.title);
+        let ids: Vec<_> = all.iter().map(ToString::to_string).collect();
+        let mut titles = Vec::new();
+        for id in &all {
+            let part = call.ledger.task(*id).map_err(|e| e.to_string())?;
+            let mut about = Vec::new();
+            if !parts.iter().any(|p| p.task == *id) {
+                about.push("once more".to_owned());
             }
-            let goal = call.canon.and_then(|c| c.bundle().read(&serves));
-            let goal = goal.and_then(|g| g.title.as_deref()).unwrap_or(&serves);
-            format!("“{}” (for another goal: {goal})", p.title)
-        };
-        let titles: Vec<_> = parts.iter().map(named).collect();
+            if part.serves != t.serves {
+                let goal = call.canon.and_then(|c| c.bundle().read(&part.serves));
+                let goal = goal
+                    .and_then(|g| g.title.as_deref())
+                    .unwrap_or(&part.serves);
+                about.push(format!("for another goal: {goal}"));
+            }
+            titles.push(match about.is_empty() {
+                true => format!("“{}”", part.title),
+                false => format!("“{}” ({})", part.title, about.join(", ")),
+            });
+        }
         Ok(Arg {
             typed: ids.join(" "),
             called: format!("“{}”: {}", t.title, titles.join(", ")),

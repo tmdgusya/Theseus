@@ -543,6 +543,9 @@ impl Tui {
             }
             changed_brief(out, changed, w, s);
         }
+        if self.undone().contains(&task) && self.promises(task) {
+            self.block(out, thread(), chat::PLANS, s.base, w, s);
+        }
         if out.len() == 1 && session.entries.len() == 1 && t.status == TaskStatus::Active {
             let line = "Nothing was done for it yet";
             out.push(Said::new(thread(), span(line, s.dim)));
