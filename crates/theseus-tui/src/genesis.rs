@@ -79,6 +79,7 @@ fn suggestions(g: &Genesis, q: Line) -> &'static [&'static str] {
 /// The lines of the card, in its order.
 pub(crate) const CARD: [Line; 4] = [Line::Why, Line::Rule, Line::Who, Line::Goal];
 
+/// What a line is called on the card that was agreed to, where there is no room for the question.
 pub(crate) fn label(g: &Genesis, line: Line) -> &'static str {
     match line {
         Line::Why => "Why it matters",
@@ -448,6 +449,11 @@ impl Tui {
         self.dirty();
     }
 
+    /// Esc leads back to what was on screen before.
+    pub(crate) fn can_step_back(&self) -> bool {
+        self.goal_choices() != [AGAIN]
+    }
+
     /// The question that waits for an answer, or the card for an agreement, is on screen.
     pub(crate) fn first_goal_open(&self) -> Option<&FirstGoal> {
         let f = self.first_goal.as_ref()?;
@@ -462,7 +468,7 @@ impl Tui {
         let Some(f) = self.first_goal_open() else {
             return Vec::new();
         };
-        let lines = CARD.map(|l| label(&f.g, l)).into_iter();
+        let lines = CARD.map(|l| f.g.question(l)).into_iter();
         match (f.g.stage, f.g.asking()) {
             (Stage::Asking, Some(_)) if f.doubt.is_some() => vec![MEANT, ASKED],
             (Stage::Asking, Some(q)) => {
@@ -490,8 +496,11 @@ impl Tui {
     }
 
     pub(crate) fn first_goal_hint(&self) -> Option<&'static str> {
-        if self.opener.is_some() {
-            return Some("↑ ↓ to choose, or say it another way");
+        if let Some(o) = &self.opener {
+            return Some(match o.offered {
+                true => "Type a message, or ↑ ↓ to choose",
+                false => "↑ ↓ to choose, or say it another way",
+            });
         }
         let f = self.first_goal.as_ref()?;
         match f.g.stage {
@@ -530,6 +539,10 @@ impl Tui {
             self.hush();
             return true;
         }
+        let seen = self.seen_lit();
+        if k.code != Enter {
+            self.lit = None;
+        }
         let now = self.so_far();
         let pick = match (&mut self.opener, &mut self.first_goal) {
             (Some(o), _) => &mut o.pick,
@@ -553,6 +566,7 @@ impl Tui {
             (Up | Left, at) => *pick = Some(at.map_or(up, |i| i.saturating_sub(1))),
             (Enter, None) if choices == [SHOW] => self.choose_goal(SHOW),
             (Enter, None) => self.notice = Some(("pick with ↑ ↓ first".into(), false)),
+            (Enter, Some(_)) if !seen => {}
             (Enter, Some(i)) if self.opener.is_some() => self.choose_opener(choices[i.min(last)]),
             (Enter, Some(i)) => self.choose_goal(choices[i.min(last)]),
             _ => self.step_back(),
@@ -705,7 +719,7 @@ impl Tui {
                 return self.ask(Prompt::Change(line), None);
             }
             (text, None) => {
-                let Some(line) = CARD.into_iter().find(|l| label(&f.g, *l) == text) else {
+                let Some(line) = CARD.into_iter().find(|l| f.g.question(*l) == text) else {
                     return;
                 };
                 // what was typed goes into the box, to be trimmed to what the line shall say
@@ -818,9 +832,11 @@ impl Tui {
             return false;
         };
         if f.holds() {
-            // what is typed stays in the box, ready for the question
+            // sent before the question was on screen, which comes now
             self.release();
-            return true;
+            if asks(text) != Asks::Yes && self.answers_early(text) {
+                return true;
+            }
         }
         if self.names_a_choice(text) {
             return true;
@@ -885,6 +901,26 @@ impl Tui {
         self.aside(Speaker::You, text.into());
         self.hear(Ok(reply));
         self.chat.top = None;
+        true
+    }
+
+    /// `text` was sent before the question it may answer could be read. It waits under the
+    /// question, lit, for one more Enter. `false`: no question is open.
+    fn answers_early(&mut self, text: &str) -> bool {
+        let Some(f) = &mut self.first_goal else {
+            return false;
+        };
+        if f.g.stage != Stage::Asking {
+            return false;
+        }
+        (f.doubt, f.pick) = (Some(text.to_owned()), Some(0));
+        self.lit = Some(Instant::now());
+        self.clear_box();
+        self.chat.top = None;
+        self.notice = Some((
+            format!("The question came after your words · Enter picks “{MEANT}”"),
+            false,
+        ));
         true
     }
 

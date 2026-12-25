@@ -4,7 +4,8 @@
 //! something is answered, and an example that was picked has been picked already.
 //!
 //! With a model connected Theseus answers for real (`spec/GenesisTalk.tla`), and once it has, all
-//! that is typed is talk: it puts a goal on a card itself when that is what is wanted.
+//! that is typed is talk: it puts a goal on a card itself when that is what is wanted. Whoever
+//! types on without a pick is answered too, and can still pick what they said, below the answer.
 
 use std::time::Instant;
 
@@ -32,6 +33,9 @@ pub(crate) struct Opener {
     /// What was typed before them, which may be the goal just as well.
     pub before: Option<String>,
     pub pick: Option<usize>,
+    /// They were answered as talk, because whoever typed them went on without a pick. They are in
+    /// the talk now, and can still be picked below it.
+    pub offered: bool,
 }
 
 impl Opener {
@@ -54,16 +58,29 @@ impl Tui {
     pub(crate) fn first_words(&mut self, text: &str) -> bool {
         let picked = self.example.is_some_and(|i| self.examples()[i] == text);
         let asks = asks(text) == Asks::Yes;
-        if self.first_goal.is_some() || !self.is_blank() || picked || asks {
+        let offered = self.opener.as_ref().is_some_and(|o| o.offered);
+        if self.first_goal.is_some() || !self.is_blank() || picked || offered {
             return false;
         }
-        if self.opener.is_some() && self.names_a_choice(text) {
+        let mentioned = self.attached.mentioned(text);
+        if self.opener.is_some() && !mentioned && !asks && self.names_a_choice(text) {
             return true;
         }
-        if self.opener.is_none() && (self.talks() || self.attached.mentioned(text)) {
+        if self.opener.is_some() && !mentioned && self.blocked().is_none() {
+            self.answer_anyway(text, asks);
+            return true;
+        }
+        if asks {
             return false;
         }
-        let before = self.opener.take().map(|o| o.words);
+        if self.opener.is_none() && (self.talks() || mentioned) {
+            return false;
+        }
+        let earlier = self.opener.take();
+        if let Some(first) = earlier.as_ref().and_then(|o| o.before.clone()) {
+            self.aside(Speaker::You, first);
+        }
+        let before = earlier.map(|o| o.words);
         if self.at_home() && self.motion {
             self.cast_off = Some(Instant::now());
         }
@@ -76,10 +93,43 @@ impl Tui {
         true
     }
 
+    /// Whoever types on instead of picking gets an answer to all they said. What may be a goal
+    /// among it can still be picked, below the answer. `asks`: `text` states none.
+    fn answer_anyway(&mut self, text: &str, asks: bool) {
+        let Some(o) = self.opener.clone() else {
+            return;
+        };
+        let said = [o.before.as_deref(), Some(&o.words), Some(text)];
+        let said: Vec<&str> = said.into_iter().flatten().collect();
+        // refused, the line stays in the box and the words where they were
+        if !self.talk_of(&said.join("\n")) {
+            return;
+        }
+        self.clear_box();
+        let (before, words) = match asks || plain(&o.words) == plain(text) {
+            true => (None, o.words),
+            false => (Some(o.words), text.to_owned()),
+        };
+        self.opener = Some(Opener {
+            before,
+            words,
+            pick: None,
+            offered: true,
+        });
+    }
+
     pub(crate) fn opener_choices(&self) -> Vec<&'static str> {
         let Some(o) = &self.opener else {
             return Vec::new();
         };
+        if o.offered {
+            // a card of the talk takes its place
+            return match self.choices().is_empty() {
+                true if o.before.is_some() => vec![EARLIER, YES],
+                true => vec![YES],
+                false => Vec::new(),
+            };
+        }
         let mut out = vec![YES];
         out.extend(o.before.is_some().then_some(EARLIER));
         out.push(TALK);
@@ -140,6 +190,9 @@ impl Tui {
         let Some(o) = self.opener.take() else {
             return;
         };
+        if o.offered {
+            return;
+        }
         for words in o.before.into_iter().chain([o.words]) {
             if plain(&words) != plain(goal) {
                 self.aside(Speaker::You, words);
@@ -150,10 +203,11 @@ impl Tui {
     /// Esc: the words are in the box again, as they were before they were sent, and those before
     /// them wait again.
     pub(crate) fn unsay(&mut self) {
-        if let Some(o) = self.opener.take() {
+        if let Some(o) = self.opener.take_if(|o| !o.offered) {
             self.console.line = Typed::new(o.words);
             self.opener = o.before.map(Opener::new);
         }
+        self.opener.take_if(|o| o.offered);
     }
 
     /// `/new` before there is a goal: the opening screen again. `false`: there is a goal, or a

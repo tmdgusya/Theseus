@@ -163,6 +163,18 @@ impl Tui {
             return Vec::new();
         }
         let mut out = Vec::new();
+        if let Some(o) = self.opener.as_ref().filter(|o| o.offered) {
+            let ask = "Is one of these your first goal? Or just type on.";
+            let ask = if o.before.is_some() {
+                ask
+            } else {
+                "Is this your first goal? Or just type on."
+            };
+            self.block(&mut out, span("◇", s.base), ask, s.base, w, s);
+            let said = o.before.iter().chain([&o.words]);
+            let rows = said.map(|words| fit(&format!("Start with “{words}”"), w.saturating_sub(4)));
+            return self.with_choices(out, rows.collect(), o.pick, s);
+        }
         if let Some(o) = &self.opener {
             if let Some(before) = &o.before {
                 let text = format!("before it: {before}");
@@ -179,7 +191,8 @@ impl Tui {
             return Vec::new();
         };
         match (f.g.stage, f.g.asking()) {
-            (_, Some(_)) if let Some(words) = &f.doubt => {
+            (_, Some(q)) if let Some(words) = &f.doubt => {
+                self.block(&mut out, span("│", s.dim), f.g.question(q), s.dim, w, s);
                 self.block(&mut out, span("●", s.base), words, s.bold, w, s);
                 let ask = "Is that your answer, or do you ask me something?";
                 self.block(&mut out, span("│", s.dim), ask, s.base, w, s);
@@ -200,7 +213,10 @@ impl Tui {
                 self.block(&mut out, span("│", s.dim), ask, s.base, w, s);
                 let lines = CARD.map(|l| {
                     let says = line(&f.g, l).unwrap_or(UNDECIDED);
-                    fit(&format!("{} · {says}", label(&f.g, l)), w.saturating_sub(4))
+                    fit(
+                        &format!("{} · {says}", f.g.question(l)),
+                        w.saturating_sub(4),
+                    )
                 });
                 let last = choices.into_iter().skip(CARD.len()).map(str::to_owned);
                 let rows = lines.into_iter().chain(last).collect();
@@ -216,7 +232,7 @@ impl Tui {
                 out.extend(lines);
                 match f.on {
                     Some(l) => {
-                        let ask = format!("{}: what about it?", label(&f.g, l));
+                        let ask = format!("“{}” What about it?", f.g.question(l));
                         self.block(&mut out, span("│", s.dim), &ask, s.base, w, s);
                     }
                     None => self.block(&mut out, span("│", s.dim), &f.writes, s.dim, w, s),

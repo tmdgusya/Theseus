@@ -81,6 +81,19 @@ impl Bridge for Recorder {
         if let Some(why) = self.refuses.borrow().clone() {
             return Err(why);
         }
+        // where something was said before, a plain line is talk
+        if let Some(path) = self
+            .first
+            .borrow()
+            .as_ref()
+            .filter(|_| !line.starts_with('/'))
+        {
+            let l = Ledger::open(path).unwrap();
+            if let Some(talk) = l.conversation().unwrap() {
+                l.say(talk, line, None).unwrap();
+                return Ok(String::new());
+            }
+        }
         let line = line.strip_prefix("/genesis ").unwrap_or(line);
         if self.first.borrow().is_some()
             && !line.starts_with('/')
@@ -1841,7 +1854,10 @@ fn talk_at_the_card_decides_nothing_and_only_the_card_on_screen_is_agreed_to() {
         );
     }
     let s = h.screen();
-    assert!(s.contains("What to keep to · not decided yet"), "{s}");
+    assert!(
+        s.contains("What must it keep to, or never do? · not decided yet"),
+        "{s}"
+    );
     h.press(KeyCode::Up);
     h.press(KeyCode::Enter); // None, just talking
     assert_eq!(
@@ -1884,7 +1900,10 @@ fn talk_at_the_card_decides_nothing_and_only_the_card_on_screen_is_agreed_to() {
     h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
     assert_eq!(h.first().agreed.unwrap().0, 3);
-    assert!(h.screen().contains("Agreed. I hold the work to this"));
+    let s = h.screen();
+    assert!(s.contains("Agreed. I hold the work to this"), "{s}");
+    // nobody is at it: it can be tried again, and there is no way back to offer
+    assert!(s.contains("Try again") && !s.contains("Esc back"), "{s}");
 }
 
 fn no_goal(h: &Harness) -> bool {
@@ -1894,7 +1913,7 @@ fn no_goal(h: &Harness) -> bool {
 /// No list of words tells a greeting from a goal in every language: a pick does.
 #[test]
 fn a_first_message_is_a_goal_only_once_it_is_picked() {
-    for line in ["hi", "안녕하세요", "도와줘", "Build a till"] {
+    for line in ["도와줘", "그냥 둘러보는 중", "Build a till"] {
         let mut h = unconnected(80, 24);
         h.say(line);
         let s = h.screen();
@@ -1927,46 +1946,152 @@ fn a_first_message_is_a_goal_only_once_it_is_picked() {
         let s = h.screen();
         assert!(s.contains("예약 앱 만들기"), "{line}\n{s}");
     }
-    assert_eq!(h.sent(), asked.map(|l| Sent::Submit(l.into())));
+    let mut sent = asked.map(|l| Sent::Submit(l.into()));
+    // the first of them went out with the words before it
+    sent[0] = Sent::Talk(format!("예약 앱 만들기\n{}", asked[0]));
+    assert_eq!(h.sent(), sent);
+}
+
+/// A greeting, and a question that has its asking word in the middle, state no goal.
+#[test]
+fn how_a_newcomer_begins_is_answered_and_not_asked_about() {
+    for line in ["안녕", "ㅎㅇ", "안녕 너 뭐 할 수 있어", "이거 어떻게 써"] {
+        let mut h = blank(80, 24);
+        h.say(line);
+        assert_eq!(h.sent(), [Sent::Submit(line.into())]);
+        assert!(!h.screen().contains("Is this your first goal?"), "{line}");
+    }
+    let mut h = blank(80, 24);
+    h.say("뭐 하나 만들어줘");
+    assert!(h.screen().contains("Is this your first goal?"));
+}
+
+/// Whoever types on without a pick was asked the same for every message, and never answered.
+#[test]
+fn whoever_types_on_is_answered_and_can_still_pick_what_they_said() {
+    let begun = |picks: usize, goal: &str| {
+        let mut h = blank(80, 24);
+        h.say("예약 앱 만들기");
+        h.say("손님이 많은 미용실이야");
+        let said = "예약 앱 만들기\n손님이 많은 미용실이야";
+        assert_eq!(h.sent(), [Sent::Talk(said.into())]);
+        let s = h.screen();
+        let last = row_of(&s, "Start with “손님이 많은 미용실이야”");
+        assert!(row_of(&s, "Start with “예약 앱 만들기”") < last, "{s}");
+        assert!(row_of(&s, "●  예약 앱 만들기") < last, "{s}");
+        // and from then on every line is talk, a yes too
+        for line in ["네", "음 글쎄"] {
+            h.say(line);
+            assert_eq!(h.sent().last(), Some(&Sent::Submit(line.into())));
+        }
+        let s = h.screen();
+        assert!(s.contains("Type a message") && no_goal(&h), "{s}");
+        h.press(KeyCode::Enter); // on nothing
+        assert!(no_goal(&h));
+        for _ in 0..picks {
+            h.press(KeyCode::Down);
+        }
+        h.press(KeyCode::Enter);
+        assert_eq!(h.first().goal, goal);
+        h
+    };
+    begun(1, "예약 앱 만들기");
+    let mut h = begun(2, "손님이 많은 미용실이야");
+    assert_eq!(h.screen().matches("●  손님이 많은 미용실이야").count(), 1);
+    // Esc leaves the offer, and what was said stays said
+    let mut h = blank(80, 24);
+    h.say("예약 앱 만들기");
+    h.say("이게 뭐야");
+    assert_eq!(h.screen().matches("Start with “").count(), 1);
+    h.press(KeyCode::Esc);
+    let s = h.screen();
+    assert!(
+        !s.contains("Start with “") && s.contains("예약 앱 만들기"),
+        "{s}"
+    );
+}
+
+/// Between one question and the next there is a moment without one. What is sent in it was kept in
+/// the box without a word, and what was typed next stuck to it.
+#[test]
+fn an_answer_sent_before_the_question_shows_waits_under_it() {
+    let moving = || {
+        let mut h = blank(110, 60);
+        let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
+        opts.motion = true;
+        opts.splash = false;
+        h.tui = Tui::new(opts).unwrap();
+        h.goal("Build a till");
+        let s = h.screen();
+        assert!(!s.contains("Who is it for?"), "not yet:\n{s}");
+        h
+    };
+    let mut h = moving();
+    h.say("우리 단골");
+    let s = h.screen();
+    assert!(
+        s.contains("Who is it for?") && s.contains("●  우리 단골"),
+        "{s}"
+    );
+    assert!(s.contains("Enter picks “It is my answer”"), "{s}");
+    h.press(KeyCode::Enter); // the second of two that end a line
+    assert_eq!(h.first().asking(), Some(Line::Who));
+    h.glance();
+    h.press(KeyCode::Enter);
+    assert_eq!(h.first().who.text(), Some("우리 단골"));
+    // the same before the next question; what is typed after it stays its own
+    h.screen();
+    h.say("돈이 돼");
+    let s = h.screen();
+    assert!(s.contains("What gets better when it is done?"), "{s}");
+    h.say("손님이 다시 온다");
+    assert_eq!(h.first().why.text(), Some("손님이 다시 온다"));
+    assert!(h.screen().contains("●  돈이 돼"));
+    // a question back is a question, also there
+    let mut h = moving();
+    h.say("이거 왜 물어보는거야");
+    assert_eq!(
+        h.sent().last(),
+        Some(&Sent::Talk("이거 왜 물어보는거야".into()))
+    );
+    assert_eq!(h.first().asking(), Some(Line::Who));
 }
 
 /// Nothing that was typed on the way to a goal is lost.
 #[test]
 fn what_was_said_before_the_goal_stays() {
     let mut h = unconnected(80, 40);
-    h.say("hello there");
+    h.say("a few ideas");
     h.say("a little shop");
     h.press(KeyCode::Esc);
     let s = h.screen();
     assert!(s.contains("┃ › a little shop"), "{s}");
-    assert!(s.contains("●  hello there"), "it waits again: {s}");
+    assert!(s.contains("●  a few ideas"), "it waits again: {s}");
     h.press(KeyCode::Enter);
     h.press(KeyCode::Down);
     h.press(KeyCode::Enter);
     let s = h.screen();
     assert_eq!(h.first().goal, "a little shop");
     assert!(
-        row_of(&s, "hello there") < row_of(&s, "a little shop"),
+        row_of(&s, "a few ideas") < row_of(&s, "a little shop"),
         "{s}"
     );
     // a goal stated by the command leaves what waited in the talk as well
     let mut h = unconnected(80, 40);
-    h.say("hello there");
+    h.say("a few ideas");
     h.say("/genesis Build a till");
     assert_eq!(h.first().goal, "Build a till");
-    assert!(h.screen().contains("●  hello there"));
+    assert!(h.screen().contains("●  a few ideas"));
 }
 
 /// With a model, whatever is no goal is talk, which the engine answers and keeps.
 #[test]
 fn a_project_without_a_goal_is_talked_about_once_a_model_is_connected() {
     let mut h = blank(80, 24);
-    h.say("안녕하세요");
-    h.say("이 코드 좀 설명해줘");
+    let said = "이 코드 좀 설명해줘";
+    h.say(said);
     h.press(KeyCode::Up); // No, just talking
     h.press(KeyCode::Enter);
-    // nothing said on the way there is lost
-    let said = "안녕하세요\n이 코드 좀 설명해줘";
     assert_eq!(h.sent(), [Sent::Talk(said.into())]);
     let s = h.screen();
     assert!(no_goal(&h) && s.contains("이 코드 좀 설명해줘"), "{s}");
@@ -2040,6 +2165,8 @@ fn a_word_after_the_first_goal_does_not_lose_it() {
     let s = h.screen();
     assert!(s.contains("Pick “Yes, start with this”"), "{s}");
     assert!(s.contains("●  예약 앱 만들기"), "{s}");
+    let mut h = unconnected(80, 24);
+    h.say("예약 앱 만들기");
     h.say("음");
     let s = h.screen();
     assert!(s.contains("before it: 예약 앱 만들기"), "{s}");
@@ -2129,8 +2256,11 @@ fn a_change_typed_on_the_card_is_trimmed_before_it_goes_in() {
     }
     // the lines of the card can be picked, and say what they say now
     let s = h.screen();
-    assert!(s.contains("›  Who it is for · small salons"), "{s}");
-    assert!(s.contains("Why it matters · It saves time"), "{s}");
+    assert!(s.contains("›  Who is it for? · small salons"), "{s}");
+    assert!(
+        s.contains("What gets better when it is done? · It saves time"),
+        "{s}"
+    );
     h.press(KeyCode::Enter);
     // the words are trimmed before they go in
     let s = h.screen();
@@ -2283,7 +2413,10 @@ fn a_line_of_the_card_holds_for_this_goal_or_for_everything() {
     }
     h.press(KeyCode::Enter);
     let s = h.screen();
-    assert!(s.contains("What to keep to: what about it?"), "{s}");
+    assert!(
+        s.contains("“What must it keep to, or never do?” What about it?"),
+        "{s}"
+    );
     // Esc leaves it, with the cursor where it was
     h.press(KeyCode::Esc);
     assert!(h.screen().contains("›  할인 준다는 말은 하지마"));
