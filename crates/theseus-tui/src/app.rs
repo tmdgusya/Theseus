@@ -1105,6 +1105,13 @@ impl Tui {
         self.flow();
     }
 
+    /// How much of the answer that is being given is on screen, if its end is in view.
+    pub(crate) fn says(&self) -> usize {
+        let in_view = self.view == View::Chat && self.chat.top.is_none();
+        let said = self.speaking.as_ref().filter(|_| in_view);
+        said.map_or(0, |s| s.text.len())
+    }
+
     /// Shows as much of what was heard as is due by now.
     pub(crate) fn flow(&mut self) {
         let at_once = !self.motion || matches!(self.looks, Looks::Here(_));

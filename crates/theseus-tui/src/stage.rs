@@ -150,6 +150,7 @@ impl Stage {
             meter.turn.layout = meter.lap();
         })?;
         meter.turn.diff = meter.lap();
+        meter.turn.said = tui.says() as u64;
         meter.turn.sent = self.terminal.backend().waits > 0;
         if !meter.turn.sent {
             // it is what is on screen already

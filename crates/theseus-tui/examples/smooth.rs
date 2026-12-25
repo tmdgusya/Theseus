@@ -21,8 +21,8 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -292,6 +292,22 @@ impl Crews {
     }
 }
 
+/// What the model did.
+#[derive(Default)]
+struct Model {
+    asked: Vec<u64>,
+    /// When it had sent how many bytes of its answer.
+    sent: Vec<(u64, usize)>,
+}
+
+static MODEL: Mutex<Model> = Mutex::new(Model {
+    asked: Vec::new(),
+    sent: Vec::new(),
+});
+
+/// Asks for an answer of which much is there already.
+const AT_LENGTH: &str = "Go on at length";
+
 /// A model that says `ANSWER` over and over, in lumps, as providers send it.
 fn model() -> Result<u16> {
     fn answer(mut to: TcpStream) -> std::io::Result<()> {
@@ -313,16 +329,36 @@ fn model() -> Result<u16> {
                 break;
             }
         }
+        // the talk so far is in it too, and what was said last is at its end
+        let asked = String::from_utf8_lossy(&heard);
+        let at_length = asked[asked.floor_char_boundary(asked.len().saturating_sub(4000))..]
+            .contains(AT_LENGTH);
+        let note = |bytes: usize| {
+            let mut model = MODEL.lock().expect("nobody broke");
+            model.sent.push((now(), bytes));
+        };
+        MODEL.lock().expect("nobody broke").asked.push(now());
         to.write_all(
             b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
         )?;
+        let mut bytes = 0;
+        let mut say = |to: &mut TcpStream, text: &str| {
+            let delta = json!({"id": "x", "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": null}]});
+            write!(to, "data: {delta}\n\n")?;
+            bytes += text.len();
+            note(bytes);
+            to.flush()
+        };
+        if at_length {
+            for _ in 0..200_000 / ANSWER.len() {
+                say(&mut to, &format!("{ANSWER}\n\n"))?;
+            }
+        }
         let text = [ANSWER; 12].join("\n\n");
         let chars: Vec<char> = text.chars().collect();
         // four words or so at a time, now sooner, now later
         for (n, some) in chars.chunks(24).enumerate() {
-            let delta = json!({"id": "x", "choices": [{"index": 0, "delta": {"content": some.iter().collect::<String>()}, "finish_reason": null}]});
-            write!(to, "data: {delta}\n\n")?;
-            to.flush()?;
+            say(&mut to, &some.iter().collect::<String>())?;
             thread::sleep(Duration::from_millis([20, 5, 60, 10, 90, 15][n % 6]));
         }
         let end = json!({"id": "x", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 10}});
@@ -347,8 +383,9 @@ struct Stage {
     to: File,
     pty: Arc<OwnedFd>,
     bytes: Arc<AtomicU64>,
-    /// When each key was pressed.
+    /// When each key was pressed, and the first Enter.
     pressed: Vec<u64>,
+    entered: Option<u64>,
     size: (u16, u16),
 }
 
@@ -559,6 +596,7 @@ impl Stage {
             pty,
             bytes,
             pressed: Vec::new(),
+            entered: None,
             size: o.size,
         };
         Ok((stage, held))
@@ -567,6 +605,9 @@ impl Stage {
     /// Writes one key, or one paste, and notes when.
     fn press(&mut self, key: &str) -> Result<()> {
         self.pressed.push(now());
+        if key == "\r" {
+            self.entered.get_or_insert(now());
+        }
         self.to.write_all(key.as_bytes())?;
         Ok(())
     }
@@ -669,12 +710,26 @@ fn resizing(s: &mut Stage, most: Duration) -> Result<()> {
 }
 
 fn streaming(s: &mut Stage, most: Duration) -> Result<()> {
-    s.press("Go on")?;
+    streams(s, "Go on", most)
+}
+
+fn long_answer(s: &mut Stage, most: Duration) -> Result<()> {
+    streams(s, AT_LENGTH, most)
+}
+
+fn streams(s: &mut Stage, words: &str, most: Duration) -> Result<()> {
+    s.press(words)?;
     s.pressed.truncate(s.pressed.len() - 1);
-    for _ in 0..5 {
+    for _ in words.chars() {
         s.pressed.push(now());
     }
     s.press("\r")?;
+    // the first words come when the model has them, which is told of by itself
+    let asked = Instant::now();
+    let silent = || MODEL.lock().map_or(true, |m| m.sent.is_empty());
+    while silent() && asked.elapsed() < Duration::from_secs(20) {
+        thread::sleep(Duration::from_millis(5));
+    }
     thread::sleep(most / 3);
     s.hold(&WORDS, 12, most / 3)?;
     s.press("\x15")?;
@@ -722,6 +777,7 @@ fn plays() -> Vec<(&'static str, Play)> {
         ("crews-typing", play(3000, 8000, 4, typing)),
         ("streaming", play(300, 400, 0, streaming)),
         ("streaming-crews", play(3000, 8000, 4, streaming)),
+        ("streaming-long", play(300, 400, 0, long_answer)),
         ("asking", play(300, 400, 0, asking)),
         ("asking-crews", play(3000, 8000, 4, asking)),
         ("resizing", play(3000, 400, 0, resizing)),
@@ -753,6 +809,49 @@ fn spread(mut all: Vec<u64>) -> String {
     )
 }
 
+/// How the answer came to the screen: how evenly, and how long after the model had sent it.
+/// `frames` are when each frame that changed something was shown, and how much of it was there.
+fn told(frames: &[(u64, u64)], enter: Option<u64>) {
+    let Model { asked, sent } = std::mem::take(&mut *MODEL.lock().expect("nobody broke"));
+    let Some((first, _)) = sent.first() else {
+        return;
+    };
+    let (mut apart, mut letters, mut behind) = (Vec::new(), Vec::new(), Vec::new());
+    let mut last: Option<(u64, u64)> = None;
+    for (at, said) in frames {
+        match last {
+            Some((_, before)) if *said == before => continue,
+            Some((then, before)) if *said > before && before > 0 => {
+                apart.push(at - then);
+                letters.push((said - before) * 1_000_000);
+            }
+            _ => {}
+        }
+        last = (*said > 0).then_some((*at, *said));
+    }
+    for (sent, bytes) in &sent {
+        let mut after = frames.iter().filter(|(at, _)| at >= sent);
+        // while somebody reads further up nothing of it is in view
+        let seen = after.find(|(_, said)| *said == 0 || *said >= *bytes as u64);
+        if let Some((at, 1..)) = seen {
+            behind.push(at - sent);
+        }
+    }
+    println!("  {:<14} {}", "words apart", spread(apart));
+    println!("  {:<14} {}   (bytes)", "words a step", spread(letters));
+    println!("  {:<14} {}", "words behind", spread(behind));
+    let ms = |from: Option<u64>, to: Option<u64>| {
+        let took = from.zip(to).map(|(from, to)| to.saturating_sub(from));
+        took.map_or("?".into(), |t| format!("{} ms", t / 1_000_000))
+    };
+    let words = frames.iter().find(|(_, said)| *said > 0).map(|(at, _)| *at);
+    println!(
+        "  the model was asked {} after Enter; its first words were on screen {} after it sent them",
+        ms(enter, asked.first().copied()),
+        ms(Some(*first), words)
+    );
+}
+
 fn play(o: &Options, name: &str, play: &Play, port: u16) -> Result<()> {
     let (mut s, held) = Stage::open(o, name, play, port)?;
     // on a busy disk it takes a while to open
@@ -762,6 +861,7 @@ fn play(o: &Options, name: &str, play: &Play, port: u16) -> Result<()> {
     }
     let crews = Crews::work(&s.db, held);
     thread::sleep(Duration::from_millis(2000));
+    *MODEL.lock().expect("nobody broke") = Model::default();
     let (from, cpu, bytes, begun) = (now(), s.cpu()?, s.bytes.load(Relaxed), Instant::now());
     let done = (play.act)(&mut s, o.secs);
     thread::sleep(Duration::from_millis(300));
@@ -778,9 +878,9 @@ fn play(o: &Options, name: &str, play: &Play, port: u16) -> Result<()> {
     let _ = s.child.wait();
     done?;
 
-    let told = fs::read_to_string(frames(&s.room))?;
+    let lines_of = fs::read_to_string(frames(&s.room))?;
     fs::remove_file(frames(&s.room))?;
-    let mut lines = told.lines();
+    let mut lines = lines_of.lines();
     let names: Vec<&str> = lines.next().unwrap_or_default().split(' ').collect();
     let turns: Vec<Vec<u64>> = lines
         .map(|l| l.split(' ').filter_map(|n| n.parse().ok()).collect())
@@ -860,6 +960,11 @@ fn play(o: &Options, name: &str, play: &Play, port: u16) -> Result<()> {
         println!("    {name:<12} {}", of(name));
     }
     println!("  {:<14} {}", "frames apart", spread(apart));
+    if names.contains(&"said") {
+        let said = col("said");
+        let frames: Vec<_> = frames.iter().map(|t| (t[shown], t[said])).collect();
+        told(&frames, s.entered);
+    }
     println!(
         "  {:<14} {}   (KB)",
         "frame size",
