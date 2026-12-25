@@ -31,7 +31,7 @@ Somebody has a box of their grandmother's recipe cards. They open `theseus` in t
   <img src="docs/images/card-dark.png" alt="The card, This is what I understood: why it matters, what wins, who it is for, and the first goal. The choice Looks right, start is selected.">
 </picture>
 
-**Watch it work, and stop it when you like.** You can go on talking meanwhile. "Stop it" stops the work, and what was done stays.
+**Watch it work, and stop it when you like.** Open any piece of work and talk to the crew while it works. It hears you after the step it is on, and you see when it did. "Stop it" stops the work, and what was done stays.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/work-light.png">

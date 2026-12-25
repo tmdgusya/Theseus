@@ -204,12 +204,16 @@ Settle(t) ==
     /\ draft' = [draft EXCEPT ![t] = NoDraft]
     /\ UNCHANGED <<words, part, tries, runs, asked, thinks, aboard, crashes>>
 
-\* The sovereign has ended work tried again
+\* The sovereign has ended work tried again: what they started, or a part of work under way that
+\* another part waits for (Dispatch.tla StartParts). The new try is part of the same work
 Again(t, u) ==
-    /\ state[t] = "ended" /\ part[t] = None /\ Unused(u) /\ \A v \in Tasks : tries[v] # t
+    /\ state[t] = "ended"
+    /\ part[t] # None => state[part[t]] = "started"
+    /\ Unused(u) /\ \A v \in Tasks : tries[v] # t
     /\ state' = [state EXCEPT ![u] = "started"]
     /\ tries' = [tries EXCEPT ![u] = t]
-    /\ UNCHANGED <<words, part, runs, asked, passed, draft, thinks, aboard, crashes>>
+    /\ part' = [part EXCEPT ![u] = part[t]]
+    /\ UNCHANGED <<words, runs, asked, passed, draft, thinks, aboard, crashes>>
 
 \* Only the ledger is left. A run that was open is taken up again, and asks its model anew
 Crash ==
