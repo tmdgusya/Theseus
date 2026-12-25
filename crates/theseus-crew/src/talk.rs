@@ -22,10 +22,10 @@ use theseus_host::ledger::{
 use theseus_loop::Exit;
 use theseus_pictures::LATER;
 
-use crate::dispatch::plan_for;
+use crate::dispatch::{finished, plan_for};
 use crate::model::{canonical_spec, resolve};
 use crate::pictures::{OLD, PAST, SPENT, Shown, aged, blind_words};
-use crate::role::{Crew, VOICE};
+use crate::role::{Crew, Role, VOICE};
 use crate::sail::{
     Order, Plan, attempt, attempts, chart, connected, open_world, report_of, retry_due, role_chain,
     said_before_the_end, sail_planned, unreported, usable, vision,
@@ -60,6 +60,10 @@ journaled. You may call only the host functions declared below.
   each. `added`: what you decided, or what you promise them in your answer; also what their words \
   point at, when they do not say it (\"those days\"). Leave out what you only suppose they would \
   like. The card shows both, apart. Write the title and `added` in their language.
+- Work too large for one crew goes to a role that plans it: one that may offer more work and cannot \
+  change files. Unless they want to be asked before each task, its card says that it also starts \
+  what it plans, as far as that serves the same goal. Other parts that a crew plans wait on one \
+  card that names them all.
 - `role` is who does it. Pick it by what the work needs, not by a word in the title:
 {roles}
 - `bridge.offer(what)` offers what the bridge itself can do; `Action` lists all of it. When they ask \
@@ -410,6 +414,53 @@ pub fn start_offer(
     sailable(setup, world, task, model)?
         .decide_offer(task, true)
         .map_err(fail)
+}
+
+/// The same from a card that said that the work also starts what it plans (Parts.tla `Start`).
+pub fn start_with_plans(
+    setup: &Setup,
+    world: &Path,
+    task: TaskId,
+    model: Option<&str>,
+) -> Result<MessageId, Failure> {
+    sailable(setup, world, task, model)?
+        .start_with_plans(task)
+        .map_err(fail)
+}
+
+/// The sovereign starts, with one pick, the parts of started work that a card named (Parts.tla
+/// `StartParts`). It is recorded only when their roles have models that can be called; a
+/// dispatcher then sends the crews. Returns those that still waited.
+pub fn start_parts(setup: &Setup, world: &Path, parts: &[TaskId]) -> Result<Vec<TaskId>, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let waiting = ledger.waiting_parts().map_err(fail)?;
+    let mut named: Vec<_> = waiting.iter().filter(|p| parts.contains(&p.task)).collect();
+    named.sort_by_key(|p| p.work);
+    let Some(first) = named.first() else {
+        return Err(Failure("they have started already, or do not wait".into()));
+    };
+    let world = canonical(world)?;
+    let crew = Crew::load(Some(open_world(&world)?.bundle()));
+    for part in &named {
+        let task = ledger.task(part.task).map_err(fail)?;
+        let (role, _) = crew.assign(&task);
+        connected(setup, &world, &role, None)
+            .map_err(|e| Failure(format!("“{}” cannot start: {e}", task.title)))?;
+    }
+    if named.iter().any(|p| p.work != first.work) {
+        return Err(Failure(
+            "they are parts of different work; start those of one at a time".into(),
+        ));
+    }
+    ledger.start_parts(first.work, parts).map_err(fail)
+}
+
+/// Whether the crew that `task`, an offer, is for only plans ([`Role::plans`]).
+pub fn plans(setup: &Setup, world: &Path, task: TaskId) -> Result<bool, Failure> {
+    let ledger = Ledger::open(&setup.db).map_err(fail)?;
+    let role = ledger.task(task).map_err(fail)?.role;
+    let crew = Crew::load(Some(open_world(&canonical(world)?)?.bundle()));
+    Ok(role.is_some_and(|r| crew.role(&r).is_ok_and(Role::plans)))
 }
 
 /// Theseus starts an offered Task under the sovereign's standing `order` (Conversation.tla
@@ -848,20 +899,33 @@ fn ship(setup: &Setup, ledger: &Ledger, message: &Talk) -> Result<Vec<String>, F
             "is being stopped, as the sovereign asked"
         } else if ledger::held(&setup.db, &t.id).is_some() {
             "is being worked on"
+        } else if (ledger.children(t.id).map_err(fail)?.iter()).any(|c| !finished(c.status)) {
+            "did its own work, and waits for its parts"
         } else {
             "has started, but nobody works on it now"
         };
         out.push(format!("{} \"{}\" {how}", t.id, t.title));
     }
+    let parts = ledger.waiting_parts().map_err(fail)?;
     for t in work(TaskStatus::Proposed)? {
         let offered = match t.parent {
             Some(p) => ledger.is_conversation(p).map_err(fail)?,
             None => false,
         };
-        let how = if offered {
-            "was offered in a conversation and waits for the sovereign to start it"
-        } else {
-            "is ready; it goes when crews are sent"
+        let part = parts.iter().find(|p| p.task == t.id);
+        let how = match part {
+            _ if offered => {
+                "was offered in a conversation and waits for the sovereign to start it".to_owned()
+            }
+            Some(p) if p.promised => format!(
+                "is a part of {}, which starts what it plans, unless the mode is ask",
+                p.work
+            ),
+            Some(p) => format!(
+                "is a part of {} and waits for the sovereign, on the card of that work's parts just above their box",
+                p.work
+            ),
+            None => "is ready; it goes when crews are sent".into(),
         };
         out.push(format!("{} \"{}\" {how}", t.id, t.title));
     }

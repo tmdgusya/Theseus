@@ -238,9 +238,9 @@ impl Tui {
     /// What can be done with `task`, which is under way as far as the ledger knows.
     pub(crate) fn under_way(&self, task: TaskId) -> Vec<Choice> {
         match self.stands(task) {
-            Standing::Works | Standing::Asks => vec![Choice::Stop(task)],
+            Standing::Works | Standing::Asks | Standing::Parts => vec![Choice::Stop(task)],
             Standing::Left => vec![Choice::Continue(task), Choice::Stop(task)],
-            Standing::Stopping | Standing::Parts | Standing::Starting => Vec::new(),
+            Standing::Stopping | Standing::Starting => Vec::new(),
         }
     }
 
@@ -301,8 +301,10 @@ impl Tui {
                     Standing::Stopping => ("it is stopping already".into(), false),
                     Standing::Starting => ("it is only setting out: try again".into(), false),
                     Standing::Parts => (
-                        "its own part is done; its other parts stop on rows of their own".into(),
-                        false,
+                        format!(
+                            "Enter stops “{title}” and its parts · any other key lets it go on"
+                        ),
+                        true,
                     ),
                     Standing::Works | Standing::Asks | Standing::Left => (
                         format!("Enter stops “{title}” · any other key lets it go on"),

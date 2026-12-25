@@ -25,6 +25,7 @@
 
 pub mod briefing;
 mod dispatch;
+mod errand;
 mod fleet;
 mod model;
 mod pictures;
@@ -45,6 +46,7 @@ use theseus_host::ledger::{
 use theseus_loop::{Exit, LoopEvent};
 
 pub use dispatch::{DispatchOptions, Level, Tally, dispatch, fixed};
+pub use errand::{Errand, Sender};
 pub use fleet::{Fleet, NoSeat, Seat};
 pub use model::{Resolved, canonical_spec, catalog_path, remedy, resolve};
 pub use pictures::without_bytes;

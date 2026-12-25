@@ -106,6 +106,14 @@ impl Role {
         }
     }
 
+    /// It plans work and does none itself: it may offer Tasks, and cannot change a file or run a
+    /// command. The card of its work says that it starts what it plans.
+    pub fn plans(&self) -> bool {
+        let grant = self.grant.functions();
+        let does = ["fs.write", "fs.edit", "sh"];
+        grant.contains(&"thread.propose") && !does.iter().any(|f| grant.contains(f))
+    }
+
     /// The `role-spec` plank: a hash of everything that shapes the role's runs.
     pub fn digest(&self) -> String {
         let text = serde_json::to_string(self).expect("a role serializes");

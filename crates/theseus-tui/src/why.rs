@@ -459,6 +459,9 @@ impl Why<'_> {
             if let Some(said) = talk::by_order(conn, t.id) {
                 self.push(depth, Mark::Field, "order", said);
             }
+            if let Some(said) = talk::by_pick(conn, t.id) {
+                self.push(depth, Mark::Field, "started", said);
+            }
         }
         self.thread(&t.serves, Some("serves"), depth);
     }

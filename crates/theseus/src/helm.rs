@@ -16,6 +16,7 @@
 mod crews;
 mod fonts;
 mod improve;
+mod parts;
 mod pictures;
 mod port;
 mod writing;
@@ -33,14 +34,15 @@ use serde_json::Value;
 use theseus_ai::StreamEvent;
 use theseus_crew::talk::{self, Talker};
 use theseus_crew::{
-    CancellationToken, Crew, CrewEvent, DispatchOptions, Observer, Order, Seat, Setup, Signal,
+    CancellationToken, Crew, CrewEvent, DispatchOptions, Errand, Observer, Order, Seat, Sender,
+    Setup, Signal,
 };
 use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    EntryId, ExecutionId, Ledger, Mode, ModeChangeId, OfferId, Origin, PetitionId, ProposalId, Ref,
-    TaskId, Verdict, answered_elsewhere,
+    EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, TaskId,
+    Verdict, answered_elsewhere,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
@@ -255,6 +257,8 @@ enum Said<'a> {
     Review(ProposalId, &'a str, &'a str),
     /// `/start` and `/later` (`false`).
     Decide(TaskId, bool),
+    /// `/start` with the parts of started work that a card named.
+    Parts(Vec<TaskId>),
     Stop,
     New,
     /// `/back`: to the conversation it names, or the one before.
@@ -321,6 +325,12 @@ impl Said<'_> {
                 Ok(task) => Said::Decide(task, *verb == "start"),
                 Err(_) => Said::Unknown(line),
             },
+            ["start", first, second, rest @ ..] => {
+                let parts = [first, second].into_iter().chain(rest).map(|s| id(s));
+                parts
+                    .collect::<Result<_, _>>()
+                    .map_or(Said::Unknown(line), Said::Parts)
+            }
             ["back"] => Said::Back(None),
             ["back", talk] => match id(talk) {
                 Ok(talk) => Said::Back(Some(talk)),
@@ -377,24 +387,12 @@ enum Voyage {
     FirstGoal,
 }
 
-/// Who sends the dispatcher out. The last of these outweighs the others.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Sender {
-    /// Yolo, by itself: nothing starts once it is left.
-    Order(ModeChangeId),
-    /// The sovereign, with `/dispatch` or by answering what a Task waited for; also in an earlier
-    /// process that did not get to its end.
-    Word,
-}
-
 /// The dispatcher of this process. One at a time: it owns the Tasks it dispatched, and two
 /// dispatchers would sail one Task twice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flight {
     Ashore,
-    Out,
-    /// Out, and asked for again meanwhile: it goes again as soon as its crews are back.
-    Again(Sender),
+    /// Whoever asks for crews meanwhile asks this one.
+    Out(Errand),
 }
 
 /// One thread at work, counted while it lives.
@@ -657,14 +655,12 @@ impl Context {
             }
             Voyage::Dispatch(sender) => {
                 let mut flight = lock(&self.flight);
-                if *flight != Flight::Ashore {
-                    *flight = Flight::Again(match *flight {
-                        Flight::Again(asked) => asked.max(*sender),
-                        _ => *sender,
-                    });
-                    return "Crews are out already. I look again when they are back.".into();
+                if let Flight::Out(errand) = &*flight {
+                    errand.ask(*sender);
+                    return "Crews are out already. What is ready goes as soon as one is free."
+                        .into();
                 }
-                *flight = Flight::Out;
+                *flight = Flight::Out(Errand::new(*sender));
                 format!(
                     "Sending crews to the work that is ready, at most {} at once.",
                     self.orders.max
@@ -676,20 +672,22 @@ impl Context {
         let aboard = Aboard::new(&self.aboard);
         thread::spawn(move || {
             let _aboard = aboard;
-            let Voyage::Dispatch(mut sender) = voyage else {
+            let Voyage::Dispatch(_) = voyage else {
                 ctx.tell(voyage.sail(&ctx));
                 drop(seat);
-                return ctx.yolo(true);
+                return ctx.crew_is_back();
             };
             loop {
-                ctx.tell(Voyage::Dispatch(sender).sail(&ctx));
+                ctx.tell(voyage.sail(&ctx));
                 let mut flight = lock(&flight);
-                let Flight::Again(next) = *flight else {
-                    *flight = Flight::Ashore;
-                    break;
-                };
-                sender = next;
-                *flight = Flight::Out;
+                // asked for once more as it came to its end
+                match &*flight {
+                    Flight::Out(errand) if errand.waits() => {}
+                    _ => {
+                        *flight = Flight::Ashore;
+                        break;
+                    }
+                }
             }
             // an offer may have waited for a Task that is done now
             ctx.yolo(false);
@@ -1045,20 +1043,21 @@ impl Voyage {
             }
             Voyage::FirstGoal => ctx.first_goal(),
             Voyage::Dispatch(sender) => {
+                let errand = match &*lock(&ctx.flight) {
+                    Flight::Out(errand) => errand.clone(),
+                    Flight::Ashore => Errand::new(sender),
+                };
                 let mode = ctx.orders.autonomy.clone();
                 let options = DispatchOptions {
                     max: ctx.orders.max,
                     autonomy: Arc::new(move || mode.level()),
-                    standing: match sender {
-                        Sender::Order(order) => Some(order),
-                        _ => None,
-                    },
+                    errand: errand.clone(),
                     world: ctx.world.clone(),
                 };
                 let mut tally =
                     block_on(theseus_crew::dispatch(&ctx.setup, &options))?.map_err(text)?;
                 if !tally.ashore.is_empty() {
-                    ctx.keep_back(self);
+                    ctx.keep_back(Voyage::Dispatch(errand.sender()));
                 }
                 // said when it was found
                 tally.stuck.retain(|(task, why)| ctx.stuck(*task, why));
@@ -1068,7 +1067,7 @@ impl Voyage {
                     && tally.stuck.is_empty()
                     && tally.failures.is_empty();
                 // nobody asked, so there is nothing to say
-                if idle && matches!(sender, Sender::Order(_)) {
+                if idle && errand.sender() != Sender::Word {
                     return Ok(String::new());
                 }
                 words::dispatched(&ctx.ledger()?, &tally)
@@ -1135,7 +1134,10 @@ impl Bridge for Helm {
         match said {
             Said::FirstGoal => Ok(self.ctx.go(Voyage::FirstGoal)),
             Said::Words(words) => self.words(words),
-            Said::Decide(task, start) => self.decide(task, start),
+            // a part has no card of its own to be started from
+            Said::Decide(task, true) if self.ctx.is_part(task) => self.start_parts(&[task]),
+            Said::Decide(task, start) => self.decide(task, start, false),
+            Said::Parts(parts) => self.start_parts(&parts),
             Said::Stop if self.hush() => Ok(String::new()),
             Said::Stop if answered_elsewhere(&self.ctx.setup.db) => {
                 Err("another Theseus window is answering; stop it there".into())
@@ -1269,17 +1271,25 @@ impl Bridge for Helm {
         self.say(words, Some(Ref::Petition(petition)))
     }
 
-    fn decide(&mut self, offer: TaskId, start: bool) -> Reply {
+    fn decide(&mut self, offer: TaskId, start: bool, plans: bool) -> Reply {
         self.heard();
         let ctx = &self.ctx;
         if start {
             let model = ctx.orders.model.as_deref();
-            talk::start_offer(&ctx.setup, &ctx.world, offer, model).map_err(text)?;
+            let started = match plans {
+                true => talk::start_with_plans(&ctx.setup, &ctx.world, offer, model),
+                false => talk::start_offer(&ctx.setup, &ctx.world, offer, model),
+            };
+            started.map_err(text)?;
             self.ctx.go(Voyage::Offer(offer));
         } else {
             ctx.ledger()?.decide_offer(offer, false).map_err(text)?;
         }
         Ok(String::new())
+    }
+
+    fn plans(&self, offer: TaskId) -> bool {
+        talk::plans(&self.ctx.setup, &self.ctx.world, offer).unwrap_or(false)
     }
 
     fn choose(&mut self, offer: OfferId, option: Option<usize>) -> Reply {
@@ -1334,13 +1344,13 @@ impl Bridge for Helm {
         };
         let work = work.map(|task| words::named(&engine.ledger, task));
         drop(engine);
-        // what the dispatcher sent out goes on once the crews at sea are back
-        let busy = matches!(next, Voyage::Dispatch(_)) && *lock(&self.ctx.flight) != Flight::Ashore;
+        // what the dispatcher sent out goes on once it has a seat
+        let full = matches!(next, Voyage::Dispatch(_)) && self.ctx.full();
         self.ctx.go(next);
         let gate = gate.is_some();
         let comes = match work {
             Some(work) if gate && yes != Some(true) => format!("{work} does not start."),
-            Some(work) if busy => format!("{work} goes on when the crews that are out are back."),
+            Some(work) if full => format!("{work} goes on as soon as a crew is free."),
             Some(work) if gate => format!("{work} starts now."),
             Some(work) if yes == Some(false) => format!("{work} goes on without it."),
             Some(work) => format!("{work} goes on."),
@@ -1405,6 +1415,7 @@ impl Bridge for Helm {
         let orders = &self.ctx.orders;
         let said = orders.autonomy.set(&self.ctx.setup.db, mode, how)?;
         self.ctx.yolo_begins();
+        self.ctx.promises_hold(mode);
         Ok(said)
     }
 
@@ -1487,6 +1498,7 @@ impl Bridge for Helm {
 mod tests {
     mod crews;
     mod fonts;
+    mod parts;
     mod pictures;
     mod port;
 
@@ -2035,14 +2047,14 @@ mod tests {
         helm.submit("/dispatch").unwrap();
         news(&mut helm).unwrap();
         quiet(&helm);
-        helm.decide(offer.id, false).unwrap();
+        helm.decide(offer.id, false, false).unwrap();
         assert_eq!(l.task(offer.id).unwrap().status, TaskStatus::Proposed);
         assert!(l.runs_of(offer.id).unwrap().is_empty());
 
         helm.submit(&format!("/start {}", offer.id)).unwrap();
         quiet(&helm);
         assert_eq!(l.task(offer.id).unwrap().status, TaskStatus::Done);
-        assert!(helm.decide(offer.id, true).is_err(), "started once");
+        assert!(helm.decide(offer.id, true, false).is_err(), "started once");
         // the conversation shows it, so the engine does not say it a second time
         assert!(helm.news().iter().all(|n| n == &Ok(String::new())));
 
@@ -2603,7 +2615,7 @@ mod tests {
         helm.submit("yes please").unwrap();
         quiet(&helm);
         assert!(l.act_offers(first).unwrap().is_empty());
-        helm.decide(TaskId(2), false).unwrap();
+        helm.decide(TaskId(2), false, false).unwrap();
 
         // The voice plays on by conversation: a new one begins at its first turn.
         turns(
@@ -2662,7 +2674,7 @@ mod tests {
         let mut helm = helm(d, None, Mode::Auto);
         helm.submit("make a table").unwrap();
         quiet(&helm);
-        helm.decide(TaskId(2), true).unwrap();
+        helm.decide(TaskId(2), true, false).unwrap();
         quiet(&helm);
         let l = ledger(d);
         let talk = l.conversation().unwrap().unwrap();
@@ -3574,7 +3586,7 @@ mod tests {
         let fast =
             "`fast` is anthropic/claude-haiku-4-5, and Anthropic has no key; /models connects one";
         assert_eq!(helm.submit(&format!("/start {offer}")).unwrap_err(), fast);
-        assert_eq!(helm.decide(offer, true).unwrap_err(), fast);
+        assert_eq!(helm.decide(offer, true, false).unwrap_err(), fast);
         assert_eq!(helm.submit("/task Sort the notes").unwrap_err(), why);
         assert_eq!(helm.at_sea(), 0);
         assert_eq!(l.talk(talk).unwrap().len(), before);

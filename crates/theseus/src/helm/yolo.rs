@@ -10,15 +10,15 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
-use theseus_crew::{NoSeat, talk};
+use theseus_crew::{NoSeat, Sender, talk};
 use theseus_host::ledger::ModeChangeId;
 
-use super::{Context, Flight, Sender, Voyage, block_on, text};
+use super::{Context, Flight, Voyage, block_on, text};
 use crate::lock;
 
 /// How long yolo stands before it acts on what was already there. Shift+Tab goes through yolo on
 /// the way round to ask, and passing it sends nobody out.
-const PASSING: Duration = Duration::from_secs(2);
+pub(super) const PASSING: Duration = Duration::from_secs(2);
 
 impl Context {
     /// The sovereign has just switched to yolo, or opened the bridge in it.
@@ -96,8 +96,8 @@ impl Context {
             }
         }
         if crews && !ledger.ready_tasks().map_err(text)?.is_empty() {
-            // a dispatcher that is out already goes on with them as its crews come back
-            let out = *lock(&self.flight) != Flight::Ashore;
+            // a dispatcher that is out already goes on with them
+            let out = matches!(*lock(&self.flight), Flight::Out(_));
             let said = self.go(Voyage::Dispatch(Sender::Order(order)));
             if !out {
                 self.tell(Ok(format!("yolo: {said}")));

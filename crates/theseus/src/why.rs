@@ -472,14 +472,30 @@ impl Why<'_> {
                 Some(order) => self.order(order)?,
                 None => "by the sovereign".into(),
             };
-            let said = format!("{} {by} ({})", start.at, start.message);
+            let plans = match self.ledger.starts_what_it_plans(task.id).map_err(err)? {
+                true => ", from a card that said that it starts what it plans",
+                false => "",
+            };
+            let said = format!("{} {by} ({}){plans}", start.at, start.message);
             self.field(depth, "started", said);
         }
         for d in self.ledger.dispatches(task.id).map_err(err)? {
             let gate = d.gate.map_or_else(String::new, |g| format!(" · gate {g}"));
-            let sent = match d.standing {
-                Some(order) => format!("\nsent {}", self.order(order)?),
-                None => String::new(),
+            let sent = match (d.standing, d.pick) {
+                (Some(order), _) => format!("\nsent {}", self.order(order)?),
+                (None, Some(pick)) => {
+                    let p = self.ledger.part_pick(pick).map_err(err)?;
+                    let how = if p.named {
+                        "a card that named it"
+                    } else {
+                        "its card"
+                    };
+                    format!(
+                        "\nsent under {pick}: you picked it at {} on {how}, for {}",
+                        p.at, p.work
+                    )
+                }
+                (None, None) => String::new(),
             };
             self.field(
                 depth,
