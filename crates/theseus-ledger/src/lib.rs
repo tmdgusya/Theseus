@@ -49,7 +49,7 @@ const MIGRATIONS: [&str; 12] = [
     include_str!("schema_v9.sql"),
     include_str!("schema_v10.sql"),
     include_str!("schema_v11.sql"),
-    include_str!("schema_v12.sql"),
+    include_str!("schema_v13.sql"),
 ];
 
 #[derive(Debug)]
