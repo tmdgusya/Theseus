@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theseus: a World per project</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f4ef,#0a0d13);--fg:light-dark(#14161b,#e8ebf1);--soft:light-dark(#596070,#99a2b3);--rule:light-dark(#d9d5cd,#2a3242);--red:light-dark(#c2211c,#ff5a52)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:40px 16px 72px}
+h1{font-size:34px;line-height:1.15;margin:0 0 12px}h2{font-size:24px;line-height:1.2;margin:52px 0 8px}
+p{max-width:68ch;margin:0 0 12px;color:var(--soft)}
+code,pre{font:14px/1.7 "JetBrains Mono",ui-monospace,monospace}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:32px}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+button{font:inherit;font-size:15px;min-height:44px;padding:0 14px;border:1px solid var(--rule);border-radius:6px;background:none;color:inherit;cursor:pointer}
+button[aria-pressed=true]{background:var(--fg);color:var(--bg)}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+pre{margin:0;padding:16px;border:1px solid var(--rule);border-radius:8px;overflow-x:auto;min-height:15em}
+pre b{color:var(--red)}pre i{font-style:normal;color:var(--soft)}
+#say h3{margin:0 0 6px;font-size:19px}
+svg{width:100%;height:auto;display:block;margin-top:8px}svg text{font:15px "IBM Plex Sans",system-ui,sans-serif;fill:var(--fg)}svg .s{fill:var(--soft);font-size:13px}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;margin-top:8px}th,td{text-align:left;vertical-align:top;padding:10px 16px 10px 0;border-bottom:1px solid var(--rule)}th{font-weight:600}
+@media(max-width:700px){.pair{grid-template-columns:1fr;gap:16px}pre{min-height:0}}
+</style>
+</head>
+<body><main>
+<h1>Each project folder has its own World</h1>
+<p>Work must lead back to the intent behind it. With one World per user, a second project's goals lead to the first project's Vision. This is a design; none of it is built yet.</p>
+
+<div class="pair">
+<div><h2>Today</h2><svg viewBox="0 0 440 210" role="img" aria-label="Two projects both lead to the Vision of the booking app"><g fill="none" stroke="var(--red)" stroke-width="2"><path d="M100 140V100Q100 80 130 80H190Q220 80 220 60"/><path d="M340 140V100Q340 80 310 80H250Q220 80 220 60" stroke-dasharray="5 5"/></g><text x="220" y="28" text-anchor="middle">Vision: fewer missed bookings</text><text class="s" x="220" y="48" text-anchor="middle">one World in the home directory</text><text x="100" y="164" text-anchor="middle">booking-app</text><text x="340" y="164" text-anchor="middle">game</text><text class="s" x="340" y="186" text-anchor="middle">leads to the wrong intent</text></svg></div>
+<div><h2>Proposed</h2><svg viewBox="0 0 440 210" role="img" aria-label="Each project leads to its own Vision"><g fill="none" stroke="var(--red)" stroke-width="2"><path d="M110 140V62M330 140V62"/></g><text x="110" y="28" text-anchor="middle">Fewer missed bookings</text><text class="s" x="110" y="48" text-anchor="middle">booking-app/world</text><text x="330" y="28" text-anchor="middle">Fun in one minute</text><text class="s" x="330" y="48" text-anchor="middle">game/world</text><text x="110" y="164" text-anchor="middle">booking-app</text><text x="330" y="164" text-anchor="middle">game</text></svg></div>
+</div>
+
+<h2>Which World opens</h2>
+<p>Pick where <code>theseus</code> is started. The red line is the World it uses.</p>
+<div class="pick" id="pick" role="group" aria-label="Where Theseus is started"></div>
+<div class="pair"><pre id="tree" aria-live="polite"></pre><div id="say" aria-live="polite"></div></div>
+
+<h2>Nothing is written until you speak</h2>
+<div class="wrap"><table>
+<tr><th>Moment</th><th>Written to the project</th></tr>
+<tr><td>Theseus opens</td><td>Nothing</td></tr>
+<tr><td>You state the first goal</td><td><code>.theseus/</code>, which git ignores by itself</td></tr>
+<tr><td>You agree to the card</td><td><code>world/</code>, committed to your current branch. Your staged files stay staged</td></tr>
+</table></div>
+
+<h2>The World follows the branch, the Ledger stays</h2>
+<div class="wrap"><table>
+<tr><th><code>world.md</code> here</th><th>Genesis finished</th><th>What Theseus does</th></tr>
+<tr><td>No</td><td>No</td><td>Asks the questions, or goes on where they stopped</td></tr>
+<tr><td>No</td><td>Yes</td><td>Says which branch has the World, and does not ask again</td></tr>
+<tr><td>Yes</td><td>Either</td><td>Uses it</td></tr>
+</table></div>
+
+<h2>What this costs</h2>
+<p>Canon changes appear in the project's git history, about six commits for one agreement. The project's commit hooks run on them. Each worktree keeps its own Ledger, and a daily cap counts one project, not all of them.</p>
+<p>Full text: <a href="../world/decisions/2026-12-25-world-per-project.md" style="color:inherit">the Decision</a>.</p>
+</main>
+<script>
+const S=[
+["A new repository","booking-app/          <i>git repository</i>\n├── src/              <i>← started here</i>\n└── <b>world/            after you agree</b>","A new World for booking-app","The top of the repository is the project, even from a subfolder. The first goal opens the questions."],
+["A project with a World","booking-app/          <i>git repository</i>\n├── .theseus/\n├── src/\n│   └── api/          <i>← started here</i>\n└── <b>world/world.md</b>","The World that is there","Theseus looks upward and takes the nearest one. Today this opens the home World instead."],
+["A folder named world/","game/                 <i>← started here</i>\n├── world/\n│   └── map.txt       <i>the game's own</i>\n└── <b>theseus-world/    after you agree</b>","A new World beside it","A folder counts only if it holds a World page. The game's folder is left alone. Today it is mistaken for a World."],
+["Part of a monorepo","shop/                 <i>git repository</i>\n├── world/world.md\n└── packages/\n    └── pay/          <i>← started here</i>\n        └── <b>world/world.md</b>","The nearest World","A part gets its own World once with --world. Every other folder uses the one at the top."],
+["A folder without git","essay/                <i>← started here</i>\n├── draft.md\n└── <b>world/            after you agree</b>\n    └── .git/","A new World with its own history","Only world/ becomes a repository. The folder itself is left as it is."],
+["The home directory","~/                    <i>← started here</i>\n└── .local/share/theseus/\n    └── <b>world/world.md</b>","Your personal World","The home directory is not a project, so this stays as it is today."]];
+const $=i=>document.getElementById(i);
+function show(i){$("tree").innerHTML=S[i][1];$("say").innerHTML=`<h3>${S[i][2]}</h3><p>${S[i][3]}</p>`;[...$("pick").children].forEach((b,j)=>b.setAttribute("aria-pressed",i===j))}
+S.forEach((s,i)=>{const b=document.createElement("button");b.type="button";b.textContent=s[0];b.onclick=()=>show(i);$("pick").append(b)});show(0);
+</script></body></html>

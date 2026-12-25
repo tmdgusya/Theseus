@@ -2,6 +2,8 @@
 
 ## 2026-12-25
 
+- Creation: the Decision [Each project folder has its own World](decisions/2026-12-25-world-per-project.md) (draft). The user chose one World per project folder, which answers Q2; how Theseus finds the project and when it writes is proposed there and not built.
+
 - Update: a first [Genesis](architecture/cultivation-loop.md) is built. The first message on a blank World opens three questions and one card, and only an agreement writes the World. `spec/Genesis.tla` passes TLC (3,509 states), 11 mutations detected. In the [TUI](architecture/tui.md) Genesis now gathers a globe instead of building the ship, as in the mock-up the user asked for.
 
 - Update: [TUI](architecture/tui.md). The TUI opens on the conversation, and Ariadne's thread runs from the ship to the box the user types in. Letters always go to that box, so the single-letter keys are gone and Petitions are answered with `←→` and `Enter`. The departure splash and the header emblem are replaced. The user approved the direction from the mock-up [docs/tui-chat.html](../docs/tui-chat.html).
