@@ -71,11 +71,16 @@ fn change(id: ProposalId, text: &str) -> Option<Plain> {
         return Some(came(format!("The goal you {rest}")));
     }
     // one line for both, as it was written before
-    if let Some(goal) = text.strip_prefix("The sovereign set a goal: ") {
-        return Some(yours("set a goal", goal));
-    }
-    if let Some(goal) = text.strip_prefix("The sovereign dropped a goal: ") {
-        return Some(yours("dropped a goal", goal));
+    for did in [
+        "set a goal",
+        "said a goal is reached",
+        "dropped a goal",
+        "took up a goal again",
+    ] {
+        let head = format!("The sovereign {did}: ");
+        if let Some(goal) = text.strip_prefix(&head) {
+            return Some(yours(did, goal));
+        }
     }
     [
         ("The sovereign approved ", "approved a change"),
@@ -125,6 +130,10 @@ mod tests {
             (
                 "The sovereign dropped a goal: goals/a.md. It is in the World: commit 0123456789.",
                 "You dropped a goal: goals/a.md. It is in the World.",
+            ),
+            (
+                "The sovereign said a goal is reached: goals/a.md is in the World: commit 0123456789.",
+                "You said a goal is reached: goals/a.md is in the World.",
             ),
         ];
         let came = [

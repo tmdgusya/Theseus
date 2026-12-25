@@ -18,11 +18,8 @@ impl Store {
     /// Opens the ledger at `path`, creating it if need be, and the table in it.
     pub fn open(path: &Path) -> Result<Store> {
         drop(Ledger::open(path)?);
-        let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        conn.execute_batch(SCHEMA)?;
+        let conn = theseus_ledger::connect(path)?;
+        theseus_ledger::bring_up_tables(&conn, SCHEMA)?;
         Ok(Store { conn })
     }
 

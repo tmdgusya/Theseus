@@ -158,7 +158,7 @@ fn a_key_from_stdin_connects_a_provider_and_the_first_model_is_fast_too() {
         "theseus: Anthropic has no key; `theseus login anthropic` connects it\n"
     );
 
-    let said = home.ok(&["login", "anthropic"], "sk-secret\n");
+    let said = home.ok(&["login", "anthropic", "--key"], "sk-secret\n");
     assert!(said.starts_with("Anthropic is connected\n"), "{said}");
     assert!(!said.contains("sk-secret"));
     assert!(home.read("auth.json").contains("sk-secret"));

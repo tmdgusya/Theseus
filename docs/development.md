@@ -54,7 +54,7 @@ The commands above use the World and the Ledger of the folder you are in; in thi
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-spec/check.sh                 # TLC on all 27 models
+spec/check.sh                 # TLC on all 29 models
 spec/trace-check.sh           # the real binary against Journal.tla
 spec/logbook-trace-check.sh   # the real binary against Logbook.tla
 spec/loop-trace-check.sh      # the real binary against AgentLoop.tla

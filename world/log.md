@@ -2,6 +2,12 @@
 
 ## 2026-12-25
 
+- Update: a goal can be set for the next days, with a day and a sign that it is reached, and can be reached, dropped and taken up again, all by talking ([Conversation](architecture/conversation.md)). `spec/Goals.tla` is new. A typed "yes" under a card lights its button and still decides nothing (`ConversationActs.tla`, `Nod`).
+
+- Update: a ledger that is up to date opens without the write lock, so Theseus no longer fails to start with `database is locked` while another process waits for a busy disk. Whoever does wait in vain is told who has the ledger open. `spec/Opening.tla` passes TLC (35,919 states), 11 mutations detected ([Formal foundation](architecture/formal-foundation.md)).
+
+- Update: a Claude subscription can sign in. `theseus login anthropic` uses Claude Code's client, as pi does, and `--key` still stores an API key. The Decision [Theseus speaks to every chat model pi does](decisions/2026-12-25-every-model-pi-speaks-to.md) now says so.
+
 - Update: the card of the first goal says what each answer holds for, everything done here or this goal only, and the user can change it ([Genesis](architecture/cultivation-loop.md)). The project is called by its folder's name, and the first goal is a goal under it. One agreement is one commit, verified in it. `spec/Genesis.tla` and `spec/GenesisTalk.tla` pass TLC (34,110 and 174,106 states), 6 new mutations detected.
 
 - Update: started work starts [its parts](architecture/conversation.md#parts-of-started-work) as far as the user picked them. A card says so before it counts, and one card names every part that waits. `spec/Parts.tla` and `spec/DispatchParts.tla` pass TLC (17,174 and 79,419 states), 17 mutations detected.

@@ -177,17 +177,24 @@ mod tests {
     /// What never reaches a card or a notice, by its file and a piece of it.
     const ELSEWHERE: &[(&str, &str)] = &[
         // scripts the engine runs, and what they fail with
+        ("theseus/src/proposals.rs", "The sovereign set this goal."),
+        ("theseus/src/proposals.rs", "The sovereign said this goal "),
+        ("theseus/src/proposals.rs", "The sovereign dropped this "),
         (
             "theseus/src/proposals.rs",
-            "// The sovereign set this goal.",
+            "The sovereign took up this goal",
         ),
-        ("theseus/src/proposals.rs", "// The sovereign dropped this "),
         (
             "theseus/src/proposals.rs",
             "// The sovereign holds work to this from now on",
         ),
         ("theseus-tui/src/lib.rs", "// The sovereign set this goal."),
+        ("theseus-tui/src/lib.rs", "// The sovereign said this goal "),
         ("theseus-tui/src/lib.rs", "// The sovereign dropped this "),
+        (
+            "theseus-tui/src/lib.rs",
+            "// The sovereign took up this goal",
+        ),
         (
             "theseus-tui/src/lib.rs",
             "// The sovereign holds work to this from now on",
@@ -198,14 +205,8 @@ mod tests {
         ("theseus/src/proposals.rs", " is in the World: commit "),
         ("theseus-tui/src/record.rs", "The sovereign approved "),
         ("theseus-tui/src/record.rs", "The sovereign rejected "),
-        ("theseus-tui/src/record.rs", "The sovereign set a goal: "),
-        (
-            "theseus-tui/src/record.rs",
-            "The sovereign dropped a goal: ",
-        ),
+        ("theseus-tui/src/record.rs", "The sovereign {did}: "),
         ("theseus-tui/src/record.rs", "The goal the sovereign "),
-        // the page of a goal, as a file
-        ("theseus/src/proposals.rs", "---\\ntype: Goal"),
         // `theseus why proposal/N`, on the command line
         (
             "theseus/src/proposals.rs",

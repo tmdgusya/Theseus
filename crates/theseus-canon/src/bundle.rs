@@ -45,6 +45,8 @@ pub struct Concept {
     pub horizon: Option<String>,
     /// `theseus.vision` on a World, in one sentence.
     pub vision: Option<String>,
+    /// `theseus.state` on a Goal: `active`, `done`, `abandoned` and so on; absent, it is active.
+    pub state: Option<String>,
     /// `theseus.due` on a Goal, as written: a date.
     pub due: Option<String>,
     /// `theseus.measures` on a Goal.
@@ -74,6 +76,13 @@ impl Concept {
         self.is_type("World")
             || self.is_type("Vision")
             || (self.is_type("Goal") && self.horizon.as_deref() == Some("vision"))
+    }
+
+    /// A Goal that was reached or dropped: no new work is for it (Goals.tla). One whose page was
+    /// retired was dropped for good, as `/goal drop` did before a goal had a state.
+    pub fn is_over(&self) -> bool {
+        let over = matches!(self.state.as_deref(), Some("done" | "abandoned"));
+        self.is_type("Goal") && (over || self.status == Some(Status::Deprecated))
     }
 
     /// Charter article 1: the identity layer, the Vision and the rules the user keeps change only
@@ -547,6 +556,9 @@ struct TheseusKeys {
     // whatever is written in these, the concept stays readable
     #[serde(default)]
     vision: Value,
+    // whatever is written in these three, the concept stays readable
+    #[serde(default)]
+    state: Value,
     #[serde(default)]
     due: Value,
     #[serde(default)]
@@ -636,6 +648,7 @@ fn parse(id: &ConceptId, text: String, problems: &mut Vec<Diagnostic>) -> Parsed
         superseded_by,
         horizon: front.theseus.horizon,
         vision: measure::text(&front.theseus.vision),
+        state: measure::text(&front.theseus.state),
         due: measure::text(&front.theseus.due),
         measures: measure::measures(&front.theseus.measures),
         way,

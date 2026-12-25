@@ -44,7 +44,7 @@ use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, TalkKind,
     TaskId, Verdict, answered_elsewhere,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
+use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
 use theseus_tui::{
@@ -74,8 +74,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "/task ",
         "Give a crew a task now, without talking it through",
     ),
-    ("/goal ", "Set a goal for the work to serve"),
-    ("/goal drop ", "Drop a goal, such as goals/faster.md"),
+    (
+        "/goal ",
+        "Set a goal; done, drop or reopen ends or resumes one",
+    ),
     ("/always ", "Say how work is to be done from now on"),
     (
         "/forget ",
@@ -256,8 +258,8 @@ enum Said<'a> {
     Short(&'static str),
     /// `/goal`: a Goal in the World, in the sovereign's own words.
     SetGoal(&'a str),
-    /// `/goal drop goals/x.md`.
-    DropGoal(&'a str),
+    /// `/goal done goals/x.md`, and `drop` and `reopen`.
+    Step(GoalStep, &'a str),
     /// `/forget always/rule-3.md`: a rule holds no more.
     Forget(&'a str),
     /// `/approve proposal/N` and `/reject proposal/N why`: the verb, and the words after it.
@@ -302,14 +304,12 @@ impl Said<'_> {
         {
             return Said::Goal(goal);
         }
-        if let ["goal", "drop", id] = command.split_whitespace().collect::<Vec<_>>()[..]
-            && id.ends_with(".md")
-        {
-            return Said::DropGoal(id);
-        }
         if let Some(goal) = command.strip_prefix("goal ").map(str::trim)
             && !goal.is_empty()
         {
+            if let Some((step, id)) = GoalStep::parse(goal) {
+                return Said::Step(step, id);
+            }
             return Said::SetGoal(goal);
         }
         if let Some(goal) = command.strip_prefix("genesis ").map(str::trim)
@@ -616,6 +616,8 @@ impl Helm {
                 project: None,
             }),
             _ => {
+                // said at once, not from the thread that writes
+                GoalOrder::parse(words)?;
                 self.moor()?;
                 Ok(self.ctx.write(Writing::Goal(words.to_owned()), None))
             }
@@ -1226,7 +1228,10 @@ impl Bridge for Helm {
                 Ok(self.ctx.carry_out(decided))
             }
             Said::SetGoal(words) => self.set_goal(words),
-            Said::DropGoal(id) => Ok(self.ctx.write(Writing::Drop(id.to_owned()), None)),
+            Said::Step(step, id) => match self.ctx.moot(&said) {
+                Some(why) => Err(why),
+                None => Ok(self.ctx.write(Writing::Step(id.to_owned(), step), None)),
+            },
             Said::Forget(id) => Ok(self.ctx.write(Writing::Forget(id.to_owned()), None)),
             Said::Dispatch => Ok(self.ctx.go(Voyage::Dispatch(Sender::Word))),
             Said::Seal(date) => {
@@ -3003,54 +3008,46 @@ mod tests {
         }
     }
 
-    /// A goal is dropped in the sovereign's own name: its page stays, and work no longer serves it.
+    /// Before a goal had a state, dropping one retired its page. Such a goal counts as dropped, and
+    /// its records read on.
     #[test]
-    fn a_goal_is_dropped_and_stays_on_record() {
+    fn a_goal_an_older_build_dropped_is_dropped() {
         let dir = world(&[]);
         let d = dir.path();
         let mut helm = helm(d, None, Mode::Pilot);
-        helm.submit("/goal Commit every day").unwrap();
-        news(&mut helm).unwrap();
-        // words that begin alike are a goal like any other
+        // words that begin like a step are a goal like any other
         assert_eq!(
             Said::parse("/goal drop smoking"),
             Said::SetGoal("drop smoking")
         );
-        let id = "goals/commit-every-day.md";
-        helm.submit(&format!("/goal drop {id}")).unwrap();
-        let said = news(&mut helm).unwrap();
-        assert!(
-            said.starts_with("The goal is dropped") && said.contains(id),
-            "{said}"
-        );
+        let id = "goals/epoch.md";
+        let retire = json!({ "op": "deprecate", "id": id, "supersededBy": "world.md" });
+        let ctx = helm.ctx.clone();
+        let said = ctx
+            .scribe()
+            .own("The sovereign dropped this goal.", |_| Ok(retire))
+            .unwrap();
+        assert!(said.starts_with("The goal is dropped"), "{said}");
         let canon = Canon::open(d.join("world")).unwrap();
         let page = canon.bundle().read(id).unwrap();
-        assert!(!theseus_host::servable(page), "{}", page.text());
-        assert_eq!(page.superseded_by.as_ref().unwrap().as_str(), "world.md");
-        let l = ledger(d);
-        assert!(l.proposals().unwrap().iter().all(|p| !p.waits()));
-        let told: Vec<_> = l
-            .logbook(None)
-            .unwrap()
-            .into_iter()
-            .map(|e| e.text)
-            .collect();
-        assert!(
-            told[0].starts_with(&format!(
-                "The goal the sovereign set, {id}, is in the World"
-            )),
-            "{told:?}"
-        );
-        assert!(
-            told[1].starts_with(&format!(
-                "The goal the sovereign dropped, {id}, is in the World"
-            )),
-            "{told:?}"
-        );
-        helm.submit(&format!("/goal drop {id}")).unwrap();
-        assert_eq!(news(&mut helm).unwrap_err(), "this goal is dropped already");
-        helm.submit("/goal drop world.md").unwrap();
-        assert!(news(&mut helm).unwrap_err().contains("is not a goal"));
+        assert!(page.is_over() && page.state.is_none(), "{}", page.text());
+        let log = ledger(d).logbook(None).unwrap();
+        let line = format!("The goal the sovereign dropped, {id}, is in the World");
+        assert!(log[0].text.starts_with(&line), "{}", log[0].text);
+
+        for (verb, why) in [
+            ("drop", "it is dropped already"),
+            ("done", "it is dropped already"),
+            (
+                "reopen",
+                "it was dropped for good; set it again as a new goal",
+            ),
+        ] {
+            let refused = helm.submit(&format!("/goal {verb} {id}")).unwrap_err();
+            assert_eq!(refused, why);
+        }
+        let refused = helm.submit("/goal drop world.md").unwrap_err();
+        assert!(refused.contains("is not a goal"), "{refused}");
     }
 
     #[test]
@@ -3221,6 +3218,85 @@ mod tests {
         assert!(!d.join("world/goals").exists(), "nothing is written yet");
         let again = helm.submit("/goal Another").unwrap_err();
         assert_eq!(again, "let us settle the first goal first");
+    }
+
+    /// The life of a goal from the bridge: set for the next days with a day and a sign that it is
+    /// reached, ended, and taken up again. Each is one commit in the sovereign's name.
+    #[test]
+    fn a_goal_is_set_ended_and_taken_up_again() {
+        let dir = world(&[]);
+        let d = dir.path();
+        let mut helm = helm(d, None, Mode::Pilot);
+        let refused = helm.submit("/goal Tidy | by Friday").unwrap_err();
+        assert!(refused.contains("not a day"), "{refused}");
+        helm.submit("/goal Tables fit | soon | by 2027-01-08 | done when: none")
+            .unwrap();
+        news(&mut helm).unwrap();
+        let odd = d.join("world/goals/tables-fit-soon-by-2027-01-08-done-when-none.md");
+        assert!(odd.exists(), "what is not an addition is part of the words");
+
+        helm.submit("/goal Tables fit | soon | by 2027-01-08 | done when [80] columns: \"ok\"")
+            .unwrap();
+        news(&mut helm).unwrap();
+        let id = "goals/tables-fit.md";
+        let read = || std::fs::read_to_string(d.join("world").join(id)).unwrap();
+        let set = read();
+        for has in [
+            "horizon: voyage",
+            "state: active",
+            "due: 2027-01-08",
+            "Done when: ",
+        ] {
+            assert!(set.contains(has), "{has} not in {set}");
+        }
+        let goal = || {
+            Canon::open(d.join("world"))
+                .unwrap()
+                .bundle()
+                .read(id)
+                .cloned()
+        };
+        let measures = goal().unwrap().measures;
+        assert!(
+            format!("{measures:?}").contains("[80] columns"),
+            "{measures:?}"
+        );
+
+        let line = |verb: &str| format!("/goal {verb} {id}");
+        assert_eq!(
+            helm.moot(&line("reopen")).unwrap(),
+            "it is under way already"
+        );
+        assert_eq!(helm.moot(&line("done")), None);
+        helm.submit(&line("done")).unwrap();
+        let said = news(&mut helm).unwrap();
+        assert!(said.starts_with("The goal is reached. It is in "), "{said}");
+        assert_eq!(read(), set.replace("state: active", "state: done"));
+        for verb in ["done", "drop"] {
+            let refused = helm.submit(&line(verb)).unwrap_err();
+            assert_eq!(refused, "it is reached already");
+        }
+        helm.submit(&line("reopen")).unwrap();
+        assert!(news(&mut helm).unwrap().contains("under way again"));
+        assert_eq!(read(), set);
+        helm.submit(&line("drop")).unwrap();
+        assert!(news(&mut helm).unwrap().contains("dropped"));
+        assert!(goal().unwrap().is_over());
+
+        let missing = helm.submit("/goal done goals/nowhere.md").unwrap_err();
+        assert_eq!(missing, "there is no goals/nowhere.md");
+        let l = ledger(d);
+        let log = l.logbook(None).unwrap();
+        assert!(
+            log[2]
+                .text
+                .starts_with("The goal the sovereign said is reached, "),
+            "{}",
+            log[2].text
+        );
+        assert_eq!(log[2].cites, [Ref::Proposal(ProposalId(3))]);
+        let own = l.proposal(ProposalId(3)).unwrap();
+        assert_eq!(own.author, theseus_host::ledger::ProposalAuthor::Human);
     }
 
     /// `/goal` is the sovereign's own word: a Goal in the World at once, in their name. A crew's

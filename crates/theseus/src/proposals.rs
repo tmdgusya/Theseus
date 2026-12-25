@@ -28,7 +28,7 @@ use theseus_host::ledger::{
     Origin, Proposal, ProposalAuthor, ProposalId, Verdict, content_hash, held, read_older,
     revealed, waiting,
 };
-use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
+use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
 use theseus_tui::Reply;
 
 use crate::helm::OPERATOR;
@@ -39,10 +39,9 @@ use crate::{Shared, lock};
 pub const PATIENCE: Duration = Duration::from_secs(3);
 /// The name the sovereign verifies under, as in [`theseus_genesis`].
 const OWNER: &str = "owner";
-/// How the script that proposes a goal begins.
-const GOAL: &str = "// The sovereign set this goal.";
-/// And the one that drops it.
-const DROPPED: &str = "// The sovereign dropped this goal.";
+/// Why a goal is proposed; what became of one that was set says so in [`because`]. The script that
+/// proposes either begins with it.
+const SET: &str = "The sovereign set this goal.";
 /// How the script begins that proposes a rule the sovereign picked; the card follows.
 const PICKED: &str = "// The sovereign holds work to this from now on, by their pick on ";
 /// How the one begins that drops a rule.
@@ -296,24 +295,24 @@ impl Scribe<'_> {
 
     // ── goals ───────────────────────────────────────────────────────────────────
 
-    /// `/goal`: the sovereign's words become a Goal that serves the Vision. They are the author,
-    /// so by Canon.tla `NoSelfApproval` it is the Captain who approves it.
+    /// `/goal`: the sovereign's words become a Goal that serves the Vision.
     pub fn goal(&self, words: &str) -> Reply {
-        self.own(GOAL, |bundle| goal(bundle, words))
+        let order = GoalOrder::parse(words)?;
+        self.own(SET, |bundle| goal(bundle, &order))
     }
 
-    /// `/goal drop`: the sovereign drops a Goal. Its page stays, and says what it gave way to:
-    /// what it served.
-    pub fn drop_goal(&self, id: &str) -> Reply {
-        self.own(DROPPED, |bundle| {
-            let goal = bundle.read(id).filter(|c| c.is_type("Goal"));
-            let goal = goal.ok_or_else(|| format!("{id} is not a goal of this project"))?;
-            if goal.status == Some(canon::Status::Deprecated) {
-                return Err("this goal is dropped already".into());
+    /// `/goal done`, `/goal drop` and `/goal reopen`: where a goal stands now (Goals.tla). The
+    /// page stays, and git keeps what it said before.
+    pub fn step(&self, id: &str, step: GoalStep) -> Reply {
+        self.own(because(step), |bundle| {
+            if let Some(why) = no_step(bundle, id, step) {
+                return Err(why);
             }
-            let serves = goal.relations.iter().find(|r| r.rel == "serves");
-            let up = serves.map(|r| &r.to).ok_or("it serves nothing")?;
-            Ok(json!({ "op": "deprecate", "id": id, "supersededBy": up.as_str() }))
+            let page = ConceptId::new(id).map_err(text)?;
+            let after = canon::goal_in_state(bundle, &page, step.state()).ok_or_else(|| {
+                format!("I cannot change the state in {id} by itself: its header is written in an unusual way")
+            })?;
+            Ok(json!({ "op": "update", "id": id, "text": after }))
         })
     }
 
@@ -354,8 +353,13 @@ impl Scribe<'_> {
     }
 
     /// A change to the goals in the sovereign's own name.
-    fn own(&self, opening: &str, change: impl FnOnce(&Bundle) -> Result<Value, String>) -> Reply {
-        self.settle(self.engine()?, ProposalAuthor::Human, opening, change)
+    pub(crate) fn own(
+        &self,
+        why: &str,
+        change: impl FnOnce(&Bundle) -> Result<Value, String>,
+    ) -> Reply {
+        let opening = format!("// {why}");
+        self.settle(self.engine()?, ProposalAuthor::Human, &opening, change)
     }
 
     /// Proposes `change` as `author`, approves it and carries it out, all at the sovereign's one
@@ -508,12 +512,14 @@ impl Scribe<'_> {
                     p.target
                 ),
             }),
-            End::Applied if own && p.op() == "deprecate" => Ok(format!(
-                "The goal is dropped, and new work no longer serves it. Its page stays: {}{but}",
-                p.target
-            )),
             End::Applied if own => Ok(format!(
-                "Your goal is set, and new work can serve it. It is in {}{but}",
+                "{}. It is in {}{but}",
+                match step_of(&p) {
+                    None => "Your goal is set, and new work can serve it",
+                    Some(GoalStep::Reach) => "The goal is reached",
+                    Some(GoalStep::Drop) => "The goal is dropped",
+                    Some(GoalStep::Reopen) => "The goal is under way again",
+                },
                 p.target
             )),
             End::Applied => Ok(format!(
@@ -686,9 +692,11 @@ impl Scribe<'_> {
             // from before the ledger wrote the captain's line itself
             (Verdict::Rejected, _) => format!("The sovereign rejected {what}"),
             (_, ProposalAuthor::Human) => {
-                let did = match p.op() {
-                    "deprecate" => "dropped",
-                    _ => "set",
+                let did = match step_of(&p) {
+                    None => "set",
+                    Some(GoalStep::Reach) => "said is reached",
+                    Some(GoalStep::Drop) => "dropped",
+                    Some(GoalStep::Reopen) => "took up again",
                 };
                 format!("The goal the sovereign {did}, {{{id}.target}},")
             }
@@ -735,7 +743,9 @@ fn said(reply: Reply, told: Result<(), String>) -> Reply {
 /// Whether `e` is a goal the sovereign set, or a rule they picked. Its script carries their words, so nobody but
 /// [`Scribe::finish`] takes it up.
 pub fn is_own(e: &Execution) -> bool {
-    let goal = [GOAL, DROPPED].iter().any(|by| e.code.starts_with(by));
+    let first = e.code.lines().next().and_then(|l| l.strip_prefix("// "));
+    let goal =
+        first.is_some_and(|why| why == SET || GoalStep::ALL.iter().any(|s| why == because(*s)));
     e.role == OPERATOR && goal || is_picked(e)
 }
 
@@ -847,9 +857,48 @@ fn kept(bundle: &Bundle, rule: &KeptRule) -> Result<Value, String> {
     Ok(json!({ "op": op, "id": id.as_str(), "text": page }))
 }
 
-/// The creation of a Goal that says `words`: an epoch under way that serves the Vision.
-fn goal(bundle: &Bundle, words: &str) -> Result<Value, String> {
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+/// Why a step of a goal is proposed. [`step_of`] reads it back.
+fn because(step: GoalStep) -> &'static str {
+    match step {
+        GoalStep::Reach => "The sovereign said this goal is reached.",
+        GoalStep::Drop => "The sovereign dropped this goal.",
+        GoalStep::Reopen => "The sovereign took up this goal again.",
+    }
+}
+
+/// The step an own word of the sovereign's was; `None`: it set the goal.
+fn step_of(p: &Proposal) -> Option<GoalStep> {
+    GoalStep::ALL
+        .into_iter()
+        .find(|s| p.rationale == because(*s))
+}
+
+/// Why `step` makes no sense for the page `id`, in words for its card.
+pub fn no_step(bundle: &Bundle, id: &str, step: GoalStep) -> Option<String> {
+    let Some(goal) = bundle.read(id) else {
+        return Some(format!("there is no {id}"));
+    };
+    if !goal.is_type("Goal") || goal.is_vision() {
+        return Some(format!("{id} is not a goal"));
+    }
+    let state = goal.state.as_deref();
+    let retired = goal.status == Some(canon::Status::Deprecated);
+    match step {
+        GoalStep::Reopen if retired => {
+            Some("it was dropped for good; set it again as a new goal".into())
+        }
+        GoalStep::Reopen if !goal.is_over() => Some("it is under way already".into()),
+        GoalStep::Reach | GoalStep::Drop if state == Some("done") => {
+            Some("it is reached already".into())
+        }
+        GoalStep::Reach | GoalStep::Drop if goal.is_over() => Some("it is dropped already".into()),
+        _ => None,
+    }
+}
+
+/// The creation of the Goal `order` says: under way, and serving the Vision.
+fn goal(bundle: &Bundle, order: &GoalOrder) -> Result<Value, String> {
+    let words = &order.words;
     let serves = purpose(bundle)?;
     let mut name = String::new();
     for word in words
@@ -877,11 +926,20 @@ fn goal(bundle: &Bundle, words: &str) -> Result<Value, String> {
         .expect("some number is free");
     let id = ConceptId::new(&path).map_err(text)?;
     let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    let horizon = if order.soon { "voyage" } else { "epoch" };
+    let mut more = String::new();
+    if let Some(day) = &order.by {
+        let _ = writeln!(more, "  due: {day}");
+    }
+    let mut body = canon::prose(words);
+    if let Some(when) = &order.done_when {
+        let _ = writeln!(more, "  measures:\n    - {}", Value::from(when.as_str()));
+        let _ = write!(body, "\n\nDone when: {}", canon::prose(when));
+    }
     let page = format!(
-        "---\ntype: Goal\ntitle: {}\nstatus: draft\ngenerated: {{by: \"human:owner\", at: \"{at}\"}}\ntheseus:\n  horizon: epoch\n  state: active\n  relations:\n    - {{rel: serves, to: {}}}\n---\n\n{}\n",
+        "---\ntype: Goal\ntitle: {}\nstatus: draft\ngenerated: {{by: \"human:owner\", at: \"{at}\"}}\ntheseus:\n  horizon: {horizon}\n  state: active\n{more}  relations:\n    - {{rel: serves, to: {}}}\n---\n\n{body}\n",
         Value::from(words.as_str()),
         Value::from(serves.relative_from(&id)),
-        canon::prose(&words)
     );
     Ok(json!({ "op": "create", "id": path, "text": page }))
 }

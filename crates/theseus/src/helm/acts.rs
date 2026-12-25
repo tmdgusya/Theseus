@@ -16,6 +16,7 @@ use theseus_tui::{Bridge, Reply};
 use super::crews::Ask;
 use super::writing::Writing;
 use super::{Context, Helm, Said, text};
+use crate::proposals::no_step;
 
 /// `Bridge::choose`. One that makes no sense any more is refused, and nothing is recorded.
 pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> Reply {
@@ -116,6 +117,10 @@ impl Context {
                     TaskStatus::Active => Some("it has started already".into()),
                     _ => Some("it is over already".into()),
                 }
+            }
+            Said::Step(step, id) => {
+                let world = Bundle::load(&self.world).ok()?;
+                no_step(&world, id, *step)
             }
             Said::Crews(ask) => self.crews_moot(ask),
             Said::Begin(_) => {

@@ -656,6 +656,7 @@ pub fn canon_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError>
         "description": c.description,
         "status": status_name(c.status),
         "horizon": c.horizon,
+        "state": c.state,
         "relations": relations,
         "body": c.body(),
     }))
@@ -914,6 +915,14 @@ pub fn thread_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptEr
             return Err(ScriptError::new(
                 "NotServable",
                 format!("{serves} is not a Goal or the Vision; a Task serves a Goal"),
+            ));
+        }
+        if c.is_over() {
+            return Err(ScriptError::new(
+                "GoalOver",
+                format!(
+                    "{serves} was reached or dropped; serve a goal that is under way, or the Vision"
+                ),
             ));
         }
     }
