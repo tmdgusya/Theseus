@@ -5,6 +5,7 @@
 use super::*;
 use crate::changed::{Part, Seen};
 use crate::git::Change;
+use crate::reader::Ended;
 use crate::sheet::{Loaded, Page};
 use crate::story;
 use theseus_canon::{Bundle, Commit, Commits, ConceptId, Measure};
@@ -245,6 +246,40 @@ pub(super) fn change_rows(
         span(format!("[{}]", abbrev(&c.hash)), hash),
         span(format!(" {}", fit(&files, room)), s.dim),
         span(by, s.dim),
+    ]));
+    out
+}
+
+/// Work that ended, as the Log shows it among the logbook's entries: how, by its title, and its
+/// result in one line. Enter opens it.
+pub(super) fn ended_rows(
+    t: &Task,
+    ended: &Ended,
+    chosen: bool,
+    w: usize,
+    s: Sty,
+) -> Vec<Line<'static>> {
+    let how = match t.status {
+        _ if t.was_stopped() => "You stopped",
+        TaskStatus::Partial => "Finished in part:",
+        TaskStatus::Blocked => "Could not go on with",
+        TaskStatus::Failed => "Could not finish",
+        _ => "Finished",
+    };
+    let time = format!("{}  ", when::clock(&ended.at));
+    let time = span(time, if chosen { s.bold } else { s.dim });
+    let pad = || span(" ".repeat(8), s.base);
+    let title = format!("{how} “{}”", clean(&t.title));
+    let lead = [span(" ", s.base), time];
+    let mut out = flow(&[(title, s.base)], &lead, &[pad()], w);
+    let said = match &ended.said {
+        Some(said) => md::flat(said),
+        None if t.was_stopped() => "What it did until then stays".into(),
+        None => String::new(),
+    };
+    out.push(Line::from(vec![
+        pad(),
+        span(fit(&said, w.saturating_sub(8)), s.dim),
     ]));
     out
 }

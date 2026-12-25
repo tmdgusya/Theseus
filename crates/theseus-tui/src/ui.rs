@@ -11,7 +11,7 @@ pub(crate) mod chat;
 mod code;
 mod first_goal;
 mod fonts;
-mod md;
+pub(crate) mod md;
 mod models;
 mod proposals;
 mod question;
@@ -939,6 +939,7 @@ impl Tui {
             let on = when::day(match item {
                 Item::Entry(i) => &self.snap.log[i].at,
                 Item::Change(k) => &self.git.changes[k].at,
+                Item::Ended(k) => &self.snap.ended[k].at,
             });
             if on != date {
                 rows.push((
@@ -955,10 +956,17 @@ impl Tui {
                     rows.extend(change.into_iter().map(|l| (l, Some(item))));
                     continue;
                 }
+                Item::Ended(k) => {
+                    let ended = &self.snap.ended[k];
+                    let told = (self.snap.task(ended.task))
+                        .map_or_else(Vec::new, |t| sheet::ended_rows(t, ended, selected, w, s));
+                    rows.extend(told.into_iter().map(|l| (l, Some(item))));
+                    continue;
+                }
             };
             let e = &self.snap.log[i];
             let captain = e.signer == Signer::Captain;
-            let plain = record::plainly(e, &self.snap);
+            let plain = record::plainly(e, &self.snap, &self.bundle);
             let gutter = if captain {
                 span("▌", s.bold)
             } else {
@@ -1052,6 +1060,11 @@ impl Tui {
                 if selected && k == self.log.cite.min(e.cites.len() - 1) {
                     style = style.patch(cursor);
                 }
+                // what is told in plain words names its record behind why
+                let c = match plain {
+                    Some(_) => "why".to_owned(),
+                    None => c.to_string(),
+                };
                 cites.push(span(format!("[{c}]"), style));
                 cites.push(span(" ", s.base));
             }

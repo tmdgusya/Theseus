@@ -353,11 +353,13 @@ pub(crate) struct ChatScroll {
     pub home_sky: u16,
 }
 
-/// What the Log's cursor is on: a logbook entry, or a change of the World by its commit.
+/// What the Log's cursor is on: a logbook entry, a change of the World by its commit, or work
+/// that ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LogKey {
     Entry(EntryId),
     Change(String),
+    Ended(TaskId),
 }
 
 #[derive(Default)]
@@ -491,6 +493,8 @@ pub struct Tui {
     pub(crate) connect: Connect,
     /// `/models` opened because no model could take what is in the box: it is sent once one can.
     unsent: bool,
+    /// The file of models could not be read, and now it can.
+    mended: bool,
     pub(crate) pictures: Pictures,
 }
 
@@ -579,6 +583,7 @@ impl Tui {
             searched: Vec::new(),
             connect: Connect::new(),
             unsent: false,
+            mended: false,
             pictures,
         };
         tui.refresh();
@@ -806,6 +811,7 @@ impl Tui {
     fn listen(&mut self) {
         if let Some(roster) = self.bridge.roster() {
             self.searched = roster.models.iter().map(Model::searched).collect();
+            self.mended |= self.unread().is_some() && roster.unread.is_none();
             self.roster = Some(roster);
             self.provider_first();
             self.dirty = true;
@@ -814,6 +820,28 @@ impl Tui {
             self.drive(Did::Heard(job, heard));
             self.dirty = true;
         }
+    }
+
+    /// The file of models can be read again: what waited for that goes on, a message or an
+    /// agreement. Where no model can be called yet, `/models` stays open and it waits for that.
+    fn go_on_mended(&mut self) {
+        if !std::mem::take(&mut self.mended) || self.blocked().is_some() {
+            return;
+        }
+        let agreeing = self
+            .first_goal
+            .as_ref()
+            .is_some_and(|f| f.agreeing.is_some());
+        // `/models` lay open to say what was wrong; a step further on it is being used
+        if !(self.unsent || agreeing) || self.connect.step != Step::Aliases {
+            return;
+        }
+        self.drive(Did::Cancel);
+        self.notice = None;
+        if std::mem::take(&mut self.unsent) {
+            self.submit();
+        }
+        self.connected(true);
     }
 
     /// Takes what git's threads have read.
@@ -909,6 +937,7 @@ impl Tui {
             self.dirty = true;
         }
         self.listen();
+        self.go_on_mended();
         self.hear_fonts();
         if self.motion {
             let before = self.fresh.len();
@@ -1106,6 +1135,10 @@ impl Tui {
     pub(crate) fn go(&mut self, view: View) {
         if view != self.view && self.console.prompt != Prompt::Say {
             self.set_aside();
+        }
+        // what was opened from the talk is over with it: the view shows itself
+        if view != self.view {
+            self.close_passing_pages();
         }
         self.view = view;
         // the Deck opens on what waits for an answer, wherever its cursor was
@@ -1772,7 +1805,9 @@ impl Tui {
                 self.connect_one();
                 self.unsent = true;
                 let kept = match self.unread() {
-                    Some(_) => "Your message waits in the box until you quit",
+                    Some(_) => {
+                        "Your message waits until you quit, and goes out once the file is mended"
+                    }
                     None => {
                         "Your message waits until you quit, and goes out once a model is connected"
                     }
@@ -1866,9 +1901,19 @@ impl Tui {
         self.console.asides.push(Aside { after, who, text });
     }
 
+    /// Does what a typed `line` says. A page it opens from the talk does not stay on the view it
+    /// lies on.
+    fn say(&mut self, line: &str, from: View) -> Reply {
+        let reply = self.obey(line, from);
+        if from == View::Chat && self.view != from && reply.is_ok() {
+            self.passing_pages();
+        }
+        reply
+    }
+
     /// `/why`, `/open`, `/read`, `/history`, `/proposals` and `/help` the TUI answers itself, by
     /// going there; every other line goes to the bridge. `from` is the view it was typed on.
-    fn say(&mut self, line: &str, from: View) -> Reply {
+    fn obey(&mut self, line: &str, from: View) -> Reply {
         if line == "/stop" && self.speaking.is_some() {
             self.hush();
             return Ok(String::new());
@@ -2422,7 +2467,8 @@ impl Tui {
     // ── Log ─────────────────────────────────────────────────────────────────────
 
     pub(crate) fn watches(&self) -> Vec<WatchGroup> {
-        model::watches(&self.snap.log, &self.git.changes, &self.snap.nights)
+        let s = &self.snap;
+        model::watches(&s.log, &self.git.changes, &s.ended, &s.nights)
     }
 
     /// The watch on screen: the chosen one, else the last night watch (the morning report), else
@@ -2454,6 +2500,7 @@ impl Tui {
         match item {
             Item::Entry(i) => LogKey::Entry(self.snap.log[i].id),
             Item::Change(k) => LogKey::Change(self.git.changes[k].commit.hash.clone()),
+            Item::Ended(k) => LogKey::Ended(self.snap.ended[k].task),
         }
     }
 
@@ -2467,6 +2514,10 @@ impl Tui {
             Some(Item::Entry(i)) => self.ask(Prompt::Correct(self.snap.log[i].id), None),
             Some(Item::Change(_)) => {
                 let said = "this is a change of the World, not an entry of the logbook";
+                self.notice = Some((said.into(), false));
+            }
+            Some(Item::Ended(_)) => {
+                let said = "this is work that ended, not an entry of the logbook";
                 self.notice = Some((said.into(), false));
             }
             None => {}
@@ -2501,6 +2552,10 @@ impl Tui {
                     Item::Change(c) => {
                         let commit = self.git.changes[c].commit.clone();
                         self.read_diff(commit, None);
+                    }
+                    Item::Ended(e) => {
+                        let task = self.snap.ended[e].task;
+                        self.open_work(task);
                     }
                 }
             }
@@ -2548,9 +2603,9 @@ impl Tui {
     }
 }
 
-/// The last logbook entry of a watch.
+/// The last of a watch that the ledger tells.
 fn last_entry(g: &WatchGroup) -> Option<Item> {
-    let entry = |i: &&Item| matches!(i, Item::Entry(_));
+    let entry = |i: &&Item| !matches!(i, Item::Change(_));
     g.items.iter().rev().find(entry).copied()
 }
 

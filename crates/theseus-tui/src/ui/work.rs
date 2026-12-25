@@ -307,7 +307,8 @@ impl Tui {
         };
         let why = || {
             let run = p.runs.first().and_then(|r| r.said.clone());
-            run.or_else(|| p.steps.first().and_then(|e| e.cause()))
+            let why = run.or_else(|| p.steps.first().and_then(|e| e.cause()));
+            why.map(|w| md::flat(&w))
         };
         match status {
             TaskStatus::Active => match self.stands(id) {
