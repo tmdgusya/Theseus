@@ -8,6 +8,8 @@
 
 mod chat;
 mod first_goal;
+mod markdown;
+mod sheet;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -22,7 +24,7 @@ use crate::app::{
     self, ANSWERS, Choice, DeckKey, Fresh, Prompt, Speaker, Tui, VIEWS, View, WorldKey, world_key,
 };
 use crate::art::{self, Ink};
-use crate::model::{self, Node, ThreadRow, WorldRow};
+use crate::model::{self, Item, Node, ThreadRow, WorldRow};
 use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
 use crate::why::{self, Mark};
 
@@ -261,6 +263,21 @@ fn via(concept: &str) -> String {
     format!(" · via {}", fit(concept, 18))
 }
 
+/// Text beside a list. When it is longer than the pane, the last row says how to read it all.
+fn reading(buf: &mut Buffer, area: Rect, rows: Vec<Line<'static>>, s: Sty) {
+    let h = usize::from(area.height);
+    let cut = rows.len() > h;
+    let kept = if cut { h.saturating_sub(1) } else { h };
+    let more = rows.len() - kept.min(rows.len());
+    for (i, line) in rows.into_iter().take(kept).enumerate() {
+        put(buf, area, i as u16, &line);
+    }
+    if cut {
+        let said = format!("↓ {more} more · PgDn reads all");
+        put(buf, area, kept as u16, &Line::from(span(said, s.dim)));
+    }
+}
+
 /// Lines that carry no mark.
 fn plain(lines: Vec<Line<'static>>) -> Vec<Row> {
     lines.into_iter().map(|l| (l, false)).collect()
@@ -331,12 +348,17 @@ fn why_rows(lines: &[why::Line], lead: &str, max: usize, s: Sty) -> Vec<Line<'st
     for l in lines {
         let pad = "  ".repeat(usize::from(l.depth));
         let (glyph, gstyle, tstyle) = match l.mark {
+            Mark::Told(glyph) => (glyph, s.dim, s.base),
+            Mark::Records => ("", s.dim, s.dim),
             Mark::Head | Mark::Field => ("", s.base, s.base),
             Mark::Hop => ("◀ ", s.dim, s.base),
             Mark::Task | Mark::Vision => ("◀ ", s.dim, s.bold),
             Mark::Broken => ("✗ ", s.red, s.red),
             Mark::Overrun => ("", s.base, s.red),
         };
+        if l.mark == Mark::Records {
+            out.push(Line::from(span(lead.to_owned(), s.dim)));
+        }
         let label = if l.label.is_empty() {
             String::new()
         } else {
@@ -385,8 +407,9 @@ impl Tui {
             );
             return;
         }
-        let low = self.footer(buf, area, s);
         // what is above the footer, and one row for it: a long notice pushes the rest up
+        let whole = area;
+        let low = (self.notice_lines(area).len() as u16).max(1);
         let area = Rect {
             height: area.height - (low - 1),
             ..area
@@ -413,6 +436,7 @@ impl Tui {
             rule(buf, area, area.y + top - 1, s.dim);
             match self.view {
                 View::Chat => {}
+                _ if self.sheet().is_some() => self.sheet_view(buf, body, s),
                 View::World => self.world_view(buf, body, s),
                 View::Thread => self.thread_view(buf, body, s),
                 View::Deck => self.deck_view(buf, body, s),
@@ -434,6 +458,8 @@ impl Tui {
                 self.talk_box(buf, under, false, s)
             }
         };
+        // last: what its keys do hangs on what was just laid out
+        self.footer(buf, whole, s);
         f.set_cursor_position(cursor);
     }
 
@@ -599,13 +625,22 @@ impl Tui {
                 "Read this project and write down what matters",
             ),
         };
+        let what = match &self.git.error {
+            Some(e) if view == View::Log => {
+                format!("What changed in the World cannot be read: {e}")
+            }
+            None if view == View::Log && self.git.first() => {
+                "Reading what changed in the World…".into()
+            }
+            _ => what.to_owned(),
+        };
         let area = Rect {
             y: area.y,
             height: area.height,
             ..chat::column(buf.area)
         };
         let w = usize::from(area.width);
-        let mut lines: Vec<Line> = wrap(what, w)
+        let mut lines: Vec<Line> = wrap(&what, w)
             .into_iter()
             .map(|l| Line::from(span(l, s.base)))
             .collect();
@@ -706,18 +741,15 @@ impl Tui {
         }
     }
 
-    /// Title, one dim line of what it is, its path, its description, then its relations and
-    /// its thread up to the Vision: the same order for every concept.
+    /// Title, one dim line of what it is, its path, its description, how far a goal is, then its
+    /// relations, its thread up to the Vision and its text: the same order for every concept.
     fn concept_detail(&self, buf: &mut Buffer, area: Rect, id: &str, s: Sty) {
         let Some(c) = self.bundle.read(id) else {
             return;
         };
         let w = usize::from(area.width);
         let mut out: Vec<Row> = vec![(Line::from(span(why::title(c).to_owned(), s.bold)), false)];
-        let verified = match c.verified.last() {
-            Some(v) => format!("verified {} {}", v.by, v.at.get(..10).unwrap_or(&v.at)),
-            None => "unverified".into(),
-        };
+        let verified = verified(c);
         out.push((
             Line::from(span(
                 format!("{} · {} · {verified}", why::kind(c), concept_status(c)),
@@ -734,6 +766,11 @@ impl Tui {
                     .map(|l| Line::from(span(l, s.base)))
                     .collect(),
             ));
+        }
+        let standing = sheet::standing(c, w, s);
+        if !standing.is_empty() {
+            out.push((Line::default(), false));
+            out.extend(plain(standing));
         }
         let rels = self.relations(id);
         if !rels.is_empty() {
@@ -756,10 +793,18 @@ impl Tui {
             }
             out.push((Line::from(spans), self.world.rel == Some(i)));
         }
-        if !c.is_vision() {
+        // only a goal has to lead to the Vision; for anything else no way up is no alarm
+        let reaches = |w: theseus_canon::Why| w.end == theseus_canon::ThreadEnd::Vision;
+        if !c.is_vision() && (c.is_type("Goal") || self.bundle.why(id).is_some_and(reaches)) {
             out.push((Line::default(), false));
             out.push((Line::from(span("Thread", s.dim)), false));
             out.extend(plain(why_rows(&why::concept(&self.bundle, id), "  ", w, s)));
+        }
+        let text = sheet::concept_text(c, w, s);
+        if !text.is_empty() {
+            out.push((Line::default(), false));
+            out.push((Line::from(span("Text · PgDn reads it", s.dim)), false));
+            out.extend(plain(text));
         }
         list(buf, area, &out, self.at(s), s);
     }
@@ -840,7 +885,7 @@ impl Tui {
                 Line::from(span("Pick one to see where its thread stops.", s.dim)),
             ],
         };
-        list(buf, right, &plain(out), s.sel, s);
+        reading(buf, right, out, s);
     }
 
     /// How wide a row of the Goals is when nothing in it is cut.
@@ -882,6 +927,11 @@ impl Tui {
             out.push(Line::default());
             out.extend(wrap(d, w).into_iter().map(|l| Line::from(span(l, s.base))));
         }
+        let standing = sheet::standing(c, w, s);
+        if !standing.is_empty() {
+            out.push(Line::default());
+            out.extend(standing);
+        }
         out.push(Line::default());
         let depth = |r: &ThreadRow| width(&r.prefix);
         let under: Vec<&Task> = rows[at + 1..]
@@ -909,6 +959,12 @@ impl Tui {
             out.push(Line::from(span("Thread", s.dim)));
             out.extend(why_rows(&why::concept(&self.bundle, id), "  ", w, s));
         }
+        let text = sheet::concept_text(c, w, s);
+        if !text.is_empty() {
+            out.push(Line::default());
+            out.push(Line::from(span("Text · PgDn reads it", s.dim)));
+            out.extend(text);
+        }
         out
     }
 
@@ -926,6 +982,13 @@ impl Tui {
             Line::from(span(id.to_string(), s.dim)),
             Line::default(),
         ];
+        out.extend(why_rows(
+            &why::chain(self.reader.conn(), &self.bundle, &Cite::Task(id)),
+            "",
+            w,
+            s,
+        ));
+        out.push(Line::default());
         let execs: Vec<_> = self
             .snap
             .execs
@@ -946,14 +1009,6 @@ impl Tui {
                 span(format!("{} · {} · {}", e.id, self.state(e), e.role), s.base),
             ]));
         }
-        out.push(Line::default());
-        out.push(Line::from(span("Thread", s.dim)));
-        out.extend(why_rows(
-            &why::chain(self.reader.conn(), &self.bundle, &Cite::Task(id)),
-            "  ",
-            w,
-            s,
-        ));
         out
     }
 
@@ -1081,7 +1136,7 @@ impl Tui {
             ),
             None => Vec::new(),
         };
-        list(buf, right, &plain(out), s.sel, s);
+        reading(buf, right, out, s);
     }
 
     /// `Executions 4   1 needs you · 1 failed · 2 done`: no zeros, and what needs you first, so
@@ -1242,22 +1297,7 @@ impl Tui {
             .map(|l| Line::from(span(l, s.dim))),
         );
         out.push(Line::default());
-        if self.deck_open != Some(id) {
-            out.push(Line::from(span("▸ why it was asked", s.dim)));
-            return out;
-        }
-        out.push(Line::from(span("▾ why it was asked", s.dim)));
-        let chain = why::chain(
-            self.reader.conn(),
-            &self.bundle,
-            &Cite::Ref(Ref::Petition(id)),
-        );
-        // the petition's own lines are the card; the chain starts where it was asked
-        let from = chain
-            .iter()
-            .position(|l| l.depth > 0 || l.mark == Mark::Hop)
-            .unwrap_or(0);
-        out.extend(why_rows(&chain[from..], "", w, s));
+        out.push(Line::from(span("why · how it came to this", s.dim)));
         out
     }
 
@@ -1289,7 +1329,7 @@ impl Tui {
             .map(|(i, g)| {
                 let (sym, name) = watch_name(g);
                 let label = format!(" {sym} {} {name}", g.label());
-                let n = g.entries.len().to_string();
+                let n = g.items.len().to_string();
                 let pad = usize::from(lw).saturating_sub(width(&label) + width(&n) + 1);
                 (
                     Line::from(vec![
@@ -1305,22 +1345,32 @@ impl Tui {
         list(buf, left, &wrows, s.chosen, s);
 
         let group = &watches[wi];
-        let sel = self.entry_index(group);
+        let sel = self.item_at(group);
         let fixes = model::corrections(&self.snap.log);
         let w = usize::from(right.width);
         let night = group.watch == Watch::Night;
         let (sym, name) = watch_name(group);
-        let mut rows: Vec<(Line<'static>, Option<usize>)> = vec![(
-            Line::from(span(
-                format!("{sym} {name} watch · {}", group.label()),
-                s.dim,
-            )),
-            None,
-        )];
+        let mut title = format!("{sym} {name} watch · {}", group.label());
+        if let Some(e) = &self.git.error {
+            title.push_str(&format!(" · changes of the World cannot be read: {e}"));
+        } else if wi == 0 && self.git.more {
+            title.push_str(" · older changes of the World are not shown");
+        }
+        let title = Line::from(span(title, s.dim));
+        let mut rows: Vec<(Line<'static>, Option<Item>)> = vec![(ellipsize(&title, w), None)];
         let cursor = self.cursor(s);
-        for &i in &group.entries {
+        for &item in &group.items {
+            let selected = sel == Some(item);
+            let i = match item {
+                Item::Entry(i) => i,
+                Item::Change(k) => {
+                    let at = selected.then_some(cursor);
+                    let change = sheet::change_rows(&self.git.changes[k], at, w, s);
+                    rows.extend(change.into_iter().map(|l| (l, Some(item))));
+                    continue;
+                }
+            };
             let e = &self.snap.log[i];
-            let selected = sel == Some(i);
             let captain = e.signer == Signer::Captain;
             let gutter = if captain {
                 span("▌", s.bold)
@@ -1395,7 +1445,7 @@ impl Tui {
                 {
                     spans.push(span(link.clone(), s.red));
                 }
-                rows.push((Line::from(spans), Some(i)));
+                rows.push((Line::from(spans), Some(item)));
             }
             // citations, then who signed it, beside them
             let mut cites = vec![bar.clone(), span("       ", s.base)];
@@ -1423,21 +1473,21 @@ impl Tui {
             if used + width(&sig) < w {
                 cites.push(span(" ", s.base));
                 cites.push(span(sig, sig_style));
-                rows.push((Line::from(cites), Some(i)));
+                rows.push((Line::from(cites), Some(item)));
             } else {
-                rows.push((Line::from(cites), Some(i)));
+                rows.push((Line::from(cites), Some(item)));
                 rows.push((
                     Line::from(vec![
                         bar.clone(),
                         span("       ", s.base),
                         span(sig, sig_style),
                     ]),
-                    Some(i),
+                    Some(item),
                 ));
             }
             if self.log.open.is_some_and(|(id, _)| id == e.id) {
                 for l in why_rows(&self.log.why, "       ┆ ", w, s) {
-                    rows.push((l, Some(i)));
+                    rows.push((l, Some(item)));
                 }
             }
         }
@@ -1463,15 +1513,18 @@ impl Tui {
             buf.set_line(right.x, right.y + k as u16, line, right.width);
         }
         // what arrived is seen once it is on screen; what landed below says so
-        let shown: Vec<usize> = rows.iter().skip(top).take(h).filter_map(|r| r.1).collect();
-        for &i in &shown {
-            self.log.unseen.remove(&self.snap.log[i].id);
+        let shown: Vec<Item> = rows.iter().skip(top).take(h).filter_map(|r| r.1).collect();
+        for item in &shown {
+            if let Item::Entry(i) = item {
+                self.log.unseen.remove(&self.snap.log[*i].id);
+            }
         }
-        let below = shown.last().map_or(0, |&l| {
-            group
-                .entries
-                .iter()
-                .filter(|&&i| i > l && self.log.unseen.contains(&self.snap.log[i].id))
+        let below = shown.last().map_or(0, |last| {
+            let after = group.items.iter().skip_while(|i| *i != last);
+            after
+                .filter(|i| {
+                    matches!(i, Item::Entry(i) if self.log.unseen.contains(&self.snap.log[*i].id))
+                })
                 .count()
         });
         if below > 0 && h > 1 {
@@ -1516,6 +1569,9 @@ impl Tui {
                 ],
             });
         }
+        if let Some(keys) = self.sheet_keys() {
+            return keys;
+        }
         match self.view {
             View::Chat if self.at_home() => {
                 pairs(&[("Enter", "send"), ("↑↓", "examples"), ("/", "commands")])
@@ -1547,7 +1603,12 @@ impl Tui {
             View::World => {
                 let rows = self.world_rows();
                 let mut out = if self.world.rel.is_some() {
-                    pairs(&[("↑↓", "relation"), ("Enter", "go there"), ("←", "list")])
+                    pairs(&[
+                        ("↑↓", "relation"),
+                        ("Enter", "go there"),
+                        ("PgDn", "read"),
+                        ("←", "list"),
+                    ])
                 } else {
                     let mut out = pairs(&[("↑↓", "move")]);
                     match rows.get(self.world_index(&rows)) {
@@ -1559,6 +1620,9 @@ impl Tui {
                         }
                         _ => {}
                     }
+                    if self.selected_concept().is_some() {
+                        out.extend(pairs(&[("PgDn", "read")]));
+                    }
                     out
                 };
                 if !self.world.back.is_empty() {
@@ -1566,7 +1630,17 @@ impl Tui {
                 }
                 out
             }
-            View::Thread => pairs(&[("↑↓", "move")]),
+            View::Thread => {
+                let mut out = pairs(&[("↑↓", "move")]);
+                let rows = model::thread_rows(&self.bundle, &self.snap);
+                let at = rows.iter().find(|r| Some(&r.node) == self.thread.as_ref());
+                match at.or(rows.first()).map(|r| &r.node) {
+                    Some(Node::Goal(_)) => out.extend(pairs(&[("PgDn", "read")])),
+                    Some(Node::Task(_)) => out.extend(pairs(&[("PgDn", "read why")])),
+                    _ => {}
+                }
+                out
+            }
             View::Deck => {
                 let keys = self.deck_rows();
                 let sel = self
@@ -1574,14 +1648,11 @@ impl Tui {
                     .filter(|k| keys.contains(k))
                     .or_else(|| keys.first().copied());
                 match sel {
-                    Some(DeckKey::Petition(p)) => {
-                        let enter = match ANSWERS[self.answer] {
-                            "why" if self.deck_open == Some(p) => "fold",
-                            word => word,
-                        };
+                    Some(DeckKey::Petition(_)) => {
+                        let enter = ANSWERS[self.answer];
                         pairs(&[("Enter", enter), ("←→", "answer"), ("↑↓", "move")])
                     }
-                    Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move")]),
+                    Some(DeckKey::Exec(_)) => pairs(&[("↑↓", "move"), ("Enter", "read why")]),
                     None => Vec::new(),
                 }
             }
@@ -1591,23 +1662,28 @@ impl Tui {
                     return Vec::new();
                 };
                 let g = &watches[w];
-                let Some(i) = self.entry_index(g) else {
+                let Some(item) = self.item_at(g) else {
                     return Vec::new();
                 };
-                let e = &self.snap.log[i];
                 let mut out = pairs(&[("↑↓", "entry")]);
-                if e.cites.len() > 1 {
-                    out.extend(pairs(&[("←→", "citation")]));
+                match item {
+                    Item::Entry(i) => {
+                        let e = &self.snap.log[i];
+                        if e.cites.len() > 1 {
+                            out.extend(pairs(&[("←→", "citation")]));
+                        }
+                        let open = self.log.open.is_some_and(|(id, _)| id == e.id);
+                        out.extend(pairs(&[
+                            ("Enter", if open { "fold" } else { "why" }),
+                            ("Ctrl+E", "correct"),
+                        ]));
+                    }
+                    Item::Change(_) => out.extend(pairs(&[("Enter", "what changed")])),
                 }
-                let open = self.log.open.is_some_and(|(id, _)| id == e.id);
-                out.extend(pairs(&[
-                    ("Enter", if open { "fold" } else { "why" }),
-                    ("Ctrl+E", "correct"),
-                ]));
                 if watches.len() > 1 {
                     out.extend(pairs(&[("PgUp PgDn", "watch")]));
                 }
-                if g.entries.last() != Some(&i) {
+                if g.items.last() != Some(&item) {
                     out.extend(pairs(&[("End", "latest")]));
                 }
                 out
@@ -1618,7 +1694,7 @@ impl Tui {
     /// The last rows of `area`, under the box: a notice, whole, or the keys that do something
     /// now. Keys go whole or not at all, and the way to the other views goes last. Returns how
     /// many rows it took.
-    fn footer(&self, buf: &mut Buffer, area: Rect, s: Sty) -> u16 {
+    fn footer(&self, buf: &mut Buffer, area: Rect, s: Sty) {
         let col = chat::column(area);
         let w = usize::from(col.width);
         let last = area.y + area.height - 1;
@@ -1627,15 +1703,14 @@ impl Tui {
             height: 1,
             ..col
         };
-        if let Some((text, red)) = &self.notice {
+        if let Some((_, red)) = &self.notice {
             let style = if *red { s.red } else { s.base };
-            let lines = wrap(text, w);
-            let n = lines.len().min(3) as u16;
-            for (i, line) in lines.into_iter().take(3).enumerate() {
-                let y = last + 1 - n + i as u16;
-                put(buf, row(y), 0, &Line::from(span(line, style)));
+            let lines = self.notice_lines(area);
+            let top = last + 1 - lines.len() as u16;
+            for (i, line) in lines.into_iter().enumerate() {
+                put(buf, row(top + i as u16), 0, &Line::from(span(line, style)));
             }
-            return n;
+            return;
         }
         let keys = self.keys();
         let wide = |p: &[(String, String)]| Line::from(keys_line(p, s)).width();
@@ -1661,7 +1736,15 @@ impl Tui {
         let right = Line::from(keys_line(end, s));
         let rw = right.width() as u16;
         buf.set_line(col.x + col.width.saturating_sub(rw), last, &right, rw);
-        1
+    }
+
+    /// The rows of the notice, which takes the footer's place.
+    fn notice_lines(&self, area: Rect) -> Vec<String> {
+        let w = usize::from(chat::column(area).width);
+        let text = self.notice.as_ref().map(|(text, _)| text);
+        let mut lines = text.map_or_else(Vec::new, |t| wrap(t, w));
+        lines.truncate(3);
+        lines
     }
 }
 
@@ -1793,6 +1876,14 @@ fn concept_status(c: &Concept) -> &'static str {
         Some(theseus_canon::Status::Draft) => "draft",
         Some(theseus_canon::Status::Deprecated) => "deprecated",
         None => "—",
+    }
+}
+
+/// Who vouched for a concept last, and when.
+fn verified(c: &Concept) -> String {
+    match c.verified.last() {
+        Some(v) => format!("verified {} {}", v.by, v.at.get(..10).unwrap_or(&v.at)),
+        None => "unverified".into(),
     }
 }
 
