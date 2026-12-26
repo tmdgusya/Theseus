@@ -1394,6 +1394,7 @@ pub const TEXTS: Texts = Texts {
         to_go_on: "아직 끝나지 않았어요 · Theseus가 다음에 답변할 때 이어져요",
         waits_turn: "순서를 기다리고 있어요",
         card_below: |title| format!("{title} · 카드는 아래에 있어요"),
+        tending: "Theseus 돌보기",
     },
     status: Status {
         proposed: "시작 전",
@@ -3511,6 +3512,13 @@ pub const TEXTS: Texts = Texts {
         read_only: "읽기 전용이라 쓸 수 없어요",
         is_folder: "파일이 아니라 폴더예요",
         no_folder: "폴더가 아니라 파일이에요",
+        is_ledger: |db| {
+            format!(
+                "제 기록이 담긴 파일이라 SQLite로만 열 수 있어요. 기록을 보려면 \
+                            셸에서 `theseus --db '{db}' log`나 `theseus --db '{db}' why \
+                            <ref>`를 실행해 주세요"
+            )
+        },
     },
     before_yolo: BeforeYolo {
         no_room: "전체를 보여 드릴 자리가 없어요 · 창을 키워 주세요",
@@ -3543,5 +3551,29 @@ pub const TEXTS: Texts = Texts {
     limit: Limit {
         page: |page| format!("World의 {page}(`turns`)"),
         config: "설정 파일(`[budget]`의 `run.turns`)",
+    },
+    reason: Reason {
+        goal_set: "직접 정하신 목표예요.",
+        goal_reached: "이 목표를 이뤘다고 하셨어요.",
+        goal_dropped: "이 목표를 그만두기로 하셨어요.",
+        goal_reopened: "이 목표를 다시 시작하기로 하셨어요.",
+        rule_kept: |pick| format!("앞으로 작업이 이 규칙을 지키게 하기로 하셨어요({pick})."),
+        rule_dropped: "이 규칙을 없애기로 하셨어요.",
+        voyage: |work, goal| {
+            format!(
+                "“{work}” 작업을 시작했어요. “{goal}”{} 위한 작업인데, 이 작업에 \
+                         맞는 더 가까운 목표가 아직 없어서 하나 제안해요.",
+                josa::eul(goal)
+            )
+        },
+        seen_once: |what, dream| format!("{what}: 작업 기록 1개에서 봤어요(돌아보기 {dream})."),
+        seen: |what, count, dream| {
+            format!("{what}: 작업 기록 {count}개에서 봤어요(돌아보기 {dream}).")
+        },
+        call_failed: |name, error| format!("`{name}` 실패: {error}"),
+        threw: |error| format!("스크립트 오류: {error}"),
+        diverged: "다시 실행했을 때 기록과 달라진 작업",
+        reported: |status| format!("크루가 보고한 결과: {status}"),
+        declined: "거절된 요청",
     },
 };

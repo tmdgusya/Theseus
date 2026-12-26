@@ -1131,10 +1131,7 @@ impl<'a> Dispatcher<'a> {
         );
         let goal = self.canon.bundle().read(&t.serves);
         let goal = goal.and_then(|c| c.title.as_deref()).unwrap_or(&t.serves);
-        let rationale = format!(
-            "“{}” has started. It is work on “{goal}”, and no nearer goal covers it yet. This would be one.",
-            t.title
-        );
+        let rationale = Lang::En.reason.voyage(&t.title, &goal);
         let code = format!(
             "// The dispatcher proposes a Voyage for {}.\nreturn await canon.propose({{ op: \"create\", id: {}, text: {} }}, {});\n",
             t.id,

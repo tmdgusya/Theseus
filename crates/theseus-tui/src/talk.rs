@@ -16,7 +16,7 @@ use theseus_pictures::LATER;
 
 use crate::acts::{self, Act};
 use crate::reader::{collect, has_table, json, parse, short};
-use crate::story;
+use crate::{record, story};
 
 /// Lines of the log shown: the newest. Older ones stay in the ledger.
 const LINES: usize = 200;
@@ -39,7 +39,7 @@ pub struct Line {
 pub enum What {
     Said {
         text: String,
-        about: Option<(Ref, String)>,
+        about: Option<(Ref, Phrase)>,
         /// It was said to the crew of the work it is about, which ended without an answer.
         passed: bool,
         reply: Reply,
@@ -260,10 +260,11 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
         false => ("NULL", "NULL", ""),
     };
     let word = was_word(conn)?;
+    let words = theseus_ledger::words_column(conn, "petitions")?;
     let rows = collect(
         conn,
         &format!(
-            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}, {title}), t.offer, r.run_id, {change}, {work}, {word}
+            "SELECT t.id, t.kind, t.text, t.about, coalesce(p.question, {why}, {title}), t.offer, r.run_id, {change}, {work}, {word}, {words}
              FROM talk t LEFT JOIN petitions p ON p.id = t.about {changes} {works}
              LEFT JOIN replies r ON r.message = t.id
              LEFT JOIN tasks k ON k.id = t.offer
@@ -287,6 +288,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, Option<i64>>(6)?,
                 r.get::<_, bool>(9)?,
+                r.get::<_, Option<String>>(10)?,
             ))
         },
     )?;
@@ -295,7 +297,7 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
         .into_iter()
         .collect();
     let mut lines = Vec::new();
-    for (id, kind, text, about, offer, run, passed) in rows.into_iter().rev() {
+    for (id, kind, text, about, offer, run, passed, words) in rows.into_iter().rev() {
         // Nothing leads from a run to its retries, so whoever asks for them walks through all runs.
         // Few have any.
         let runs = match run.is_some_and(|run| retried.contains(&run)) {
@@ -306,7 +308,18 @@ pub fn read(conn: &Connection) -> rusqlite::Result<Conversation> {
             (TalkKind::Ended, Some(task)) => ended(conn, task, &text)?,
             (_, Some(task)) if tries(conn, task)? => What::Again(offer_of(conn, task)?),
             (_, Some(task)) => What::Ordered(offer_of(conn, task)?),
-            _ => said(conn, id, text, about, passed, run.map(|run| (runs, run)))?,
+            _ => {
+                let about = about.map(|(of, text)| {
+                    let told = match of {
+                        Ref::Proposal(_) => {
+                            Phrase::with(|lang| record::reason(&text, lang).into_owned())
+                        }
+                        _ => Phrase::recorded(text, words.as_deref()),
+                    };
+                    (of, told)
+                });
+                said(conn, id, text, about, passed, run.map(|run| (runs, run)))?
+            }
         };
         lines.push(Line { id, what });
     }
@@ -322,7 +335,7 @@ fn said(
     conn: &Connection,
     id: i64,
     text: String,
-    about: Option<(Ref, String)>,
+    about: Option<(Ref, Phrase)>,
     passed: bool,
     run: Option<(&str, i64)>,
 ) -> rusqlite::Result<What> {

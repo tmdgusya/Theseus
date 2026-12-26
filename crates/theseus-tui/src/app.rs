@@ -917,7 +917,7 @@ impl Tui {
         }
     }
 
-    fn all_commands(&self, lang: Lang) -> Vec<(&'static str, &'static str)> {
+    pub(crate) fn all_commands(&self, lang: Lang) -> Vec<(&'static str, &'static str)> {
         // help comes first: on a small screen the list is longer than what shows
         let mut all = vec![
             ("/help", lang.cmd.help),

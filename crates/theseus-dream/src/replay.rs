@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::json;
 use theseus_canon::{Change, ConceptId};
 use theseus_host::{Completion, ReportStatus, RunOutcome, STOPPED};
+use theseus_lang::Lang;
 use theseus_ledger::{ExecutionId, Ref};
 
 use crate::DreamError;
@@ -35,12 +36,13 @@ enum Kind {
 
 impl Kind {
     fn title(&self) -> String {
+        let t = &Lang::En.reason;
         match self {
-            Kind::Call { name, error } => format!("`{name}` failed with {error}"),
-            Kind::Threw(error) => format!("Scripts threw {error}"),
-            Kind::Diverged => "Executions diverged from their journal on replay".into(),
-            Kind::Report(status) => format!("Tasks reported {status}"),
-            Kind::Declined => "The captain declined petitions".into(),
+            Kind::Call { name, error } => t.call_failed(name, error),
+            Kind::Threw(error) => t.threw(error),
+            Kind::Diverged => t.diverged.into(),
+            Kind::Report(status) => t.reported(status),
+            Kind::Declined => t.declined.into(),
         }
     }
 
@@ -276,11 +278,11 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
         let risk = group.len() >= cx.config.risk_after;
         let (target, change) = concept(cx, kind, group, &body, risk)?;
         let provenance: Vec<Ref> = group.iter().map(|s| s.evidence).collect();
-        let rationale = format!(
-            "{title}: {} in waking executions, read in the dream {}.",
-            plural(group.len(), "record"),
-            cx.dream.run
-        );
+        let t = &Lang::En.reason;
+        let rationale = match group.len() {
+            1 => t.seen_once(&title, &cx.dream.run),
+            n => t.seen(&title, &n, &cx.dream.run),
+        };
         match cx.propose(&change, &rationale, &provenance)? {
             Proposed::Recorded { proposal, seq } => {
                 if risk {

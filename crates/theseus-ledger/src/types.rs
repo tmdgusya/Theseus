@@ -375,6 +375,9 @@ pub struct LogEntry {
 /// The signer of entries that carry the sovereign's decisions. Only the ledger writes it.
 pub const CAPTAIN: &str = "captain";
 
+/// The title of the standing Task every dream serves, by which it is found again.
+pub const TEND: &str = "Tend Theseus";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewTask {
     pub title: String,

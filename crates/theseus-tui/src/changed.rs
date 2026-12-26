@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, OptionalExtension};
 use theseus_canon::{DiffLine, diff, tally};
 use theseus_ledger::{
-    Changes, FileChange, LeftOut, Look, Rewrite, TaskId, changes_of, content_hash, revealed,
+    Changes, FileChange, LeftOut, Look, Rewrite, TaskId, changes_of, content_hash, files, revealed,
 };
 
 use theseus_lang::{Lang, Phrase};
@@ -211,7 +211,7 @@ fn since(f: &FileChange, folder: Option<&PathBuf>) -> Option<Phrase> {
             Some(Phrase::of(|l| l.changes.not_there))
         }
         Ok(m) if m.is_file() && m.len() < 16 << 20 => {
-            let now = std::fs::read(&path).ok()?;
+            let now = files::read(&path).ok()?;
             let again = content_hash(&now) != *last;
             again.then(|| Phrase::of(|l| l.changes.changed_since))
         }

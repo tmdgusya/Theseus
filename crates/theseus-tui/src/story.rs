@@ -18,7 +18,7 @@ use crate::genesis::{CARD, label, line};
 use crate::reader::{self, Cite, Exec, Task, collect, has_table, short};
 use crate::when::moment;
 use crate::worlds::{Past, Stood, Worlds, since};
-use crate::{flat, talk, why};
+use crate::{flat, record, talk, why};
 
 /// What led each sentence in the conversation, and whether it holds the user's own words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +95,7 @@ pub(crate) fn subject(conn: Option<&Connection>, cite: &Cite, lang: Lang) -> Str
         Cite::Ref(Ref::Proposal(id)) => theseus_ledger::proposal(conn, *id)
             .ok()
             .flatten()
-            .map(|p| p.rationale),
+            .map(|p| record::reason(&p.rationale, lang).into_owned()),
         Cite::Ref(Ref::Word(id)) => theseus_ledger::told_word(conn, *id)
             .ok()
             .flatten()
@@ -120,7 +120,10 @@ fn of_execution(
 fn of_word(conn: &Connection, worlds: Worlds<'_>, id: WordId, lang: Lang) -> Option<Vec<Told>> {
     let told = theseus_ledger::told_word(conn, id).ok().flatten()?;
     let task = reader::task(conn, told.word.task)?;
-    let mut out = vec![(WORK, lang.story.was_under_way(&short(&task.title, QUOTE)))];
+    let mut out = vec![(
+        WORK,
+        lang.story.was_under_way(&short(task.called(lang), QUOTE)),
+    )];
     out.extend(said_to_it(conn, &told, lang));
     let answer = theseus_ledger::answer_to(conn, id).unwrap_or_default();
     if !told.heard.is_empty() {
@@ -252,7 +255,7 @@ fn beginning(conn: &Connection, task: &Task, quote: usize, out: &mut Vec<Told>, 
         line.push(p);
     }
     let first = line.pop().unwrap_or_else(|| task.clone());
-    let title = short(&first.title, QUOTE);
+    let title = short(first.called(lang), QUOTE);
     let by = creator(conn, first.id);
     let said = by.is_some_and(|(exec, _)| asked(conn, exec, quote, out, lang));
     if let Some(of) = tries(conn, first.id) {
@@ -295,7 +298,7 @@ fn beginning(conn: &Connection, task: &Task, quote: usize, out: &mut Vec<Told>, 
     }
     first_goal(conn, &first, out, lang);
     for part in line.iter().rev() {
-        let title = short(&part.title, QUOTE);
+        let title = short(part.called(lang), QUOTE);
         out.push((WORK, lang.story.split_off(&title)));
     }
 }

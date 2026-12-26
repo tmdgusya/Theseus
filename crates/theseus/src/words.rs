@@ -352,7 +352,7 @@ mod tests {
     ];
 
     /// Texts of the bridge that tell a record in its own words: `/why`, and the steps of a crew.
-    const RECORDS: [&str; 5] = ["why", "story", "sent", "lineage", "log"];
+    const RECORDS: [&str; 6] = ["why", "story", "sent", "lineage", "log", "reason"];
 
     /// `table` without the groups in [`RECORDS`].
     fn without_records(table: &str) -> String {

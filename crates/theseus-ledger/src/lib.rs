@@ -7,6 +7,7 @@
 mod acts;
 mod brief;
 mod changes;
+pub mod files;
 mod ground;
 mod hold;
 mod images;
@@ -199,6 +200,7 @@ pub fn args_hash(args: &[Value]) -> String {
 pub fn read_only(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
+    files::opened(path);
     conn.busy_timeout(patience())?;
     Ok(conn)
 }

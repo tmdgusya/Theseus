@@ -15,7 +15,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Seek};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -32,7 +31,7 @@ use ratatui_image::protocol::kitty::Kitty;
 use ratatui_image::sliced::SlicedProtocol;
 use rusqlite::{Connection, OpenFlags};
 use theseus_lang::Phrase;
-use theseus_ledger::{Attachment, picture_bytes};
+use theseus_ledger::{Attachment, files, picture_bytes};
 
 use crate::art::{self, ColorMode, Ink, Palette, Renderer, Rgb};
 use crate::film::{self, Film};
@@ -436,12 +435,13 @@ impl<T: BufRead + Seek> Bytes for T {}
 fn open(source: &Source) -> Result<Box<dyn Bytes>, Phrase> {
     Ok(match source {
         Source::File(print) => {
-            let file = File::open(&print.path).map_err(|e| e.to_string())?;
+            let file = files::open(&print.path)?;
             Box::new(BufReader::new(file))
         }
         Source::Sent(ledger, hash) => {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
             let conn = Connection::open_with_flags(ledger, flags).map_err(|e| e.to_string())?;
+            files::opened(ledger);
             let patience = Duration::from_secs(5); // others write to it
             conn.busy_timeout(patience).map_err(|e| e.to_string())?;
             Box::new(Cursor::new(

@@ -21,7 +21,7 @@ use crate::acts;
 use crate::reader::{self, Cite, Signer, Task, Watch, short};
 use crate::when::{clock, moment};
 use crate::worlds::{Past, Stood, Worlds, since};
-use crate::{story, talk};
+use crate::{record, story, talk};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
@@ -339,7 +339,7 @@ impl Why<'_> {
             depth,
             Mark::Field,
             self.lang.why.because,
-            p.rationale.clone(),
+            record::reason(&p.rationale, self.lang).into_owned(),
         );
         self.header(p, depth);
         if let Some(d) = &p.decision {

@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 
 use rusqlite::{Connection, OpenFlags};
 use theseus_lang::{Lang, Phrase};
+use theseus_ledger::files;
 
 use crate::store::recall;
 
@@ -29,7 +30,7 @@ fn says_world(page: &[u8]) -> bool {
 
 /// The folder holds a World: a `world.md` that says it is one.
 pub fn is_world(dir: &Path) -> bool {
-    std::fs::read(dir.join(PAGE)).is_ok_and(|page| says_world(&page))
+    files::read(dir.join(PAGE)).is_ok_and(|page| says_world(&page))
 }
 
 /// Why an agreement cannot write its pages into a folder.
@@ -121,6 +122,7 @@ pub fn berth(world: &Path) -> Result<(), Phrase> {
 /// at `db` knows. `None`: no World was ever read or agreed on here.
 pub fn kept(db: &Path, project: &Path) -> Option<String> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    files::opened(db);
     // an answer before there was a World says so among its planks
     let sql = "SELECT world FROM runs WHERE world IS NOT NULL \
         AND coalesce(json_extract(plank_set, '$.world'), '') <> 'none' \
@@ -150,7 +152,7 @@ pub fn kept(db: &Path, project: &Path) -> Option<String> {
 
 /// What the project whose World is kept in the folder `world` is called: by its own folder.
 pub fn name(world: &Path) -> String {
-    if std::fs::read_to_string(world.join("world.md")).is_ok_and(|t| t == crate::STARTER) {
+    if files::read_to_string(world.join("world.md")).is_ok_and(|t| t == crate::STARTER) {
         // the ship that is in no project
         return "My ship".into();
     }

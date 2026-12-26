@@ -12,7 +12,7 @@ use serde_json::Value;
 use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     ActOption, Budgets, Cap, EntryId, ExecutionId, Origin, Part, PetitionId, Proposal, ProposalId,
-    Ref, RunId, Seq, Spend, SpendOf, Status, TaskId, TaskStatus, Tokens,
+    Ref, RunId, Seq, Spend, SpendOf, Status, TEND, TaskId, TaskStatus, Tokens,
 };
 
 use crate::RECORDS;
@@ -188,6 +188,7 @@ impl Task {
     pub fn called(&self, lang: Lang) -> &str {
         match self.talk {
             true => lang.talk.yours,
+            false if self.title == TEND && self.parent.is_none() => lang.talk.tending,
             false => &self.title,
         }
     }
@@ -444,6 +445,7 @@ impl Reader {
                 &self.path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
+            theseus_ledger::files::opened(&self.path);
             conn.busy_timeout(Duration::from_millis(250))?;
             self.conn = Some(conn);
             self.seen = None;

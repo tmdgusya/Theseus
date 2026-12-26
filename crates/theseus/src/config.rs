@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use theseus_ai::toml_flaw;
+use theseus_host::ledger::files;
 use theseus_lang::Phrase;
 use toml::{Table, Value};
 use toml_edit::{DocumentMut, Item};
@@ -87,7 +88,7 @@ impl Config {
             line.map_or(why, |(_, reason)| reason).to_owned()
         };
         for path in [Some(&self.path), self.user.as_ref()].into_iter().flatten() {
-            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let text = files::read_to_string(path).unwrap_or_default();
             if let Err(own) = read(&text)
                 && reason(&own) == reason(&why)
             {
@@ -184,7 +185,7 @@ pub fn put(text: &str, table: &str, keys: &[&str], value: &str) -> Result<String
 
 /// What `file` says; empty where there is none yet.
 pub fn text(file: &Path) -> std::io::Result<String> {
-    match std::fs::read_to_string(file) {
+    match files::read_to_string(file) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
         read => read,
     }
@@ -234,7 +235,7 @@ pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
 }
 
 fn file(path: &Path) -> Result<Option<Table>, String> {
-    match std::fs::read_to_string(path) {
+    match files::read_to_string(path) {
         Ok(text) => typed(&text).map(Some).map_err(|why| at(path, &why)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),

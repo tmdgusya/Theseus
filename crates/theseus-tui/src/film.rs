@@ -2,7 +2,6 @@
 //! frame and keeps two ahead, so a long one takes no more memory than a short one, and a slow one
 //! plays slowly and holds nothing up.
 
-use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 use std::rc::Rc;
@@ -15,6 +14,7 @@ use image::codecs::webp::WebPDecoder;
 use image::metadata::LoopCount;
 use image::{AnimationDecoder, Frames, ImageFormat, ImageReader, RgbaImage};
 use ratatui_image::sliced::SlicedProtocol;
+use theseus_ledger::files;
 
 /// Times it plays, unless it asks for fewer; then it rests on its first frame.
 const TIMES: u32 = 3;
@@ -102,7 +102,7 @@ impl Film {
 /// Whether the file at `path`, of `pixels`, says it moves. A GIF does not say: it is read to know.
 pub(crate) fn moves(path: &Path, pixels: u64) -> bool {
     let moves = || {
-        let file = BufReader::new(File::open(path).ok()?);
+        let file = BufReader::new(files::open(path).ok()?);
         let reader = ImageReader::new(file).with_guessed_format().ok()?;
         let format = reader.format()?;
         let file = reader.into_inner();
@@ -118,7 +118,7 @@ pub(crate) fn moves(path: &Path, pixels: u64) -> bool {
 
 /// The frames of the file at `path`, and how often it wants to be played.
 fn read(path: &Path) -> Option<(Frames<'static>, u32)> {
-    let file = BufReader::new(File::open(path).ok()?);
+    let file = BufReader::new(files::open(path).ok()?);
     let reader = ImageReader::new(file).with_guessed_format().ok()?;
     let format = reader.format()?;
     let file = reader.into_inner();
@@ -200,7 +200,7 @@ pub(crate) mod tests {
 
     /// Writes a GIF of 8 × 8 pixels: each frame a grey, and how long it lasts in ms.
     pub(crate) fn gif(path: &Path, frames: &[(u8, u32)], repeat: Repeat) {
-        let mut to = GifEncoder::new(File::create(path).unwrap());
+        let mut to = GifEncoder::new(std::fs::File::create(path).unwrap());
         to.set_repeat(repeat).unwrap();
         for (grey, ms) in frames {
             let img = RgbaImage::from_pixel(8, 8, Rgba([*grey, *grey, *grey, 255]));

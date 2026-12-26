@@ -48,6 +48,7 @@ use theseus_tui::{Palette, Renderer, TuiOptions};
 use crate::words::Wrong;
 use config::Config;
 use print::{complain, say, show};
+use theseus_host::ledger::files;
 
 /// Which binary this is: the `binary` plank.
 pub const BINARY: &str = env!("THESEUS_GIT_SHA");
@@ -714,7 +715,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         file: cli
             .events
             .as_ref()
-            .map(|p| OpenOptions::new().create(true).append(true).open(p))
+            .map(|p| files::open_with(OpenOptions::new().create(true).append(true), p))
             .transpose()?,
         stdout: json_out,
         crash: CrashAt::from_env()?,
@@ -892,7 +893,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Exec { file, origin } => {
             let mut engine = engine(&cli.db, &cli.world, &sink)?;
             let code =
-                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+                files::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             // The rigging in force: its procedures declared ahead of the script, and stamped.
             let rig =
                 theseus_night::rigging(&theseus_improve::Store::open(&cli.db)?, helm::OPERATOR)?;

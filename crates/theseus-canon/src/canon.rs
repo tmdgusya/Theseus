@@ -6,6 +6,7 @@ use std::{fmt, fs, io};
 
 use chrono::NaiveDate;
 use theseus_lang::{Lang, Phrase};
+use theseus_ledger::files;
 
 use crate::bundle::{Bundle, Concept, Diagnostic, Status};
 use crate::git::{COMMIT, git, git_within};
@@ -950,7 +951,12 @@ impl Canon {
     /// Takes the pen, waiting up to `patience` for whoever holds it.
     pub fn pen(&self, patience: Duration) -> Result<Pen, Error> {
         let dir = git(self.root(), &["rev-parse", "--absolute-git-dir"])?;
-        let file = fs::File::create(Path::new(dir.trim_end()).join("theseus-canon.lock"))?;
+        let how = fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .to_owned();
+        let file = files::open_with(&how, &Path::new(dir.trim_end()).join("theseus-canon.lock"))?;
         let until = Instant::now() + patience;
         loop {
             match file.try_lock() {
@@ -1212,13 +1218,13 @@ impl Canon {
         if !broken {
             return self.write_and_commit(&current, writes, &message);
         }
-        let was = fs::read(&path)?;
+        let was = files::read(&path)?;
         fs::remove_file(&path)?;
         let written = Bundle::load(self.root())
             .map_err(Error::from)
             .and_then(|now| self.write_and_commit(&now, writes, &message));
         if written.is_err() {
-            fs::write(&path, was)?;
+            files::write(&path, was)?;
             self.bundle = Bundle::load(self.root())?;
         }
         written
@@ -1335,7 +1341,7 @@ fn log_write(current: &Bundle, entry: &Entry<'_>) -> (ConceptId, String) {
 /// Puts what is in the file `id` into git under a name of its own, unless it is `ours`: a hook may
 /// run for minutes, and whoever wrote there in that time did it over our text. The object it is.
 fn aside(root: &Path, id: &ConceptId, ours: &str) -> Result<Option<String>, Error> {
-    match fs::read(root.join(id.as_str())) {
+    match files::read(root.join(id.as_str())) {
         Ok(found) if found == ours.as_bytes() => return Ok(None),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         found => found?,
@@ -1365,7 +1371,7 @@ fn commit<'a>(
         let (id, text) = write;
         let path = root.join(id.as_str());
         if let Some(known) = current.markdown(id.as_str()) {
-            if fs::read(&path)? != known.as_bytes() {
+            if files::read(&path)? != known.as_bytes() {
                 return Err(Error::Conflict(id.clone()));
             }
             write_atomic(&path, text)?;
@@ -1815,7 +1821,7 @@ fn staged(path: &Path, text: &str) -> io::Result<PathBuf> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    match fs::write(&tmp, text).and_then(|()| fs::File::open(&tmp)?.sync_all()) {
+    match files::write(&tmp, text).and_then(|()| files::open(&tmp)?.sync_all()) {
         Ok(()) => Ok(tmp),
         Err(e) => {
             let _ = fs::remove_file(&tmp);

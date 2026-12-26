@@ -78,6 +78,7 @@ impl Error {
 pub fn try_write(path: &Path) -> Result<()> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
+    crate::files::opened(path);
     conn.busy_timeout(Duration::ZERO)?;
     // SQLite opens a file it may not write for reading, and lets it be locked
     if conn.is_readonly("main")? {

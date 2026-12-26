@@ -1364,6 +1364,7 @@ pub const TEXTS: Texts = Texts {
         to_go_on: "not finished · it goes on when Theseus next answers",
         waits_turn: "waits its turn",
         card_below: |title| format!("{title} · its card is below"),
+        tending: "Tend Theseus",
     },
     status: Status {
         proposed: "proposed",
@@ -3112,6 +3113,13 @@ pub const TEXTS: Texts = Texts {
         read_only: "Read-only file system",
         is_folder: "Is a directory",
         no_folder: "Not a directory",
+        is_ledger: |db| {
+            format!(
+                "this file belongs to the ledger, and only SQLite may open it. To \
+                            read the records, run `theseus --db '{db}' log` or `theseus --db \
+                            '{db}' why <ref>` in a shell"
+            )
+        },
     },
     before_yolo: BeforeYolo {
         no_room: "there is no room to show this whole · make the window larger",
@@ -3139,5 +3147,35 @@ pub const TEXTS: Texts = Texts {
     limit: Limit {
         page: |page| format!("{page} in the World (`turns`)"),
         config: "the configuration (`run.turns` under [budget])",
+    },
+    reason: Reason {
+        goal_set: "The sovereign set this goal.",
+        goal_reached: "The sovereign said this goal is reached.",
+        goal_dropped: "The sovereign dropped this goal.",
+        goal_reopened: "The sovereign took up this goal again.",
+        rule_kept: |pick| {
+            format!(
+                "The sovereign holds work to this from now on, by their pick on \
+                            {pick}."
+            )
+        },
+        rule_dropped: "The sovereign dropped this rule.",
+        voyage: |work, goal| {
+            format!(
+                "“{work}” has started. It is work on “{goal}”, and no nearer goal \
+                         covers it yet. This would be one."
+            )
+        },
+        seen_once: |what, dream| {
+            format!("{what}: 1 record in waking executions, read in the dream {dream}.")
+        },
+        seen: |what, count, dream| {
+            format!("{what}: {count} records in waking executions, read in the dream {dream}.")
+        },
+        call_failed: |name, error| format!("`{name}` failed with {error}"),
+        threw: |error| format!("Scripts threw {error}"),
+        diverged: "Executions diverged from their journal on replay",
+        reported: |status| format!("Tasks reported {status}"),
+        declined: "The captain declined petitions",
     },
 };

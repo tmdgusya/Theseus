@@ -3,6 +3,7 @@
 ## 2026-12-26
 
 - Update: the bridge speaks the language of whoever reads it, English or Korean: buttons, hints, notices and errors ([Conversation](architecture/conversation.md#the-language-of-the-bridge)). It follows what they write, and before that their locale; `language` under `[bridge]`, a card or `/language` sets it. All texts are in one crate, `theseus-lang`, and nothing decides by one. The Ledger keeps what stood on a button in every language: schema v29.
+- Update: no path that a script, a page, a link or a person names leads Theseus to open the ledger's own files ([Harness Engine](architecture/harness-engine.md)). One `fs.read` of the ledger dropped the locks SQLite had on it, and another process could then lose what was written after. `fs.write` could replace the ledger. Both are refused now, and the script is told how to read the records.
 
 - Update: a crew can read the talk its work came from ([Conversation](architecture/conversation.md#the-talk-behind-the-work)), and what the talk settles for work under way is offered on a card and goes to its crew by a pick ([Passed on from the talk](architecture/conversation.md#passed-on-from-the-talk)). The page of a piece of work leads to its place in the talk, and back. `spec/TalkBehind.tla` and `spec/PassedOn.tla` are new and pass TLC (1,527,116 and 2,436,736 states), 24 mutations detected. Ledger schema v27.
 

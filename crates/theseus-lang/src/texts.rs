@@ -1102,6 +1102,7 @@ texts! {
         to_go_on,
         waits_turn,
         card_below(title),
+        tending,
     }
 
     /// The status of work, as records name it.
@@ -2462,6 +2463,7 @@ texts! {
         read_only,
         is_folder,
         no_folder,
+        is_ledger(db),
     }
 
     /// The question that Shift+Tab asks before yolo.
@@ -2495,5 +2497,23 @@ texts! {
     limit: Limit {
         page(page),
         config,
+    }
+
+    /// Why the engine itself proposes a change. The record has it in English, and `record.rs` of the bridge finds these sentences in it again.
+    reason: Reason {
+        goal_set,
+        goal_reached,
+        goal_dropped,
+        goal_reopened,
+        rule_kept(pick),
+        rule_dropped,
+        voyage(work, goal),
+        seen_once(what, dream),
+        seen(what, count, dream),
+        call_failed(name, error),
+        threw(error),
+        diverged,
+        reported(status),
+        declined,
     }
 }

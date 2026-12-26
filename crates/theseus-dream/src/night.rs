@@ -12,7 +12,7 @@ use theseus_canon::Canon;
 use theseus_host::{Completion, RunOutcome};
 use theseus_ledger::{
     EntryKind, Execution, ExecutionId, Ledger, NewExecution, NewRun, NewTask, Origin, PlankSet,
-    Ref, RunId, RunStatus, Status, TaskId, TaskStatus,
+    Ref, RunId, RunStatus, Status, TEND, TaskId, TaskStatus,
 };
 use theseus_loop::StopReason;
 
@@ -23,9 +23,6 @@ use crate::spec::Phase;
 use crate::step::{Cx, Done, DreamInfo, Mind, Step, StepEnd};
 use crate::store::{Current, Cut, CutReason, DreamRecord, Outcome, PhaseRecord, Store, stamp};
 use crate::view::LedgerView;
-
-/// The standing Task every dream serves.
-pub const TEND: &str = "Tend Theseus";
 
 /// The role a dream's run sails under; each phase's execution has its own crew role.
 const DREAMER: &str = "dreamer";

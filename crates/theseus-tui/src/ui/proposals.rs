@@ -15,6 +15,7 @@ use crate::app::Choice;
 use crate::header::{Fact, facts, parts};
 use crate::proposals::{Pick, change, pick_word};
 use crate::reader::Entry;
+use crate::record;
 
 /// Most rows a card takes: the pane has the whole of it.
 const CARD: usize = 3;
@@ -37,7 +38,10 @@ impl Tui {
         let known = was.or_else(now);
         let known = known.as_deref();
         let t = &self.lang.change;
-        let named = |title: Option<&str>| title.unwrap_or(&p.target).to_owned();
+        let named = |title: Option<&str>| match title {
+            Some(title) => record::seen(title, self.lang).into_owned(),
+            None => p.target.clone(),
+        };
         match p.op() {
             "create" => t.add(&named(p.title())),
             "deprecate" => t.retire(&named(known)),
@@ -54,7 +58,7 @@ impl Tui {
     /// The conversation's card for the changes that wait, `p` the first. It is decided where it can
     /// be read, not here.
     pub(super) fn change_card(&self, out: &mut Vec<Said>, p: &Proposal, w: usize, s: Sty) {
-        let mut known = vec![md::flat(&p.rationale)];
+        let mut known = vec![md::flat(&record::reason(&p.rationale, self.lang))];
         if self.writing(p.id) {
             known.push(self.lang.change.being_written.into());
         } else if p.decision.is_some() {
@@ -104,7 +108,7 @@ impl Tui {
             let text = format!(
                 "{whose}{}: {}",
                 self.proposal_title(p),
-                md::flat(&p.rationale)
+                md::flat(&record::reason(&p.rationale, self.lang))
             );
             let mark = if writing {
                 span("◆ ", s.dim)
@@ -289,7 +293,12 @@ impl Tui {
             say(self.lang.change.stands_on_it, s.bold);
         }
         out.push(Line::default());
-        out.extend(md::lines(&revealed(&p.rationale), s.base, w, s));
+        out.extend(md::lines(
+            &revealed(&record::reason(&p.rationale, self.lang)),
+            s.base,
+            w,
+            s,
+        ));
         out.push(Line::default());
         let mut say = |text: &str, style: Style| {
             let lines = wrap(text, w).into_iter();

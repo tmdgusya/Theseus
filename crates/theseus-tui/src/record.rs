@@ -1,9 +1,12 @@
 //! What the engine wrote in the logbook, as the bridge shows it. The entry itself is a record and
 //! stays as it was written: its ids stand beside it, and `/why log/N` has it word for word.
 
+use std::borrow::Cow;
+use std::fmt::Display;
+
 use theseus_canon::Bundle;
 use theseus_lang::Lang;
-use theseus_ledger::{ALTERED, ProposalId, Ref};
+use theseus_ledger::{ALTERED, ProposalId, Ref, TaskStatus};
 
 use crate::reader::{Cite, Entry, Signer, Snapshot};
 use crate::why;
@@ -52,6 +55,91 @@ pub(crate) fn plainly(e: &Entry, snap: &Snapshot, bundle: &Bundle, lang: Lang) -
         }
         _ => None,
     }
+}
+
+/// Why a change is proposed, in `lang` where the engine gives the reason. A crew's own reason
+/// reads as it wrote it.
+pub(crate) fn reason(why: &str, lang: Lang) -> Cow<'_, str> {
+    type Told<'a> = &'a dyn Display;
+    let same = [
+        |l: Lang| l.reason.goal_set,
+        |l: Lang| l.reason.goal_reached,
+        |l: Lang| l.reason.goal_dropped,
+        |l: Lang| l.reason.goal_reopened,
+        |l: Lang| l.reason.rule_dropped,
+    ];
+    if lang == Lang::En {
+        return why.into();
+    }
+    if let Some(said) = same.iter().find(|said| said(Lang::En) == why) {
+        return said(lang).into();
+    }
+    let known = retold(why, lang, |l, [pick]: [Told; 1]| l.reason.rule_kept(pick))
+        .or_else(|| retold(why, lang, |l, [work, goal]| l.reason.voyage(work, goal)))
+        .or_else(|| {
+            retold(why, lang, |l, [what, dream]| {
+                l.reason.seen_once(what, dream)
+            })
+        })
+        .or_else(|| {
+            retold(why, lang, |l, [what, n, dream]| {
+                l.reason.seen(what, n, dream)
+            })
+        });
+    let Some(known) = known else {
+        return why.into();
+    };
+    // what a dream saw comes first in its reason
+    match known.split_once(": ") {
+        Some((what, rest)) => format!("{}: {rest}", seen(what, lang)).into(),
+        None => known.into(),
+    }
+}
+
+/// What a dream saw in the records of the day, by the title it gives the page about it.
+pub(crate) fn seen(title: &str, lang: Lang) -> Cow<'_, str> {
+    if title == Lang::En.reason.diverged {
+        return lang.reason.diverged.into();
+    }
+    if title == Lang::En.reason.declined {
+        return lang.reason.declined.into();
+    }
+    let status = |said: &str| {
+        let known = said.parse::<TaskStatus>();
+        known.map_or(said.to_owned(), |s| s.said(lang).to_owned())
+    };
+    retold(title, lang, |l, [name, error]| {
+        l.reason.call_failed(name, error)
+    })
+    .or_else(|| retold(title, lang, |l, [error]| l.reason.threw(error)))
+    .or_else(|| {
+        let said = title.strip_prefix(&Lang::En.reason.reported(&""))?;
+        Some(lang.reason.reported(&status(said)))
+    })
+    .map_or(title.into(), Cow::from)
+}
+
+/// `text` in `lang`, if it is what `say` makes in English of some words put into it, each once and
+/// in that order.
+fn retold<const N: usize>(
+    text: &str,
+    lang: Lang,
+    say: impl Fn(Lang, [&dyn Display; N]) -> String,
+) -> Option<String> {
+    let gaps: [char; N] = std::array::from_fn(|i| char::from(i as u8 + 1));
+    let form = say(Lang::En, gaps.each_ref().map(|gap| gap as &dyn Display));
+    let mut fixed = form.split(gaps);
+    let mut rest = text.strip_prefix(fixed.next()?)?;
+    let mut words = [""; N];
+    for (i, word) in words.iter_mut().enumerate() {
+        let after = fixed.next()?;
+        let (said, more) = match i + 1 == N {
+            true => (rest.strip_suffix(after)?, ""),
+            false => rest.split_once(after)?,
+        };
+        (*word, rest) = (said, more);
+    }
+    Some(say(lang, words.each_ref().map(|word| word as &dyn Display)))
 }
 
 /// `to update goals/a.md, …`: what is done, to which page, and the rest.
@@ -227,6 +315,42 @@ fn without_hash(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reason_of_the_engine_is_told_in_the_language_and_a_crews_as_it_wrote_it() {
+        let (en, ko) = (&Lang::En.reason, &Lang::Ko.reason);
+        for (written, told) in [
+            (en.goal_set.to_owned(), ko.goal_set.to_owned()),
+            (en.goal_reopened.into(), ko.goal_reopened.into()),
+            (en.rule_dropped.into(), ko.rule_dropped.into()),
+            (en.rule_kept(&"offer/3"), ko.rule_kept(&"offer/3")),
+            (
+                en.voyage(&"Pears", &"A book"),
+                ko.voyage(&"Pears", &"A book"),
+            ),
+            (
+                en.seen_once(&"x: y", &"run/4"),
+                ko.seen_once(&"x: y", &"run/4"),
+            ),
+            (en.seen(&"x", &12, &"run/4"), ko.seen(&"x", &12, &"run/4")),
+            (
+                en.seen_once(&en.declined, &"run/4"),
+                ko.seen_once(&ko.declined, &"run/4"),
+            ),
+            (
+                en.seen(&en.call_failed(&"fs.read", &"NotFound"), &2, &"run/4"),
+                ko.seen(&ko.call_failed(&"fs.read", &"NotFound"), &2, &"run/4"),
+            ),
+            (
+                en.seen(&en.reported(&"blocked"), &2, &"run/4"),
+                ko.seen(&ko.reported(&Lang::Ko.status.blocked), &2, &"run/4"),
+            ),
+            ("The cards say so.".into(), "The cards say so.".into()),
+        ] {
+            assert_eq!(reason(&written, Lang::Ko), told);
+            assert_eq!(reason(&written, Lang::En), written);
+        }
+    }
 
     #[test]
     fn what_the_engine_writes_of_a_change_is_told_plainly() {

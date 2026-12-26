@@ -1,7 +1,7 @@
 //! One sentence in every language of the bridge.
 
 use std::collections::BTreeMap;
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::io;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -89,9 +89,31 @@ impl From<&str> for Phrase {
     }
 }
 
+/// A phrase on its way through an [`io::Error`], which a log or a script reads in English.
+#[derive(Debug)]
+struct Told(Phrase);
+
+impl Display for Told {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0.en())
+    }
+}
+
+impl std::error::Error for Told {}
+
+impl From<Phrase> for io::Error {
+    fn from(why: Phrase) -> io::Error {
+        io::Error::other(Told(why))
+    }
+}
+
 /// What the operating system says most often is told in words; the rest as it says it.
 impl From<io::Error> for Phrase {
     fn from(e: io::Error) -> Phrase {
+        let e = match e.downcast::<Told>() {
+            Ok(Told(why)) => return why,
+            Err(e) => e,
+        };
         let said: fn(&Os) -> &'static str = match e.kind() {
             // somebody put it into words already
             _ if e.raw_os_error().is_none() => return e.to_string().into(),

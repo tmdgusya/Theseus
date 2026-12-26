@@ -23,6 +23,7 @@ use theseus_host::canon::{
     self, Approver, Author, Bundle, Canon, Change, ConceptId, Error as CanonError, Kept,
     ProposalState, Verifier, Vouch, Way,
 };
+use theseus_host::ledger::files;
 use theseus_host::ledger::{
     Base, CAPTAIN, Decider, Execution, Hold, Inscription, KeptRule, Ledger, OfferId, Origin,
     PickedPage, Proposal, ProposalAuthor, ProposalId, RulePick, RuleWords, Seen, Verdict,
@@ -1060,7 +1061,7 @@ fn mend(ledger: &Ledger, canon: &Canon) -> Result<(), Wrong> {
         }
         for (file, hash) in ledger.begun(p.id).map_err(text)?.into_iter().flatten() {
             let id = ConceptId::new(&file).map_err(text)?;
-            let ours = std::fs::read(canon.bundle().root().join(&file))
+            let ours = files::read(canon.bundle().root().join(&file))
                 .is_ok_and(|bytes| content_hash(&bytes) == hash);
             if ours && canon.require_clean(&id).is_err() {
                 canon.put_back(&id).map_err(text)?;
@@ -1446,4 +1447,25 @@ fn unasked(db: &Path, world: &Path) -> String {
         out.push_str("\ntheseus asks you about this on the bridge\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use theseus_lang::Lang;
+
+    use super::*;
+
+    /// The bridge finds these reasons in a record by the texts of its table, and tells them in the
+    /// language of whoever reads them.
+    #[test]
+    fn the_bridge_knows_each_reason_the_engine_gives() {
+        let t = &Lang::En.reason;
+        assert_eq!(SET, t.goal_set);
+        assert_eq!(because(GoalStep::Reach), t.goal_reached);
+        assert_eq!(because(GoalStep::Drop), t.goal_dropped);
+        assert_eq!(because(GoalStep::Reopen), t.goal_reopened);
+        assert_eq!(FORGOTTEN, format!("// {}", t.rule_dropped));
+        let kept = format!("// {}", t.rule_kept(&"offer/3"));
+        assert_eq!(format!("{PICKED}offer/3."), kept);
+    }
 }

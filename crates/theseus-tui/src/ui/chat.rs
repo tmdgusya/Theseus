@@ -1092,9 +1092,10 @@ impl Tui {
                             Ref::Task(_) => self.lang.talk.a_work,
                             _ => self.lang.talk.a_question,
                         };
+                        let words = md::flat(words.is(self.lang));
                         let text = match passed {
-                            true => self.lang.talk.to_crew(&md::flat(words)),
-                            false => self.lang.talk.about(&what, &md::flat(words)),
+                            true => self.lang.talk.to_crew(&words),
+                            false => self.lang.talk.about(&what, &words),
                         };
                         out.push(Said::new(span("│", s.dim), span(fit(&text, w), s.dim)));
                     }

@@ -3680,6 +3680,7 @@ dependencies = [
  "serde_yaml_ng",
  "tempfile",
  "theseus-lang",
+ "theseus-ledger",
  "thiserror 2.0.21",
 ]
 

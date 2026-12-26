@@ -466,10 +466,14 @@ const SAME: &[&str] = &[
     "Decision",
     "Principle",
     "Philosophy",
+    "Crew",
+    "Role",
     "keel",
     "Note",
     "deep",
     "fast",
+    "mock", // the model of the tests
+    "null",
     "serves",
     "crew",
     "navigator",
@@ -1114,8 +1118,10 @@ impl<S: Ship> Walker<S> {
             return Ok(());
         }
         let text = shown(self.frame());
+        let commit = |word: &str| word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit());
         let names_a_thing = |word: &str| {
-            word.contains(['/', '_', '<', '`', '@'])
+            commit(word)
+                || word.contains(['/', '_', '<', '`', '@'])
                 || word.contains(".md")
                 || word.contains(".toml")
                 || word.starts_with("--")
@@ -1135,8 +1141,12 @@ impl<S: Ship> Walker<S> {
                 || self.heard.iter().any(|said| said.contains(w))
                 || waiting.iter().any(|(_, said)| said.contains(w))
         };
+        let commands = self.tui.all_commands(Lang::Ko);
         let named = |w: &str| {
-            theseus_ledger::Mode::ALL.iter().any(|m| m.as_str() == w)
+            commands
+                .iter()
+                .any(|(line, _)| line.split(' ').any(|c| c == w))
+                || theseus_ledger::Mode::ALL.iter().any(|m| m.as_str() == w)
                 || crate::art::PALETTES.iter().any(|p| p.name == w)
         };
         // what goes after a command belongs to it
@@ -1331,6 +1341,10 @@ impl<S: Ship> Walker<S> {
                 return Ok(());
             }
             self.take(&press(KeyCode::Esc))?;
+            // a real engine needs a moment to end an answer
+            if self.tui.speaking.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
         }
         let tui = &self.tui;
         fault(
@@ -1493,6 +1507,9 @@ pub fn run<S: Ship>(make: &dyn Fn() -> Walker<S>, steps: &[Step]) -> Result<usiz
             does |= !on
                 || heard > walker.heard.len()
                 || again.tui.notice.is_some()
+                // an answer that is cut short out of view
+                || again.tui.hushed != walker.tui.hushed
+                || again.tui.speaking.is_some() != walker.tui.speaking.is_some()
                 || again.tui.chat.pick != walker.tui.chat.pick
                 || again.tui.console.line.text != walker.tui.console.line.text
                 || again.tui.console.asides.len() > walker.tui.console.asides.len()
