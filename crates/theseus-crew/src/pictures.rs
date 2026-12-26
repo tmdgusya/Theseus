@@ -13,18 +13,13 @@ use theseus_ai::Message;
 use theseus_host::ledger::{
     Attachment, AttachmentId, Ledger, RunId, SessionEntry, TaskId, content_hash,
 };
+use theseus_lang::Phrase;
 use theseus_pictures::{BYTES_PER_REQUEST, PER_REQUEST};
 
 use crate::{Failure, fail};
 
-/// Why a picture is left out, as the sovereign reads it.
-pub(crate) const OLD: &str = "only the latest pictures are sent again";
-pub(crate) const SPENT: &str = "a picture goes only with the 3 messages after its own";
-pub(crate) const PAST: &str = "that part of the conversation is not sent any more";
-const UNASKED: &str = "it was started by itself, on a provider that was not sent it before";
-
 /// A picture a run could show, and why it does not.
-pub(crate) type Shown = (Attachment, Option<String>);
+pub(crate) type Shown = (Attachment, Option<Phrase>);
 
 /// A user message as a transcript keeps it: each picture after its tag, then `text`.
 pub(crate) fn message(pictures: &[Attachment], text: &str) -> Value {
@@ -51,7 +46,7 @@ pub(crate) fn is_in(transcript: &[SessionEntry], picture: &Attachment) -> bool {
 /// What one run shows its model.
 pub(crate) struct Sight<'a> {
     ledger: &'a Ledger,
-    left_out: BTreeMap<AttachmentId, String>,
+    left_out: BTreeMap<AttachmentId, Phrase>,
 }
 
 impl<'a> Sight<'a> {
@@ -92,7 +87,7 @@ impl<'a> Sight<'a> {
         if let Some(why) = self.left_out.get(&id) {
             return Ok(json!({
                 "type": "text",
-                "text": format!("[This picture is not shown to you: {why}. Say so when it matters.]"),
+                "text": format!("[This picture is not shown to you: {}. Say so when it matters.]", why.en()),
             }));
         }
         let hash = block["sha256"].as_str().unwrap_or_default();
@@ -120,8 +115,8 @@ pub fn without_bytes(event: &mut Value) {
 }
 
 /// Why a model named `name` is not shown a picture.
-pub(crate) fn blind_words(name: &str) -> String {
-    format!("{name} takes no pictures")
+pub(crate) fn blind_words(name: &str) -> Phrase {
+    Phrase::of(|l| l.picture.blind(&name))
 }
 
 /// How many of the oldest messages in `each`, given as the number and the bytes of their pictures,
@@ -158,7 +153,7 @@ pub(crate) fn taken_along(
             known |= send.left_out.is_none()
                 && planks.get("model").map(|m| provider(m)) == Some(provider(model));
         }
-        out.push((p, (!known).then(|| UNASKED.to_owned())));
+        out.push((p, (!known).then(|| Phrase::of(|l| l.picture.unasked))));
     }
     Ok(out)
 }

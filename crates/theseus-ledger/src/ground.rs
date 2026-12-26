@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
+use theseus_lang::Lang;
 
 use crate::opening::PATIENCE;
 use crate::{Error, Result};
@@ -36,14 +37,21 @@ pub enum Refusal {
     Gone,
 }
 
+impl Refusal {
+    pub fn said(self, lang: Lang) -> &'static str {
+        let t = &lang.records;
+        match self {
+            Refusal::Held => t.held,
+            Refusal::ReadOnly => t.read_only,
+            Refusal::Full => t.full,
+            Refusal::Gone => t.no_file,
+        }
+    }
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Refusal::Held => "another program is using it and does not let go of it",
-            Refusal::ReadOnly => "it is read-only, so nothing can be written down",
-            Refusal::Full => "the disk is full, so nothing can be written down",
-            Refusal::Gone => "its file is not there, or cannot be opened",
-        })
+        f.write_str(self.said(Lang::En))
     }
 }
 
@@ -53,7 +61,7 @@ impl Error {
         let e = match self {
             Error::Sqlite(e) => e,
             Error::Busy(_) => return Some(Refusal::Held),
-            Error::Invalid(_) => return None,
+            Error::Missing(_) | Error::Told(_) | Error::Invalid(_) => return None,
         };
         Some(match e.sqlite_error_code()? {
             ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => Refusal::Held,

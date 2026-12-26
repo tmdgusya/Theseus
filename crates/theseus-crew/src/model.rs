@@ -18,6 +18,7 @@ use theseus_ai::{
 };
 use theseus_host::ledger::content_hash;
 use theseus_host::ledger::files;
+use theseus_lang::Phrase;
 
 /// A model ready to call, and the planks that say which one it is.
 pub struct Resolved {
@@ -162,16 +163,16 @@ fn catalog_of(name: &str, user: &str) -> Result<Arc<Catalog>, String> {
     if let Some((_, catalog)) = last.as_ref().filter(|(last, _)| *last == of) {
         return Ok(catalog.clone());
     }
-    let catalog = Arc::new(Catalog::load_from(name, user).map_err(flaw)?);
+    let catalog = Arc::new(Catalog::load_from(name, user).map_err(|e| flaw(e).en().to_owned())?);
     *last = Some((of, catalog.clone()));
     Ok(catalog)
 }
 
 /// What is wrong with a catalog, as its reader words it.
-pub fn flaw(e: AiError) -> String {
+pub fn flaw(e: AiError) -> Phrase {
     match e {
         AiError::Config { message } => message,
-        e => e.to_string(),
+        e => Phrase::with(|lang| e.said(lang)),
     }
 }
 

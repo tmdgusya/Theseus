@@ -102,6 +102,18 @@ A limit for a day, in dollars, is set the same way. It holds until `[budget]` in
 
 An earlier conversation is never lost: `/back`, or asking for it, goes back to it. Work put off there can be started from any conversation.
 
+## The language of the bridge
+
+What the bridge itself says, its buttons, hints, notices and errors, is in English or Korean. The person sets nothing up for that.
+
+- **It follows what they write.** Before they wrote anything, the locale tells it. After that their own messages do, also those of the last time. What they picked, an example among them, is not their writing.
+- **One message proves little.** Only what reads as a sentence counts: a command, a file name, code, the output of a program, a quote or "ok" tells nothing. The first sentence decides, and after that it takes two in a row to change, so a pasted error does not turn the buttons.
+- **What they choose wins, and lasts.** "Show the buttons in Korean" gives a card like any other setting, `/language ko` does the same, and both write `language` under `[bridge]` in their own configuration. A project's file has no say: which language somebody reads is nothing a repository knows.
+- **A card does not change under a pick.** The language changes for the whole screen at once, only when they write or choose, and then nothing is lit and no `Enter` counts until the new words were on the screen ([`Nod`](../../spec/ConversationActs.tla) and the rule about cards that are read first hold as before).
+- **A name has no translation.** Views, commands, modes, settings, roles and the pages of the World are called the same in both, so that what one person writes down another finds.
+- **The Ledger keeps what was on a button in every language**, beside the act it stands for, so an old card reads in the language of whoever looks at it now. A card from before there were languages stands as it was written.
+- **The model is told the language of the buttons** while it is not English, for it says which one to pick. What it is told as instructions, what goes into the Ledger for the engine, and the command line stay English.
+
 ## Before there is a World
 
 A person who opens Theseus in a project asks what it does before they trust it with a goal. With a model connected, that gets a real answer.

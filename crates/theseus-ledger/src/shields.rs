@@ -1,7 +1,9 @@
 //! Whether the commands of a run ran behind the shield.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use theseus_lang::{Lang, Phrase};
 
+use crate::proposals::words_column;
 use crate::{Error, ExecutionId, Ledger, Result, Seq, SpendOf};
 
 /// How the commands of a Task, a run or an execution stood to the shield: each by the last time
@@ -15,7 +17,7 @@ pub struct Shields {
     /// How many ran while the user had it off.
     pub off: usize,
     /// Why the last of those did.
-    pub why: Option<String>,
+    pub why: Option<Phrase>,
 }
 
 /// One time that the user turned the shield on or off here.
@@ -30,22 +32,22 @@ pub struct ShieldTurn {
 impl Shields {
     /// In words, for a page about the work. `None`: the shield was off all the time, which is how
     /// it is if nobody asks for it, or no command ran.
-    pub fn told(&self) -> Option<String> {
+    pub fn told(&self, lang: Lang) -> Option<String> {
         if self.up + self.without == 0 {
             return None;
         }
         let of = self.up + self.without + self.off;
-        let commands = if of == 1 { "command" } else { "commands" };
+        let t = &lang.shield;
         let mut told = match self.up == of {
-            true if of > 1 => format!("up for all {of} commands"),
-            _ => format!("up for {} of {of} {commands}", self.up),
+            true if of > 1 => t.told_all(of),
+            _ => t.told_some(self.up, of),
         };
         if self.off > 0 {
-            told.push_str(&format!(", off for {}", self.off));
+            told = t.told_off(&told, self.off);
         }
         // one that ran again behind it has the reason of its first time on record too
         if let Some(why) = self.why.as_ref().filter(|_| self.without > 0) {
-            told.push_str(&format!(", on without effect for {}: {why}", self.without));
+            told = t.told_without(&told, self.without, &why.is(lang));
         }
         Some(told)
     }
@@ -54,11 +56,18 @@ impl Shields {
 impl Ledger {
     /// The command of this call is about to begin behind the shield, or without it for the reason
     /// `without`.
-    pub fn record_shield(&self, id: ExecutionId, seq: Seq, without: Option<&str>) -> Result<()> {
+    pub fn record_shield(&self, id: ExecutionId, seq: Seq, without: Option<&Phrase>) -> Result<()> {
         let tx = self.write()?;
         tx.execute(
-            "INSERT INTO command_shields (execution_id, seq, up, why) VALUES (?1, ?2, ?3, ?4)",
-            params![id.0, seq, without.is_none(), without],
+            "INSERT INTO command_shields (execution_id, seq, up, why, words)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                id.0,
+                seq,
+                without.is_none(),
+                without.map(Phrase::en),
+                without.and_then(Phrase::record)
+            ],
         )?;
         tx.commit()?;
         Ok(())
@@ -106,21 +115,30 @@ pub fn shields_of(conn: &Connection, of: SpendOf<'_>) -> Result<Shields> {
         ),
         SpendOf::Day(_) => return Err(Error::Invalid("a day has no shield of its own".into())),
     };
+    let last = |column: &str| {
+        format!(
+            "(SELECT {column} FROM command_shields WHERE {within} AND up = 0
+              ORDER BY id DESC LIMIT 1)"
+        )
+    };
     let sql = format!(
         "SELECT coalesce(sum(s.up), 0), coalesce(sum(1 - s.up), 0), coalesce(sum(s.id IS NULL), 0),
-           (SELECT why FROM command_shields WHERE {within} AND up = 0 ORDER BY id DESC LIMIT 1)
+           {}, {}
          FROM journal j LEFT JOIN command_shields s
            ON s.id = (SELECT max(id) FROM command_shields
                       WHERE execution_id = j.execution_id AND seq = j.seq)
-         WHERE j.fn = 'sh' AND j.{within}"
+         WHERE j.fn = 'sh' AND j.{within}",
+        last("why"),
+        last(words_column(conn, "command_shields")?)
     );
     Ok(conn.query_row(&sql, [id], |r| {
         let count = |i| r.get::<_, i64>(i).map(|n| n.max(0) as usize);
+        let (why, words): (Option<String>, Option<String>) = (r.get(3)?, r.get(4)?);
         Ok(Shields {
             up: count(0)?,
             without: count(1)?,
             off: count(2)?,
-            why: r.get(3)?,
+            why: why.map(|why| Phrase::recorded(why, words.as_deref())),
         })
     })?)
 }
@@ -132,14 +150,14 @@ mod tests {
     #[test]
     fn a_page_says_what_is_on_record_and_nothing_when_it_was_off() {
         let told = |up, without, off, why: Option<&str>| {
-            let why = why.map(str::to_owned);
+            let why = why.map(Phrase::from);
             Shields {
                 up,
                 without,
                 off,
                 why,
             }
-            .told()
+            .told(Lang::En)
         };
         assert_eq!(told(0, 0, 0, None), None);
         assert_eq!(told(0, 0, 9, None), None);

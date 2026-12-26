@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use theseus_canon::Canon;
+use theseus_lang::Lang;
 use theseus_ledger::{Execution, Grade, Ledger, ProposalAuthor, Seq};
 use theseus_script::ScriptError;
 
@@ -22,6 +23,8 @@ pub struct Call<'a> {
     pub seq: Seq,
     /// Whose words a `canon.propose` carries.
     pub author: ProposalAuthor,
+    /// What the bridge speaks to the sovereign.
+    pub lang: Lang,
     /// Whether the run was stopped meanwhile. An effect that takes long asks, and cuts itself short.
     pub stopped: &'a dyn Fn() -> bool,
     /// The folder relative paths are in, when it is not this process's own.

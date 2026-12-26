@@ -82,14 +82,14 @@ fn the_line_is_there_when_something_is_missing_and_not_after_not_now() {
     let Some(Line::Offer { text, yes, .. }) = bridge.fonts() else {
         panic!("{:?}", bridge.fonts());
     };
-    assert_eq!(text, "Korean and symbols may show as boxes.");
-    assert_eq!(yes, "Get a font");
+    assert_eq!(text.en(), "Korean and symbols may show as boxes.");
+    assert_eq!(yes.en(), "Get a font");
     assert!(
         !d.join("home/.local").exists(),
         "nothing is written before the pick"
     );
 
-    assert_eq!(bridge.pick_fonts(false), Ok(String::new()));
+    assert_eq!(bridge.pick_fonts(false), Ok(Phrase::default()));
     assert_eq!(bridge.fonts(), None);
     let note = std::fs::read_to_string(d.join("home/.local/share/theseus/fonts.jsonl")).unwrap();
     assert!(note.contains("\"did\":\"not now\""), "{note}");
@@ -104,19 +104,20 @@ fn over_ssh_it_says_how_and_installs_nothing() {
     let m = machine(d, NONE, &[SSH]);
     assert_eq!(m.place(), Place::Ssh);
     let mut bridge = looked(helm(d, None, Mode::Pilot).with_fonts(m));
-    assert!(matches!(bridge.fonts(), Some(Line::Offer { yes, .. }) if yes == "Show how"));
+    assert!(matches!(bridge.fonts(), Some(Line::Offer { yes, .. }) if yes.en() == "Show how"));
     let refused = bridge.submit("/fonts install").unwrap_err();
-    assert!(refused.contains("your own computer"), "{refused}");
+    assert!(refused.en().contains("your own computer"), "{refused:?}");
     assert!(
         bridge
             .moot("/fonts install")
             .unwrap()
+            .en()
             .contains("your own computer")
     );
     let how = bridge.pick_fonts(true).unwrap();
     assert!(
-        how.contains("naver/d2-coding-font") && how.contains("theseus fonts install"),
-        "{how}"
+        how.en().contains("naver/d2-coding-font") && how.en().contains("theseus fonts install"),
+        "{how:?}"
     );
     assert_eq!(bridge.fonts(), None);
     assert!(!d.join("home/.local/share/fonts").exists());
@@ -153,14 +154,14 @@ fn it_is_asked_for_in_plain_words_and_done_from_the_card() {
         panic!("{news:?}");
     };
     assert!(
-        why.contains("fontconfig") && why.ends_with("/fonts install tries again."),
-        "{why}"
+        why.en().contains("fontconfig") && why.en().ends_with("/fonts install tries again."),
+        "{why:?}"
     );
 
     // where nothing is missing the card says that instead of offering it
     let whole = looked(helm(d, None, Mode::Pilot).with_fonts(machine(d, ALL, &[])));
     let moot = whole.moot("/fonts install").unwrap();
-    assert_eq!(moot, "every character has a font here already");
+    assert_eq!(moot.en(), "every character has a font here already");
 }
 
 #[test]
@@ -169,15 +170,15 @@ fn asking_what_is_missing_needs_nothing_started() {
     let d = dir.path();
     let mut bridge = looked(helm(d, None, Mode::Pilot).with_fonts(machine(d, NONE, &[])));
     std::fs::remove_file(d.join("ledger.db")).unwrap_or(());
-    assert_eq!(bridge.submit("/fonts"), Ok(String::new()));
+    assert_eq!(bridge.submit("/fonts"), Ok(Phrase::default()));
     let news = news(&mut bridge);
     let [Ok(told)] = news.as_slice() else {
         panic!("{news:?}");
     };
-    assert!(told.contains("Korean text       missing"), "{told}");
+    assert!(told.en().contains("Korean text       missing"), "{told:?}");
     assert!(
-        told.contains("/fonts install adds D2Coding (4.1 MB)"),
-        "{told}"
+        told.en().contains("/fonts install adds D2Coding (4.1 MB)"),
+        "{told:?}"
     );
 }
 
@@ -215,16 +216,25 @@ fn korean_is_brought_up_by_korean_and_changed_only_once_the_change_was_seen() {
     let Line::Card { text, more, yes } = offered(&mut bridge) else {
         panic!("not a card");
     };
-    assert_eq!(text, "Korean letters stand too far apart in this terminal.");
-    assert_eq!((more.as_str(), yes.as_str()), ("", "See the fix"));
-    assert_eq!(bridge.pick_fonts(true), Ok(String::new()));
+    assert_eq!(
+        text.en(),
+        "Korean letters stand too far apart in this terminal."
+    );
+    assert_eq!((more.en(), yes.en()), ("", "See the fix"));
+    assert_eq!(bridge.pick_fonts(true), Ok(Phrase::default()));
     let Line::Card { more, yes, .. } = offered(&mut bridge) else {
         panic!("not a card");
     };
-    assert_eq!(yes, "Set it for me");
-    assert!(more.contains("99-theseus-korean-foot.conf"), "{more}");
-    assert!(more.contains("<string>Wide Mono</string>"), "{more}");
-    assert!(more.contains("/fonts undo takes it all back"), "{more}");
+    assert_eq!(yes.en(), "Set it for me");
+    assert!(
+        more.en().contains("99-theseus-korean-foot.conf"),
+        "{more:?}"
+    );
+    assert!(more.en().contains("<string>Wide Mono</string>"), "{more:?}");
+    assert!(
+        more.en().contains("/fonts undo takes it all back"),
+        "{more:?}"
+    );
     assert!(!config.exists(), "seeing it changes nothing");
     assert!(!desk.machine.record_there());
 
@@ -235,7 +245,7 @@ fn korean_is_brought_up_by_korean_and_changed_only_once_the_change_was_seen() {
     let deadline = Instant::now() + Duration::from_secs(30);
     let why = loop {
         let bad = bridge.news().into_iter().find_map(|n| match n {
-            Err(why) if why.starts_with("Nothing was changed") => Some(why),
+            Err(why) if why.en().starts_with("Nothing was changed") => Some(why),
             _ => None,
         });
         if let Some(why) = bad {
@@ -244,7 +254,7 @@ fn korean_is_brought_up_by_korean_and_changed_only_once_the_change_was_seen() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
     };
-    assert!(why.ends_with("/fonts set tries again."), "{why}");
+    assert!(why.en().ends_with("/fonts set tries again."), "{why:?}");
     assert!(!config.exists());
 }
 
@@ -260,7 +270,7 @@ fn who_leaves_korean_as_it_is_is_not_asked_again() {
     let Line::Offer { yes, .. } = offered(&mut bridge) else {
         panic!("not on the opening screen");
     };
-    assert_eq!(yes, "See the fix");
+    assert_eq!(yes.en(), "See the fix");
     // written before it was answered, it goes on in the talk, and the next message ends it
     let _ = bridge.submit("안녕");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -272,16 +282,16 @@ fn who_leaves_korean_as_it_is_is_not_asked_again() {
 
     let mut bridge = fresh();
     offered(&mut bridge);
-    assert_eq!(bridge.pick_fonts(false), Ok(String::new()));
+    assert_eq!(bridge.pick_fonts(false), Ok(Phrase::default()));
     let mut bridge = looked(fresh());
     let _ = bridge.submit("안녕");
     thread::sleep(Duration::from_millis(300));
     assert_eq!(Bridge::fonts(&mut bridge), None);
     // asked for, it is shown all the same
     bridge.submit("/fonts set").unwrap();
-    assert!(matches!(offered(&mut bridge), Line::Card { yes, .. } if yes == "Set it for me"));
+    assert!(matches!(offered(&mut bridge), Line::Card { yes, .. } if yes.en() == "Set it for me"));
     let moot = bridge.moot("/fonts undo").unwrap();
-    assert_eq!(moot, "I have changed nothing for Korean letters here");
+    assert_eq!(moot.en(), "I have changed nothing for Korean letters here");
 }
 
 #[test]

@@ -30,6 +30,7 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::kitty::Kitty;
 use ratatui_image::sliced::SlicedProtocol;
 use rusqlite::{Connection, OpenFlags};
+use theseus_lang::Phrase;
 use theseus_ledger::{Attachment, files, picture_bytes};
 
 use crate::art::{self, ColorMode, Ink, Palette, Renderer, Rgb};
@@ -92,13 +93,13 @@ enum Made {
     Ink(Vec<Line<'static>>),
 }
 
-type Done = (Key, Result<Made, String>);
+type Done = (Key, Result<Made, Phrase>);
 
 enum State {
     Waiting,
     Pixels(Rc<SlicedProtocol>),
     Ink(Rc<Vec<Line<'static>>>),
-    Failed(String),
+    Failed(Phrase),
 }
 
 /// What stands where a picture was asked for.
@@ -108,7 +109,7 @@ pub(crate) enum Shown {
     Pixels(Rc<SlicedProtocol>),
     Ink(Rc<Vec<Line<'static>>>),
     /// Why it cannot be shown.
-    Not(String),
+    Not(Phrase),
 }
 
 /// What a file's beginning tells of it.
@@ -144,7 +145,7 @@ pub(crate) struct Pictures {
     within: Vec<PathBuf>,
     /// What the terminal can draw. `None`: nothing, so pictures are drawn in ink.
     picker: Option<Picker>,
-    heads: RefCell<HashMap<Print, Result<Head, String>>>,
+    heads: RefCell<HashMap<Print, Result<Head, Phrase>>>,
     /// Each with the frame it was last asked for in.
     made: RefCell<HashMap<Key, (State, u64)>>,
     frame: Cell<u64>,
@@ -380,14 +381,14 @@ impl Pictures {
     }
 
     /// Where `path` really is, links followed, when that is in the project.
-    fn inside(&self, path: &Path) -> Result<PathBuf, String> {
+    fn inside(&self, path: &Path) -> Result<PathBuf, Phrase> {
         let real = path.canonicalize().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "no such file".to_owned(),
-            _ => e.to_string(),
+            std::io::ErrorKind::NotFound => Phrase::of(|l| l.pic.no_file),
+            _ => e.to_string().into(),
         })?;
         match self.within.iter().any(|d| real.starts_with(d)) {
             true => Ok(real),
-            false => Err("outside the project".into()),
+            false => Err(Phrase::of(|l| l.pic.outside)),
         }
     }
 
@@ -401,7 +402,7 @@ impl Pictures {
                 for order in rx {
                     // a decoder that panics loses its own picture only
                     let made = std::panic::catch_unwind(|| make(&order))
-                        .unwrap_or_else(|_| Err("it cannot be read".into()));
+                        .unwrap_or_else(|_| Err(Phrase::of(|l| l.pic.cannot_read)));
                     if done.send((order.key, made)).is_err() {
                         return;
                     }
@@ -413,13 +414,13 @@ impl Pictures {
     }
 }
 
-fn print(path: &Path) -> Result<Print, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+fn print(path: &Path) -> Result<Print, Phrase> {
+    let meta = std::fs::metadata(path)?;
     if !meta.is_file() {
-        return Err("not a file".into());
+        return Err(Phrase::of(|l| l.pic.not_a_file));
     }
     if meta.len() > BYTES {
-        return Err("too large to draw".into());
+        return Err(Phrase::of(|l| l.pic.too_large_to_draw));
     }
     Ok(Print {
         path: path.to_owned(),
@@ -431,10 +432,10 @@ fn print(path: &Path) -> Result<Print, String> {
 trait Bytes: BufRead + Seek {}
 impl<T: BufRead + Seek> Bytes for T {}
 
-fn open(source: &Source) -> Result<Box<dyn Bytes>, String> {
+fn open(source: &Source) -> Result<Box<dyn Bytes>, Phrase> {
     Ok(match source {
         Source::File(print) => {
-            let file = files::open(&print.path).map_err(|e| e.to_string())?;
+            let file = files::open(&print.path)?;
             Box::new(BufReader::new(file))
         }
         Source::Sent(ledger, hash) => {
@@ -450,18 +451,18 @@ fn open(source: &Source) -> Result<Box<dyn Bytes>, String> {
     })
 }
 
-fn decoder(source: &Source) -> Result<impl ImageDecoder + use<>, String> {
+fn decoder(source: &Source) -> Result<impl ImageDecoder + use<>, Phrase> {
     let reader = ImageReader::new(open(source)?)
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
     if reader.format().is_none() {
-        return Err("not a picture that can be drawn here".into());
+        return Err(Phrase::of(|l| l.pic.no_picture));
     }
-    reader.into_decoder().map_err(|e| e.to_string())
+    reader.into_decoder().map_err(|e| e.to_string().into())
 }
 
 /// What the beginning of a file tells.
-fn head(print: &Print) -> Result<Head, String> {
+fn head(print: &Print) -> Result<Head, Phrase> {
     let path = &print.path;
     let mut decoder = match decoder(&Source::File(print.clone())) {
         Ok(decoder) => decoder,
@@ -479,10 +480,10 @@ fn head(print: &Print) -> Result<Head, String> {
     };
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 {
-        return Err("it is empty".into());
+        return Err(Phrase::of(|l| l.pic.empty));
     }
     if u64::from(w) * u64::from(h) > PIXELS {
-        return Err("too large to draw".into());
+        return Err(Phrase::of(|l| l.pic.too_large_to_draw));
     }
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let across = matches!(
@@ -522,7 +523,7 @@ fn drawing(img: DynamicImage, path: &Path) -> DynamicImage {
     img.crop_imm(0, 0, side(dw, w), side(dh, h))
 }
 
-fn make(order: &Order) -> Result<Made, String> {
+fn make(order: &Order) -> Result<Made, Phrase> {
     let (source, (cols, rows), _) = &order.key;
     let font = order.picker.as_ref().map(Picker::font_size);
     let font = font.map_or((10, 20), |f| (f.width.max(1), f.height.max(1)));
@@ -534,7 +535,7 @@ fn make(order: &Order) -> Result<Made, String> {
         (Kind::Svg, Source::File(print)) => {
             drawing(svg::draw(&print.path, (w, h))?.into(), &print.path)
         }
-        (Kind::Svg, Source::Sent(..)) => return Err("it cannot be drawn".into()),
+        (Kind::Svg, Source::Sent(..)) => return Err(Phrase::of(|l| l.pic.cannot_draw)),
         (Kind::Pixels(turn), source) => {
             let img = DynamicImage::from_decoder(decoder(source)?);
             let mut img = img.map_err(|e| e.to_string())?;
@@ -561,7 +562,7 @@ fn pixels(
     bg: Rgb,
     picker: &Picker,
     name: Option<u32>,
-) -> Result<SlicedProtocol, String> {
+) -> Result<SlicedProtocol, Phrase> {
     let (font, size) = (picker.font_size(), Size::new(cols, rows));
     let (w, h) = (
         u32::from(cols) * u32::from(font.width.max(1)),
@@ -590,7 +591,7 @@ fn pixels(
         }
         _ => SlicedProtocol::new(picker, canvas, Some(size)),
     }
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string().into())
 }
 
 fn light(r: u8, g: u8, b: u8) -> f64 {
@@ -811,7 +812,7 @@ mod tests {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let pictures = Pictures::within(vec![here.canonicalize().unwrap()]);
         let why = |path: &str| match pictures.show(&here.join(path), 10, look) {
-            Shown::Not(why) => why,
+            Shown::Not(why) => why.en().to_owned(),
             _ => panic!("{path} is shown"),
         };
         assert_eq!(why("gone.png"), "no such file");

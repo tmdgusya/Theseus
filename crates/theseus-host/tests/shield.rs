@@ -176,7 +176,10 @@ fn the_table_of_the_design_holds() {
         assert_eq!(off.can(cmd), *can, "without the shield: {what}");
     }
     let shields = off.shields();
-    assert_eq!((shields.off, shields.told()), (table.len(), None));
+    assert_eq!(
+        (shields.off, shields.told(theseus_lang::Lang::En)),
+        (table.len(), None)
+    );
     let Some(mut on) = Ship::shielded() else {
         return;
     };
@@ -407,14 +410,15 @@ fn work_goes_on_where_it_cannot_be_had() {
     let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let hears = told.clone();
     let shield = Shield::with_settings(true, vec![ship.at("config/theseus")]);
-    shield.when_down(move |why| hears.lock().unwrap().push(why.to_string()));
+    shield.when_down(move |why| hears.lock().unwrap().push(why.said()));
     ship.engine.keep_behind(shield.clone());
     assert!(ship.can("touch .theseus/x"));
     assert!(ship.can("touch .theseus/y"));
     let shields = ship.shields();
     assert_eq!((shields.up, shields.without), (0, 2));
     let why = shields.why.unwrap();
-    assert!(why.contains("bwrap") && why.contains("nstall"), "{why}");
+    let said = why.en();
+    assert!(said.contains("bwrap") && said.contains("nstall"), "{said}");
     assert_eq!(*told.lock().unwrap(), [why], "said once");
     assert!(matches!(shield.state(), State::Down(_)));
 }

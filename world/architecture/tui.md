@@ -26,7 +26,7 @@ The TUI has two purposes: let the user **watch the worldview grow**, and **desig
 - What the box takes: a plain line talks with Theseus. The commands do the same, and `/` lists them:
   - Work: `/task <goal>` (without talking first, by the role from `--role`), `/start` and `/later` for an offer, `/stop`, `/stop task/N`, `/stop all`, `/resume`, `/again`, `/dispatch`.
   - Decisions: `/answer`, `/proposals`, `/approve`, `/reject`, `/goal`, `/autonomy`, `/genesis`.
-  - Reading: `/open <view>`, `/read`, `/history`, `/why <exec/N | petition/N | proposal/N | offer/N | log/N | task/N | concept>`, `/budget`, `/crew`, `/fonts`, `/help`.
+  - Reading: `/open <view>`, `/language [ko|en|auto]`, `/read`, `/history`, `/why <exec/N | petition/N | proposal/N | offer/N | log/N | task/N | concept>`, `/budget`, `/crew`, `/fonts`, `/help`.
   - The talk and the ship: `/new`, `/back`, `/models`, `/dream` (where the keeper stands), `/dream now|off|on`, `/log seal [YYYY-MM-DD]`, `/improve`, `/improve hull auto|sovereign`, `/fonts install|set|undo`.
 - A command works in the box of a question that is talked over, too. `Enter` on a half-typed command fills it in, and `Enter` again runs it. A line that starts with a path is talk.
 - Models: `/models` connects one, by the state machine of [`Connect.tla`](../../spec/Connect.tla) (see [Connecting a model](#connecting-a-model)). While no model they may use can be called, a message, an offer's start and `/task` are refused and nothing is recorded; a refused message is kept and sent once a model is connected. With `--model`, the box names that model and says when it cannot be called. A first goal can be talked over without a model, because its questions are fixed; the agreement is refused the same way, and the card stays.
@@ -93,6 +93,10 @@ The conversation is read from the Ledger, so it is there again when the bridge i
 ### How much Theseus does by itself
 
 The name of the mode (ask, pilot, auto, yolo) is always on the box, in its own colour, never the thread's. While [the shield](../decisions/2026-12-26-shield-for-crews.md) is up, `shield` stands beside it; with the shield off, or on and not to be had, nothing does. `Shift+Tab` goes to the next one, and [asks before yolo](conversation.md#the-question-before-yolo), above the box. In yolo the whole box takes the colour. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. What each mode does is in [Conversation](conversation.md).
+
+### What the bridge says
+
+Its own words are in the language of whoever reads them ([Conversation](conversation.md#the-language-of-the-bridge)). They are laid out by the columns they take, and a Hangul syllable takes two: buttons that do not fit go to the next row, and a hint gives way before a more important one does, in every language at 60 columns as at 120.
 
 ### What is written
 

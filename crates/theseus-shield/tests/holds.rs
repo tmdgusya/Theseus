@@ -478,7 +478,7 @@ fn what_makes_the_list_leaves_the_locks_of_the_ledger_alone() {
     for _ in 0..3 {
         assert!(shield.may_write(&db).is_err());
         assert!(shield.may_write(&dir.path().join("a")).is_ok());
-        shield.gaps();
+        shield.gaps(theseus_lang::Lang::En);
         shield.kept();
         if shield.settle() == State::Up {
             let run = Run::with(&shield);

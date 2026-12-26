@@ -12,6 +12,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
 
+use theseus_lang::Phrase;
+
 /// The ledgers this process has opened. They stay here when they are closed.
 static LEDGERS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
 
@@ -62,11 +64,7 @@ fn same(_: &Metadata, _: &Metadata) -> bool {
 }
 
 fn refused(db: &Path) -> io::Error {
-    io::Error::other(format!(
-        "this file belongs to the ledger, and only SQLite may open it. To read the records, run \
-         `theseus --db '{0}' log` or `theseus --db '{0}' why <ref>` in a shell",
-        db.display()
-    ))
+    Phrase::of(|l| l.os.is_ledger(&db.display())).into()
 }
 
 /// Whether `path` leads to a file of a ledger: for code that lets others open what is there.

@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use theseus_lang::Phrase;
+
 /// Everything `/models` shows. The bridge hands over a new one whenever something in it changed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Roster {
@@ -14,10 +16,28 @@ pub struct Roster {
     /// The one model the bridge was given (`--model`): it answers whatever the aliases name.
     pub only: Option<Alias>,
     /// Why Theseus cannot answer now, and what helps.
-    pub blocked: Option<String>,
+    pub blocked: Option<Blocked>,
     /// What is wrong with the user's file of models, if it cannot be read: its path, the line and
     /// the reason. Nothing else here is known then, and nothing is written to the file.
-    pub unread: Option<String>,
+    pub unread: Option<Phrase>,
+}
+
+/// Why Theseus cannot answer now, and what helps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    pub why: Phrase,
+    /// It is that no model is connected yet, and nothing else.
+    pub unset: bool,
+}
+
+/// Something else than that.
+impl<T: Into<Phrase>> From<T> for Blocked {
+    fn from(why: T) -> Blocked {
+        Blocked {
+            why: why.into(),
+            unset: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +46,7 @@ pub struct Alias {
     /// `provider/id`.
     pub model: Option<String>,
     /// Why it cannot be called now, in two or three words.
-    pub trouble: Option<String>,
+    pub trouble: Option<Phrase>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -37,7 +57,7 @@ pub struct Provider {
     /// It can be called now.
     pub ready: bool,
     /// How it stands, in a few words: where its credential comes from, or what is missing.
-    pub standing: String,
+    pub standing: Phrase,
     /// It takes an API key.
     pub key: bool,
     /// It has a sign-in.

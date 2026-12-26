@@ -5,8 +5,10 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use theseus_canon::{Commit, Commits, Concept, ConceptId, Diff};
 
+use theseus_lang::Phrase;
 use theseus_ledger::TaskId;
 
+use crate::Command;
 use crate::Reply;
 use crate::app::{Tui, View, WorldKey};
 use crate::behind::Behind;
@@ -16,27 +18,12 @@ use crate::reader::Cite;
 use crate::why;
 
 /// The commands these pages answer, as the list `/` opens shows them.
-pub(crate) const COMMANDS: [(&str, &str); 5] = [
-    (
-        "/changes",
-        "Show which files the last work changed, line by line",
-    ),
-    (
-        "/changes ",
-        "The same for other work, such as /changes task/4",
-    ),
-    (
-        "/talk ",
-        "Show the talk that work came from, such as /talk task/4",
-    ),
-    (
-        "/read ",
-        "Read something Theseus knows, such as /read charter",
-    ),
-    (
-        "/history",
-        "Show how something Theseus knows has changed, such as /history charter",
-    ),
+pub(crate) const COMMANDS: [Command; 5] = [
+    ("/changes", |l| l.pages.changes),
+    ("/changes ", |l| l.pages.changes_of),
+    ("/talk ", |l| l.pages.talk),
+    ("/read ", |l| l.pages.read),
+    ("/history", |l| l.pages.history),
 ];
 
 /// Something a thread is fetching.
@@ -80,7 +67,7 @@ pub(crate) enum Page {
     /// The files that work changed.
     Changes { task: TaskId, seen: Seen },
     /// Where a plank came from.
-    Lineage { plank: String, text: String },
+    Lineage { plank: String, text: Phrase },
 }
 
 pub(crate) struct Sheet {
@@ -282,7 +269,7 @@ impl Tui {
                         self.read_concept(to.clone());
                     }
                     Some((_, to, _)) => {
-                        let said = format!("{to} is not written down here: nothing to open");
+                        let said = self.lang.pages.not_here(&to);
                         self.notice = Some((said, false));
                     }
                     None => {}
@@ -329,7 +316,7 @@ impl Tui {
     fn open_concept(&mut self, read: bool, arg: &str, from: View) -> Reply {
         let verb = if read { "/read" } else { "/history" };
         if self.is_blank() {
-            return Err("nothing is written here yet; say what you want first".into());
+            return Err(Phrase::of(|l| l.pages.nothing_yet));
         }
         self.refresh();
         let id = if arg.is_empty() {
@@ -339,12 +326,12 @@ impl Tui {
                 _ => None,
             };
             let chosen = goal.and_then(|row| self.goal_of(row)).or(chosen);
-            chosen.ok_or_else(|| format!("say what, such as {verb} charter, or choose it first"))?
+            chosen.ok_or_else(|| Phrase::of(|l| l.pages.say_what(&verb)))?
         } else {
             match self.concept_named(arg)? {
                 Some(id) => id,
                 None if read => {
-                    return Err(format!("nothing called {arg} is in this World"));
+                    return Err(Phrase::of(|l| l.pages.none_called(&arg)));
                 }
                 // it may have been there once: git knows
                 None if arg.ends_with(".md") => arg.to_owned(),
@@ -356,13 +343,11 @@ impl Tui {
             self.view = View::World;
             self.go_to_concept(&id);
             self.read_concept(id);
-            return Ok(String::new());
+            return Ok(Phrase::default());
         }
-        let id = ConceptId::new(&id).map_err(|e| e.to_string())?;
+        let id = ConceptId::new(&id).map_err(|e| Phrase::from(e.to_string()))?;
         if !self.git.kept() {
-            return Err(
-                "this World is not in a git repository, so nothing remembers how it changed".into(),
-            );
+            return Err(Phrase::of(|l| l.pages.no_git));
         }
         self.close_pages();
         self.view = View::World;
@@ -375,13 +360,13 @@ impl Tui {
             commits: Loaded::Reading,
             at: 0,
         });
-        Ok(String::new())
+        Ok(Phrase::default())
     }
 
     /// The concept `name` names: its path, with or without `.md` or the World's own folder in
     /// front, its file name, or its title, or a part of one title alone. An error when it could be
     /// several.
-    pub(crate) fn concept_named(&self, name: &str) -> Result<Option<String>, String> {
+    pub(crate) fn concept_named(&self, name: &str) -> Result<Option<String>, Phrase> {
         let root = self.bundle.root().file_name();
         let folder = root.map_or_else(String::new, |n| format!("{}/", n.to_string_lossy()));
         let path = name.strip_prefix("./").unwrap_or(name);
@@ -411,10 +396,8 @@ impl Tui {
                 many => {
                     let ids: Vec<&str> = many.iter().take(6).map(|c| c.id.as_str()).collect();
                     let more = if many.len() > ids.len() { ", …" } else { "" };
-                    return Err(format!(
-                        "{name} could be several things; name one: {}{more}",
-                        ids.join(", ")
-                    ));
+                    let ids = ids.join(", ") + more;
+                    return Err(Phrase::of(|l| l.pages.several(&name, &ids)));
                 }
             }
         }
@@ -435,6 +418,6 @@ impl Tui {
             plank: target.to_owned(),
             text,
         });
-        Some(Ok(String::new()))
+        Some(Ok(Phrase::default()))
     }
 }

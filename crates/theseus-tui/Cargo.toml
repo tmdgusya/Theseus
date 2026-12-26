@@ -27,6 +27,7 @@ unicode-width = "0.2"
 theseus-canon = { path = "../theseus-canon" }
 theseus-genesis = { path = "../theseus-genesis" }
 theseus-ai = { path = "../theseus-ai" }
+theseus-lang = { path = "../theseus-lang" }
 theseus-ledger = { path = "../theseus-ledger" }
 theseus-pictures = { path = "../theseus-pictures" }
 

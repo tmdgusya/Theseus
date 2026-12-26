@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use serde_json::json;
+use theseus_lang::Phrase;
 use theseus_ledger::*;
 
 const ACTS: usize = 4;
@@ -84,8 +85,8 @@ fn option(name: &str) -> ActOption {
         name: name.into(),
         line: format!("/{name}"),
         button: name.into(),
-        says: format!("{name} happens"),
-        note: String::new(),
+        says: format!("{name} happens").into(),
+        note: Phrase::default(),
         look: false,
         keeps: None,
         tells: None,
@@ -262,7 +263,10 @@ fn a_card_keeps_what_was_shown_and_what_came_of_it() {
     let act = l.offer_acts(e, 1, &[option("one"), option("two")]).unwrap();
     assert_eq!(act.to_string(), "offer/1");
     assert!(l.choose_act(act, Some(2)).is_err(), "no such option");
-    assert!(l.act_came(act, &Ok(String::new())).is_err(), "not chosen");
+    assert!(
+        l.act_came(act, &Ok(Phrase::default())).is_err(),
+        "not chosen"
+    );
     l.choose_act(act, Some(1)).unwrap();
     l.act_came(act, &Err("it was refused".into())).unwrap();
     let o = l.act_offer_at(e, 1).unwrap().unwrap();

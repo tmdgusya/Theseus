@@ -4,6 +4,7 @@
 
 use serde_yaml_ng::{Mapping, Value};
 use theseus_canon::{Bundle, Concept, ConceptId, Resolved};
+use theseus_lang::Lang;
 use theseus_ledger::revealed;
 
 use crate::why;
@@ -16,25 +17,29 @@ pub(crate) struct Fact {
     pub usual: bool,
 }
 
-/// How a relation reads between a page and what it goes to.
-const GOES_WITH: [(&str, &str); 16] = [
-    ("serves", "It serves"),
-    ("served_by", "It is served by"),
-    ("part_of", "It is part of"),
-    ("has_part", "A part of it is"),
-    ("is_a", "It is a kind of"),
-    ("depends_on", "It depends on"),
-    ("blocks", "It blocks"),
-    ("grounded_in", "It rests on"),
-    ("grounds", "It is the ground for"),
-    ("derived_from", "It comes from"),
-    ("embodies", "It puts into practice"),
-    ("extends", "It extends"),
-    ("evidences", "It is evidence for"),
-    ("contradicts", "It contradicts"),
-    ("produces", "It produces"),
-    ("governed_by", "It keeps to"),
-];
+/// How a relation reads between a page and `to`; `None`: there are no words for it.
+fn goes_with(rel: &str, to: &str, lang: Lang) -> Option<String> {
+    let (t, to) = (&lang.page, &to);
+    Some(match rel {
+        "serves" => t.serves(to),
+        "served_by" => t.served_by(to),
+        "part_of" => t.part_of(to),
+        "has_part" => t.has_part(to),
+        "is_a" => t.is_a(to),
+        "depends_on" => t.depends_on(to),
+        "blocks" => t.blocks(to),
+        "grounded_in" => t.grounded_in(to),
+        "grounds" => t.grounds(to),
+        "derived_from" => t.derived_from(to),
+        "embodies" => t.embodies(to),
+        "extends" => t.extends(to),
+        "evidences" => t.evidences(to),
+        "contradicts" => t.contradicts(to),
+        "produces" => t.produces(to),
+        "governed_by" => t.governed_by(to),
+        _ => return None,
+    })
+}
 
 /// A file as people read it, and its header: its title, its description and the text, then the
 /// other lines of the frontmatter.
@@ -81,6 +86,7 @@ pub(crate) fn parts(file: &str) -> (String, String) {
 type Known = fn(&str, &Value) -> bool;
 
 struct Told<'a> {
+    lang: Lang,
     bundle: &'a Bundle,
     known: Known,
     /// The page the header is of.
@@ -89,18 +95,18 @@ struct Told<'a> {
 }
 
 /// What the `header` of the page `page` says, in its order.
-pub(crate) fn facts(bundle: &Bundle, page: &str, header: &str) -> Option<Vec<Fact>> {
-    facts_but(bundle, page, header, |_, _| false)
+pub(crate) fn facts(bundle: &Bundle, page: &str, header: &str, lang: Lang) -> Option<Vec<Fact>> {
+    facts_but(bundle, page, header, |_, _| false, lang)
 }
 
 /// What the header of the rule on `page` says that the header of no rule has to: its title and its
 /// description too, if they are not the rule's own words. `None`: it cannot be told.
-pub(crate) fn beyond_a_rule(bundle: &Bundle, page: &Concept) -> Option<Vec<String>> {
+pub(crate) fn beyond_a_rule(bundle: &Bundle, page: &Concept, lang: Lang) -> Option<Vec<String>> {
     // what Theseus writes there itself, or what is on the card
     let known = |name: &str, value: &Value| match name {
         "type" => value.as_str() == Some("Way"),
         "status" => true,
-        "generated" => signed(value).is_some_and(|(by, _)| by == "“theseus”"),
+        "generated" => signed(value).is_some_and(|(by, _)| by == "theseus"),
         "verified" => {
             (value.as_sequence()).is_some_and(|all| all.iter().all(|v| signed(v).is_some()))
         }
@@ -114,17 +120,24 @@ pub(crate) fn beyond_a_rule(bundle: &Bundle, page: &Concept) -> Option<Vec<Strin
         !page.way.as_ref().is_none_or(begins)
     };
     let title = page.title.as_deref().filter(other);
-    let title = title.map(|t| format!("It is called “{}”", revealed(t.trim())));
+    let title = title.map(|t| lang.page.is_called(&revealed(t.trim())));
     let about = page.description.as_deref();
-    let about = about.map(|d| format!("It is described as “{}”", revealed(d.trim())));
+    let about = about.map(|d| lang.page.is_described(&revealed(d.trim())));
     let header = parts(page.text()).1;
-    let more = facts_but(bundle, page.id.as_str(), &header, known)?;
+    let more = facts_but(bundle, page.id.as_str(), &header, known, lang)?;
     let more = more.into_iter().filter(|f| !f.usual).map(|f| f.text);
     Some(title.into_iter().chain(about).chain(more).collect())
 }
 
-fn facts_but(bundle: &Bundle, page: &str, header: &str, known: Known) -> Option<Vec<Fact>> {
+fn facts_but(
+    bundle: &Bundle,
+    page: &str,
+    header: &str,
+    known: Known,
+    lang: Lang,
+) -> Option<Vec<Fact>> {
     let mut told = Told {
+        lang,
         bundle,
         known,
         page: ConceptId::new(page).ok(),
@@ -143,7 +156,7 @@ fn facts_but(bundle: &Bundle, page: &str, header: &str, known: Known) -> Option<
         let line = line.trim();
         let remark = line.strip_prefix('#');
         if let Some(remark) = remark.or_else(|| Some(line.split_once(" #")?.1)) {
-            told.odd(format!("It has a remark: “{}”", remark.trim()));
+            told.odd(lang.page.remark(&remark.trim()));
         }
     }
     Some(told.out)
@@ -162,7 +175,7 @@ impl Told<'_> {
     /// As it is written, for want of words.
     fn plainly(&mut self, name: &str, value: &Value) -> Option<()> {
         let value = shown(value)?;
-        self.odd(format!("It also says {name}: {value}"));
+        self.odd(self.lang.page.also_says(&name, &value));
         Some(())
     }
 
@@ -172,30 +185,29 @@ impl Told<'_> {
         }
         match (name, value, one_line(value)) {
             ("type", _, Some(ty)) => {
-                let a = match ty.chars().next()?.to_ascii_lowercase() {
-                    'a' | 'e' | 'i' | 'o' | 'u' => "an",
-                    _ => "a",
+                let t = &self.lang.page;
+                let said = match ty.chars().next()?.to_ascii_lowercase() {
+                    _ if ty == "Way" => t.holds_once_agreed.to_owned(),
+                    'a' | 'e' | 'i' | 'o' | 'u' => t.is_an(&ty),
+                    _ => t.is_a_type(&ty),
                 };
-                match why::called_type(ty) {
-                    called if called == ty => self.say(format!("It is {a} {ty}"), true),
-                    _ => self.say("It holds from now on, once you agree".into(), true),
-                }
+                self.say(said, true);
             }
-            ("status", _, Some("draft")) => self.say("It is a draft".into(), true),
-            ("status", _, Some("stable")) => self.say("It counts as settled".into(), true),
-            ("status", _, Some("deprecated")) => self.odd("It no longer holds".into()),
+            ("status", _, Some("draft")) => self.say(self.lang.page.draft.into(), true),
+            ("status", _, Some("stable")) => self.say(self.lang.page.settled.into(), true),
+            ("status", _, Some("deprecated")) => self.odd(self.lang.page.no_longer.into()),
             ("superseded_by", _, Some(to)) => {
                 let (to, _) = self.name(to);
-                self.odd(format!("{to} takes its place"));
+                self.odd(self.lang.page.takes_its_place(&to));
             }
             ("verified", Value::Sequence(all), _) if all.iter().all(|v| signed(v).is_some()) => {
                 for (by, at) in all.iter().filter_map(signed) {
-                    self.odd(format!("It says that {by} vouched for it at {at}"));
+                    self.odd(self.lang.page.vouched(&self.who(by), &at));
                 }
             }
             ("generated", _, _) if signed(value).is_some() => {
                 let (by, at) = signed(value)?;
-                self.odd(format!("It says that {by} wrote it at {at}"));
+                self.odd(self.lang.page.wrote(&self.who(by), &at));
             }
             ("theseus", Value::Mapping(fields), _) => {
                 for (name, value) in fields {
@@ -217,25 +229,25 @@ impl Told<'_> {
                 for one in all {
                     let goes = fields(one, ["rel", "to"]);
                     let Some([rel, to]) = goes.map(|f| f.map(one_line)) else {
-                        self.plainly("it goes with", one)?;
+                        self.plainly(self.lang.page.goes_with, one)?;
                         continue;
                     };
                     let (Some(rel), Some(to)) = (rel, to) else {
-                        self.plainly("it goes with", one)?;
+                        self.plainly(self.lang.page.goes_with, one)?;
                         continue;
                     };
                     let (to, there) = self.name(to);
-                    match GOES_WITH.iter().find(|(name, _)| *name == rel) {
-                        Some((_, words)) => self.say(format!("{words} {to}"), there),
-                        None => self.odd(format!("It goes with {to}, as “{rel}”")),
+                    match goes_with(rel, &to, self.lang) {
+                        Some(said) => self.say(said, there),
+                        None => self.odd(self.lang.page.goes_as(&to, &rel)),
                     }
                 }
             }
-            ("horizon", _, Some("vision")) => self.odd("Everything else is for this".into()),
-            ("horizon", _, Some("epoch")) => self.say("It is for the long run".into(), true),
-            ("horizon", _, Some("voyage")) => self.say("It is for the near future".into(), true),
-            ("vision", _, Some(words)) => self.odd(format!("The project is for this: “{words}”")),
-            ("due", _, Some(day)) => self.odd(format!("It is due on {day}")),
+            ("horizon", _, Some("vision")) => self.odd(self.lang.page.vision.into()),
+            ("horizon", _, Some("epoch")) => self.say(self.lang.page.epoch.into(), true),
+            ("horizon", _, Some("voyage")) => self.say(self.lang.page.voyage.into(), true),
+            ("vision", _, Some(words)) => self.odd(self.lang.page.project_for(&words)),
+            ("due", _, Some(day)) => self.odd(self.lang.page.due(&day)),
             ("measures", Value::Sequence(all), _) => {
                 for one in all {
                     let goes = fields(one, ["name", "current", "target"]);
@@ -243,7 +255,7 @@ impl Told<'_> {
                     let unit = unit.map(|[n, c, t, u]| ([n, c, t], Some(u)));
                     let known = unit.or_else(|| Some((goes?, None)));
                     let Some(([name, now, aim], unit)) = known else {
-                        self.plainly("it is measured by", one)?;
+                        self.plainly(self.lang.page.measured_by, one)?;
                         continue;
                     };
                     let unit = match unit {
@@ -251,17 +263,15 @@ impl Told<'_> {
                         None => String::new(),
                     };
                     let (name, now, aim) = (shown(name)?, shown(now)?, shown(aim)?);
-                    self.odd(format!(
-                        "It is measured by {name}: {now} now, {aim}{unit} wanted"
-                    ));
+                    self.odd(self.lang.page.measured(&name, &now, &aim, &unit));
                 }
             }
-            ("said", _, Some(words)) => self.odd(format!("The words it holds to: “{words}”")),
-            ("means", _, Some(words)) => self.odd(format!("Theseus takes it as: {words}")),
+            ("said", _, Some(words)) => self.odd(self.lang.page.holds_to(&words)),
+            ("means", _, Some(words)) => self.odd(self.lang.page.taken_as(&words)),
             ("when", _, Some(when)) if when == theseus_canon::ALL_WORK => {
-                self.odd("It holds for all work".into());
+                self.odd(self.lang.page.all_work.into());
             }
-            ("when", _, Some(when)) => self.odd(format!("It holds when: {when}")),
+            ("when", _, Some(when)) => self.odd(self.lang.page.holds_when(&when)),
             ("role", Value::Mapping(fields), _) => {
                 for (name, value) in fields {
                     self.role(name.as_str()?, value)?;
@@ -276,26 +286,33 @@ impl Told<'_> {
     fn role(&mut self, name: &str, value: &Value) -> Option<()> {
         let all = names(value);
         match (name, value, one_line(value), all) {
-            ("model", _, Some(model), _) => self.odd(format!("Its crews think with {model}")),
+            ("model", _, Some(model), _) => self.odd(self.lang.page.role_model(&model)),
             ("fallback", _, _, Some(all)) if !all.is_empty() => {
-                self.odd(format!("Where that model fails, with {}", all.join(", ")));
+                self.odd(self.lang.page.role_fallback(&all.join(", ")));
             }
             ("grant", _, Some("all"), _) => {
-                self.odd("Its crews may do everything that crews can do".into());
+                self.odd(self.lang.page.role_all.into());
             }
             ("grant", _, _, Some(all)) if !all.is_empty() => {
-                self.odd(format!("Its crews may use {}", all.join(", ")));
+                self.odd(self.lang.page.role_grant(&all.join(", ")));
             }
             ("turns", Value::Number(n), _, _) => {
-                self.odd(format!("Its crews may ask their model at most {n} times"));
+                self.odd(self.lang.page.role_turns(&n));
             }
             ("keywords", _, _, Some(all)) if !all.is_empty() => {
                 let all = all.join(", ");
-                self.odd(format!("Work goes to it by these words: {all}"));
+                self.odd(self.lang.page.role_words(&all));
             }
-            _ => self.plainly(&format!("role {name}"), value)?,
+            _ => self.plainly(&self.lang.page.role(&name), value)?,
         }
         Some(())
+    }
+
+    fn who(&self, by: &str) -> String {
+        match by.split_once(':') {
+            Some(("human", who)) => self.lang.page.person(&who),
+            _ => format!("“{by}”"),
+        }
     }
 
     /// The page at `to` by its title, by its path too where the title alone could mislead, and
@@ -303,10 +320,10 @@ impl Told<'_> {
     fn name(&self, to: &str) -> (String, bool) {
         let id = match self.page.as_ref().map(|page| page.resolve(to)) {
             Some(Resolved::Inside(id)) => id,
-            _ => return (format!("“{to}” (outside the World)"), false),
+            _ => return (self.lang.page.outside(&to), false),
         };
         let Some(page) = self.bundle.read(id.as_str()) else {
-            return (format!("“{id}” (no such page)"), false);
+            return (self.lang.page.no_page(&id), false);
         };
         let title = why::title(page);
         let same = self.bundle.concepts().filter(|c| why::title(c) == title);
@@ -336,14 +353,9 @@ fn fields<'v, const N: usize>(value: &'v Value, names: [&str; N]) -> Option<[&'v
 }
 
 /// Who did it and when, of `{by, at}`.
-fn signed(value: &Value) -> Option<(String, &str)> {
+fn signed(value: &Value) -> Option<(&str, &str)> {
     let [by, at] = fields(value, ["by", "at"])?;
-    let by = one_line(by)?;
-    let by = match by.split_once(':') {
-        Some(("human", who)) => format!("{who}, a person,"),
-        _ => format!("“{by}”"),
-    };
-    Some((by, one_line(at)?))
+    Some((one_line(by)?, one_line(at)?))
 }
 
 /// Any value on one line.
@@ -370,7 +382,7 @@ mod tests {
 
     fn told(header: &str) -> Option<Vec<(String, bool)>> {
         let (_dir, bundle) = world();
-        let facts = facts(&bundle, "ontology/cup.md", header)?;
+        let facts = facts(&bundle, "ontology/cup.md", header, Lang::En)?;
         Some(facts.into_iter().map(|f| (f.text, f.usual)).collect())
     }
 
@@ -460,7 +472,8 @@ theseus:
             "status: draft",
             "status: stable\nverified:\n  - {by: \"human:ann\", at: 2026-01-02}",
         );
-        let more = |text: &str| beyond_a_rule(&bundle, &Concept::parse(&id, text).unwrap());
+        let more =
+            |text: &str| beyond_a_rule(&bundle, &Concept::parse(&id, text).unwrap(), Lang::En);
         assert_eq!(more(&own).unwrap(), [] as [String; 0]);
         let other = own
             .replace(

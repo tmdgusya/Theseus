@@ -318,7 +318,7 @@ fn it_is_loose_only_where_two_columns_are_wider_than_the_letter() {
     d.write(FOOT, "[main]\nfont=Wide Mono:size=13\n");
     let found = loose(&d.machine).unwrap().unwrap();
     assert_eq!(
-        found.told(),
+        found.told().en(),
         "Korean letters stand too far apart in foot: each gets two columns, and a letter of Noto Sans CJK fills only 77% of two columns of Wide Mono."
     );
     d.write(FOOT, "font=Half Mono:size=13\n");
@@ -327,18 +327,39 @@ fn it_is_loose_only_where_two_columns_are_wider_than_the_letter() {
     d.write(FOOT, "font=Wide Mono:size=10,Noto Sans CJK:size=10\n");
     let found = loose(&d.machine).unwrap().unwrap();
     let why = plan(&d.machine, found).unwrap_err();
-    assert!(why.text.contains("take that out of its settings"), "{why}");
+    assert!(
+        why.text.en().contains("take that out of its settings"),
+        "{why}"
+    );
     d.write(FOOT, "font=Wide Mono:size=10,Noto Sans CJK:size=13\n");
     assert_eq!(loose(&d.machine).unwrap(), None);
 
     let why = |term| loose(&desk(term).machine).unwrap_err().text;
-    assert!(why("wezterm").contains("I cannot read the settings of WezTerm"));
-    assert!(why("xterm-ghostty").contains("name one in its settings"));
-    assert!(why("xterm-256color").contains("does not say which one it is"));
+    assert!(
+        why("wezterm")
+            .en()
+            .contains("I cannot read the settings of WezTerm")
+    );
+    assert!(
+        why("xterm-ghostty")
+            .en()
+            .contains("name one in its settings")
+    );
+    assert!(
+        why("xterm-256color")
+            .en()
+            .contains("does not say which one it is")
+    );
     let mut far = desk("foot");
     let ssh = ("SSH_CONNECTION".into(), "1 2 3 4".into());
     far.machine.env.extend([ssh]);
-    assert!(loose(&far.machine).unwrap_err().text.contains("over SSH"));
+    assert!(
+        loose(&far.machine)
+            .unwrap_err()
+            .text
+            .en()
+            .contains("over SSH")
+    );
 }
 
 #[test]
@@ -376,7 +397,7 @@ fn the_settings_of_a_terminal_are_read_as_it_reads_them() {
     assert_eq!(main(&d, Kind::Kitty).as_deref(), Some("Dank Mono"));
     d.write("kitty/kitty.conf", "globinclude *.conf\n");
     let why = choice(&d.machine, Kind::Kitty).unwrap_err();
-    assert_eq!(why, "~/.config/kitty/kitty.conf uses globinclude");
+    assert_eq!(why.en(), "~/.config/kitty/kitty.conf uses globinclude");
 
     d.write(
         "alacritty/alacritty.toml",
@@ -427,14 +448,14 @@ fn it_is_set_as_shown_and_taken_back_to_the_letter() {
         assert_eq!(d.home(), before, "showing changes nothing");
 
         let said = set_from(&d.machine, "a test", &source).unwrap();
-        assert!(said.starts_with("Korean is set for "), "{said}");
+        assert!(said.en().starts_with("Korean is set for "), "{said:?}");
         assert_eq!(loose(&d.machine).unwrap(), None);
         let rule = d.config(&format!(
             "fontconfig/conf.d/99-theseus-korean-{program}.conf"
         ));
         let rule = std::fs::read_to_string(rule).unwrap();
         for line in rule.lines() {
-            assert!(shown.contains(line), "{line} was not shown: {shown}");
+            assert!(shown.en().contains(line), "{line} was not shown: {shown:?}");
         }
         assert!(rule.contains(&format!("<string>{program}</string>")));
         let added = d.home().len() - before.len();
@@ -443,13 +464,13 @@ fn it_is_set_as_shown_and_taken_back_to_the_letter() {
 
         let after = d.home();
         let again = set_from(&d.machine, "a test", &source).unwrap();
-        assert_eq!(again, "Korean letters stand as they should here.");
+        assert_eq!(again.en(), "Korean letters stand as they should here.");
         assert_eq!(d.home(), after);
 
         undo(&d.machine, "a test").unwrap();
         assert_eq!(d.home(), before);
         let nothing = undo(&d.machine, "a test").unwrap();
-        assert!(nothing.contains("nothing to take back"), "{nothing}");
+        assert!(nothing.en().contains("nothing to take back"), "{nothing:?}");
         let record = d.machine.record().unwrap();
         let record = std::fs::read_to_string(record).unwrap();
         assert_eq!(record.lines().count(), 2, "{record}");
@@ -473,16 +494,16 @@ fn a_file_of_the_user_gets_marked_lines_through_its_link_and_a_copy() {
     let shown = plan(&d.machine, loose(&d.machine).unwrap().unwrap()).unwrap();
     let shown = shown.told(&d.machine, "x undo");
     assert!(
-        shown.contains("~/.config/ghostty/config (that is "),
-        "{shown}"
+        shown.en().contains("~/.config/ghostty/config (that is "),
+        "{shown:?}"
     );
-    assert!(shown.contains("dotfiles/ghostty)"), "{shown}");
+    assert!(shown.en().contains("dotfiles/ghostty)"), "{shown:?}");
     set_from(&d.machine, "a test", &source).unwrap();
     let now = std::fs::read_to_string(&real).unwrap();
     let added = now.strip_prefix(&format!("{text}\n")).unwrap();
     assert_eq!(added.lines().count(), 3, "{now}");
     assert!(added.contains("\nfont-family = \"Theseus Korean for Wide\"\n"));
-    assert!(added.lines().all(|l| shown.contains(l)), "{shown}");
+    assert!(added.lines().all(|l| shown.en().contains(l)), "{shown:?}");
     assert!(link.is_symlink());
     let mode = std::fs::metadata(&real).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o640);
@@ -501,7 +522,7 @@ fn a_file_of_the_user_gets_marked_lines_through_its_link_and_a_copy() {
     // half of the marks are gone: it does not guess where its lines end
     std::fs::write(&real, now.replace("# <<< Theseus", "")).unwrap();
     let why = undo(&d.machine, "a test").unwrap_err();
-    assert!(why.text.contains("take them out by hand"), "{why}");
+    assert!(why.text.en().contains("take them out by hand"), "{why}");
 }
 
 #[test]
@@ -513,7 +534,7 @@ fn what_cannot_be_set_leaves_everything_as_it_was() {
     std::fs::remove_dir_all(d.machine.folder().unwrap()).unwrap();
     let before = d.home();
     let why = set_from(&d.machine, "a test", &source).unwrap_err();
-    assert_eq!(why.text, "127.0.0.1 could not be reached");
+    assert_eq!(why.text.en(), "127.0.0.1 could not be reached");
     assert_eq!(d.home(), before);
 
     // fontconfig does not read the rule: it is not called a success
@@ -521,7 +542,7 @@ fn what_cannot_be_set_leaves_everything_as_it_was() {
     let before = d.home();
     std::fs::write(d.dir.path().join("deaf"), "").unwrap();
     let why = set_from(&d.machine, "a test", &source).unwrap_err();
-    assert!(why.text.contains("so I took it back"), "{why}");
+    assert!(why.text.en().contains("so I took it back"), "{why}");
     assert_eq!(d.home(), before);
 
     // the settings cannot be written
@@ -538,7 +559,7 @@ fn what_cannot_be_set_leaves_everything_as_it_was() {
     mode(0o755);
     // root writes anywhere
     if let Err(why) = why {
-        assert!(why.text.contains("cannot be written to"), "{why}");
+        assert!(why.text.en().contains("cannot be written to"), "{why}");
         assert_eq!(d.home(), before);
     }
 }

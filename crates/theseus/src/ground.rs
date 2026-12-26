@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rustix::fs::{Access, access, statvfs};
 use theseus_host::ledger::{Ledger, Refusal, try_write};
+use theseus_lang::Phrase;
 use theseus_tui::Trouble;
 
 /// With less room than this a message may not fit.
@@ -33,7 +34,7 @@ pub struct Ground {
 /// What changed since the last look, besides the trouble.
 #[derive(Default)]
 pub struct Seen {
-    pub news: Vec<String>,
+    pub news: Vec<Phrase>,
     /// The trouble is over: what waited for that can go on.
     pub back: bool,
 }
@@ -80,13 +81,13 @@ impl Ground {
     }
 
     /// Whether the folder and the ledger are where they were.
-    fn places(&mut self, news: &mut Vec<String>) -> Option<Trouble> {
+    fn places(&mut self, news: &mut Vec<Phrase>) -> Option<Trouble> {
         if let Some(home) = &mut self.home {
             match std::env::current_dir() {
                 Ok(now) if now == *home => {}
                 Ok(now) => {
                     let to = now.display();
-                    news.push(format!("This project's folder is {to} now. I go on there."));
+                    news.push(Phrase::of(|l| l.ground.moved(&to)));
                     *home = now;
                 }
                 // deleted, and there again: another folder by the same name
@@ -104,16 +105,11 @@ impl Ground {
                 let empty = |l: &Ledger| l.conversation().is_ok_and(|c| c.is_none());
                 let known = self.read.as_ref().zip(new.as_ref());
                 let file = self.full(&self.db);
+                let file = file.display();
                 if new.as_ref().is_none_or(empty) {
-                    news.push(format!(
-                        "My records of this project were taken away. I begin with empty ones: {}",
-                        file.display()
-                    ));
+                    news.push(Phrase::of(|l| l.ground.taken_away(&file)));
                 } else if !known.is_some_and(|(old, new)| goes_on(old, new)) {
-                    news.push(format!(
-                        "Other records lie at {} now. I go on with those.",
-                        file.display()
-                    ));
+                    news.push(Phrase::of(|l| l.ground.others(&file)));
                 }
                 self.file = Some(now);
                 self.read = new;
@@ -203,7 +199,7 @@ fn full(at: &Path) -> bool {
 enum Holder {
     /// A crew of this very process, for a moment.
     Us,
-    Other(String),
+    Other(Phrase),
 }
 
 /// Who has the write lock of the ledger at `db`, where the system tells.
@@ -230,8 +226,8 @@ fn holder(db: &Path) -> Option<Holder> {
     }
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     Some(Holder::Other(match name.trim() {
-        "theseus" => format!("Another Theseus (process {pid})"),
-        name => format!("The program “{name}” (process {pid})"),
+        "theseus" => Phrase::of(|l| l.ground.another_theseus(&pid)),
+        name => Phrase::of(|l| l.ground.program(&name, &pid)),
     }))
 }
 
@@ -289,7 +285,7 @@ mod tests {
         drop(Ledger::open(&s.at("p/.theseus/ledger.sqlite")).unwrap());
         let (_, seen) = s.look(false);
         assert!(
-            seen.news[0].contains("I begin with empty ones"),
+            seen.news[0].en().contains("I begin with empty ones"),
             "{:?}",
             seen.news
         );

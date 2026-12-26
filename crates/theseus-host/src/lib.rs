@@ -24,6 +24,7 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use theseus_canon::Canon;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     CallKey, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution, Origin, PetitionId,
     PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, VERDICTS, Verdict, args_hash,
@@ -230,6 +231,8 @@ pub struct Engine {
     /// Whose words a `canon.propose` carries: a crew's, unless the caller runs a script that only
     /// passes on what the sovereign said.
     pub author: ProposalAuthor,
+    /// What the bridge speaks to the sovereign, for what a script is told of its buttons.
+    pub lang: Lang,
     /// Whether the run this engine works for was stopped (AgentLoop.tla `Abort`). Asked before
     /// every call and during long ones: from then on no call starts.
     pub stopped: Stopped,
@@ -251,6 +254,7 @@ impl Engine {
             canon: None,
             planks: PlankSet::default(),
             author: ProposalAuthor::Crew,
+            lang: Lang::En,
             stopped: Box::new(|| false),
             subscribers: Vec::new(),
             shield: Shield::ours(),
@@ -344,6 +348,7 @@ impl Engine {
             policy: self.policy.as_ref(),
             grant: &self.grant,
             author: self.author,
+            lang: self.lang,
             stopped: self.stopped.as_ref(),
             dir,
             subscribers: &mut self.subscribers,
@@ -553,7 +558,7 @@ enum Stop {
 
 /// What `petition.ask` was given.
 struct Asked {
-    question: String,
+    question: Phrase,
     options: Vec<String>,
 }
 
@@ -565,7 +570,8 @@ impl Asked {
     fn read(arg: Option<&Value>) -> Result<Asked, String> {
         let needs = "needs { question: string, options?: string[] }";
         let given = arg.ok_or(needs)?;
-        let question = given["question"].as_str().ok_or(needs)?.to_owned();
+        // what Theseus asks itself comes in every language of the bridge
+        let question = Phrase::deserialize(&given["question"]).map_err(|_| needs)?;
         let options = match &given["options"] {
             Value::Null => Vec::new(),
             Value::Array(all) => all
@@ -608,6 +614,7 @@ struct Pass<'e> {
     policy: &'e dyn Policy,
     grant: &'e Grant,
     author: ProposalAuthor,
+    lang: Lang,
     stopped: &'e dyn Fn() -> bool,
     dir: Option<PathBuf>,
     subscribers: &'e mut Vec<Subscriber>,
@@ -787,7 +794,9 @@ impl Pass<'_> {
             }
             Decision::Park { question } => {
                 let options = VERDICTS.map(str::to_owned);
-                let petition = self.ledger.park(id, seq, &question, None, &options)?;
+                let petition = self
+                    .ledger
+                    .park(id, seq, question.as_str(), None, &options)?;
                 self.emit(Event::ExecutionParked {
                     execution: id,
                     seq,
@@ -799,7 +808,8 @@ impl Pass<'_> {
             Decision::Allow => match asked {
                 Some(Asked { question, options }) => {
                     let intent = Some((&key, Grade::Park));
-                    let petition = self.ledger.park(id, seq, &question, intent, &options)?;
+                    let said = question.en().to_owned();
+                    let petition = self.ledger.park(id, seq, question, intent, &options)?;
                     self.emit(Event::JournalIntent {
                         execution: id,
                         seq,
@@ -811,7 +821,10 @@ impl Pass<'_> {
                         seq,
                         petition,
                     });
-                    self.stop = Some(Stop::Parked { petition, question });
+                    self.stop = Some(Stop::Parked {
+                        petition,
+                        question: said,
+                    });
                     Ok(Reply::Halt)
                 }
                 None => {
@@ -860,6 +873,7 @@ impl Pass<'_> {
             execution: &self.execution,
             seq,
             author: self.author,
+            lang: self.lang,
             stopped: self.stopped,
             dir: self.dir.as_deref(),
             shield: self.shield,

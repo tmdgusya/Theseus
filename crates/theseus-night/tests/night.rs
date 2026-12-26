@@ -610,6 +610,7 @@ async fn a_night_turns_a_recurring_failure_into_an_applied_plank_traceable_to_th
 
     // `theseus why`: the plank, back through the dream and its rehearsals to the waking builds.
     let why = lineage(&w.db, PLANK, 1).unwrap();
+    let why = why.en();
     println!("── theseus why {PLANK}@v1 ──\n{why}");
     assert!(why.contains(&format!("◀ {id} ")));
     assert!(why.contains(&format!("proposed by the dream {} ", record.run)));
@@ -763,7 +764,7 @@ async fn fantasies_never_spend_more_than_their_share_of_rehearse() {
         .find(|c| c.phase == Phase::Rehearse)
         .expect("the report says what was cut");
     assert_eq!(starved.reason, theseus_dream::CutReason::Budget);
-    assert!(starved.what.contains("2 fantasies were not admitted"));
+    assert!(starved.what.en().contains("2 fantasies were not admitted"));
 
     // Real failures are practice material all the same.
     let store = Store::open(&w.db).unwrap();

@@ -3,6 +3,7 @@
 //! no caller can stretch one.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use theseus_lang::Phrase;
 
 use crate::proposals::has_table;
 use crate::{
@@ -136,22 +137,28 @@ pub fn picked_with<'a>(parts: impl IntoIterator<Item = &'a Part>) -> Vec<TaskId>
 fn startable(
     conn: &Connection,
     named: &[TaskId],
-) -> Result<std::result::Result<Vec<Part>, String>> {
+) -> Result<std::result::Result<Vec<Part>, Phrase>> {
     let mut parts = waiting_parts(conn)?;
     parts.retain(|p| named.contains(&p.task));
     if parts.is_empty() {
-        return Ok(Err("they have started already, or do not wait".into()));
+        return Ok(Err(Phrase::of(|l| l.talk.started_already)));
     }
-    let told = |task: TaskId| -> Result<(String, String)> {
+    let told = |task: TaskId| -> Result<(String, Phrase)> {
         let sql =
             "SELECT title, status, id IN (SELECT task_id FROM stops) FROM tasks WHERE id = ?1";
         let row = conn.query_row(sql, [task.0], |r| {
             Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
         })?;
         Ok(match row {
-            (title, status, true) if status == "active" => (title, "is being stopped".into()),
-            (title, _, true) => (title, "was stopped".into()),
-            (title, status, false) => (title, format!("ended {status}")),
+            (title, status, true) if status == "active" => {
+                (title, Phrase::of(|l| l.stand.being_stopped))
+            }
+            (title, _, true) => (title, Phrase::of(|l| l.stand.was_stopped)),
+            (title, status, false) => {
+                let status: TaskStatus = status.parse().map_err(Error::Invalid)?;
+                let how = Phrase::with(|lang| lang.talk.ended_status(&status.said(lang)));
+                (title, how)
+            }
         })
     };
     for part in &parts {
@@ -161,17 +168,17 @@ fn startable(
         };
         let (title, how) = told(first)?;
         let then = match part.barred {
-            Some(_) => "it can start once that is done".to_owned(),
+            Some(_) => Phrase::of(|l| l.talk.once_done),
             None => {
                 let all = picked_with(&parts);
                 let all: Vec<String> = all.iter().map(ToString::to_string).collect();
-                format!("/start {} starts that again first", all.join(" "))
+                Phrase::of(|l| l.talk.start_again_first(&all.join(" ")))
             }
         };
-        return Ok(Err(format!(
-            "“{}” comes after “{title}”, which {how}; {then}",
-            part.title
-        )));
+        return Ok(Err(Phrase::with(|lang| {
+            let (how, then) = (how.is(lang), then.is(lang));
+            lang.talk.comes_after(&part.title, &title, &how, &then)
+        })));
     }
     Ok(Ok(parts))
 }
@@ -184,7 +191,7 @@ impl Ledger {
 
     /// The parts among `named` that can start now, as they are named; `Err`: why not. For a card
     /// that offers it, and for whoever picks.
-    pub fn startable(&self, named: &[TaskId]) -> Result<std::result::Result<Vec<Part>, String>> {
+    pub fn startable(&self, named: &[TaskId]) -> Result<std::result::Result<Vec<Part>, Phrase>> {
         startable(&self.conn, named)
     }
 
@@ -194,12 +201,10 @@ impl Ledger {
     /// that go now are returned.
     pub fn start_parts(&self, work: TaskId, parts: &[TaskId]) -> Result<Vec<TaskId>> {
         let tx = self.write()?;
-        let mut waiting = startable(&tx, parts)?.map_err(Error::Invalid)?;
+        let mut waiting = startable(&tx, parts)?.map_err(Error::Told)?;
         waiting.retain(|p| p.work == work);
         if waiting.is_empty() {
-            return Err(Error::Invalid(format!(
-                "no part of {work} named here waits to be started"
-            )));
+            return Err(Error::Told(Phrase::of(|l| l.records.no_part(&work))));
         }
         let mut picked = Vec::new();
         for task in picked_with(&waiting) {
@@ -272,7 +277,7 @@ impl Ledger {
                 pick_row,
             )
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))
+            .ok_or_else(|| Error::Missing(id.to_string()))
     }
 
     /// `work` was started from a card that said that it starts what it plans. That it holds no more

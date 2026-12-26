@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use theseus_canon::Bundle;
+use theseus_lang::Lang;
 use theseus_ledger::TaskId;
 
 use crate::app::Tui;
@@ -65,15 +66,15 @@ impl Tui {
 }
 
 /// How `id` goes today, for a page that was called `title` then: nothing when it is the same.
-pub(crate) fn since(now: &Bundle, id: &str, title: &str) -> Option<String> {
+pub(crate) fn since(now: &Bundle, id: &str, title: &str, lang: Lang) -> Option<String> {
     match now.read(id) {
-        None => Some("it is gone since".into()),
+        None => Some(lang.why.gone_since.into()),
         Some(c) if c.status == Some(theseus_canon::Status::Deprecated) => {
-            Some("it was dropped since".into())
+            Some(lang.why.dropped_since.into())
         }
         Some(c) => {
             let today = why::title(c);
-            (today != title).then(|| format!("it is called “{today}” now"))
+            (today != title).then(|| lang.why.called_now(&today))
         }
     }
 }

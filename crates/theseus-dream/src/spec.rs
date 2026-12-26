@@ -14,6 +14,7 @@
 //! `arrivals` and `MaxArrivals` only bound model checking and live in the model test.
 
 use serde::{Deserialize, Serialize};
+use theseus_lang::Lang;
 
 /// Dreaming.tla CONSTANTS, in the units the keeper runs on: seconds for time, finished executions
 /// for pressure, tokens for budget.
@@ -82,6 +83,20 @@ impl Phase {
         Phase::ALL
             .into_iter()
             .filter(move |p| *p >= self && *p != Phase::Report)
+    }
+}
+
+impl Phase {
+    /// What it does, for whoever reads it on the bridge.
+    pub fn said(self, lang: Lang) -> &'static str {
+        let t = &lang.dream;
+        match self {
+            Phase::Replay => t.replay,
+            Phase::Abstract => t.abstract_,
+            Phase::Rehearse => t.rehearse,
+            Phase::Anticipate => t.anticipate,
+            Phase::Report => t.report,
+        }
     }
 }
 

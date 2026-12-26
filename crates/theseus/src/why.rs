@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::Value;
 use theseus_crew::Failure;
 use theseus_host::bridge::OFFER;
@@ -17,6 +18,7 @@ use theseus_host::ledger::{
     ActOffer, Brief, ExecutionId, JournalState, Ledger, ModeChangeId, Ref, Run, SpendOf, Task,
     TaskId, WordId, held,
 };
+use theseus_lang::{Lang, Phrase};
 
 use crate::budget;
 use crate::print::short_model;
@@ -32,7 +34,7 @@ pub fn why(ledger: &Ledger, db: &Path, world: &Path, target: Ref) -> Result<Stri
 /// The reason behind `task/N`: what was agreed about it, what it was held to, and its purpose; with
 /// its runs and their executions, to go on from.
 pub fn task(ledger: &Ledger, db: &Path, world: &Path, id: TaskId) -> Result<String, Failure> {
-    let gone = |_| Failure(format!("{id} does not exist in this ledger"));
+    let gone = |_| Failure::new(format!("{id} does not exist in this ledger"));
     let task = ledger.task(id).map_err(gone)?;
     let mut w = Why::new(ledger, db, world);
     let runs = ledger.runs_of(id).map_err(err)?;
@@ -70,7 +72,7 @@ struct Why<'a> {
 }
 
 fn err(e: impl std::fmt::Display) -> Failure {
-    Failure(e.to_string())
+    Failure::new(e.to_string())
 }
 
 impl Why<'_> {
@@ -99,7 +101,7 @@ impl Why<'_> {
 
     fn reference(&mut self, r: Ref, depth: usize) -> Result<(), Failure> {
         if self.ledger.origin_of(&r).map_err(err)?.is_none() {
-            return Err(Failure(format!("{r} does not exist in this ledger")));
+            return Err(Failure::new(format!("{r} does not exist in this ledger")));
         }
         match r {
             Ref::Exec(id) => self.execution(id, None, depth),
@@ -129,10 +131,10 @@ impl Why<'_> {
                 }
                 let canon = Canon::open(&self.world).ok();
                 if let Some(but) = canon.and_then(|c| proposals::altered(self.ledger, &c, id)) {
-                    self.field(depth, "but", but);
+                    self.field(depth, "but", but.en());
                 }
                 if depth == 0 {
-                    let diff = proposals::diff(&p).map_err(Failure)?;
+                    let diff = proposals::diff(&p).map_err(Failure::new)?;
                     self.field(depth, "diff", format!("\n{diff}"));
                 }
                 self.line(depth, format!("◀ proposed by {}#{}", p.execution, p.seq));
@@ -156,7 +158,7 @@ impl Why<'_> {
     /// Something the sovereign said to a crew at work: who heard it, and what came of it.
     fn word(&mut self, id: WordId, depth: usize) -> Result<(), Failure> {
         let told = self.ledger.told_word(id).map_err(err)?;
-        let told = told.ok_or_else(|| Failure(format!("{id} does not exist")))?;
+        let told = told.ok_or_else(|| Failure::new(format!("{id} does not exist")))?;
         match &told.word.sent {
             Some(sent) => {
                 let head = format!("{id} · you sent it from a talk at {}", told.word.at);
@@ -224,7 +226,7 @@ impl Why<'_> {
             .ledger
             .log_entry(id)
             .map_err(err)?
-            .ok_or_else(|| Failure(format!("{id} does not exist")))?;
+            .ok_or_else(|| Failure::new(format!("{id} does not exist")))?;
         let dream = if e.dream { " · ☾ dream" } else { "" };
         self.line(
             depth,
@@ -275,8 +277,8 @@ impl Why<'_> {
             .options
             .iter()
             .map(|o| match &o.tells {
-                Some(t) => format!("“{}” ({})", o.button, t.task),
-                None => format!("“{}” ({})", o.button, o.line),
+                Some(t) => format!("“{}” ({})", o.button.en(), t.task),
+                None => format!("“{}” ({})", o.button.en(), o.line),
             })
             .collect();
         self.field(
@@ -292,16 +294,18 @@ impl Why<'_> {
             (None, _) => "not decided".into(),
             (Some(c), None) => format!("you said not now at {}", c.at),
             (Some(c), Some(o)) if o.tells.is_some() => {
-                format!("you chose “{}” at {}", o.button, c.at)
+                format!("you chose “{}” at {}", o.button.en(), c.at)
             }
-            (Some(c), Some(o)) => format!("you chose “{}” ({}) at {}", o.button, o.line, c.at),
+            (Some(c), Some(o)) => {
+                format!("you chose “{}” ({}) at {}", o.button.en(), o.line, c.at)
+            }
         };
         self.field(depth, "decided", decided);
         if card.chosen().is_some() {
             let came = match card.choice.as_ref().and_then(|c| c.came.as_ref()) {
                 Some(Ok(said)) if said.is_empty() => "done".to_owned(),
-                Some(Ok(said)) => said.clone(),
-                Some(Err(why)) => format!("refused or failed: {why}"),
+                Some(Ok(said)) => said.en().to_owned(),
+                Some(Err(why)) => format!("refused or failed: {}", why.en()),
                 None if held(&self.db, &card.id).is_some() => "under way".into(),
                 None => {
                     "not known: the process ended before it was told; it is not done again".into()
@@ -482,7 +486,7 @@ impl Why<'_> {
             let picture = crate::pictures::named(&picture);
             match send.left_out {
                 None => self.field(depth, "shown", picture),
-                Some(why) => self.field(depth, "not shown", format!("{picture}: {why}")),
+                Some(why) => self.field(depth, "not shown", format!("{picture}: {}", why.en())),
             }
         }
         self.shield(depth, SpendOf::Run(run_id))?;
@@ -502,7 +506,7 @@ impl Why<'_> {
 
     /// Whether the commands of `of` ran behind the shield, if the user had it on for any of them.
     fn shield(&mut self, depth: usize, of: SpendOf<'_>) -> Result<(), Failure> {
-        if let Some(told) = self.ledger.shields_of(of).map_err(err)?.told() {
+        if let Some(told) = self.ledger.shields_of(of).map_err(err)?.told(Lang::En) {
             self.field(depth, "shield", told);
         }
         Ok(())
@@ -655,7 +659,7 @@ impl Why<'_> {
                     d.autonomy,
                     d.role,
                     theseus_crew::Rule::describe(&d.rule),
-                    d.reason
+                    d.reason.en()
                 ),
             );
         }
@@ -827,9 +831,8 @@ fn ended(run: &Run) -> String {
     let reason = stop["reason"].as_str().unwrap_or("?");
     match (reason, stop.get("error")) {
         ("error", Some(error)) => {
-            let detail = error["message"]
-                .as_str()
-                .map_or_else(String::new, |m| format!(": {m}"));
+            let detail = Phrase::deserialize(&error["message"])
+                .map_or_else(|_| String::new(), |m| format!(": {}", m.en()));
             format!(
                 "ended (error: {}{detail})",
                 error["kind"].as_str().unwrap_or("?")
@@ -840,8 +843,9 @@ fn ended(run: &Run) -> String {
             budget::stopped(
                 stop["turns"].as_u64().unwrap_or_default(),
                 stop.get("spend"),
-                stop["set_by"].as_str(),
+                Phrase::deserialize(&stop["set_by"]).ok().as_ref(),
             )
+            .en()
         ),
         ("concluded", _) => match stop.pointer("/value/report/status").and_then(Value::as_str) {
             Some(status) => format!("ended (concluded, reported {status})"),

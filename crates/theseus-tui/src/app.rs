@@ -14,6 +14,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui_image::picker::Picker;
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Line};
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     EntryId, ExecutionId, Mode, OfferId, PetitionId, ProposalId, Ref, RunId, TaskId, TaskStatus,
     Verdict, disguises,
@@ -26,7 +27,7 @@ use crate::attach::{self, Attachments};
 use crate::before_yolo::BeforeYolo;
 use crate::changed::Changed;
 use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
-use crate::engine::{BROKE, ENGINE, Engine};
+use crate::engine::{ENGINE, Engine, broke};
 use crate::fonts::FontLine;
 use crate::genesis::FirstGoal;
 use crate::git::Git;
@@ -44,6 +45,7 @@ use crate::rules::{Kept, OnPage, Shown};
 use crate::sea::Sea;
 use crate::session::{Doing, Session};
 use crate::sheet::{self, Sheets};
+use crate::speech::Speech;
 use crate::stage::Stage;
 use crate::talk::{Offer, What};
 use crate::ui::status::Place;
@@ -92,23 +94,28 @@ impl View {
 }
 
 /// What a first message can be, offered on the opening screen. Short enough for 40 columns.
-const EXAMPLES: [&str; 3] = [
-    "Tell me what needs work here",
-    "What is this project for?",
-    "What can you do?",
-];
+fn examples(lang: Lang) -> [&'static str; 3] {
+    let t = &lang.greet;
+    [t.ask_what_needs, t.ask_what_for, t.ask_what_can]
+}
 
 /// The same where nothing was ever agreed on: the first message that is not a question becomes
 /// the first goal.
-const FIRST_EXAMPLES: [&str; 3] = [
-    "What can you do?",
-    "Make this easier to use",
-    "Build a booking app for salons",
-];
+fn first_examples(lang: Lang) -> [&'static str; 3] {
+    let t = &lang.greet;
+    [t.ask_what_can, t.ask_easier, t.ask_booking]
+}
+
+/// `text` is one of them, in whatever language: nobody wrote it.
+pub(crate) fn is_example(text: &str) -> bool {
+    let mut all = Lang::ALL
+        .map(|l| [examples(l), first_examples(l)])
+        .into_iter();
+    all.any(|of| of.as_flattened().contains(&text))
+}
 
 /// The command that connects a model.
 const MODELS: &str = "/models";
-const MODELS_COMMAND: (&str, &str) = (MODELS, "Connect a model, or choose another");
 
 /// What Enter in the box sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -156,7 +163,9 @@ pub(crate) struct Aside {
     /// The line of the conversation it came after.
     pub after: i64,
     pub who: Speaker,
-    pub text: String,
+    pub text: Phrase,
+    /// It is what `/help` says: there is more of it.
+    pub help: bool,
 }
 
 /// What can be chosen in the conversation while the box is empty.
@@ -332,6 +341,8 @@ pub(crate) struct Console {
     pub wiped: Option<String>,
     pub prompt: Prompt,
     pub asides: Vec<Aside>,
+    /// What Theseus says next is what `/help` says.
+    helps: bool,
 }
 
 /// A row `/models` lists.
@@ -342,7 +353,7 @@ pub(crate) enum Listed<'a> {
     Way(Way),
     Model(&'a Model),
     /// An answer to a sign-in's question, and its label.
-    Answer(&'a str, &'a str),
+    Answer(&'a str, &'a Phrase),
 }
 
 impl Listed<'_> {
@@ -530,6 +541,9 @@ pub struct Tui {
     pub(crate) mode: ColorMode,
     pub(crate) renderer: Renderer,
     pub(crate) motion: bool,
+    /// The language the bridge speaks now (`speech.rs`).
+    pub(crate) lang: Lang,
+    pub(crate) speech: Speech,
     poll: Duration,
     started: Instant,
     last_poll: Option<Instant>,
@@ -570,7 +584,7 @@ pub struct Tui {
     pub(crate) bundle: Bundle,
     pub(crate) world_error: Option<String>,
     /// Files of the World that Theseus goes on without, and what is wrong with each.
-    pub(crate) broken: Vec<String>,
+    pub(crate) broken: Vec<Phrase>,
     /// What the World was last called, for when its page cannot be read.
     pub(crate) titled: Option<String>,
     looks: Looks,
@@ -629,7 +643,7 @@ pub struct Tui {
     /// Another process is answering.
     pub(crate) elsewhere: bool,
     /// Why options of open cards make no sense now, by card and place.
-    pub(crate) moot: BTreeMap<(OfferId, usize), String>,
+    pub(crate) moot: BTreeMap<(OfferId, usize), Phrase>,
     /// Open offers, and whether the crew of each only plans.
     pub(crate) planners: BTreeMap<TaskId, bool>,
     /// The engine said something while another view was open.
@@ -673,7 +687,7 @@ pub struct Tui {
     /// The folder the ship was found in.
     pub(crate) project: Option<String>,
     /// Why nothing can start on this branch, and the World's files when that was asked.
-    pub(crate) adrift: Option<String>,
+    pub(crate) adrift: Option<Phrase>,
     world_asked: Print,
     /// The models as the engine last said they stand; `None`: it has not said yet.
     pub(crate) roster: Option<Arc<Roster>>,
@@ -718,6 +732,8 @@ impl Tui {
             mode: opts.color.unwrap_or_else(ColorMode::detect),
             renderer: opts.renderer,
             motion: opts.motion,
+            lang: Lang::default(),
+            speech: Speech::new(opts.language, opts.locale),
             poll: opts.poll,
             started: Instant::now(),
             last_poll: None,
@@ -773,6 +789,7 @@ impl Tui {
                 wiped: None,
                 prompt: Prompt::Say,
                 asides: Vec::new(),
+                helps: false,
             },
             example: None,
             fonts: FontLine::default(),
@@ -825,6 +842,7 @@ impl Tui {
             ahead: None,
         };
         tui.refresh();
+        tui.hear_past();
         Ok(tui)
     }
 
@@ -885,10 +903,9 @@ impl Tui {
 
     /// What a first message can be.
     pub(crate) fn examples(&self) -> [&'static str; 3] {
-        if self.is_blank() {
-            FIRST_EXAMPLES
-        } else {
-            EXAMPLES
+        match self.is_blank() {
+            true => first_examples(self.lang),
+            false => examples(self.lang),
         }
     }
 
@@ -906,14 +923,14 @@ impl Tui {
             return Vec::new();
         }
         if self.before_models().is_some() {
-            return vec![MODELS_COMMAND];
+            return vec![(MODELS, self.lang.cmd.models)];
         }
         let refused = c.refused.as_ref() == Some(&c.line.text);
         if !c.prompt.talks() || !c.line.text.starts_with('/') || refused {
             return Vec::new();
         }
         let lone = c.line.text == "/";
-        self.all_commands()
+        self.all_commands(self.lang)
             .into_iter()
             .filter(|(name, _)| name.starts_with(&c.line.text))
             .filter(|(name, _)| !lone || FIRST.contains(name))
@@ -924,27 +941,24 @@ impl Tui {
     pub(crate) fn commands_unlisted(&self) -> usize {
         match self.commands().len() {
             listed if listed > 0 && self.console.line.text == "/" => {
-                self.all_commands().len() - listed
+                self.all_commands(self.lang).len() - listed
             }
             _ => 0,
         }
     }
 
-    fn all_commands(&self) -> Vec<(&'static str, &'static str)> {
+    pub(crate) fn all_commands(&self, lang: Lang) -> Vec<(&'static str, &'static str)> {
         // help comes first: on a small screen the list is longer than what shows
         let mut all = vec![
-            ("/help", "Say what you can do here"),
-            ("/help all", "List every command, view and key"),
-            ("/why ", "Show the reason behind something, such as exec/4"),
-            MODELS_COMMAND,
+            ("/help", lang.cmd.help),
+            ("/help all", lang.cmd.help_all),
+            ("/why ", lang.cmd.why),
+            (MODELS, lang.cmd.models),
         ];
-        all.extend(sheet::COMMANDS);
-        all.extend(self.bridge.commands());
-        all.push((
-            "/proposals",
-            "Look at the changes to the World that wait for you",
-        ));
-        all.push(("/open ", "Open work, history or knowledge"));
+        let others = sheet::COMMANDS.iter().chain(self.bridge.commands());
+        all.extend(others.map(|(name, what)| (*name, what(lang))));
+        all.push(("/proposals", lang.cmd.proposals));
+        all.push(("/open ", lang.cmd.open));
         all
     }
 
@@ -1125,8 +1139,7 @@ impl Tui {
 
     /// Nobody looks at the ledger any more. The screen stays, and says that it is old.
     pub(crate) fn blind(&mut self) {
-        let why = "the part of me that reads them broke. Open Theseus again";
-        self.reader.health = Health::Error(why.into());
+        self.reader.health = Health::Error(Phrase::of(|l| l.app.ledger_broke));
         self.came = u64::MAX;
         self.dirty = true;
     }
@@ -1338,7 +1351,7 @@ impl Tui {
             }
             Woke::Died(ENGINE) => {
                 self.bridge.broke();
-                self.hear(Err(BROKE.into()));
+                self.hear(Err(broke()));
                 self.dirty = true;
             }
             _ => {}
@@ -1448,7 +1461,7 @@ impl Tui {
         self.return_held();
         self.opened = true;
         for news in self.bridge.news() {
-            if news.as_ref().is_ok_and(String::is_empty) {
+            if news.as_ref().is_ok_and(Phrase::is_empty) {
                 continue;
             }
             self.hear(news);
@@ -1460,6 +1473,7 @@ impl Tui {
         self.go_on_mended();
         self.go_on_grounded();
         self.hear_fonts();
+        self.hear_language();
         if self.motion {
             let before = self.fresh.len();
             self.fresh.retain(|_, at| at.elapsed() < SETTLE);
@@ -1473,23 +1487,22 @@ impl Tui {
     }
 
     /// Notes what the World is called and which of its files are left out.
-    fn inspect_world(&mut self, trouble: Vec<String>) {
+    fn inspect_world(&mut self, trouble: Vec<(String, Phrase)>) {
         let world = self.bundle.concepts().find(|c| c.is_type("World"));
         if let Some(title) = world.and_then(|c| c.title.clone()) {
             self.titled = Some(title);
         }
         // the page that says what the project is for comes first
         let page = self.bundle.broken_page().map(|why| ("world.md", why));
-        let files = self.bundle.unreadable().map(|(id, why)| (id.as_str(), why));
+        let files = self.bundle.unreadable();
+        let files = files.map(|(id, why)| (id.as_str(), why.clone()));
         let files = files.filter(|(id, _)| *id != "world.md");
-        let mut broken: Vec<String> = (page.into_iter().chain(files))
-            .map(|(id, why)| format!("{id} is left out: {why}"))
+        let mut broken: Vec<Phrase> = (page.into_iter().chain(files))
+            .map(|(id, why)| Phrase::with(|l| l.app.left_out(&id, &why.is(l))))
             .collect();
-        let told = |line: &String| {
-            let mut files = self.bundle.unreadable();
-            files.any(|(id, _)| line.starts_with(&format!("{id} ")))
-        };
-        broken.extend(trouble.into_iter().filter(|line| !told(line)));
+        let told = |page: &str| self.bundle.unreadable().any(|(id, _)| id.as_str() == page);
+        let trouble = trouble.into_iter().filter(|(page, _)| !told(page));
+        broken.extend(trouble.map(|(_, said)| said));
         self.broken = broken;
     }
 
@@ -1574,10 +1587,7 @@ impl Tui {
                 KeyCode::Char('c') => return self.quit(quitting),
                 KeyCode::Char('t') => {
                     self.palette = self.palette.next();
-                    self.notice = Some((
-                        format!("theme {} · Ctrl+T for the next", self.palette.name),
-                        false,
-                    ));
+                    self.notice = Some((self.lang.app.theme(&self.palette.name), false));
                 }
                 // the box of `/models` is its own: the message behind it waits
                 KeyCode::Char('u') if self.connect.is_open() => self.connect.clear(),
@@ -1721,29 +1731,29 @@ impl Tui {
         let Some(what) = self.lost_by_quitting().filter(|_| !confirmed) else {
             return false;
         };
-        self.notice = Some((format!("{what} · Ctrl+C again to quit"), true));
+        self.notice = Some((self.lang.app.again_to_quit(&what), true));
         self.quitting = true;
         true
     }
 
     fn lost_by_quitting(&self) -> Option<String> {
         if let Some(h) = &self.held {
-            return Some(format!("“{}” is not sent yet", short(&h.words, 24)));
+            return Some(self.lang.app.not_sent(&short(&h.words, 24)));
         }
         if let Some((words, _)) = self.unseen() {
-            return Some(format!("“{}” is not sent yet", short(&words, 24)));
+            return Some(self.lang.app.not_sent(&short(&words, 24)));
         }
         let reworded = self.first_goal.as_ref().and_then(|f| f.reworded.as_ref());
         // what was answered as talk is in the ledger
         let opener = self.opener.as_ref().filter(|o| !o.offered);
         if let Some(words) = opener.map(|o| &o.words).or(reworded) {
-            return Some(format!("“{}” is not saved yet", short(words, 24)));
+            return Some(self.lang.app.not_saved(&short(words, 24)));
         }
         let unsent = !self.console.line.text.trim().is_empty() || !self.drafts.is_empty();
-        let unsent = unsent.then(|| "What you typed is not sent yet".to_owned());
+        let unsent = unsent.then(|| self.lang.app.typed_not_sent.to_owned());
         let stops = self.stopped_by_quitting();
         match (unsent, stops) {
-            (Some(unsent), Some(stops)) => Some(format!("{unsent}. {stops}")),
+            (Some(unsent), Some(stops)) => Some(self.lang.app.both(&unsent, &stops)),
             (unsent, stops) => unsent.or(stops),
         }
     }
@@ -1756,19 +1766,14 @@ impl Tui {
         };
         let mut works: Vec<&str> = (self.at_work())
             .filter_map(|t| self.snap.task(t))
-            .map(|t| t.title.as_str())
+            .map(|t| t.called(self.lang))
             .collect();
         works.dedup();
         Some(match (crews, works.as_slice()) {
-            (0, _) => "If you quit, I stop answering".to_owned(),
-            (1, [title]) => format!(
-                "If you quit, “{}” pauses until you are back",
-                short(title, 30)
-            ),
-            (1, _) => "If you quit, the work under way pauses until you are back".to_owned(),
-            (n, _) => {
-                format!("If you quit, {n} pieces of work pause until you are back")
-            }
+            (0, _) => self.lang.app.stops_answering.to_owned(),
+            (1, [title]) => self.lang.app.pauses(&short(title, 30)),
+            (1, _) => self.lang.app.one_pauses.to_owned(),
+            (n, _) => self.lang.app.many_pause(&n),
         })
     }
 
@@ -1807,7 +1812,7 @@ impl Tui {
                         self.example = None;
                     }
                     None if self.blocked().is_some() => self.connect_one(),
-                    None => self.notice = Some(("type a message first".into(), false)),
+                    None => self.notice = Some((self.lang.app.type_first.into(), false)),
                 },
                 _ => {}
             }
@@ -1853,9 +1858,9 @@ impl Tui {
             KeyCode::Enter if self.blocked().is_some() => return self.connect_one(),
             KeyCode::Enter => {
                 let how = if choices.is_empty() {
-                    "type a message first"
+                    self.lang.app.type_first
                 } else {
-                    "pick with ← → first, or type a message"
+                    self.lang.app.pick_first
                 };
                 self.notice = Some((how.into(), false));
                 return;
@@ -2088,7 +2093,7 @@ impl Tui {
 
     fn opened_from_the_talk(&mut self) {
         self.pages_of_the_talk();
-        self.notice = Some(("opened for you · Esc goes back to the talk".into(), false));
+        self.notice = Some((self.lang.app.opened_for_you.into(), false));
     }
 
     fn choose(&mut self, choice: Choice) {
@@ -2119,7 +2124,7 @@ impl Tui {
             Choice::Talk(t) => return self.show(&format!("/talk {t}")),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
             Choice::WhyCard(o) => return self.show(&format!("/why {o}")),
-            Choice::AllHelp => return self.hear(Ok(self.all_help())),
+            Choice::AllHelp => return self.hear(Ok(Phrase::with(|lang| self.all_help(lang)))),
             Choice::Font(yes) => return self.pick_font(yes),
             Choice::Start(t) => (t, true),
             Choice::Later(t) => (t, false),
@@ -2264,12 +2269,12 @@ impl Tui {
         let wiped = std::mem::take(&mut self.console.line).text;
         self.command = 0;
         if !wiped.trim().is_empty() {
-            let way = match chooses {
-                true => "",
-                false => " · ↑ brings it back",
+            let said = match chooses {
+                true => self.lang.input.cleared,
+                false => self.lang.input.cleared_back,
             };
             self.console.wiped = (!chooses).then_some(wiped);
-            self.notice = Some((format!("cleared{way}"), false));
+            self.notice = Some((said.into(), false));
         }
     }
 
@@ -2336,7 +2341,7 @@ impl Tui {
                 return;
             }
             if !chosen {
-                self.notice = Some((format!("Enter again runs {name}"), false));
+                self.notice = Some((self.lang.app.enter_runs(&name), false));
                 return;
             }
             if self.open_models() {
@@ -2349,7 +2354,7 @@ impl Tui {
             text = entry::one_line(&text);
         }
         if text.is_empty() {
-            self.notice = Some(("nothing to send yet".into(), false));
+            self.notice = Some((self.lang.app.nothing_to_send.into(), false));
             return;
         }
         self.unpick();
@@ -2359,6 +2364,8 @@ impl Tui {
         if self.pictures_wait(command) {
             return;
         }
+        // the answer comes in their language already
+        self.hear_writing(&text);
         let prompt = self.console.prompt;
         let words = prompt == Prompt::Say && !command;
         if words && self.waits_for_ground() {
@@ -2405,8 +2412,8 @@ impl Tui {
         if !prompt.talks() || unseen {
             self.notice = match &reply {
                 Ok(said) if said.is_empty() => None,
-                Ok(said) => Some((said.clone(), false)),
-                Err(why) => Some((format!("✗ {why}"), true)),
+                Ok(said) => Some((said.is(self.lang).to_owned(), false)),
+                Err(why) => Some((format!("✗ {}", why.is(self.lang)), true)),
             };
         }
         self.hear(reply);
@@ -2428,12 +2435,8 @@ impl Tui {
                 self.connect_one();
                 self.unsent = true;
                 let kept = match self.unread() {
-                    Some(_) => {
-                        "Your message waits until you quit, and goes out once the file is mended"
-                    }
-                    None => {
-                        "Your message waits until you quit, and goes out once a model is connected"
-                    }
+                    Some(_) => self.lang.app.waits_file,
+                    None => self.lang.app.waits_model,
                 };
                 self.notice = Some((kept.into(), false));
             }
@@ -2471,7 +2474,7 @@ impl Tui {
                     s.follow();
                 }
                 if !self.asked_by(task).is_empty() {
-                    let waits = "Sent · its question still waits for your pick";
+                    let waits = self.lang.app.sent_waits;
                     self.notice = Some((waits.into(), false));
                 }
             }
@@ -2486,7 +2489,7 @@ impl Tui {
     }
 
     /// A pick is for the Enter that follows it, not for one that comes after a message.
-    fn unpick(&mut self) {
+    pub(crate) fn unpick(&mut self) {
         self.chat.pick = None;
         self.answer = None;
         if let Some(o) = &mut self.opener {
@@ -2519,7 +2522,7 @@ impl Tui {
         self.still = passes.then(|| Instant::now() + MOST);
         let reply = self.converse(text, from);
         self.still = None;
-        let went = home && !(command && reply == Ok(String::new()));
+        let went = home && !(command && reply == Ok(Phrase::default()));
         self.cast_off = (went && self.motion).then(Instant::now);
         reply
     }
@@ -2532,7 +2535,7 @@ impl Tui {
         let told = line.starts_with("/answer ") && reply.is_ok();
         if !told && reply.as_ref().map_or(true, |said| !said.is_empty()) {
             self.chat.from = Some(self.console.asides.len());
-            self.aside(Speaker::You, attach::spaced(line));
+            self.aside(Speaker::You, attach::spaced(line).into());
         }
         reply
     }
@@ -2548,9 +2551,15 @@ impl Tui {
         }
     }
 
-    pub(crate) fn aside(&mut self, who: Speaker, text: String) {
+    pub(crate) fn aside(&mut self, who: Speaker, text: Phrase) {
         let after = self.snap.talk.last();
-        self.console.asides.push(Aside { after, who, text });
+        let help = who == Speaker::Theseus && std::mem::take(&mut self.console.helps);
+        self.console.asides.push(Aside {
+            after,
+            who,
+            text,
+            help,
+        });
     }
 
     /// Does what a typed `line` says. A page it opens from the talk does not stay on the view it
@@ -2568,19 +2577,22 @@ impl Tui {
     fn obey(&mut self, line: &str, from: View) -> Reply {
         if line == "/stop" && self.speaking.is_some() {
             self.hush();
-            return Ok(String::new());
+            return Ok(Phrase::default());
         }
         if line == "/new" && self.open_afresh() {
-            return Ok(String::new());
+            return Ok(Phrase::default());
         }
         match line {
-            "/help" => return Ok(self.help()),
-            "/help all" => return Ok(self.all_help()),
+            "/help" => {
+                self.console.helps = true;
+                return Ok(Phrase::with(|lang| self.help(lang)));
+            }
+            "/help all" => return Ok(Phrase::with(|lang| self.all_help(lang))),
             _ => {}
         }
         if line == MODELS {
             self.connect_one();
-            return Ok(String::new());
+            return Ok(Phrase::default());
         }
         if let Some(rest) = line.strip_prefix("/proposals")
             && (rest.is_empty() || rest.starts_with(' '))
@@ -2596,9 +2608,9 @@ impl Tui {
                 "goals" | "thread" | "work" | "deck" => View::Deck,
                 "history" | "log" => View::Log,
                 "knowledge" | "world" => View::World,
-                _ => return Err("/open work, history or knowledge".into()),
+                _ => return Err(Phrase::of(|l| l.app.open_what)),
             });
-            return Ok(String::new());
+            return Ok(Phrase::default());
         }
         match line.strip_prefix("/why") {
             Some(rest) if rest.is_empty() || rest.starts_with(' ') => self.why(rest.trim()),
@@ -2606,31 +2618,24 @@ impl Tui {
         }
     }
 
-    fn help(&self) -> String {
-        let starts = if self.yolo() {
-            " In yolo mode the work it offers starts by itself."
-        } else {
-            ""
-        };
-        format!(
-            "Say it in your own words, such as “show me what happened” or “stop dreaming”. What \
-             Theseus would do comes on a card, and nothing happens until you pick a button with ← → \
-             and Enter. Typing never decides.{starts}"
-        )
+    fn help(&self, lang: Lang) -> String {
+        let starts = if self.yolo() { lang.help.yolo } else { "" };
+        lang.help.text(&starts)
     }
 
     /// What `/help` said stands last, with the rest of it still to be had.
     pub(crate) fn help_is_folded(&self) -> bool {
         let last = self.console.asides.last();
-        last.is_some_and(|a| a.after == self.snap.talk.last() && a.text == self.help())
+        last.is_some_and(|a| a.help && a.after == self.snap.talk.last())
     }
 
     /// Every command, view and key.
-    fn all_help(&self) -> String {
-        let mut out = "Commands\n".to_owned();
+    fn all_help(&self, lang: Lang) -> String {
+        let t = &lang.help;
+        let mut out = format!("{}\n", t.commands);
         // one line for a command and what may follow it, so that help fits a screen
         let mut rows: Vec<(&str, &str, Vec<&str>)> = Vec::new();
-        for (name, what) in self.all_commands() {
+        for (name, what) in self.all_commands(lang) {
             match (rows.last_mut(), name.split_once(' ')) {
                 (Some((last, _, more)), Some((first, rest))) if *last == first => {
                     more.extend(Some(rest).filter(|r| !r.is_empty()));
@@ -2645,27 +2650,16 @@ impl Tui {
             }
             out.push('\n');
         }
-        out.push_str("\nViews (Tab, or F1 to F5)\n");
+        out.push_str(&format!("\n{}\n", t.views));
         for (view, what) in [
-            (
-                View::Deck,
-                "your goals, and the work on each: open one to see into it",
-            ),
-            (View::Log, "what happened, day by day"),
-            (
-                View::World,
-                "what Theseus knows and believes about the project",
-            ),
+            (View::Deck, t.work),
+            (View::Log, t.history),
+            (View::World, t.knowledge),
         ] {
             out.push_str(&format!("{:<11} {what}\n", view.name()));
         }
-        out.push_str(
-            "\nShift+Tab changes how much Theseus does without asking: ask, pilot, auto, and \
-             yolo once you pick it.\n\
-             To send a picture, drop its file here, paste it with Ctrl+V, or type its path.\n\
-             Alt+Enter starts a new line. Ctrl+T changes the theme.\n\
-             Ctrl+Z goes back to the shell until you type fg. Ctrl+C quits.",
-        );
+        out.push('\n');
+        out.push_str(t.keys);
         out
     }
 
@@ -2674,9 +2668,8 @@ impl Tui {
     /// its first citation unfolded, a Task on the Thread, a concept in the World, a plank's lineage
     /// on a page over the Log. Why work was done, or a step of it, opens whole, as a page.
     fn why(&mut self, target: &str) -> Reply {
-        let usage = "/why <exec/N | petition/N | proposal/N | log/N | task/N | plank@vN | concept>";
         if target.is_empty() {
-            return Err(usage.into());
+            return Err(Phrase::of(|l| l.why.usage));
         }
         self.refresh();
         // a card leads where it was offered
@@ -2694,7 +2687,7 @@ impl Tui {
         match cite {
             Cite::Ref(Ref::Exec(id) | Ref::Call(id, _)) => {
                 let Some(e) = self.snap.execs.iter().find(|e| e.id == id) else {
-                    return Err(format!("there is no {id}, or it is too old to show"));
+                    return Err(Phrase::of(|l| l.app.too_old(&id)));
                 };
                 self.deck = Some(self.row_of(e));
                 self.view = View::Deck;
@@ -2703,7 +2696,7 @@ impl Tui {
             Cite::Ref(Ref::Petition(id)) => {
                 let p = self.snap.petition(id);
                 let Some(p) = p else {
-                    return Err(format!("there is no {id}"));
+                    return Err(Phrase::of(|l| l.app.no_such(&id)));
                 };
                 if p.open {
                     self.view = View::Deck;
@@ -2719,27 +2712,29 @@ impl Tui {
                         let k = e.cites.iter().position(|c| *c == cite)?;
                         (e.signer == Signer::Captain).then_some((e.id, k))
                     });
-                    let (entry, k) = decision
-                        .ok_or_else(|| format!("{id} is answered, but no decision cites it"))?;
+                    let (entry, k) =
+                        decision.ok_or_else(|| Phrase::of(|l| l.app.no_decision(&id)))?;
                     self.show_entry(entry, k);
                 }
             }
             Cite::Ref(Ref::Proposal(id)) => self.why_proposal(id)?,
             Cite::Ref(Ref::Word(id)) => {
                 let told = theseus_ledger::told_word(
-                    self.reader.conn().ok_or("nothing was said yet")?,
+                    self.reader
+                        .conn()
+                        .ok_or(Phrase::of(|l| l.app.nothing_said))?,
                     id,
                 );
                 let told = told
                     .ok()
                     .flatten()
-                    .ok_or_else(|| format!("there is no {id}"))?;
+                    .ok_or_else(|| Phrase::of(|l| l.app.no_such(&id)))?;
                 self.show_task(told.word.task)?;
                 self.read_why(cite);
             }
             Cite::Ref(Ref::Log(id)) => {
                 if !self.snap.log.iter().any(|e| e.id == id) {
-                    return Err(format!("{id} is not in History"));
+                    return Err(Phrase::of(|l| l.app.not_in_history(&id)));
                 }
                 self.show_entry(id, 0);
             }
@@ -2750,17 +2745,17 @@ impl Tui {
             Cite::Other(name) => {
                 let id = self
                     .concept_named(&name)?
-                    .ok_or_else(|| format!("{name}: no such record or concept; {usage}"))?;
+                    .ok_or_else(|| Phrase::of(|l| l.app.no_record(&name, &l.why.usage)))?;
                 self.view = View::World;
                 self.go_to_concept(&id);
             }
         }
-        Ok(String::new())
+        Ok(Phrase::default())
     }
 
-    pub(crate) fn show_task(&mut self, id: TaskId) -> Result<(), String> {
+    pub(crate) fn show_task(&mut self, id: TaskId) -> Result<(), Phrase> {
         if self.snap.task(id).is_none() {
-            return Err(format!("there is no {id}"));
+            return Err(Phrase::of(|l| l.app.no_such(&id)));
         }
         self.view = View::Deck;
         self.deck_to(DeckKey::Work(id));
@@ -2803,7 +2798,7 @@ impl Tui {
                     let set = self.has_engine(move |b| b.set_alias(&alias, &model));
                     next = Some(match set {
                         Ok(said) => {
-                            self.notice = Some((said, false));
+                            self.notice = Some((said.is(self.lang).to_owned(), false));
                             Did::AliasSet
                         }
                         Err(why) => Did::AliasRefused(why),
@@ -2903,7 +2898,7 @@ impl Tui {
 
     /// What is wrong with the file of models, if it cannot be read.
     pub(crate) fn unread(&self) -> Option<&str> {
-        self.roster.as_ref()?.unread.as_deref()
+        Some(self.roster.as_ref()?.unread.as_ref()?.is(self.lang))
     }
 
     /// Why Theseus cannot answer now, as far as the engine has said.
@@ -2912,7 +2907,7 @@ impl Tui {
         if self.keeps_nothing() {
             return None;
         }
-        self.roster.as_ref()?.blocked.as_deref()
+        Some(self.roster.as_ref()?.blocked.as_ref()?.why.is(self.lang))
     }
 
     /// Keys while `/models` is open. The box is its own then: what was typed to Theseus waits.
@@ -3237,12 +3232,10 @@ impl Tui {
         match item {
             Some(Item::Entry(i)) => self.ask(Prompt::Correct(self.snap.log[i].id), None),
             Some(Item::Change(_)) => {
-                let said = "this is a change of the World, not an entry of the logbook";
-                self.notice = Some((said.into(), false));
+                self.notice = Some((self.lang.app.not_an_entry.into(), false));
             }
             Some(Item::Ended(_)) => {
-                let said = "this is work that ended, not an entry of the logbook";
-                self.notice = Some((said.into(), false));
+                self.notice = Some((self.lang.app.not_an_entry_work.into(), false));
             }
             None => {}
         }

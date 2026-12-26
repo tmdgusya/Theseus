@@ -5,10 +5,11 @@
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use theseus_lang::Phrase;
 use theseus_tui::{Fonts as Line, Reply};
 
 use super::Helm;
-use crate::fonts::{CASCADIA, D2CODING, How, Lack, Machine, Place, TOOK_BACK, Why};
+use crate::fonts::{CASCADIA, D2CODING, FROM_LINE, How, Lack, Machine, Place, TOOK_BACK, Why};
 use crate::fonts::{elsewhere, install, look, loose, note, peek, plan, report, set, settled, undo};
 use crate::lock;
 
@@ -18,15 +19,12 @@ const TYPED: How = How {
     set: "/fonts set",
     undo: "/fonts undo",
 };
-const FROM_LINE: &str = "you, on the opening screen";
 const FROM_CARD: &str = "you, on the card that showed the change";
 
 /// What is noted when an offer was answered; it is not made again.
 const NO_FONTS: &str = "not now";
 const HOW_SHOWN: &str = "shown";
 const NO_KOREAN: &str = "leave Korean as it is";
-
-const APART: &str = "Korean letters stand too far apart in this terminal.";
 
 /// `/fonts`, and what can follow it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +61,7 @@ enum About {
     #[default]
     Missing,
     /// Korean letters stand too far apart: what would mend it, or what to say instead.
-    Apart(Result<String, String>),
+    Apart(Result<Phrase, Phrase>),
     /// That change, seen.
     Change,
 }
@@ -74,31 +72,31 @@ fn offer(m: &Machine, lack: &Result<Lack, Why>) -> Option<Line> {
         Ok(lack) if lack.nothing() => return None,
         Ok(lack) => {
             let signs = lack.lines || lack.dots || !lack.signs.is_empty();
-            let what = match (lack.korean, signs) {
-                (true, true) => "Korean and symbols",
-                (true, false) => "Korean",
-                _ => "Some symbols",
+            let text = match (lack.korean, signs) {
+                (true, true) => Phrase::of(|l| l.fonts.korean_and_symbols),
+                (true, false) => Phrase::of(|l| l.fonts.korean_boxes),
+                _ => Phrase::of(|l| l.fonts.symbol_boxes),
             };
-            (format!("{what} may show as boxes."), "Boxes?", "Get a font")
+            (
+                text,
+                Phrase::of(|l| l.fonts.boxes_short),
+                Phrase::of(|l| l.fonts.get_a_font),
+            )
         }
         // whoever sits at the other end knows what they see
         Err(_) if m.place() == Place::Ssh => (
-            "See boxes? Your own computer lacks a font.".to_owned(),
-            "See boxes?",
-            "Show how",
+            Phrase::of(|l| l.fonts.see_boxes),
+            Phrase::of(|l| l.fonts.see_boxes_short),
+            Phrase::of(|l| l.fonts.show_how),
         ),
         // a guess would only be in the way
         Err(_) => return None,
     };
-    (!settled(m, &[NO_FONTS, HOW_SHOWN])).then(|| Line::Offer {
-        text,
-        short: short.to_owned(),
-        yes: yes.to_owned(),
-    })
+    (!settled(m, &[NO_FONTS, HOW_SHOWN])).then_some(Line::Offer { text, short, yes })
 }
 
 /// Whether Korean letters stand too far apart here, and what a yes to mending it shows.
-fn apart(m: &Machine) -> Option<Result<String, String>> {
+fn apart(m: &Machine) -> Option<Result<Phrase, Phrase>> {
     if settled(m, &[NO_KOREAN, TOOK_BACK]) {
         return None;
     }
@@ -106,22 +104,30 @@ fn apart(m: &Machine) -> Option<Result<String, String>> {
     let told = found.told();
     Some(match plan(m, found) {
         Ok(plan) => Ok(plan.told(m, TYPED.undo)),
-        Err(why) => Err(format!("{told}\nI cannot set it: {why}.")),
+        Err(why) => Err(cannot_set(&told, "\n", &why)),
     })
 }
 
-fn see(fix: &Result<String, String>) -> String {
+/// What is wrong, and why Theseus cannot mend it.
+fn cannot_set(told: &Phrase, between: &str, why: &Why) -> Phrase {
+    Phrase::with(|lang| {
+        let why = lang.fonts.cannot_set(&why.text.is(lang));
+        format!("{}{between}{why}", told.is(lang))
+    })
+}
+
+fn see(fix: &Result<Phrase, Phrase>) -> Phrase {
     match fix {
-        Ok(_) => "See the fix".into(),
-        Err(_) => "Tell me more".into(),
+        Ok(_) => Phrase::of(|l| l.fonts.see_fix),
+        Err(_) => Phrase::of(|l| l.fonts.tell_more),
     }
 }
 
-fn change_card(change: String) -> Line {
+fn change_card(change: Phrase) -> Line {
     Line::Card {
-        text: "This brings Korean letters closer together. Set it?".into(),
+        text: Phrase::of(|l| l.fonts.set_it),
         more: change,
-        yes: "Set it for me".into(),
+        yes: Phrase::of(|l| l.fonts.set_button),
     }
 }
 
@@ -146,8 +152,8 @@ impl Fonts {
             state.line = line;
             if let Some(fix) = fix {
                 state.line = Some(Line::Offer {
-                    text: APART.into(),
-                    short: "Korean too wide?".into(),
+                    text: Phrase::of(|l| l.fonts.apart),
+                    short: Phrase::of(|l| l.fonts.too_wide),
                     yes: see(&fix),
                 });
                 state.about = About::Apart(fix);
@@ -185,8 +191,8 @@ impl Fonts {
                 return;
             }
             state.line = Some(Line::Card {
-                text: APART.into(),
-                more: String::new(),
+                text: Phrase::of(|l| l.fonts.apart),
+                more: Phrase::default(),
                 yes: see(&fix),
             });
             state.about = About::Apart(fix);
@@ -198,21 +204,22 @@ impl Fonts {
         {
             let mut state = lock(&self.state);
             if state.busy {
-                return Err("I am fetching them already".into());
+                return Err(Phrase::of(|l| l.fonts.fetching_already));
             }
             state.busy = true;
             state.about = About::Missing;
-            state.line = Some(Line::Busy("Fetching the fonts. You can go on.".into()));
+            state.line = Some(Line::Busy(Phrase::of(|l| l.fonts.fetching)));
         }
         let (m, state) = (self.machine.clone(), self.state.clone());
         thread::spawn(move || {
             let came = match install(&m, by, &[&D2CODING, &CASCADIA]) {
-                Ok(said) => Ok(format!("Fonts: {said}")),
-                Err(why) if why.again => Err(format!(
-                    "The fonts are not ready: {why}. {} tries again.",
-                    TYPED.install
-                )),
-                Err(why) => Err(format!("No fonts to install here: {why}.")),
+                Ok(said) => Ok(Phrase::with(|lang| lang.fonts.told(&said.is(lang)))),
+                Err(why) if why.again => Err(Phrase::with(|lang| {
+                    lang.fonts.not_ready(&why.text.is(lang), &TYPED.install)
+                })),
+                Err(why) => Err(Phrase::with(|lang| {
+                    lang.fonts.none_here(&why.text.is(lang))
+                })),
             };
             let lack = look(&m);
             {
@@ -223,7 +230,7 @@ impl Fonts {
             }
             then(came);
         });
-        Ok(String::new())
+        Ok(Phrase::default())
     }
 }
 
@@ -246,19 +253,21 @@ impl Helm {
         let fonts = self
             .fonts
             .as_ref()
-            .ok_or("nothing is known about fonts here")?;
+            .ok_or_else(|| Phrase::of(|l| l.fonts.unknown))?;
         let (m, ctx) = (fonts.machine.clone(), self.ctx.clone());
         match ask {
             Ask::Show => {
-                thread::spawn(move || ctx.tell(Ok(report(&m, &TYPED))));
-                Ok(String::new())
+                thread::spawn(move || ctx.tell(Ok::<_, Phrase>(report(&m, &TYPED))));
+                Ok(Phrase::default())
             }
             Ask::Install => {
                 if let Some(why) = elsewhere(m.place()) {
-                    return Err(format!("No fonts to install here: {why}. /fonts says how."));
+                    return Err(Phrase::with(|lang| {
+                        lang.fonts.none_here_how(&why.text.is(lang))
+                    }));
                 }
                 fonts.install(TYPED.install, move |came| ctx.tell(came))?;
-                Ok("I am fetching the fonts, and say here how it went.".into())
+                Ok(Phrase::of(|l| l.fonts.i_am_fetching))
             }
             Ask::Set => {
                 let state = fonts.state.clone();
@@ -266,13 +275,12 @@ impl Helm {
                     let found = match loose(&m) {
                         Ok(Some(found)) => found,
                         Ok(None) => {
-                            return ctx
-                                .tell(Ok("Korean letters stand as they should here.".into()));
+                            return ctx.tell(Ok::<_, Phrase>(Phrase::of(|l| l.fonts.korean_fine)));
                         }
                         Err(why) => {
-                            return ctx.tell(Err(format!(
-                                "How Korean letters stand cannot be told: {why}. /fonts says what helps."
-                            )));
+                            return ctx.tell(Err(Phrase::with(|lang| {
+                                lang.fonts.cannot_tell(&why.text.is(lang))
+                            })));
                         }
                     };
                     let told = found.told();
@@ -282,38 +290,40 @@ impl Helm {
                             state.line = Some(change_card(plan.told(&m, TYPED.undo)));
                             state.about = About::Change;
                         }
-                        Err(why) => ctx.tell(Err(format!("{told} I cannot set it: {why}."))),
+                        Err(why) => ctx.tell(Err(cannot_set(&told, " ", &why))),
                     }
                 });
-                Ok(String::new())
+                Ok(Phrase::default())
             }
             Ask::Undo => {
                 thread::spawn(move || {
                     ctx.tell(undo(&m, TYPED.undo).map_err(|why| {
-                        format!("Not all was taken back: {why}. {} tries again.", TYPED.undo)
+                        Phrase::with(|lang| {
+                            lang.fonts.not_all_back(&why.text.is(lang), &TYPED.undo)
+                        })
                     }));
                 });
-                Ok(String::new())
+                Ok(Phrase::default())
             }
         }
     }
 
     /// Why what `ask` does makes no sense now, for the card that offers it.
-    pub(super) fn fonts_moot(&self, ask: Ask) -> Option<String> {
+    pub(super) fn fonts_moot(&self, ask: Ask) -> Option<Phrase> {
         let fonts = self.fonts.as_ref()?;
         if ask == Ask::Undo {
             let set = crate::fonts::is_set(&fonts.machine);
-            return (!set).then(|| "I have changed nothing for Korean letters here".into());
+            return (!set).then(|| Phrase::of(|l| l.fonts.nothing_changed_here));
         }
         let state = lock(&fonts.state);
         match state.lack.as_ref()? {
             _ if ask != Ask::Install => None,
-            _ if state.busy => Some("I am fetching them already".into()),
+            _ if state.busy => Some(Phrase::of(|l| l.fonts.fetching_already)),
             Ok(lack) => lack
                 .nothing()
-                .then(|| "every character has a font here already".into()),
+                .then(|| Phrase::of(|l| l.fonts.all_here_already)),
             Err(why) => {
-                (!why.again && fonts.machine.place() != Place::Mac).then(|| why.to_string())
+                (!why.again && fonts.machine.place() != Place::Mac).then(|| why.text.clone())
             }
         }
     }
@@ -323,7 +333,7 @@ impl Helm {
         let fonts = self
             .fonts
             .as_ref()
-            .ok_or("nothing is known about fonts here")?;
+            .ok_or_else(|| Phrase::of(|l| l.fonts.unknown))?;
         let m = &fonts.machine;
         let about = lock(&fonts.state).about.clone();
         let noted = |by: &str, what: &str| {
@@ -331,7 +341,7 @@ impl Helm {
             state.line = None;
             state.about = About::Missing;
             note(m, by, what, &[])
-                .map_err(|e| format!("I could not note that down, and will ask again: {e}"))
+                .map_err(|e| Phrase::with(|lang| lang.fonts.not_noted(&e.is(lang))))
         };
         match (about, yes) {
             // the line itself says how it goes
@@ -340,25 +350,25 @@ impl Helm {
                 noted(FROM_LINE, HOW_SHOWN)?;
                 Ok(report(m, &TYPED))
             }
-            (About::Missing, false) => noted(FROM_LINE, NO_FONTS).map(|()| String::new()),
+            (About::Missing, false) => noted(FROM_LINE, NO_FONTS).map(|()| Phrase::default()),
             (About::Apart(Ok(change)), true) => {
                 let mut state = lock(&fonts.state);
                 state.line = Some(change_card(change));
                 state.about = About::Change;
-                Ok(String::new())
+                Ok(Phrase::default())
             }
             (About::Apart(Err(said)), true) => {
                 noted("you", NO_KOREAN)?;
-                Ok(format!("{said} /fonts tells it again."))
+                Ok(Phrase::with(|lang| lang.fonts.tells_again(&said.is(lang))))
             }
             (About::Apart(_) | About::Change, false) => {
-                noted("you", NO_KOREAN).map(|()| String::new())
+                noted("you", NO_KOREAN).map(|()| Phrase::default())
             }
             (About::Change, true) => {
                 {
                     let mut state = lock(&fonts.state);
                     if std::mem::replace(&mut state.busy, true) {
-                        return Err("I am fetching fonts already; try again in a moment".into());
+                        return Err(Phrase::of(|l| l.fonts.fetching_wait));
                     }
                     state.line = None;
                     state.about = About::Missing;
@@ -366,12 +376,12 @@ impl Helm {
                 let (m, ctx, state) = (m.clone(), self.ctx.clone(), fonts.state.clone());
                 thread::spawn(move || {
                     let came = set(&m, FROM_CARD).map_err(|why| {
-                        format!("Nothing was changed: {why}. {} tries again.", TYPED.set)
+                        Phrase::with(|lang| lang.fonts.not_changed(&why.text.is(lang), &TYPED.set))
                     });
                     lock(&state).busy = false;
                     ctx.tell(came);
                 });
-                Ok("I am setting it, and say here how it went. You can go on.".into())
+                Ok(Phrase::of(|l| l.fonts.setting))
             }
         }
     }

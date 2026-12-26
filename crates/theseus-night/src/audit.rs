@@ -5,6 +5,7 @@
 
 use theseus_dream::{Asked, Cx, Mind};
 use theseus_improve::{AuditorVerdict, Change, Improvement};
+use theseus_lang::Phrase;
 
 use crate::{Audit, AuditFuture, Auditor};
 
@@ -34,10 +35,9 @@ impl Auditor for RoleAuditor {
         Box::pin(async move {
             let author = imp.author.provider();
             let Some(mind) = self.mind(author) else {
-                return Ok(Err(format!(
-                    "the {} has no model of another provider than {author}",
-                    self.role
-                )));
+                return Ok(Err(Phrase::of(|l| {
+                    l.night.no_other_model(&self.role, &author)
+                })));
             };
             let system = format!("{}\n\n{REVIEW}", self.prompt);
             let (execution, asked) = cx
@@ -51,10 +51,10 @@ impl Auditor for RoleAuditor {
                 .await?;
             Ok(match asked {
                 Asked::Answer { text, .. } => verdict(mind, execution, &text),
-                Asked::NoMind => Err("no model to review it".into()),
-                Asked::OverBudget => Err("the sleep's budget could not cover the review".into()),
-                Asked::Failed(why) => Err(format!("the review failed: {why}")),
-                Asked::Preempted => Err("someone came aboard during the review".into()),
+                Asked::NoMind => Err(Phrase::of(|l| l.night.no_reviewer)),
+                Asked::OverBudget => Err(Phrase::of(|l| l.night.no_budget_to_review)),
+                Asked::Failed(why) => Err(Phrase::of(|l| l.night.review_failed(&why))),
+                Asked::Preempted => Err(Phrase::of(|l| l.night.review_stopped)),
             })
         })
     }
@@ -92,9 +92,8 @@ fn verdict(mind: &Mind, execution: theseus_ledger::ExecutionId, text: &str) -> A
         "APPROVE" => true,
         "REJECT" => false,
         other => {
-            return Err(format!(
-                "the review answered {other:?}, not APPROVE or REJECT"
-            ));
+            let other = format!("{other:?}");
+            return Err(Phrase::of(|l| l.night.bad_review(&other)));
         }
     };
     let auditor = format!("{}/{}", mind.model.provider.0, mind.model.id)

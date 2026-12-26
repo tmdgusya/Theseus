@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 theseus-canon = { path = "../theseus-canon" }
 theseus-genesis = { path = "../theseus-genesis" }
+theseus-lang = { path = "../theseus-lang" }
 theseus-ledger = { path = "../theseus-ledger" }
 theseus-script = { path = "../theseus-script" }
 theseus-shield = { path = "../theseus-shield" }
@@ -20,6 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+unicode-width = "0.2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
 

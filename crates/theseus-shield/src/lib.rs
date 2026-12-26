@@ -25,6 +25,8 @@ pub use kept::{Shielded, Way};
 pub use run::{Joined, Run, ask, kill, over};
 pub use setting::read as read_setting;
 
+use theseus_lang::{Lang, Phrase};
+
 use kept::Known;
 use setting::Setting;
 
@@ -45,18 +47,17 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Why {
     /// A whole sentence.
-    pub reason: String,
+    pub reason: Phrase,
     /// The way to get it, when one is known: a sentence too.
-    pub help: Option<String>,
+    pub help: Option<Phrase>,
 }
 
-impl std::fmt::Display for Why {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.reason)?;
-        match &self.help {
-            Some(help) => write!(f, " {help}"),
-            None => Ok(()),
-        }
+impl Why {
+    pub fn said(&self) -> Phrase {
+        Phrase::with(|lang| match &self.help {
+            Some(help) => format!("{} {}", self.reason.is(lang), help.is(lang)),
+            None => self.reason.is(lang).to_owned(),
+        })
     }
 }
 
@@ -252,10 +253,7 @@ impl Shield {
             other => other,
         };
         Trial::Down(Why {
-            reason: format!(
-                "On {here} I can keep only the file calls of a crew away from what is mine, not \
-                 its commands."
-            ),
+            reason: Phrase::of(|l| l.shield.calls_only(&here)),
             help: None,
         })
     }
@@ -340,8 +338,8 @@ impl Shield {
 
     /// What is left open although the shield is up, in whole sentences: links on the way to what is
     /// kept, and second names of it.
-    pub fn gaps(&self) -> Vec<String> {
-        lock(&self.0.known).gaps()
+    pub fn gaps(&self, lang: Lang) -> Vec<String> {
+        lock(&self.0.known).gaps(lang)
     }
 
     /// Everything that is kept, for the user to read.

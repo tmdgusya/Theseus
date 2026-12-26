@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use theseus_lang::Lang;
 use theseus_ledger::files;
 
 /// The files of the settings folder that anyone may read. Whatever else is in there is kept secret:
@@ -112,7 +113,7 @@ impl Known {
         once
     }
 
-    pub(crate) fn gaps(&self) -> Vec<String> {
+    pub(crate) fn gaps(&self, lang: Lang) -> Vec<String> {
         let mut out = Vec::new();
         let ways = (self.ledgers.iter())
             .chain(&self.folders)
@@ -120,10 +121,7 @@ impl Known {
             .chain(&self.program);
         for way in ways {
             for link in links(way) {
-                let said = format!(
-                    "{} is a link that a command can point elsewhere.",
-                    link.display()
-                );
+                let said = lang.shield.link(&link.display());
                 if !out.contains(&said) {
                     out.push(said);
                 }
@@ -135,10 +133,7 @@ impl Known {
         {
             use std::os::unix::fs::MetadataExt;
             if std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.nlink() > 1) {
-                out.push(format!(
-                    "{} has a second name somewhere, and that one is open.",
-                    file.display()
-                ));
+                out.push(lang.shield.second_name(&file.display()));
             }
         }
         out
@@ -600,7 +595,7 @@ mod tests {
     #[test]
     fn links_and_second_names_are_told() {
         let (_dir, home, mut known) = ship();
-        assert_eq!(known.gaps(), Vec::<String>::new());
+        assert_eq!(known.gaps(Lang::En), Vec::<String>::new());
         std::os::unix::fs::symlink(home.join("p"), home.join("q")).unwrap();
         known.ledger(&home.join("q/.theseus/ledger.sqlite"));
         std::fs::hard_link(
@@ -608,7 +603,7 @@ mod tests {
             home.join("p/.theseus/twin"),
         )
         .unwrap();
-        let gaps = known.gaps().join("\n");
+        let gaps = known.gaps(Lang::En).join("\n");
         assert!(gaps.contains("q is a link"), "{gaps}");
         assert!(gaps.contains("second name"), "{gaps}");
     }

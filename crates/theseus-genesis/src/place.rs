@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use rusqlite::{Connection, OpenFlags};
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::files;
 use theseus_shield::Shield;
 
@@ -33,20 +34,49 @@ pub fn is_world(dir: &Path) -> bool {
     files::read(dir.join(PAGE)).is_ok_and(|page| says_world(&page))
 }
 
-/// An agreement can write its pages into the folder `world`. `Err`: why not, to follow its name.
-pub fn room(world: &Path) -> Result<(), &'static str> {
+/// Why an agreement cannot write its pages into a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    /// It is a file.
+    File,
+    OtherFiles,
+    /// Git ignores it.
+    Ignored,
+}
+
+impl Taken {
+    pub fn said(self, lang: Lang) -> &'static str {
+        match self {
+            Taken::File => lang.first.a_file,
+            Taken::OtherFiles => lang.first.other_files,
+            Taken::Ignored => lang.first.ignored,
+        }
+    }
+
+    /// The same of the folder called `name`.
+    pub fn of(self, name: &str, lang: Lang) -> String {
+        match self {
+            Taken::File => lang.first.is_file(&name),
+            Taken::OtherFiles => lang.first.has_files(&name),
+            Taken::Ignored => lang.first.is_ignored(&name),
+        }
+    }
+}
+
+/// An agreement can write its pages into the folder `world`. `Err`: why not.
+pub fn room(world: &Path) -> Result<(), Taken> {
     // what an agreement had written when it was cut off is a World's too
     let begun =
         || !world.join(PAGE).exists() && crate::ship::RULES.iter().any(|p| world.join(p).is_file());
     if world.is_file() {
-        return Err("is a file");
+        return Err(Taken::File);
     }
     let empty = match std::fs::read_dir(world) {
         Ok(mut files) => files.next().is_none(),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     };
     if !empty && !is_world(world) && !begun() {
-        return Err("holds other files");
+        return Err(Taken::OtherFiles);
     }
     // the nearest folder there is, for `world` itself may not be
     let at = world.ancestors().skip(1).find(|d| d.is_dir());
@@ -60,13 +90,13 @@ pub fn room(world: &Path) -> Result<(), &'static str> {
         .output()
         .is_ok_and(|o| o.status.success());
     match ignored {
-        true => Err("is ignored by git"),
+        true => Err(Taken::Ignored),
         false => Ok(()),
     }
 }
 
 /// [`room`] in words for the person: `Err` says why no goal can begin here, and what helps.
-pub fn berth(world: &Path) -> Result<(), String> {
+pub fn berth(world: &Path) -> Result<(), Phrase> {
     let Err(why) = room(world) else {
         return Ok(());
     };
@@ -75,19 +105,19 @@ pub fn berth(world: &Path) -> Result<(), String> {
     let [first, second] = WORLDS;
     let named = |n: &str| world.file_name().is_some_and(|f| f == n);
     if named(first) && room(&other(second)).is_ok() {
-        return Err(format!(
-            "{first}/ {why} now. Open me again, and what we agree on goes into {second}/."
-        ));
+        return Err(Phrase::with(|lang| {
+            lang.first.berth_now(&why.of(first, lang), &second)
+        }));
     }
-    let whys = match named(second).then(|| room(&other(first)).err()).flatten() {
-        Some(too) if too == why => format!("{first}/ or {second}/, but each {why}"),
-        Some(too) => format!("{first}/ or {second}/, but {first}/ {too} and {second}/ {why}"),
-        None => format!("{}/, but that {why}", shown(world)),
-    };
-    Err(format!(
-        "I write what we agree on into {whys}. So no goal can begin here yet. Rename one, or open \
-         me with --world and the name of a new folder."
-    ))
+    let too = named(second).then(|| room(&other(first)).err()).flatten();
+    Err(Phrase::with(|lang| {
+        let t = &lang.first;
+        t.berth_neither(&match too {
+            Some(too) if too == why => t.whys_same(&first, &second, &why.said(lang)),
+            Some(too) => t.whys_both(&first, &second, &too.of(first, lang), &why.of(second, lang)),
+            None => t.whys_one(&shown(world), &why.said(lang)),
+        })
+    }))
 }
 
 /// The folder in `project` that has its World although no page there says so, by what the ledger
@@ -232,16 +262,17 @@ mod tests {
         assert_eq!(room(&first), Ok(()));
         // a page of a game, which says nothing of a World
         std::fs::write(first.join("world.md"), "# The realm of Zed\n").unwrap();
-        assert_eq!(room(&first), Err("holds other files"));
+        assert_eq!(room(&first), Err(Taken::OtherFiles));
         let filled = berth(&first).unwrap_err();
+        let filled = filled.en();
         assert!(filled.contains("Open me again") && filled.contains("theseus-world/"));
         assert_eq!(berth(&second), Ok(()));
 
         git(d, &["init", "--quiet"]);
         std::fs::write(d.join(".gitignore"), "theseus-world/\n").unwrap();
-        assert_eq!(room(&second), Err("is ignored by git"));
+        assert_eq!(room(&second), Err(Taken::Ignored));
         assert_eq!(
-            berth(&second).unwrap_err(),
+            berth(&second).unwrap_err().en(),
             "I write what we agree on into world/ or theseus-world/, but world/ holds other files \
              and theseus-world/ is ignored by git. So no goal can begin here yet. Rename one, or \
              open me with --world and the name of a new folder."

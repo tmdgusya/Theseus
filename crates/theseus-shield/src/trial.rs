@@ -5,6 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use theseus_lang::Phrase;
+
 use crate::kept::{Keep, open_to_us};
 use crate::place::Place;
 use crate::run;
@@ -28,28 +30,28 @@ pub(crate) struct Tools {
 }
 
 pub(crate) fn attempt(shield: &Shield) -> Result<Tools, Why> {
-    let only = |reason: String| Why { reason, help: None };
+    let only = |reason: Phrase| Why { reason, help: None };
+    let no_place = |e: std::io::Error| {
+        let why = Phrase::from(e);
+        only(Phrase::with(|lang| lang.shield.no_place(&why.is(lang))))
+    };
     // it owns the disks and what the covers are made of
     if rustix::process::geteuid().is_root() {
-        return Err(only(
-            "I run as root here, and nothing can be kept from what root runs.".into(),
-        ));
+        return Err(only(Phrase::of(|l| l.shield.root)));
     }
     let need = |name: &str| {
         trusted(name).map_err(|theirs| match theirs {
             None => absent(name),
-            Some(theirs) => only(format!(
-                "The only {name} I find is {}, which a crew's command could replace, so I do not \
-                 trust it. I need the one of your system.",
-                theirs.display()
-            )),
+            Some(theirs) => only(Phrase::of(|l| {
+                l.shield.replaceable(&name, &theirs.display())
+            })),
         })
     };
     let bwrap = need("bwrap")?;
     let [setsid, nsenter, setpriv, sh] = ["setsid", "nsenter", "setpriv", "sh"].map(need);
     let (setsid, nsenter, setpriv, sh) = (setsid?, nsenter?, setpriv?, sh?);
-    let place = Place::make().map_err(|e| only(format!("I have no place for the shield: {e}.")))?;
-    let ssh = ssh(&place).map_err(|e| only(format!("I have no place for the shield: {e}.")))?;
+    let place = Place::make().map_err(no_place)?;
+    let ssh = ssh(&place).map_err(no_place)?;
     let tools = Tools {
         bwrap,
         setsid,
@@ -66,33 +68,33 @@ pub(crate) fn attempt(shield: &Shield) -> Result<Tools, Why> {
 /// What a command tries behind the shield, and what is open if it can.
 struct Attempt {
     test: String,
-    open: String,
+    open: Phrase,
 }
 
 /// All that no command may be able to do, for a script that is given the paths of what is kept.
 fn attempts(kept: &[Keep]) -> Vec<Attempt> {
-    let attempt = |test: String, open: String| Attempt { test, open };
+    let attempt = |test: String, open: Phrase| Attempt { test, open };
     // Some shells read byte by byte, and then this file ends in what they call a failure. So what
     // `read` returns says nothing, and what it read does.
     let limit = "n=; read -r n </proc/sys/user/max_user_namespaces; test \"$n\" != 0";
-    let view = "a command can make itself another view of the files";
-    let mut out = vec![attempt(limit.into(), view.into())];
+    let view = Phrase::of(|l| l.shield.another_view);
+    let mut out = vec![attempt(limit.into(), view)];
     for (n, keep) in (1..).zip(kept) {
         let path = keep.path().display();
         out.push(match keep {
             Keep::Secret(_) => attempt(
                 format!("test -s \"${{{n}}}\""),
-                format!("{path} can be read"),
+                Phrase::of(|l| l.shield.can_read(&path)),
             ),
             Keep::Folder(_) | Keep::File(_) | Keep::Settings(..) => attempt(
                 format!("test -w \"${{{n}}}\""),
-                format!("{path} can be changed"),
+                Phrase::of(|l| l.shield.can_change(&path)),
             ),
         });
         if let Keep::Settings(..) = keep {
             out.push(attempt(
                 format!("test -e \"${{{n}}}/auth.json\""),
-                format!("{path}/auth.json can be read"),
+                Phrase::of(|l| l.shield.can_read(&keep.path().join("auth.json").display())),
             ));
         }
     }
@@ -107,16 +109,19 @@ fn script(attempts: &[Attempt]) -> String {
 }
 
 /// `Err`: what stays open, by what the script said.
-fn judge(attempts: &[Attempt], said: &str) -> Result<(), String> {
+fn judge(attempts: &[Attempt], said: &str) -> Result<(), Phrase> {
     let open = said.strip_suffix("tried\n").and_then(|numbers| {
         let attempt = |n: &str| attempts.get(n.parse::<usize>().ok()?);
-        let open = numbers.lines().map(|n| Some(attempt(n)?.open.as_str()));
+        let open = numbers.lines().map(|n| Some(&attempt(n)?.open));
         open.collect::<Option<Vec<_>>>()
     });
     match open {
         Some(open) if open.is_empty() => Ok(()),
-        Some(open) => Err(open.join(", ")),
-        None => Err("the command that tried it did not come to its end".into()),
+        Some(open) => Err(Phrase::with(|lang| {
+            let open: Vec<_> = open.iter().map(|o| o.is(lang)).collect();
+            open.join(", ")
+        })),
+        None => Err(Phrase::of(|l| l.shield.no_end)),
     }
 }
 
@@ -130,9 +135,7 @@ fn raise(shield: &Shield, tools: &Tools) -> Result<(), Why> {
     let said = space.and_then(|s| s.tries(tools, &script(&attempts), &paths, &here, LIMIT));
     let said = said.map_err(|said| barred(&said))?;
     judge(&attempts, &said).map_err(|open| Why {
-        reason: format!(
-            "bwrap runs here, but what it should keep stays open, so I do not use it: {open}."
-        ),
+        reason: Phrase::with(|lang| lang.shield.stays_open(&open.is(lang))),
         help: None,
     })
 }
@@ -156,17 +159,13 @@ fn barred(said: &str) -> Why {
 /// `inside`: this runs in a space of users that somebody made. `profile`: [`PROFILE`] is in use.
 fn barred_by(said: &str, inside: bool, profile: bool, set: impl Fn(&str) -> Option<u64>) -> Why {
     let turned_off = |what: &str| Why {
-        reason: "This system does not let programs make the private spaces that bwrap needs."
-            .into(),
-        help: Some(format!(
-            "This lets every program make them, until the next start of the system: `{what}`."
-        )),
+        reason: Phrase::of(|l| l.shield.no_spaces),
+        help: Some(Phrase::of(|l| l.shield.allow(&what))),
     };
     // before the rest, which is the whole system's and can be seen from inside too
     if inside && set("user/max_user_namespaces") == Some(0) {
         return Why {
-            reason: "I run behind a shield already, and inside of one no other can be raised."
-                .into(),
+            reason: Phrase::of(|l| l.shield.inside),
             help: None,
         };
     }
@@ -187,11 +186,8 @@ fn barred_by(said: &str, inside: bool, profile: bool, set: impl Fn(&str) -> Opti
     let said = said.lines().rfind(|l| !l.trim().is_empty());
     Why {
         reason: match said {
-            Some(said) => format!(
-                "bwrap cannot make one here: {}.",
-                said.trim_end_matches('.')
-            ),
-            None => "bwrap cannot make one here, and does not say why.".into(),
+            Some(said) => Phrase::of(|l| l.shield.cannot(&said.trim_end_matches('.'))),
+            None => Phrase::of(|l| l.shield.cannot_silent),
         },
         help: None,
     }
@@ -206,10 +202,10 @@ fn absent(name: &str) -> Why {
     };
     let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     Why {
-        reason: format!("I need the program {name} for it, and it is not installed."),
+        reason: Phrase::of(|l| l.shield.absent(&name)),
         help: Some(match install(&release, package) {
-            Some(command) => format!("Install it with `{command}`."),
-            None => format!("Install the package {package}."),
+            Some(command) => Phrase::of(|l| l.shield.install_by(&command)),
+            None => Phrase::of(|l| l.shield.install(&package)),
         }),
     }
 }
@@ -364,7 +360,7 @@ mod tests {
         ] {
             let value = |name: &str| set.iter().find(|s| s.0 == name).map(|s| s.1);
             let why = barred_by("so\nbwrap: No permissions.\n", inside, profile, value);
-            let why = why.to_string();
+            let why = why.said().en().to_owned();
             assert!(why.contains(says), "{inside} {profile} {set:?}: {why}");
         }
     }
@@ -405,10 +401,10 @@ mod tests {
                 "a command can make itself another view of the files".into(),
             );
         }
-        assert_eq!(open, all.join(", "));
+        assert_eq!(open.en(), all.join(", "));
         assert_eq!(judge(&attempts, "tried\n"), Ok(()));
         for cut in ["", "0\n", "tried\n1\n", "x\ntried\n", "99\ntried\n"] {
-            assert!(judge(&attempts, cut).unwrap_err().contains("its end"));
+            assert!(judge(&attempts, cut).unwrap_err().en().contains("its end"));
         }
     }
 

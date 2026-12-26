@@ -13,9 +13,11 @@ use theseus_genesis::place::{self, WORLDS};
 use theseus_genesis::{STARTER, identify};
 use theseus_host::ledger::{Ledger, files};
 use theseus_host::shield::Shield;
+use theseus_lang::Phrase;
 
 use crate::budget;
 use crate::config::Config;
+use crate::words::Wrong;
 
 const LEDGER: &str = ".theseus/ledger.sqlite";
 
@@ -50,7 +52,7 @@ pub fn locate(world: Option<PathBuf>, db: Option<PathBuf>) -> Result<Berth, Stri
     let home = home().ok_or("no home directory: pass --world and --db")?;
     let world = home.join("world");
     if !world.join("world.md").is_file() {
-        lay_down(&home, &world).map_err(|e| format!("{}: {e}", world.display()))?;
+        lay_down(&home, &world).map_err(|e| Phrase::at(world.display(), e).en().to_owned())?;
     }
     Ok(Berth {
         project: None,
@@ -102,19 +104,15 @@ pub fn nowhere(e: std::io::Error) -> String {
 
 /// Why nothing can start in a project whose World is not in its folder now, when git has it
 /// somewhere, or the ledger at `db` knows of one, or one was `agreed` on.
-pub fn gone(world: &Path, db: &Path, agreed: bool) -> Option<String> {
+pub fn gone(world: &Path, db: &Path, agreed: bool) -> Option<Phrase> {
     let shown = world.display();
     match theseus_genesis::Ship::elsewhere(world).first() {
-        Some(head) if head == "HEAD" => Some(format!(
-            "What this project is for was deleted from {shown}. Restore it from git."
-        )),
+        Some(head) if head == "HEAD" => Some(Phrase::of(|l| l.ground.deleted(&shown))),
         // one line of an 80-column screen, for a short name
-        Some(branch) => Some(format!(
-            "What this project is for is on branch {branch}. Switch to it or merge it."
-        )),
-        None if agreed || place::kept(db, Path::new("")).is_some() => Some(format!(
-            "What we agreed on is gone from {shown}, and no branch has it. Bring it back."
-        )),
+        Some(branch) => Some(Phrase::of(|l| l.ground.on_branch(&branch))),
+        None if agreed || place::kept(db, Path::new("")).is_some() => {
+            Some(Phrase::of(|l| l.ground.bring_back(&shown)))
+        }
         None => None,
     }
 }
@@ -158,16 +156,16 @@ fn lay_down(home: &Path, world: &Path) -> std::io::Result<()> {
 
 /// Opens the ledger at `db`, new or not, with the budgets of `config` in force. A `.theseus/`
 /// ignores itself from its first ledger on, so the project's own `.gitignore` stays as it is.
-pub fn moor(db: &Path, config: &Config) -> Result<(), String> {
+pub fn moor(db: &Path, config: &Config) -> Result<(), Wrong> {
     if let Some(dir) = db.parent().filter(|d| !d.as_os_str().is_empty()) {
-        let shown = |e: std::io::Error| format!("{}: {e}", dir.display());
+        let shown = |e: std::io::Error| Phrase::at(dir.display(), e);
         std::fs::create_dir_all(dir).map_err(shown)?;
         let ignore = dir.join(".gitignore");
         if !db.exists() && !ignore.exists() && dir.file_name().is_some_and(|n| n == ".theseus") {
             files::write(ignore, "*\n").map_err(shown)?;
         }
     }
-    budget::apply(&Ledger::open(db).map_err(|e| e.to_string())?, config)
+    budget::apply(&Ledger::open(db)?, config)
 }
 
 #[cfg(test)]

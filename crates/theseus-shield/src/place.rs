@@ -6,6 +6,8 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
+use theseus_lang::Phrase;
+
 pub(crate) struct Place {
     dir: PathBuf,
     /// Held while this process lives: whoever finds it free may clear the folder away.
@@ -33,10 +35,7 @@ impl Place {
         let meta = std::fs::symlink_metadata(&all)?;
         let ours = meta.uid() == rustix::process::geteuid().as_raw();
         if !meta.is_dir() || !ours || meta.mode() & 0o022 != 0 {
-            return Err(io::Error::other(format!(
-                "{} is there already, and is not a folder that only you can write in",
-                all.display()
-            )));
+            return Err(Phrase::of(|l| l.shield.not_ours(&all.display())).into());
         }
         sweep(&all);
         for n in 0..1000 {
@@ -53,7 +52,7 @@ impl Place {
             std::fs::rename(new, dir.join("alive"))?;
             return Ok(Place { dir, _alive: alive });
         }
-        Err(io::Error::other(format!("{} is full", all.display())))
+        Err(Phrase::of(|l| l.shield.full(&all.display())).into())
     }
 
     pub(crate) fn file(&self, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {

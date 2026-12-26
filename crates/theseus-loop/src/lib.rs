@@ -39,6 +39,7 @@ use theseus_ai::{
     AiError, AssistantMessage, CancellationToken, Client, Context, Message, Model, Options,
     Pricing, StopReason as AiStop, StreamEvent, ToolCall, ToolCallId, ToolSpec,
 };
+use theseus_lang::Phrase;
 
 pub use render::render;
 
@@ -95,7 +96,7 @@ impl Config {
 pub struct TurnLimit {
     pub turns: u32,
     /// Where it was set, in words for whoever set it. It is kept with the end the limit makes.
-    pub set_by: String,
+    pub set_by: Phrase,
 }
 
 /// The `run` tool as the model sees it.
@@ -147,7 +148,7 @@ pub enum StopReason {
         /// Where the limit on turns was set ([`TurnLimit::set_by`]). An end without this and
         /// without `spend` was made when a loop had a limit that nobody had set.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        set_by: Option<String>,
+        set_by: Option<Phrase>,
     },
     /// The provider failed. The failed turn is not in the transcript.
     Error {

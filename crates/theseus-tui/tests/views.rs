@@ -16,6 +16,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Color, Modifier};
 use theseus_canon::Bundle;
 use theseus_genesis::{Event, Genesis, Line, Plank, STARTER, Stage, Store};
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
     Grade, Hold, Inscription, Ledger, LeftOut, Look, MessageId, Mode, ModeChangeId, NewChange,
@@ -26,8 +27,8 @@ use theseus_ledger::{
 use theseus_tui::art::{PALETTES, contrast, seen};
 use theseus_tui::when::{clock, day, moment};
 use theseus_tui::{
-    Alias, Bridge, ColorMode, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
-    Speaking, Tui, TuiOptions, View, WithPictures,
+    Alias, Bridge, ColorMode, Command, Heard, Hidden, Job, Model, Provider, Question, Reply,
+    Roster, Speaking, Tui, TuiOptions, View, WithPictures,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -78,7 +79,7 @@ struct Recorder {
     heard: Rc<RefCell<Vec<(Job, Heard)>>>,
     /// Why every message is refused.
     refuses: Rc<RefCell<Option<String>>>,
-    no_crew: Rc<RefCell<BTreeMap<TaskId, String>>>,
+    no_crew: Rc<RefCell<BTreeMap<TaskId, Phrase>>>,
     dreaming: Rc<Cell<Option<bool>>>,
 }
 
@@ -86,7 +87,7 @@ impl Bridge for Recorder {
     fn submit(&mut self, line: &str) -> Reply {
         self.sent.borrow_mut().push(Sent::Submit(line.to_owned()));
         if let Some(why) = self.refuses.borrow().clone() {
-            return Err(why);
+            return Err(why.into());
         }
         // where something was said before, a plain line is talk
         if let Some(path) = self
@@ -98,7 +99,7 @@ impl Bridge for Recorder {
             let l = Ledger::open(path).unwrap();
             if let Some(talk) = l.conversation().unwrap() {
                 l.say(talk, line, None).unwrap();
-                return Ok(String::new());
+                return Ok("".into());
             }
         }
         let line = line.strip_prefix("/genesis ").unwrap_or(line);
@@ -112,7 +113,7 @@ impl Bridge for Recorder {
                 project: Some("bakery".into()),
             });
         }
-        Ok(format!("received: {line}"))
+        Ok(format!("received: {line}").into())
     }
     /// As the engine does it where there is no World yet: talk is kept, whatever stands open.
     fn say_with(&mut self, said: WithPictures) -> Reply {
@@ -124,9 +125,9 @@ impl Bridge for Recorder {
         let talk = l.conversation().unwrap();
         let talk = talk.unwrap_or_else(|| l.open_conversation("Talk", "world.md").unwrap());
         l.say(talk, &said.words, None).map_err(|e| e.to_string())?;
-        Ok(String::new())
+        Ok("".into())
     }
-    fn refused(&self) -> BTreeMap<TaskId, String> {
+    fn refused(&self) -> BTreeMap<TaskId, Phrase> {
         self.no_crew.borrow().clone()
     }
     fn dreaming(&self) -> Option<bool> {
@@ -141,7 +142,7 @@ impl Bridge for Recorder {
             l.answer(petition, answer, &serde_json::json!(answer))
                 .map_err(|e| e.to_string())?;
         }
-        Ok(String::new())
+        Ok("".into())
     }
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
         self.sent
@@ -149,12 +150,12 @@ impl Bridge for Recorder {
             .push(Sent::Correct(entry, note.to_owned()));
         Err("corrections attach to the next watch".into())
     }
-    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+    fn commands(&self) -> &'static [Command] {
         &[
-            ("/dispatch", "Send crews to the tasks that are ready"),
-            ("/dream", "Show the dream"),
-            ("/dream now", "Dream now"),
-            ("/dream off", "Stop dreaming"),
+            ("/dispatch", |_| "Send crews to the tasks that are ready"),
+            ("/dream", |_| "Show the dream"),
+            ("/dream now", |_| "Dream now"),
+            ("/dream off", |_| "Stop dreaming"),
         ]
     }
     fn answer_left(&mut self) {
@@ -162,12 +163,12 @@ impl Bridge for Recorder {
     }
     fn discuss_work(&mut self, work: TaskId, text: &str) -> Reply {
         self.push(Sent::About(work, text.to_owned()));
-        Ok(String::new())
+        Ok("".into())
     }
     fn discuss(&mut self, petition: PetitionId, text: &str) -> Reply {
         let sent = Sent::Discuss(petition, text.to_owned());
         self.sent.borrow_mut().push(sent);
-        Ok(String::new())
+        Ok("".into())
     }
     fn plans(&self, offer: TaskId) -> bool {
         let ledger = self.ledger.borrow();
@@ -177,7 +178,7 @@ impl Bridge for Recorder {
     fn again(&mut self, work: TaskId, plans: bool) -> Reply {
         assert!(plans, "a line does for the rest");
         self.push(Sent::AgainPlans(work));
-        Ok(String::new())
+        Ok("".into())
     }
     fn decide(&mut self, offer: TaskId, start: bool, plans: bool) -> Reply {
         let sent = match plans {
@@ -193,12 +194,12 @@ impl Bridge for Recorder {
             }
             .map_err(|e| e.to_string())?;
         }
-        Ok(String::new())
+        Ok("".into())
     }
     fn discuss_proposal(&mut self, proposal: ProposalId, text: &str) -> Reply {
         let sent = Sent::TalkOver(proposal, text.to_owned());
         self.sent.borrow_mut().push(sent);
-        Ok(String::new())
+        Ok("".into())
     }
     /// As the engine does it: a file with uncommitted changes in the way stops an approval once.
     fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
@@ -211,7 +212,7 @@ impl Bridge for Recorder {
             let why = Some(why.trim()).filter(|w| !w.is_empty());
             l.decide_proposal(proposal, Verdict::Rejected, Decider::Human, why)
                 .map_err(fail)?;
-            return Ok(format!("{proposal} is rejected. Nothing changed"));
+            return Ok(format!("{proposal} is rejected. Nothing changed").into());
         }
         if answer == "approve" {
             l.decide_proposal(proposal, Verdict::Approved, Decider::Human, None)
@@ -219,9 +220,9 @@ impl Bridge for Recorder {
             let dirty = "log.md has changes that are not committed; commit or undo them first";
             l.record_inscription(proposal, &Inscription::Failed(dirty.into()))
                 .map_err(fail)?;
-            return Err(format!(
-                "{proposal} is approved, but it is not in the World yet: {dirty}"
-            ));
+            return Err(
+                format!("{proposal} is approved, but it is not in the World yet: {dirty}").into(),
+            );
         }
         if answer != "try again" {
             return Err("say approve, or reject and why".into());
@@ -231,7 +232,7 @@ impl Bridge for Recorder {
         let commit = "0123456789abcdef".into();
         l.record_inscription(proposal, &Inscription::Applied { commit })
             .map_err(fail)?;
-        Ok(format!("{proposal} is approved"))
+        Ok(format!("{proposal} is approved").into())
     }
     fn choose(&mut self, offer: OfferId, option: Option<usize>) -> Reply {
         self.sent.borrow_mut().push(Sent::Choose(offer, option));
@@ -239,8 +240,8 @@ impl Bridge for Recorder {
             let l = Ledger::open(path).map_err(|e| e.to_string())?;
             let card = l.act_offer(offer).map_err(|e| e.to_string())?;
             if let Some(n) = option.filter(|n| card.options[*n].tells.is_some()) {
-                let _ = l.pass_on(offer, n, "told").map_err(|e| e.to_string())?;
-                return Ok(String::new());
+                let _ = (l.pass_on(offer, n, &"told".into())).map_err(|e| e.to_string())?;
+                return Ok(Phrase::default());
             }
             l.choose_act(offer, option).map_err(|e| e.to_string())?;
             if option.is_some() {
@@ -248,12 +249,12 @@ impl Bridge for Recorder {
                     .map_err(|e| e.to_string())?;
             }
         }
-        Ok(String::new())
+        Ok("".into())
     }
-    fn moot(&self, line: &str) -> Option<String> {
+    fn moot(&self, line: &str) -> Option<Phrase> {
         let moot = self.moot.borrow();
         let (of, why) = moot.as_ref()?;
-        (of == line).then(|| why.clone())
+        (of == line).then(|| why.into())
     }
     fn speaking(&self) -> Option<Speaking> {
         self.speaking.borrow().clone()
@@ -276,7 +277,7 @@ impl Bridge for Recorder {
     }
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
         self.mode.set(Some(mode));
-        Ok(format!("{mode} by {how}"))
+        Ok(format!("{mode} by {how}").into())
     }
     fn yolo(&self) -> Option<ActOption> {
         self.yolo.borrow().clone()
@@ -284,7 +285,7 @@ impl Bridge for Recorder {
     fn trace(&mut self, target: &str) -> Option<Reply> {
         Some(match target.strip_prefix("procedure/")? {
             "guard@v1" => Ok("procedure/guard@v1 · rigging\n  ◀ imp/1 \"Guard\"\n".into()),
-            _ => Err(format!("no plank {target}")),
+            _ => Err(format!("no plank {target}").into()),
         })
     }
     fn genesis(&mut self) -> Option<Genesis> {
@@ -295,7 +296,7 @@ impl Bridge for Recorder {
         let path = self.first.borrow().clone().ok_or("no first goal here")?;
         let store = Store::open(&path).unwrap();
         store.append(&event).map_err(|e| e.to_string())?;
-        Ok(String::new())
+        Ok("".into())
     }
     fn roster(&mut self) -> Option<Arc<Roster>> {
         self.roster.borrow_mut().take().map(Arc::new)
@@ -327,7 +328,7 @@ impl Bridge for Recorder {
         if model.starts_with("gone/") {
             return Err("Gone has no key".into());
         }
-        Ok(format!("{alias} is {model}"))
+        Ok(format!("{alias} is {model}").into())
     }
 }
 
@@ -1513,8 +1514,8 @@ fn a_missing_ledger_is_shown_not_fatal() {
 fn news_from_the_engine_shows_in_the_chat_and_marks_its_tab() {
     let mut h = harness(120, 40);
     h.sent.news.borrow_mut().extend([
-        Ok("task/3 \"Sort the notes\": t1-1 reported done — sorted".to_owned()),
-        Err("\"Chart the reef\" did not set sail: role reefer: no such role".to_owned()),
+        Ok("task/3 \"Sort the notes\": t1-1 reported done — sorted".into()),
+        Err("\"Chart the reef\" did not set sail: role reefer: no such role".into()),
     ]);
     assert!(!h.screen().contains("reported done"));
     h.tui.refresh();
@@ -1629,7 +1630,7 @@ fn budget_row(buf: &Buffer) -> (String, Vec<(String, Color)>) {
         .map(|x| (buf[(x, y)].symbol().to_owned(), buf[(x, y)].fg))
         .collect();
     let line = cells.iter().map(|(s, _)| s.as_str()).collect::<String>();
-    let from = theseus_tui::when::today_begins().map(|from| format!("  since {from}"));
+    let from = theseus_tui::when::today_begins(Lang::En).map(|from| format!("  since {from}"));
     let line = line.trim_end();
     let line = from.and_then(|f| line.strip_suffix(&f)).unwrap_or(line);
     (line.to_owned(), cells)
@@ -2977,7 +2978,7 @@ fn a_pick_takes_no_words_that_were_never_on_the_screen() {
             let always = option("/always x", "Always", &says);
             let other = option("/always y", "Always", "Hold it to y");
             let noted = ActOption {
-                note: format!("It ends.\n\n{}", long.join(" ")),
+                note: format!("It ends.\n\n{}", long.join(" ")).into(),
                 ..option("/never", "Never", "Hold it to nothing")
             };
             for (options, at) in [
@@ -3969,13 +3970,13 @@ fn shift_tab_asks_before_yolo_on_every_view_and_only_a_pick_enters_it() {
             let at = format!("{w}×{ht} F{n}:\n{s}");
             assert_eq!(h.sent.mode.get(), Some(Mode::Auto), "{at}");
             assert!(s.contains("┗━ auto "), "{at}");
-            assert!(flowed(&s).contains(&card.says), "{at}");
+            assert!(flowed(&s).contains(card.says.en()), "{at}");
             assert!(
                 s.contains("Switch to yolo") && s.contains("Not now"),
                 "{at}"
             );
             if ht >= 20 {
-                assert!(flowed(&s).contains(&card.note), "{at}");
+                assert!(flowed(&s).contains(card.note.en()), "{at}");
             }
             // nothing is lit yet, so Enter picks nothing
             h.press(KeyCode::Enter);
@@ -5268,7 +5269,7 @@ fn the_deck_s_choices_stay_on_screen_when_the_question_does_not_fit() {
     l.park(
         h.fx.ids.asking,
         2,
-        &"A question of many words. ".repeat(9),
+        "A question of many words. ".repeat(9),
         None,
         &["approve".into(), "reject".into()],
     )
@@ -6089,7 +6090,7 @@ fn the_log_shows_the_worlds_changes_in_their_watch() {
             ),
         ],
     );
-    let on = |at: &str| theseus_tui::when::label(&day(at));
+    let on = |at: &str| theseus_tui::when::label(&day(at), Lang::En);
     let night = format!("{} · ☾ night", on("2026-01-04T02:30:00Z"));
     let s = h.settled(&night);
     for at in ["2026-01-02T10:00:00Z", "2026-01-04T12:00:00Z"] {
@@ -6282,7 +6283,7 @@ fn work_that_no_talk_began_says_so() {
 #[test]
 fn times_are_the_operators_and_the_logbooks_day_is_said_where_it_differs() {
     let mut h = harness(120, 40);
-    if let Some(from) = theseus_tui::when::today_begins() {
+    if let Some(from) = theseus_tui::when::today_begins(Lang::En) {
         common::spend(&h.fx, &daily(None), 700_000, 0);
         h.tui.refresh();
         assert!(h.screen().contains(&format!("no daily cap  since {from}")));
@@ -6297,7 +6298,7 @@ fn times_are_the_operators_and_the_logbooks_day_is_said_where_it_differs() {
     let utc_day = &last[..10];
     assert!(!s.contains("UTC"), "{s}");
     // what is said is the operator's date, and no date stands over nothing
-    let label = |day: &str| theseus_tui::when::label(day);
+    let label = |day: &str| theseus_tui::when::label(day, Lang::En);
     assert!(s.contains(&label(&day(&last))), "{s}");
     if day(&last) != utc_day {
         let bare = |l: &str| l.contains(&label(utc_day)) && l.contains("day");
@@ -7078,7 +7079,7 @@ fn a_key_never_shows_in_debug_output() {
 #[test]
 fn a_file_of_models_that_cannot_be_read_is_named_with_its_line() {
     let why = "/home/me/.config/theseus/models.toml, line 9, column 8: `deep` takes text in quotes";
-    for blocked in [Some(NO_MODEL.to_owned()), None] {
+    for blocked in [Some(NO_MODEL.into()), None] {
         for (w, ht) in [(40, 14), (80, 24), (200, 60)] {
             let broken = Roster {
                 aliases: roster().aliases,
@@ -8332,6 +8333,14 @@ fn the_box_of_opened_work_talks_about_it() {
     let s = h.screen();
     let to = " To the crew of “Sort the notes” · it hears this after the step it is on ";
     assert!(s.contains(to), "{s}");
+    // a title is cut where it no longer fits, and not a letter earlier
+    let least = (60..100).find(|w| {
+        h.term = Terminal::new(TestBackend::new(*w, 44)).unwrap();
+        h.screen().contains(to)
+    });
+    let s = h.screen();
+    assert!(s.contains(&format!("┏━{to}━┓")), "at {least:?}:\n{s}");
+    h.term = Terminal::new(TestBackend::new(100, 44)).unwrap();
     // what is typed about it is not carried into the talk, and is there when one comes back
     h.keys("half a thou");
     h.press(KeyCode::F(1));
@@ -8437,7 +8446,7 @@ fn what_is_passed_on_from_the_talk_says_whose_words_are_whose() {
     let card = talk.card(
         run,
         &[ActOption {
-            note: String::new(),
+            note: Phrase::default(),
             tells: Some(tells),
             ..option("/tell", "Tell them", "Tell the crew of “Sort the notes”")
         }],
@@ -8520,7 +8529,7 @@ fn the_line_of_work_hides_no_word_to_its_crew() {
             added: Vec::new(),
         };
         let tells = ActOption {
-            note: String::new(),
+            note: Default::default(),
             tells: Some(Tells { task, brief }),
             ..option("/tell", "Tell them", "Tell the crew of “Sort the notes”")
         };

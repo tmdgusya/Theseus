@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::json;
 use theseus_canon::{Change, ConceptId};
 use theseus_host::{Completion, ReportStatus, RunOutcome, STOPPED};
+use theseus_lang::{Lang, Phrase, seen};
 use theseus_ledger::{ExecutionId, Ref};
 
 use crate::DreamError;
@@ -35,12 +36,13 @@ enum Kind {
 
 impl Kind {
     fn title(&self) -> String {
+        let t = &Lang::En.reason;
         match self {
-            Kind::Call { name, error } => format!("`{name}` failed with {error}"),
-            Kind::Threw(error) => format!("Scripts threw {error}"),
-            Kind::Diverged => "Executions diverged from their journal on replay".into(),
-            Kind::Report(status) => format!("Tasks reported {status}"),
-            Kind::Declined => "The captain declined petitions".into(),
+            Kind::Call { name, error } => t.call_failed(name, error),
+            Kind::Threw(error) => t.threw(error),
+            Kind::Diverged => t.diverged.into(),
+            Kind::Report(status) => t.reported(status),
+            Kind::Declined => t.declined.into(),
         }
     }
 
@@ -233,14 +235,11 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             return Ok(StepEnd::Yielded);
         }
         let title = kind.title();
-        let defer = |why: String, reason, deferred: &mut BTreeSet<ExecutionId>| {
+        let defer = |why: &dyn Fn(Lang) -> String, reason, deferred: &mut BTreeSet<ExecutionId>| {
             deferred.extend(group.iter().map(|s| s.execution));
             Cut {
                 phase: Phase::Replay,
-                what: format!(
-                    "{title} ({}) deferred to the next sleep: {why}",
-                    plural(group.len(), "record")
-                ),
+                what: Phrase::with(|l| l.night.deferred(&seen(&title, l), group.len(), &why(l))),
                 reason,
             }
         };
@@ -258,7 +257,7 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             Asked::Preempted => return Ok(StepEnd::Yielded),
             Asked::OverBudget => {
                 cut.push(defer(
-                    "the sleep's budget could not cover reading it".into(),
+                    &|l| l.night.no_budget_to_read.into(),
                     CutReason::Budget,
                     &mut deferred,
                 ));
@@ -266,7 +265,7 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             }
             Asked::Failed(why) => {
                 cut.push(defer(
-                    format!("the model failed: {why}"),
+                    &|l| l.night.model_failed(&why),
                     CutReason::Failed,
                     &mut deferred,
                 ));
@@ -276,11 +275,11 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
         let risk = group.len() >= cx.config.risk_after;
         let (target, change) = concept(cx, kind, group, &body, risk)?;
         let provenance: Vec<Ref> = group.iter().map(|s| s.evidence).collect();
-        let rationale = format!(
-            "{title}: {} in waking executions, read in the dream {}.",
-            plural(group.len(), "record"),
-            cx.dream.run
-        );
+        let t = &Lang::En.reason;
+        let rationale = match group.len() {
+            1 => t.seen_once(&title, &cx.dream.run),
+            n => t.seen(&title, &n, &cx.dream.run),
+        };
         match cx.propose(&change, &rationale, &provenance)? {
             Proposed::Recorded { proposal, seq } => {
                 if risk {
@@ -305,7 +304,7 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             }
             Proposed::Refused(why) => cut.push(Cut {
                 phase: Phase::Replay,
-                what: format!("{title}: the Canon refused the proposal: {why}"),
+                what: Phrase::with(|l| l.night.canon_refused(&seen(&title, l), &why)),
                 reason: CutReason::Refused,
             }),
         }
@@ -317,12 +316,7 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
         .collect();
     cx.store.digest(cx.dream.run, &digested)?;
     cites.extend(digested.iter().map(|id| Ref::Exec(*id)));
-    let line = format!(
-        "Digested {}: {} and {} proposed to the Canon.",
-        plural(digested.len(), "waking execution"),
-        plural(observations, "Observation"),
-        plural(risks, "Risk")
-    );
+    let line = Phrase::of(|l| l.night.digested(digested.len(), observations, risks));
     Ok(StepEnd::Done(Done {
         summary: json!({
             "line": line,

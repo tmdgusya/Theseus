@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use theseus_lang::Lang;
 use theseus_ledger::{Mode, TaskId, TaskStatus};
 
 use crate::app::{QUIET_SECS, Tui, now};
@@ -24,6 +25,8 @@ pub(crate) struct Underway {
     pub ended: Vec<Over>,
     /// How much Theseus did by itself when this was put together: parts wait by that.
     mode: Option<Mode>,
+    /// The language it is told in.
+    lang: Lang,
 }
 
 /// Something that waits for the sovereign.
@@ -149,7 +152,8 @@ pub(crate) fn known(snap: &Snapshot) -> BTreeSet<TaskId> {
 impl Tui {
     /// Puts together what is under way, if `changed` or something else it hangs on did.
     pub(crate) fn tell_underway(&mut self, changed: bool) {
-        if changed || self.underway.mode != self.bridge.mode() {
+        let was = (self.underway.mode, self.underway.lang);
+        if changed || was != (self.bridge.mode(), self.lang) {
             let now = self.underway_now();
             self.dirty |= now != self.underway;
             self.underway = now;
@@ -200,13 +204,14 @@ impl Tui {
             goals: self.goals_now(),
             ended: self.ended_now(),
             mode: self.bridge.mode(),
+            lang: self.lang,
         }
     }
 
     fn asks_now(&self) -> Vec<Ask> {
         let title = |t: TaskId| Some(md::flat(&self.snap.task(t)?.title));
         let questions = self.snap.open_petitions().map(|p| Ask {
-            what: md::flat(&p.question),
+            what: md::flat(p.question.is(self.lang)),
             title: self.snap.asked.get(&p.id).and_then(|a| title(a.work?)),
             change: false,
         });
@@ -249,7 +254,10 @@ impl Tui {
                 stands,
                 queued: self.queued(id),
                 doing: match stands {
-                    Standing::Works => self.doing.get(&id).map(|(what, _)| what.clone()),
+                    Standing::Works => self
+                        .doing
+                        .get(&id)
+                        .map(|(what, _)| what.is(self.lang).to_owned()),
                     Standing::Parts => Some(self.parts_so_far(id)),
                     _ => None,
                 },

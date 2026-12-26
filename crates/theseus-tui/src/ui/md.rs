@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use theseus_lang::Lang;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::code::{Tone, tones};
@@ -371,7 +372,7 @@ fn named_rows(rows: Vec<Row>, w: usize, s: Sty) -> Vec<Line<'static>> {
         .map(|row| match row {
             Row::Text(line, _) => line,
             Row::Picture { mut lead, src, alt } => {
-                lead.push(span(named(&alt, &src), s.dim));
+                lead.push(span(named(&alt, &src, s.lang), s.dim));
                 clip(lead, w)
             }
         })
@@ -379,9 +380,9 @@ fn named_rows(rows: Vec<Row>, w: usize, s: Sty) -> Vec<Line<'static>> {
 }
 
 /// A picture in words.
-pub(super) fn named(alt: &str, src: &str) -> String {
+pub(super) fn named(alt: &str, src: &str, lang: Lang) -> String {
     theseus_ledger::plain(&match alt.trim() {
-        "" => format!("picture · {src}"),
+        "" => lang.pic.picture(&src),
         alt => format!("{alt} · {src}"),
     })
 }
@@ -731,7 +732,7 @@ impl Writer<'_> {
             // no room in a cell
             let link = address(&src);
             self.segs.push(Seg {
-                text: named(&alt, &src),
+                text: named(&alt, &src, self.s.lang),
                 style: self.s.dim,
                 link,
                 kind: Kind::Text,
@@ -1161,7 +1162,7 @@ mod tests {
     use crate::art::{AEGEAN, ColorMode};
 
     fn sty() -> Sty {
-        Sty::new(Ink::new(AEGEAN, ColorMode::TrueColor))
+        Sty::new(Ink::new(AEGEAN, ColorMode::TrueColor), Lang::En)
     }
 
     fn drawn(text: &str, w: usize) -> Vec<Line<'static>> {

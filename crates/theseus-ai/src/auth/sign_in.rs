@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use theseus_lang::Phrase;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -36,14 +37,14 @@ pub enum SignInEvent {
         answer: oneshot::Sender<String>,
     },
     /// Something to tell the user meanwhile.
-    Notice { message: String },
+    Notice { message: Phrase },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
-    pub message: String,
+    pub message: Phrase,
     /// The answers to pick from, as (answer, label), the usual one first. Empty: free text.
-    pub options: Vec<(String, String)>,
+    pub options: Vec<(String, Phrase)>,
     /// Do not echo what is typed.
     pub secret: bool,
 }
@@ -303,9 +304,9 @@ impl Session<'_> {
     }
 }
 
-fn asking(message: &str) -> Question {
+fn asking(message: Phrase) -> Question {
     Question {
-        message: message.to_owned(),
+        message,
         options: Vec::new(),
         secret: false,
     }
@@ -339,7 +340,7 @@ where
     loop {
         if Instant::now() + interval >= deadline {
             return Err(AiError::Auth {
-                message: "the code expired before the sign-in was finished".into(),
+                message: Phrase::of(|l| l.sign.expired),
             });
         }
         tokio::time::sleep(interval).await;
@@ -400,10 +401,7 @@ impl Flow {
             return Ok(());
         }
         Err(AiError::Auth {
-            message: format!(
-                "the stored {} sign-in is from {}, not {expected}: sign in again",
-                self.name, token.issuer
-            ),
+            message: Phrase::of(|l| l.sign.wrong_issuer(&self.name, &token.issuer, &expected)),
         })
     }
 
@@ -450,13 +448,13 @@ impl Flow {
         let by_device = match (&self.browser, self.device) {
             (Some(_), Some(_)) => {
                 let options = [
-                    ("browser", "Sign in with a browser on this machine"),
-                    ("device", "Enter a code on another device"),
+                    ("browser", Phrase::of(|l| l.sign.in_browser)),
+                    ("device", Phrase::of(|l| l.sign.on_device)),
                 ];
                 let answer = session
                     .need(Question {
-                        options: options.map(|(id, label)| (id.into(), label.into())).into(),
-                        ..asking(&format!("How do you want to sign in to {}?", self.name))
+                        options: options.map(|(id, label)| (id.into(), label)).into(),
+                        ..asking(Phrase::of(|l| l.sign.how(&self.name)))
                     })
                     .await?;
                 match answer.as_str() {
@@ -501,7 +499,7 @@ impl Flow {
             .call(&at(issuer, path), headers, Body::Form(&fields))
             .await?;
         if !start.ok() {
-            return Err(start.failure(&format!("{} gave no code", self.name)));
+            return Err(start.failure(&Phrase::of(|l| l.sign.no_code(&self.name))));
         }
         let page = start
             .text("verification_uri_complete")
@@ -530,7 +528,7 @@ impl Flow {
                 "authorization_pending" => Poll::Pending,
                 "slow_down" => Poll::SlowDown(number(&reply.body["interval"])),
                 _ => {
-                    let what = format!("{} did not sign you in", self.name);
+                    let what = Phrase::of(|l| l.sign.refused(&self.name));
                     return Err(reply.failure(&what));
                 }
             })
@@ -548,7 +546,7 @@ impl Flow {
         let body = Body::Json(json!({"client_id": self.client_id}));
         let start = session.web.call(&at(issuer, path), &[], body).await?;
         if !start.ok() {
-            return Err(start.failure("OpenAI gave no code (try the browser)"));
+            return Err(start.failure(&Phrase::of(|l| l.sign.openai_no_code)));
         }
         let (id, code) = (start.need("device_auth_id")?, start.need("user_code")?);
         session.show(SignInEvent::Code {
@@ -570,7 +568,7 @@ impl Flow {
                     (200..=299, _) => Poll::Done(reply),
                     (403 | 404, _) | (_, "deviceauth_authorization_pending") => Poll::Pending,
                     (_, "slow_down") => Poll::SlowDown(None),
-                    _ => return Err(reply.failure("OpenAI did not sign you in")),
+                    _ => return Err(reply.failure(&Phrase::of(|l| l.sign.refused(&"OpenAI")))),
                 })
             },
         )
@@ -608,7 +606,7 @@ impl Flow {
                     .call(&at(issuer, "/v1/oauth"), &[], Body::None)
                     .await?;
                 if !reply.ok() {
-                    return Err(reply.failure(&format!("{} has no sign-in to offer", self.name)));
+                    return Err(reply.failure(&Phrase::of(|l| l.sign.none_offered(&self.name))));
                 }
                 reply.need("authorizationEndpoint")?.to_owned()
             }
@@ -633,7 +631,7 @@ impl Flow {
         session.show(SignInEvent::Open { url })?;
         if self.kind == Kind::Google {
             session.show(SignInEvent::Notice {
-                message: "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses. https://ai.google.dev/gemini-api/terms#unpaid-services".into(),
+                message: Phrase::of(|l| l.sign.google_terms),
             })?;
         }
 
@@ -644,9 +642,7 @@ impl Flow {
             }
         };
         let from_user = async {
-            let question = asking(
-                "Finish in the browser. If it runs on another machine, paste the address it ends on here:",
-            );
+            let question = asking(Phrase::of(|l| l.sign.finish));
             match session.ask(question).await? {
                 Some(text) => pasted(&text, state.as_deref(), browser.bare_code),
                 None if loopback.is_some() => std::future::pending().await,
@@ -658,7 +654,7 @@ impl Flow {
             typed = from_user => (typed?, None),
             _ = tokio::time::sleep(BROWSER_LIMIT) => {
                 return Err(AiError::Auth {
-                    message: "the browser did not come back in time".into(),
+                    message: Phrase::of(|l| l.sign.too_late),
                 });
             }
         };
@@ -711,12 +707,12 @@ impl Flow {
         let way = session
             .need(Question {
                 options: [
-                    ("browser", "Sign in with a browser on this machine"),
-                    ("copy_code", "Copy a code from the browser"),
+                    ("browser", Phrase::of(|l| l.sign.in_browser)),
+                    ("copy_code", Phrase::of(|l| l.sign.copy_code)),
                 ]
-                .map(|(id, label)| (id.to_owned(), label.to_owned()))
+                .map(|(id, label)| (id.to_owned(), label))
                 .into(),
-                ..asking(&format!("How do you want to sign in to {}?", self.name))
+                ..asking(Phrase::of(|l| l.sign.how(&self.name)))
             })
             .await?;
         match way.as_str() {
@@ -740,9 +736,9 @@ impl Flow {
         )?;
         session.show(SignInEvent::Open { url })?;
         session.show(SignInEvent::Notice {
-            message: "Sign in, then paste the code the page shows.".into(),
+            message: Phrase::of(|l| l.sign.paste_after),
         })?;
-        let text = session.need(asking("Paste the code here:")).await?;
+        let text = session.need(asking(Phrase::of(|l| l.sign.paste))).await?;
         let code = pasted(&text, Some(&verifier), true)?;
         let reply = self
             .anthropic_exchange(session.web, issuer, &code, &verifier, ANTHROPIC_CODE_PAGE)
@@ -834,7 +830,7 @@ impl Flow {
         reply: &Reply,
     ) -> Result<Stored, AiError> {
         if !reply.ok() {
-            return Err(reply.failure(&format!("{} did not sign you in", self.name)));
+            return Err(reply.failure(&Phrase::of(|l| l.sign.refused(&self.name))));
         }
         let token = match self.kind {
             Kind::OpenRouter => {
@@ -856,7 +852,7 @@ impl Flow {
             Kind::Codex => {
                 if chatgpt_account(reply.need("access_token")?).is_none() {
                     return Err(AiError::Auth {
-                        message: "OpenAI's token names no ChatGPT account".into(),
+                        message: Phrase::of(|l| l.sign.no_account),
                     });
                 }
                 tokens(issuer, reply, None)?
@@ -910,8 +906,8 @@ impl Flow {
         }
     }
 
-    fn refused(&self) -> String {
-        format!("the {} sign-in could not be renewed", self.name)
+    fn refused(&self) -> Phrase {
+        Phrase::of(|l| l.sign.not_renewed(&self.name))
     }
 
     fn headers(&self) -> &'static [(&'static str, &'static str)] {
@@ -942,9 +938,7 @@ fn tokens(issuer: &str, reply: &Reply, stale: Option<&Token>) -> Result<Token, A
 
 async fn github_host(session: &Session<'_>) -> Result<String, AiError> {
     let answer = session
-        .need(asking(
-            "Your GitHub Enterprise address, or nothing for github.com:",
-        ))
+        .need(asking(Phrase::of(|l| l.sign.enterprise)))
         .await?;
     let answer = match answer.trim() {
         "" => "github.com",
@@ -952,7 +946,7 @@ async fn github_host(session: &Session<'_>) -> Result<String, AiError> {
     };
     let host = trusted(&format!("https://{answer}"))
         .and_then(|url| Some(format!("https://{}", url.host_str()?)));
-    host.ok_or_else(|| AiError::config("sign-in: that is not the address of a GitHub server"))
+    host.ok_or_else(|| AiError::config(Phrase::of(|l| l.sign.not_github)))
 }
 
 /// A host on its own, as a token may name one.
@@ -970,7 +964,7 @@ async fn copilot_token(web: &Web, issuer: &str, github: Secret) -> Result<Token,
     let url = format!("https://api.{host}/copilot_internal/v2/token");
     let reply = web.call(&url, &headers, Body::None).await?;
     if !reply.ok() {
-        return Err(reply.failure("GitHub gave no Copilot token"));
+        return Err(reply.failure(&Phrase::of(|l| l.sign.no_copilot)));
     }
     let access = reply.need("token")?;
     let expires = number(&reply.body["expires_at"])
@@ -1008,7 +1002,7 @@ async fn enable_copilot_models(session: &Session<'_>, token: &Token) -> Result<(
         Ok(reply) if reply.ok() => reply.body,
         _ => {
             return session.show(SignInEvent::Notice {
-                message: "Copilot did not list its models, so none was switched on. Some may have to be switched on at github.com.".into(),
+                message: Phrase::of(|l| l.sign.copilot_unlisted),
             });
         }
     };
@@ -1047,10 +1041,7 @@ async fn enable_copilot_models(session: &Session<'_>, token: &Token) -> Result<(
         return Ok(());
     }
     session.show(SignInEvent::Notice {
-        message: format!(
-            "Copilot did not switch on {}. Accept their terms at github.com to use them.",
-            left.join(", ")
-        ),
+        message: Phrase::of(|l| l.sign.copilot_left(&left.join(", "))),
     })
 }
 
@@ -1064,13 +1055,15 @@ async fn meta_key(web: &Web, issuer: &str, identity: Secret) -> Result<Token, Ai
     let url = "https://api.meta.ai/muse-code/key";
     let reply = web.call(url, &headers, Body::Json(json!({}))).await?;
     if !reply.ok() {
-        return Err(reply.failure("Meta gave no key"));
+        return Err(reply.failure(&Phrase::of(|l| l.sign.no_meta)));
     }
     let Some(key) = reply.text("api_key") else {
         let setup = reply.text("action_url").and_then(trusted);
-        let setup = setup.map_or(String::new(), |url| format!(": finish the setup at {url}"));
         return Err(AiError::Auth {
-            message: format!("Meta gave no key{setup}"),
+            message: match setup {
+                Some(url) => Phrase::of(|l| l.sign.no_meta_yet(&url)),
+                None => Phrase::of(|l| l.sign.no_meta),
+            },
         });
     };
     Ok(Token {
@@ -1087,24 +1080,32 @@ async fn meta_key(web: &Web, issuer: &str, identity: Secret) -> Result<Token, Ai
 async fn own_client(session: &Session<'_>) -> Result<Client, AiError> {
     let mut parts = Vec::new();
     for (name, what, secret) in [
-        ("GOOGLE_AI_ULTRA_CLIENT_ID", "client id", false),
-        ("GOOGLE_AI_ULTRA_CLIENT_SECRET", "client secret", true),
+        (
+            "GOOGLE_AI_ULTRA_CLIENT_ID",
+            Phrase::of(|l| l.sign.client_id),
+            false,
+        ),
+        (
+            "GOOGLE_AI_ULTRA_CLIENT_SECRET",
+            Phrase::of(|l| l.sign.client_secret),
+            true,
+        ),
     ] {
         let value = match (session.var)(name) {
             Some(value) => value,
             None => {
                 let question = Question {
                     secret,
-                    ..asking(&format!(
-                        "The {what} of your own Google desktop app, approved for the AI Ultra plan ({name}):"
-                    ))
+                    ..asking(Phrase::with(|lang| {
+                        lang.sign.google_client(&what.is(lang), &name)
+                    }))
                 };
                 session.need(question).await?.trim().to_owned()
             }
         };
         if value.is_empty() {
             return Err(AiError::Auth {
-                message: format!("Google AI Ultra needs a {what} of your own ({name})"),
+                message: Phrase::with(|lang| lang.sign.google_needs(&what.is(lang), &name)),
             });
         }
         parts.push(value);
@@ -1142,16 +1143,12 @@ async fn google_trade(
         .call(GOOGLE_TOKEN, &[("dpop", &proof)], Body::Form(&fields))
         .await?;
     if !reply.ok() {
-        return Err(reply.failure("Google did not sign you in"));
+        return Err(reply.failure(&Phrase::of(|l| l.sign.refused(&"Google"))));
     }
-    let refuse = |message: &str| AiError::Auth {
-        message: message.into(),
-    };
+    let refuse = |message: Phrase| AiError::Auth { message };
     let mut scopes = reply.text("scope").unwrap_or_default().split(' ');
     if !scopes.any(|scope| scope == GOOGLE_QUOTA_SCOPE) {
-        return Err(refuse(
-            "Google did not grant access to the Google AI Ultra plan",
-        ));
+        return Err(refuse(Phrase::of(|l| l.sign.google_no_ultra)));
     }
     let id = claims(reply.need("id_token")?).unwrap_or(Value::Null);
     let issuer_ok = matches!(
@@ -1160,7 +1157,7 @@ async fn google_trade(
     );
     let current = id["exp"].as_u64().is_some_and(|exp| exp + 60 > now());
     if !issuer_ok || id["aud"] != json!(client.id) || id["nonce"] != json!(nonce) || !current {
-        return Err(refuse("Google's ID token is not for this sign-in"));
+        return Err(refuse(Phrase::of(|l| l.sign.google_other)));
     }
     let mut token = tokens("https://oauth2.googleapis.com", &reply, None)?;
     token.extra = BTreeMap::from([
@@ -1171,10 +1168,10 @@ async fn google_trade(
     Ok(Stored::OAuth(token))
 }
 
-async fn google_refresh(web: &Web, stale: &Token, refused: &str) -> Result<Token, AiError> {
+async fn google_refresh(web: &Web, stale: &Token, refused: &Phrase) -> Result<Token, AiError> {
     let extra = |name: &str| {
         stale.extra.get(name).ok_or_else(|| AiError::Auth {
-            message: format!("{refused}: the stored one is incomplete"),
+            message: Phrase::with(|lang| lang.sign.incomplete(&refused.is(lang))),
         })
     };
     let key = ProofKey::load(extra("proof_key")?)?;

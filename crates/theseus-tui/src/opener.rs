@@ -10,21 +10,13 @@
 use std::time::Instant;
 
 use theseus_genesis::{Asks, asks};
+use theseus_lang::Phrase;
 
 use crate::app::{Speaker, Tui, View};
 use crate::attach::WithPictures;
 use crate::connect::Typed;
-use crate::genesis::{CONNECT, plain};
+use crate::genesis::{GoalPick, plain};
 use crate::talk::What;
-
-pub(crate) const YES: &str = "Yes, start with this";
-pub(crate) const EARLIER: &str = "No, what I said before it";
-const TALK: &str = "No, just talking";
-
-/// What Theseus is for, said to whoever was not stating a goal while no model can answer them.
-const ABOUT: &str = "Then nothing is saved. I take one goal, ask a few short questions, and start \
-    the work once you agree. So tell me one thing you want done, in your own words. /help says \
-    what else you can do.";
 
 /// The words that may be the first goal.
 #[derive(Debug, Clone, Default)]
@@ -82,7 +74,7 @@ impl Tui {
         }
         let earlier = self.opener.take();
         if let Some(first) = earlier.as_ref().and_then(|o| o.before.clone()) {
-            self.aside(Speaker::You, first);
+            self.aside(Speaker::You, first.into());
         }
         let before = earlier.map(|o| o.words);
         if self.at_home() && self.motion {
@@ -123,33 +115,33 @@ impl Tui {
         });
     }
 
-    pub(crate) fn opener_choices(&self) -> Vec<&'static str> {
+    pub(crate) fn opener_choices(&self) -> Vec<GoalPick> {
         let Some(o) = &self.opener else {
             return Vec::new();
         };
         if o.offered {
             // a card of the talk takes its place
             return match self.choices().is_empty() {
-                true if o.before.is_some() => vec![EARLIER, YES],
-                true => vec![YES],
+                true if o.before.is_some() => vec![GoalPick::Earlier, GoalPick::Yes],
+                true => vec![GoalPick::Yes],
                 false => Vec::new(),
             };
         }
-        let mut out = vec![YES];
-        out.extend(o.before.is_some().then_some(EARLIER));
-        out.push(TALK);
+        let mut out = vec![GoalPick::Yes];
+        out.extend(o.before.is_some().then_some(GoalPick::Earlier));
+        out.push(GoalPick::JustTalk);
         let connects = self.blocked().is_some() && self.unread().is_none();
-        out.extend(connects.then_some(CONNECT));
+        out.extend(connects.then_some(GoalPick::Connect));
         out
     }
 
-    pub(crate) fn choose_opener(&mut self, choice: &str) {
+    pub(crate) fn choose_opener(&mut self, choice: GoalPick) {
         let Some(o) = &self.opener else {
             return;
         };
         let words = match choice {
-            CONNECT => return self.connect_one(),
-            TALK if self.blocked().is_none() => {
+            GoalPick::Connect => return self.connect_one(),
+            GoalPick::JustTalk if self.blocked().is_none() => {
                 let words = o.before.iter().chain([&o.words]);
                 let words = words.map(String::as_str).collect::<Vec<_>>().join("\n");
                 if self.talk_of(&words) {
@@ -157,11 +149,12 @@ impl Tui {
                 }
                 return;
             }
-            TALK => {
+            GoalPick::JustTalk => {
                 self.leave_opener("");
-                return self.hear(Ok(ABOUT.into()));
+                // what I am for, said while no model can answer them
+                return self.hear(Ok(Phrase::of(|l| l.first.about)));
             }
-            EARLIER => o.before.clone().unwrap_or_default(),
+            GoalPick::Earlier => o.before.clone().unwrap_or_default(),
             _ => o.words.clone(),
         };
         let reply = self.submits(&format!("/genesis {words}"));
@@ -201,7 +194,7 @@ impl Tui {
         }
         for words in o.before.into_iter().chain([o.words]) {
             if plain(&words) != plain(goal) {
-                self.aside(Speaker::You, words);
+                self.aside(Speaker::You, words.into());
             }
         }
     }

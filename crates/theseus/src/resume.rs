@@ -4,15 +4,17 @@
 
 use theseus_crew::{Setup, interrupted, talk};
 use theseus_host::ledger::{ExecutionId, Ledger, Origin, TaskId, held, kept};
+use theseus_lang::Phrase;
 
 use crate::proposals::is_own;
+use crate::words::Wrong;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Left {
     /// Tasks to go on with.
     pub tasks: Vec<TaskId>,
     /// Tasks no model can go on with now, and why.
-    pub stuck: Vec<(TaskId, String)>,
+    pub stuck: Vec<(TaskId, Phrase)>,
     /// Tasks that wait for the sovereign's answer and for nothing else.
     pub waiting: Vec<TaskId>,
     /// Scripts that belong to no run.
@@ -22,34 +24,33 @@ pub struct Left {
 }
 
 impl Left {
-    pub fn read(setup: &Setup, ledger: &Ledger) -> Result<Left, String> {
-        let e = |e: theseus_host::ledger::Error| e.to_string();
+    pub fn read(setup: &Setup, ledger: &Ledger) -> Result<Left, Wrong> {
         let db = &setup.db;
         let mut left = Left::default();
-        for work in interrupted(setup, ledger).map_err(|e| e.0)? {
+        for work in interrupted(setup, ledger)? {
             match work.cannot {
                 _ if work.asks => left.waiting.push(work.task),
                 Some(why) => left.stuck.push((work.task, why)),
                 None => left.tasks.push(work.task),
             }
         }
-        for id in ledger.resumable().map_err(e)? {
-            let script = ledger.execution(id).map_err(e)?;
+        for id in ledger.resumable()? {
+            let script = ledger.execution(id)?;
             if is_own(&script) {
                 continue;
             }
             // what is dreamt is its keeper's to end
             let dreamt = script.origin == Origin::Dream && kept(db);
             // the crew that goes on with the Task its dispatcher sent out runs that one to its end
-            let gate = ledger.dispatch_by_gate(id).map_err(e)?;
+            let gate = ledger.dispatch_by_gate(id)?;
             if gate.is_some_and(|d| left.tasks.contains(&d.task)) {
                 continue;
             }
-            if ledger.run_of(id).map_err(e)?.is_none() && !dreamt && held(db, &id).is_none() {
+            if ledger.run_of(id)?.is_none() && !dreamt && held(db, &id).is_none() {
                 left.scripts.push(id);
             }
         }
-        left.talks = talk::unfinished(ledger).map_err(|e| e.0)?;
+        left.talks = talk::unfinished(ledger)?;
         Ok(left)
     }
 }

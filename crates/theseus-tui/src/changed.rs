@@ -11,6 +11,8 @@ use theseus_ledger::{
     Changes, FileChange, LeftOut, Look, Rewrite, TaskId, changes_of, content_hash, files, revealed,
 };
 
+use theseus_lang::{Lang, Phrase};
+
 use crate::Reply;
 use crate::app::Tui;
 use crate::reader::has_table;
@@ -28,9 +30,9 @@ const NAMES: usize = 3;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Brief {
     /// A file, and how much of it changed.
-    pub files: Vec<(String, String)>,
+    pub files: Vec<(String, Phrase)>,
     /// Sentences: the files not named above, and what nobody saw.
-    pub more: Vec<String>,
+    pub more: Vec<Phrase>,
 }
 
 /// The briefs of the work that ended in the talk.
@@ -86,19 +88,12 @@ pub(crate) fn mark(conn: &Connection, task: TaskId) -> rusqlite::Result<i64> {
     )
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    match n {
-        1 => format!("1 {one}"),
-        n => format!("{n} {many}"),
-    }
-}
-
-fn why_left_out(why: LeftOut) -> &'static str {
+fn why_left_out(why: LeftOut, lang: Lang) -> &'static str {
     match why {
-        LeftOut::Secret => "not shown, it may hold secrets",
-        LeftOut::Binary => "not text",
-        LeftOut::Big => "too long to show",
-        LeftOut::Unread => "what it held before could not be read",
+        LeftOut::Secret => lang.changes.secret,
+        LeftOut::Binary => lang.changes.not_text,
+        LeftOut::Big => lang.changes.too_long,
+        LeftOut::Unread => lang.changes.unread,
     }
 }
 
@@ -111,59 +106,63 @@ fn lines(r: &Rewrite) -> (Vec<DiffLine<'_>>, bool) {
 }
 
 /// How much of a file changed, in a few words.
-fn note(f: &FileChange) -> String {
-    let mut out = Vec::new();
-    if f.new {
-        out.push("new".to_owned());
-    }
-    if let Some(why) = f.left_out {
-        out.push(why_left_out(why).to_owned());
-        return out.join(" · ");
-    }
+fn note(f: &FileChange) -> Phrase {
     let (mut come, mut go) = (0, 0);
     let mut hidden = false;
-    for r in &f.rewrites {
+    for r in f.rewrites.iter().filter(|_| f.left_out.is_none()) {
         let (lines, only) = lines(r);
         let (c, g) = tally(&lines);
         (come, go) = (come + c, go + g);
         hidden |= only;
     }
+    Phrase::with(|lang| noted(f, (come, go), hidden, lang))
+}
+
+fn noted(f: &FileChange, (come, go): (usize, usize), hidden: bool, lang: Lang) -> String {
+    let mut out = Vec::new();
+    if f.new {
+        out.push(lang.changes.new.to_owned());
+    }
+    if let Some(why) = f.left_out {
+        out.push(why_left_out(why, lang).to_owned());
+        return out.join(" · ");
+    }
     if come + go > 0 {
         out.insert(0, format!("+{come} -{go}"));
     } else if hidden && !f.new {
-        out.push("only how its lines end".to_owned());
+        out.push(lang.changes.line_ends.to_owned());
     } else if f.new {
-        out.push("empty".to_owned());
+        out.push(lang.changes.empty.to_owned());
     }
     if f.rewrites.iter().any(|r| r.unsure) {
-        out.push("cut off while writing, so it may not be there".to_owned());
+        out.push(lang.changes.cut_off.to_owned());
     }
     out.join(" · ")
 }
 
 /// A file, and how much of it changed.
-pub(crate) fn named(f: &FileChange) -> (String, String) {
+pub(crate) fn named(f: &FileChange) -> (String, Phrase) {
     (f.path.clone(), note(f))
 }
 
 /// Every name there is, a deleted file marked.
-fn marked(look: &Look) -> impl Iterator<Item = String> {
-    look.named().map(|(name, gone)| match gone {
-        true => format!("{} (deleted)", revealed(name)),
+fn marked(look: &Look, lang: Lang) -> impl Iterator<Item = String> {
+    look.named().map(move |(name, gone)| match gone {
+        true => lang.changes.deleted(&revealed(name)),
         false => revealed(name),
     })
 }
 
-fn names(look: &Look) -> String {
-    let some: Vec<String> = marked(look).take(NAMES).collect();
+fn names(look: &Look, lang: Lang) -> String {
+    let some: Vec<String> = marked(look, lang).take(NAMES).collect();
     match look.count() - some.len() {
         0 => some.join(", "),
-        n => format!("{} and {n} more", some.join(", ")),
+        n => lang.changes.names_more(&some.join(", "), n),
     }
 }
 
 fn in_brief(c: &Changes) -> Brief {
-    let mut files: Vec<(String, String)> = c
+    let mut files: Vec<(String, Phrase)> = c
         .files
         .iter()
         .map(|f| (revealed(&f.path), note(f)))
@@ -172,15 +171,13 @@ fn in_brief(c: &Changes) -> Brief {
     // a last one alone is named as well
     if files.len() > FILES + 1 {
         let rest = files.split_off(FILES).len();
-        more.push(format!("and {}", plural(rest, "more file", "more files")));
+        more.push(Phrase::of(|l| l.changes.more_files(rest)));
     }
     let n = c.meanwhile.count();
     if n > 0 {
-        more.push(format!(
-            "{} changed while its commands ran, by them or by something else: {}",
-            plural(n, "file", "files"),
-            names(&c.meanwhile)
-        ));
+        more.push(Phrase::with(|lang| {
+            lang.changes.meanwhile(n, &names(&c.meanwhile, lang))
+        }));
     }
     Brief { files, more }
 }
@@ -188,12 +185,12 @@ fn in_brief(c: &Changes) -> Brief {
 /// A row of the page: a line of a file with its sign, or something said about it.
 pub(crate) enum Part {
     Line(char, String),
-    Said(String),
+    Said(Phrase),
 }
 
 pub(crate) struct SeenFile {
     pub path: String,
-    pub note: String,
+    pub note: Phrase,
     pub parts: Vec<Part>,
 }
 
@@ -202,18 +199,21 @@ pub(crate) struct SeenFile {
 pub(crate) struct Seen {
     pub files: Vec<SeenFile>,
     /// What nobody saw: a head, what is to be said of it, and names.
-    pub unseen: Vec<(String, String, Vec<String>)>,
+    pub unseen: Vec<(Phrase, Phrase, Vec<Phrase>)>,
 }
 
 /// How the file stands in the folder now, when it is not as the work left it.
-fn since(f: &FileChange, folder: Option<&PathBuf>) -> Option<&'static str> {
+fn since(f: &FileChange, folder: Option<&PathBuf>) -> Option<Phrase> {
     let (last, folder) = (f.last.as_ref()?, folder?);
     let path = folder.join(&f.path);
     match std::fs::metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some("It is not there any more."),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Some(Phrase::of(|l| l.changes.not_there))
+        }
         Ok(m) if m.is_file() && m.len() < 16 << 20 => {
             let now = files::read(&path).ok()?;
-            (content_hash(&now) != *last).then_some("It was changed again since.")
+            let again = content_hash(&now) != *last;
+            again.then(|| Phrase::of(|l| l.changes.changed_since))
         }
         _ => None,
     }
@@ -225,8 +225,7 @@ fn page(c: &Changes, folder: Option<&PathBuf>) -> Seen {
         let mut parts = Vec::new();
         for (i, r) in f.rewrites.iter().enumerate() {
             if i > 0 {
-                let line = "Something else changed it here. Then the work went on:";
-                parts.push(Part::Said(line.into()));
+                parts.push(Part::Said(Phrase::of(|l| l.changes.else_changed)));
             }
             let (lines, _) = lines(r);
             for line in lines.iter().take(LINES) {
@@ -234,18 +233,15 @@ fn page(c: &Changes, folder: Option<&PathBuf>) -> Seen {
                     DiffLine::Same(l) => Part::Line(' ', revealed(l)),
                     DiffLine::New(l) => Part::Line('+', revealed(l)),
                     DiffLine::Gone(l) => Part::Line('-', revealed(l)),
-                    DiffLine::Skip(n) => {
-                        let n = plural(*n, "line as it was", "lines as they were");
-                        Part::Said(format!("⋯ {n}"))
-                    }
+                    DiffLine::Skip(n) => Part::Said(Phrase::of(|l| l.changes.as_it_was(*n))),
                 });
             }
             if lines.len() > LINES {
-                let rest = plural(lines.len() - LINES, "more line", "more lines");
-                parts.push(Part::Said(format!("⋯ {rest}, not shown here")));
+                let rest = lines.len() - LINES;
+                parts.push(Part::Said(Phrase::of(|l| l.changes.lines_left(rest))));
             }
         }
-        parts.extend(since(f, folder).map(|text| Part::Said(text.into())));
+        parts.extend(since(f, folder).map(Part::Said));
         out.files.push(SeenFile {
             path: revealed(&f.path),
             note: note(f),
@@ -254,35 +250,29 @@ fn page(c: &Changes, folder: Option<&PathBuf>) -> Seen {
     }
     let look = &c.meanwhile;
     if !look.is_empty() {
-        let mut text = "Its commands may have done it, or other work, or you: nobody saw who, so \
-                        no lines are shown. Files that git is told to leave out are not looked at."
-            .to_owned();
-        if look.more > 0 {
-            let more = plural(look.more, "more file is", "more files are");
-            text = format!("{more} not named. {text}");
-        }
-        let head = "Changed while its commands ran".to_owned();
-        out.unseen.push((head, text, marked(look).collect()));
+        let text = Phrase::of(|l| match look.more {
+            0 => l.changes.nobody_saw.to_owned(),
+            n => l.changes.unnamed(n, &l.changes.nobody_saw),
+        });
+        // a name reads the same in every language, and what is said of it does not
+        let each = Lang::ALL.map(|lang| marked(look, lang).collect::<Vec<_>>());
+        let names = 0..each[0].len();
+        let names = names.map(|i| Phrase::with(|l| each[l as usize][i].clone()));
+        let head = Phrase::of(|l| l.changes.head_meanwhile);
+        out.unseen.push((head, text, names.collect()));
     }
-    let mut gaps = Vec::new();
-    if look.cut {
-        gaps.push("The folder is large and was not looked over whole after a command.".to_owned());
-    }
-    if c.unlooked > 0 {
-        let n = plural(c.unlooked, "command", "commands");
-        gaps.push(format!("Nobody looked at what {n} changed."));
-    }
-    if c.unmissed > 0 {
-        let n = plural(c.unmissed, "command", "commands");
-        gaps.push(format!("Whether {n} deleted files is not on record."));
-    }
-    if c.unkept > 0 {
-        let n = plural(c.unkept, "write to a file is", "writes to files are");
-        gaps.push(format!("{n} on record without the lines."));
-    }
+    let gaps = Phrase::with(|lang| {
+        let gaps = [
+            look.cut.then(|| lang.changes.not_whole.to_owned()),
+            (c.unlooked > 0).then(|| lang.changes.unlooked(c.unlooked)),
+            (c.unmissed > 0).then(|| lang.changes.unmissed(c.unmissed)),
+            (c.unkept > 0).then(|| lang.changes.unkept(c.unkept)),
+        ];
+        gaps.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    });
     if !gaps.is_empty() {
-        let head = "What cannot be told".to_owned();
-        out.unseen.push((head, gaps.join(" "), Vec::new()));
+        let head = Phrase::of(|l| l.changes.head_untold);
+        out.unseen.push((head, gaps, Vec::new()));
     }
     out
 }
@@ -300,10 +290,6 @@ fn folder(conn: &Connection, task: TaskId) -> Option<PathBuf> {
     dir.flatten().map(PathBuf::from).filter(|d| d.is_dir())
 }
 
-/// What is said where there is no such page.
-pub(crate) const NOTHING: &str = "No change to a file is on record for it. Files that git is told to \
-                                  leave out are not looked at.";
-
 impl Tui {
     /// `/changes task/N`; alone, of the work that ended last in the talk.
     pub(crate) fn open_changes(&mut self, arg: &str) -> Reply {
@@ -319,32 +305,32 @@ impl Tui {
                     What::Ended { task, .. } => Some(task),
                     _ => None,
                 });
-            last.ok_or("no work has ended in this talk yet; name one, such as /changes task/4")?
+            last.ok_or_else(|| Phrase::of(|l| l.changes.none_ended))?
         } else {
             let id = arg.strip_prefix("task/").and_then(|n| n.parse().ok());
-            let task = TaskId(id.ok_or_else(|| format!("{arg} is not work, such as task/4"))?);
+            let task = TaskId(id.ok_or_else(|| Phrase::of(|l| l.changes.not_work(&arg)))?);
             if self.snap.task(task).is_none() || self.snap.talks.contains(&task) {
-                return Err(format!("there is no work called {task}"));
+                return Err(Phrase::of(|l| l.changes.no_such_work(&task)));
             }
             task
         };
         let Some(page) = self.changes_page(task)? else {
-            return Ok(NOTHING.into());
+            return Ok(Phrase::of(|l| l.changes.nothing));
         };
         self.close_pages();
         self.show_task(task)?;
         self.open_page(page);
-        Ok(String::new())
+        Ok(Phrase::default())
     }
 
     /// The page of what `task` changed. `None`: nothing is on record.
-    pub(crate) fn changes_page(&mut self, task: TaskId) -> Result<Option<Page>, String> {
+    pub(crate) fn changes_page(&mut self, task: TaskId) -> Result<Option<Page>, Phrase> {
         let seen = self.read_now(move |conn| {
-            let conn = conn.ok_or("nothing is on record yet")?;
-            let changes = changes_of(conn, task).map_err(|e| e.to_string())?;
-            Ok::<_, String>(page(&changes, folder(conn, task).as_ref()))
+            let conn = conn.ok_or_else(|| Phrase::of(|l| l.changes.nothing_on_record))?;
+            let changes = changes_of(conn, task).map_err(|e| Phrase::from(e.to_string()))?;
+            Ok::<_, Phrase>(page(&changes, folder(conn, task).as_ref()))
         });
-        let seen = seen.ok_or("it could not be read")??;
+        let seen = seen.ok_or_else(|| Phrase::of(|l| l.changes.unreadable))??;
         let empty = seen.files.is_empty() && seen.unseen.is_empty();
         Ok((!empty).then_some(Page::Changes { task, seen }))
     }

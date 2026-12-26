@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     ExecutionId, OfferId, Origin, Proposal, ProposalId, Status, TaskId, TaskStatus, answering,
     held, kept,
@@ -20,15 +21,13 @@ use crate::talk::What;
 /// Work changes hands between a click and the crew that takes it up: only what nobody has for
 /// this long has been left.
 const BETWEEN: Duration = Duration::from_secs(1);
-/// What goes on beside all work, by name.
-pub(crate) const SCRIPT: &str = "A script of its own";
-const DREAM: &str = "Looking back over finished work";
 /// The button that has work which ended done once more.
-pub(crate) fn again_word(stopped: bool, cut_short: bool) -> &'static str {
+pub(crate) fn again_word(stopped: bool, cut_short: bool, lang: Lang) -> &'static str {
+    let t = &lang.act;
     match (stopped, cut_short) {
-        (true, _) => "Start it again",
-        (false, true) => "Continue",
-        (false, false) => "Try again",
+        (true, _) => t.start_again,
+        (false, true) => t.continue_it,
+        (false, false) => t.try_again,
     }
 }
 
@@ -50,7 +49,7 @@ pub(crate) struct Sea {
     /// Somebody keeps the ship, and with it whatever is dreamt.
     dreaming: bool,
     /// Why work has no crew, where the engine knows.
-    refused: BTreeMap<TaskId, String>,
+    refused: BTreeMap<TaskId, Phrase>,
     /// Work that goes on as soon as there is a place for it.
     queued: BTreeSet<TaskId>,
 }
@@ -234,14 +233,14 @@ impl Tui {
     /// Why nobody works on `task`, which is [`Standing::Left`].
     pub(crate) fn why_left(&self, task: TaskId) -> String {
         match self.sea.refused.get(&task) {
-            Some(why) => format!("nothing runs now: {why}"),
-            None => "nobody works on it now".into(),
+            Some(why) => self.lang.waits.nothing_runs(&why.is(self.lang)),
+            None => self.lang.waits.nobody_works.into(),
         }
     }
 
     /// Why the engine has no crew for `task`, where it knows.
     pub(crate) fn engine_says(&self, task: TaskId) -> Option<&str> {
-        self.sea.refused.get(&task).map(String::as_str)
+        self.sea.refused.get(&task).map(|why| why.is(self.lang))
     }
 
     /// `task` goes on as soon as there is a place for it.
@@ -254,10 +253,16 @@ impl Tui {
     pub(crate) fn beside_work(&self) -> Vec<(&'static str, Option<i64>, Option<i64>)> {
         let running = || self.snap.execs.iter().filter(|e| working(e));
         let scripts = running().filter(|e| self.sea.scripts.contains(&e.id));
-        let scripts = scripts.map(|e| (SCRIPT, e.started, e.last_call.max(e.started)));
+        let scripts = scripts.map(|e| {
+            (
+                self.lang.work.own_script,
+                e.started,
+                e.last_call.max(e.started),
+            )
+        });
         let dream = running().find(|e| e.origin != Origin::Waking);
         let dream = dream.filter(|_| self.sea.dreaming);
-        let dream = dream.map(|e| (DREAM, e.started, e.last_call.max(e.started)));
+        let dream = dream.map(|e| (self.lang.panel.dream, e.started, e.last_call.max(e.started)));
         scripts.chain(dream).collect()
     }
 

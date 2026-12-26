@@ -14,8 +14,8 @@ const OTHERWISE: [(&str, &str); 14] = [
     ("theseus-tui/src/screen.rs", "/sys"),
     ("theseus-tui/src/meter.rs", "a log the developer asks for"),
     (
-        "theseus/src/connect/mod.rs",
-        "the user's models.toml, written anew",
+        "theseus/src/config.rs",
+        "the user's own settings, written anew",
     ),
     ("theseus/src/fonts/", "the user's fonts and terminals"),
     ("theseus-ai/src/auth/", "the user's keys"),

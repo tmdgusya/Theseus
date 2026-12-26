@@ -429,14 +429,14 @@ fn a_crew_is_told_that_it_can_read_the_talk_and_what_was_passed_on_from_it() {
         line: "/tell".into(),
         button: "Tell it".into(),
         says: "Tell the crew".into(),
-        note: String::new(),
+        note: Default::default(),
         look: false,
         keeps: None,
         tells: Some(tells),
     };
     let card = l.offer_acts(exec, 2, &[card]).unwrap();
     assert!(!told(work).contains("Two colours"), "a card tells nobody");
-    l.pass_on(card, 0, "Told.").unwrap().unwrap();
+    l.pass_on(card, 0, &"Told.".into()).unwrap().unwrap();
     let lines = "\
 Since the work began the person said to its crew, the oldest first:
 - \"Bigger letters\" (word/1)

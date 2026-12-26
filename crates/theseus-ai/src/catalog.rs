@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 use serde_json::Value;
+use theseus_lang::Phrase;
 use toml::de::{DeTable, DeValue};
 
 use crate::auth::{Auth, Secret};
@@ -77,7 +78,7 @@ impl Catalog {
         let key = self.aliases.get(name).map(String::as_str).unwrap_or(name);
         self.models
             .get(key)
-            .ok_or_else(|| AiError::config(format!("unknown model or alias `{name}`")))
+            .ok_or_else(|| AiError::config(Phrase::of(|l| l.sign.unknown_model(&name))))
     }
 
     pub fn models(&self) -> impl Iterator<Item = &Model> {

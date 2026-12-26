@@ -92,7 +92,7 @@ fn entry(l: &Ledger, e: ExecutionId, seq: u32, n: usize) -> Result<()> {
         seq,
         watch: if n / 40 % 2 == 0 { "day" } else { "night" }.into(),
         kind: "event".into(),
-        text: format!("Read issue {n} and set its label; two others say the same."),
+        text: format!("Read issue {n} and set its label; two others say the same.").into(),
         template: None,
         cites: vec![Ref::Exec(e)],
         signer: "scout (scripted)".into(),

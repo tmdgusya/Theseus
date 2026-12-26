@@ -168,7 +168,7 @@ fn a_pick_survives_the_process() {
             false => {
                 l.start_with_plans(TaskId(2)).unwrap();
                 first.ctx.tell(Voyage::Offer(TaskId(2)).sail(&first.ctx));
-                String::new()
+                String::new().into()
             }
         };
         quiet(&first);
@@ -237,7 +237,10 @@ fn a_killed_bridge_leaves_the_parts_nobody_picked() {
         until("the picked part is under way", || d.join("out/3").exists());
         bridge.kill().unwrap();
         bridge.wait().unwrap();
-        assert!(held(&d.join("ledger.db"), &TaskId(3)).is_none());
+        // what it had only just forked may have the lock until it runs a program of its own
+        until("its hold is let go", || {
+            held(&d.join("ledger.db"), &TaskId(3)).is_none()
+        });
 
         let next = helm(d, None, mode).take_up();
         std::fs::write(d.join("go"), "").unwrap();
@@ -309,7 +312,7 @@ fn stop_all_leaves_what_had_not_started_to_the_sovereign() {
             false => "“Count the answers” had not started: it waits until you start it.",
         };
         assert_eq!(
-            said,
+            said.en(),
             format!(
                 "Stopping “Ask ten readers” and “Ask ten more”. What was done so far stays. {next}"
             )
@@ -317,7 +320,7 @@ fn stop_all_leaves_what_had_not_started_to_the_sovereign() {
         quiet(&helm);
         assert_eq!([3, 4].map(|t| status(d, t)), [TaskStatus::Failed; 2]);
         assert_eq!(waiting(d), [5, 6], "on their card again");
-        assert_eq!(helm.moot("/stop all").unwrap(), "no work is under way");
+        assert_eq!(helm.moot("/stop all").unwrap().en(), "no work is under way");
 
         helm.set_mode(Mode::Ask, "Shift+Tab").unwrap();
         helm.set_mode(Mode::Pilot, "Shift+Tab").unwrap();
@@ -356,7 +359,7 @@ fn stop_all_stops_the_work_that_waits_for_an_answer() {
     assert_eq!(helm.moot("/stop all"), None);
     let said = helm.submit("/stop all").unwrap();
     assert_eq!(
-        said,
+        said.en(),
         "Stopping “Ask ten readers”. What was done so far stays."
     );
     assert_eq!(status(d, 3), TaskStatus::Failed);
@@ -429,8 +432,8 @@ fn what_waits_for_a_stopped_part_starts_again_from_it() {
     assert_eq!((part.task, part.again), (TaskId(4), vec![TaskId(3)]));
 
     let why = "“Count the answers” comes after “Ask ten readers”, which was stopped; /start task/3 task/4 starts that again first";
-    assert_eq!(helm.moot("/start task/4").unwrap(), why);
-    assert_eq!(helm.submit("/start task/4").unwrap_err(), why);
+    assert_eq!(helm.moot("/start task/4").unwrap().en(), why);
+    assert_eq!(helm.submit("/start task/4").unwrap_err().en(), why);
     quiet(&helm);
     never_sent(d, 4);
     assert_eq!(status(d, 2), TaskStatus::Active, "the work is not over");
@@ -464,7 +467,12 @@ fn what_waits_for_a_failed_part_starts_again_from_it() {
     helm.submit("/start task/3").unwrap();
     until("it failed", || status(d, 3) == TaskStatus::Failed);
     quiet(&helm);
-    assert!(helm.moot("/start task/4").unwrap().contains("ended failed"));
+    assert!(
+        helm.moot("/start task/4")
+            .unwrap()
+            .en()
+            .contains("ended failed")
+    );
     never_sent(d, 4);
     crews_report(d, "done");
     helm.submit("/start task/3 task/4").unwrap();
@@ -490,7 +498,7 @@ fn a_plan_tried_again_starts_its_parts_as_its_card_said() {
             false => helm.submit("/again task/2"),
         };
         let told = "It plans the work first. The parts it plans wait for you to start them.";
-        assert_eq!(reply.unwrap(), if said { "" } else { told });
+        assert_eq!(reply.unwrap().en(), if said { "" } else { told });
         quiet(&helm);
         if said {
             until("all of it is done", || status(d, 5) == TaskStatus::Done);
@@ -563,7 +571,7 @@ fn theseus_offers_the_parts_when_asked() {
     let card = l.act_offer(OfferId(1)).unwrap();
     assert_eq!(card.options[0].line, "/start task/3 task/4");
     assert_eq!(
-        card.options[0].says,
+        card.options[0].says.en(),
         "Start the parts of “Plan the survey”: “Ask ten readers”, “Send it” (for another goal: Trustworthy notes)"
     );
     assert_eq!(waiting(d), [3, 4], "an offer starts nothing");
@@ -585,7 +593,7 @@ fn starting_what_is_not_there_says_so_and_creates_no_ledger() {
     drop(empty);
     let mut helm = offered(d, Mode::Pilot);
     let none = helm.submit("/start task/9").unwrap_err();
-    assert!(none.contains("task/9"), "{none}");
+    assert!(none.en().contains("task/9"), "{none:?}");
 }
 
 /// Asked in the talk what a part waits for, an answer has what the screen says.

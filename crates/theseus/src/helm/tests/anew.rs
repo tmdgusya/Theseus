@@ -81,7 +81,8 @@ fn the_card_that_was_changed_neither_starts_nor_comes_back() {
 
         // by hand, from a command line, by a pick made on a screen that was drawn before
         let mut helm = helm(d, None, Mode::Pilot);
-        let no = |why: String| {
+        let no = |why: Phrase| {
+            let why = why.en();
             assert!(why.contains("was replaced by the newer card"), "{why}");
             assert!(why.contains(title) && why.contains("task/3"), "{why}");
         };
@@ -91,10 +92,10 @@ fn the_card_that_was_changed_neither_starts_nor_comes_back() {
         let setup = &helm.ctx.setup;
         no(talk::start_offer(setup, &d.join("world"), TaskId(2), None)
             .unwrap_err()
-            .0);
+            .why);
         assert_eq!(
-            helm.ctx.moot(&Said::parse("/start task/2")).as_deref(),
-            Some("a newer card took its place")
+            helm.ctx.moot(&Said::parse("/start task/2")).unwrap().en(),
+            "a newer card took its place"
         );
         assert!(ledger(d).runs_of(TaskId(2)).unwrap().is_empty());
         assert_eq!(ledger(d).tasks(TaskStatus::Done).unwrap().len(), 1);

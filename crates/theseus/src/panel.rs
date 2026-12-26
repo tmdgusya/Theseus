@@ -5,6 +5,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use theseus_lang::Phrase;
+
 use crate::config::Config;
 
 /// Shared by everything on the bridge that asks for it.
@@ -26,34 +28,25 @@ impl Panel {
     }
 
     /// The sovereign shows or hides it; says what is where now.
-    pub fn show(&self, shown: bool) -> String {
+    pub fn show(&self, shown: bool) -> Phrase {
         self.0.store(shown, Ordering::SeqCst);
         match shown {
-            true => {
-                "What is under way stands beside the talk where the window is 156 columns wide or \
-                 more. Where it is narrower, a line above the box tells it in short."
-            }
-            false => {
-                "The panel is hidden. While work is under way, a line above the box tells it in \
-                 short. /panel on brings the panel back."
-            }
+            true => Phrase::of(|l| l.panel.shown),
+            false => Phrase::of(|l| l.panel.hidden),
         }
-        .into()
     }
 
     /// `/panel`: how it stands, and what changes that.
-    pub fn describe(&self) -> String {
-        let (now, other) = match self.is_shown() {
-            true => ("shown", "/panel off hides it"),
-            false => ("hidden", "/panel on shows it"),
-        };
-        format!(
-            "The panel is {now}: what waits for you, what is being worked on and what ended last, \
-             beside the talk. It needs a window of 156 columns; elsewhere, and while it is hidden, \
-             a line above the box tells it in short.\n\n\
-             {other}, until you close Theseus. To open without it every time, put \
-             `panel = false` under `[bridge]` in ~/.config/theseus/config.toml."
-        )
+    pub fn describe(&self) -> Phrase {
+        let shown = self.is_shown();
+        Phrase::with(|lang| {
+            let t = &lang.panel;
+            let (now, other) = match shown {
+                true => (t.is_shown, t.hides),
+                false => (t.is_hidden, t.shows),
+            };
+            format!("{}\n\n{other} {}", t.what(&now), t.never)
+        })
     }
 }
 

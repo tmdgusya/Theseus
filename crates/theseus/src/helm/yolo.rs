@@ -12,9 +12,11 @@ use std::time::Duration;
 
 use theseus_crew::{NoSeat, Sender, talk};
 use theseus_host::ledger::{Mode, ModeChangeId};
+use theseus_lang::Phrase;
 
 use super::{Aboard, Context, Flight, Voyage, block_on, text};
 use crate::lock;
+use crate::words::Wrong;
 
 /// How long yolo stands before it acts on what was already there: a moment to take it back in, and
 /// nobody was sent out.
@@ -41,7 +43,7 @@ impl Context {
         if let Some(order) = self.orders.autonomy.order()
             && let Err(e) = self.act_under(order, crews)
         {
-            self.tell(Err(format!("yolo: {e}")));
+            self.tell(Err(e.with(|_, why| format!("yolo: {why}"))));
         }
     }
 
@@ -66,7 +68,7 @@ impl Context {
         });
     }
 
-    fn act_under(&self, order: ModeChangeId, crews: bool) -> Result<(), String> {
+    fn act_under(&self, order: ModeChangeId, crews: bool) -> Result<(), Wrong> {
         // It would start what no crew may take up yet.
         if self.shut() {
             self.keep_back(Voyage::Dispatch(Sender::Order(order)));
@@ -74,12 +76,9 @@ impl Context {
         }
         let ledger = self.ledger()?;
         if !ledger.in_force(order).map_err(text)? && self.orders.autonomy.order() == Some(order) {
-            let how = "/stop all in another window";
+            let how = Phrase::of(|l| l.mode.stopped_elsewhere);
             self.orders.autonomy.set(&self.setup.db, Mode::Pilot, how)?;
-            self.tell(Ok(
-                "Everything was stopped in another window, so this one is in pilot mode now."
-                    .into(),
-            ));
+            self.tell(Ok::<_, Phrase>(Phrase::of(|l| l.helm.stopped_elsewhere)));
             return Ok(());
         }
         for task in ledger.covered_offers(order).map_err(text)? {
@@ -101,7 +100,9 @@ impl Context {
                 // started, put off, or the order ended, since the look above
                 Err(_) if !ledger.covered_offers(order).map_err(text)?.contains(&task) => {}
                 Err(e) if self.orders.autonomy.untold(task) => {
-                    self.tell(Err(format!("yolo cannot start {task}: {e}")));
+                    self.tell(Err(
+                        Wrong::from(e).with(|lang, why| lang.helm.yolo_cannot(&task, &why))
+                    ));
                 }
                 Err(_) => {}
             }
@@ -111,7 +112,8 @@ impl Context {
             let out = matches!(*lock(&self.flight), Flight::Out(_));
             let said = self.go(Voyage::Dispatch(Sender::Order(order)));
             if !out {
-                self.tell(Ok(format!("yolo: {said}")));
+                let said = Phrase::with(|lang| format!("yolo: {}", said.is(lang)));
+                self.tell(Ok::<_, Wrong>(said));
             }
         }
         Ok(())

@@ -36,9 +36,16 @@ fn every_character_theseus_prints_has_a_font() {
             sources(&src, &mut files);
         }
     }
+    // these know letters and print none
+    let mute = [
+        "fonts/mod.rs",
+        "theseus-lang/src/ear.rs",
+        "theseus-lang/src/letters.rs",
+    ];
+    files.retain(|f| !mute.iter().any(|m| f.ends_with(m)));
     let mut seen = BTreeSet::new();
     let mut without = Vec::new();
-    for file in files.iter().filter(|f| !f.ends_with("fonts/mod.rs")) {
+    for file in &files {
         let source = std::fs::read_to_string(file).unwrap();
         for c in printed(&source) {
             if plain(&c.to_string()).is_empty() {
@@ -202,7 +209,7 @@ fn what_is_missing_arrives_once_and_a_second_run_changes_nothing() {
     let fonts = published(None);
     let said = install(&s.machine, "a test", &fonts).unwrap();
     assert_eq!(
-        said,
+        said.en(),
         "added D2Coding and Cascadia Mono. Quit your terminal and start it again to see them."
     );
     let after = s.home();
@@ -225,11 +232,14 @@ fn what_is_missing_arrives_once_and_a_second_run_changes_nothing() {
     assert!(record.contains(fonts[0].file.sha256), "{record}");
 
     let said = install(&s.machine, "a test", &fonts).unwrap();
-    assert_eq!(said, "every character Theseus shows has one here already.");
+    assert_eq!(
+        said.en(),
+        "every character Theseus shows has one here already."
+    );
     assert_eq!(s.home(), after);
     let told = report(&s.machine, &TYPED);
-    assert!(told.starts_with("Every character"), "{told}");
-    assert!(told.contains("by a test"), "{told}");
+    assert!(told.en().starts_with("Every character"), "{told:?}");
+    assert!(told.en().contains("by a test"), "{told:?}");
 }
 
 #[test]
@@ -257,7 +267,7 @@ fn a_file_that_is_not_the_pinned_one_is_thrown_away_and_nothing_is_written() {
     for spoiled in ["D2Coding-Regular.ttf", "CascadiaMono-OFL.txt"] {
         let s = scratch(&[]);
         let why = install(&s.machine, "a test", &published(Some(spoiled))).unwrap_err();
-        assert!(why.text.contains("not the font it should be"), "{why}");
+        assert!(why.text.en().contains("not the font it should be"), "{why}");
         assert!(why.again);
         assert_eq!(s.home(), BTreeMap::new());
     }
@@ -273,7 +283,7 @@ fn without_a_network_a_folder_or_fontconfig_it_says_so() {
     fonts[0].licence.url = format!("http://{gone}/x").leak();
     let s = scratch(&[]);
     let why = install(&s.machine, "a test", &[&fonts[0], &fonts[1]]).unwrap_err();
-    assert_eq!(why.text, "127.0.0.1 could not be reached");
+    assert_eq!(why.text.en(), "127.0.0.1 could not be reached");
     assert_eq!(s.home(), BTreeMap::new());
 
     let s = scratch(&[]);
@@ -285,7 +295,7 @@ fn without_a_network_a_folder_or_fontconfig_it_says_so() {
     if std::fs::create_dir(share.join("x")).is_err() {
         let why = install(&s.machine, "a test", &published(None)).unwrap_err();
         assert_eq!(
-            why.text,
+            why.text.en(),
             "~/.local/share/fonts/theseus cannot be written to"
         );
         assert_eq!(s.home(), BTreeMap::new());
@@ -295,7 +305,7 @@ fn without_a_network_a_folder_or_fontconfig_it_says_so() {
     let s = scratch(&[]);
     std::fs::remove_file(s.dir.path().join("bin/fc-list")).unwrap();
     let why = install(&s.machine, "a test", &published(None)).unwrap_err();
-    assert!(why.text.contains("fontconfig"), "{why}");
+    assert!(why.text.en().contains("fontconfig"), "{why}");
 }
 
 #[test]
@@ -304,7 +314,10 @@ fn a_font_folder_nobody_looks_in_is_not_called_a_success() {
     let script = s.dir.path().join("bin/fc-list");
     std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{LATIN}'\n")).unwrap();
     let why = install(&s.machine, "a test", &published(None)).unwrap_err();
-    assert!(why.text.contains("does not look for fonts there"), "{why}");
+    assert!(
+        why.text.en().contains("does not look for fonts there"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -324,7 +337,7 @@ fn where_another_computer_draws_the_letters_nothing_is_installed() {
         let s = scratch(&[]).with(name, value);
         assert_eq!(s.machine.place(), place);
         let why = install(&s.machine, "a test", &published(None)).unwrap_err();
-        assert!(why.text.contains(says) && !why.again, "{why}");
+        assert!(why.text.en().contains(says) && !why.again, "{why}");
         assert!(look(&s.machine).is_err());
         assert_eq!(s.home(), BTreeMap::new());
     }
@@ -346,7 +359,7 @@ fn a_mac_keeps_the_font_that_is_there_under_the_same_name() {
     std::fs::create_dir_all(&fonts).unwrap();
     std::fs::write(fonts.join("D2Coding-Regular.ttf"), "theirs").unwrap();
     let said = install(&s.machine, "a test", &published(None)).unwrap();
-    assert!(said.starts_with("added Cascadia Mono."), "{said}");
+    assert!(said.en().starts_with("added Cascadia Mono."), "{said:?}");
     let kept = std::fs::read_to_string(fonts.join("D2Coding-Regular.ttf")).unwrap();
     assert_eq!(kept, "theirs");
     let before = s.home();
@@ -394,11 +407,12 @@ fn the_terminal_is_named_and_so_is_the_line_that_sets_its_font() {
         assert!(t.choose.contains(line), "{}", t.choose);
         let said = install(&s.machine, "a test", &published(None)).unwrap();
         assert!(
-            said.contains(&format!("Quit {terminal} and start it again")),
-            "{said}"
+            said.en()
+                .contains(&format!("Quit {terminal} and start it again")),
+            "{said:?}"
         );
         let told = report(&s.machine, &TYPED);
-        assert!(told.contains(t.choose), "{told}");
+        assert!(told.en().contains(t.choose), "{told:?}");
     }
     assert!(scratch(&[]).machine.terminal().is_none());
 }

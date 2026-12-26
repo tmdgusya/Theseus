@@ -69,13 +69,13 @@ pub(crate) struct Quiet;
 #[cfg(test)]
 impl crate::Bridge for Quiet {
     fn submit(&mut self, _: &str) -> crate::Reply {
-        Ok(String::new())
+        Ok("".into())
     }
     fn answer_petition(&mut self, _: theseus_ledger::PetitionId, _: &str) -> crate::Reply {
-        Ok(String::new())
+        Ok("".into())
     }
     fn request_correction(&mut self, _: theseus_ledger::EntryId, _: &str) -> crate::Reply {
-        Ok(String::new())
+        Ok("".into())
     }
 }
 

@@ -397,7 +397,7 @@ fn a_conclusion_goes_on_a_card_for_the_crew_once() {
     }
     let card = s.e.ledger.act_offers(talk).unwrap().pop().unwrap();
     let option = &card.options[0];
-    assert_eq!(option.says, "Tell the crew of “Work”");
+    assert_eq!(option.says.en(), "Tell the crew of “Work”");
     let tells = option.tells.as_ref().unwrap();
     assert_eq!(tells.task, task);
     assert_eq!(tells.brief.said[0].message, said);
@@ -422,7 +422,7 @@ fn a_conclusion_goes_on_a_card_for_the_crew_once() {
     assert!(v[0].as_str().unwrap().contains("did not pick it"), "{v}");
     assert_eq!(v[1], "ran");
     let card = s.e.ledger.act_offers(talk).unwrap().pop().unwrap();
-    let came = s.e.ledger.pass_on(card.id, 0, "Told.").unwrap();
+    let came = s.e.ledger.pass_on(card.id, 0, &"Told.".into()).unwrap();
     assert_eq!(came, Ok("Told.".into()));
     let word = s.e.ledger.words_to(task).unwrap().remove(0);
     assert_eq!(word.text, "Theseus added: Two colours, and no legend.");

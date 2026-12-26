@@ -1,7 +1,10 @@
 //! The state machine of `spec/Genesis.tla`. Events carry the spec's action names in the past
 //! tense; what the spec calls volatile (the screen, the pen) belongs to the caller.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
+use theseus_lang::Lang;
 
 use crate::Result;
 
@@ -19,22 +22,22 @@ impl Line {
     pub const QUESTIONS: [Line; 3] = [Line::Who, Line::Why, Line::Rule];
 
     /// What the sovereign is asked for this line. A letter has an answer to it as well as a program.
-    pub fn question(self) -> &'static str {
+    pub fn question(self, lang: Lang) -> &'static str {
         match self {
-            Line::Who => "Who is it for?",
-            Line::Why => "What gets better when it is done?",
-            Line::Rule => "What must it keep to, or never do?",
-            Line::Goal => "What shall we work on?",
+            Line::Who => lang.first.q_who,
+            Line::Why => lang.first.q_why,
+            Line::Rule => lang.first.q_rule,
+            Line::Goal => lang.first.q_goal,
         }
     }
 
     /// The same as it was asked when nothing said which project it was ([`Genesis::project`]).
-    fn asked_before(self) -> &'static str {
+    fn asked_before(self, lang: Lang) -> &'static str {
         match self {
-            Line::Who => "Who will use it first?",
-            Line::Why => "What gets better when it works?",
-            Line::Rule => "If I can't have both, which wins: easy to use, or doing more?",
-            Line::Goal => self.question(),
+            Line::Who => lang.first.q_who_before,
+            Line::Why => lang.first.q_why_before,
+            Line::Rule => lang.first.q_wins,
+            Line::Goal => self.question(lang),
         }
     }
 
@@ -128,27 +131,42 @@ pub enum Event {
 }
 
 /// Why an event does not fit the state it met. Nothing changes.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    #[error("the first goal is already being talked over")]
     AlreadyBegun,
-    #[error("there is no first goal yet")]
     NotBegun,
-    #[error("that needs a few words")]
     Empty,
-    #[error("there is no answer to take back")]
     NothingBefore,
-    #[error("that question is not open")]
     NotAsked,
-    #[error("the card is not open")]
     NoCard,
-    #[error("nothing is said there that could hold")]
     NothingToHold,
-    #[error("the card changed since you saw it; look again")]
     StaleCard,
-    #[error("the first goal is not at that point")]
     OutOfPlace,
 }
+
+impl Refusal {
+    pub fn said(self, lang: Lang) -> &'static str {
+        match self {
+            Refusal::AlreadyBegun => lang.first.e_already_begun,
+            Refusal::NotBegun => lang.first.e_not_begun,
+            Refusal::Empty => lang.first.e_empty,
+            Refusal::NothingBefore => lang.first.e_nothing_before,
+            Refusal::NotAsked => lang.first.e_not_asked,
+            Refusal::NoCard => lang.first.e_no_card,
+            Refusal::NothingToHold => lang.first.e_nothing_to_hold,
+            Refusal::StaleCard => lang.first.e_stale_card,
+            Refusal::OutOfPlace => lang.first.e_out_of_place,
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.said(Lang::En))
+    }
+}
+
+impl std::error::Error for Refusal {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Genesis {
@@ -203,10 +221,10 @@ impl Genesis {
     }
 
     /// What the sovereign was asked for `line`.
-    pub fn question(&self, line: Line) -> &'static str {
+    pub fn question(&self, line: Line, lang: Lang) -> &'static str {
         match self.project {
-            Some(_) => line.question(),
-            None => line.asked_before(),
+            Some(_) => line.question(lang),
+            None => line.asked_before(lang),
         }
     }
 

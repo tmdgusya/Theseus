@@ -22,6 +22,7 @@ use crate::project::apply_extra;
 use crate::types::ApiId;
 
 use request::{Dialect, cache_key, request_body};
+use theseus_lang::Phrase;
 use wire::ResponsesWire;
 
 const COPILOT: &str = "github-copilot";
@@ -98,7 +99,7 @@ impl Adapter for OpenAiCodexResponses {
         let account = |name: &String| name.eq_ignore_ascii_case("chatgpt-account-id");
         if !r.access.headers.keys().any(account) {
             return Err(AiError::Auth {
-                message: "no ChatGPT account id came with the credential; sign in again".into(),
+                message: Phrase::of(|l| l.sign.no_account_id),
             });
         }
         let dialect = Dialect {

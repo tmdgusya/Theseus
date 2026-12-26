@@ -5,16 +5,20 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use serde_json::{Value, json};
+use theseus_lang::Phrase;
 
 use super::fetch::{fetch, sha256};
-use super::look::{Lack, Why, elsewhere, look, named};
+use super::look::{Lack, Why, elsewhere, listed, look, named};
 use super::machine::{Machine, Place};
 use super::{File, Font};
+
+/// Who asked, in the record, when it was picked on the opening screen.
+pub const FROM_LINE: &str = "you, on the opening screen";
 
 /// Installs those of `fonts` that have what is missing here; `by` says who asked, for the
 /// record. Ok: how it went, in a line. All of them arrive or none is written, and when nothing
 /// is missing nothing is touched.
-pub fn install(m: &Machine, by: &str, fonts: &[&Font]) -> Result<String, Why> {
+pub fn install(m: &Machine, by: &str, fonts: &[&Font]) -> Result<Phrase, Why> {
     let place = m.place();
     if let Some(why) = elsewhere(place) {
         return Err(why);
@@ -25,7 +29,7 @@ pub fn install(m: &Machine, by: &str, fonts: &[&Font]) -> Result<String, Why> {
         _ => {
             let lack = look(m)?;
             if lack.nothing() {
-                return Ok("every character Theseus shows has one here already.".into());
+                return Ok(Phrase::of(|l| l.fonts.all_here));
             }
             let needed = lack.fonts();
             let of_it = |f: &&&Font| needed.iter().any(|n| n.name == f.name);
@@ -34,7 +38,7 @@ pub fn install(m: &Machine, by: &str, fonts: &[&Font]) -> Result<String, Why> {
     };
     let folder = m
         .folder()
-        .ok_or_else(|| Why::again("there is no home folder to put them in"))?;
+        .ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.nowhere)))?;
     let missing: Vec<&Font> = wanted
         .iter()
         .filter(|f| !present(m, &folder, f))
@@ -49,14 +53,11 @@ pub fn install(m: &Machine, by: &str, fonts: &[&Font]) -> Result<String, Why> {
         .map(|(f, bytes)| (f.name, bytes.as_slice()))
         .collect();
     write(m, &folder, &named)?;
-    let mut unnoted = "";
-    if !missing.is_empty() && note(m, by, "installed", &missing).is_err() {
-        unnoted = " I could not note down that I did it.";
-    }
+    let noted = missing.is_empty() || note(m, by, "installed", &missing).is_ok();
     if place == Place::Mac {
         return Ok(match missing.is_empty() {
-            true => "they are in your font folder already.".into(),
-            false => format!("added {}.{unnoted}", added(m, &missing)),
+            true => Phrase::of(|l| l.fonts.in_folder),
+            false => and_noted(added(m, &missing), noted),
         });
     }
     if let Some(folder) = folder.to_str() {
@@ -64,20 +65,30 @@ pub fn install(m: &Machine, by: &str, fonts: &[&Font]) -> Result<String, Why> {
         m.ask("fc-cache", &[folder]);
     }
     if look(m).as_ref().is_ok_and(Lack::nothing) {
-        return Ok(format!("added {}.{unnoted}", added(m, &wanted)));
+        return Ok(and_noted(added(m, &wanted), noted));
     }
-    Err(Why::again(format!(
-        "they are in {}, but this computer does not look for fonts there",
-        m.shown(&folder)
-    )))
+    Err(Why::again(Phrase::of(|l| {
+        l.fonts.not_looked_for(&m.shown(&folder))
+    })))
 }
 
-fn added(m: &Machine, fonts: &[&Font]) -> String {
-    let terminal = m.terminal().map_or("your terminal", |t| t.name);
-    format!(
-        "{}. Quit {terminal} and start it again to see them",
-        named(fonts, false)
-    )
+fn added(m: &Machine, fonts: &[&Font]) -> Phrase {
+    let terminal = m.terminal().map(|t| t.name);
+    Phrase::with(|lang| {
+        let t = &lang.fonts;
+        t.added(
+            &named(fonts, false, lang),
+            &terminal.unwrap_or(t.your_terminal),
+        )
+    })
+}
+
+/// `said`, and whether it is on record.
+pub(super) fn and_noted(said: Phrase, noted: bool) -> Phrase {
+    match noted {
+        true => said,
+        false => Phrase::with(|lang| format!("{} {}", said.is(lang), lang.fonts.unnoted)),
+    }
 }
 
 /// `font` lies in the folder as it was published. In a Mac's folder, which holds the person's
@@ -123,14 +134,14 @@ pub(super) fn write(m: &Machine, folder: &Path, files: &[(&str, &[u8])]) -> Resu
 /// Why nothing could be written to `place`.
 pub(super) fn unwritten(m: &Machine, place: &Path, e: &std::io::Error) -> Why {
     Why::again(match e.kind() {
-        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full".to_owned(),
-        _ => format!("{} cannot be written to", m.shown(place)),
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Phrase::of(|l| l.fonts.disk_full),
+        _ => Phrase::of(|l| l.fonts.not_writable(&m.shown(place))),
     })
 }
 
 /// Adds a line to the record: `what` was done or said about fonts, by whom, and from where they
 /// came.
-pub fn note(m: &Machine, by: &str, what: &str, fonts: &[&Font]) -> Result<(), String> {
+pub fn note(m: &Machine, by: &str, what: &str, fonts: &[&Font]) -> Result<(), Phrase> {
     let from: Vec<Value> = fonts
         .iter()
         .map(|f| {
@@ -144,9 +155,9 @@ pub fn note(m: &Machine, by: &str, what: &str, fonts: &[&Font]) -> Result<(), St
 }
 
 /// Adds a line to the record: `what` was done, by whom, and `more` about it.
-pub(super) fn add(m: &Machine, by: &str, what: &str, mut more: Value) -> Result<(), String> {
-    let path = m.record().ok_or("there is no home folder")?;
-    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+pub(super) fn add(m: &Machine, by: &str, what: &str, mut more: Value) -> Result<(), Phrase> {
+    let path = m.record().ok_or_else(|| Phrase::of(|l| l.fonts.no_home))?;
+    let shown = |e: std::io::Error| Phrase::at(path.display(), e);
     more["at"] = chrono::Utc::now()
         .format("%Y-%m-%dT%H:%M:%SZ")
         .to_string()
@@ -181,16 +192,18 @@ pub fn settled(m: &Machine, words: &[&str]) -> bool {
 }
 
 /// When fonts were last installed, and how that was asked for.
-pub(super) fn last(m: &Machine) -> Option<String> {
+pub(super) fn last(m: &Machine) -> Option<Phrase> {
     let notes = notes(m);
     let done = notes.iter().rfind(|n| n["did"] == "installed")?;
     let names = done["fonts"].as_array()?.iter();
     let names: Vec<&str> = names.filter_map(|f| f["name"].as_str()).collect();
-    Some(format!(
-        "{} added on {} by {}; {} says from where.",
-        names.join(" and "),
-        done["at"].as_str()?.get(..10)?,
-        done["by"].as_str()?,
-        m.shown(&m.record()?),
-    ))
+    let (date, by) = (done["at"].as_str()?.get(..10)?, done["by"].as_str()?);
+    let file = m.shown(&m.record()?);
+    Some(Phrase::with(|lang| {
+        let names = listed(&names, lang);
+        match by {
+            FROM_LINE => lang.fonts.last_line(&names, &date, &file),
+            _ => lang.fonts.last(&names, &date, &by, &file),
+        }
+    }))
 }

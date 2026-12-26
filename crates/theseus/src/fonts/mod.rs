@@ -25,7 +25,7 @@ use clap::Subcommand;
 
 use crate::print::{say, show};
 
-pub use install::{install, note, settled};
+pub use install::{FROM_LINE, install, note, settled};
 pub use look::{How, Lack, Why, elsewhere, look, peek, report};
 pub use machine::{Machine, Place};
 #[cfg(test)]
@@ -140,11 +140,11 @@ pub fn run(command: Option<&Command>) -> Result<(), String> {
         false => format!("{what}: {why}"),
     };
     match command {
-        None => show(&format!("{}\n", report(&m, &TYPED))),
+        None => show(&format!("{}\n", report(&m, &TYPED).en())),
         Some(Command::Install) => {
             let how = TYPED.install;
             match install(&m, how, &[&D2CODING, &CASCADIA]) {
-                Ok(said) => say!("Fonts: {said}"),
+                Ok(said) => say!("Fonts: {}", said.en()),
                 Err(why) if why.again => {
                     return Err(failed("the fonts are not ready", why, how));
                 }
@@ -154,16 +154,16 @@ pub fn run(command: Option<&Command>) -> Result<(), String> {
         Some(Command::Set { yes: true }) => {
             let how = "theseus fonts set --yes";
             let said = set(&m, how).map_err(|why| failed("nothing was changed", why, how))?;
-            say!("{said}");
+            say!("{}", said.en());
         }
         Some(Command::Set { yes: false }) => match loose(&m) {
             Ok(None) => say!("Korean letters stand as they should here. Nothing to change."),
             Ok(Some(found)) => {
-                let told = found.told();
+                let told = found.told().en().to_owned();
                 let plan = plan(&m, found).map_err(|why| format!("{told} {why}"))?;
                 show(&format!(
                     "{told}\nTo mend that, I would:\n{}\nNothing is changed yet. To do it: theseus fonts set --yes\n",
-                    plan.told(&m, TYPED.undo)
+                    plan.told(&m, TYPED.undo).en()
                 ));
             }
             Err(why) => {
@@ -173,7 +173,7 @@ pub fn run(command: Option<&Command>) -> Result<(), String> {
         Some(Command::Undo) => {
             let how = TYPED.undo;
             let said = undo(&m, how).map_err(|why| failed("not all was taken back", why, how))?;
-            say!("{said}");
+            say!("{}", said.en());
         }
     }
     Ok(())

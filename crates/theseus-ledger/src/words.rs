@@ -6,6 +6,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+use theseus_lang::Phrase;
 
 use crate::brief::{agreed, pasted, stands_in};
 use crate::proposals::has_table;
@@ -320,7 +321,7 @@ impl Ledger {
         let words = words_to(conn, tells.task)?;
         told.extend(words.into_iter().filter_map(|w| Some(w.sent?.brief)));
         match tells.brief.is_in(&told) {
-            true => Err(Error::Invalid("its crew was told this already".into())),
+            true => Err(Error::Told(Phrase::of(|l| l.records.told_already))),
             false => Ok(()),
         }
     }
@@ -385,33 +386,28 @@ impl Ledger {
 
     /// Whether the crew of `task` can hear `text`; an error says why not.
     fn can_hear(&self, conn: &Connection, task: TaskId, text: &str) -> Result<()> {
-        let no = |why: String| Err(Error::Invalid(why));
+        let no = |why: Phrase| Err(Error::Told(why));
         if text.trim().is_empty() {
-            return no("nothing was said".into());
+            return no(Phrase::of(|l| l.records.nothing_said));
         }
         let t = self.task(task)?;
         if !takes_words(conn, task)? {
             return no(match t.status {
-                TaskStatus::Active => format!("nobody works on “{}” any more", t.title),
-                TaskStatus::Proposed => format!("“{}” has not started", t.title),
-                _ => format!("“{}” has ended", t.title),
+                TaskStatus::Active => Phrase::of(|l| l.records.nobody_works(&t.title)),
+                TaskStatus::Proposed => Phrase::of(|l| l.records.not_started(&t.title)),
+                _ => Phrase::of(|l| l.records.has_ended(&t.title)),
             });
         }
         let length = text.chars().count();
         if length > MAX_WORD {
-            return no(format!(
-                "that is {length} characters, and a crew at work hears at most {MAX_WORD} at once"
-            ));
+            return no(Phrase::of(|l| l.records.too_long(&length, &MAX_WORD)));
         }
         let before: usize = words_to(conn, task)?
             .iter()
             .map(|w| w.text.chars().count())
             .sum();
         if before + length > MAX_WORDS {
-            return no(format!(
-                "“{}” was told as much as a crew can keep in mind while it works. Stop it, and offer it anew with what holds now",
-                t.title
-            ));
+            return no(Phrase::of(|l| l.records.told_enough(&t.title)));
         }
         Ok(())
     }

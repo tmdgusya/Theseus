@@ -14,6 +14,7 @@ use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, HOST, HeaderValue};
 use ring::{digest, hmac};
 use serde::Deserialize;
+use theseus_lang::Phrase;
 use tokio_util::sync::CancellationToken;
 
 use super::{Credential, Env, Secret};
@@ -76,30 +77,34 @@ fn find(env: &Env) -> Result<(Found, String), AiError> {
     match profile(env, name)? {
         Some(settings) => return from_profile(settings, &source).map(|found| (found, source)),
         None if named.is_some() => {
-            return Err(auth(format!(
-                "{source} is not in ~/.aws/config or ~/.aws/credentials"
-            )));
+            return Err(auth(Phrase::of(|l| l.sign.aws_no_profile(&source))));
         }
         None => {}
     }
     let ambient = [
-        ("AWS_WEB_IDENTITY_TOKEN_FILE", "a web identity role"),
-        ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "a container role"),
-        ("AWS_CONTAINER_CREDENTIALS_FULL_URI", "a container role"),
+        (
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+            Phrase::of(|l| l.sign.aws_web),
+        ),
+        (
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            Phrase::of(|l| l.sign.aws_container),
+        ),
+        (
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            Phrase::of(|l| l.sign.aws_container),
+        ),
     ];
     if let Some((name, what)) = ambient.iter().find(|(name, _)| var(env, name).is_some()) {
         return Err(unsupported(name, what));
     }
-    Err(auth(
-        "no AWS credentials: set AWS_BEARER_TOKEN_BEDROCK, or AWS_ACCESS_KEY_ID and \
-         AWS_SECRET_ACCESS_KEY, or AWS_PROFILE (EC2 instance roles are not supported)",
-    ))
+    Err(auth(Phrase::of(|l| l.sign.aws_none)))
 }
 
 /// Checked in the order of the AWS SDKs: a role in a profile outranks the keys next to it.
 fn from_profile(mut settings: BTreeMap<String, String>, source: &str) -> Result<Found, AiError> {
     if settings.contains_key("role_arn") {
-        return Err(unsupported(source, "an assumed role (role_arn)"));
+        return Err(unsupported(source, &Phrase::of(|l| l.sign.aws_role)));
     }
     if let (Some(access_key), Some(secret_key)) = (
         settings.remove("aws_access_key_id"),
@@ -115,27 +120,24 @@ fn from_profile(mut settings: BTreeMap<String, String>, source: &str) -> Result<
         return Ok(Found::Process(command));
     }
     for (key, what) in [
-        ("sso_session", "an SSO sign-in (sso_session)"),
-        ("sso_start_url", "an SSO sign-in (sso_start_url)"),
-        ("login_session", "a console sign-in (login_session)"),
+        ("sso_session", Phrase::of(|l| l.sign.aws_sso)),
+        ("sso_start_url", Phrase::of(|l| l.sign.aws_sso_url)),
+        ("login_session", Phrase::of(|l| l.sign.aws_console)),
     ] {
         if settings.contains_key(key) {
-            return Err(unsupported(source, what));
+            return Err(unsupported(source, &what));
         }
     }
-    Err(auth(format!(
-        "{source} has no aws_access_key_id with aws_secret_access_key, and no credential_process"
-    )))
+    Err(auth(Phrase::of(|l| l.sign.aws_no_keys(&source))))
 }
 
-fn unsupported(source: &str, what: &str) -> AiError {
-    auth(format!(
-        "{source} uses {what}, which Theseus does not support; give it keys instead, for example \
-         with `aws configure export-credentials --format env`"
-    ))
+fn unsupported(source: &str, what: &Phrase) -> AiError {
+    auth(Phrase::with(|lang| {
+        lang.sign.aws_unsupported(&source, &what.is(lang))
+    }))
 }
 
-fn auth(message: impl Into<String>) -> AiError {
+fn auth(message: impl Into<Phrase>) -> AiError {
     AiError::Auth {
         message: message.into(),
     }
@@ -247,10 +249,9 @@ async fn run(command: &str, source: &str) -> Result<Credential, AiError> {
         .await
         .map_err(|e| auth(format!("credential_process of {source}: {e}")))?;
     if !output.status.success() {
-        return Err(auth(format!(
-            "credential_process of {source} failed with {}; run it by hand to see why",
-            output.status
-        )));
+        return Err(auth(Phrase::of(|l| {
+            l.sign.aws_process_failed(&source, &output.status)
+        })));
     }
     match serde_json::from_slice::<ProcessOutput>(&output.stdout) {
         Ok(keys) if keys.version == 1 => Ok(Credential::Aws {
@@ -258,9 +259,7 @@ async fn run(command: &str, source: &str) -> Result<Credential, AiError> {
             secret_key: keys.secret_access_key,
             session_token: keys.session_token,
         }),
-        _ => Err(auth(format!(
-            "credential_process of {source} did not print version 1 credentials"
-        ))),
+        _ => Err(auth(Phrase::of(|l| l.sign.aws_process_other(&source)))),
     }
 }
 
@@ -651,8 +650,8 @@ region = not-a-profile-section
             let Err(AiError::Auth { message }) = ask(&*home.env(vars)).await else {
                 panic!("{vars:?} gave no auth error")
             };
-            assert!(message.contains(expected), "{message}");
-            assert!(!message.contains("printed-secret"), "{message}");
+            assert!(message.en().contains(expected), "{message:?}");
+            assert!(!message.en().contains("printed-secret"), "{message:?}");
         }
         assert_eq!(present(&*home.env(&[("AWS_PROFILE", "sso")])), None);
     }

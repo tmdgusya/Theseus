@@ -111,6 +111,7 @@ async fn work_that_goes_on_after_a_limit_says_truly_which_commands_were_shielded
         reach: None,
         cancel: Default::default(),
         fleet: Default::default(),
+        speaks: Default::default(),
     };
 
     let l = Ledger::open(&setup.db).unwrap();
@@ -124,7 +125,7 @@ async fn work_that_goes_on_after_a_limit_says_truly_which_commands_were_shielded
     talk::sail_offer(&setup, &world, first, None).await.unwrap();
     assert!(l.cut_short(first).unwrap().is_some(), "its turns ran out");
     assert_eq!(returned(&l, first), [json!([true, false]), json!([false])]);
-    let told = |of| l.shields_of(of).unwrap().told();
+    let told = |of| l.shields_of(of).unwrap().told(theseus_lang::Lang::En);
     let whole = Some("up for all 2 commands".to_owned());
     assert_eq!(told(SpendOf::Task(first)), whole);
 

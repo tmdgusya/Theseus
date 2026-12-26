@@ -3,6 +3,7 @@
 //! without a message behind it is the schema's rule, so no caller can get around it.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use theseus_lang::Phrase;
 
 use crate::{
     ActChoice, ActOffer, ActOption, Error, ExecutionId, Ledger, MessageId, OfferId, Result, Seq,
@@ -11,7 +12,7 @@ use crate::{
 
 const COLUMNS: &str =
     "o.id, o.conversation, o.message, o.execution, o.seq, o.options, o.look, o.at,
-    c.option, c.at, r.ok, r.text, c.offer
+    c.option, c.at, r.ok, r.text, c.offer, r.words
     FROM action_offers o LEFT JOIN action_choices c ON c.offer = o.id
     LEFT JOIN action_outcomes r ON r.offer = o.id";
 
@@ -54,7 +55,7 @@ impl Ledger {
                 Ok(offer_row(r))
             })
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+            .ok_or_else(|| Error::Missing(id.to_string()))?
     }
 
     /// The card that call `seq` of `execution` put in the conversation.
@@ -135,8 +136,8 @@ impl Ledger {
         &self,
         offer: OfferId,
         option: usize,
-        told: &str,
-    ) -> Result<std::result::Result<String, String>> {
+        told: &Phrase,
+    ) -> Result<std::result::Result<Phrase, Phrase>> {
         let card = self.act_offer(offer)?;
         let tells = card.options.get(option).and_then(|o| o.tells.as_ref());
         let tells =
@@ -144,8 +145,8 @@ impl Ledger {
         let tx = self.write()?;
         choose(&tx, offer, Some(option))?;
         let came = match self.say_from_card(&tx, offer, tells) {
-            Ok(_) => Ok(told.to_owned()),
-            Err(Error::Invalid(why)) => Err(why),
+            Ok(_) => Ok(told.clone()),
+            Err(Error::Told(why)) => Err(why),
             Err(e) => return Err(e),
         };
         write_came(&tx, offer, &came)?;
@@ -157,7 +158,7 @@ impl Ledger {
     pub fn act_came(
         &self,
         offer: OfferId,
-        came: &std::result::Result<String, String>,
+        came: &std::result::Result<Phrase, Phrase>,
     ) -> Result<()> {
         write_came(&self.conn, offer, came)
     }
@@ -173,7 +174,7 @@ fn choose(tx: &Connection, offer: OfferId, option: Option<usize>) -> Result<()> 
         )
         .optional()?;
     if taken.is_some() {
-        return Err(Error::Invalid(format!("{offer} is already decided")));
+        return Err(Error::Told(Phrase::of(|l| l.records.decided(&offer))));
     }
     tx.execute(
         "INSERT INTO action_choices (offer, option, after)
@@ -188,15 +189,15 @@ fn choose(tx: &Connection, offer: OfferId, option: Option<usize>) -> Result<()> 
 fn write_came(
     conn: &Connection,
     offer: OfferId,
-    came: &std::result::Result<String, String>,
+    came: &std::result::Result<Phrase, Phrase>,
 ) -> Result<()> {
     let (ok, text) = match came {
         Ok(said) => (true, said),
         Err(why) => (false, why),
     };
     conn.execute(
-        "INSERT INTO action_outcomes (offer, ok, text) VALUES (?1, ?2, ?3)",
-        params![offer.0, ok, text],
+        "INSERT INTO action_outcomes (offer, ok, text, words) VALUES (?1, ?2, ?3, ?4)",
+        params![offer.0, ok, text.en(), text.record()],
     )?;
     Ok(())
 }
@@ -209,8 +210,11 @@ fn offer_row(r: &Row) -> Result<ActOffer> {
             at: r.get(9)?,
             came: match r.get::<_, Option<bool>>(10)? {
                 None => None,
-                Some(true) => Some(Ok(r.get(11)?)),
-                Some(false) => Some(Err(r.get(11)?)),
+                Some(ok) => {
+                    let words: Option<String> = r.get(13)?;
+                    let said = Phrase::recorded(r.get(11)?, words.as_deref());
+                    Some(if ok { Ok(said) } else { Err(said) })
+                }
             },
         }),
     };

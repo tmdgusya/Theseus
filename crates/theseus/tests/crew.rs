@@ -301,9 +301,11 @@ fn a_parent_task_splits_into_a_swarm_that_rolls_back_up() {
         assert_eq!(d[0].decision, DispatchDecision::Dispatched);
         assert_eq!(d[0].rule, "task");
         assert!(
-            d[0].reason.contains("inside the Voyage goals/voyage.md"),
-            "{}",
             d[0].reason
+                .en()
+                .contains("inside the Voyage goals/voyage.md"),
+            "{}",
+            d[0].reason.en()
         );
     }
     for r in &runs {
@@ -682,10 +684,11 @@ fn an_independent_auditor_never_shares_a_provider_with_the_work_it_reviews() {
     assert!(
         decision
             .reason
+            .en()
             .contains(&format!("independent of {} on alpha", build.id))
-            && decision.reason.contains("audit-beta.json (beta)"),
+            && decision.reason.en().contains("audit-beta.json (beta)"),
         "{}",
-        decision.reason
+        decision.reason.en()
     );
     assert_eq!(task_titled(&l, "Ship it").status, TaskStatus::Done);
 
@@ -704,10 +707,11 @@ fn an_independent_auditor_never_shares_a_provider_with_the_work_it_reviews() {
     assert!(
         decision
             .reason
+            .en()
             .contains("must run on a provider other than the work it reviews")
-            && decision.reason.contains("on alpha"),
+            && decision.reason.en().contains("on alpha"),
         "{}",
-        decision.reason
+        decision.reason.en()
     );
     assert!(out.contains("held"), "{out}");
     assert_eq!(review_task.status, TaskStatus::Blocked);
@@ -739,9 +743,9 @@ fn a_goal_that_is_over_sends_nothing_by_itself() {
     let gate = gate.unwrap();
     assert_eq!(gate.decision, DispatchDecision::Asked);
     assert!(
-        gate.reason.contains("reached or dropped"),
+        gate.reason.en().contains("reached or dropped"),
         "{}",
-        gate.reason
+        gate.reason.en()
     );
 }
 
@@ -801,6 +805,7 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert!(
         open[0]
             .question
+            .en()
             .contains("You asked me to check with you before any work starts")
     );
     // The gate is an execution of the dispatcher's own, traced to the Task it gates.
@@ -824,10 +829,18 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     ok(d, &["dispatch", "--autonomy", "L0"]);
     let last = |t: TaskId| l.dispatches(t).unwrap().pop().unwrap();
     assert_eq!(last(a).decision, DispatchDecision::Dispatched);
-    assert!(last(a).reason.contains("approved"), "{}", last(a).reason);
+    assert!(
+        last(a).reason.en().contains("approved"),
+        "{}",
+        last(a).reason.en()
+    );
     assert_eq!(l.task(a).unwrap().status, TaskStatus::Done);
     assert_eq!(last(b).decision, DispatchDecision::Declined);
-    assert!(last(b).reason.contains("\"not now\""), "{}", last(b).reason);
+    assert!(
+        last(b).reason.en().contains("\"not now\""),
+        "{}",
+        last(b).reason.en()
+    );
     assert_eq!(l.task(b).unwrap().status, TaskStatus::Blocked);
     assert!(l.runs_of(b).unwrap().is_empty());
     assert_eq!(last(c).decision, DispatchDecision::Asked, "still waiting");
@@ -870,9 +883,10 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert!(
         last(outside)
             .reason
+            .en()
             .contains("not part of a plan you agreed to"),
         "{}",
-        last(outside).reason
+        last(outside).reason.en()
     );
     // L2 does not take back what L1 asked: the sovereign still decides it.
     ok(d, &["dispatch", "--autonomy", "L2"]);
@@ -912,9 +926,10 @@ fn autonomy_decides_when_the_sovereign_is_asked_first() {
     assert!(
         decision
             .reason
+            .en()
             .contains("L2 dispatches it, and its gate proposes the Voyage goals/voyage-task-2.md"),
         "{}",
-        decision.reason
+        decision.reason.en()
     );
     let gate = l.execution(decision.gate.unwrap()).unwrap();
     assert_eq!(gate.status, Status::Done);

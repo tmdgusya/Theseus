@@ -38,6 +38,7 @@ use std::rc::Rc;
 use theseus_dream::{Cx, DreamError, DreamKeeper};
 use theseus_fantasy::Practice;
 use theseus_improve::{AuditorVerdict, Improvement, Shipyard, Store, procedures};
+use theseus_lang::Phrase;
 use theseus_ledger::PlankSet;
 
 pub use apply::Apply;
@@ -46,7 +47,7 @@ pub use lineage::{lineage, planks};
 pub use rehearse::Rehearse;
 
 /// What an audit came to: a verdict, or why there is none tonight, and the gates wait.
-pub type Audit = Result<AuditorVerdict, String>;
+pub type Audit = Result<AuditorVerdict, Phrase>;
 
 pub type AuditFuture<'a> = Pin<Box<dyn Future<Output = Result<Audit, DreamError>> + 'a>>;
 

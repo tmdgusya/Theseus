@@ -4,6 +4,7 @@
 //! same machine in the spec's world.
 
 use ratatui::crossterm::event::KeyCode;
+use theseus_lang::Phrase;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::roster::{Hidden, Provider};
@@ -23,19 +24,19 @@ pub enum Heard {
         url: String,
         code: String,
     },
-    Notice(String),
+    Notice(Phrase),
     Asked(Question),
     /// The sign-in is over. `Err`: why nothing was stored.
-    SignInEnded(Result<(), String>),
-    KeyStored(Result<(), String>),
+    SignInEnded(Result<(), Phrase>),
+    KeyStored(Result<(), Phrase>),
 }
 
 /// A question a sign-in asks. It may go on without the answer.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Question {
-    pub message: String,
+    pub message: Phrase,
     /// The answers to pick from, as (answer, label). Empty: free text.
-    pub options: Vec<(String, String)>,
+    pub options: Vec<(String, Phrase)>,
     /// Do not echo what is typed.
     pub secret: bool,
 }
@@ -70,7 +71,7 @@ pub(crate) enum Event {
     /// `provider/id`.
     ModelChosen(String),
     AliasSet,
-    AliasRefused(String),
+    AliasRefused(Phrase),
     Heard(Job, Heard),
     Back,
     Cancel,
@@ -113,7 +114,7 @@ pub(crate) struct For {
 pub(crate) struct Shown {
     pub url: Option<String>,
     pub code: Option<String>,
-    pub notices: Vec<String>,
+    pub notices: Vec<Phrase>,
     pub question: Option<Question>,
 }
 
@@ -243,7 +244,7 @@ pub(crate) struct Connect {
     /// The list's cursor. The list may have become shorter since.
     pub pick: usize,
     /// Why the last step did not work.
-    pub note: Option<String>,
+    pub note: Option<Phrase>,
     /// The last job started.
     jobs: Job,
 }
@@ -312,13 +313,10 @@ impl Connect {
                     (p, _) if p.sign_in => return self.sign_in(who),
                     (p, _) if p.key => self.go(key_door(who)),
                     (p, true) if p.ready => {
-                        self.note = Some(format!("{} needs no key", p.name));
+                        self.note = Some(Phrase::of(|l| l.conn.no_key(&p.name)));
                     }
                     (p, _) => {
-                        self.note = Some(format!(
-                            "{} does not answer. Start it, then choose it again",
-                            p.name
-                        ));
+                        self.note = Some(Phrase::of(|l| l.conn.no_answer(&p.name)));
                     }
                 }
             }
@@ -328,7 +326,7 @@ impl Connect {
                 let value = self.typed.text.trim().to_owned();
                 let name = who.provider.settings[given.len()].clone();
                 if value.is_empty() {
-                    self.note = Some(format!("{} needs {name}", who.provider.name));
+                    self.note = Some(Phrase::of(|l| l.conn.needs(&who.provider.name, &name)));
                     return None;
                 }
                 given.push((name, value));
@@ -341,7 +339,7 @@ impl Connect {
             (Step::Key { who, given }, Event::KeyGiven) => {
                 let key = Hidden::new(self.typed.text.trim());
                 if key.expose().is_empty() {
-                    self.note = Some("nothing typed yet".into());
+                    self.note = Some(Phrase::of(|l| l.conn.nothing_typed));
                     return None;
                 }
                 self.jobs += 1;
@@ -584,7 +582,7 @@ mod tests {
                             }
                             Event::AliasSet
                         } else {
-                            Event::AliasRefused(String::new())
+                            Event::AliasRefused(String::new().into())
                         });
                     }
                 }
@@ -666,7 +664,7 @@ mod tests {
                 let job = j as Job + 1;
                 if kind == "signin" {
                     let question = Heard::Asked(Question {
-                        message: String::new(),
+                        message: String::new().into(),
                         options: Vec::new(),
                         secret: true,
                     });
@@ -679,7 +677,7 @@ mod tests {
                     let mut world = self.clone();
                     world.jobs[j] = Work::Ended;
                     world.ready[p] |= ok;
-                    let outcome = if ok { Ok(()) } else { Err(String::new()) };
+                    let outcome = if ok { Ok(()) } else { Err(Phrase::default()) };
                     let (action, heard) = match kind {
                         "signin" => ("SignInEnded", Heard::SignInEnded(outcome)),
                         _ => ("KeyStored", Heard::KeyStored(outcome)),

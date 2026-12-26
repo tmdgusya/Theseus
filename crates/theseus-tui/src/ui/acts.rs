@@ -57,36 +57,38 @@ impl Tui {
             out.push(Said::new(span("◇", s.dim), span(fit(head, w), s.dim)));
             out.push(dim(why));
         };
-        let heads: Vec<&str> = a.options.iter().map(|o| o.button.as_str()).collect();
+        let lang = self.lang;
+        let heads: Vec<&str> = a.options.iter().map(|o| o.button.is(lang)).collect();
         let title = match a.options.as_slice() {
-            [only] => only.says.clone(),
+            [only] => only.says.is(lang).to_owned(),
             _ => heads.join(" / "),
         };
         // in one row it says also what would have been passed on
         let short = match a.options.as_slice() {
-            [only] => acts::says(only),
+            [only] => acts::says(only, lang),
             _ => title.clone(),
         };
         match &a.state {
             State::Open if a.look => {
                 if newest {
                     self.block(out, span("◇", s.dim), &title, s.base, w, s);
-                    out.push(self.choice_row(&[(Choice::Look(a.id), "Open it")], s));
+                    out.push(self.choice_row(&[(Choice::Look(a.id), self.lang.card.open_it)], s));
                 } else {
                     out.push(Said::new(span("◇", s.dim), span(fit(&title, w), s.dim)));
                 }
             }
             State::Open => {
-                let moot = |n: usize| self.moot.get(&(a.id, n)).map(String::as_str);
+                let moot = |n: usize| self.moot.get(&(a.id, n)).map(|why| why.is(lang));
                 match a.options.as_slice() {
                     [only] => {
                         if let Some(why) = moot(0) {
                             return gone(out, &short, why);
                         }
-                        let known: Vec<String> = only.note.lines().map(str::to_owned).collect();
+                        let note = only.note.is(lang);
+                        let known: Vec<String> = note.lines().map(str::to_owned).collect();
                         let row = [
-                            (Choice::Do(a.id, 0), only.button.clone()),
-                            (Choice::NotNow(a.id), "Not now".to_owned()),
+                            (Choice::Do(a.id, 0), only.button.is(lang).to_owned()),
+                            (Choice::NotNow(a.id), self.lang.card.not_now.to_owned()),
                         ];
                         self.block(out, span("◇", s.red), &title, s.bold, w, s);
                         if let Some(tells) = &only.tells {
@@ -95,17 +97,22 @@ impl Tui {
                         self.under_head(out, &known, &row, w, s);
                     }
                     several => {
-                        out.push(Said::new(span("◇", s.red), span("Pick one", s.bold)));
+                        out.push(Said::new(
+                            span("◇", s.red),
+                            span(self.lang.card.pick_one, s.bold),
+                        ));
                         for (n, o) in several.iter().enumerate() {
+                            let (button, says) = (o.button.is(lang), o.says.is(lang));
                             if let Some(why) = moot(n) {
-                                out.push(dim(&format!("{} · {why}", o.button)));
+                                out.push(dim(&format!("{button} · {why}")));
                                 continue;
                             }
                             // two buttons with one word on them say nothing: these say what they do
-                            let twin = several.iter().filter(|x| x.button == o.button).count() > 1;
+                            let twin = heads.iter().filter(|x| **x == button).count() > 1;
+                            let known = o.note.is(lang);
                             let (button, known) = match twin {
-                                true => (o.says.as_str(), o.note.clone()),
-                                false => (o.button.as_str(), format!("{}. {}", o.says, o.note)),
+                                true => (says, known.to_owned()),
+                                false => (button, format!("{says}. {known}")),
                             };
                             out.extend(self.choice_rows(
                                 &[(Choice::Do(a.id, n), button.to_owned())],
@@ -114,32 +121,30 @@ impl Tui {
                             ));
                             note(out, known.trim_end(), s.dim);
                         }
-                        out.push(self.choice_row(&[(Choice::NotNow(a.id), "Not now")], s));
+                        out.push(
+                            self.choice_row(&[(Choice::NotNow(a.id), self.lang.card.not_now)], s),
+                        );
                     }
                 }
             }
             State::Passed if a.look => {
                 out.push(Said::new(span("◇", s.dim), span(fit(&title, w), s.dim)));
             }
-            State::Passed => gone(out, &short, "you were offered something else since"),
-            State::Declined => gone(
-                out,
-                &short,
-                "you said not now · ask me if you want it after all",
-            ),
+            State::Passed => gone(out, &short, self.lang.card.passed),
+            State::Declined => gone(out, &short, self.lang.card.declined),
             State::Chosen(n, came) => {
                 let chosen = a.options.get(*n);
-                let title = chosen.map_or(title.as_str(), |o| o.says.as_str());
+                let title = chosen.map_or(title.as_str(), |o| o.says.is(lang));
                 let (knot, style, came) = match came {
-                    Some(Ok(said)) if said.is_empty() => (span("◆", s.dim), s.base, "done"),
-                    Some(Ok(said)) => (span("◆", s.dim), s.base, said.as_str()),
-                    Some(Err(why)) => (span("✗", s.red), s.red, why.as_str()),
-                    None if self.carrying(a.id) => (span("◆", s.dim), s.base, "under way"),
-                    None => (
-                        span("✗", s.red),
-                        s.red,
-                        "you chose this, but I stopped before I could say how it went. Look before you choose it again",
-                    ),
+                    Some(Ok(said)) if said.is_empty() => {
+                        (span("◆", s.dim), s.base, self.lang.card.done)
+                    }
+                    Some(Ok(said)) => (span("◆", s.dim), s.base, said.is(lang)),
+                    Some(Err(why)) => (span("✗", s.red), s.red, why.is(lang)),
+                    None if self.carrying(a.id) => {
+                        (span("◆", s.dim), s.base, self.lang.card.under_way)
+                    }
+                    None => (span("✗", s.red), s.red, self.lang.card.cut_off),
                 };
                 self.block(out, knot, title, s.bold, w, s);
                 if let Some(tells) = chosen.and_then(|o| o.tells.as_ref()) {
@@ -149,7 +154,7 @@ impl Tui {
                 for row in rows {
                     out.push(Said::new(span("│", s.dim), span(row, style)));
                 }
-                out.push(self.choice_row(&[(Choice::WhyCard(a.id), "Why")], s));
+                out.push(self.choice_row(&[(Choice::WhyCard(a.id), self.lang.act.why)], s));
             }
         }
     }

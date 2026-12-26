@@ -9,7 +9,7 @@ use theseus_ledger::TaskId;
 
 use super::*;
 use crate::reader::Try;
-use crate::sea::{SCRIPT, Standing};
+use crate::sea::Standing;
 
 /// How many runs, and steps of each, stand beside a row.
 const RUNS: usize = 4;
@@ -68,10 +68,10 @@ fn goal_key(id: &str) -> DeckKey {
 
 /// The day a goal has, and the sign that it is reached: `by 2027-01-31 · done when the inbox is
 /// empty`.
-fn aim(c: &Concept) -> Option<String> {
-    let day = c.due.as_ref().map(|day| format!("by {day}"));
+fn aim(c: &Concept, lang: Lang) -> Option<String> {
+    let day = c.due.as_ref().map(|day| lang.work.by_day(&day));
     let signs = c.measures.iter().filter_map(|m| match m {
-        Measure::Text(when) => Some(format!("done when {when}")),
+        Measure::Text(when) => Some(lang.work.done_when(&when)),
         Measure::Gauge { .. } => None,
     });
     let aim: Vec<String> = day.into_iter().chain(signs).collect();
@@ -97,9 +97,6 @@ struct Shown {
     /// What went wrong, where something did.
     why: Option<String>,
 }
-
-/// Work that has the title of its goal, right under it.
-pub(super) const ON_IT: &str = "The work on it";
 
 impl Tui {
     /// The rows of Work, newest first.
@@ -183,7 +180,7 @@ impl Tui {
             DeckKey::Work(t) => {
                 (self.snap.task(t)).map_or_else(String::new, |t| self.work_title(t).to_owned())
             }
-            _ => SCRIPT.into(),
+            _ => self.lang.work.own_script.into(),
         }
     }
 
@@ -351,42 +348,45 @@ impl Tui {
             why: None,
         };
         let why = || {
-            let run = p.runs.first().and_then(|r| r.said.clone());
-            let why = run.or_else(|| p.steps.first().and_then(|e| e.cause()));
+            let run = p
+                .runs
+                .first()
+                .and_then(|r| Some(r.said.as_ref()?.is(self.lang).to_owned()));
+            let why = run.or_else(|| p.steps.first().and_then(|e| e.cause(self.lang)));
             why.map(|w| md::flat(&w))
         };
         match status {
             TaskStatus::Active => match self.stands(id) {
-                Standing::Stopping => shown(Stand::Works, "█", "stopping…"),
-                Standing::Asks => shown(Stand::Asks, "▒", "needs you"),
-                Standing::Works => shown(Stand::Works, "█", "working"),
+                Standing::Stopping => shown(Stand::Works, "█", self.lang.work.stops),
+                Standing::Asks => shown(Stand::Asks, "▒", self.lang.work.needs_you),
+                Standing::Works => shown(Stand::Works, "█", self.lang.stand.working),
                 Standing::Parts => Shown {
                     why: Some(self.parts_so_far(id)),
-                    ..shown(Stand::Works, "▒", "waits for its parts")
+                    ..shown(Stand::Works, "▒", self.lang.work.waits_parts)
                 },
-                Standing::Starting => shown(Stand::Waits, "▒", "setting out"),
+                Standing::Starting => shown(Stand::Waits, "▒", self.lang.stand.setting_out),
                 Standing::Left => Shown {
                     why: Some(self.why_left(id)),
-                    ..shown(Stand::Left, "▒", "cut off")
+                    ..shown(Stand::Left, "▒", self.lang.work.cut_off)
                 },
             },
             TaskStatus::Proposed => Shown {
                 why: self.held_up(id),
-                ..shown(Stand::Waits, "▒", "not started")
+                ..shown(Stand::Waits, "▒", self.lang.work.not_started)
             },
-            TaskStatus::Replaced => shown(Stand::Ended, "░", "replaced"),
+            TaskStatus::Replaced => shown(Stand::Ended, "░", self.lang.status.replaced),
             TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(id) => {
-                shown(Stand::Ended, "░", "stopped")
+                shown(Stand::Ended, "░", self.lang.stand.stopped)
             }
             TaskStatus::Blocked => Shown {
                 why: why(),
-                ..shown(Stand::Failed, "▒", "blocked")
+                ..shown(Stand::Failed, "▒", self.lang.stand.blocked)
             },
-            TaskStatus::Partial => shown(Stand::Ended, "▒", "done in part"),
-            TaskStatus::Done => shown(Stand::Ended, "░", "done"),
+            TaskStatus::Partial => shown(Stand::Ended, "▒", self.lang.stand.in_part),
+            TaskStatus::Done => shown(Stand::Ended, "░", self.lang.stand.done),
             TaskStatus::Failed => Shown {
                 why: why(),
-                ..shown(Stand::Failed, "✗", "failed")
+                ..shown(Stand::Failed, "✗", self.lang.stand.failed)
             },
         }
     }
@@ -398,29 +398,31 @@ impl Tui {
         if !self.snap.talks.contains(&parent) {
             return self.waits_for(task);
         }
-        let plans = || self.promises(task).then(|| chat::PLANS.to_owned());
+        let plans = || self.promises(task).then(|| self.lang.card.plans.to_owned());
         self.after(task).or_else(plans)
     }
 
     fn step_stand(&self, e: &Exec) -> Shown {
         let failed = !self.was_stopped(e) && matches!(e.status, Status::Failed | Status::Diverged);
         let (stand, glyph, word) = match e.status {
-            _ if self.stopping(e) => (Stand::Works, "█", "stopping…"),
-            Status::Running if self.cut_off(e) => (Stand::Left, "▒", "cut off"),
-            Status::Running if self.live(e) => (Stand::Works, "█", "working"),
-            Status::Running => (Stand::Waits, "▒", "setting out"),
-            Status::Parked if self.snap.asks(e.id).is_some() => (Stand::Asks, "▒", "needs you"),
-            Status::Parked => (Stand::Waits, "▒", "waiting"),
-            Status::Done => (Stand::Ended, "░", "done"),
-            Status::Failed if !failed => (Stand::Ended, "░", "stopped"),
-            Status::Failed => (Stand::Failed, "✗", "failed"),
-            Status::Diverged => (Stand::Failed, "✗", "did not repeat as recorded"),
+            _ if self.stopping(e) => (Stand::Works, "█", self.lang.work.stops),
+            Status::Running if self.cut_off(e) => (Stand::Left, "▒", self.lang.work.cut_off),
+            Status::Running if self.live(e) => (Stand::Works, "█", self.lang.stand.working),
+            Status::Running => (Stand::Waits, "▒", self.lang.stand.setting_out),
+            Status::Parked if self.snap.asks(e.id).is_some() => {
+                (Stand::Asks, "▒", self.lang.work.needs_you)
+            }
+            Status::Parked => (Stand::Waits, "▒", self.lang.work.waiting),
+            Status::Done => (Stand::Ended, "░", self.lang.stand.done),
+            Status::Failed if !failed => (Stand::Ended, "░", self.lang.stand.stopped),
+            Status::Failed => (Stand::Failed, "✗", self.lang.stand.failed),
+            Status::Diverged => (Stand::Failed, "✗", self.lang.work.not_repeated),
         };
         Shown {
             stand,
             glyph,
             word,
-            why: e.cause().filter(|_| failed),
+            why: e.cause(self.lang).filter(|_| failed),
         }
     }
 
@@ -428,14 +430,17 @@ impl Tui {
     fn said_of(&self, p: &Piece, shown: &Shown) -> String {
         let word = shown.word;
         if let Some(q) = p.steps.first().and_then(|e| self.quiet(e)) {
-            return format!("{word} · quiet {}", session::lasted(q));
+            return self.lang.work.quiet(&word, &session::lasted(q, self.lang));
         }
         let (run, step) = (p.runs.first(), p.steps.first());
         match shown.stand {
             Stand::Asks | Stand::Works => {
                 let since = run.and_then(|r| r.started);
                 match since.or(step.and_then(|e| e.started)) {
-                    Some(since) => format!("{word} · {}", session::lasted(app::now() - since)),
+                    Some(since) => format!(
+                        "{word} · {}",
+                        session::lasted(app::now() - since, self.lang)
+                    ),
                     None => word.to_owned(),
                 }
             }
@@ -444,7 +449,10 @@ impl Tui {
                 let ended = run.map_or(step.and_then(|e| e.ended_at.as_deref()), |r| {
                     r.ended_at.as_deref()
                 });
-                format!("{word} {}", stamp(ended.unwrap_or_else(|| p.began())))
+                format!(
+                    "{word} {}",
+                    stamp(ended.unwrap_or_else(|| p.began()), self.lang)
+                )
             }
         }
     }
@@ -466,17 +474,17 @@ impl Tui {
                         rows.push((Line::default(), false));
                     }
                     let here = sel == Some(goal_key(c.id.as_str()));
-                    let over = why::over(c);
+                    let over = why::over(c, self.lang);
                     let said = match over {
                         Some(over) => format!(" · {over}"),
                         None if busy => String::new(),
-                        None => " · nothing was started for it yet".into(),
+                        None => self.lang.work.nothing_for_it.into(),
                     };
                     let look = if over.is_some() { s.dim } else { s.bold };
                     let title = fit(why::title(c), w.saturating_sub(1 + width(&said)).max(8));
                     let line = vec![span(format!(" {title}"), look), span(said, s.dim)];
                     rows.push((clip(line, w), here));
-                    if let Some(aim) = aim(c).filter(|_| over.is_none()) {
+                    if let Some(aim) = aim(c, self.lang).filter(|_| over.is_none()) {
                         let aim = fit(&aim, w.saturating_sub(3));
                         rows.push((Line::from(span(format!("   {aim}"), s.dim)), here));
                     }
@@ -487,21 +495,19 @@ impl Tui {
                         rows.push((Line::default(), false));
                     }
                     if !alone {
-                        rows.push((Line::from(span(" Other work", s.bold)), false));
+                        rows.push((Line::from(span(self.lang.work.other, s.bold)), false));
                     }
                 }
                 Entry::Parts(n, waits) => {
-                    let parts = match (n, waits) {
-                        (1, true) => "part waits",
-                        (_, true) => "parts wait",
-                        (1, false) => "part",
-                        (_, false) => "parts",
+                    let more = match waits {
+                        true => self.lang.work.more_waiting(n),
+                        false => self.lang.work.more_parts(n),
                     };
-                    let line = span(format!("     {n} more {parts}"), s.dim);
+                    let line = span(format!("     {more}"), s.dim);
                     rows.push((Line::from(line), false));
                 }
                 Entry::Older => {
-                    let line = span(" Older work is in History", s.dim);
+                    let line = span(self.lang.work.older, s.dim);
                     rows.push((Line::default(), false));
                     rows.push((Line::from(line), false));
                 }
@@ -516,7 +522,7 @@ impl Tui {
                         let mut choices = self.deck_choice_rows(acts, w, s);
                         // read before it is picked
                         if again && self.promises(task) {
-                            let line = fit(chat::PLANS, w.saturating_sub(5));
+                            let line = fit(self.lang.card.plans, w.saturating_sub(5));
                             choices.insert(0, Line::from(span(format!("     {line}"), s.dim)));
                         }
                         below = choices.len();
@@ -591,9 +597,10 @@ impl Tui {
             rows.push((Line::from(line), here));
         }
         let goes = match p.key {
-            DeckKey::Work(t) if shown.stand == Stand::Works => {
-                self.doing.get(&t).map(|(what, _)| what.clone())
-            }
+            DeckKey::Work(t) if shown.stand == Stand::Works => self
+                .doing
+                .get(&t)
+                .map(|(what, _)| what.is(self.lang).to_owned()),
             _ => None,
         };
         if let Some(what) = why.or(goes) {
@@ -609,8 +616,8 @@ impl Tui {
         let same = goal.is_some_and(|g| g.title.as_deref() == Some(t.title.as_str()));
         let part = t.parent.is_some_and(|p| !self.snap.talks.contains(&p));
         match same && !part {
-            true => ON_IT,
-            false => &t.title,
+            true => self.lang.work.work_on_it,
+            false => t.called(self.lang),
         }
     }
 
@@ -619,17 +626,17 @@ impl Tui {
         let key = DeckKey::Work(task);
         match self.pieces().iter().find(|p| p.key == key) {
             Some(p) => self.ran(&p.runs, &p.steps, w, s),
-            None => vec![Line::from(span("Nothing ran for it yet", s.dim))],
+            None => vec![Line::from(span(self.lang.work.nothing_ran, s.dim))],
         }
     }
 
     fn ran(&self, runs: &[&Try], steps: &[&Exec], w: usize, s: Sty) -> Vec<Line<'static>> {
         let line = |text: String, style| Line::from(span(fit(&text, w), style));
-        let mut out = vec![line("What ran".into(), s.dim)];
+        let mut out = vec![line(self.lang.work.what_ran.into(), s.dim)];
         for run in runs.iter().take(RUNS) {
             let ended = run.ended_at.as_deref().map(when::clock);
-            let until = ended.map_or_else(String::new, |at| format!(" to {at}"));
-            let began = stamp(&run.started_at);
+            let until = ended.map_or_else(String::new, |at| self.lang.work.until(&at));
+            let began = stamp(&run.started_at, self.lang);
             out.push(line(format!("  {began}{until} · {}", run.role), s.base));
             let of = |e: &&&Exec| self.snap.exec_run.get(&e.id) == Some(&run.id);
             let own: Vec<&Exec> = steps.iter().filter(of).copied().collect();
@@ -639,7 +646,10 @@ impl Tui {
         let own: Vec<&Exec> = steps.iter().filter(loose).copied().collect();
         self.step_rows(&mut out, &own, "  ", w, s);
         if runs.len() > RUNS {
-            out.push(line(format!("  {} more before", runs.len() - RUNS), s.dim));
+            out.push(line(
+                self.lang.work.more_before(&(runs.len() - RUNS)),
+                s.dim,
+            ));
         }
         out
     }
@@ -654,12 +664,18 @@ impl Tui {
     ) {
         if steps.len() > STEPS {
             let n = steps.len() - STEPS;
-            out.push(Line::from(span(format!("{pad}{n} steps before"), s.dim)));
+            out.push(Line::from(span(
+                format!("{pad}{}", self.lang.work.steps_before(&n)),
+                s.dim,
+            )));
         }
         for e in steps.iter().take(STEPS).rev() {
             // a step may fail and the work go on, so it is never red
             let shown = self.step_stand(e);
-            let mut text = format!("step at {} · {}", when::clock(&e.started_at), shown.word);
+            let mut text = self
+                .lang
+                .work
+                .step_at(&when::clock(&e.started_at), &shown.word);
             if let Some(why) = &shown.why {
                 text.push_str(&format!(": {why}"));
             }
@@ -674,11 +690,11 @@ impl Tui {
 }
 
 /// `14:02` today, `Dec 19` before that.
-pub(super) fn stamp(at: &str) -> String {
+pub(super) fn stamp(at: &str, lang: Lang) -> String {
     let day = when::day(at);
     if day == when::today() {
         when::clock(at)
     } else {
-        when::label(&day)
+        when::label(&day, lang)
     }
 }

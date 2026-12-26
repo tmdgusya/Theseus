@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use theseus_host::ledger::{Ledger, OfferId, Ref, TaskId};
+use theseus_lang::Lang;
 
 use crate::config::Config;
 use crate::print::{inline, show, under};
@@ -40,7 +41,7 @@ pub fn read(
             .and_then(|limits| budget::report(open()?, date.as_deref(), &limits)),
         Command::Log { date, action: None } => open().and_then(|l| {
             let entries = l.logbook(date.as_deref()).map_err(|e| e.to_string())?;
-            Ok(logbook::render(&entries))
+            Ok(logbook::render(&entries, Lang::En))
         }),
         Command::Dream {
             action: DreamAction::Status,
@@ -80,7 +81,7 @@ fn petitions(ledger: &Ledger) -> Result<String, String> {
             p.id,
             p.execution,
             p.seq,
-            under(&p.question, "    ")
+            under(p.question.en(), "    ")
         ));
         if !p.options.is_empty() {
             let options: Vec<String> = p.options.iter().map(|o| inline(o)).collect();
@@ -92,10 +93,16 @@ fn petitions(ledger: &Ledger) -> Result<String, String> {
 
 fn trace(ledger: &Ledger, db: &Path, world: &Path, target: &str) -> Result<String, String> {
     if let Some((name, version)) = plank_target(target) {
-        return theseus_night::lineage(db, name, version).map_err(|e| e.to_string());
+        return match theseus_night::lineage(db, name, version) {
+            Ok(said) => Ok(said.en().to_owned()),
+            Err(e) => Err(e.to_string()),
+        };
     }
     if let Some(id) = pictures::target(target) {
-        return pictures::why(ledger, id).map_err(|e| e.to_string());
+        return match pictures::why(ledger, id) {
+            Ok(said) => Ok(said.en().to_owned()),
+            Err(e) => Err(e.to_string()),
+        };
     }
     if let Some(task) = target.strip_prefix("task/").and_then(|n| n.parse().ok()) {
         return why::task(ledger, db, world, TaskId(task)).map_err(|e| e.to_string());

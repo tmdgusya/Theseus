@@ -7,9 +7,6 @@ pub mod desk;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -18,10 +15,10 @@ use theseus_ai::{
     Standing,
 };
 use theseus_crew::{Reach, Unreachable};
-use theseus_host::ledger::files;
+use theseus_lang::Phrase;
 use tokio::sync::mpsc::unbounded_channel;
-use toml_edit::{DocumentMut, Item, Table, Value};
 
+use crate::config::{self, Unedited, put, replace};
 use crate::lock;
 
 /// The aliases the crew's roles ask for.
@@ -40,7 +37,7 @@ pub struct Connector {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trouble {
     /// `models.toml` cannot be read, or not changed as asked.
-    Catalog(String),
+    Catalog(Phrase),
     /// The alias names no model.
     Unset { alias: String },
     /// Neither an alias nor a model of the catalog.
@@ -63,47 +60,54 @@ pub enum Lack {
     SignIn,
     Settings(Vec<String>),
     /// Signed in once, but only signing in again helps.
-    SignInAgain(String),
+    SignInAgain(Phrase),
     /// The credential store cannot be read.
-    Store(String),
+    Store(Phrase),
 }
 
-impl fmt::Display for Lack {
+impl Lack {
     /// In two or three words.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Lack::Key => f.write_str("no key"),
-            Lack::SignIn => f.write_str("not signed in"),
-            Lack::Settings(names) => write!(f, "needs {}", names.join(", ")),
-            Lack::SignInAgain(_) => f.write_str("sign in again"),
-            Lack::Store(_) => f.write_str("auth.json unreadable"),
-        }
+    pub fn words(&self) -> Phrase {
+        Phrase::of(|l| match self {
+            Lack::Key => l.connect.no_key.to_owned(),
+            Lack::SignIn => l.connect.not_signed_in.to_owned(),
+            Lack::Settings(names) => l.connect.needs(&names.join(", ")),
+            Lack::SignInAgain(_) => l.connect.sign_in_again.to_owned(),
+            Lack::Store(_) => l.connect.store_unreadable.to_owned(),
+        })
     }
 }
 
 impl Trouble {
     /// In two or three words.
-    pub fn words(&self) -> String {
+    pub fn words(&self) -> Phrase {
         match self {
-            Trouble::Catalog(_) => "models.toml unreadable".into(),
-            Trouble::Unset { .. } => "no model".into(),
-            Trouble::Unknown { .. } => "unknown model".into(),
-            Trouble::Provider { lack, .. } => lack.to_string(),
+            Trouble::Catalog(_) => Phrase::of(|l| l.connect.file_unreadable),
+            Trouble::Unset { .. } => Phrase::of(|l| l.connect.no_model),
+            Trouble::Unknown { .. } => Phrase::of(|l| l.connect.unknown_model),
+            Trouble::Provider { lack, .. } => lack.words(),
         }
     }
 
     /// What is wrong, and what helps on the bridge.
-    pub fn on_the_bridge(&self) -> String {
+    pub fn on_the_bridge(&self) -> Phrase {
         match self {
-            Trouble::Catalog(_) => self.to_string(),
+            Trouble::Catalog(why) => why.clone(),
             // `deep` and `fast` mean nothing to someone who has not seen /models
-            Trouble::Unset { .. } => "no model is connected yet; /models connects one".into(),
-            _ => format!("{self}; /models connects one"),
+            Trouble::Unset { .. } => Phrase::of(|l| l.connect.none_yet),
+            _ => {
+                let why = self.said();
+                Phrase::with(|lang| lang.connect.connects(&why.is(lang)))
+            }
         }
     }
 
     /// What is wrong, and which command helps.
-    pub fn on_the_command_line(&self) -> String {
+    pub fn on_the_command_line(&self) -> Phrase {
+        self.with_command().into()
+    }
+
+    fn with_command(&self) -> String {
         match self {
             Trouble::Catalog(_) => self.to_string(),
             Trouble::Unset { alias: name } | Trouble::Unknown { name } => {
@@ -114,31 +118,42 @@ impl Trouble {
     }
 }
 
-impl fmt::Display for Trouble {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Trouble::Catalog(why) => f.write_str(why),
-            Trouble::Unset { alias } => write!(f, "`{alias}` names no model yet"),
-            Trouble::Unknown { name } => write!(f, "there is no model `{name}`"),
-            Trouble::Provider {
-                name,
-                model,
-                provider,
-                lack,
-                ..
-            } => {
-                if name != model {
-                    write!(f, "`{name}` is {model}, and ")?;
-                }
-                match lack {
-                    Lack::Key => write!(f, "{provider} has no key"),
-                    Lack::SignIn => write!(f, "{provider} is not signed in"),
-                    Lack::Settings(names) => write!(f, "{provider} needs {}", names.join(", ")),
-                    Lack::SignInAgain(why) => write!(f, "{provider} wants a new sign-in: {why}"),
-                    Lack::Store(why) => f.write_str(why),
+impl Trouble {
+    /// What is wrong.
+    pub fn said(&self) -> Phrase {
+        Phrase::with(|lang| {
+            let t = &lang.connect;
+            match self {
+                Trouble::Catalog(why) => why.is(lang).to_owned(),
+                Trouble::Unset { alias } => t.names_none(alias),
+                Trouble::Unknown { name } => t.no_such(name),
+                Trouble::Provider {
+                    name,
+                    model,
+                    provider,
+                    lack,
+                    ..
+                } => {
+                    let why = match lack {
+                        Lack::Key => t.has_no_key(provider),
+                        Lack::SignIn => t.is_not_signed_in(provider),
+                        Lack::Settings(names) => t.it_needs(provider, &names.join(", ")),
+                        Lack::SignInAgain(why) => t.new_sign_in(provider, &why.is(lang)),
+                        Lack::Store(why) => why.is(lang).to_owned(),
+                    };
+                    match name == model {
+                        true => why,
+                        false => t.is_and(name, model, &why),
+                    }
                 }
             }
-        }
+        })
+    }
+}
+
+impl fmt::Display for Trouble {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.said().en())
     }
 }
 
@@ -167,24 +182,20 @@ impl Connector {
     }
 
     /// The user's `models.toml`; empty where there is none yet.
-    fn text(&self) -> Result<String, String> {
+    fn text(&self) -> Result<String, Phrase> {
         let Some(file) = &self.file else {
             return Ok(String::new());
         };
-        match files::read_to_string(file) {
-            Ok(text) => Ok(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(format!("{}: {e}", file.display())),
-        }
+        config::text(file).map_err(|e| Phrase::at(file.display(), e))
     }
 
     /// `text` of the user's file as a catalog; a mistake is named with the file and the line.
-    fn load(&self, text: &str) -> Result<Catalog, String> {
+    fn load(&self, text: &str) -> Result<Catalog, Phrase> {
         let file = self.file.as_deref().unwrap_or(Path::new("models.toml"));
         Catalog::load_from(&file.display().to_string(), text).map_err(theseus_crew::flaw)
     }
 
-    pub fn catalog(&self) -> Result<Arc<Catalog>, String> {
+    pub fn catalog(&self) -> Result<Arc<Catalog>, Phrase> {
         let text = self.text()?;
         let mut built = lock(&self.built);
         if let Some((from, catalog)) = &*built
@@ -198,11 +209,11 @@ impl Connector {
     }
 
     /// Where the credential of `provider` comes from, if it can be called now.
-    pub fn standing(&self, provider: &Provider) -> Result<String, Lack> {
+    pub fn standing(&self, provider: &Provider) -> Result<Phrase, Lack> {
         match self.keyring.standing(provider) {
             Ok(Standing::Ready { source, .. }) => Ok(source),
             // The next request renews it first.
-            Ok(Standing::Stale) => Ok("signed in".into()),
+            Ok(Standing::Stale) => Ok(Phrase::of(|l| l.sign.signed_in)),
             Ok(Standing::SignInAgain { why }) => Err(Lack::SignInAgain(why)),
             Ok(Standing::Missing { wants, login }) => Err(match &provider.endpoint.auth {
                 Auth::Env(names) | Auth::Aws(names) | Auth::Gcp(names)
@@ -214,7 +225,7 @@ impl Connector {
                 _ if login => Lack::SignIn,
                 _ => Lack::Key,
             }),
-            Err(error) => Err(Lack::Store(error.to_string())),
+            Err(error) => Err(Lack::Store(Phrase::with(|lang| error.said(lang)))),
         }
     }
 
@@ -242,14 +253,20 @@ impl Connector {
         })
     }
 
-    /// What a crew asks before it records anything; `words` says it for where the sovereign is.
-    pub fn reach(self: &Arc<Self>, words: fn(&Trouble) -> String) -> Reach {
+    /// What a crew asks before it records anything, told for the bridge or for the command line,
+    /// wherever the sovereign is.
+    pub fn reach(self: &Arc<Self>, on_the_bridge: bool) -> Reach {
         let connector = self.clone();
         Arc::new(move |name| match connector.trouble(name) {
             None => Ok(()),
             Some(trouble) => Err(Unreachable {
-                why: words(&trouble),
+                why: match on_the_bridge {
+                    true => trouble.on_the_bridge(),
+                    false => trouble.on_the_command_line(),
+                },
                 unknown: !matches!(trouble, Trouble::Provider { .. }),
+                // the command line names the alias instead
+                none: on_the_bridge && matches!(trouble, Trouble::Unset { .. }),
             }),
         })
     }
@@ -257,9 +274,9 @@ impl Connector {
     /// Lets `alias` name `model` (`provider/id`), if its provider can be called right now. The
     /// first model for `deep` is `fast`'s too, while that names none. Returns the aliases set.
     pub fn set_alias(&self, alias: &str, model: &str) -> Result<Vec<String>, Box<Trouble>> {
-        let catalog = |why: String| Box::new(Trouble::Catalog(why));
+        let catalog = |why: Phrase| Box::new(Trouble::Catalog(why));
         if alias.is_empty() || alias.contains(['/', ':']) || alias.contains(char::is_whitespace) {
-            return Err(catalog(format!("{alias:?} is no name for an alias")));
+            return Err(catalog(Phrase::of(|l| l.connect.no_alias(&alias))));
         }
         // An alias of an alias would name nothing.
         if !model.contains('/') {
@@ -272,7 +289,7 @@ impl Connector {
         let file = self
             .file
             .as_deref()
-            .ok_or_else(|| catalog("no home directory: pass --catalog <file>".into()))?;
+            .ok_or_else(|| catalog(Phrase::of(|l| l.connect.no_place)))?;
         let text = self.text().map_err(catalog)?;
         let known = self.load(&text).map_err(catalog)?;
         let [deep, fast] = ALIASES;
@@ -283,7 +300,7 @@ impl Connector {
         let new = name_model(&text, &set, model).map_err(catalog)?;
         // Never leave a catalog behind that does not load.
         self.load(&new).map_err(catalog)?;
-        replace(file, &new).map_err(|e| catalog(format!("{}: {e}", file.display())))?;
+        replace(file, &new).map_err(|e| catalog(Phrase::at(file.display(), e)))?;
         Ok(set)
     }
 
@@ -293,7 +310,7 @@ impl Connector {
         provider: &Provider,
         cancel: &CancellationToken,
         mut show: impl FnMut(SignInEvent),
-    ) -> Result<(), String> {
+    ) -> Result<(), Phrase> {
         let (events, mut shown) = unbounded_channel();
         let signing_in = self.keyring.sign_in(provider, events, cancel);
         tokio::pin!(signing_in);
@@ -305,7 +322,7 @@ impl Connector {
                     while let Ok(event) = shown.try_recv() {
                         show(event);
                     }
-                    return done.map_err(|e| e.to_string());
+                    return done.map_err(|e| Phrase::with(|lang| e.said(lang)));
                 }
             }
         }
@@ -318,10 +335,11 @@ impl Connector {
         key: Secret,
         settings: Vec<(String, String)>,
         cancel: &CancellationToken,
-    ) -> Result<(), String> {
+    ) -> Result<(), Phrase> {
         let settings: BTreeMap<String, String> = settings.into_iter().collect();
         let stored = self.keyring.set_key(provider, key, settings, cancel);
-        stored.await.map_err(|e| e.to_string())
+        let stored = stored.await;
+        stored.map_err(|e| Phrase::with(|lang| e.said(lang)))
     }
 }
 
@@ -331,80 +349,25 @@ fn price(model: &Model) -> Option<(f64, f64)> {
     (input > 0.0 || output > 0.0).then_some((input, output))
 }
 
-fn provider<'a>(catalog: &'a Catalog, id: &str) -> Result<&'a Provider, String> {
+/// How a provider stands that can be called, by where its credential comes from.
+fn ready(source: &Phrase) -> Phrase {
+    Phrase::with(|lang| lang.connect.ready(&source.is(lang)))
+}
+
+fn provider<'a>(catalog: &'a Catalog, id: &str) -> Result<&'a Provider, Phrase> {
     catalog
         .providers()
         .find(|provider| provider.id.0 == id)
-        .ok_or_else(|| format!("there is no provider `{id}`; `theseus login` lists them"))
+        .ok_or_else(|| Phrase::of(|l| l.connect.no_provider(&id)))
 }
 
 /// `text` with `aliases` naming `model`, and everything else in it as the user wrote it.
-fn name_model(text: &str, aliases: &[String], model: &str) -> Result<String, String> {
-    let mut doc: DocumentMut = text
-        .parse()
-        .map_err(|_| "models.toml cannot be edited".to_owned())?;
-    let table = doc
-        .entry("aliases")
-        .or_insert_with(|| Item::Table(Table::new()))
-        .as_table_like_mut()
-        .ok_or("models.toml: `aliases` is not a table")?;
-    for alias in aliases {
-        let mut value = Value::from(model);
-        // A comment behind the old value stays behind the new one.
-        if let Some(old) = table.get(alias).and_then(Item::as_value) {
-            *value.decor_mut() = old.decor().clone();
-        }
-        match table.get_mut(alias) {
-            Some(item) => *item = Item::Value(value),
-            None => {
-                table.insert(alias, Item::Value(value));
-            }
-        }
-    }
-    Ok(doc.to_string())
-}
-
-/// Puts `text` in `file`'s place at once. A new file is for the user alone, since it may come to
-/// hold keys; one that exists keeps its mode, and a link to it stays a link.
-pub(crate) fn replace(file: &Path, text: &str) -> std::io::Result<()> {
-    let (file, permissions) = match std::fs::canonicalize(file) {
-        Ok(real) => {
-            let permissions = std::fs::metadata(&real)?.permissions();
-            (real, Some(permissions))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (file.to_path_buf(), None),
-        Err(e) => return Err(e),
-    };
-    let dir = file
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let mut name = std::ffi::OsString::from(".");
-    name.push(file.file_name().unwrap_or_default());
-    name.push(format!(".{}.new", std::process::id()));
-    let new = dir.join(name);
-    let written = (|| {
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&new)?;
-        out.write_all(text.as_bytes())?;
-        if let Some(permissions) = permissions {
-            out.set_permissions(permissions)?;
-        }
-        out.sync_all()?;
-        std::fs::rename(&new, &file)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&new);
-        return written;
-    }
-    // The new file is in place. Where a directory cannot be synced, that is no failure.
-    let _ = File::open(dir).and_then(|dir| dir.sync_all());
-    Ok(())
+fn name_model(text: &str, aliases: &[String], model: &str) -> Result<String, Phrase> {
+    let keys: Vec<&str> = aliases.iter().map(String::as_str).collect();
+    put(text, "aliases", &keys, model).map_err(|e| match e {
+        Unedited::Broken(_) => Phrase::of(|l| l.connect.cannot_edit),
+        Unedited::NoTable => Phrase::of(|l| l.connect.no_table),
+    })
 }
 
 #[cfg(test)]
@@ -501,9 +464,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = connector(dir.path(), &[("CLOUDFLARE_API_KEY", "k")]);
         let unset = c.trouble("deep").unwrap();
-        assert_eq!(unset.words(), "no model");
+        assert_eq!(unset.words().en(), "no model");
         assert_eq!(
-            unset.on_the_bridge(),
+            unset.on_the_bridge().en(),
             "no model is connected yet; /models connects one"
         );
         let lack = |id: &str| {
@@ -516,6 +479,6 @@ mod tests {
             lack("cloudflare-workers-ai"),
             Err(Lack::Settings(vec!["CLOUDFLARE_ACCOUNT_ID".into()]))
         );
-        assert_eq!(lack("ollama"), Ok("no key needed".into()));
+        assert_eq!(lack("ollama").unwrap().en(), "no key needed");
     }
 }

@@ -29,10 +29,12 @@ use theseus_fantasy::Practice;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{Ledger, PlankSet, kept};
 use theseus_improve::{ExamSet, Repo, ScriptExaminee, Shipyard, Store};
+use theseus_lang::{Lang, Phrase, grouped};
 use theseus_night::{Auditor, RoleAuditor, Shipwright, install};
 use theseus_tui::Reply;
 
 use crate::config::Config;
+use crate::words::{Came, Wrong, joined};
 use crate::{BINARY, lock, logbook};
 
 /// The repository line hull changes land on.
@@ -57,15 +59,15 @@ pub struct Helm {
 }
 
 /// Who keeps the ship, from outside: `None` when nobody does.
-pub fn holder(db: &Path) -> Result<Option<String>, String> {
+pub fn holder(db: &Path) -> Result<Option<Phrase>, Wrong> {
     // looking takes nothing and makes no lock file where nobody ever kept the ship
     if !kept(db) {
         return Ok(None);
     }
     let said = std::fs::read_to_string(lock_path(db)).unwrap_or_default();
     Ok(Some(match said.is_empty() {
-        true => "another process".into(),
-        false => said,
+        true => Phrase::of(|l| l.dream.another_process),
+        false => said.into(),
     }))
 }
 
@@ -76,9 +78,9 @@ fn lock_path(db: &Path) -> PathBuf {
 }
 
 /// Takes the helm for `by` (a command, said in the lock file), or says who holds it.
-pub fn take(db: &Path, by: &str) -> Result<Result<Helm, String>, String> {
+pub fn take(db: &Path, by: &str) -> Result<Result<Helm, Phrase>, Wrong> {
     let path = lock_path(db);
-    let shown = |e: std::io::Error| format!("{}: {e}", path.display());
+    let shown = |e: std::io::Error| Wrong::from(Phrase::at(path.display(), e));
     let mut file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -105,9 +107,9 @@ pub fn take(db: &Path, by: &str) -> Result<Result<Helm, String>, String> {
             let mut said = String::new();
             let _ = file.read_to_string(&mut said);
             Ok(Err(if said.is_empty() {
-                "another process".into()
+                Phrase::of(|l| l.dream.another_process)
             } else {
-                said
+                said.into()
             }))
         }
         Err(TryLockError::Error(e)) => Err(shown(e)),
@@ -143,20 +145,22 @@ fn mind(spec: &str, catalog: Option<&Path>) -> Result<Mind, String> {
 
 /// Why the model that `[dreaming]` names cannot be used, without the name: what stands in a
 /// settings file may be a key in the wrong place.
-fn unusable(spec: &str, why: &str) -> String {
+fn unusable(spec: &str, why: &str) -> Phrase {
     let name = spec.rsplit(['/', ':']).next().unwrap_or(spec);
-    let why = match why.contains(name) && !crate::connect::ALIASES.contains(&spec) {
-        true => "I know no such model",
-        false => why,
-    };
-    format!("the model of [dreaming] in config.toml: {why}")
+    let hides = why.contains(name) && !crate::connect::ALIASES.contains(&spec);
+    Phrase::of(|l| {
+        l.dream.its_model(match hides {
+            true => &l.dream.no_such_model,
+            false => &why,
+        })
+    })
 }
 
 /// A role's models, in order, each ready for the dream; one that does not resolve is left out
 /// and said.
-fn minds(crew: &Crew, role: &str, ship: &Ship, notes: &mut Vec<String>) -> Vec<Mind> {
+fn minds(crew: &Crew, role: &str, ship: &Ship, notes: &mut Vec<Phrase>) -> Vec<Mind> {
     let Ok(role) = crew.role(role) else {
-        notes.push(format!("there is no {role} to dream with"));
+        notes.push(Phrase::of(|l| l.dream.no_role(&role)));
         return Vec::new();
     };
     role.chain()
@@ -164,73 +168,71 @@ fn minds(crew: &Crew, role: &str, ship: &Ship, notes: &mut Vec<String>) -> Vec<M
         .filter_map(|spec| {
             canonical_spec(spec, &ship.world)
                 .and_then(|spec| mind(&spec, ship.catalog.as_deref()))
-                .map_err(|e| notes.push(format!("the {} cannot use {spec}: {e}", role.name)))
+                .map_err(|e| notes.push(Phrase::of(|l| l.dream.cannot_use(&role.name, &spec, &e))))
                 .ok()
         })
         .collect()
 }
 
 /// The repository the World lives in.
-fn repository(world: &Path) -> Result<PathBuf, String> {
+fn repository(world: &Path) -> Result<PathBuf, Wrong> {
     let out = Process::new("git")
         .arg("-C")
         .arg(world)
         .args(["rev-parse", "--show-toplevel"])
         .output()
-        .map_err(|e| format!("git: {e}"))?;
+        .map_err(|e| Phrase::from(format!("git: {e}")))?;
     if !out.status.success() {
-        return Err(format!("{} is in no git repository", world.display()));
+        return Err(Phrase::of(|l| l.dream.no_repository(&world.display())).into());
     }
     Ok(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
 }
 
 /// The night's shipwright: practice, the shipyard on the World's repository, the auditor.
-fn shipwright(ship: &Ship, crew: &Crew, notes: &mut Vec<String>) -> Result<Shipwright, String> {
+fn shipwright(ship: &Ship, crew: &Crew, notes: &mut Vec<Phrase>) -> Result<Shipwright, Wrong> {
     let root = repository(&ship.world)?;
     let dir = root.join("keel/exam");
     if !dir.exists() {
-        return Err(format!("no exam set in {} yet", dir.display()));
+        return Err(Phrase::of(|l| l.dream.no_exam(&dir.display())).into());
     }
-    let exam = ExamSet::load(&dir)
-        .map_err(|e| format!("no exam set to gate improvements at {}: {e}", dir.display()))?;
+    let exam =
+        ExamSet::load(&dir).map_err(|e| Phrase::of(|l| l.dream.bad_exam(&dir.display(), &e)))?;
     let mut base = PlankSet::default();
     base.0.insert("binary".into(), BINARY.into());
-    let examinee = ScriptExaminee::open(&ship.db, base).map_err(|e| e.to_string())?;
-    let store = Store::open(&ship.db).map_err(|e| e.to_string())?;
+    let examinee = ScriptExaminee::open(&ship.db, base).map_err(Wrong::from)?;
+    let store = Store::open(&ship.db).map_err(Wrong::from)?;
     let mut yard = Shipyard::new(store, exam, Box::new(examinee));
     let repo = Repo::new(&root, LINE);
     match repo.head() {
         Ok(_) => yard.repo = Some(repo),
-        Err(_) => notes.push(format!(
-            "{} has no {LINE} line, so hull changes cannot be gated (git branch {LINE} makes one)",
-            root.display()
-        )),
+        Err(_) => notes.push(Phrase::of(|l| l.dream.no_line(&root.display(), &LINE))),
     }
     let auditor = minds(crew, "auditor", ship, notes);
     let auditor: Option<Box<dyn Auditor>> = if auditor.is_empty() {
-        notes.push("no model can check changes to my own program, so they wait".into());
+        notes.push(Phrase::of(|l| l.dream.no_auditor));
         None
     } else {
         Some(Box::new(RoleAuditor {
             role: "auditor".into(),
-            prompt: crew.role("auditor").map_err(|e| e.0)?.prompt.clone(),
+            prompt: crew.role("auditor").map_err(Wrong::from)?.prompt.clone(),
             minds: auditor,
         }))
     };
-    let practice = Practice::open(&ship.db).map_err(|e| e.to_string())?;
+    let practice = Practice::open(&ship.db).map_err(Wrong::from)?;
     Ok(Shipwright::new(practice, yard, auditor))
 }
 
 /// The keeper of `ship`, its mind set and the night installed, and notes on what it goes
 /// without. Its futures are not `Send`: build it on the thread that runs it.
-pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<String>), String> {
+pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<Phrase>), Wrong> {
     let config = dream_config(&ship.config)?;
-    let canon = Canon::open(&ship.world).map_err(|e| format!("{}: {e}", ship.world.display()))?;
+    let canon = Canon::open(&ship.world)
+        .map_err(|e| Wrong::from(e).with(|_, why| format!("{}: {why}", ship.world.display())))?;
     let crew = Crew::load(Some(canon.bundle()));
-    let mut notes: Vec<String> = crew
+    let mut notes: Vec<Phrase> = crew
         .problems()
         .iter()
-        .map(|p| format!("left out: {p}"))
+        .map(|(file, why)| Phrase::with(|lang| lang.dream.left_out(file, &why.is(lang))))
         .collect();
     let mind = match &config.model {
         Some(spec) => {
@@ -245,14 +247,14 @@ pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<String>), String> {
             .next(),
     };
     let mut keeper =
-        DreamKeeper::open(&ship.db, &ship.world, config, Utc::now()).map_err(|e| e.to_string())?;
+        DreamKeeper::open(&ship.db, &ship.world, config, Utc::now()).map_err(Wrong::from)?;
     match mind {
         Some(mind) => keeper = keeper.with_mind(mind),
-        None => notes.push("no model reads the finished work, so it is only kept".into()),
+        None => notes.push(Phrase::of(|l| l.dream.no_reader)),
     }
     match shipwright(ship, &crew, &mut notes) {
-        Ok(wright) => keeper = install(keeper, wright).map_err(|e| e.to_string())?,
-        Err(why) => notes.push(format!("no change to my own program is tried: {why}")),
+        Ok(wright) => keeper = install(keeper, wright).map_err(Wrong::from)?,
+        Err(e) => notes.push(e.with(|lang, why| lang.dream.no_change(&why)).why),
     }
     Ok((keeper, notes))
 }
@@ -261,7 +263,7 @@ pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<String>), String> {
 pub struct Kept {
     pub handle: KeeperHandle,
     /// What the keeper goes without, and why.
-    pub notes: Vec<String>,
+    pub notes: Vec<Phrase>,
     /// What the keeper has to say, oldest first, until someone hears it.
     news: Arc<Mutex<Vec<Reply>>>,
     _helm: Helm,
@@ -275,7 +277,7 @@ impl Kept {
 
 /// Keeps `ship` on a thread of its own until the process ends, and takes orders other
 /// processes leave in the ledger.
-pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
+pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, Wrong> {
     let news: Arc<Mutex<Vec<Reply>>> = Arc::default();
     let (tx, rx) = mpsc::channel();
     let heard = news.clone();
@@ -286,7 +288,7 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
             let built = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|e| e.to_string())
+                .map_err(Wrong::from)
                 .and_then(|rt| Ok((rt, keeper(&s)?)));
             let (runtime, (keeper, notes)) = match built {
                 Ok(b) => b,
@@ -298,24 +300,23 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
             let _ = tx.send(Ok((keeper.handle(), notes)));
             let tell = |said: Reply| lock(&heard).push(said);
             let ran = runtime.block_on(keeper.run_with(|stepped| match stepped {
-                Stepped::Woke(r) => tell(Ok(format!(
-                    "I looked back over the finished work. What I learned is in the logbook. ({}, {})",
-                    r.run,
-                    crate::budget::within(r.spent, r.cap)
-                ))),
-                Stepped::Yielded(phase) => tell(Ok(format!(
-                    "I stopped looking back over finished work, at {phase}. I go on from there the next time you are away."
-                ))),
+                Stepped::Woke(r) => tell(Ok(Phrase::with(|lang| {
+                    let tokens = crate::budget::within(r.spent, r.cap, lang);
+                    lang.dream.looked_back(&r.run, &tokens)
+                }))),
+                Stepped::Yielded(phase) => tell(Ok(Phrase::with(|lang| {
+                    lang.dream.stopped_at(&phase.said(lang))
+                }))),
                 Stepped::Awake => {}
             }));
             if let Err(e) = ran {
-                tell(Err(format!("I cannot look back over finished work any more until you open me again: {e}")));
+                tell(Err(Phrase::with(|lang| {
+                    lang.dream.cannot_any_more(&e.said(lang))
+                })));
             }
         })
-        .map_err(|e| e.to_string())?;
-    let (handle, notes) = rx
-        .recv()
-        .map_err(|_| "the keeper's thread died".to_string())??;
+        .map_err(Wrong::from)?;
+    let (handle, notes) = rx.recv().map_err(|_| Phrase::of(|l| l.dream.died))??;
     let orders = handle.clone();
     let db = ship.db.clone();
     let heard = news.clone();
@@ -324,32 +325,32 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, String> {
         .spawn(move || {
             let store = match theseus_dream::Store::open(&db) {
                 Ok(s) => s,
-                Err(e) => return lock(&heard).push(Err(format!("orders: {e}"))),
+                Err(e) => {
+                    let why = Phrase::with(|lang| format!("orders: {}", e.said(lang)));
+                    return lock(&heard).push(Err(why));
+                }
             };
             // An order is obeyed once: one that cannot be marked taken stops the taking.
-            let taken = || -> Result<(), theseus_dream::DreamError> {
+            let taken = || -> Result<(), DreamError> {
                 loop {
                     thread::sleep(Duration::from_millis(300));
                     for (id, order) in store.orders()? {
                         let said = match orders.obey(order) {
                             Ok(s) => s,
-                            Err(s) => format!("not done: {s}"),
+                            Err(why) => Phrase::with(|lang| lang.dream.not_done(&why.is(lang))),
                         };
                         store.took(id, &said)?;
-                        lock(&heard).push(Ok(format!(
-                            "/dream {}, given in another window: {said}",
-                            order.as_str()
-                        )));
+                        lock(&heard).push(Ok(Phrase::with(|lang| {
+                            lang.dream.from_elsewhere(&order.as_str(), &said.is(lang))
+                        })));
                     }
                 }
             };
             if let Err(e) = taken() {
-                lock(&heard).push(Err(format!(
-                    "/dream given in another window does not reach me any more: {e}"
-                )));
+                lock(&heard).push(Err(Phrase::with(|lang| lang.dream.deaf(&e.said(lang)))));
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(Wrong::from)?;
     Ok(Kept {
         handle,
         notes,
@@ -376,15 +377,12 @@ impl Port {
 }
 
 impl Harbor for Port {
-    fn depart(&self) -> Result<(), String> {
+    fn depart(&self) -> Result<(), Phrase> {
         let mut at_sea = lock(&self.at_sea);
         if *at_sea == 0 {
             self.handle.crew_start().map_err(|_| {
                 let clock = self.handle.clock();
-                format!(
-                    "I look back over the finished work before more starts ({} steps so far). /dream now (or theseus dream now) does it at once; /dream off lets work start without it",
-                    clock.vars.pressure
-                )
+                Phrase::of(|l| l.dream.first(&clock.vars.pressure))
             })?;
         }
         *at_sea += 1;
@@ -412,7 +410,7 @@ impl Harbor for Port {
 /// `theseus dream now|off|on`: given to the keeper in another process when one keeps the ship,
 /// else obeyed here, by a keeper kept for this order alone. `now` then sleeps to the morning
 /// report and applies what the dream prepared, and says both.
-pub fn order(ship: &Ship, order: Order) -> Result<String, String> {
+pub fn order(ship: &Ship, order: Order) -> Came {
     let helm = match take(&ship.db, &format!("dream {}", order.as_str()))? {
         Ok(helm) => helm,
         Err(holder) => return elsewhere(ship, order, &holder),
@@ -420,124 +418,111 @@ pub fn order(ship: &Ship, order: Order) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(Wrong::from)?;
     let (mut keeper, notes) = keeper(ship)?;
-    let ledger = Ledger::open(&ship.db).map_err(|e| e.to_string())?;
-    let before = ledger.logbook(None).map_err(|e| e.to_string())?.len();
+    let ledger = Ledger::open(&ship.db).map_err(Wrong::from)?;
+    let before = ledger.logbook(None).map_err(Wrong::from)?.len();
     let said = keeper.handle().obey(order)?;
-    let mut out: Vec<String> = notes.iter().map(|n| format!("note: {n}")).collect();
+    let note = |n: &Phrase| Phrase::with(|lang| lang.dream.note(&n.is(lang)));
+    let mut out: Vec<Phrase> = notes.iter().map(note).collect();
     out.push(said);
     runtime.block_on(async {
         // `off` and `on` are kept by a step; `now` sleeps, wakes, and once awake applies.
-        let first = keeper.step(Utc::now()).await.map_err(|e| e.to_string())?;
+        let first = keeper.step(Utc::now()).await.map_err(Wrong::from)?;
         if let Stepped::Woke(_) = first {
-            keeper.step(Utc::now()).await.map_err(|e| e.to_string())?;
+            keeper.step(Utc::now()).await.map_err(Wrong::from)?;
         }
         if let Stepped::Yielded(phase) = first {
-            out.push(format!("the dream gave way at {phase}"));
+            out.push(Phrase::with(|lang| lang.dream.gave_way(&phase.said(lang))));
         }
-        Ok::<(), String>(())
+        Ok::<(), Wrong>(())
     })?;
     drop(helm);
-    let fresh = ledger.logbook(None).map_err(|e| e.to_string())?;
+    let fresh = ledger.logbook(None).map_err(Wrong::from)?;
     if fresh.len() > before {
-        out.push(logbook::render(&fresh[before..]).trim_end().to_owned());
+        let new = &fresh[before..];
+        out.push(Phrase::with(|lang| {
+            logbook::render(new, lang).trim_end().to_owned()
+        }));
     }
-    Ok(out.join("\n"))
+    Ok(joined(&out, "\n"))
 }
 
 /// Leaves the order for the keeper of another process, and waits a while for what it said.
-fn elsewhere(ship: &Ship, order: Order, holder: &str) -> Result<String, String> {
-    let store = theseus_dream::Store::open(&ship.db).map_err(|e| e.to_string())?;
+fn elsewhere(ship: &Ship, order: Order, holder: &Phrase) -> Came {
+    let store = theseus_dream::Store::open(&ship.db).map_err(Wrong::from)?;
     let id = store
         .order(
             order,
             &format!("theseus dream (pid {})", std::process::id()),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(Wrong::from)?;
     let until = Instant::now() + PATIENCE;
     while Instant::now() < until {
-        if let Some(said) = store.said(id).map_err(|e| e.to_string())? {
-            return Ok(format!("{holder} looks after this and took it on: {said}"));
+        if let Some(said) = store.said(id).map_err(Wrong::from)? {
+            return Ok(Phrase::with(|lang| {
+                lang.dream.took_on(&holder.is(lang), &said.is(lang))
+            }));
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Ok(format!(
-        "{holder} looks after this and has not taken it on in {}s; it does so when it looks next",
-        PATIENCE.as_secs()
-    ))
+    Ok(Phrase::with(|lang| {
+        lang.dream.not_taken(&holder.is(lang), &PATIENCE.as_secs())
+    }))
 }
 
 /// `/dream`: the same as [`status`], told to someone who has read no docs.
-pub fn told(ship: &Ship) -> Result<String, String> {
-    let e = |e: theseus_dream::DreamError| e.to_string();
+pub fn told(ship: &Ship) -> Came {
     let config = dream_config(&ship.config)?;
-    let ledger = Ledger::open_existing(&ship.db)
-        .map_err(|e| e.to_string())?
-        .ok_or("nothing has been started here yet")?;
-    let clock = theseus_dream::clock(&ship.db, &config, Utc::now()).map_err(e)?;
+    let ledger =
+        Ledger::open_existing(&ship.db)?.ok_or_else(|| Phrase::of(|l| l.dream.nothing_here))?;
+    let clock = theseus_dream::clock(&ship.db, &config, Utc::now())?;
     let v = &clock.vars;
-    let store = theseus_dream::Store::open_read_only(&ship.db).map_err(e)?;
-    let mut out = Vec::new();
-    if v.off {
-        out.push("Dreaming is off. /dream on turns it on.".into());
-    } else {
-        out.push(
-            "Dreaming is on: while you are away I look back over finished work and note what is worth keeping."
-                .into(),
-        );
-    }
-    match (v.mode, v.phase) {
-        (Mode::Dreaming, _) => out.push("I am at it now.".into()),
-        (_, Some(_)) => out.push("I was called away from it, and go on with it next time.".into()),
-        _ if v.off => {}
-        _ if v.alarm => out.push("I do it next when you are away and no work is under way.".into()),
-        _ => out.push(format!(
-            "I do it next at {}, or sooner after much new work.",
-            clock
-                .alarm_at
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-        )),
-    }
-    if let Some(store) = store
-        && let Some(last) = store.records().map_err(e)?.pop()
-    {
-        let at = theseus_tui::when::moment(&last.woke_at);
-        out.push(match last.digested.len() {
-            1 => format!("The last time was {at}, over 1 step of work."),
-            n => format!("The last time was {at}, over {n} steps of work."),
-        });
-    }
-    let a = Allowance::today(&ledger, &config).map_err(e)?;
-    let used = crate::budget::grouped(a.spent.tokens.total());
-    let mut spent = match a.tokens {
-        Some(most) => format!(
-            "It has used {used} of the {} tokens it may use today",
-            crate::budget::grouped(most)
-        ),
-        None => format!("It has used {used} tokens today"),
+    let store = theseus_dream::Store::open_read_only(&ship.db)?;
+    let last = match store {
+        Some(store) => store.records()?.pop(),
+        None => None,
     };
-    if let Some(most) = a.cost {
-        spent.push_str(&format!(
-            " and cost ${:.2} of the ${most:.2} it may",
-            a.spent.cost
-        ));
-    }
-    if a.unlimited() {
-        spent.push_str(", and no limit is set");
-    }
-    if a.exhausted() {
-        spent.push_str(", so it spends nothing more today");
-    }
-    out.push(spent + ".");
-    match holder(&ship.db)? {
-        Some(h) if !h.contains(&format!("(pid {})", std::process::id())) => {
-            out.push(format!("{h} looks after this."));
+    let a = Allowance::today(&ledger, &config)?;
+    let used = grouped(a.spent.tokens.total());
+    let me = format!("(pid {})", std::process::id());
+    let keeper = holder(&ship.db)?.filter(|h| !h.en().contains(&me));
+    let next = clock.alarm_at.with_timezone(&Local);
+    let next = next.format("%Y-%m-%d %H:%M");
+    Ok(Phrase::with(|lang| {
+        let t = &lang.dream;
+        let mut out = vec![match v.off {
+            true => t.told_off.to_owned(),
+            false => t.told_on.to_owned(),
+        }];
+        match (v.mode, v.phase) {
+            (Mode::Dreaming, _) => out.push(t.now.into()),
+            (_, Some(_)) => out.push(t.called_away.into()),
+            _ if v.off => {}
+            _ if v.alarm => out.push(t.next_away.into()),
+            _ => out.push(t.next_at(&next)),
         }
-        _ => {}
-    }
-    Ok(out.join("\n"))
+        if let Some(last) = &last {
+            let at = theseus_tui::when::moment(&last.woke_at);
+            out.push(t.last(&at, last.digested.len()));
+        }
+        let mut spent = match a.tokens {
+            Some(most) => t.used_of(&used, &grouped(most)),
+            None => t.used_some(&used),
+        };
+        if let Some(most) = a.cost {
+            spent.push_str(&t.and_cost(a.spent.cost, most));
+        }
+        if a.unlimited() {
+            spent.push_str(t.and_no_limit);
+        }
+        if a.exhausted() {
+            spent.push_str(t.and_no_more);
+        }
+        out.push(spent + ".");
+        out.extend(keeper.as_ref().map(|h| t.looks_after(&h.is(lang))));
+        out.join("\n")
+    }))
 }
 
 /// `theseus dream status`: who keeps the ship, the scheduler as the records leave it, what the
@@ -545,15 +530,15 @@ pub fn told(ship: &Ship) -> Result<String, String> {
 pub fn status(ledger: Ledger, db: &Path, config: &Config) -> Result<String, String> {
     let e = |e: theseus_dream::DreamError| e.to_string();
     let limits = crate::budget::Limits::read(config)?;
-    let budgets = limits.holding(&ledger)?;
+    let budgets = limits.holding(&ledger).map_err(|e| e.to_string())?;
     let config = dream_config(config)?;
     let clock = theseus_dream::clock(db, &config, Utc::now()).map_err(e)?;
     let (v, k) = (&clock.vars, &clock.constants);
     let ledger = ledger.supposing(budgets);
     let store = theseus_dream::Store::open_read_only(db).map_err(e)?;
     let mut out = Vec::new();
-    out.push(match holder(db)? {
-        Some(h) => format!("keeper    {h}"),
+    out.push(match holder(db).map_err(|e| e.why.en().to_owned())? {
+        Some(h) => format!("keeper    {}", h.en()),
         None => "keeper    none: theseus tui or theseus watch keeps the ship; theseus dream now sleeps once".into(),
     });
     out.push(format!(
@@ -605,7 +590,7 @@ pub fn status(ledger: Ledger, db: &Path, config: &Config) -> Result<String, Stri
             "last      {} woke at {} · spent {} · {:?} · {applied}",
             last.run,
             last.woke_at,
-            crate::budget::within(last.spent, last.cap),
+            crate::budget::within(last.spent, last.cap, Lang::En),
             last.outcome
         ));
     }
@@ -629,11 +614,14 @@ mod tests {
             let why = mind(spec, Some(&catalog)).err().unwrap();
             assert!(why.contains("sk-misplaced"), "{why}");
             let said = unusable(spec, &why);
-            assert!(said.contains("config.toml: I know no such model"), "{said}");
-            assert!(!said.contains("sk-"), "{said}");
+            assert!(
+                said.en().contains("config.toml: I know no such model"),
+                "{said:?}"
+            );
+            assert!(!said.en().contains("sk-"), "{said:?}");
         }
         let said = unusable("deep", "models.toml, line 2: `deep` takes text in quotes");
-        assert!(said.contains("line 2: `deep` takes"), "{said}");
+        assert!(said.en().contains("line 2: `deep` takes"), "{said:?}");
     }
 
     /// A World and a ledger holding `n` finished waking executions.
@@ -719,8 +707,9 @@ mod tests {
         let refused = port.depart().unwrap_err();
         assert!(
             refused
+                .en()
                 .contains("I look back over the finished work before more starts (2 steps so far)"),
-            "{refused}"
+            "{refused:?}"
         );
         assert!(!handle.clock().vars.crew);
 
@@ -743,8 +732,8 @@ mod tests {
         let helm = take(&db, "watch").unwrap().unwrap();
         let other = take(&db, "tui").unwrap();
         let held = other.err().expect("the ledger is kept already");
-        assert!(held.starts_with("theseus watch (pid "), "{held}");
-        assert_eq!(holder(&db).unwrap().as_deref(), Some(held.as_str()));
+        assert!(held.en().starts_with("theseus watch (pid "), "{held:?}");
+        assert_eq!(holder(&db).unwrap(), Some(held));
         drop(helm);
         assert_eq!(holder(&db).unwrap(), None);
     }

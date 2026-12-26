@@ -65,7 +65,10 @@ fn a_word_reaches_the_crew_at_work_and_theseus_once_there_is_none() {
     assert!(transcript(&l, talk).contains("the person did not say"));
     let offer = card(&l);
     let sentence = "Please dont make the music any faster.";
-    assert_eq!(offer.options[0].says, "Tell the crew of “Write a tune”");
+    assert_eq!(
+        offer.options[0].says.en(),
+        "Tell the crew of “Write a tune”"
+    );
     let tells = offer.options[0].tells.as_ref().unwrap();
     assert_eq!(tells.brief.said[0].words, sentence);
     assert_eq!(l.told(TaskId(2)).unwrap().len(), 1, "a card tells nobody");
@@ -110,8 +113,8 @@ fn a_word_reaches_the_crew_at_work_and_theseus_once_there_is_none() {
         "{shown}"
     );
     assert_eq!(
-        helm.moot(&line).as_deref(),
-        Some("nobody works on it any more")
+        helm.moot(&line).unwrap().en(),
+        "nobody works on it any more"
     );
     assert!(helm.submit(&line).is_err());
 
@@ -367,7 +370,7 @@ fn a_conclusion_of_the_talk_goes_to_the_crew_by_a_pick_alone() {
         (offer.id, &[settled.to_owned()][..])
     );
     let came = l.act_offer(offer.id).unwrap().choice.unwrap().came;
-    assert!(came.unwrap().unwrap().starts_with("Told."));
+    assert!(came.unwrap().unwrap().en().starts_with("Told."));
 
     std::fs::write(d.join("go"), "").unwrap();
     quiet(&helm);
@@ -376,5 +379,8 @@ fn a_conclusion_of_the_talk_goes_to_the_crew_by_a_pick_alone() {
     assert_eq!(status(d, 2), TaskStatus::Done);
     // nobody works on it any more: a card like it takes no pick, and nothing goes on record
     let late = helm.moot("/tell task/2 anything");
-    assert_eq!(late.as_deref(), Some("nobody works on it any more"));
+    assert_eq!(
+        late.as_ref().map(Phrase::en),
+        Some("nobody works on it any more")
+    );
 }

@@ -146,16 +146,14 @@ fn a_role_doc_that_is_wrong_is_left_out_and_named() {
         // every role it had is as it was
         assert!(crew.roles().eq(Crew::builtin().roles()));
         assert_eq!(crew.problems().len(), 1);
-        crew.problems()[0].0.clone()
+        assert_eq!(crew.problems()[0].0, rel);
+        crew.problems()[0].1.en().to_owned()
     };
     let e = refused(
         "crew/scout.md",
         "---\ntype: Crew Role\ntheseus:\n  role:\n    grant: [fs.read, fs.shred]\n---\n",
     );
-    assert!(
-        e.contains("crew/scout.md") && e.contains("`fs.shred`"),
-        "{e}"
-    );
+    assert!(e.contains("`fs.shred`"), "{e}");
     let e = refused(
         "crew/scout.md",
         "---\ntype: Crew Role\ntheseus:\n  role:\n    modle: deep\n---\n",
@@ -229,7 +227,7 @@ fn a_conversation_is_never_granted_work() {
         let doc = format!("---\ntype: Crew Role\ntheseus:\n  role:\n    grant: {grant}\n---\n");
         let (_dir, bundle) = world(&[("crew/theseus.md", &doc)]);
         let crew = Crew::load(Some(&bundle));
-        let e = &crew.problems()[0].0;
+        let e = crew.problems()[0].1.en();
         assert!(e.contains("a conversation does no work"), "{e}");
     }
 }
@@ -244,8 +242,8 @@ fn only_the_one_who_talks_offers_what_the_bridge_can_do() {
     }
     let doc = "---\ntype: Crew Role\ntheseus:\n  role:\n    grant: [fs.read, bridge.offer]\n---\n";
     let (_dir, bundle) = world(&[("crew/scout.md", doc)]);
-    let e = Crew::load(Some(&bundle)).problems()[0].0.clone();
-    assert!(e.contains("only theseus talks with the sovereign"), "{e}");
+    let e = Crew::load(Some(&bundle)).problems()[0].1.en().to_owned();
+    assert!(e.contains("only theseus talks with you"), "{e}");
     // `all` is all the work there is, and this is not work
     let doc = doc.replace("[fs.read, bridge.offer]", "all");
     let (_dir, bundle) = world(&[("crew/scout.md", &doc)]);

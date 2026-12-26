@@ -12,6 +12,7 @@ use ratatui::crossterm::event::KeyCode;
 use serde_json::json;
 use tempfile::TempDir;
 use theseus_genesis::{Event, Genesis, STARTER, Store};
+use theseus_lang::{Lang, Phrase, Setting};
 use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
     Grade, Hold, Inscription, Ledger, MessageId, Mode, ModeChangeId, NewChange, NewExecution,
@@ -20,21 +21,19 @@ use theseus_ledger::{
     TaskStatus, Tells, Tokens, VERDICTS, Verdict, Word,
 };
 
-use super::{Call, Dice, Ship, Step, Walker, press, seeds, steps, told};
+use super::{Call, Dice, Ship, Step, Walker, of_both, press, seeds, steps, told};
 use crate::app::Tui;
 use crate::art::{ColorMode, PALETTES, Renderer};
 use crate::{
-    Alias, Bridge, Eyes, Fonts, Heard, Hidden, Job, Model, Provider, Question, Reply, Roster,
-    Speaking, TuiOptions, WithPictures,
+    Alias, Bridge, Command, Eyes, Fonts, Heard, Hidden, Job, Model, Provider, Question, Reply,
+    Roster, Speaking, TuiOptions, WithPictures, roster::Blocked,
 };
 
 /// The bridge that answers, as the ledger names it.
 const BRIDGE: &str = "this bridge";
-/// The buttons that have work done once more.
-const AGAIN: [&str; 3] = ["Try again", "Start it again", "Continue"];
 
 /// What people type that leads somewhere, and what looks as if it did.
-const LINES: [&str; 45] = [
+const LINES: [&str; 48] = [
     "/",
     "/h",
     "/help",
@@ -80,6 +79,9 @@ const LINES: [&str; 45] = [
     "라벨을 다시 붙여줘",
     "what does it touch?",
     "/etc/hosts is stale",
+    "/language ko",
+    "/language en",
+    "/language auto",
 ];
 
 #[derive(Default)]
@@ -99,9 +101,19 @@ pub(super) struct State {
     refuses: bool,
     eyes: Option<Eyes>,
     dreaming: Option<bool>,
-    no_crew: BTreeMap<TaskId, String>,
+    no_crew: BTreeMap<TaskId, Phrase>,
     genesis: bool,
+    language: Setting,
     no_panel: bool,
+}
+
+/// The buttons that have work done once more.
+fn again() -> [Phrase; 3] {
+    [
+        Phrase::of(|l| l.act.try_again),
+        Phrase::of(|l| l.act.start_again),
+        Phrase::of(|l| l.act.continue_it),
+    ]
 }
 
 /// The engine: it does at once what it is asked, in the same ledger.
@@ -116,8 +128,11 @@ impl Engine {
         self.note(Call::Heard(words.to_owned()));
     }
 
-    fn decided(&self, what: String, words: &[&str]) {
-        let words = words.iter().map(|w| (*w).to_owned()).collect();
+    /// `words` may stand on the button in any language: it is the bridge that speaks one.
+    fn decided(&self, what: String, words: &[Phrase]) {
+        let said = |w: &Phrase| Lang::ALL.map(|lang| w.is(lang).to_owned());
+        let mut words: Vec<_> = words.iter().flat_map(said).collect();
+        words.dedup();
         self.note(Call::Decided(what, words));
     }
 
@@ -127,19 +142,22 @@ impl Engine {
 
     fn say(&self, words: &str, about: Option<Ref>) -> Reply {
         if self.0.borrow().refuses || self.0.borrow().blocked {
-            return Err("no model can be called now".into());
+            return Err(of_both("no model can be called now", "지금은 부를 모델이 없어요").into());
         }
         self.hears(words);
         let l = self.ledger()?;
         let talk = talk(&l);
         l.say(talk, words, about).map_err(|e| e.to_string())?;
-        Ok(String::new())
+        Ok("".into())
     }
 }
 
 fn talk(l: &Ledger) -> TaskId {
     let open = l.conversation().ok().flatten();
-    open.unwrap_or_else(|| l.open_conversation("Talk", "world.md").expect("a new talk"))
+    open.unwrap_or_else(|| {
+        l.open_conversation(of_both("Talk", "대화"), "world.md")
+            .expect("a new talk")
+    })
 }
 
 /// Some texts are higher than a window. Which ones takes no dice, so a walk that was written down
@@ -166,36 +184,51 @@ impl Bridge for Engine {
         let task = task.map(TaskId);
         match (verb, task) {
             ("/stop", Some(t)) => {
-                self.decided(line.into(), &["Stop it"]);
+                self.decided(line.into(), &[Phrase::of(|l| l.act.stop_it)]);
                 l.stop_task(t).map_err(fail)?;
                 l.set_task_status(t, TaskStatus::Failed).map_err(fail)?;
-                Ok(format!("{t} is stopped"))
+                Ok(of_both("it is stopped", "멈췄어요").into())
             }
             ("/resume", Some(_)) => {
-                self.decided(line.into(), &["Continue"]);
-                Ok(String::new())
+                self.decided(line.into(), &[Phrase::of(|l| l.act.continue_it)]);
+                Ok("".into())
             }
             ("/again", Some(t)) => {
-                self.decided(line.into(), &AGAIN);
+                self.decided(line.into(), &again());
                 l.try_again(t, false).map_err(fail)?;
-                Ok(String::new())
+                Ok("".into())
             }
             ("/start", Some(t)) if !rest.contains(' ') => {
-                self.decided(line.into(), &["Start it", "Start this part"]);
-                l.decide_offer(t, true).map_err(fail)?;
-                Ok(String::new())
-            }
-            ("/start", None) if rest.contains("task/") => {
                 self.decided(
                     line.into(),
-                    &["Start its 2 parts", "Start its 3 parts", "Start again from"],
+                    &[
+                        Phrase::of(|l| l.act.start_it),
+                        Phrase::of(|l| l.parts.start_this),
+                    ],
                 );
-                Ok(String::new())
+                l.decide_offer(t, true).map_err(fail)?;
+                Ok("".into())
+            }
+            ("/start", None) if rest.contains("task/") => {
+                let parts = |n: usize| Phrase::with(|l| l.parts.start(n));
+                self.decided(line.into(), &[parts(2), parts(3)]);
+                Ok("".into())
             }
             ("/new", _) => {
                 self.hears(line);
-                l.open_conversation("Talk", "world.md").map_err(fail)?;
-                Ok("A new conversation. The last one is kept.".into())
+                l.open_conversation(of_both("Talk", "대화"), "world.md")
+                    .map_err(fail)?;
+                Ok(of_both(
+                    "A new conversation. The last one is kept.",
+                    "새 대화예요. 지난 대화는 그대로 있어요.",
+                )
+                .into())
+            }
+            ("/language", _) => {
+                self.hears(line);
+                let set = Setting::ALL.into_iter().find(|s| s.as_str() == rest);
+                self.0.borrow_mut().language = set.ok_or("no such language")?;
+                Ok("".into())
             }
             ("/genesis", _) if self.0.borrow().genesis && !rest.is_empty() => {
                 self.hears(rest);
@@ -207,7 +240,7 @@ impl Bridge for Engine {
             }
             _ => {
                 self.hears(line);
-                Err(format!("{verb} is not a command here"))
+                Err(of_both("that is no command here", "그런 명령은 없어요").into())
             }
         }
     }
@@ -234,11 +267,14 @@ impl Bridge for Engine {
         }
         self.hears(text);
         self.ledger()?.say_to(work, text, &[]).map_err(fail)?;
-        Ok(String::new())
+        Ok("".into())
     }
 
     fn decide(&mut self, offer: TaskId, start: bool, plans: bool) -> Reply {
-        let word = if start { "Start it" } else { "Not yet" };
+        let word = match start {
+            true => Phrase::of(|l| l.act.start_it),
+            false => Phrase::of(|l| l.act.not_yet),
+        };
         self.decided(format!("{offer} {start}"), &[word]);
         let l = self.ledger()?;
         match plans {
@@ -246,13 +282,13 @@ impl Bridge for Engine {
             false => l.decide_offer(offer, start),
         }
         .map_err(fail)?;
-        Ok(String::new())
+        Ok("".into())
     }
 
     fn again(&mut self, work: TaskId, plans: bool) -> Reply {
-        self.decided(format!("/again {work}"), &AGAIN);
+        self.decided(format!("/again {work}"), &again());
         self.ledger()?.try_again(work, plans).map_err(fail)?;
-        Ok(String::new())
+        Ok("".into())
     }
 
     fn plans(&self, offer: TaskId) -> bool {
@@ -263,29 +299,31 @@ impl Bridge for Engine {
     fn choose(&mut self, offer: OfferId, option: Option<usize>) -> Reply {
         let l = self.ledger()?;
         let card = l.act_offer(offer).map_err(fail)?;
-        let words = match option.map(|n| &card.options[n]) {
+        let word = match option.map(|n| &card.options[n]) {
             Some(o) => {
                 // two buttons with one word on them say what they do
                 let same = card.options.iter().filter(|x| x.button == o.button);
                 [&o.button, &o.says][usize::from(same.count() > 1)].clone()
             }
-            None => "Not now".into(),
+            None => Phrase::of(|l| l.card.not_now),
         };
-        self.decided(format!("{offer} {option:?}"), &[&words]);
+        self.decided(format!("{offer} {option:?}"), &[word]);
         if let Some(n) = option.filter(|n| card.options[*n].tells.is_some()) {
-            let _ = l.pass_on(offer, n, "told").map_err(fail)?;
-            return Ok(String::new());
+            let told = Phrase::of(|l| l.helm.told);
+            let _ = l.pass_on(offer, n, &told).map_err(fail)?;
+            return Ok(Phrase::default());
         }
         l.choose_act(offer, option).map_err(fail)?;
         if option.is_some() {
-            l.act_came(offer, &Ok("it is done".into())).map_err(fail)?;
+            l.act_came(offer, &Ok(of_both("it is done", "다 했어요").into()))
+                .map_err(fail)?;
         }
-        Ok(String::new())
+        Ok("".into())
     }
 
-    fn moot(&self, line: &str) -> Option<String> {
+    fn moot(&self, line: &str) -> Option<Phrase> {
         let moot = self.0.borrow().moot.contains(line);
-        moot.then(|| "it is so already".into())
+        moot.then(|| of_both("it is so already", "이미 그래요").into())
     }
 
     fn speaking(&self) -> Option<Speaking> {
@@ -297,45 +335,76 @@ impl Bridge for Engine {
         self.0.borrow_mut().speaking.take().is_some()
     }
 
-    fn commands(&self) -> &'static [(&'static str, &'static str)] {
+    fn commands(&self) -> &'static [Command] {
         &[
-            ("/task ", "Start work on a goal without talking first"),
-            ("/start ", "Start work that was offered, such as task/3"),
-            ("/stop", "Stop the answer, or work, such as /stop task/3"),
-            ("/new", "Begin a new conversation"),
-            ("/genesis", "Go on with the first goal"),
-            ("/autonomy", "Say how much Theseus does by itself"),
-            ("/budget", "Show what was spent today, and what may be"),
-            ("/dream", "Show when it dreams next"),
-            ("/dream now", "Dream now"),
+            ("/task ", |_| {
+                of_both(
+                    "Start work on a goal without talking first",
+                    "이야기 없이 바로 작업 시작하기",
+                )
+            }),
+            ("/start ", |_| {
+                of_both(
+                    "Start work that was offered, such as task/3",
+                    "제안된 작업 시작하기",
+                )
+            }),
+            ("/stop", |_| {
+                of_both(
+                    "Stop the answer, or work, such as /stop task/3",
+                    "답변이나 작업 멈추기",
+                )
+            }),
+            ("/new", |_| {
+                of_both("Begin a new conversation", "새 대화 시작하기")
+            }),
+            ("/genesis", |_| {
+                of_both("Go on with the first goal", "첫 목표 이어서 하기")
+            }),
+            ("/autonomy", |_| {
+                of_both(
+                    "Say how much Theseus does by itself",
+                    "어디까지 알아서 할지 정하기",
+                )
+            }),
+            ("/budget", |_| {
+                of_both(
+                    "Show what was spent today, and what may be",
+                    "오늘 쓴 양 보기",
+                )
+            }),
+            ("/dream", |_| {
+                of_both("Show when it dreams next", "다음에 언제 돌아보는지 보기")
+            }),
+            ("/dream now", |_| of_both("Dream now", "지금 돌아보기")),
         ]
     }
 
     fn trace(&mut self, target: &str) -> Option<Reply> {
-        let plank = target.strip_prefix("procedure/")?;
-        Some(Err(format!("no plank {plank}")))
+        target.strip_prefix("procedure/")?;
+        Some(Err(of_both("no such plank", "그런 것은 없어요").into()))
     }
 
     fn answer_petition(&mut self, petition: PetitionId, answer: &str) -> Reply {
         // the words of an answer stand on its button, or were typed and then sent
         let words = [
-            answer,
-            "Answer with this",
-            "Approve",
-            "Reject",
-            "Reject, and say this",
+            answer.into(),
+            Phrase::of(|l| l.act.answer_with_this),
+            Phrase::of(|l| l.act.approve),
+            Phrase::of(|l| l.act.reject),
+            Phrase::of(|l| l.act.reject_saying),
         ];
         self.decided(answer.to_owned(), &words);
         let l = self.ledger()?;
         l.answer(petition, answer, &json!(answer)).map_err(fail)?;
-        Ok(String::new())
+        Ok("".into())
     }
 
     fn decide_proposal(&mut self, proposal: ProposalId, answer: &str) -> Reply {
         let word = match answer {
-            "approve" => "Approve",
-            "try again" => "Try again",
-            _ => "Reject it",
+            "approve" => Phrase::of(|l| l.act.approve),
+            "try again" => Phrase::of(|l| l.act.try_again),
+            _ => Phrase::of(|l| l.act.reject_it),
         };
         self.decided(answer.to_owned(), &[word]);
         let l = self.ledger()?;
@@ -343,15 +412,25 @@ impl Bridge for Engine {
             let why = Some(why.trim()).filter(|w| !w.is_empty());
             l.decide_proposal(proposal, Verdict::Rejected, Decider::Human, why)
                 .map_err(fail)?;
-            return Ok(format!("{proposal} is rejected. Nothing changed"));
+            return Ok(of_both("It is rejected. Nothing changed", "거절했어요").into());
         }
         if answer == "approve" {
             l.decide_proposal(proposal, Verdict::Approved, Decider::Human, None)
                 .map_err(fail)?;
             if proposal.0 % 2 == 0 {
-                let dirty = Inscription::Failed("log.md has changes that are not committed".into());
+                let dirty = Inscription::Failed(
+                    of_both(
+                        "log.md has changes that are not committed",
+                        "커밋하지 않은 변경이 있어요",
+                    )
+                    .into(),
+                );
                 l.record_inscription(proposal, &dirty).map_err(fail)?;
-                return Err("it is approved, but not in the World yet".into());
+                return Err(of_both(
+                    "it is approved, but not in the World yet",
+                    "승인했지만 아직 적지 못했어요",
+                )
+                .into());
             }
         }
         let commit = "0123456789abcdef".into();
@@ -359,14 +438,18 @@ impl Bridge for Engine {
             .map_err(fail)?;
         l.record_inscription(proposal, &Inscription::Applied { commit })
             .map_err(fail)?;
-        Ok(format!("{proposal} is approved"))
+        Ok(of_both("It is approved", "승인했어요").into())
     }
 
     fn request_correction(&mut self, entry: EntryId, note: &str) -> Reply {
         self.hears(note);
         match entry.0 % 2 {
-            0 => Ok("The herald appends it".into()),
-            _ => Err("corrections attach to the next watch".into()),
+            0 => Ok(of_both("The herald appends it", "기록에 덧붙일게요").into()),
+            _ => Err(of_both(
+                "corrections attach to the next watch",
+                "다음 기록에 덧붙일게요",
+            )
+            .into()),
         }
     }
 
@@ -380,10 +463,10 @@ impl Bridge for Engine {
 
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
         if mode == Mode::Yolo && how == "Shift+Tab" {
-            self.decided("yolo".into(), &["Switch to yolo"]);
+            self.decided("yolo".into(), &[Phrase::of(|l| l.can.autonomy_yolo_button)]);
         }
         self.0.borrow_mut().mode = Some(mode);
-        Ok(format!("{mode}: that is how it goes on from now"))
+        Ok(of_both("That is how it goes on from now", "이제부터 그렇게 할게요").into())
     }
 
     fn genesis(&mut self) -> Option<Genesis> {
@@ -401,15 +484,19 @@ impl Bridge for Engine {
             self.hears(words);
         }
         if matches!(event, Event::Agreed { .. }) {
-            self.decided("agreed".into(), &["Looks right, start"]);
+            self.decided("agreed".into(), &[Phrase::of(|l| l.first.agree)]);
         }
         let store = Store::open(&self.0.borrow().ledger).map_err(fail)?;
         store.append(&event).map_err(fail)?;
-        Ok(String::new())
+        Ok("".into())
     }
 
-    fn refused(&self) -> BTreeMap<TaskId, String> {
+    fn refused(&self) -> BTreeMap<TaskId, Phrase> {
         self.0.borrow().no_crew.clone()
+    }
+
+    fn language(&self) -> Option<Setting> {
+        Some(self.0.borrow().language)
     }
 
     fn dreaming(&self) -> Option<bool> {
@@ -429,10 +516,15 @@ impl Bridge for Engine {
     }
 
     fn pick_fonts(&mut self, yes: bool) -> Reply {
-        let word = if yes { "Install them" } else { "Not now" };
+        let word = match yes {
+            true => of_both("Install them", "설치하기").into(),
+            false => Phrase::of(|l| l.card.not_now),
+        };
         self.decided(format!("fonts {yes}"), &[word]);
-        self.0.borrow_mut().fonts = yes.then(|| Fonts::Busy("Installing two fonts…".into()));
-        Ok(String::new())
+        self.0.borrow_mut().fonts = yes.then(|| {
+            Fonts::Busy(of_both("Installing two fonts…", "글꼴 두 개를 설치하고 있어요…").into())
+        });
+        Ok("".into())
     }
 
     fn roster(&mut self) -> Option<Arc<Roster>> {
@@ -455,14 +547,14 @@ impl Bridge for Engine {
         self.0.borrow_mut().job = None;
     }
 
-    fn set_alias(&mut self, alias: &str, model: &str) -> Reply {
+    fn set_alias(&mut self, _alias: &str, model: &str) -> Reply {
         if model.starts_with("gone/") {
-            return Err("Gone has no key".into());
+            return Err(of_both("Gone has no key", "키가 없어요").into());
         }
         let mut state = self.0.borrow_mut();
         state.blocked = false;
         state.roster = Some(roster(&mut Dice::new(1), false));
-        Ok(format!("{alias} is {model}"))
+        Ok(of_both("It is set", "바꿨어요").into())
     }
 }
 
@@ -471,7 +563,12 @@ pub(super) fn roster(dice: &mut Dice, blocked: bool) -> Roster {
         id: id.into(),
         name: name.into(),
         ready,
-        standing: if ready { "ready · env" } else { "no key" }.into(),
+        standing: if ready {
+            of_both("ready · env", "준비됨")
+        } else {
+            of_both("no key", "키 없음")
+        }
+        .into(),
         key,
         sign_in,
         settings: match id {
@@ -481,12 +578,18 @@ pub(super) fn roster(dice: &mut Dice, blocked: bool) -> Roster {
     };
     let local = dice.one_in(2);
     let mut providers = vec![
-        provider("gone", "Gone", true, true, false),
+        provider("gone", of_both("Gone", "모델 상점"), true, true, false),
         provider("hangul", "한글 모델 상점", true, true, false),
-        provider("local", "On this machine", local, false, false),
-        provider("both", "Both", false, true, true),
-        provider("cloud", "Cloud", false, true, false),
-        provider("plan", "Plan", false, false, true),
+        provider(
+            "local",
+            of_both("On this machine", "이 컴퓨터"),
+            local,
+            false,
+            false,
+        ),
+        provider("both", of_both("Both", "둘 다"), false, true, true),
+        provider("cloud", of_both("Cloud", "구름"), false, true, false),
+        provider("plan", of_both("Plan", "요금제"), false, false, true),
     ];
     // those that can be called come first
     providers.sort_by_key(|p| !p.ready);
@@ -506,7 +609,7 @@ pub(super) fn roster(dice: &mut Dice, blocked: bool) -> Roster {
     let alias = |name: &str| Alias {
         name: name.into(),
         model: (!blocked).then(|| "hangul/깊은-생각-모델-1-미리보기".into()),
-        trouble: blocked.then(|| "no model".into()),
+        trouble: blocked.then(|| of_both("no model", "모델 없음").into()),
     };
     let unread = dice.one_in(12);
     Roster {
@@ -514,8 +617,21 @@ pub(super) fn roster(dice: &mut Dice, blocked: bool) -> Roster {
         providers,
         models,
         only: None,
-        blocked: (blocked || unread).then(|| "No model can answer. /models connects one".into()),
-        unread: unread.then(|| "models.toml, line 3: expected `=`, found `한글`".into()),
+        blocked: (blocked || unread).then(|| Blocked {
+            why: of_both(
+                "No model can answer. /models connects one",
+                "답할 모델이 없어요. /models로 연결하세요",
+            )
+            .into(),
+            unset: !unread,
+        }),
+        unread: unread.then(|| {
+            of_both(
+                "models.toml, line 3: expected `=`, found `한글`",
+                "셋째 줄을 읽지 못했어요",
+            )
+            .into()
+        }),
     }
 }
 
@@ -572,6 +688,8 @@ fn pages(dice: &mut Dice) -> (String, String) {
                 page(kind, &title, "", &body),
             )
         }
+        // what the parser says of it is in its own words
+        _ if super::in_korean() => ("notes/0.md".into(), page("Note", &title, "", &body)),
         _ => (
             format!("notes/broken-{}.md", dice.below(2)),
             format!("---\ntype: [\n---\n{body}"),
@@ -580,6 +698,10 @@ fn pages(dice: &mut Dice) -> (String, String) {
 }
 
 impl Crew {
+    fn speak(&self, set: Setting) {
+        self.state.borrow_mut().language = set;
+    }
+
     pub fn script(&self, dice: &mut Dice, dream: bool) -> NewExecution {
         NewExecution {
             run_id: None,
@@ -686,9 +808,9 @@ impl Crew {
                     .map(|_| ActOption {
                         name: "dream.now".into(),
                         line: (*dice.pick(&lines[if look { 2..5 } else { 0..2 }])).into(),
-                        button: dice.title(),
-                        says: dice.title(),
-                        note: some_long(dice.text()),
+                        button: dice.title().into(),
+                        says: dice.title().into(),
+                        note: some_long(dice.text()).into(),
                         look,
                         keeps: None,
                         tells: None,
@@ -699,9 +821,10 @@ impl Crew {
                 let crew = active.iter().rev().find(|t| t.id != talk(&self.l));
                 if let Some(t) = crew.filter(|_| !look && options.len() == 1) {
                     let o = &mut options[0];
-                    let added = vec![some_long(o.says.clone())];
-                    (o.name, o.line) = ("tell".into(), format!("/tell {} {}", t.id, o.says));
-                    o.says = format!("Tell the crew of “{}”", t.title);
+                    let says = o.says.en().to_owned();
+                    let added = vec![some_long(says.clone())];
+                    (o.name, o.line) = ("tell".into(), format!("/tell {} {says}", t.id));
+                    o.says = Phrase::of(|l| l.can.crew_of(&t.title));
                     let said = Vec::new();
                     let brief = Brief { said, added };
                     o.tells = Some(Tells { task: t.id, brief });
@@ -716,7 +839,7 @@ impl Crew {
                 let stop = match dice.below(6) {
                     0 => json!({ "reason": "aborted" }),
                     1 => {
-                        json!({ "reason": "error", "error": { "kind": "http", "message": dice.text() } })
+                        json!({ "reason": "error", "error": { "kind": "http", "status": 529, "message": dice.text() } })
                     }
                     2 => json!({ "reason": "budget", "turns": 3 }),
                     _ => json!({ "reason": "stop" }),
@@ -836,7 +959,7 @@ impl Crew {
                     1 => Vec::new(),
                     _ => (0..dice.below(6)).map(|_| dice.title()).collect(),
                 };
-                self.l.park(e, 1, &dice.text(), None, &options).ok()?;
+                self.l.park(e, 1, dice.text(), None, &options).ok()?;
             }
             4 => {
                 self.holds.remove(&task);
@@ -890,7 +1013,9 @@ impl Crew {
                     .ok()?;
             }
             3 => {
-                self.l.open_conversation("Talk", "world.md").ok()?;
+                self.l
+                    .open_conversation(of_both("Talk", "대화"), "world.md")
+                    .ok()?;
             }
             _ => {
                 let talk = talk(&self.l);
@@ -914,7 +1039,10 @@ impl Crew {
                 seq: 1,
                 watch: if dream { "night" } else { "day" }.into(),
                 kind: "event".into(),
-                text: dice.text(),
+                text: match dream {
+                    true => Phrase::of(|l| l.night.asleep(3)),
+                    false => dice.text().into(),
+                },
                 template: None,
                 cites,
                 signer: format!("{} (deep)", dice.title()),
@@ -992,9 +1120,11 @@ impl Crew {
             2 => state.speaking = None,
             3 => {
                 let said = dice.text();
-                state
-                    .news
-                    .push(if dice.one_in(3) { Err(said) } else { Ok(said) });
+                state.news.push(if dice.one_in(3) {
+                    Err(said.into())
+                } else {
+                    Ok(said.into())
+                });
             }
             4 => state.mode = Some(*dice.pick(&Mode::ALL)),
             5 | 6 => {
@@ -1005,16 +1135,17 @@ impl Crew {
                 let text = dice.title();
                 state.fonts = match dice.below(4) {
                     0 => Some(Fonts::Offer {
-                        short: "Some letters have no font".into(),
-                        text,
-                        yes: "Install them".into(),
+                        short: of_both("Some letters have no font", "글꼴이 없는 글자가 있어요")
+                            .into(),
+                        text: text.into(),
+                        yes: of_both("Install them", "설치하기").into(),
                     }),
                     1 => Some(Fonts::Card {
-                        text,
-                        more: dice.text(),
-                        yes: "Install them".into(),
+                        text: text.into(),
+                        more: dice.text().into(),
+                        yes: of_both("Install them", "설치하기").into(),
                     }),
-                    2 => Some(Fonts::Over(Err(text))),
+                    2 => Some(Fonts::Over(Err(text.into()))),
                     _ => None,
                 };
             }
@@ -1038,20 +1169,20 @@ impl Crew {
                         url: "https://example.invalid/device".into(),
                         code: "ABCD-1234".into(),
                     },
-                    2 => Heard::Notice(dice.text()),
+                    2 => Heard::Notice(dice.text().into()),
                     3 => Heard::Asked(Question {
-                        message: dice.text(),
+                        message: dice.text().into(),
                         options: (0..dice.below(4))
-                            .map(|n| (n.to_string(), dice.title()))
+                            .map(|n| (n.to_string(), dice.title().into()))
                             .collect(),
                         secret: dice.one_in(2),
                     }),
-                    4 => Heard::SignInEnded(Err(dice.text())),
+                    4 => Heard::SignInEnded(Err(dice.text().into())),
                     5 => Heard::SignInEnded(Ok(())),
                     _ => Heard::KeyStored(if dice.one_in(2) {
                         Ok(())
                     } else {
-                        Err(dice.text())
+                        Err(dice.text().into())
                     }),
                 };
                 state.heard.push((job, heard));
@@ -1109,6 +1240,11 @@ pub(super) fn boarded(seed: u64) -> Walker<Crew> {
         (0..dice.below(40)).for_each(|_| crew.stir(dice.roll()));
         crew.calls();
     }
+    // of its own dice, so that a walk that was written down is still the same
+    crew.speak(match super::in_korean() {
+        true => Setting::Always(Lang::Ko),
+        false => *Dice::new(seed ^ 0x1a46).pick(&Setting::ALL),
+    });
     opts.motion = dice.one_in(6);
     opts.renderer = *dice.pick(&[
         Renderer::Braille,
@@ -1125,8 +1261,17 @@ pub(super) fn boarded(seed: u64) -> Walker<Crew> {
 /// A ship where nothing happened yet, with a World of its own or (`blank`) without one.
 pub(super) fn moored(dice: &mut Dice, blank: bool) -> (Crew, TuiOptions) {
     let dir = tempfile::tempdir().expect("a folder");
-    let (world, ledger) = (dir.path().join("world"), dir.path().join("ledger.db"));
-    if blank {
+    let (world, ledger) = (
+        dir.path().join(of_both("world", "노트")),
+        dir.path().join("ledger.db"),
+    );
+    if blank && super::in_korean() {
+        write(
+            &world,
+            "world.md",
+            &page("World", "새 노트", "", "# 새 노트"),
+        );
+    } else if blank {
         write(&world, "world.md", STARTER);
     } else {
         write(
@@ -1134,9 +1279,12 @@ pub(super) fn moored(dice: &mut Dice, blank: bool) -> (Crew, TuiOptions) {
             "world.md",
             &page(
                 "World",
-                "Notes",
-                "theseus:\n  vision: Keep the notes tidy.\n",
-                "# Notes",
+                of_both("Notes", "노트"),
+                of_both(
+                    "theseus:\n  vision: Keep the notes tidy.\n",
+                    "theseus:\n  vision: 노트를 잘 정리해 두기\n",
+                ),
+                of_both("# Notes", "# 노트"),
             ),
         );
         let goal = |horizon: &str, up: &str| {
@@ -1149,23 +1297,28 @@ pub(super) fn moored(dice: &mut Dice, blank: bool) -> (Crew, TuiOptions) {
                 "goals/epoch.md",
                 page(
                     "Goal",
-                    "Trustworthy notes",
+                    of_both("Trustworthy notes", "믿을 수 있는 노트"),
                     &goal("epoch", "../world.md"),
-                    "Notes anyone can trust.",
+                    of_both("Notes anyone can trust.", "누구나 믿을 수 있는 노트예요."),
                 ),
             ),
             (
                 "goals/voyage.md",
                 page(
                     "Goal",
-                    "Every note has a date",
+                    of_both("Every note has a date", "모든 노트에 날짜 쓰기"),
                     &goal("voyage", "epoch.md"),
                     &dice.text(),
                 ),
             ),
             (
                 "notes/charter.md",
-                page("Principle", "The Charter — six articles", "", &dice.text()),
+                page(
+                    "Principle",
+                    of_both("The Charter — six articles", "지킬 것 여섯 가지"),
+                    "",
+                    &dice.text(),
+                ),
             ),
         ] {
             write(&world, path, &text);
@@ -1223,6 +1376,42 @@ fn whatever_happens_some_things_always_hold() {
     println!("{taken} steps of {many} walks");
 }
 
+/// What stands there in no other language is what the bridge says.
+#[test]
+fn a_korean_bridge_says_nothing_in_english() {
+    const LINES: [&str; 24] = [
+        "/",
+        "/help",
+        "/help all",
+        "/models",
+        "/open work",
+        "/open goals",
+        "/open rules",
+        "/open history",
+        "/open knowledge",
+        "/open 없는곳",
+        "/why task/1",
+        "/why exec/1",
+        "/why petition/1",
+        "/why proposal/1",
+        "/why offer/1",
+        "/why log/1",
+        "/why 없는것",
+        "/changes",
+        "/changes task/2",
+        "/proposals",
+        "/new",
+        "/genesis 노트를 정리해 주세요",
+        "왜 그렇게 했어요?",
+        "네",
+    ];
+    super::write_korean();
+    let from = number("WALK_FROM", 1);
+    let many = number("WALK_SEEDS", 6);
+    let length = number("WALK_STEPS", 40) as usize;
+    seeds(from..from + many, length, &LINES, &boarded);
+}
+
 /// From card to card on small windows, and Enter on each: a walk at random seldom gets there. That
 /// the words were on the screen is checked with every step.
 #[test]
@@ -1253,13 +1442,17 @@ fn cards_that_come_are_read_before_they_are_picked() {
     }
 }
 
-/// Walks the steps in the file `WALK_FILE` on the ship of `WALK_FROM`, and shows the last screen.
+/// Walks the steps in the file `WALK_FILE` on the ship of `WALK_FROM`, with `WALK_KOREAN` one on
+/// which everything is Korean, and shows the last screen.
 #[test]
 #[ignore = "for a walk that was written down"]
 fn a_walk_that_was_written_down() {
     let file = std::env::var("WALK_FILE").expect("WALK_FILE");
     let steps = steps(&std::fs::read_to_string(file).expect("its steps"));
     let seed = number("WALK_FROM", 1);
+    if std::env::var("WALK_KOREAN").is_ok() {
+        super::write_korean();
+    }
     let make = || boarded(seed);
     match super::run(&make, &steps) {
         Ok(n) => println!("{n} steps, and all holds"),

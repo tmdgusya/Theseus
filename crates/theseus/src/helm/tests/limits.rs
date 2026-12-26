@@ -59,7 +59,11 @@ fn ended(d: &Path, task: i64) -> String {
     let l = ledger(d);
     let stop = l.runs_of(TaskId(task)).unwrap().pop().unwrap().stop;
     let exit = theseus_loop::Exit::Ended(serde_json::from_value(stop.unwrap()).unwrap());
-    crate::words::ended(&l, TaskId(task), &exit).unwrap_err()
+    crate::words::ended(&l, TaskId(task), &exit)
+        .unwrap_err()
+        .why
+        .en()
+        .to_owned()
 }
 
 /// Whether the conversation offers to go on from where `task` ended.
@@ -94,7 +98,7 @@ fn a_limit_in_the_world_holds_and_the_work_goes_on_from_there_with_one_pick() {
 
     // the limit still holds: three more, and nothing is done over
     crew(d, "second", 9);
-    assert_eq!(helm.submit("/again task/2").unwrap(), "");
+    assert_eq!(helm.submit("/again task/2").unwrap().en(), "");
     quiet(&helm);
     assert_eq!(lines(d).len(), 6);
     assert_eq!(lines(d)[3], "second 1");

@@ -40,8 +40,8 @@ impl Tui {
                 self.asked_here(&mut rows, &m.what, m.id, false, w, s);
                 if m.id == offered {
                     let here = match last == Some(offered) {
-                        true => "Offered here",
-                        false => "Offered here. What follows was said later",
+                        true => self.lang.behind.offered_here,
+                        false => self.lang.behind.offered_then_later,
                     };
                     rows.push(bare(s));
                     self.block(&mut rows, span("◆", s.base), here, s.bold, w, s);
@@ -56,9 +56,10 @@ impl Tui {
             n += m.rows.as_ref().map_or(0, Vec::len);
         }
 
-        let title = self.snap.task(task).map_or("", |t| &t.title);
-        let mut head = titled(&format!("The talk that “{title}” came from"), w, s);
-        let line = format!("from {}: “{}”", stamp(&from.at), md::flat(&from.text));
+        let t = &self.lang.behind;
+        let title = (self.snap.task(task)).map_or("", |t| t.called(self.lang));
+        let mut head = titled(&t.title(&title), w, s);
+        let line = t.from(&stamp(&from.at, self.lang), &md::flat(&from.text));
         head.push(Line::from(span(fit(&line, w), s.dim)));
         for (i, line) in head.iter().enumerate() {
             put(buf, col, i as u16, line);
@@ -85,7 +86,7 @@ impl Tui {
         self.hang(buf, body, &shown);
         if below {
             let more = n - top - shown.len();
-            let more = Line::from(span(format!(" ↓ {more} more "), s.dim));
+            let more = Line::from(span(format!(" {} ", self.lang.view.below(&more)), s.dim));
             let mw = more.width() as u16;
             let x = body.x + body.width.saturating_sub(mw);
             buf.set_line(x, body.y + body.height - 1, &more, mw);

@@ -409,6 +409,13 @@ async fn a_night_digests_only_waking_experience_and_ends_with_a_morning_report()
     let session = ledger.session(record.run).unwrap();
     assert_eq!(session.last().unwrap().kind, EntryKind::End);
 
+    // What it writes in the logbook stands there in every language of the bridge.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let sql = "SELECT text FROM logbook WHERE dream AND words IS NULL";
+    let mut stmt = conn.prepare(sql).unwrap();
+    let plain = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+    assert_eq!(plain.map(Result::unwrap).collect::<Vec<_>>(), [""; 0]);
+
     // Proposals: incremental drafts, proposed by the dream, with waking provenance only.
     let proposals = proposals(&path);
     assert_eq!(proposals.len(), 3);
@@ -575,7 +582,7 @@ async fn a_tiny_budget_still_ends_in_a_report_that_lists_what_was_cut() {
     let skipped: Vec<&Cut> = record
         .cut
         .iter()
-        .filter(|c| c.what.ends_with("did not run"))
+        .filter(|c| c.what.en().ends_with("did not run"))
         .collect();
     assert_eq!(
         skipped.iter().map(|c| c.phase).collect::<Vec<_>>(),
@@ -593,7 +600,9 @@ async fn a_tiny_budget_still_ends_in_a_report_that_lists_what_was_cut() {
         "each group of evidence deferred: {:#?}",
         record.cut
     );
-    assert!(deferred.iter().all(|c| c.reason == CutReason::Budget && c.what.contains("deferred to the next sleep")));
+    assert!(deferred.iter().all(
+        |c| c.reason == CutReason::Budget && c.what.en().contains("deferred to the next sleep")
+    ));
     // The quiet executions were digested; the ones with evidence wait for the next sleep.
     let mut habits = seeded.habits.clone();
     habits.sort();
@@ -901,7 +910,7 @@ async fn with_no_limit_set_a_sleep_does_all_its_work_and_ends_by_itself() {
     };
     assert!(said(&format!(
         "spent {} tokens; no limit is set.",
-        first.spent
+        theseus_lang::grouped(first.spent)
     )));
     assert!(!said("budget"));
     let brief = format!("{:?}", ledger.session(first.run).unwrap()[0].body);
@@ -1221,9 +1230,9 @@ async fn a_broken_step_is_cut_and_the_night_still_reports() {
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].phase, Phase::Rehearse);
     assert!(
-        failed[0].what.contains("the drill sank"),
+        failed[0].what.en().contains("the drill sank"),
         "{}",
-        failed[0].what
+        failed[0].what.en()
     );
     assert_eq!(record.phases.len(), 4, "Anticipate still ran");
     assert!(ledger.logbook(None).unwrap().iter().any(|e| {
@@ -1294,12 +1303,12 @@ fn an_answered_switch_is_already_in_the_ledger() {
     let keeper = DreamKeeper::open(&path, &world, config(2_000_000), Utc::now()).unwrap();
     let store = theseus_dream::Store::open(&path).unwrap();
     assert_eq!(
-        keeper.handle().obey(Order::Off).unwrap(),
+        keeper.handle().obey(Order::Off).unwrap().en(),
         "Dreaming is off. I do not look back over finished work while you are away."
     );
     assert!(store.off().unwrap());
     assert_eq!(
-        keeper.handle().obey(Order::On).unwrap(),
+        keeper.handle().obey(Order::On).unwrap().en(),
         "Dreaming is on. While you are away I look back over finished work."
     );
     assert!(!store.off().unwrap());

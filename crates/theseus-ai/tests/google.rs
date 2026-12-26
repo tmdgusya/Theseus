@@ -836,7 +836,7 @@ async fn unusable_credential_files_are_named_and_never_quoted() {
         let Err(AiError::Auth { message }) = access else {
             panic!("{name}: {access:?}")
         };
-        assert!(!message.contains(secret), "{message}");
+        assert!(!message.en().contains(secret), "{message:?}");
     }
     let missing = keyring(&[("GOOGLE_APPLICATION_CREDENTIALS", "/nowhere/adc.json")])
         .access(&model, &CancellationToken::new())

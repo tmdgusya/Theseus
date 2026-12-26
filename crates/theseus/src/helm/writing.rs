@@ -8,11 +8,12 @@ use std::time::Duration;
 use theseus_host::GoalStep;
 use theseus_host::canon::History;
 use theseus_host::ledger::{Hold, OfferId, PickedPage};
-use theseus_tui::Reply;
+use theseus_lang::Phrase;
 
 use super::{Aboard, Context, Said, text};
 use crate::logbook;
 use crate::proposals::Decided;
+use crate::words::{Came, Wrong};
 
 /// How long one of these waits for another to be done writing: longer than one commit may take.
 pub(super) const WRITING: Duration = Duration::from_secs(660);
@@ -57,28 +58,28 @@ impl Context {
     }
 
     /// Does what follows from a decision about a change. Says where that stands now.
-    pub(super) fn carry_out(&self, decided: Decided) -> String {
+    pub(super) fn carry_out(&self, decided: Decided) -> Phrase {
         let now = decided.stands();
         let said = now.clone();
         self.apart(move |ctx| {
             let end = ctx.scribe().end(decided);
             // what is said already is not said twice
-            if end.as_ref() != Ok(&said) {
+            if !end.as_ref().is_ok_and(|end| *end == said) {
                 ctx.tell(end);
             }
         });
         now
     }
 
-    fn settle_page(&self, picked: &PickedPage) -> Reply {
+    fn settle_page(&self, picked: &PickedPage) -> Came {
         let _hold = Hold::take(&self.setup.db, &picked.id)
             .map_err(text)?
-            .map_err(|who| format!("{who} is at it already"))?;
+            .map_err(|who| Phrase::of(|l| l.acts.at_it(&who)))?;
         self.scribe().settle_page(picked)
     }
 
     /// Writes `writing`. What comes of it is told on the card it was picked on, or in the talk.
-    pub(super) fn write(&self, writing: Writing, card: Option<(OfferId, Hold)>) -> String {
+    pub(super) fn write(&self, writing: Writing, card: Option<(OfferId, Hold)>) -> Phrase {
         self.apart(move |ctx| {
             let came = match writing {
                 Writing::Goal(words) => ctx.scribe().goal(&words),
@@ -96,31 +97,32 @@ impl Context {
             let Some((offer, hold)) = card else {
                 return ctx.tell(came);
             };
-            let told = ctx
-                .ledger()
-                .and_then(|l| l.act_came(offer, &came).map_err(text));
+            let told = ctx.ledger().and_then(|l| {
+                let came = came.clone().map_err(Phrase::from);
+                l.act_came(offer, &came).map_err(text)
+            });
             if let Err(e) = told {
                 ctx.tell(came);
-                ctx.tell(Err(format!("{offer} does not say so: {e}")));
+                ctx.tell(Err(e.with(|lang, why| lang.helm.card_silent(&offer, &why))));
             }
             drop(hold);
         });
-        "I am writing it into the World.".into()
+        Phrase::of(|l| l.helm.writing)
     }
 
     /// The day `/log seal` is about: `date`, or the newest in the logbook.
-    pub(super) fn day(&self, date: Option<String>) -> Result<String, String> {
+    pub(super) fn day(&self, date: Option<String>) -> Result<String, Wrong> {
         let entries = self.ledger()?.logbook(None).map_err(text)?;
         let day = date
             .or_else(|| Some(entries.last()?.at.get(..10)?.to_owned()))
-            .ok_or("nothing is written down yet, so there is no day to close")?;
+            .ok_or_else(|| Phrase::of(|l| l.helm.no_day))?;
         if History::new(&self.world).head().is_none() {
-            return Err("a closed day is kept in git, and this project is not in git yet; `git init` in its folder starts that".into());
+            return Err(Phrase::of(|l| l.helm.no_git).into());
         }
         Ok(day)
     }
 
-    fn seal(&self, date: Option<String>) -> Reply {
+    fn seal(&self, date: Option<String>) -> Came {
         logbook::seal(&self.ledger()?, &self.world, &self.day(date)?).map_err(text)
     }
 }

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use theseus_lang::Phrase;
 use theseus_ledger::files;
 use theseus_shield::Shield;
 
@@ -56,7 +57,7 @@ pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<S
     match status {
         Some(status) if status.success() => Ok(out.text()),
         Some(_) => Err(failed(what, &err)),
-        None => Err(Error::Slow(what.to_owned(), took(limit))),
+        None => Err(Error::Slow(what.to_owned(), limit)),
     }
 }
 
@@ -171,17 +172,15 @@ pub(crate) fn failed(what: &str, said: &str) -> Error {
     } else if what == "commit" && has("/dev/tty") {
         Error::Terminal(short(said))
     } else if let Some(lock) = lock_in(said) {
-        Error::Halted(format!(
-            "another git is at work in this project, or one was cut off and left {lock} behind. If no git is at work, delete that file"
-        ))
+        Error::Halted(Phrase::of(|l| l.git.locked(&lock)))
     } else if has("not a git repository") {
-        Error::Halted("the git records of this project (its .git folder) are not there".into())
+        Error::Halted(Phrase::of(|l| l.git.records_gone))
     } else if has("No space left on device") {
-        Error::Git("has no room to write: the disk is full".into())
+        Error::Git(Phrase::of(|l| l.git.no_room))
     } else if has("Permission denied") || has("insufficient permission") || has("Read-only file") {
-        Error::Git(format!("may not write here: {}", short(said)))
+        Error::Git(Phrase::of(|l| l.git.not_here(&short(said))))
     } else {
-        Error::Git(format!("{what}: {}", short(said)))
+        Error::Git(format!("git {what}: {}", short(said)).into())
     }
 }
 
@@ -216,14 +215,6 @@ fn short(said: &str) -> String {
     match said.char_indices().rev().nth(SAID) {
         Some((at, _)) => format!("…{}", &said[at..]),
         None => said,
-    }
-}
-
-fn took(limit: Duration) -> String {
-    match limit.as_secs() {
-        s if s >= 120 => format!("{} minutes", s / 60),
-        1 => "1 second".into(),
-        s => format!("{s} seconds"),
     }
 }
 

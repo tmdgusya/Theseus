@@ -16,6 +16,7 @@ use theseus_host::ledger::{
     PetitionId, Run, RunStatus, Status, Task, TaskId, TaskStatus, VERDICTS, Verdict, held,
 };
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
+use theseus_lang::{Lang, Phrase};
 use theseus_loop::Exit;
 use tokio::task::JoinSet;
 
@@ -63,10 +64,10 @@ pub struct Tally {
     pub failures: Vec<(TaskId, Failure)>,
     /// Tasks whose crew the harbor kept in port, and why. They are left as they were, for the next
     /// dispatch.
-    pub ashore: Vec<(TaskId, String)>,
+    pub ashore: Vec<(TaskId, Phrase)>,
     /// Tasks cut off in the middle that no model could go on with now, and why. They stay as they
     /// are too.
-    pub stuck: Vec<(TaskId, String)>,
+    pub stuck: Vec<(TaskId, Phrase)>,
 }
 
 /// Dispatches until nothing is at sea and nothing more can be decided: every Task left is done
@@ -96,7 +97,7 @@ async fn until_done(
     halts: u64,
 ) -> Result<Tally, Failure> {
     let world = std::fs::canonicalize(&options.world)
-        .map_err(|e| Failure(format!("{}: {e}", options.world.display())))?;
+        .map_err(|e| Failure::new(Phrase::at(options.world.display(), e)))?;
     let mut d = Dispatcher::open(
         setup,
         &world,
@@ -170,8 +171,8 @@ async fn until_done(
                     result
                 })
                 .await;
-                let result =
-                    crew.unwrap_or_else(|e| Err(Failure(format!("the crew thread died: {e}"))));
+                let result = crew
+                    .unwrap_or_else(|e| Err(Failure::new(format!("the crew thread died: {e}"))));
                 (task, result)
             });
         }
@@ -189,7 +190,7 @@ async fn until_done(
             () = options.errand.more() => continue,
         };
         let (task, result) =
-            joined.map_err(|e| Failure(format!("a crew could not be joined: {e}")))?;
+            joined.map_err(|e| Failure::new(format!("a crew could not be joined: {e}")))?;
         let seat = sailing.remove(&task);
         match result {
             Ok(exit) => {
@@ -277,7 +278,7 @@ pub(crate) fn plan_for(
     )?;
     let role = task.role.clone().unwrap_or_else(|| DEFAULT_ROLE.into());
     if let Some(spec) = model {
-        let spec = canonical_spec(spec, Path::new(".")).map_err(Failure)?;
+        let spec = canonical_spec(spec, Path::new(".")).map_err(Failure::new)?;
         return Ok(Plan {
             role,
             chain: usable(setup, &[spec])?,
@@ -286,7 +287,7 @@ pub(crate) fn plan_for(
     }
     // Asked first, because it says what helps where the sovereign is.
     usable(setup, &role_chain(d.crew.role(&role)?, world)?)?;
-    let (mut plan, _) = d.plan(task, &role).map_err(Failure)?;
+    let (mut plan, _) = d.plan(task, &role).map_err(Failure::new)?;
     plan.chain = usable(setup, &plan.chain)?;
     Ok(plan)
 }
@@ -311,7 +312,7 @@ pub(crate) fn dispatched_plan(setup: &Setup, task: TaskId) -> Result<Option<Plan
     let Some(decided) = d.last_decision(task)? else {
         return Ok(None);
     };
-    d.begun_late(&t, &decided)?.map(Some).map_err(Failure)
+    d.begun_late(&t, &decided)?.map(Some).map_err(Failure::new)
 }
 
 /// The World that the work `task` is part of was done in.
@@ -333,14 +334,14 @@ pub(crate) fn cannot_begin(
     setup: &Setup,
     ledger: &Ledger,
     task: &Task,
-) -> Result<Option<String>, Failure> {
+) -> Result<Option<Phrase>, Failure> {
     let decided = ledger.dispatches(task.id).map_err(fail)?.pop();
     let (Some(world), Some(decided)) = (world_above(ledger, task)?, decided) else {
         return Ok(None);
     };
     Ok(connected(setup, Path::new(&world), &decided.role, None)
         .err()
-        .map(|e| e.0))
+        .map(|e| e.why))
 }
 
 /// `task` was dispatched, and no crew has begun it.
@@ -479,7 +480,7 @@ impl<'a> Dispatcher<'a> {
             Err(why) => {
                 self.left_be.insert(task);
                 self.tally.ashore.retain(|(kept, _)| *kept != task);
-                self.tally.ashore.push((task, why.0));
+                self.tally.ashore.push((task, why.why));
             }
         }
         self.place.is_some()
@@ -506,13 +507,13 @@ impl<'a> Dispatcher<'a> {
         above: TaskId,
         gate: Option<ExecutionId>,
     ) -> Result<(), Failure> {
-        let reason = format!("the sovereign stopped {above}, which it is part of");
+        let reason = Phrase::of(|l| l.sent.stopped_above(&above));
         self.record(t, role, rule, DispatchDecision::Declined, reason, gate)
     }
 
     /// Ends a gate nobody waits for any more; its question is answered by the stop.
     fn close_gate(&self, gate: ExecutionId) -> Result<(), Failure> {
-        let _hold = Hold::execution(&self.setup.db, gate).map_err(Failure)?;
+        let _hold = Hold::execution(&self.setup.db, gate).map_err(Failure::new)?;
         end_execution(&mut self.gate_engine()?, gate)
     }
 
@@ -546,7 +547,7 @@ impl<'a> Dispatcher<'a> {
                 let sail = match self.last_decision(t.id)? {
                     Some(d) if d.decision == DispatchDecision::Asked => {
                         let gate = d.gate.ok_or_else(|| {
-                            Failure(format!("{}: an asked decision without a gate", t.id))
+                            Failure::new(format!("{}: an asked decision without a gate", t.id))
                         })?;
                         match self.answered(&t, &d.role, &d.rule, gate) {
                             // everything was stopped while this was being decided
@@ -628,7 +629,7 @@ impl<'a> Dispatcher<'a> {
 
     /// The plan of a Task decided by a process that died before its crew began. It may have died
     /// before the gate proposed the Voyage, too: the gate runs to its end first.
-    fn begun_late(&mut self, t: &Task, d: &Dispatch) -> Result<Result<Plan, String>, Failure> {
+    fn begun_late(&mut self, t: &Task, d: &Dispatch) -> Result<Result<Plan, Phrase>, Failure> {
         if let Some(gate) = d.gate
             && let Some(outcome) = self.gate_outcome(gate)?
         {
@@ -708,17 +709,18 @@ impl<'a> Dispatcher<'a> {
         }
         let mut undone = Vec::new();
         for d in deps.iter().filter(|d| d.status != TaskStatus::Done) {
-            let how = match self.ledger.is_stopped(d.id).map_err(fail)? {
-                true => "was stopped".to_owned(),
-                false => format!("ended {}", d.status),
-            };
-            undone.push(format!("{} \"{}\", which {how}", d.id, d.title));
+            let stopped = self.ledger.is_stopped(d.id).map_err(fail)?;
+            undone.push(Phrase::with(|lang| match stopped {
+                true => lang.sent.was_stopped(&d.id, &d.title),
+                false => lang.sent.ended_as(&d.id, &d.title, &d.status.said(lang)),
+            }));
         }
         if !undone.is_empty() {
-            let reason = format!(
-                "it waits for {}, and will not be done",
-                undone.join(", and for ")
-            );
+            let reason = Phrase::with(|lang| {
+                let those: Vec<_> = undone.iter().map(|u| u.is(lang)).collect();
+                let and = if lang == Lang::En { ", and for " } else { ", " };
+                lang.sent.waits_undone(&those.join(and))
+            });
             self.record(t, &role, &rule, DispatchDecision::Held, reason, None)?;
             return Ok(None);
         }
@@ -734,22 +736,20 @@ impl<'a> Dispatcher<'a> {
         let bundle = self.canon.bundle();
         let over = |id: &str| bundle.read(id).is_some_and(|c| c.is_over());
         let voyage = voyage_of(bundle, &t.serves).filter(|v| !over(v.as_str()) && !over(&t.serves));
-        let ask = |why: String| format!("Shall the {role} start on “{}”? {why}", t.title);
+        let ask =
+            |why: Phrase| Phrase::with(|lang| lang.ask.shall_start(&role, &t.title, &why.is(lang)));
         if let Some(pick) = self.picked(t)? {
             if !self.takes_place(t.id) {
                 return Ok(None);
             }
             let work = self.ledger.task(pick.work).map_err(fail)?;
-            let reason = match pick.named {
-                true => format!(
-                    "the sovereign started it by name, as a part of {} “{}”{independence}",
-                    work.id, work.title
-                ),
-                false => format!(
-                    "the sovereign started {} “{}” and what it plans, and this serves the same goal{independence}",
-                    work.id, work.title
-                ),
-            };
+            let reason = Phrase::with(|lang| {
+                let more = independence.is(lang);
+                match pick.named {
+                    true => lang.sent.by_name(&work.id, &work.title, &more),
+                    false => lang.sent.with_plans(&work.id, &work.title, &more),
+                }
+            });
             let d = NewDispatch {
                 standing: None,
                 pick: Some(pick.id),
@@ -764,25 +764,24 @@ impl<'a> Dispatcher<'a> {
                 if !self.takes_place(t.id) {
                     return Ok(None);
                 }
-                let reason = format!(
-                    "it serves {} inside the Voyage {voyage}, and {autonomy} dispatches Tasks inside a Voyage{independence}",
-                    t.serves
-                );
+                let reason = Phrase::with(|lang| {
+                    let more = independence.is(lang);
+                    (lang.sent).in_voyage(&t.serves, &voyage, &autonomy, &more)
+                });
                 self.record(t, &role, &rule, DispatchDecision::Dispatched, reason, None)?;
                 Ok(Some((role, plan)))
             }
             (Autonomy::L0, _) => {
-                let question = ask("You asked me to check with you before any work starts.".into());
+                let question = ask(Phrase::of(|l| l.ask.asked_to_check));
                 self.ask(t, &role, &rule, &question)
             }
             (Autonomy::L1, None) => {
                 let goal = self.canon.bundle().read(&t.serves);
                 let goal = goal.and_then(|c| c.title.as_deref()).unwrap_or(&t.serves);
-                let why = match over(&t.serves) {
-                    true => "which was reached or dropped, so I ask first.",
-                    false => "which is not part of a plan you agreed to, so I ask first.",
-                };
-                let question = ask(format!("It serves “{goal}”, {why}"));
+                let question = ask(Phrase::of(|l| match over(&t.serves) {
+                    true => l.ask.goal_is_over(&goal),
+                    false => l.ask.goal_not_agreed(&goal),
+                }));
                 self.ask(t, &role, &rule, &question)
             }
             (Autonomy::L2, None) if !self.takes_place(t.id) => Ok(None),
@@ -792,29 +791,28 @@ impl<'a> Dispatcher<'a> {
 
     /// The models a Task's role may use, and, for an independent role, which runs it must not
     /// share a provider with. `Err`: why it cannot sail.
-    fn plan(&self, t: &Task, role: &str) -> Result<(Plan, String), String> {
-        let role = self.crew.role(role).map_err(|e| e.0)?;
-        let chain = role_chain(role, &self.world).map_err(|e| e.0)?;
-        let mut usable = links(&chain, self.setup.catalog.as_deref()).map_err(|e| e.0)?;
-        let mut note = String::new();
+    fn plan(&self, t: &Task, role: &str) -> Result<(Plan, Phrase), Phrase> {
+        let role = self.crew.role(role).map_err(|e| e.why)?;
+        let chain = role_chain(role, &self.world).map_err(|e| e.why)?;
+        let mut usable = links(&chain, self.setup.catalog.as_deref()).map_err(|e| e.why)?;
+        let mut note = Phrase::default();
         if role.independent {
-            let reviewed = self.reviewed(t).map_err(|e| e.0)?;
+            let reviewed = self.reviewed(t).map_err(|e| e.why)?;
             let taken: BTreeSet<&str> = reviewed.iter().map(|(_, p)| p.as_str()).collect();
-            let work = reviewed
-                .iter()
-                .map(|(run, p)| format!("{run} on {p}"))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let work = Phrase::of(|l| {
+                let each = reviewed.iter().map(|(run, p)| l.sent.run_on(run, p));
+                each.collect::<Vec<_>>().join(", ")
+            });
             let all = describe(&usable);
             usable.retain(|l| !taken.contains(l.provider.as_str()));
             if usable.is_empty() {
-                return Err(format!(
-                    "the {} must run on a provider other than the work it reviews ({work}), and none of its models does: {all}",
-                    role.name
-                ));
+                return Err(Phrase::with(|lang| {
+                    lang.sent.not_independent(&role.name, &work.is(lang), &all)
+                }));
             }
             if !reviewed.is_empty() {
-                note = format!("; independent of {work}, it sails on {}", describe(&usable));
+                let on = describe(&usable);
+                note = Phrase::with(|lang| lang.sent.independent(&work.is(lang), &on));
             }
         }
         Ok((
@@ -857,7 +855,7 @@ impl<'a> Dispatcher<'a> {
         role: &str,
         rule: &str,
         decision: DispatchDecision,
-        reason: String,
+        reason: Phrase,
         gate: Option<ExecutionId>,
     ) -> NewDispatch {
         NewDispatch {
@@ -887,7 +885,7 @@ impl<'a> Dispatcher<'a> {
         role: &str,
         rule: &str,
         decision: DispatchDecision,
-        reason: String,
+        reason: Phrase,
         gate: Option<ExecutionId>,
     ) -> Result<(), Failure> {
         let d = self.decision(t, role, rule, decision, reason, gate);
@@ -913,7 +911,7 @@ impl<'a> Dispatcher<'a> {
             role: d.role,
             autonomy: d.autonomy,
             decision: d.decision,
-            reason: d.reason,
+            reason: d.reason.en().to_owned(),
             gate: d.gate,
             petition,
         });
@@ -942,7 +940,7 @@ impl<'a> Dispatcher<'a> {
             .record_gated_dispatch(&engine.new_execution(launch), d)
             .map_err(fail)?;
         // Nobody else runs it on meanwhile, as a resume would.
-        let _hold = Hold::execution(&self.setup.db, gate).map_err(Failure)?;
+        let _hold = Hold::execution(&self.setup.db, gate).map_err(Failure::new)?;
         let outcome = engine.run(gate).map_err(fail)?;
         Ok((gate, outcome))
     }
@@ -951,14 +949,14 @@ impl<'a> Dispatcher<'a> {
     /// wrote its decision down died first), or its petition has been answered. `None`: it waits
     /// for the sovereign.
     fn gate_outcome(&self, gate: ExecutionId) -> Result<Option<RunOutcome>, Failure> {
-        let _hold = Hold::execution(&self.setup.db, gate).map_err(Failure)?;
+        let _hold = Hold::execution(&self.setup.db, gate).map_err(Failure::new)?;
         let execution = self.ledger.execution(gate).map_err(fail)?;
         let outcome: RunOutcome = match execution.status {
             Status::Parked => return Ok(None),
             Status::Running => self.gate_engine()?.run(gate).map_err(fail)?,
             Status::Done | Status::Failed | Status::Diverged => {
                 serde_json::from_value(execution.outcome.unwrap_or(Value::Null))
-                    .map_err(|e| Failure(format!("{gate}: unreadable outcome: {e}")))?
+                    .map_err(|e| Failure::new(format!("{gate}: unreadable outcome: {e}")))?
             }
         };
         Ok(match outcome {
@@ -974,7 +972,7 @@ impl<'a> Dispatcher<'a> {
             outcome,
             RunOutcome::Failed { .. } | RunOutcome::Diverged { .. }
         ) {
-            let failure = Failure(format!("{gate} failed: {outcome:?}"));
+            let failure = Failure::new(format!("{gate} failed: {outcome:?}"));
             self.tally.failures.push((task, failure));
         }
     }
@@ -1002,15 +1000,15 @@ impl<'a> Dispatcher<'a> {
         t: &Task,
         role: &str,
         rule: &str,
-        question: &str,
+        question: &Phrase,
     ) -> Result<Option<(String, Plan)>, Failure> {
         let code = format!(
             "// The dispatcher asks before it sends {} to the {role}.\nreturn await petition.ask({{ question: {}, options: {} }});\n",
             t.id,
-            Value::from(question),
+            json!(question),
             json!(VERDICTS)
         );
-        let reason = format!("its gate asks the sovereign: {question}");
+        let reason = Phrase::with(|lang| lang.sent.asks(&question.is(lang)));
         let d = self.decision(t, role, rule, DispatchDecision::Asked, reason, None);
         let (gate, outcome) = self.gated(&d, code)?;
         let petition = match outcome {
@@ -1051,21 +1049,31 @@ impl<'a> Dispatcher<'a> {
             .as_ref()
             .and_then(|p| Verdict::said(p.answer.as_deref()?)))
         .and_then(|(_, words)| words)
-        .map_or_else(String::new, |w| format!(", and said {w:?}"));
-        let petition = asked.map_or_else(|| "the petition".to_owned(), |p| p.id.to_string());
+        .map_or_else(Phrase::default, |w| {
+            let w = format!("{w:?}");
+            Phrase::of(|l| l.sent.and_said(&w))
+        });
+        let petition = asked.map_or_else(
+            || Phrase::of(|l| l.sent.the_petition),
+            |p| p.id.to_string().into(),
+        );
         let answer = match &outcome {
             RunOutcome::Done {
                 completion: Completion::Return(Value::String(a)),
                 ..
             } => a.clone(),
             other => {
-                let reason = format!("the gate {gate} ended without an answer: {other:?}");
+                let how = format!("{other:?}");
+                let reason = Phrase::of(|l| l.sent.no_answer(&gate, &how));
                 self.record(t, role, rule, DispatchDecision::Held, reason, Some(gate))?;
                 return Ok(None);
             }
         };
         if !matches!(Verdict::said(&answer), Some((Verdict::Approved, _))) {
-            let reason = format!("the sovereign answered {answer:?} to {petition}{words}");
+            let answer = format!("{answer:?}");
+            let reason = Phrase::with(|lang| {
+                (lang.sent).answered(&answer, &petition.is(lang), &words.is(lang))
+            });
             self.record(
                 t,
                 role,
@@ -1079,8 +1087,10 @@ impl<'a> Dispatcher<'a> {
         match self.plan(t, role) {
             Ok(_) if !self.takes_place(t.id) => Ok(None),
             Ok((plan, independence)) => {
-                let reason =
-                    format!("the sovereign approved it in {petition}{words}{independence}");
+                let reason = Phrase::with(|lang| {
+                    let more = independence.is(lang);
+                    (lang.sent).approved(&petition.is(lang), &words.is(lang), &more)
+                });
                 self.record(
                     t,
                     role,
@@ -1107,12 +1117,12 @@ impl<'a> Dispatcher<'a> {
         role: String,
         rule: &str,
         plan: Plan,
-        independence: &str,
+        independence: &Phrase,
     ) -> Result<Option<(String, Plan)>, Failure> {
         let id = format!("goals/voyage-task-{}.md", t.id.0);
-        let at = ConceptId::new(&id).map_err(|e| Failure(format!("{id}: {e:?}")))?;
+        let at = ConceptId::new(&id).map_err(|e| Failure::new(format!("{id}: {e:?}")))?;
         let serves = ConceptId::new(&t.serves)
-            .map_err(|e| Failure(format!("{}: {e:?}", t.serves)))?
+            .map_err(|e| Failure::new(format!("{}: {e:?}", t.serves)))?
             .relative_from(&at);
         let text = format!(
             "---\ntype: Goal\ntitle: {}\nstatus: draft\ntheseus:\n  horizon: voyage\n  relations:\n    - {{rel: serves, to: {}}}\n---\n\nTheseus added this goal for the work of the same name.\n",
@@ -1121,10 +1131,7 @@ impl<'a> Dispatcher<'a> {
         );
         let goal = self.canon.bundle().read(&t.serves);
         let goal = goal.and_then(|c| c.title.as_deref()).unwrap_or(&t.serves);
-        let rationale = format!(
-            "“{}” has started. It is work on “{goal}”, and no nearer goal covers it yet. This would be one.",
-            t.title
-        );
+        let rationale = Lang::En.reason.voyage(&t.title, &goal);
         let code = format!(
             "// The dispatcher proposes a Voyage for {}.\nreturn await canon.propose({{ op: \"create\", id: {}, text: {} }}, {});\n",
             t.id,
@@ -1132,10 +1139,8 @@ impl<'a> Dispatcher<'a> {
             Value::from(text),
             Value::from(rationale)
         );
-        let reason = format!(
-            "it serves {}, which is in no Voyage; L2 dispatches it, and its gate proposes the Voyage {id}{independence}",
-            t.serves
-        );
+        let reason =
+            Phrase::with(|lang| (lang.sent).no_voyage(&t.serves, &id, &independence.is(lang)));
         let d = self.decision(t, &role, rule, DispatchDecision::Dispatched, reason, None);
         let (gate, outcome) = self.gated(&d, code)?;
         let d = NewDispatch {

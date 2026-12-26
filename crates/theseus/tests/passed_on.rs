@@ -188,9 +188,9 @@ fn killed_twice(first: &str, second: &str) -> bool {
         l.told(WORK).unwrap().is_empty(),
         "{at}: a card tells nobody"
     );
-    let went = l.pass_on(card.id, 0, "told").unwrap();
-    assert_eq!(went.as_deref(), Ok("told"), "{at}");
-    assert!(l.pass_on(card.id, 0, "told").is_err(), "{at}: once");
+    let went = l.pass_on(card.id, 0, &"told".into()).unwrap();
+    assert_eq!(went, Ok("told".into()), "{at}");
+    assert!(l.pass_on(card.id, 0, &"told".into()).is_err(), "{at}: once");
 
     theseus(d, &["resume"], Some(second));
     ok(d, &["resume"]);
@@ -267,7 +267,7 @@ fn what_was_passed_on_is_offered_once_and_leads_back_to_the_talk() {
     ok(d, &["say", LATER]);
     let l = ledger(d);
     let offer = card(&l).unwrap();
-    l.pass_on(offer.id, 0, "Told.").unwrap().unwrap();
+    l.pass_on(offer.id, 0, &"Told.".into()).unwrap().unwrap();
     // Theseus knows that it was told, and its script is refused when it tries once more
     ok(d, &["say", "It should start in 1950"]);
     let talk = l.conversation().unwrap().unwrap();
@@ -317,7 +317,7 @@ fn a_later_try_is_told_what_was_passed_on_and_reads_the_same_talk() {
     ok(d, &["say", LATER]);
     let l = ledger(d);
     let offer = card(&l).unwrap();
-    l.pass_on(offer.id, 0, "Told.").unwrap().unwrap();
+    l.pass_on(offer.id, 0, &"Told.".into()).unwrap().unwrap();
     ok(d, &["stop", "task/2"]);
     let left = l.told_word(WordId(1)).unwrap().unwrap();
     assert!(left.passed.is_some(), "nobody heard it, so Theseus has it");
@@ -385,7 +385,7 @@ fn goes_on_after_a_limit(turns: u32, crash: Option<&str>) {
     ok(d, &["say", LATER]);
     let l = ledger(d);
     let offer = card(&l).unwrap();
-    l.pass_on(offer.id, 0, "Told.").unwrap().unwrap();
+    l.pass_on(offer.id, 0, &"Told.".into()).unwrap().unwrap();
     theseus(d, &["resume"], None);
     assert_eq!(l.task(WORK).unwrap().status, TaskStatus::Failed, "{at}");
     assert!(l.cut_short(WORK).unwrap().is_some(), "{at}: by the limit");
@@ -472,7 +472,7 @@ fn work_that_goes_on_twice_knows_all_it_was_told() {
     theseus(d, &["start", "task/2"], Some("TurnEnd:1"));
     ok(d, &["say", LATER]);
     let l = ledger(d);
-    l.pass_on(card(&l).unwrap().id, 0, "Told.")
+    l.pass_on(card(&l).unwrap().id, 0, &"Told.".into())
         .unwrap()
         .unwrap();
     theseus(d, &["resume"], None);

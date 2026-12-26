@@ -4,6 +4,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use rusqlite::{Connection, OptionalExtension, params};
+use theseus_lang::Phrase;
 use theseus_ledger::{TaskId, offered_in};
 
 use crate::Reply;
@@ -149,25 +150,25 @@ impl Tui {
     pub(crate) fn open_talk(&mut self, arg: &str) -> Reply {
         self.refresh();
         let id = arg.strip_prefix("task/").and_then(|n| n.parse().ok());
-        let task = TaskId(id.ok_or("say which work, such as /talk task/4")?);
+        let task = TaskId(id.ok_or_else(|| Phrase::of(|l| l.behind.say_which))?);
         if self.snap.task(task).is_none() || self.snap.talks.contains(&task) {
-            return Err(format!("there is no work called {task}"));
+            return Err(Phrase::of(|l| l.behind.no_such_work(&task)));
         }
         let page = self.talk_page(task)?;
         self.close_pages();
         self.show_task(task)?;
         self.open_page(page);
-        Ok(String::new())
+        Ok(Phrase::default())
     }
 
-    pub(crate) fn talk_page(&mut self, task: TaskId) -> Result<Page, String> {
+    pub(crate) fn talk_page(&mut self, task: TaskId) -> Result<Page, Phrase> {
         let read = self.read_now(move |conn| {
-            let conn = conn.ok_or("nothing is on record yet")?;
-            Opened::read(conn, task).map_err(|e| e.to_string())
+            let conn = conn.ok_or_else(|| Phrase::of(|l| l.behind.nothing_yet))?;
+            Opened::read(conn, task).map_err(|e| Phrase::from(e.to_string()))
         });
-        let read = read.ok_or("it could not be read. Try again")??;
+        let read = read.ok_or_else(|| Phrase::of(|l| l.behind.unread))??;
         let page = read.map(|read| Page::Talk(Box::new(Behind::new(task, read))));
-        page.ok_or_else(|| "It was not offered in a talk, so there is none to show".into())
+        page.ok_or_else(|| Phrase::of(|l| l.behind.no_talk))
     }
 
     /// The page on top is a talk.
@@ -234,7 +235,7 @@ impl Tui {
                 return;
             };
             let Some((read, more)) = read else {
-                self.notice = Some(("the rest of it could not be read. Try again".into(), true));
+                self.notice = Some((self.lang.behind.rest_unread.into(), true));
                 return;
             };
             match down {

@@ -23,15 +23,13 @@ struct NoBridge;
 
 impl Bridge for NoBridge {
     fn submit(&mut self, line: &str) -> Reply {
-        Ok(format!(
-            "(demo) not connected to an engine. {line:?} goes nowhere"
-        ))
+        Ok(format!("(demo) not connected to an engine. {line:?} goes nowhere").into())
     }
     fn answer_petition(&mut self, petition: PetitionId, _: &str) -> Reply {
-        Err(format!("(demo) no engine to answer {petition}"))
+        Err(format!("(demo) no engine to answer {petition}").into())
     }
     fn request_correction(&mut self, entry: EntryId, _: &str) -> Reply {
-        Err(format!("(demo) no engine to correct {entry}"))
+        Err(format!("(demo) no engine to correct {entry}").into())
     }
 }
 
@@ -112,7 +110,7 @@ fn write_watch(fx: &common::Fixture) {
             seq,
             watch: "night".into(),
             kind: "event".into(),
-            text,
+            text: text.into(),
             template: None,
             cites: vec![Ref::Exec(e)],
             signer: "herald (opus-5.5)".into(),

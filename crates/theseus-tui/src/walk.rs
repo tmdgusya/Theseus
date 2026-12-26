@@ -6,7 +6,7 @@
 //! A walk is a list of [`Step`]s and nothing else, so it can be written down, run again and cut
 //! down to the few steps that matter ([`shortest`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -18,6 +18,7 @@ use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
+use theseus_lang::Lang;
 use theseus_ledger::disguises;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
@@ -105,6 +106,9 @@ impl Dice {
             "a\u{ad}soft\u{a0}space\u{2028}line\u{2029}para",
             "<!-- hidden --> <b>html</b> &amp; &#x202e;",
         ];
+        if in_korean() {
+            return self.korean();
+        }
         let mut out = String::new();
         for _ in 0..=self.below(3) {
             if !out.is_empty() {
@@ -125,6 +129,24 @@ impl Dice {
         out
     }
 
+    /// Text with no letter of English in it.
+    fn korean(&mut self) -> String {
+        const PIECES: [&str; 10] = [
+            "실패하는 테스트를 고쳐 주세요",
+            "왜요?",
+            "8",
+            "라벨을 먼저 살펴 주세요",
+            "첫째 줄\n둘째 줄\n\n넷째 줄",
+            "# 제목\n\n- 하나\n  - 더 깊은 **굵은** 글\n1. 둘\n",
+            "| 가 | 나 |\n|---|:-:|\n| 한글 | 표 |\n",
+            "**단어**를 읽어요",
+            "“따옴표”와 … — 줄표",
+            "아주 긴 문장은 한 줄에 다 들어가지 않아서 다음 줄로 넘어가기도 해요",
+        ];
+        let pieces: Vec<&str> = (0..=self.below(3)).map(|_| *self.pick(&PIECES)).collect();
+        pieces.join(" ")
+    }
+
     /// The same on one line and shorter: a title, a button.
     pub fn title(&mut self) -> String {
         let text = self.text();
@@ -132,11 +154,31 @@ impl Dice {
         let most = 1 + self.below(90);
         let text: String = text.join(" ").chars().take(most).collect();
         if text.trim().is_empty() {
-            "Sort it".into()
+            if in_korean() { "정리" } else { "Sort it" }.into()
         } else {
             text
         }
     }
+}
+
+thread_local! {
+    static KOREAN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// From now on everything that is written on the ships of this thread is Korean, so that a word of
+/// English on the screen is one of the bridge's own.
+pub fn write_korean() {
+    KOREAN.set(true);
+}
+
+fn in_korean() -> bool {
+    KOREAN.get()
+}
+
+/// Of a text of a ship, the one that is wanted now.
+#[cfg(test)]
+fn of_both(en: &'static str, ko: &'static str) -> &'static str {
+    if in_korean() { ko } else { en }
 }
 
 // ── steps ───────────────────────────────────────────────────────────────────────
@@ -403,6 +445,57 @@ pub trait Ship {
     }
 }
 
+/// What is called the same in every language: views, keys, the types of pages and how one goes with
+/// another, roles, the two jobs of a model, the words of commands, and programs and formats by name.
+const SAME: &[&str] = &[
+    "Theseus",
+    "World",
+    "Chat",
+    "Work",
+    "History",
+    "Knowledge",
+    "Models", // views
+    "Enter",
+    "Esc",
+    "Tab",
+    "Ctrl",
+    "Alt",
+    "Shift",
+    "PgUp",
+    "PgDn",
+    "End",
+    "Backspace",
+    "Vision",
+    "Goal",
+    "Always",
+    "Decision",
+    "Principle",
+    "Philosophy",
+    "Crew",
+    "Role",
+    "keel",
+    "Note",
+    "deep",
+    "fast",
+    "mock", // the model of the tests
+    "null",
+    "serves",
+    "crew",
+    "navigator",
+    "theseus",
+    "fg",
+    "all",
+    "now",
+    "done",
+    "drop",
+    "reopen",
+    "git",
+    "API",
+    "HTTP",
+    "UTF",
+    "PDF",
+];
+
 // ── the walk ────────────────────────────────────────────────────────────────────
 
 /// A thing that did not hold: what kind it is, and what was there instead.
@@ -430,6 +523,8 @@ pub struct Walker<S> {
     heard: Vec<String>,
     /// Every row that was ever on the screen, only its letters and digits.
     seen: HashSet<String>,
+    /// Every word of English that was typed: it comes back in what is said about it.
+    typed: String,
 }
 
 /// What was there before a step.
@@ -493,6 +588,7 @@ impl<S: Ship> Walker<S> {
             last: Buffer::default(),
             heard: Vec::new(),
             seen: HashSet::new(),
+            typed: String::new(),
         }
     }
 
@@ -530,8 +626,12 @@ impl<S: Ship> Walker<S> {
         let before = self.before();
         let mut goes = true;
         match step {
-            Step::Press(k) => goes = self.tui.key(*k),
+            Step::Press(k) => {
+                self.typed.extend(k.code.as_char());
+                goes = self.tui.key(*k);
+            }
             Step::Type(text) => {
+                self.typed.push_str(text);
                 for c in text.chars().filter(|c| !c.is_control()) {
                     self.type_letter(c)?;
                 }
@@ -738,7 +838,13 @@ impl<S: Ship> Walker<S> {
         let opener = self.tui.opener.iter();
         now.extend(opener.flat_map(|o| o.before.iter().chain([&o.words]).cloned()));
         now.extend(self.tui.console.wiped.clone());
-        now.extend(self.tui.console.asides.iter().map(|a| a.text.clone()));
+        now.extend(
+            self.tui
+                .console
+                .asides
+                .iter()
+                .map(|a| a.text.en().to_owned()),
+        );
         now.extend(self.heard.iter().cloned());
         let now: Vec<String> = now.iter().map(|w| letters(&spaced(w))).collect();
         let typed = match step {
@@ -751,10 +857,9 @@ impl<S: Ship> Walker<S> {
             let words = words.trim_end().strip_suffix("/models").unwrap_or(words);
             let what = letters(&spaced(words));
             // a word that names a choice is one, and a command is done
-            let named = matches!(
-                what.as_str(),
-                "skip" | "startover" | "yes" | "sendit" | "connectamodel"
-            ) || crate::questions::agrees(words);
+            let names = |l: &Lang| [l.first.skip, l.first.over, l.first.connect];
+            let named = (Lang::ALL.iter().flat_map(names)).any(|name| letters(name) == what)
+                || crate::questions::agrees(words);
             let command = is_command(words.trim());
             if before.chooses
                 && *place == "the box"
@@ -853,6 +958,8 @@ impl<S: Ship> Walker<S> {
             return Ok(());
         }
         self.box_and_cursor()?;
+        self.speaks_one_language()?;
+        self.hints_in_sight()?;
         self.body()?;
         self.told_once()?;
         self.pick_in_sight()?;
@@ -913,7 +1020,7 @@ impl<S: Ship> Walker<S> {
             }
             under = width(bare(buf[p].symbol())).saturating_sub(1);
             if there[p] != buf[p] {
-                let what = format!("{:?} for {:?} at {p}", there[p].symbol(), buf[p].symbol());
+                let what = format!("{:?} for {:?} at {p}", there[p], buf[p]);
                 return fault("something of the last frame is left", what);
             }
         }
@@ -1038,6 +1145,93 @@ impl<S: Ship> Walker<S> {
         Ok(())
     }
 
+    /// Where everything written is Korean, so is what the bridge says, but for the names that are
+    /// the same in every language: of its views and modes, of keys, commands, files and records.
+    fn speaks_one_language(&self) -> Check {
+        if !in_korean() || self.tui.lang != Lang::Ko {
+            return Ok(());
+        }
+        let text = shown(self.frame());
+        let commit = |word: &str| word.len() >= 7 && word.chars().all(|c| c.is_ascii_hexdigit());
+        // what a script calls
+        let call = |word: &str| {
+            let parts = word.split_once('.');
+            parts.is_some_and(|(of, name)| {
+                let letters = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase());
+                letters(of) && letters(name)
+            })
+        };
+        let names_a_thing = |word: &str| {
+            commit(word)
+                || call(word)
+                || word.contains(['/', '_', '<', '`', '@'])
+                || word.contains(".md")
+                || word.contains(".toml")
+                || word.starts_with("--")
+                || word.ends_with('…')
+        };
+        // a page's header is shown as it is written
+        let header = |row: &&str| {
+            let row = row.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+            let key = row.split_once(':').map(|(key, _)| key);
+            key.is_some_and(|k| k.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        };
+        let typing = self.tui.typing() || self.tui.connect.is_open();
+        let in_box = |row: &&str| typing && row.trim_start().starts_with('┃');
+        let waiting = self.words();
+        let typed = |w: &str| {
+            self.typed.contains(w)
+                || self.heard.iter().any(|said| said.contains(w))
+                || waiting.iter().any(|(_, said)| said.contains(w))
+        };
+        let commands = self.tui.all_commands(Lang::Ko);
+        let named = |w: &str| {
+            commands
+                .iter()
+                .any(|(line, _)| line.split(' ').any(|c| c == w))
+                || theseus_ledger::Mode::ALL.iter().any(|m| m.as_str() == w)
+                || crate::art::PALETTES.iter().any(|p| p.name == w)
+        };
+        // what goes after a command belongs to it
+        let mut command = false;
+        for row in text.lines().filter(|row| !header(row) && !in_box(row)) {
+            let words = row
+                .split_whitespace()
+                .filter(|w| w.contains(char::is_alphanumeric));
+            let words = words.filter(|w| {
+                let of_it = std::mem::replace(&mut command, w.starts_with('/'));
+                !of_it && !names_a_thing(w)
+            });
+            let words = words.flat_map(|w| w.split(|c: char| !c.is_ascii_alphabetic()));
+            let ours = |w: &&str| w.len() > 1 && !SAME.contains(w) && !named(w) && !typed(w);
+            if let Some(word) = { words }.find(ours) {
+                return fault("English on a Korean bridge", format!("{word} in {row:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Another language pushes no key out of the footer that English has room for.
+    fn hints_in_sight(&mut self) -> Check {
+        let w = self.frame().area.width;
+        if w < 60 {
+            return Ok(()); // narrower than any window people work in
+        }
+        let was = self.tui.lang;
+        let mut keys = |lang| {
+            self.tui.lang = lang;
+            self.tui.hints_shown(w)
+        };
+        let english = keys(Lang::En);
+        let lost = Lang::ALL.into_iter().find_map(|lang| {
+            let there = keys(lang);
+            let lost = english.iter().find(|key| !there.contains(key))?;
+            Some(format!("{lost} in {lang:?} at {w}"))
+        });
+        self.tui.lang = was;
+        lost.map_or(Ok(()), |lost| fault("a key is pushed out", lost))
+    }
+
     /// No view shows an empty frame.
     fn body(&self) -> Check {
         let buf = self.frame();
@@ -1079,8 +1273,9 @@ impl<S: Ship> Walker<S> {
             row.collect::<String>().trim_end().to_owned()
         };
         let head = row(area.y, area.x, area.right());
-        let state = ["working", "needs you", "need you"];
-        let state = state.iter().any(|s| head.ends_with(s));
+        let t = &tui.lang.view;
+        let state = [t.working(&tui.working()), t.wants_you(tui.needs_you())];
+        let state = state.iter().any(|s| letters(&head).ends_with(&letters(s)));
         let mut beside = (area.y + 1..area.bottom()).map(|y| row(y, col.right(), area.right()));
         // a narrow window has no margin to spare
         let beside = area.width >= 60 && beside.any(|r| !r.is_empty());
@@ -1116,7 +1311,8 @@ impl<S: Ship> Walker<S> {
             return fault("the line is not there", format!("{line:?}"));
         }
         let above = row(top - 2, col.x, col.right());
-        let whole = above == "│" || above.contains("↓ ") && above.ends_with("latest");
+        let whole =
+            above == "│" || above.contains("↓ ") && letters(&above).ends_with(&letters(t.latest));
         if tui.view == View::Chat && tui.goal_choices().is_empty() && !whole {
             return fault(
                 "the line lies over the talk",
@@ -1170,7 +1366,7 @@ impl<S: Ship> Walker<S> {
             && self.marks(self.frame()).is_empty()
             // Enter brings it into sight first, and the footer says so
             && !(tui.chat.hidden
-                && (tui.notice.is_some() || shown(self.frame()).contains("Enter show it")))
+                && (tui.notice.is_some() || shown(self.frame()).contains(&format!("Enter {}", tui.lang.keys.show_it))))
         {
             return fault("what is picked is not in sight", picked);
         }
@@ -1255,6 +1451,10 @@ impl<S: Ship> Walker<S> {
                 return Ok(());
             }
             self.take(&press(KeyCode::Esc))?;
+            // a real engine needs a moment to end an answer
+            if self.tui.speaking.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
         }
         let tui = &self.tui;
         fault(
@@ -1278,10 +1478,11 @@ impl<S: Ship> Walker<S> {
         // on a list of one row there is nowhere to move
         let one = self.tui.view == View::Deck && self.tui.deck_rows().len() < 2;
         let keys = self.tui.keys().into_iter();
-        let keys = keys.filter(|(_, what)| !(one && what == "move"));
+        let lang = self.tui.lang;
+        let keys = keys.filter(|(_, what)| !(one && what == lang.keys.go));
         // what it says is there already
-        let said = shown(self.frame()).contains("nothing typed yet");
-        let keys = keys.filter(|(_, what)| !(said && what == "store it"));
+        let said = shown(self.frame()).contains(lang.conn.nothing_typed);
+        let keys = keys.filter(|(_, what)| !(said && what == lang.conn.store));
         let keys = keys.filter(|(key, what)| foot.contains(&format!("{key} {what}")));
         keys.filter_map(|(key, what)| {
             let press = |codes: &[KeyCode]| codes.iter().map(|c| press(*c)).collect();
@@ -1416,6 +1617,9 @@ pub fn run<S: Ship>(make: &dyn Fn() -> Walker<S>, steps: &[Step]) -> Result<usiz
             does |= !on
                 || heard > walker.heard.len()
                 || again.tui.notice.is_some()
+                // an answer that is cut short out of view
+                || again.tui.hushed != walker.tui.hushed
+                || again.tui.speaking.is_some() != walker.tui.speaking.is_some()
                 || again.tui.chat.pick != walker.tui.chat.pick
                 || again.tui.console.line.text != walker.tui.console.line.text
                 || again.tui.console.asides.len() > walker.tui.console.asides.len()

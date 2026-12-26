@@ -3,6 +3,7 @@
 //! there, and nothing here takes a key: it is read only, and what can be done about it is done in
 //! the talk or on Work.
 
+use theseus_lang::Lang;
 use theseus_ledger::TaskStatus;
 
 use super::chat::Said;
@@ -22,53 +23,6 @@ const ROWS: u16 = 6;
 /// The room between the parts of the line, and the least that is worth to say of a title there.
 const APART: usize = 3;
 const SOME: usize = 14;
-
-/// Every word that is said here, in one place. How wide each is, is always measured.
-mod say {
-    pub const WAITING: &str = "Waiting for you";
-    pub const ANSWER: &str = "answer";
-    pub const READ: &str = "read it";
-    pub const DONE: &str = "done";
-    pub const CHANGE: &str = "a change to the World";
-    pub const OTHER: &str = "Other work";
-    pub const THINKING: &str = "Thinking";
-    pub const STOPPING: &str = "stopping…";
-    pub const IN_LINE: &str = "waits its turn";
-    pub const SETS_OUT: &str = "setting out";
-    pub const CUT_OFF: &str = "cut off";
-    pub const FAILED: &str = "failed";
-    pub const PARTLY: &str = "done in part";
-    pub const BLOCKED: &str = "blocked";
-    pub const STOPPED: &str = "stopped";
-
-    pub const WORKING: &str = "working";
-    pub const ASKS: &str = "asks below";
-    pub const RESULT: &str = "its result is below";
-
-    pub fn does(who: &str) -> String {
-        format!("{who} does it")
-    }
-
-    pub fn quiet(long: &str) -> String {
-        format!("quiet {long}")
-    }
-
-    pub fn more(n: usize) -> String {
-        format!("{n} more")
-    }
-
-    pub fn failed(n: usize) -> String {
-        format!("{n} failed")
-    }
-
-    pub fn working(n: usize) -> String {
-        format!("{n} working")
-    }
-
-    pub fn waiting(n: usize) -> String {
-        format!("{n} waiting")
-    }
-}
 
 /// Where what is under way is told: in one place on every screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -158,39 +112,39 @@ impl Work {
     }
 
     /// For how long somebody has been on it, in whole minutes, or for how long it has been quiet.
-    fn time(&self) -> String {
+    fn time(&self, lang: Lang) -> String {
         if let Some(q) = self.quiet() {
-            return say::quiet(&session::lasted(q));
+            return lang.panel.quiet(&session::lasted(q, lang));
         }
         let since = self.since.filter(|_| self.goes());
         since.map_or_else(String::new, |since| match app::now() - since {
-            secs if secs < 60 => "<1 min".into(),
-            secs => session::lasted(secs),
+            secs if secs < 60 => lang.panel.moment.into(),
+            secs => session::lasted(secs, lang),
         })
     }
 
     /// What it is at, or what it waits for.
-    fn at(&self) -> &str {
+    fn at(&self, lang: Lang) -> &str {
         match (self.stands, &self.doing) {
             (_, Some(doing)) => doing,
-            (Standing::Works, _) => say::THINKING,
-            (Standing::Stopping, _) => say::STOPPING,
-            _ if self.queued => say::IN_LINE,
-            (Standing::Left, _) => say::CUT_OFF,
-            _ => say::SETS_OUT,
+            (Standing::Works, _) => lang.panel.thinking,
+            (Standing::Stopping, _) => lang.work.stops,
+            _ if self.queued => lang.panel.its_turn,
+            (Standing::Left, _) => lang.work.cut_off,
+            _ => lang.stand.setting_out,
         }
     }
 
     /// Under the title of its goal, if it has one.
-    fn rows(&self, goal: Option<&str>, fully: bool, w: usize, s: Sty) -> Block {
+    fn rows(&self, goal: Option<&str>, fully: bool, w: usize, (lang, s): (Lang, Sty)) -> Block {
         let title = match goal == Some(&*self.title) {
-            true => work::ON_IT,
+            true => lang.work.work_on_it,
             false => &self.title,
         };
-        let mut rows = vec![titled(self.sign(), title, self.time(), s.base, w, s)];
+        let mut rows = vec![titled(self.sign(), title, self.time(lang), s.base, w, s)];
         // a script and a dream say what they are by their name
         if fully && self.task.is_some() {
-            rows.push(under(self.at(), w, s));
+            rows.push(under(self.at(lang), w, s));
         }
         Block::of(rows)
     }
@@ -198,19 +152,20 @@ impl Work {
 
 impl Over {
     /// The sign Work has for it, and how it ended where that is not plain from it.
-    fn shown(&self) -> (&'static str, &'static str) {
+    fn shown(&self, lang: Lang) -> (&'static str, &'static str) {
+        let t = &lang.stand;
         match self.how {
             How::Done => ("░", ""),
-            How::Partial => ("▒", say::PARTLY),
-            How::Blocked => ("▒", say::BLOCKED),
-            How::Stopped => ("░", say::STOPPED),
-            How::Failed => ("✗", say::FAILED),
+            How::Partial => ("▒", t.in_part),
+            How::Blocked => ("▒", t.blocked),
+            How::Stopped => ("░", t.stopped),
+            How::Failed => ("✗", t.failed),
         }
     }
 
-    fn row(&self, w: usize, s: Sty) -> Block {
-        let (sign, how) = self.shown();
-        let at = work::stamp(&self.at);
+    fn row(&self, w: usize, (lang, s): (Lang, Sty)) -> Block {
+        let (sign, how) = self.shown(lang);
+        let at = work::stamp(&self.at, lang);
         let end = if how.is_empty() {
             at
         } else {
@@ -227,12 +182,13 @@ impl Over {
 
 impl Ask {
     /// The question and under it who asks, with the key that leads to it if this is the first.
-    fn rows(&self, key: Option<&str>, w: usize, s: Sty) -> Block {
+    fn rows(&self, key: Option<&str>, w: usize, (lang, s): (Lang, Sty)) -> Block {
+        let t = &lang.panel;
         let what = format!("⚑ {}", fit(&self.what, w.saturating_sub(2)));
         let (about, does) = match (&self.title, self.change) {
-            (_, true) => (say::CHANGE, say::READ),
-            (Some(title), _) => (title.as_str(), say::ANSWER),
-            (None, _) => ("", say::ANSWER),
+            (_, true) => (t.change, t.read),
+            (Some(title), _) => (title.as_str(), t.answer),
+            (None, _) => ("", t.answer),
         };
         let mut right = Vec::new();
         if let Some(key) = key {
@@ -287,21 +243,22 @@ impl Tui {
     /// came to is told where it ended.
     pub(super) fn started(&self, o: &Offer, w: usize, s: Sty) -> Said {
         let stopped = self.snap.stopped(o.task);
+        let (t, stand) = (&self.lang.panel, &self.lang.stand);
         let (sign, how) = match o.status {
             TaskStatus::Active => match self.stands(o.task) {
-                Standing::Asks => ("▒", say::ASKS.to_owned()),
+                Standing::Asks => ("▒", t.asks.to_owned()),
                 Standing::Works => {
-                    let who = self.away(o.task).map(say::does);
-                    ("█", who.unwrap_or_else(|| say::WORKING.into()))
+                    let who = self.away(o.task).map(|who| self.lang.card.who_does(&who));
+                    ("█", who.unwrap_or_else(|| stand.working.into()))
                 }
-                Standing::Stopping => ("█", say::STOPPING.into()),
-                _ if self.queued(o.task) => ("▒", say::IN_LINE.into()),
-                _ => ("▒", say::SETS_OUT.into()),
+                Standing::Stopping => ("█", self.lang.work.stops.into()),
+                _ if self.queued(o.task) => ("▒", t.its_turn.into()),
+                _ => ("▒", stand.setting_out.into()),
             },
-            TaskStatus::Failed | TaskStatus::Blocked if stopped => ("░", say::STOPPED.into()),
-            TaskStatus::Failed => ("✗", say::RESULT.into()),
-            TaskStatus::Blocked | TaskStatus::Partial => ("▒", say::RESULT.into()),
-            _ => ("░", say::RESULT.into()),
+            TaskStatus::Failed | TaskStatus::Blocked if stopped => ("░", stand.stopped.into()),
+            TaskStatus::Failed => ("✗", t.result.into()),
+            TaskStatus::Blocked | TaskStatus::Partial => ("▒", t.result.into()),
+            _ => ("░", t.result.into()),
         };
         let how = format!(" · {how}");
         let title = fit_title(&md::flat(&o.title), w.saturating_sub(width(&how)));
@@ -324,10 +281,10 @@ impl Tui {
     /// What presses most: the oldest question, else the newest failure and then the newest end
     /// that were not seen, else the work begun last.
     fn lead(&self) -> Option<Lead> {
-        let now = &self.underway;
+        let (now, lang) = (&self.underway, self.lang);
         if let Some(ask) = now.asks.first() {
             let about = if ask.change {
-                Some(say::CHANGE)
+                Some(lang.panel.change)
             } else {
                 ask.title.as_deref()
             };
@@ -341,10 +298,10 @@ impl Tui {
         }
         let news = now.ended.iter().find(|o| o.news);
         if let Some(over) = now.failures().next().or(news) {
-            let (sign, how) = over.shown();
+            let (sign, how) = over.shown(lang);
             let last = match over.how {
-                How::Done => say::DONE.to_owned(),
-                _ => format!("{how} {}", work::stamp(&over.at)),
+                How::Done => lang.stand.done.to_owned(),
+                _ => format!("{how} {}", work::stamp(&over.at, lang)),
             };
             return Some(Lead {
                 kind: match over.how {
@@ -358,7 +315,7 @@ impl Tui {
             });
         }
         let work = now.newest()?;
-        let time = Some(work.time()).filter(|t| !t.is_empty());
+        let time = Some(work.time(lang)).filter(|t| !t.is_empty());
         Some(Lead {
             kind: if work.goes() {
                 Kind::Works
@@ -367,7 +324,7 @@ impl Tui {
             },
             sign: work.sign(),
             what: work.title.clone(),
-            about: format!(" · {}", work.at()),
+            about: format!(" · {}", work.at(lang)),
             last: time.map_or_else(String::new, |t| format!(" · {t}")),
         })
     }
@@ -378,7 +335,7 @@ impl Tui {
     /// and left out; that itself is cut last, and what failed and the key stay. `keyed`: with the
     /// key.
     pub(super) fn told_in_short(&self, w: usize, keyed: bool, s: Sty) -> Option<Line<'static>> {
-        let now = &self.underway;
+        let (now, t) = (&self.underway, &self.lang.panel);
         let lead = self.lead()?;
         let working = now.works().filter(|w| w.goes()).count();
         // one that is told of already is not counted as well
@@ -392,10 +349,10 @@ impl Tui {
         let counts = counts.filter(|(kind, n)| *n > usize::from(*kind == lead.kind));
         let counts: Vec<(Kind, Span)> = counts
             .map(|(kind, n)| match kind {
-                Kind::Asks => (kind, span(format!("{n} {}", needs(n)), s.red)),
-                Kind::Failed => (kind, span(say::failed(n), s.red)),
-                Kind::Works => (kind, span(say::working(n), s.dim)),
-                Kind::Waits | Kind::Over => (kind, span(say::waiting(n), s.dim)),
+                Kind::Asks => (kind, span(self.lang.view.wants_you(n), s.red)),
+                Kind::Failed => (kind, span(self.lang.panel.failed(&n), s.red)),
+                Kind::Works => (kind, span(self.lang.view.working(&n), s.dim)),
+                Kind::Waits | Kind::Over => (kind, span(self.lang.panel.waits(&n), s.dim)),
             })
             .collect();
         let right = |without: &[Kind]| {
@@ -411,7 +368,7 @@ impl Tui {
                 if !out.is_empty() {
                     out.push(span(" ".repeat(APART), s.base));
                 }
-                let does = if ask.change { say::READ } else { say::ANSWER };
+                let does = if ask.change { t.read } else { t.answer };
                 out.push(span(View::Deck.key(), s.bold));
                 out.push(span(format!(" {does}"), s.dim));
             }
@@ -482,7 +439,7 @@ impl Tui {
         let failed = |o: &&Over| o.news && o.how == How::Failed;
         let ended = self.underway.ended.iter().filter(|o| !failed(o));
         let room = h.saturating_sub(height(&told) + 1);
-        let ended: Vec<Block> = ended.take(room).map(|o| o.row(w, s)).collect();
+        let ended: Vec<Block> = ended.take(room).map(|o| o.row(w, (self.lang, s))).collect();
         if !told.is_empty() && !ended.is_empty() {
             told.push(Block::bare());
         }
@@ -493,7 +450,7 @@ impl Tui {
         }
         let mut rows: Vec<Line> = told.into_iter().flat_map(|b| b.rows).collect();
         if left > 0 {
-            let mut more = vec![span(say::more(left), s.dim)];
+            let mut more = vec![span(self.lang.panel.more(&left), s.dim)];
             if self.view != View::Deck {
                 // Tab goes to the view beside this one
                 let key = if self.view == View::Chat {
@@ -517,23 +474,26 @@ impl Tui {
         let mut parts: Vec<Vec<Block>> = Vec::new();
         if !now.asks.is_empty() {
             let new = self.asks_anew();
-            let heading = format!("{} {}", say::WAITING, now.asks.len());
+            let heading = self.lang.panel.heading(&now.asks.len());
             let heading = span(heading, if new { s.flash } else { s.red });
             let here = (self.view != View::Deck).then(|| View::Deck.key());
             let rows = now.asks.iter().enumerate();
             let mut asks: Vec<Block> = rows
-                .map(|(i, a)| a.rows(here.filter(|_| i == 0), w, s))
+                .map(|(i, a)| a.rows(here.filter(|_| i == 0), w, (self.lang, s)))
                 .collect();
             asks[0].rows.insert(0, heading.into());
             parts.push(asks);
         }
-        parts.push(now.failures().map(|o| o.row(w, s)).collect());
+        parts.push(now.failures().map(|o| o.row(w, (self.lang, s))).collect());
         let many = now.goals.len() > 1;
         let group = |g: &Group| {
             let goal = g.goal.as_deref();
-            let works = g.works.iter().map(|at| at.rows(goal, fully, w, s));
+            let works = g
+                .works
+                .iter()
+                .map(|at| at.rows(goal, fully, w, (self.lang, s)));
             let mut works: Vec<Block> = works.collect();
-            let other = many.then_some(say::OTHER);
+            let other = many.then_some(self.lang.panel.other);
             let heading = goal.or(other);
             if let (Some(first), Some(heading)) = (works.first_mut(), heading) {
                 let heading = span(fit_title(heading, w), s.dim);
@@ -577,13 +537,13 @@ mod tests {
 
     impl crate::Bridge for Plain {
         fn submit(&mut self, _: &str) -> crate::Reply {
-            Ok(String::new())
+            Ok(Default::default())
         }
         fn answer_petition(&mut self, _: PetitionId, _: &str) -> crate::Reply {
-            Ok(String::new())
+            Ok(Default::default())
         }
         fn request_correction(&mut self, _: theseus_ledger::EntryId, _: &str) -> crate::Reply {
-            Ok(String::new())
+            Ok(Default::default())
         }
         fn mode(&self) -> Option<Mode> {
             None

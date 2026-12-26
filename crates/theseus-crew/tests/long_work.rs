@@ -120,7 +120,7 @@ fn crew(n: usize, db: &Path) -> Value {
         let l = Ledger::open(db).unwrap();
         let talk = l.conversation().unwrap().unwrap();
         let card = l.act_offers(talk).unwrap().remove(0);
-        assert!(l.pass_on(card.id, 0, "Told.").unwrap().is_ok());
+        assert!(l.pass_on(card.id, 0, &"Told.".into()).unwrap().is_ok());
     }
     let said = match n {
         _ if n == PICKS + 1 => "Understood, from 1950 on.".to_owned(),
@@ -190,6 +190,7 @@ impl Ship {
             reach: None,
             cancel: Default::default(),
             fleet: Default::default(),
+            speaks: Default::default(),
         };
         Ship { dir, setup, kept }
     }

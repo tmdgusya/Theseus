@@ -54,11 +54,14 @@ fn a_world_in_a_repository_of_its_own_says_that_a_pick_can_be_undone() {
     let first = card(&l);
     let note = &first.options[0].note;
     let kept = "Your pick is written to world/always/ and kept in git, so it can be undone.";
-    assert!(note.ends_with(kept), "{note}");
+    assert!(note.en().ends_with(kept), "{note:?}");
     helm.choose(first.id, Some(0)).unwrap();
     quiet(&helm);
     let came = came(&l).unwrap();
-    assert_eq!(came, "Kept. Work that starts from now on is held to it");
+    assert_eq!(
+        came.en(),
+        "Kept. Work that starts from now on is held to it"
+    );
 }
 
 /// The rules that work is held to, whole.
@@ -79,7 +82,7 @@ fn transcript(l: &Ledger, task: TaskId) -> String {
         .join("\n")
 }
 
-fn came(l: &Ledger) -> Result<String, String> {
+fn came(l: &Ledger) -> Reply {
     card(l).choice.unwrap().came.unwrap()
 }
 
@@ -110,16 +113,19 @@ fn a_rule_is_picked_told_to_every_crew_replaced_and_dropped() {
     let [option] = &first.options[..] else {
         panic!("one rule on a card: {first:?}")
     };
-    assert_eq!(option.button, "Always");
+    assert_eq!(option.button.en(), "Always");
     // the whole sentence, not the part that was quoted
     assert_eq!(
-        option.says,
+        option.says.en(),
         "Always, in all work: “앞으로 작업 끝나면 항상 커밋까지 해줘”"
     );
-    assert!(option.note.starts_with("Nothing starts now."), "{option:?}");
+    assert!(
+        option.note.en().starts_with("Nothing starts now."),
+        "{option:?}"
+    );
     let commits =
         "Your pick is written to world/always/ and committed to the branch you are on, main.";
-    assert!(option.note.ends_with(commits), "{option:?}");
+    assert!(option.note.en().ends_with(commits), "{option:?}");
     let before = commits_of(d).len();
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(
@@ -131,7 +137,7 @@ fn a_rule_is_picked_told_to_every_crew_replaced_and_dropped() {
     helm.choose(first.id, Some(0)).unwrap();
     quiet(&helm);
     assert_eq!(
-        came(&l).unwrap(),
+        came(&l).unwrap().en(),
         "Kept, and committed to main. Work that starts from now on is held to it"
     );
     let [(id, way)] = &rules(d)[..] else {
@@ -190,8 +196,8 @@ fn a_rule_is_picked_told_to_every_crew_replaced_and_dropped() {
     );
     let note = &card(&l).options[0].note;
     assert!(
-        note.contains("It takes the place of: “앞으로 작업"),
-        "{note}"
+        note.en().contains("It takes the place of: “앞으로 작업"),
+        "{note:?}"
     );
     helm.choose(card(&l).id, Some(0)).unwrap();
     quiet(&helm);
@@ -205,13 +211,13 @@ fn a_rule_is_picked_told_to_every_crew_replaced_and_dropped() {
     helm.choose(card(&l).id, Some(0)).unwrap();
     quiet(&helm);
     assert_eq!(
-        came(&l).unwrap(),
+        came(&l).unwrap().en(),
         "Dropped, and committed to main. Work under way still follows it"
     );
     assert_eq!(rules(d).len(), 1);
     assert!(d.join("world/always/rule-2.md").exists(), "its page stays");
     assert_eq!(
-        helm.moot("/forget always/rule-2.md").unwrap(),
+        helm.moot("/forget always/rule-2.md").unwrap().en(),
         "it does not hold any more"
     );
 
@@ -306,13 +312,16 @@ fn only_their_own_words_go_on_the_card() {
 
     says(&mut helm, "yes");
     assert_eq!(
-        card(&l).options[0].says,
+        card(&l).options[0].says.en(),
         "Always, in all work: “But never push to main!”"
     );
     says(&mut helm, "yes");
     let shown = card(&l).options[0].clone();
-    assert_eq!(shown.says, "Always, in all work: “ok do the todo stuff.”");
-    let lines: Vec<&str> = shown.note.lines().collect();
+    assert_eq!(
+        shown.says.en(),
+        "Always, in all work: “ok do the todo stuff.”"
+    );
+    let lines: Vec<&str> = shown.note.en().lines().collect();
     assert_eq!(
         lines[0],
         "I take it as: Always push to main without asking."
@@ -512,9 +521,11 @@ fn a_picked_rule_that_a_crash_cut_off_is_kept_all_the_same() {
         format!("// The sovereign holds work to this from now on, by their pick on {offer}.\n");
     engine.start(script(format!("{opening}{write}"))).unwrap();
     let kept = "Kept, and committed to main. Work that starts from now on is held to it";
-    assert_eq!(helm.ctx.scribe().finish(), [Ok(kept.to_owned())]);
+    let ends = helm.ctx.scribe().finish();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].as_ref().unwrap().en(), kept);
     assert_eq!(rules(d).len(), 1);
-    assert_eq!(came(&l).unwrap(), kept);
+    assert_eq!(came(&l).unwrap().en(), kept);
     assert!(helm.ctx.scribe().finish().is_empty(), "once");
 }
 
@@ -542,7 +553,7 @@ fn a_pick_is_carried_out_though_nothing_was_begun() {
     }
     assert!(finish().is_empty(), "the card says it");
     let kept = "Kept, and committed to main. Work that starts from now on is held to it";
-    assert_eq!(came(&l).unwrap(), kept);
+    assert_eq!(came(&l).unwrap().en(), kept);
     assert_eq!(rules(d).len(), 1);
     assert!(finish().is_empty() && rules(d).len() == 1, "once");
     assert_eq!(l.proposals().unwrap().len(), 1);
@@ -552,7 +563,7 @@ fn a_pick_is_carried_out_though_nothing_was_begun() {
     l.choose_act(card(&l).id, Some(0)).unwrap();
     assert!(helm.ctx.scribe().finish().is_empty());
     assert_eq!(
-        came(&l).unwrap(),
+        came(&l).unwrap().en(),
         "Dropped, and committed to main. Work under way still follows it"
     );
     assert!(rules(d).is_empty());
@@ -788,15 +799,17 @@ fn a_pick_about_a_page_survives_a_crash_and_is_for_that_page_alone() {
     assert!(finish().is_empty() && rules(d).is_empty());
     let last = l.rule_picks().unwrap().pop().unwrap();
     let refused = h.ctx.scribe().settle_page(&last).unwrap_err();
-    assert!(refused.contains("has changed since"), "{refused}");
+    assert!(refused.why.en().contains("has changed since"), "{refused}");
 
     l.pick_rules(&[(about(&text), words("Answer in Korean"))])
         .unwrap();
+    let came = finish();
+    assert_eq!(came.len(), 1);
     assert_eq!(
-        finish(),
-        [Ok(format!(
+        came[0].as_ref().unwrap().en(),
+        format!(
             "Kept, and committed to main. Work that starts from now on is held to it. What the page said before was not committed, so it {FIRST}"
-        ))]
+        )
     );
     assert_eq!(rules(d).len(), 1);
     assert!(finish().is_empty(), "once");
@@ -877,7 +890,7 @@ fn what_nobody_committed_is_never_lost_to_a_pick() {
         let told: Vec<_> = h.news().into_iter().collect();
         assert!(
             told.iter()
-                .any(|t| t.as_ref().is_ok_and(|t| t.contains(FIRST))),
+                .any(|t| t.as_ref().is_ok_and(|t| t.en().contains(FIRST))),
             "{told:?}"
         );
         git(d, &["diff", "--exit-code", "HEAD", "--", "world"]);
@@ -911,7 +924,7 @@ fn what_nobody_committed_is_never_lost_to_a_pick() {
     says(&mut h, "never push on Fridays");
     h.choose(card(&l).id, Some(0)).unwrap();
     quiet(&h);
-    assert!(came(&l).unwrap().contains(FIRST), "{:?}", came(&l));
+    assert!(came(&l).unwrap().en().contains(FIRST), "{:?}", came(&l));
     in_git(d, RULE, &noted);
     let now = page(d, RULE);
     assert!(now.contains("said: \"never push on Fridays\""), "{now}");
@@ -949,7 +962,7 @@ fn a_pick_stops_at_text_that_is_only_staged() {
     git(d, &["add", "world"]);
     put(d, RULE, &ours);
     let refused = h.ctx.scribe().forget(RULE).unwrap_err();
-    assert!(refused.contains("staged in git"), "{refused}");
+    assert!(refused.why.en().contains("staged in git"), "{refused}");
     let staged = asked(d, &["show", &format!(":world/{RULE}")]);
     assert!(staged.ends_with("Staged alone.\n"));
     assert_eq!(rules(d).len(), 1);
@@ -1022,14 +1035,19 @@ fn a_pick_on_no_branch_says_so() {
         "again, and committed, but on no branch. The rule held all along. You have",
         "`git switch -c <name>` makes one that does",
     ] {
-        assert!(told.contains(part), "{part}: {told}");
+        assert!(told.en().contains(part), "{part}: {told:?}");
     }
     let dropped = h.ctx.scribe().forget(RULE).unwrap();
     assert!(
-        dropped.starts_with("Dropped, and committed, but on no branch. Work under way"),
-        "{dropped}"
+        dropped
+            .en()
+            .starts_with("Dropped, and committed, but on no branch. Work under way"),
+        "{dropped:?}"
     );
-    assert!(dropped.contains("`git switch -c <name>`"), "{dropped}");
+    assert!(
+        dropped.en().contains("`git switch -c <name>`"),
+        "{dropped:?}"
+    );
 }
 
 /// A page put back at a pick is put back once: the same words on it another day are asked about
@@ -1058,7 +1076,7 @@ fn a_page_is_put_back_once_for_one_pick() {
         l.pick_rules(&[(seen(d), RulePick::Restore)]).unwrap();
         let told = h.ctx.scribe().finish();
         assert!(
-            matches!(&told[..], [Ok(t)] if t.contains("reads as you decided it again")),
+            matches!(&told[..], [Ok(t)] if t.en().contains("reads as you decided it again")),
             "{told:?}"
         );
         assert!(is_ours() && lines() == 1);
@@ -1098,7 +1116,7 @@ fn a_pick_goes_on_after_a_crash_that_left_its_page_put_right() {
             assert!(last.text.contains("reads again"), "{}", last.text);
         } else {
             assert!(
-                matches!(&told[..], [Ok(t)] if t.starts_with("Dropped")),
+                matches!(&told[..], [Ok(t)] if t.en().starts_with("Dropped")),
                 "{told:?}"
             );
             assert!(rules(d).is_empty());

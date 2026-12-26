@@ -16,12 +16,12 @@ impl Tui {
             rows.map(|row| Said::new(span("│", s.dim), span(row, style)))
                 .collect()
         };
-        let mut head = hung(&a.words.says, s.bold);
+        let mut head = hung(a.words.says.is(self.lang), s.bold);
         if let Some(first) = head.first_mut() {
             first.knot = span("◇", s.red);
         }
-        let note = hung(&a.words.note, s.dim);
-        let words = [a.words.button.clone(), "Not now".to_owned()];
+        let note = hung(a.words.note.is(self.lang), s.dim);
+        let words = [a.words.button.is(self.lang), self.lang.card.not_now].map(str::to_owned);
         let button = |i: usize| {
             let style = match a.pick == Some(i == 0) {
                 true => s.sel,
@@ -58,7 +58,7 @@ impl Tui {
         };
         let room = usize::from(area.height.saturating_sub(1 + bh));
         let w = usize::from(column(area).width.saturating_sub(4));
-        let s = Sty::new(self.ink());
+        let s = Sty::new(self.ink(), self.lang);
         self.before_yolo_rows(a, w, room, s).0.len() as u16
     }
 
@@ -69,7 +69,7 @@ impl Tui {
         };
         // here its button is what the keys are on
         let s = Sty {
-            sel: Sty::new(self.ink()).sel,
+            sel: Sty::new(self.ink(), self.lang).sel,
             ..s
         };
         let room = usize::from(boxed.y - buf.area.y);
@@ -94,11 +94,13 @@ impl Tui {
     /// Its keys on the footer, the most useful first: a narrow one drops the last.
     pub(super) fn before_yolo_keys(&self) -> Option<Vec<(String, String)>> {
         let a = self.before_yolo.asking.as_ref()?;
-        let stay = format!("stay in {}", a.mode);
-        let on = format!("on to {}", Mode::Yolo.next());
-        let mut keys = pairs(&[("←→", "choose"), ("Esc", &stay), ("Shift+Tab", &on)]);
+        let t = &self.lang.before_yolo;
+        let stay = t.stay_in(&a.mode);
+        let on = t.on_to(&Mode::Yolo.next());
+        let choose = self.lang.keys.choose;
+        let mut keys = pairs(&[("←→", choose), ("Esc", &stay), ("Shift+Tab", &on)]);
         if a.pick.is_some() {
-            keys.insert(0, ("Enter".to_owned(), "pick".to_owned()));
+            keys.insert(0, ("Enter".to_owned(), self.lang.keys.pick.to_owned()));
         }
         Some(keys)
     }

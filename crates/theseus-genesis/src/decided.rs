@@ -9,6 +9,7 @@ use std::fmt;
 
 use rusqlite::Connection;
 use theseus_canon::{Bundle, Change, Concept, ConceptId, Way};
+use theseus_lang::Lang;
 use theseus_ledger::{self as ledger, ProposalId, RulePick, Seen, content_hash, files};
 
 use crate::machine::Genesis;
@@ -133,29 +134,19 @@ pub enum Full {
     Beside(usize),
 }
 
+impl Full {
+    pub fn said(self, lang: Lang) -> String {
+        match self {
+            Full::Many(n) => lang.rules.full_many(n),
+            Full::Long(n) => lang.rules.full_long(n, ALL_RULES),
+            Full::Beside(n) => lang.rules.full_beside(n, ALL_RULES),
+        }
+    }
+}
+
 impl fmt::Display for Full {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let read = "Every crew reads all your rules before it starts";
-        match self {
-            Full::Many(n) => write!(
-                f,
-                "No more rules fit: you keep {n}. {read}. Drop one, and this one can be kept."
-            ),
-            Full::Long(n) => write!(
-                f,
-                "This rule is too long to keep: it takes {n} characters, and all your rules together may take {ALL_RULES}. {read}. Said in fewer words, it can be kept."
-            ),
-            Full::Beside(n) => {
-                let others = match n {
-                    1 => "the one you keep".to_owned(),
-                    n => format!("the {n} you keep"),
-                };
-                write!(
-                    f,
-                    "This rule does not fit beside {others}: together they may take {ALL_RULES} characters. {read}. Drop one, or say this one in fewer words."
-                )
-            }
-        }
+        f.write_str(&self.said(Lang::En))
     }
 }
 

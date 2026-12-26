@@ -152,7 +152,10 @@ fn entry(ledger: &Ledger, m: &Talk, offered: MessageId) -> theseus_ledger::Resul
             title(w.word.task)?
         )),
         (Some(Ref::Task(t)), _) => Some(format!("{t} “{}”", title(*t)?)),
-        (Some(Ref::Petition(p)), _) => Some(format!("{p} “{}”", ledger.petition(*p)?.question)),
+        (Some(Ref::Petition(p)), _) => {
+            let question = ledger.petition(*p)?.question;
+            Some(format!("{p} “{}”", question.en()))
+        }
         (Some(other), _) => Some(other.to_string()),
         (None, None) => None,
     };

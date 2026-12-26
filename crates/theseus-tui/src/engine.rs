@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 
 use theseus_genesis::Genesis;
+use theseus_lang::{Lang, Phrase, Setting};
 use theseus_ledger::{ActOption, Mode, TaskId};
 
 use crate::app::Tui;
@@ -20,7 +21,7 @@ use crate::connect::{Heard, Job};
 use crate::ground::Trouble;
 use crate::roster::{Hidden, Roster};
 use crate::woke::{Woke, worker};
-use crate::{Bridge, Fonts, Live, Reply, Speaking};
+use crate::{Bridge, Command, Fonts, Live, Reply, Speaking};
 
 /// The thread the engine works on.
 pub(crate) const ENGINE: &str = "engine";
@@ -42,7 +43,7 @@ pub(crate) struct Aside {
     thread: Option<JoinHandle<()>>,
     told: Sender<Woke>,
     live: Arc<dyn Live>,
-    commands: &'static [(&'static str, &'static str)],
+    commands: &'static [Command],
     /// The number of the last round asked for, and of the last that came.
     asked: u64,
     came: u64,
@@ -73,18 +74,19 @@ pub(crate) struct Round {
     heard: Vec<(Job, Heard)>,
     roster: Option<Arc<Roster>>,
     genesis: Option<Genesis>,
-    refused: BTreeMap<TaskId, String>,
+    refused: BTreeMap<TaskId, Phrase>,
     queued: BTreeSet<TaskId>,
     dreaming: Option<bool>,
     fonts: Option<Fonts>,
+    language: Option<Setting>,
     yolo: Option<ActOption>,
     world: Option<Inspected>,
-    moot: BTreeMap<String, Option<String>>,
+    moot: BTreeMap<String, Option<Phrase>>,
     plans: BTreeMap<TaskId, bool>,
 }
 
 /// Why nothing can start on this branch, and what is wrong with the World.
-pub(crate) type Inspected = (Option<String>, Vec<String>);
+pub(crate) type Inspected = (Option<Phrase>, Vec<(String, Phrase)>);
 
 fn inspect(b: &mut dyn Bridge, blank: bool) -> Inspected {
     let adrift = if blank { b.adrift() } else { None };
@@ -108,6 +110,7 @@ impl Round {
             queued: b.queued(),
             dreaming: b.dreaming(),
             fonts: b.fonts(),
+            language: b.language(),
             yolo: b.yolo(),
             world: wants.world.map(|blank| inspect(b, blank)),
             plans: wants.plans.into_iter().map(|t| (t, b.plans(t))).collect(),
@@ -145,6 +148,7 @@ impl Aside {
             queued: bridge.queued(),
             dreaming: bridge.dreaming(),
             fonts: bridge.fonts(),
+            language: bridge.language(),
             yolo: bridge.yolo(),
             ..Round::default()
         };
@@ -299,7 +303,7 @@ impl Engine {
         self.seen().map_or_else(|a| a.live.at_sea(), |b| b.at_sea())
     }
 
-    pub fn commands(&self) -> &'static [(&'static str, &'static str)] {
+    pub fn commands(&self) -> &'static [Command] {
         self.seen().map_or_else(|a| a.commands, |b| b.commands())
     }
 
@@ -323,7 +327,7 @@ impl Engine {
             .map_or_else(|a| a.last.genesis.clone(), |b| b.genesis())
     }
 
-    pub fn refused(&self) -> BTreeMap<TaskId, String> {
+    pub fn refused(&self) -> BTreeMap<TaskId, Phrase> {
         self.seen()
             .map_or_else(|a| a.last.refused.clone(), |b| b.refused())
     }
@@ -343,13 +347,24 @@ impl Engine {
             .map_or_else(|a| a.last.fonts.clone(), |b| b.fonts())
     }
 
+    /// What the user set about the language of the bridge.
+    pub fn language(&self) -> Option<Setting> {
+        self.seen()
+            .map_or_else(|a| a.last.language, |b| b.language())
+    }
+
+    /// The bridge speaks `lang` from now on.
+    pub fn speaks(&mut self, lang: Lang) {
+        self.begin(move |b| b.speaks(lang));
+    }
+
     pub fn yolo(&self) -> Option<ActOption> {
         self.seen()
             .map_or_else(|a| a.last.yolo.clone(), |b| b.yolo())
     }
 
     /// `None`: it can be chosen, or nobody has asked before.
-    pub fn moot(&mut self, line: &str) -> Option<String> {
+    pub fn moot(&mut self, line: &str) -> Option<Phrase> {
         match self.here() {
             Ok(b) => b.moot(line),
             Err(a) => {
@@ -448,17 +463,19 @@ pub(crate) struct Gone;
 
 impl Bridge for Gone {
     fn submit(&mut self, _: &str) -> Reply {
-        Err(BROKE.into())
+        Err(broke())
     }
     fn answer_petition(&mut self, _: theseus_ledger::PetitionId, _: &str) -> Reply {
-        Err(BROKE.into())
+        Err(broke())
     }
     fn request_correction(&mut self, _: theseus_ledger::EntryId, _: &str) -> Reply {
-        Err(BROKE.into())
+        Err(broke())
     }
 }
 
-pub(crate) const BROKE: &str = "the part of me that does this broke. Open Theseus again";
+pub(crate) fn broke() -> Phrase {
+    Phrase::of(|l| l.note.broke)
+}
 
 impl Tui {
     /// Has the engine do something for the sovereign, and waits for what it says. The screen goes
@@ -505,6 +522,6 @@ impl Tui {
         &mut self,
         ask: impl FnOnce(&mut dyn Bridge) -> Reply + Send + 'static,
     ) -> Reply {
-        self.ask_engine(ask).unwrap_or_else(|| Err(BROKE.into()))
+        self.ask_engine(ask).unwrap_or_else(|| Err(broke()))
     }
 }

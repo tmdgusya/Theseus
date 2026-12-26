@@ -18,6 +18,7 @@ use std::cell::Cell;
 use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use theseus_lang::Phrase;
 use theseus_ledger::{ActOption, Mode};
 
 use crate::aim::REACTS;
@@ -60,9 +61,9 @@ fn words() -> ActOption {
     ActOption {
         name: "autonomy.yolo".into(),
         line: "/autonomy yolo".into(),
-        button: "Switch to yolo".into(),
-        says: "Start all work without asking you".into(),
-        note: String::new(),
+        button: Phrase::of(|l| l.can.autonomy_yolo_button),
+        says: Phrase::of(|l| l.can.autonomy_yolo_says),
+        note: Phrase::default(),
         look: false,
         keeps: None,
         tells: None,
@@ -82,8 +83,8 @@ impl Tui {
     fn go_to_mode(&mut self, mode: Mode) {
         let set = self.has_engine(move |b| b.set_mode(mode, "Shift+Tab"));
         self.notice = Some(match set {
-            Ok(said) => (format!("{said} · /autonomy explains"), false),
-            Err(why) => (format!("✗ {why}"), true),
+            Ok(said) => (self.lang.app.explains(&said.is(self.lang)), false),
+            Err(why) => (format!("✗ {}", why.is(self.lang)), true),
         });
     }
 
@@ -145,10 +146,9 @@ impl Tui {
                 self.missed();
             }
             (Some(false), _) => {
-                let small = "there is no room to show this whole · make the window larger";
-                self.notice = Some((small.into(), false));
+                self.notice = Some((self.lang.before_yolo.no_room.into(), false));
             }
-            (_, None) => self.notice = Some(("pick with ← → first".into(), false)),
+            (_, None) => self.notice = Some((self.lang.before_yolo.pick_first.into(), false)),
             (_, Some(true)) if !self.seen_lit() => {}
             (_, Some(yes)) => {
                 self.before_yolo.asking = None;
@@ -208,8 +208,8 @@ impl Tui {
         self.ask_before_yolo(mode, Some(true));
         self.lit = Some(Instant::now());
         let button = self.before_yolo.asking.as_ref().map(|a| &a.words.button);
-        let button = button.map_or("", String::as_str);
-        self.notice = Some((format!("Enter picks “{button}” · Esc leaves it"), false));
+        let button = button.map_or("", |b| b.is(self.lang));
+        self.notice = Some((self.lang.before_yolo.enter_picks(&button), false));
         true
     }
 }

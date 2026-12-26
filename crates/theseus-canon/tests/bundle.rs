@@ -71,7 +71,7 @@ fn a_broken_copy_reports_each_break() {
     let expected = vec![
         Diagnostic::BadFrontmatter {
             id: id("notes/bad.md"),
-            error: String::new(),
+            error: "".into(),
         },
         Diagnostic::MissingType {
             id: id("architecture/tui.md"),
@@ -100,7 +100,7 @@ fn a_broken_copy_reports_each_break() {
     let mut got = diagnostics.clone();
     for d in &mut got {
         if let Diagnostic::BadFrontmatter { error, .. } = d {
-            error.clear();
+            *error = "".into();
         }
     }
     got.sort();

@@ -74,13 +74,13 @@ impl Tui {
         Some(match (first.next(), first.next()) {
             (Some(one), None) => {
                 let title = self.snap.task(*one).map_or("", |t| t.title.as_str());
-                format!("Start again from “{}”", reader::short(title, 24))
+                self.lang.parts.again_from(&reader::short(title, 24))
             }
-            (Some(_), Some(_)) => format!("Start all {} of them", all.len()),
+            (Some(_), Some(_)) => self.lang.parts.start_all(all.len()),
             (None, _) => match all.len() {
                 0 => return None,
-                1 => "Start this part".to_owned(),
-                n => format!("Start its {n} parts"),
+                1 => self.lang.parts.start_this.to_owned(),
+                n => self.lang.parts.start(n),
             },
         })
     }
@@ -96,11 +96,11 @@ impl Tui {
     pub(crate) fn undone_how(&self, task: TaskId) -> Option<&'static str> {
         let t = self.snap.task(task)?;
         Some(match t.status {
-            TaskStatus::Active if t.stopped => "is being stopped",
-            TaskStatus::Failed | TaskStatus::Blocked if t.stopped => "was stopped",
-            TaskStatus::Failed => "failed",
-            TaskStatus::Blocked => "is blocked",
-            TaskStatus::Partial => "is done only in part",
+            TaskStatus::Active if t.stopped => self.lang.stand.being_stopped,
+            TaskStatus::Failed | TaskStatus::Blocked if t.stopped => self.lang.stand.was_stopped,
+            TaskStatus::Failed => self.lang.stand.failed,
+            TaskStatus::Blocked => self.lang.stand.is_blocked,
+            TaskStatus::Partial => self.lang.stand.is_in_part,
             _ => return None,
         })
     }
@@ -120,10 +120,13 @@ impl Tui {
         let open = open.filter(|t| t.parent == Some(work) && t.status == TaskStatus::Proposed);
         let (yours, picked): (Vec<_>, Vec<_>) = open.partition(|t| asks(t.id));
         let states = [
-            (count(|s| s == TaskStatus::Done), "done"),
-            (count(|s| s == TaskStatus::Active), "under way"),
-            (picked.len(), "in line"),
-            (yours.len(), "for you to start"),
+            (count(|s| s == TaskStatus::Done), self.lang.stand.done),
+            (
+                count(|s| s == TaskStatus::Active),
+                self.lang.stand.under_way,
+            ),
+            (picked.len(), self.lang.stand.in_line),
+            (yours.len(), self.lang.stand.yours_to_start),
             (
                 count(|s| {
                     matches!(
@@ -131,13 +134,14 @@ impl Tui {
                         TaskStatus::Failed | TaskStatus::Blocked | TaskStatus::Partial
                     )
                 }),
-                "not finished",
+                self.lang.stand.unfinished,
             ),
         ];
         let some = states.iter().filter(|(n, _)| *n > 0);
-        let some: Vec<String> = some.map(|(n, what)| format!("{n} {what}")).collect();
-        let parts = if all == 1 { "part" } else { "parts" };
-        format!("it has {all} {parts}: {}", some.join(", "))
+        let some: Vec<String> = some
+            .map(|(n, what)| self.lang.parts.count(*n, what))
+            .collect();
+        self.lang.parts.so_far(all, &some.join(", "))
     }
 
     /// Asks the bridge once which of the open offers, and of the work that can be tried again, are

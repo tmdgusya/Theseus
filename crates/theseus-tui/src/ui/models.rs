@@ -2,6 +2,8 @@
 //! place of the conversation, and the box is its own while it lasts: what a step asks for is typed
 //! there, and what can be picked is listed right above it.
 
+use theseus_lang::Lang;
+
 use super::chat::{Field, box_rows, column};
 use super::*;
 use crate::app::Listed;
@@ -15,17 +17,14 @@ struct Asks {
     hidden: bool,
 }
 
-/// What helps when the file of models cannot be read.
-pub(super) const MEND: &str = "Mend it there and I go on. I never write over a file I can't read.";
-
 /// `why` names the file and the line.
-pub(super) fn unreadable(why: &str) -> String {
-    format!("✗ I can't read {why}")
+pub(super) fn unreadable(why: &str, lang: Lang) -> String {
+    lang.conn.unreadable(&why)
 }
 
 /// What it thinks with, in at most `room` columns, while nothing is wrong with that. Two models
 /// are told apart by what each is for: `deep` and `fast` are names for who sets them.
-fn thinks_with(roster: &roster::Roster, room: usize) -> Option<String> {
+fn thinks_with(roster: &roster::Roster, room: usize, lang: Lang) -> Option<String> {
     let id = |a: &roster::Alias| {
         let model = a.model.as_deref().filter(|_| a.trouble.is_none())?;
         Some(model.split_once('/').map_or(model, |(_, id)| id).to_owned())
@@ -36,22 +35,20 @@ fn thinks_with(roster: &roster::Roster, room: usize) -> Option<String> {
         (None, [deep]) => (id(deep)?, None),
         (None, []) => return None,
     };
-    let alone = format!("thinks with {}", fit(&deep, room.saturating_sub(12)));
+    let alone = lang.conn.thinks_with(&fit(&deep, room.saturating_sub(12)));
     let both = fast.filter(|fast| *fast != deep);
-    Some(
-        match both.map(|fast| format!("{alone} · {fast} for short jobs")) {
-            Some(both) if width(&both) <= room => both,
-            _ => alone,
-        },
-    )
+    Some(match both.map(|fast| lang.conn.both(&alone, &fast)) {
+        Some(both) if width(&both) <= room => both,
+        _ => alone,
+    })
 }
 
 impl Tui {
     /// What Enter does while Theseus cannot answer.
     pub(super) fn connects(&self) -> &'static str {
         match self.unread() {
-            Some(_) => "see what is wrong",
-            None => "connect a model",
+            Some(_) => self.lang.conn.see_wrong,
+            None => self.lang.conn.connect,
         }
     }
 
@@ -63,10 +60,10 @@ impl Tui {
             return Line::default();
         };
         if roster.unread.is_some() {
-            let words = span(" ✗ models.toml unreadable ", s.red);
+            let words = span(self.lang.conn.unreadable_file, s.red);
             return clip(vec![words], w.saturating_sub(4));
         }
-        if let Some(words) = thinks_with(roster, w.saturating_sub(6)) {
+        if let Some(words) = thinks_with(roster, w.saturating_sub(6), self.lang) {
             return Line::from(span(format!(" {words} "), s.dim));
         }
         // ` ✗ deep … · ✗ fast … ` and the troubles share what the names leave
@@ -90,6 +87,7 @@ impl Tui {
             spans.push(match &alias.trouble {
                 None => span(format!("{name}{}", fit(id, room)), s.dim),
                 Some(trouble) => {
+                    let trouble = trouble.is(self.lang);
                     let left = room.saturating_sub(width(trouble) + 1);
                     let id = if left < 8 || id.is_empty() {
                         String::new()
@@ -108,10 +106,10 @@ impl Tui {
     /// work), the rows to pick from, and the box. Returns the cursor.
     pub(super) fn models(&mut self, buf: &mut Buffer, area: Rect, s: Sty) -> Position {
         let connect = &self.connect;
-        let mut asks = asks(&connect.step);
+        let mut asks = asks(&connect.step, self.lang);
         if self.unread().is_some() && self.listed().is_empty() {
             asks.title = " Models ".into();
-            asks.hint = "Nothing to choose from yet";
+            asks.hint = self.lang.conn.nothing_yet;
         }
         let text = if asks.hidden {
             "•".repeat(connect.typed.text.chars().count())
@@ -164,7 +162,7 @@ impl Tui {
         };
         let w = usize::from(text.width);
         let h = usize::from(body.height);
-        let (at, wants) = place(&connect.step, self.no_model());
+        let (at, wants) = place(&connect.step, self.no_model(), self.lang);
         // `true`: from the left edge of the screen
         let mut lines = vec![(
             Line::from(if at.is_empty() {
@@ -175,8 +173,8 @@ impl Tui {
             false,
         )];
         let (words, style) = match (&connect.note, self.unread()) {
-            (_, Some(why)) => (unreadable(why), s.red),
-            (Some(why), _) => (format!("✗ {why}"), s.red),
+            (_, Some(why)) => (unreadable(why, self.lang), s.red),
+            (Some(why), _) => (format!("✗ {}", why.is(self.lang)), s.red),
             (None, _) => (wants, s.dim),
         };
         if !words.is_empty() {
@@ -186,7 +184,7 @@ impl Tui {
             lines.extend(words.map(|l| (Line::from(span(l, style)), false)));
         }
         if self.unread().is_some() {
-            let help = wrap(MEND, w).into_iter();
+            let help = wrap(self.lang.conn.mend, w).into_iter();
             lines.extend(help.map(|l| (Line::from(span(l, s.dim)), false)));
         }
         if let Step::SigningIn { shown, .. } = &connect.step {
@@ -198,9 +196,9 @@ impl Tui {
                 Step::Aliases | Step::Providers { .. } | Step::Models(_)
                     if self.roster.is_none() =>
                 {
-                    "Reading the models…"
+                    self.lang.conn.reading
                 }
-                Step::Providers { .. } | Step::Models(_) => "Nothing matches",
+                Step::Providers { .. } | Step::Models(_) => self.lang.conn.no_match,
                 _ => "",
             };
             if !words.is_empty() {
@@ -251,27 +249,29 @@ impl Tui {
         let mut out = Vec::new();
         let listed = self.listed();
         if listed.len() > 1 {
-            out.extend(pairs(&[("↑↓", "move")]));
+            out.extend(pairs(&[("↑↓", self.lang.keys.go)]));
         }
         let enter = match &self.connect.step {
-            Step::Settings { .. } => Some("next"),
-            Step::Key { .. } => Some("store it"),
-            Step::SigningIn { shown, .. } if shown.question.is_some() => Some("answer"),
-            _ if !listed.is_empty() => Some("choose"),
+            Step::Settings { .. } => Some(self.lang.conn.next),
+            Step::Key { .. } => Some(self.lang.conn.store),
+            Step::SigningIn { shown, .. } if shown.question.is_some() => {
+                Some(self.lang.conn.answer)
+            }
+            _ if !listed.is_empty() => Some(self.lang.keys.choose),
             _ => None,
         };
         out.extend(enter.map(|what| ("Enter".to_owned(), what.to_owned())));
         let esc = match self.connect.step {
-            Step::SigningIn { .. } | Step::Storing { .. } => "cancel",
-            Step::Aliases => "close",
-            Step::Providers { .. } if self.no_model() => "close",
-            _ => "back",
+            Step::SigningIn { .. } | Step::Storing { .. } => self.lang.conn.cancel,
+            Step::Aliases => self.lang.conn.close,
+            Step::Providers { .. } if self.no_model() => self.lang.conn.close,
+            _ => self.lang.keys.back,
         };
         out.extend(pairs(&[("Esc", esc)]));
         if let Step::Providers { .. } = self.connect.step
             && !listed.is_empty()
         {
-            out.extend(pairs(&[("Tab", "new key or sign-in")]));
+            out.extend(pairs(&[("Tab", self.lang.conn.again)]));
         }
         out
     }
@@ -279,72 +279,53 @@ impl Tui {
 
 /// Where a step is in the flow, and what it wants. `first`: there is no model yet, so the two
 /// jobs are named only where the model for both is chosen.
-fn place(step: &Step, first: bool) -> (String, String) {
+fn place(step: &Step, first: bool, lang: Lang) -> (String, String) {
     let of = |who: &For| match first {
         true => who.provider.name.clone(),
         false => format!("{} › {}", who.alias, who.provider.name),
     };
     match step {
         Step::Closed => (String::new(), String::new()),
-        Step::Aliases => (
-            String::new(),
-            "Which one gets a model? deep does the thinking, fast the short jobs.".into(),
-        ),
-        Step::Providers { .. } if first => (
-            String::new(),
-            "Whose model shall I think with? Pick one you have an account with, or that runs on this machine.".into(),
-        ),
-        Step::Providers { alias } => (
-            alias.clone(),
-            "Whose model? Those that are ready come first.".into(),
-        ),
-        Step::Ways(who) => (
-            of(who),
-            format!("{} can be reached in two ways.", who.provider.name),
-        ),
-        Step::Settings { who, .. } => (
-            of(who),
-            format!("{} needs this beside the key.", who.provider.name),
-        ),
-        Step::Key { who, .. } => (
-            of(who),
-            "Type or paste the API key. It stays hidden, and is kept for you alone.".into(),
-        ),
-        Step::Storing { who, .. } => (of(who), "Storing the key…".into()),
+        Step::Aliases => (String::new(), lang.conn.which_alias.into()),
+        Step::Providers { .. } if first => (String::new(), lang.conn.whose_first.into()),
+        Step::Providers { alias } => (alias.clone(), lang.conn.whose.into()),
+        Step::Ways(who) => (of(who), lang.conn.two_ways(&who.provider.name)),
+        Step::Settings { who, .. } => (of(who), lang.conn.beside_key(&who.provider.name)),
+        Step::Key { who, .. } => (of(who), lang.conn.type_key.into()),
+        Step::Storing { who, .. } => (of(who), lang.conn.storing.into()),
         Step::SigningIn { who, shown, .. } => (
             of(who),
             match (&shown.url, &shown.code) {
-                (Some(_), Some(_)) => "Open this page on any device and enter the code.",
-                (Some(_), None) => "Open this page in a browser and sign in there.",
+                (Some(_), Some(_)) => lang.conn.enter_code,
+                (Some(_), None) => lang.conn.open_page,
                 _ if shown.question.is_some() => "",
-                _ => "Starting the sign-in…",
+                _ => lang.conn.starting,
             }
             .into(),
         ),
-        Step::Models(who) if first => (
-            of(who),
-            "Which model? It takes both jobs: deep, the thinking, and fast, the short ones. /models can split them later.".into(),
-        ),
-        Step::Models(who) => (of(who), format!("Which model is `{}`?", who.alias)),
+        Step::Models(who) if first => (of(who), lang.conn.which_first.into()),
+        Step::Models(who) => (of(who), lang.conn.which(&who.alias)),
     }
 }
 
-fn asks(step: &Step) -> Asks {
+fn asks(step: &Step, lang: Lang) -> Asks {
     let (title, hint, hidden) = match step {
-        Step::Closed | Step::Aliases | Step::Ways(_) => ("Connect a model", "Choose above", false),
-        Step::Providers { .. } => ("Find a provider", "Type a part of its name", false),
-        Step::Models(_) => ("Find a model", "Type a part of its name", false),
+        Step::Closed | Step::Aliases | Step::Ways(_) => {
+            (lang.conn.connect_title, lang.conn.choose_above, false)
+        }
+        Step::Providers { .. } => (lang.conn.find_provider, lang.conn.type_name, false),
+        Step::Models(_) => (lang.conn.find_model, lang.conn.type_name, false),
         Step::Settings { who, given } => (
             who.provider.settings[given.len()].as_str(),
-            "Type or paste it",
+            lang.conn.type_it,
             false,
         ),
-        Step::Key { .. } => ("API key", "Type or paste it", true),
-        Step::Storing { .. } => ("API key", "Storing it…", false),
+        Step::Key { .. } => (lang.conn.api_key, lang.conn.type_it, true),
+        Step::Storing { .. } => (lang.conn.api_key, lang.conn.storing_it, false),
         Step::SigningIn { shown, .. } => match &shown.question {
-            Some(q) if q.options.is_empty() => ("Your answer", "Type or paste it", q.secret),
-            Some(_) => ("Sign in", "Choose above", false),
-            None => ("Sign in", "Waiting…", false),
+            Some(q) if q.options.is_empty() => (lang.conn.your_answer, lang.conn.type_it, q.secret),
+            Some(_) => (lang.conn.sign_in, lang.conn.choose_above, false),
+            None => (lang.conn.sign_in, lang.conn.waiting, false),
         },
     };
     Asks {
@@ -372,14 +353,14 @@ fn sign_in_lines(
         text(url, screen, s.base);
     }
     if let Some(code) = &shown.code {
-        text(&format!("code  {code}"), w, s.bold);
+        text(&s.lang.conn.code(&code), w, s.bold);
     }
     for notice in &shown.notices {
-        text(notice, w, s.dim);
+        text(notice.is(s.lang), w, s.dim);
     }
     match &shown.question {
-        Some(question) => text(&question.message, w, s.base),
-        None if shown.url.is_some() => text("Waiting for the sign-in…", w, s.dim),
+        Some(question) => text(question.message.is(s.lang), w, s.base),
+        None if shown.url.is_some() => text(s.lang.conn.waiting_for, w, s.dim),
         None => {}
     }
 }
@@ -412,14 +393,17 @@ fn row(listed: Listed<'_>, step: &Step, w: usize, s: Sty) -> Line<'static> {
             ];
             if let Some(trouble) = &alias.trouble {
                 let gap = if alias.model.is_some() { "  " } else { "" };
-                spans.push(span(format!("{gap}✗ {trouble}"), s.red));
+                spans.push(span(format!("{gap}✗ {}", trouble.is(s.lang)), s.red));
             }
             clip(spans, w)
         }
         Listed::Provider(p) => Line::from(vec![
             span(cell(&p.name, name_w), s.base),
             span(
-                format!("  {}", fit(&p.standing, w.saturating_sub(name_w + 2))),
+                format!(
+                    "  {}",
+                    fit(p.standing.is(s.lang), w.saturating_sub(name_w + 2))
+                ),
                 if p.ready { s.base } else { s.dim },
             ),
         ]),
@@ -430,8 +414,8 @@ fn row(listed: Listed<'_>, step: &Step, w: usize, s: Sty) -> Line<'static> {
             };
             Line::from(span(
                 match way {
-                    Way::SignIn => format!("Sign in to {name}"),
-                    Way::Key => "Use an API key".into(),
+                    Way::SignIn => s.lang.conn.sign_in_to(&name),
+                    Way::Key => s.lang.conn.use_key.into(),
                 },
                 s.base,
             ))
@@ -441,6 +425,6 @@ fn row(listed: Listed<'_>, step: &Step, w: usize, s: Sty) -> Line<'static> {
             span(format!("  {:>5}", context(m.context_window)), s.dim),
             span(format!("  {:<16}", fit(&price(m), 16)), s.dim),
         ]),
-        Listed::Answer(_, label) => Line::from(span(label.to_owned(), s.base)),
+        Listed::Answer(_, label) => Line::from(span(label.is(s.lang).to_owned(), s.base)),
     }
 }

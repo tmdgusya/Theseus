@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
+use theseus_lang::Phrase;
 use theseus_ledger::{
     Brief, EntryId, Ledger, NewChange, NewLogEntry, NewProposal, NewTask, Orders, Origin,
     ProposalAuthor, Ref, Task, TaskId, TaskStatus, files,
@@ -279,10 +280,10 @@ fn shield(
     let without = match call.shield.settle() {
         State::Off => return Ok(None),
         State::Up => None,
-        State::Down(why) => Some(why.to_string()),
-        State::Trying => Some("It is still being tried.".to_owned()),
+        State::Down(why) => Some(why.said()),
+        State::Trying => Some(Phrase::of(|l| l.shield.untold)),
     };
-    let record = |without: Option<&str>| {
+    let record = |without: Option<&Phrase>| {
         (call
             .ledger
             .record_shield(call.execution.id, call.seq, without))
@@ -510,7 +511,7 @@ fn append_log(
             .to_owned(),
             kind: kind.to_owned(),
             template: (filled != text).then(|| text.to_owned()),
-            text: filled,
+            text: filled.into(),
             cites,
             signer: match &e.model {
                 Some(model) => format!("{} ({model})", e.role),

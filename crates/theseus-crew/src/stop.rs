@@ -15,6 +15,7 @@ use theseus_ai::CancellationToken;
 use theseus_host::ledger::{
     Autonomy, Hold, Ledger, Origin, RunStatus, Status, Task, TaskId, TaskStatus, held,
 };
+use theseus_lang::Phrase;
 
 use crate::dispatch::{cannot_begin, decline_parts, not_begun};
 use crate::fleet::Aboard;
@@ -62,29 +63,23 @@ fn has_parts_left(ledger: &Ledger, task: TaskId) -> Result<bool, Failure> {
 }
 
 /// Why `t` cannot be stopped, in words for the one who asked.
-fn refusal(ledger: &Ledger, t: &Task) -> Result<Option<String>, Failure> {
+fn refusal(ledger: &Ledger, t: &Task) -> Result<Option<Phrase>, Failure> {
     if ledger.is_conversation(t.id).map_err(fail)? {
-        return Ok(Some(
-            "that is a conversation, not work; /stop alone stops an answer".into(),
-        ));
+        return Ok(Some(Phrase::of(|l| l.talk.not_work)));
     }
     let last = ledger.runs_of(t.id).map_err(fail)?.pop();
     if last.is_some_and(|r| r.origin != Origin::Waking) {
-        return Ok(Some("that is Theseus dreaming; /dream off stops it".into()));
+        return Ok(Some(Phrase::of(|l| l.talk.dreaming)));
     }
     let already = ledger.is_stopped(t.id).map_err(fail)?;
     Ok(match t.status {
-        TaskStatus::Proposed => Some(format!(
-            "“{}” has not started, so there is nothing to stop",
-            t.title
-        )),
-        TaskStatus::Replaced => Some(format!(
-            "“{}” never started: a newer card took its place",
-            t.title
-        )),
+        TaskStatus::Proposed => Some(Phrase::of(|l| l.talk.nothing_to_stop(&t.title))),
+        TaskStatus::Replaced => Some(Phrase::of(|l| l.talk.never_started(&t.title))),
         TaskStatus::Active => None,
-        _ if already => Some(format!("“{}” is stopped already", t.title)),
-        ended => Some(format!("“{}” has ended already: {ended}", t.title)),
+        _ if already => Some(Phrase::of(|l| l.talk.stopped_already(&t.title))),
+        ended => Some(Phrase::with(|lang| {
+            lang.talk.ended_how(&t.title, &ended.said(lang))
+        })),
     })
 }
 
@@ -98,14 +93,16 @@ pub async fn stop(
     let ledger = Ledger::open(&setup.db).map_err(fail)?;
     let asked = ledger
         .task(task)
-        .map_err(|_| Failure(format!("there is no {task}")))?;
+        .map_err(|_| Failure::new(Phrase::of(|l| l.talk.no_task(&task))))?;
     if let Some(why) = refusal(&ledger, &asked)? {
-        return Err(Failure(why));
+        return Err(Failure::new(why));
     }
     let mut left = under_way(&ledger, &asked)?;
     if left.is_empty() && !has_parts_left(&ledger, task)? {
         // The process died before it could say so.
-        return Err(Failure(format!("“{}” has ended already", asked.title)));
+        return Err(Failure::new(Phrase::of(|l| {
+            l.talk.ended_already(&asked.title)
+        })));
     }
     if !left.contains(&task) {
         left.push(task);
@@ -121,10 +118,9 @@ pub async fn stop(
                 // Its crew came back with an end of its own a moment ago; that stands.
                 Err(_) if ledger.task(id).map_err(fail)?.status != TaskStatus::Active => {
                     if id == task {
-                        return Err(Failure(format!(
-                            "“{}” has just ended on its own",
-                            asked.title
-                        )));
+                        return Err(Failure::new(Phrase::of(|l| {
+                            l.talk.ended_itself(&asked.title)
+                        })));
                     }
                 }
                 Err(e) => return Err(fail(e)),
@@ -270,7 +266,7 @@ pub struct Interrupted {
     /// It waits for the sovereign's answer and for nothing else.
     pub asks: bool,
     /// Why it cannot go on now: no model left to it can be called.
-    pub cannot: Option<String>,
+    pub cannot: Option<Phrase>,
 }
 
 /// Work under way that nobody is at, oldest first: a process that died, or was closed, left a run

@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use theseus_lang::Phrase;
 
 use crate::proposals::has_table;
 use crate::words::LINE;
@@ -153,7 +154,7 @@ impl Ledger {
         self.conn
             .query_row(&sql, [id.0], |r| Ok(talk_row(r)))
             .optional()?
-            .ok_or_else(|| Error::Invalid(format!("no {id}")))?
+            .ok_or_else(|| Error::Missing(id.to_string()))?
     }
 
     /// The oldest message of a conversation that no run has taken up.
@@ -311,15 +312,12 @@ impl Ledger {
                 tx.query_row("SELECT title FROM tasks WHERE id = ?1", [newer.0], |r| {
                     r.get(0)
                 })?;
-            return Err(Error::Invalid(format!(
-                "a newer offer took the place of {task}: {newer} “{title}”"
-            )));
+            return Err(Error::Told(Phrase::of(|l| {
+                l.records.newer(&task, &newer, &title)
+            })));
         }
-        let conversation = conversation.ok_or_else(|| {
-            Error::Invalid(format!(
-                "{task} is not a Task offered in a conversation and waiting to be started"
-            ))
-        })?;
+        let conversation = conversation
+            .ok_or_else(|| Error::Told(Phrase::of(|l| l.records.not_offered(&task))))?;
         tx.execute(
             "INSERT INTO talk (conversation, kind, offer, standing) VALUES (?1, ?2, ?3, ?4)",
             params![conversation, kind.as_str(), task.0, standing.map(|o| o.0)],

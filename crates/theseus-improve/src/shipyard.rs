@@ -5,6 +5,7 @@
 //! Every effect outside the store (git, a petition) comes after the store says the step is
 //! enabled, and every method can run again after a crash and converge.
 
+use theseus_lang::Phrase;
 use theseus_ledger::{Execution, ExecutionId, PetitionId, Status};
 
 use crate::exam::{ExamScore, ExamSet, Examinee, Leak, Scan};
@@ -252,11 +253,7 @@ impl Shipyard {
     }
 
     fn ask_to_replace(&self, imp: &Improvement, leak: &Leak) -> Result<PetitionId> {
-        let question = format!(
-            "The canary of exam item {} appeared in {} \"{}\", which is quarantined. \
-             The item may have leaked; answer `approve` once it is replaced.",
-            leak.item, imp.id, imp.title
-        );
+        let question = Phrase::of(|l| l.ask.leaked(&leak.item, &imp.id, &imp.title));
         self.open(imp.id, Purpose::ReplaceExamItem, &question)
     }
 
@@ -347,30 +344,28 @@ impl Shipyard {
             .gate_runs(id)?
             .into_iter()
             .find_map(|g| g.exam)
-            .map(|(c, b)| format!("exam {c}, baseline {b}"))
-            .unwrap_or_else(|| "no exam".into());
+            .map_or_else(
+                || Phrase::of(|l| l.ask.no_exam),
+                |(c, b)| Phrase::of(|l| l.ask.exam(&c, &b)),
+            );
         let layer = imp.layer();
         let question = match purpose {
             Purpose::Approval => {
                 let place = match (&imp.change, self.repo.as_ref()) {
-                    (Change::Patch(_), Some(repo)) => format!(
-                        " It is branch {} ({}); approving lands it on {}.",
-                        Repo::branch(id),
-                        imp.gate_runs().and_then(|(_, c)| c).unwrap_or("?"),
-                        repo.line()
-                    ),
-                    _ => String::new(),
+                    (Change::Patch(_), Some(repo)) => {
+                        let commit = imp.gate_runs().and_then(|(_, c)| c).unwrap_or("?");
+                        let branch = Repo::branch(id);
+                        Phrase::of(|l| l.ask.on_branch(&branch, &commit, &repo.line()))
+                    }
+                    _ => Phrase::default(),
                 };
-                format!(
-                    "{layer} change {id} \"{}\" passed its gates ({exam}).{place} Expected: {} \
-                     Answer `approve` to apply it.",
-                    imp.title, imp.expected
-                )
+                Phrase::with(|lang| {
+                    let (exam, place) = (exam.is(lang), place.is(lang));
+                    let (title, expected) = (&imp.title, &imp.expected);
+                    lang.ask.passed(&layer, &id, title, &exam, &place, expected)
+                })
             }
-            Purpose::Rollback => format!(
-                "{layer} change {id} \"{}\" regressed on real runs. Answer `approve` to roll it back.",
-                imp.title
-            ),
+            Purpose::Rollback => Phrase::of(|l| l.ask.regressed(&layer, &id, &imp.title)),
             Purpose::ReplaceExamItem => {
                 return Err(Error::Invalid(
                     "the gate asks to replace an exam item".into(),
@@ -384,15 +379,13 @@ impl Shipyard {
     /// switch it ([`crate::SovereignAct::Petition`]); Theseus can do no more than ask, and asks
     /// once: while the sovereign has not answered a request for `mode`, it is that petition.
     pub fn ask_hull_mode(&self, mode: HullMode, why: &str) -> Result<PetitionId> {
-        let question = format!(
-            "Theseus asks to switch the hull mode to {mode}. {why} Answer `approve` to switch."
-        );
+        let question = Phrase::of(|l| l.ask.hull_mode(&mode, &why));
         let gate = petition::gate(self.store.path(), &question, "improve/hull-mode")?;
         self.asked(self.store.request_mode(&gate, mode)?)
     }
 
     /// The gate that asks is written down with the improvement's `petitioned` event, then run.
-    fn open(&self, id: ImprovementId, purpose: Purpose, question: &str) -> Result<PetitionId> {
+    fn open(&self, id: ImprovementId, purpose: Purpose, question: &Phrase) -> Result<PetitionId> {
         let gate = petition::gate(self.store.path(), question, &id.to_string())?;
         self.asked(self.store.record_petition(id, purpose, &gate)?)
     }

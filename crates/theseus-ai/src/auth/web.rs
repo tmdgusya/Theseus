@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use reqwest::Url;
 use serde_json::Value;
+use theseus_lang::Phrase;
 
 use crate::error::AiError;
 
@@ -148,7 +149,7 @@ impl Reply {
 
     /// Why this reply is a failure. A rejection (`Auth`) means signing in again; anything else may
     /// pass. Only the reply's own error fields are quoted.
-    pub(super) fn failure(&self, what: &str) -> AiError {
+    pub(super) fn failure(&self, what: &Phrase) -> AiError {
         let details = [
             self.text("error"),
             self.text("error_description"),
@@ -156,15 +157,16 @@ impl Reply {
             self.text("message"),
             self.text("detail"),
         ];
-        let mut message = format!("{what}: http {}", self.status);
+        let mut said = format!(": http {}", self.status);
         for detail in details.into_iter().flatten() {
             let mut detail: String = detail.to_owned();
             for value in &self.sent {
                 detail = detail.replace(value.as_str(), "***");
             }
-            message.push_str(": ");
-            message.extend(detail.chars().take(300).filter(|c| !c.is_control()));
+            said.push_str(": ");
+            said.extend(detail.chars().take(300).filter(|c| !c.is_control()));
         }
+        let message = Phrase::with(|lang| what.is(lang).to_owned() + &said);
         match self.status {
             // GitHub reports a declined sign-in with a 200.
             200..=299 | 400 | 401 | 403 => AiError::Auth { message },

@@ -122,7 +122,7 @@ fn option(tells: &Tells) -> ActOption {
         line: format!("/tell {}", tells.task),
         button: "Tell it".into(),
         says: "Tell the crew".into(),
-        note: String::new(),
+        note: Default::default(),
         look: false,
         keeps: None,
         tells: Some(tells.clone()),
@@ -383,7 +383,7 @@ fn the_ledger_passes_on_what_the_spec_says() {
                 5..=7 if !s.cards.is_empty() => {
                     // mostly one of the newest
                     let c = s.cards.len() - 1 - rng.below(s.cards.len().min(3));
-                    let came = ship.l.pass_on(ship.cards[c], 0, "Told.");
+                    let came = ship.l.pass_on(ship.cards[c], 0, &"Told.".into());
                     assert_eq!(came.is_ok(), s.can_pick(c), "{came:?} {c} {s:?}");
                     let Ok(came) = came else { continue };
                     let told = s.cards[c].0.clone();
@@ -501,7 +501,7 @@ fn what_was_pasted_stays_marked_as_pasted() {
     let (_, exec, _) = ship.answers[1].unwrap();
     let card = ship.l.offer_acts(exec, 1, &[option(&tells)]).unwrap();
     assert_eq!(
-        ship.l.pass_on(card, 0, "Told.").unwrap(),
+        ship.l.pass_on(card, 0, &"Told.".into()).unwrap(),
         Ok("Told.".into())
     );
     let word = ship.l.words_to(ship.tasks[0]).unwrap().remove(0);
@@ -543,7 +543,7 @@ fn a_later_try_is_not_offered_what_was_passed_over_before() {
         ship.l.offer_acts(exec, seq, &[option(&tells)]).unwrap()
     };
     let (dark, small) = (card(1, "A dark ground."), card(2, "Two pages."));
-    assert!(ship.l.pass_on(dark, 0, "Told.").unwrap().is_ok());
+    assert!(ship.l.pass_on(dark, 0, &"Told.".into()).unwrap().is_ok());
     ship.l.choose_act(small, None).unwrap();
 
     ship.l.set_task_status(first, TaskStatus::Failed).unwrap();

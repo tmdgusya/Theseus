@@ -1,9 +1,10 @@
 //! What the fonts of this computer have of what Theseus shows, asked of fontconfig.
 
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use theseus_lang::{Lang, Phrase};
 
 use super::machine::{Machine, Place, Terminal};
 use super::spacing::loose;
@@ -36,26 +37,26 @@ impl Lack {
 /// Why fonts are not installed from here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Why {
-    pub text: String,
+    pub text: Phrase,
     /// It may be otherwise the next time.
     pub again: bool,
 }
 
 impl std::fmt::Display for Why {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(self.text.en())
     }
 }
 
 impl Why {
-    pub(super) fn again(text: impl Into<String>) -> Why {
+    pub(super) fn again(text: impl Into<Phrase>) -> Why {
         Why {
             text: text.into(),
             again: true,
         }
     }
 
-    pub(super) fn never(text: impl Into<String>) -> Why {
+    pub(super) fn never(text: impl Into<Phrase>) -> Why {
         Why {
             text: text.into(),
             again: false,
@@ -68,19 +69,11 @@ pub fn elsewhere(place: Place) -> Option<Why> {
     let (d2, cascadia) = (D2CODING.name, CASCADIA.name);
     Some(Why::never(match place {
         Place::Here | Place::Mac => return None,
-        Place::Ssh => format!(
-            "over SSH your own computer draws the letters, so {d2} and {cascadia} belong there"
-        ),
-        Place::Wsl => {
-            format!("in WSL Windows draws the letters, so {d2} and {cascadia} belong there")
-        }
-        Place::Container => format!(
-            "in a container the computer around it draws the letters, so {d2} and {cascadia} belong there"
-        ),
-        Place::Console => "the text console draws only its own few letters".to_owned(),
-        Place::Sudo => {
-            "fonts go into your own folder; run `theseus fonts install` without sudo".to_owned()
-        }
+        Place::Ssh => Phrase::of(|l| l.fonts.over_ssh(&d2, &cascadia)),
+        Place::Wsl => Phrase::of(|l| l.fonts.in_wsl(&d2, &cascadia)),
+        Place::Container => Phrase::of(|l| l.fonts.in_container(&d2, &cascadia)),
+        Place::Console => Phrase::of(|l| l.fonts.console),
+        Place::Sudo => Phrase::of(|l| l.fonts.no_sudo),
     }))
 }
 
@@ -146,14 +139,12 @@ pub fn look(m: &Machine) -> Result<Lack, Why> {
         return Err(why);
     }
     if place == Place::Mac {
-        return Err(Why::never(
-            "macOS does not say which characters its fonts have",
-        ));
+        return Err(Why::never(Phrase::of(|l| l.fonts.mac_mute)));
     }
     let format = "%{spacing}\t%{color}\t%{family}\t%{charset}\n";
-    let listed = m.ask("fc-list", &["--format", format]).ok_or_else(|| {
-        Why::again("fontconfig, which programs here find fonts with, is not installed")
-    })?;
+    let listed = m
+        .ask("fc-list", &["--format", format])
+        .ok_or_else(|| Why::again(Phrase::of(|l| l.fonts.no_fontconfig)))?;
     let fonts: Vec<Installed> = listed.lines().filter_map(Installed::read).collect();
     // one cell wide: only a font whose letters are all that wide has it at the right width
     let sign = |c: char| fonts.iter().any(|f| f.even && f.has(c));
@@ -237,141 +228,176 @@ pub struct How {
 
 /// `theseus fonts` and `/fonts`: what is there, what is missing, how Korean stands, and what to
 /// do about it.
-pub fn report(m: &Machine, typed: &How) -> String {
-    let how = typed.install;
-    let mut out = String::new();
-    let mut say = |line: &str| {
-        let _ = writeln!(out, "{line}");
+pub fn report(m: &Machine, typed: &How) -> Phrase {
+    let found = Found {
+        lack: peek(m),
+        placed: install::placed(m, &D2CODING),
+        korean: korean(m),
+        last: install::last(m),
     };
-    match peek(m) {
-        Ok(lack) if lack.nothing() => {
-            say("Every character Theseus shows has a font here, Korean text included.");
-            if let (Some(t), true) = (m.terminal(), install::placed(m, &D2CODING)) {
-                say(&format!(
-                    "Should some still look wrong, set the font of {}:",
-                    t.name
-                ));
-                say(&format!("  {}", t.choose));
-            }
-        }
-        Ok(lack) => {
-            let t = m.terminal();
-            let drawn = |it: bool| match t.filter(|_| it) {
-                Some(t) => format!("{} draws them itself", t.name),
-                None => "here".to_owned(),
-            };
-            let row = |missing: bool, there: String| match missing {
-                true => "missing".to_owned(),
-                false => there,
-            };
-            let signs = match lack.signs.chars().count() {
-                0 => "here".to_owned(),
-                n => format!("{n} missing: {}", spaced(&lack.signs)),
-            };
-            say("What Theseus shows, and whether a font here has it:");
-            say(&format!(
-                "  Korean text       {}",
-                row(lack.korean, "here".into())
-            ));
-            say(&format!("  signs             {signs}"));
-            let lines = row(lack.lines, drawn(t.is_some_and(|t| t.lines)));
-            say(&format!("  lines and blocks  {lines}"));
-            let dots = row(lack.dots, drawn(t.is_some_and(|t| t.dots)));
-            say(&format!("  dots of the ship  {dots}"));
-            let folder = m.folder().map_or_else(String::new, |f| {
-                format!(" to your own fonts, in {}", m.shown(&f))
-            });
-            say(&format!(
-                "{how} adds {}{folder}.",
-                named(&lack.fonts(), true)
-            ));
-        }
-        Err(why) => {
-            let place = m.place();
-            let mac = place == Place::Mac;
-            say(&format!(
-                "Whether every character has a font cannot be told: {why}."
-            ));
-            if mac {
-                say(&format!(
-                    "Most Macs have all of them. If you see boxes: {how}"
-                ));
-            } else if matches!(place, Place::Ssh | Place::Wsl | Place::Container) {
-                say("If you see boxes instead of letters, install these there:");
-                for f in [&D2CODING, &CASCADIA] {
-                    say(&format!("  {:<14} {}", f.name, f.page));
-                }
-                if place != Place::Wsl {
-                    say("With Theseus on that computer, `theseus fonts install` does it.");
-                }
-            } else if why.again {
-                say(&format!("Once it is: {how}"));
-            }
-            if let Some(t) = m.terminal().filter(|_| place != Place::Sudo) {
-                say(&format!("Then, if need be, set the font of {}:", t.name));
-                say(&format!("  {}", t.choose));
-            }
-        }
-    }
-    for line in korean(m, typed) {
-        say(&line);
-    }
-    if let Some(done) = install::last(m) {
-        say(&done);
-    }
-    out.trim_end().to_owned()
+    Phrase::with(|lang| found.told(m, typed, lang))
 }
 
-/// How Korean letters stand in this terminal, and what mends it.
-fn korean(m: &Machine, typed: &How) -> Vec<String> {
-    let place = m.place();
+/// What [`report`] tells of.
+struct Found {
+    lack: Result<Lack, Why>,
+    /// D2Coding lies in the folder.
+    placed: bool,
+    korean: Option<Korean>,
+    last: Option<Phrase>,
+}
+
+/// How Korean letters stand in this terminal, once they are there at all.
+enum Korean {
+    /// As they should; whether by what Theseus set.
+    Fine {
+        set: bool,
+    },
+    /// Too far apart, and Theseus can mend it.
+    Mends(Phrase),
+    /// Too far apart, and why Theseus cannot.
+    ByHand(Phrase, Why, Hand),
+    Unknown(Why, Hand),
+}
+
+/// What a person does about it in their terminal, if it is known, and whether D2Coding is there.
+struct Hand {
+    terminal: Option<&'static Terminal>,
+    has_font: bool,
+}
+
+fn korean(m: &Machine) -> Option<Korean> {
     // the letters have to be there first
-    if !matches!(place, Place::Here | Place::Mac) || peek(m).is_ok_and(|lack| lack.korean) {
-        return Vec::new();
+    if !matches!(m.place(), Place::Here | Place::Mac) || peek(m).is_ok_and(|lack| lack.korean) {
+        return None;
     }
-    let by_hand = |t: &Terminal| {
-        let has = m.ask("fc-list", &[D2CODING.name, "family"]);
-        let there = has.is_some_and(|said| !said.trim().is_empty());
-        let get = match there {
-            true => String::new(),
-            false => format!(" It is at {}", D2CODING.page),
+    let hand = || Hand {
+        terminal: m.terminal(),
+        has_font: m
+            .ask("fc-list", &[D2CODING.name, "family"])
+            .is_some_and(|said| !said.trim().is_empty()),
+    };
+    Some(match loose(m) {
+        Ok(None) => Korean::Fine {
+            set: mend::is_set(m),
+        },
+        Ok(Some(found)) => {
+            let told = found.told();
+            match mend::plan(m, found) {
+                Ok(_) => Korean::Mends(told),
+                Err(why) => Korean::ByHand(told, why, hand()),
+            }
+        }
+        Err(why) => Korean::Unknown(why, hand()),
+    })
+}
+
+impl Korean {
+    fn told(&self, typed: &How, lang: Lang) -> Vec<String> {
+        let t = &lang.fonts;
+        match self {
+            Korean::Fine { set: true } => vec![t.korean_fine_back(&typed.undo)],
+            Korean::Fine { set: false } => vec![t.korean_fine.into()],
+            Korean::Mends(told) => vec![told.is(lang).into(), t.can_mend(&typed.set)],
+            Korean::ByHand(told, why, hand) => {
+                let mut out = vec![told.is(lang).to_owned(), t.cannot_set(&why.text.is(lang))];
+                out.extend(hand.told(lang));
+                out
+            }
+            Korean::Unknown(why, hand) => {
+                let mut out = vec![t.korean_untold(&why.text.is(lang))];
+                let how = hand.told(lang);
+                if !how.is_empty() {
+                    out.push(t.see_gap.into());
+                }
+                out.extend(how);
+                out
+            }
+        }
+    }
+}
+
+impl Hand {
+    fn told(&self, lang: Lang) -> Vec<String> {
+        let Some(terminal) = self.terminal else {
+            return Vec::new();
         };
-        let how = t.korean.unwrap_or(t.choose);
+        let name = &terminal.name;
+        let how = terminal.korean.unwrap_or(terminal.choose);
         vec![
-            format!("By hand, D2Coding mends it in {}.{get}", t.name),
+            match self.has_font {
+                true => lang.fonts.by_hand(name),
+                false => lang.fonts.by_hand_at(name, &D2CODING.page),
+            },
             format!("  {how}"),
         ]
-    };
-    match loose(m) {
-        Ok(None) => {
-            let back = match mend::is_set(m) {
-                true => format!(" {} takes back what I set.", typed.undo),
-                false => String::new(),
-            };
-            vec![format!("Korean letters stand as they should here.{back}")]
-        }
-        Ok(Some(found)) => {
-            let mut out = vec![found.told()];
-            match mend::plan(m, found) {
-                Ok(_) => out.push(format!(
-                    "I can mend that. {} shows the change first.",
-                    typed.set
-                )),
-                Err(why) => {
-                    out.push(format!("I cannot set it: {why}."));
-                    out.extend(m.terminal().map(by_hand).into_iter().flatten());
+    }
+}
+
+impl Found {
+    fn told(&self, m: &Machine, typed: &How, lang: Lang) -> String {
+        let t = &lang.fonts;
+        let how = &typed.install;
+        let mut out: Vec<String> = Vec::new();
+        match &self.lack {
+            Ok(lack) if lack.nothing() => {
+                out.push(t.every_one.into());
+                if let (Some(terminal), true) = (m.terminal(), self.placed) {
+                    out.push(t.still_wrong(&terminal.name));
+                    out.push(format!("  {}", terminal.choose));
                 }
             }
-            out
-        }
-        Err(why) => {
-            let mut out = vec![format!("How Korean letters stand cannot be told: {why}.")];
-            if let Some(t) = m.terminal() {
-                out.push("If you see a gap beside each of them:".into());
-                out.extend(by_hand(t));
+            Ok(lack) => {
+                let terminal = m.terminal();
+                let row = |missing: bool, draws: bool| match terminal.filter(|_| draws) {
+                    _ if missing => t.missing.to_owned(),
+                    Some(terminal) => t.draws_itself(&terminal.name),
+                    None => t.here.to_owned(),
+                };
+                let signs = match lack.signs.chars().count() {
+                    0 => t.here.to_owned(),
+                    n => t.some_missing(n, &spaced(&lack.signs)),
+                };
+                out.push(t.head.into());
+                out.push(t.row_korean(&row(lack.korean, false)));
+                out.push(t.row_signs(&signs));
+                let lines = terminal.is_some_and(|t| t.lines);
+                out.push(t.row_lines(&row(lack.lines, lines)));
+                let dots = terminal.is_some_and(|t| t.dots);
+                out.push(t.row_dots(&row(lack.dots, dots)));
+                let fonts = named(&lack.fonts(), true, lang);
+                out.push(match m.folder() {
+                    Some(dir) => t.adds_to(how, &fonts, &m.shown(&dir)),
+                    None => t.adds(how, &fonts),
+                });
             }
-            out
+            Err(why) => {
+                let place = m.place();
+                out.push(t.untold(&why.text.is(lang)));
+                if place == Place::Mac {
+                    out.push(t.macs_have(how));
+                } else if matches!(place, Place::Ssh | Place::Wsl | Place::Container) {
+                    out.push(t.install_there.into());
+                    for f in [&D2CODING, &CASCADIA] {
+                        out.push(format!("  {:<14} {}", f.name, f.page));
+                    }
+                    if place != Place::Wsl {
+                        out.push(t.with_theseus.into());
+                    }
+                } else if why.again {
+                    out.push(t.once_it_is(how));
+                }
+                if let Some(terminal) = m.terminal().filter(|_| place != Place::Sudo) {
+                    out.push(t.then_set(&terminal.name));
+                    out.push(format!("  {}", terminal.choose));
+                }
+            }
         }
+        if let Some(korean) = &self.korean {
+            out.extend(korean.told(typed, lang));
+        }
+        out.extend(self.last.iter().map(|last| last.is(lang).to_owned()));
+        out.join("\n")
     }
 }
 
@@ -381,7 +407,7 @@ fn spaced(signs: &str) -> String {
 }
 
 /// `D2Coding (4.1 MB) and Cascadia Mono (0.7 MB)`.
-pub(super) fn named(fonts: &[&Font], sizes: bool) -> String {
+pub(super) fn named(fonts: &[&Font], sizes: bool, lang: Lang) -> String {
     let all: Vec<String> = fonts
         .iter()
         .map(|f| match sizes {
@@ -389,5 +415,14 @@ pub(super) fn named(fonts: &[&Font], sizes: bool) -> String {
             false => f.name.to_owned(),
         })
         .collect();
-    all.join(" and ")
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    listed(&all, lang)
+}
+
+pub(super) fn listed(all: &[&str], lang: Lang) -> String {
+    match all {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [most @ .., last] => lang.fonts.and(&most.join(", "), last),
+    }
 }

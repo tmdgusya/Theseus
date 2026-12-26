@@ -54,7 +54,7 @@ fn play(dice: &mut Dice, n: usize, voice: bool) -> Value {
             }
             2 if voice => "await bridge.offer([{ do: 'dream.now' }]);".into(),
             0 | 1 => format!(
-                "return await petition.ask({{ question: {text}, options: [{title}, 'no'] }});"
+                "return await petition.ask({{ question: {text}, options: [{title}, '8'] }});"
             ),
             2 => format!("return await petition.ask({{ question: {text} }});"),
             3 if !voice => format!("report({{ status: 'done', summary: {text} }});"),
@@ -68,7 +68,7 @@ fn play(dice: &mut Dice, n: usize, voice: bool) -> Value {
                     dice.below(3)
                 )
             }
-            3 => "throw new Error('it broke');".into(),
+            3 => "throw new Error('8');".into(),
             _ => return json!({ "text": text }),
         };
         json!({ "text": text, "run": [run] })
@@ -135,7 +135,7 @@ impl Ship for Outside {
     }
 }
 
-fn boarded(seed: u64) -> Walker<Outside> {
+fn boarded(seed: u64, korean: bool) -> Walker<Outside> {
     let dice = &mut Dice::new(seed ^ 0x4e13);
     let blank = dice.one_in(4);
     let dir = if blank {
@@ -148,13 +148,42 @@ fn boarded(seed: u64) -> Walker<Outside> {
         world(&roles)
     };
     let d = dir.path();
+    if korean && !blank {
+        let page = |ty: &str, title: &str, more: &str| {
+            format!(
+                "---\ntype: {ty}\ntitle: {title}\nstatus: stable\ntheseus:\n{more}---\n\n# {title}\n"
+            )
+        };
+        let world = page("World", "노트", "  vision: 노트를 잘 정리해 두기\n");
+        write(&d.join("world"), "world.md", &world);
+        let up = "  horizon: epoch\n  relations:\n    - {rel: serves, to: ../world.md}\n";
+        let goal = page("Goal", "믿을 수 있는 노트", up);
+        write(&d.join("world"), "goals/epoch.md", &goal);
+        git(d, &["config", "user.name", "지민"]);
+        let said = ["-am", "노트를 시작함"];
+        git(
+            d,
+            &[
+                "commit",
+                "--quiet",
+                "--amend",
+                "--reset-author",
+                said[0],
+                said[1],
+            ],
+        );
+    }
     turns(d, "voice.json", play(dice, 40, true));
     turns(d, "crew.json", play(dice, 40, false));
     let model = blank.then(|| format!("mock:{}", d.join("mocks/voice.json").display()));
-    let helm = helm(d, model, *dice.pick(&Mode::ALL));
+    let mut helm = helm(d, model, *dice.pick(&Mode::ALL));
+    if korean {
+        helm.speech.set(Setting::Always(Lang::Ko));
+    }
     let l = ledger(d);
     let mut opts = TuiOptions::new(d.join("ledger.db"), d.join("world"), Box::new(helm));
     opts.motion = false;
+    opts.project = korean.then(|| "노트".into());
     opts.poll = Duration::from_millis(5);
     let outside = Outside {
         l,
@@ -176,7 +205,60 @@ fn whatever_happens_with_the_real_engine_some_things_always_hold() {
         from..from + number("WALK_SEEDS", 3),
         length,
         &LINES,
-        &boarded,
+        &|seed| boarded(seed, false),
     );
     println!("{taken} steps of the walks");
+}
+
+/// Everything written is Korean, and so is all that the engine says.
+#[test]
+fn the_real_engine_says_nothing_in_english_on_a_korean_bridge() {
+    const LINES: [&str; 40] = [
+        "/",
+        "/help",
+        "/help all",
+        "/new",
+        "/stop",
+        "/stop task/2",
+        "/start task/2",
+        "/start task/99",
+        "/resume",
+        "/dispatch",
+        "/budget",
+        "/autonomy",
+        "/autonomy yolo",
+        "/autonomy 아무거나",
+        "/language",
+        "/dream",
+        "/dream now",
+        "/dream off",
+        "/improve",
+        "/log",
+        "/log seal",
+        "/fonts",
+        "/later",
+        "/later task/2",
+        "/tell task/2 더 천천히",
+        "/goal",
+        "/goal 노트마다 날짜 쓰기",
+        "/always 커밋하기 전에 테스트하기",
+        "/genesis 노트를 정리해 주세요",
+        "/task 노트를 정리해 주세요",
+        "/task",
+        "/changes",
+        "/proposals",
+        "/open work",
+        "/open rules",
+        "/why task/2",
+        "/why exec/1",
+        "/없는명령",
+        "왜 그렇게 했어요?",
+        "네",
+    ];
+    theseus_tui::walk::write_korean();
+    let number = |name: &str, or: u64| std::env::var(name).map_or(or, |n| n.parse().unwrap());
+    let from = number("WALK_FROM", 1);
+    let length = number("WALK_STEPS", 40) as usize;
+    let to = from + number("WALK_SEEDS", 3);
+    seeds(from..to, length, &LINES, &|seed| boarded(seed, true));
 }

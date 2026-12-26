@@ -42,6 +42,7 @@ The commands above use the World and the Ledger of the folder you are in; in thi
 - `theseus-canon`: parses and validates the OKF bundle, follows the Thread up to the Vision, and implements `Canon.tla`'s propose, approve, inscribe and verify.
 - `theseus-crew`: roles as Markdown data with least-privilege grants, crew runs that fall back across models, and the swarm dispatcher (`spec/Dispatch.tla`).
 - `theseus-tui`: the ratatui bridge and the black-sail art (braille, block, ASCII and silhouette renderers, five palettes).
+- `theseus-lang`: what the bridge itself says, in every language it speaks, and which one that is ([below](#what-the-bridge-says)).
 - `theseus-pictures`: makes a picture ready to leave the machine: known by its content, written anew without metadata, scaled down where it is too large.
 - `theseus-dream`: the sleep scheduler (`spec/Dreaming.tla` transcribed), the dream phases Replay, Abstract and Anticipate, and the morning report.
 - `theseus-genesis`: how a World begins: the first goal, three questions, one card, and the World written once the user agrees (`spec/Genesis.tla`).
@@ -112,6 +113,23 @@ WALK_FROM=113 WALK_FILE=/tmp/steps cargo test -p theseus-tui --lib a_walk_that_w
 ```
 
 When you mend a fault, keep its steps as a test in `crates/theseus-tui/src/walk/found.rs`. When you add something that can be picked or typed, teach the walk about it: what it may do to the ship (`ship.rs`), and what must hold (`Walker::check`).
+
+## What the bridge says
+
+Buttons, hints, notices, errors and every other fixed sentence of the bridge are in one crate, `theseus-lang`, and nowhere else.
+
+To add one, name it in its group in `texts.rs`, as `name` or, with what is put into it, as `name(title, n: usize)`, and write it in `en.rs` and in `ko.rs`; it does not compile until both have it. Then draw it as `self.lang.group.name(&title, n)`, or say it as `Phrase::of(|l| l.group.name(&title, n))` where it goes into an answer of the engine or into a record.
+
+- `texts.rs` names each text and what is put into it. `en.rs` and `ko.rs` are one table of that shape each, so a text that is missing in one language does not compile. Tests of the crate read both tables for a text that is empty, not translated, in another tone, or without something that English tells, and for a button that is too long for a narrow window.
+- Something that is drawn asks its language for the words: `lang.act.start_it`, `lang.act.start(title)`.
+- What is said before it is known who reads it, such as an answer of the engine or a record in the Ledger, is a `Phrase`: the sentence in every language. `Phrase::of(|l| l.act.stop_it)` makes one, `.is(lang)` reads it, and `.en()` is for logs, the command line and models. A record from before there were languages reads as a `Phrase` that is the same in each.
+- Nothing is decided by a text. A button is a `Choice`, a refusal is an enum, and a test that needs the words of a button takes them from the table.
+- Names stay as they are in every language: views, commands, modes, settings, pages of the World.
+- A particle after something put in depends on how that is read aloud in Korean. `josa.rs` chooses it: `josa::eul(name)` is 을 or 를. Word the sentence so that none is needed where you can.
+
+A new language is a table beside `ko.rs`, a line in `Lang`, in the table how it is told from what people write (`Tells`), and its name in every table.
+
+The random walk of `crates/theseus-tui/src/walk.rs` presses keys in every language, and changes it on the way. It tells when a hint of the footer is pushed out that English has room for, and one walk in which everything written is Korean tells of each word of English that is left on the screen.
 
 ## Pictures
 

@@ -11,9 +11,6 @@ use theseus_genesis::{Genesis, Stage};
 const SKY: (u16, u16) = (8, 23);
 /// How many rows a question takes with its choices.
 const QUESTION: usize = 8;
-/// What stands on the card for a question that was skipped.
-const UNDECIDED: &str = "not decided yet";
-
 impl Tui {
     /// The globe in the sky over the conversation, and the thread from it to the margin. `talk`:
     /// how many rows the talk takes, the question or the card included. The globe has what is
@@ -124,42 +121,33 @@ impl Tui {
         };
         if piece == Piece::Goal {
             theirs(&mut out, &f.g.goal);
-            let next = "Good. Three short questions, then I start.";
+            let next = self.lang.first.three_questions;
             say(&mut out, next, s.base);
             out.push(bare());
         }
         if let Piece::Answer(q) = piece {
-            say(&mut out, f.g.question(q), s.dim);
-            theirs(&mut out, f.g.answer(q).text().unwrap_or("skipped"));
+            say(&mut out, f.g.question(q, self.lang), s.dim);
+            let skipped = self.lang.first.skipped;
+            theirs(&mut out, f.g.answer(q).text().unwrap_or(skipped));
         }
         if piece == Piece::Agreed {
             out.push(Said::new(
                 span("○", s.dim),
-                span("What we agreed on", s.dim),
+                span(self.lang.first.agreed_on, s.dim),
             ));
             out.extend(card(&f.g, w, s));
             out.push(bare());
-            say(
-                &mut out,
-                "Agreed. I hold the work to this, and ask you before I change it.",
-                s.base,
-            );
+            say(&mut out, self.lang.first.agreed, s.base);
             if f.g.stage == Stage::Launched {
-                say(
-                    &mut out,
-                    "I sent a crew to it. What comes of it shows here.",
-                    s.base,
-                );
+                say(&mut out, self.lang.first.crew_sent, s.base);
             }
             let tidied: Vec<_> = f.g.tidied.iter().map(|p| p.path(&f.g)).collect();
             if let Some((last, more)) = tidied.split_last() {
-                let (pages, them) = match more {
-                    [] => ((*last).to_owned(), "it"),
-                    more => (format!("{} and {last}", more.join(", ")), "them"),
+                let t = &self.lang.first;
+                let line = match more {
+                    [] => t.tidied_one(last),
+                    more => t.tidied_more(&t.and(&more.join(", "), last)),
                 };
-                let line = format!(
-                    "While I committed {pages}, something in your repository changed {them}, as a commit hook does. The work starts all the same, and what became of {them} is not signed in your name."
-                );
                 say(&mut out, &line, s.base);
             }
             out.push(bare());
@@ -175,61 +163,68 @@ impl Tui {
         }
         let mut out = Vec::new();
         if let Some(o) = self.opener.as_ref().filter(|o| o.offered) {
-            let ask = "Is one of these your first goal? Or just type on.";
+            let ask = self.lang.first.one_of_these;
             let ask = if o.before.is_some() {
                 ask
             } else {
-                "Is this your first goal? Or just type on."
+                self.lang.first.is_this_type_on
             };
             self.block(&mut out, span("◇", s.base), ask, s.base, w, s);
             let said = o.before.iter().chain([&o.words]);
-            let rows = said.map(|words| format!("Start with “{words}”"));
+            let rows = said.map(|words| self.lang.first.start_with(&words));
             return with_choices(out, rows.collect(), o.pick, w, s);
         }
         if let Some(o) = &self.opener {
             if let Some(before) = &o.before {
-                let text = format!("before it: {before}");
+                let text = self.lang.first.before_it(&before);
                 self.block(&mut out, span("│", s.dim), &text, s.dim, w, s);
             }
             self.block(&mut out, span("●", s.base), &o.words, s.bold, w, s);
             out.push(Said::new(span("│", s.dim), ""));
-            let ask = "Is this your first goal?";
+            let ask = self.lang.first.is_this;
             out.push(Said::new(span("│", s.dim), span(ask, s.bold)));
-            let choices = choices.into_iter().map(str::to_owned).collect();
-            return with_choices(out, choices, o.pick, w, s);
+            let words = choices.into_iter().map(|c| self.goal_word(c).to_owned());
+            return with_choices(out, words.collect(), o.pick, w, s);
         }
         let Some(f) = self.first_goal_open() else {
             return Vec::new();
         };
         match (f.g.stage, f.g.asking()) {
             (_, Some(q)) if let Some(words) = &f.doubt => {
-                self.block(&mut out, span("│", s.dim), f.g.question(q), s.dim, w, s);
+                self.block(
+                    &mut out,
+                    span("│", s.dim),
+                    f.g.question(q, self.lang),
+                    s.dim,
+                    w,
+                    s,
+                );
                 self.block(&mut out, span("●", s.base), words, s.bold, w, s);
-                let ask = "Is that your answer, or do you ask me something?";
+                let ask = self.lang.first.answer_or_question;
                 self.block(&mut out, span("│", s.dim), ask, s.base, w, s);
             }
             (_, Some(q)) => out.extend(
-                wrap(f.g.question(q), w)
+                wrap(f.g.question(q, self.lang), w)
                     .into_iter()
                     .map(|part| Said::new(span("│", s.dim), span(part, s.bold))),
             ),
             (Stage::Card, _) if f.folded => {
-                let line = "Your first goal waits on its card. Nothing starts until you agree.";
+                let line = self.lang.first.card_waits;
                 self.block(&mut out, span("⚑", s.red), line, s.base, w, s);
             }
             (Stage::Card, _) if let Some(words) = &f.reworded => {
                 self.block(&mut out, span("●", s.base), words, s.bold, w, s);
-                let ask = "Is that for a line of the card? Pick it, and trim the words before \
-                    they go in.";
+                let ask = self.lang.first.for_a_line;
                 self.block(&mut out, span("│", s.dim), ask, s.base, w, s);
                 let lines = CARD.map(|l| {
-                    let says = line(&f.g, l).unwrap_or(UNDECIDED);
+                    let says = line(&f.g, l).unwrap_or(self.lang.first.undecided);
                     fit(
-                        &format!("{} · {says}", f.g.question(l)),
+                        &format!("{} · {says}", f.g.question(l, self.lang)),
                         w.saturating_sub(4),
                     )
                 });
-                let last = choices.into_iter().skip(CARD.len()).map(str::to_owned);
+                let last = choices.into_iter().skip(CARD.len());
+                let last = last.map(|c| self.goal_word(c).to_owned());
                 let rows = lines.into_iter().chain(last).collect();
                 return with_choices(out, rows, f.pick, w, s);
             }
@@ -237,13 +232,13 @@ impl Tui {
                 let red = s.red.add_modifier(Modifier::BOLD);
                 out.push(Said::new(
                     span("⚑", s.red),
-                    span("This is what I understood", red),
+                    span(self.lang.first.understood, red),
                 ));
                 let lines = self.under_their_questions(f, w, s);
                 out.extend(lines);
                 match f.on {
                     Some(l) => {
-                        let ask = format!("“{}” What about it?", f.g.question(l));
+                        let ask = self.lang.first.what_about(&f.g.question(l, self.lang));
                         self.block(&mut out, span("│", s.dim), &ask, s.base, w, s);
                     }
                     None => self.block(&mut out, span("│", s.dim), &f.writes, s.dim, w, s),
@@ -258,7 +253,8 @@ impl Tui {
             0
         };
         let pick = f.pick.and_then(|i| i.checked_sub(drawn));
-        let rest = choices.into_iter().skip(drawn).map(str::to_owned);
+        let rest = choices.into_iter().skip(drawn);
+        let rest = rest.map(|c| self.goal_word(c).to_owned());
         with_choices(out, rest.collect(), pick, w, s)
     }
 
@@ -267,16 +263,16 @@ impl Tui {
     fn under_their_questions(&self, f: &crate::genesis::FirstGoal, w: usize, s: Sty) -> Vec<Said> {
         let mut out = Vec::new();
         for (i, l) in CARD.into_iter().enumerate() {
-            let ask = match scope(&f.g, l) {
-                Some(holds) => format!("{} · {holds}", f.g.question(l)),
-                None => f.g.question(l).to_owned(),
+            let ask = match scope(&f.g, l, self.lang) {
+                Some(holds) => format!("{} · {holds}", f.g.question(l, self.lang)),
+                None => f.g.question(l, self.lang).to_owned(),
             };
             let ask = wrap(&ask, w).into_iter();
             out.extend(ask.map(|part| Said::new(span("│", s.dim), span(part, s.dim))));
             let picked = f.on.is_none() && f.pick == Some(i);
             let (text, style) = match line(&f.g, l) {
                 Some(text) => (text, s.bold),
-                None => (UNDECIDED, s.dim),
+                None => (self.lang.first.undecided, s.dim),
             };
             for (k, part) in wrap(text, w.saturating_sub(4)).into_iter().enumerate() {
                 let mark = if picked && k == 0 { "› " } else { "  " };
@@ -326,14 +322,14 @@ fn card(g: &Genesis, w: usize, s: Sty) -> Vec<Said> {
         let (text, style) = match line(g, l) {
             Some(text) => (text, s.bold),
             None if l == theseus_genesis::Line::Who => continue,
-            None => (UNDECIDED, s.dim),
+            None => (s.lang.first.undecided, s.dim),
         };
-        let text = match scope(g, l) {
+        let text = match scope(g, l, s.lang) {
             Some(holds) => format!("{text} · {holds}"),
             None => text.to_owned(),
         };
         for (i, part) in wrap(&text, w.saturating_sub(16)).into_iter().enumerate() {
-            let name = if i == 0 { label(g, l) } else { "" };
+            let name = if i == 0 { label(g, l, s.lang) } else { "" };
             out.push(Said::new(
                 span("│", s.dim),
                 Line::from(vec![span(cell(name, 16), s.dim), span(part, style)]),

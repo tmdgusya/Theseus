@@ -83,7 +83,7 @@ impl Api for Strict {
         self.refuses
             .push(MockTurn::new().end(MockEnd::Reject(AiError::Http {
                 status: 400,
-                message: format!("prompt is too long: {size} tokens > {most} maximum"),
+                message: format!("prompt is too long: {size} tokens > {most} maximum").into(),
             })));
         self.refuses.stream(model, context, options, cancel)
     }

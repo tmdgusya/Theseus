@@ -2,6 +2,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use serde_json::json;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::*;
 
 fn ledger(dir: &Path) -> Ledger {
@@ -1057,7 +1058,8 @@ fn how_a_command_stood_to_the_shield_is_told_by_its_last_time_and_stays_on_recor
     let dir = tempfile::tempdir().unwrap();
     let l = ledger(dir.path());
     let id = execution(&l, Origin::Waking);
-    let told = || l.shields_of(SpendOf::Execution(id)).unwrap().told();
+    let told_in = |lang| l.shields_of(SpendOf::Execution(id)).unwrap().told(lang);
+    let told = || told_in(Lang::En);
     for seq in 1..=3 {
         l.commit_intent(id, seq, &key("sh"), Grade::Once).unwrap();
     }
@@ -1066,12 +1068,14 @@ fn how_a_command_stood_to_the_shield_is_told_by_its_last_time_and_stays_on_recor
     l.record_shield(id, 1, None).unwrap();
     assert_eq!(told().unwrap(), "up for 1 of 3 commands, off for 2");
     // the second began without it, and once more after a crash
-    l.record_shield(id, 2, Some("No bwrap.")).unwrap();
+    let why = Phrase::of(|l| l.shield.inside);
+    l.record_shield(id, 2, Some(&why)).unwrap();
     l.record_shield(id, 3, None).unwrap();
-    assert_eq!(
-        told().unwrap(),
-        "up for 2 of 3 commands, on without effect for 1: No bwrap."
-    );
+    for lang in Lang::ALL {
+        let t = &lang.shield;
+        let told = t.told_without(&t.told_some(2, 3), 1, &t.inside);
+        assert_eq!(told_in(lang).unwrap(), told);
+    }
     l.record_shield(id, 2, None).unwrap();
     assert_eq!(told().unwrap(), "up for all 3 commands");
 
