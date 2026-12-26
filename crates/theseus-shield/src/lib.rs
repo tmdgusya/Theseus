@@ -18,6 +18,7 @@ mod trial;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 pub use kept::{Shielded, Way};
@@ -77,6 +78,8 @@ pub struct Shield(Arc<Inner>);
 
 struct Inner {
     setting: Mutex<Setting>,
+    /// What the setting last said, for a screen: to look at the file anew can take a moment.
+    on: AtomicBool,
     known: Mutex<Known>,
     trial: Mutex<Trial>,
     settled: Condvar,
@@ -109,6 +112,7 @@ impl Shield {
     fn over(on: bool, known: Known) -> Shield {
         Shield(Arc::new(Inner {
             setting: Mutex::new(Setting::fixed(on)),
+            on: AtomicBool::new(on),
             known: Mutex::new(known),
             trial: Mutex::new(Trial::Untried),
             settled: Condvar::new(),
@@ -122,6 +126,7 @@ impl Shield {
     pub fn follow(&self, file: &Path) -> Result<(), String> {
         let mut setting = lock(&self.0.setting);
         *setting = Setting::follow(file)?;
+        self.0.on.store(setting.last(), SeqCst);
         Ok(())
     }
 
@@ -147,7 +152,12 @@ impl Shield {
 
     /// Whether the user has it on. Looks at their file again if it changed.
     pub fn wanted(&self) -> bool {
-        let (on, turned) = lock(&self.0.setting).now();
+        let (on, turned) = {
+            let mut setting = lock(&self.0.setting);
+            let now = setting.now();
+            self.0.on.store(now.0, SeqCst);
+            now
+        };
         if turned && on {
             self.forget();
         }
@@ -164,7 +174,7 @@ impl Shield {
 
     /// How it stands, without waiting or looking anywhere: a screen may ask while it is drawn.
     pub fn state(&self) -> State {
-        if !lock(&self.0.setting).last() {
+        if !self.0.on.load(SeqCst) {
             return State::Off;
         }
         match &*lock(&self.0.trial) {
