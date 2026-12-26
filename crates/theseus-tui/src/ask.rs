@@ -10,7 +10,7 @@ use ratatui_image::picker::cap_parser::{Parser, QueryStdioOptions};
 use ratatui_image::picker::{Picker, ProtocolType};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-/// The answer to the last question, which every terminal knows.
+/// The answer to the last question, which every terminal knows. See [`whole`].
 const LAST: &[u8] = b"\x1b[0n";
 
 /// A question that was put to the terminal, and what came back so far.
@@ -25,6 +25,9 @@ struct Answer {
     sixel: bool,
     /// Width and height of a cell in pixels.
     cell: Option<(u16, u16)>,
+    /// It said what it is, which every terminal does. That comes after what it says of kitty's
+    /// pictures.
+    itself: bool,
 }
 
 impl Asked {
@@ -52,7 +55,7 @@ impl Asked {
     pub fn listen(&mut self, most: Duration) -> bool {
         let until = Instant::now() + most;
         loop {
-            if self.heard.windows(LAST.len()).any(|w| w == LAST) {
+            if whole(&self.heard) {
                 return true;
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -92,6 +95,12 @@ impl Asked {
     }
 }
 
+/// Nothing more is to come. The answer to the last question is not enough: in the Herdr app two
+/// programs answer, and the one that knows about pictures comes after the one that answers that.
+fn whole(heard: &[u8]) -> bool {
+    heard.windows(LAST.len()).any(|w| w == LAST) && sort(heard).0.itself
+}
+
 /// Tells the terminal's answers from what was typed between them.
 fn sort(heard: &[u8]) -> (Answer, Vec<u8>) {
     let (mut answer, mut typed) = (Answer::default(), Vec::new());
@@ -120,7 +129,10 @@ fn reply(bytes: &[u8], answer: &mut Answer) -> Option<usize> {
     let len = body.iter().position(|b| (b'@'..=b'~').contains(b))?;
     let text = std::str::from_utf8(&body[..len]).ok()?;
     match body[len] {
-        b'c' if text.starts_with('?') => answer.sixel |= text[1..].split(';').any(|n| n == "4"),
+        b'c' if text.starts_with('?') => {
+            answer.itself = true;
+            answer.sixel |= text[1..].split(';').any(|n| n == "4");
+        }
         b't' if text.starts_with("6;") => {
             let mut sides = text[2..]
                 .split(';')
@@ -147,12 +159,33 @@ mod tests {
             kitty: true,
             sixel: true,
             cell: Some((10, 20)),
+            itself: true,
         };
         assert_eq!(answer, all);
         assert_eq!(typed, b"hello\x1b[A\r");
         // a terminal that draws nothing, and one that says nothing
         let (answer, typed) = sort(b"\x1b_Gi=31;ENOTSUPPORTED\x1b\\\x1b[?62;22c\x1b[6;0;0t\x1b[0n");
-        assert_eq!((answer, typed), (Answer::default(), Vec::new()));
+        let nothing = Answer {
+            itself: true,
+            ..Answer::default()
+        };
+        assert_eq!((answer, typed), (nothing, Vec::new()));
         assert_eq!(sort(b"\x1bOP\xea\xb0\x80").1, b"\x1bOP\xea\xb0\x80");
+    }
+
+    /// As the Herdr app was recorded to answer, in two parts.
+    #[test]
+    fn what_is_said_of_pictures_is_waited_for_after_the_last_answer() {
+        let mut heard = b"\x1b[6;18;8t\x1b[0n".to_vec();
+        assert!(!whole(&heard));
+        heard.extend(b"\x1b_Gi=31;OK\x1b\\");
+        assert!(!whole(&heard));
+        heard.extend(b"\x1b[?62;22c");
+        assert!(whole(&heard));
+        let (answer, typed) = sort(&heard);
+        assert!(answer.kitty && typed.is_empty());
+        // all others answer in the order they were asked in
+        assert!(!whole(b"\x1b[?62;22c\x1b[6;18;8t"));
+        assert!(whole(b"\x1b[?62;22c\x1b[6;18;8t\x1b[0n"));
     }
 }
