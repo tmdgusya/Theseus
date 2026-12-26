@@ -72,10 +72,14 @@ pub fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
             );
             format!("{work} ended {how}")
         }
-        Exit::Ended(StopReason::Budget { turns, spend }) => format!(
-            "{work} stopped: {}",
-            budget::stopped(u64::from(*turns), spend.as_ref())
-        ),
+        Exit::Ended(StopReason::Budget {
+            turns,
+            spend,
+            set_by,
+        }) => {
+            let why = budget::stopped(u64::from(*turns), spend.as_ref(), set_by.as_deref());
+            format!("{work} stopped: {why}. {}", go_on(ledger, task))
+        }
         Exit::Ended(StopReason::Error { error }) => format!("{work} stopped: {error}"),
         // stopping it was the user's own doing, so it is no failure
         Exit::Ended(StopReason::Aborted) if ledger.is_stopped(task).unwrap_or(false) => {
@@ -87,6 +91,19 @@ pub fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Reply {
         Ok(said)
     } else {
         Err(said)
+    }
+}
+
+/// How work that a limit ended goes on.
+fn go_on(ledger: &Ledger, task: TaskId) -> String {
+    let offered = (ledger.task(task).ok())
+        .and_then(|t| t.parent)
+        .is_some_and(|p| ledger.is_conversation(p).unwrap_or(false));
+    match offered {
+        true => format!(
+            "What it did stays: /again {task}, or a word to Theseus, takes it up from there."
+        ),
+        false => "What it did stays.".to_owned(),
     }
 }
 

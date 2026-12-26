@@ -4476,6 +4476,41 @@ fn work_that_failed_offers_another_try_and_a_word_about_it() {
     assert!(next > failed && failed.is_some(), "{s}");
 }
 
+/// Work that a limit ended says which limit, and its button goes on instead of starting over.
+#[test]
+fn work_that_a_limit_ended_names_it_and_offers_to_go_on() {
+    let old = serde_json::json!({ "reason": "budget", "turns": 40 });
+    let set = serde_json::json!({ "reason": "budget", "turns": 3,
+        "set_by": "the configuration (`run.turns` under [budget])" });
+    let spent = serde_json::json!({ "reason": "budget", "turns": 3,
+        "spend": { "budget": "run", "measure": "tokens", "limit": 50_000, "spent": 51_200 } });
+    for (stop, says) in [
+        (old, "by a limit that Theseus had then and has no more"),
+        (
+            set,
+            "it took all 3 turns that the configuration (run.turns under [budget]) allows",
+        ),
+        (spent, "the run token budget ran out"),
+    ] {
+        for (width, height) in [(120, 50), (60, 40)] {
+            let mut h = at_ease(width, height);
+            let (talk, task, crew) = under_way(&h);
+            talk.end(crew, stop.clone());
+            talk.l.set_task_status(task, TaskStatus::Failed).unwrap();
+            h.tui.refresh();
+            let s = h.screen();
+            let told = words(&s.replace('│', " "));
+            assert!(told.contains(says), "{says}:\n{s}");
+            assert!(s.contains(" Continue "), "{s}");
+            assert!(!s.contains("Try again") && !s.contains("40/"), "{s}");
+            h.press(KeyCode::Right);
+            h.press(KeyCode::Enter);
+            let again = Sent::Submit(format!("/again {task}"));
+            assert_eq!(h.sent.sent.borrow().as_slice(), [again]);
+        }
+    }
+}
+
 /// A crew's call that wrote `became` to a file which held `was`, as the journal has it.
 fn wrote(l: &Ledger, id: ExecutionId, seq: u32, path: &str, was: Option<&str>, became: &str) {
     let key = CallKey {

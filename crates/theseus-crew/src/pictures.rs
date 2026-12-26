@@ -10,7 +10,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use theseus_ai::Message;
-use theseus_host::ledger::{Attachment, AttachmentId, Ledger, RunId, TaskId, content_hash};
+use theseus_host::ledger::{
+    Attachment, AttachmentId, Ledger, RunId, SessionEntry, TaskId, content_hash,
+};
 use theseus_pictures::{BYTES_PER_REQUEST, PER_REQUEST};
 
 use crate::{Failure, fail};
@@ -35,6 +37,15 @@ pub(crate) fn message(pictures: &[Attachment], text: &str) -> Value {
     }
     content.push(json!({ "type": "text", "text": text }));
     json!({ "role": "user", "content": content })
+}
+
+/// Whether a message of `transcript` shows `picture`.
+pub(crate) fn is_in(transcript: &[SessionEntry], picture: &Attachment) -> bool {
+    let mut blocks = transcript
+        .iter()
+        .filter_map(|e| e.body["content"].as_array())
+        .flatten();
+    blocks.any(|b| b["attachment"] == json!(picture.id))
 }
 
 /// What one run shows its model.

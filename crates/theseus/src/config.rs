@@ -96,7 +96,8 @@ pub const MODES: &str = "takes ask, pilot, auto or yolo";
 /// The names in the tables read here, and what is said of a mode: all of a file that is ever told
 /// in a message. (`[dreaming]` has its own.)
 const SETTINGS: &[&str] = &[
-    "budget", "daily", "task", "run", "tokens", "cost", "bridge", "autonomy", "dreaming", MODES,
+    "budget", "daily", "task", "run", "tokens", "cost", "turns", "bridge", "autonomy", "dreaming",
+    MODES,
 ];
 
 /// `text` as TOML; a mistake comes with its line.

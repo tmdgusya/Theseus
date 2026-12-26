@@ -343,7 +343,8 @@ impl Ledger {
     /// The sovereign has the work of `task`, an offer that ended, tried again (Conversation.tla
     /// `Again`): a new Task of the same title, goal and role, started at once. What was agreed about
     /// the first holds for it too ([`crate::agreed`]). Refused for any
-    /// other Task, and for one that was tried again already. `plans`: its card said that the new
+    /// other Task, and for one that was tried again already. When a limit ended the work
+    /// ([`crate::cut_short`]), the new Task goes on from there. `plans`: its card said that the new
     /// try starts what it plans (Parts.tla `Again`).
     pub fn try_again(&self, task: TaskId, plans: bool) -> Result<TaskId> {
         let old = self.task(task)?;

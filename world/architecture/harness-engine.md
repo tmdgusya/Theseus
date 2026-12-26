@@ -219,7 +219,10 @@ The cache hit rate also depends on this invariant.
 - `Usage { input, output, cache_read, cache_write, cost: Cost, cost_source: Reported | Estimated }`.
   If the provider reports cost, that value is used; otherwise it is estimated from catalog prices. The budget hook uses this value.
 - **Metering.** Every model request that goes out is one append-only `spend` row in the Ledger, written by whoever made it: the loop's `Meter` for a run's turn (answered, failed or aborted), the caller of a host call such as a dream's `model.ask`. The Ledger stamps origin and role from the run or execution, so spend is attributed run → Task, origin, role and the model that answered. Cost is recorded only when the model has a price; otherwise it is unknown, not zero.
-- **Budgets.** `[budget]` in the ship's configuration (`.theseus/config.toml` beside the Ledger) caps tokens and USD per UTC day, per Task (all its runs) and per run. The Ledger keeps every change with its source. Before each request the loop asks its meter; once a binding budget has run out the run ends with `StopReason::Budget { turns, spend }`, `spend` naming the budget (`AgentLoop.tla` `SpendExhausted`). `budget.remaining()` returns what is left of the tightest binding budget.
+- **Budgets.** Nothing is limited until the user limits it. `[budget]` in the ship's configuration (`.theseus/config.toml` beside the Ledger) caps tokens and USD per UTC day, per Task (all its runs) and per run. The Ledger keeps every change with its source. Before each request the loop asks its meter; once a binding budget has run out the run ends with `StopReason::Budget { turns, spend }`, `spend` naming the budget (`AgentLoop.tla` `SpendExhausted`). `budget.remaining()` returns what is left of the tightest binding budget.
+- **Turns.** A run takes as many as it needs. The user may limit them: `--max-turns`, or else the lower of `turns` in a World's `crew/<role>.md` and `[budget] run = { turns = N }`. A run that reaches the limit ends with `StopReason::Budget { turns, set_by }`, and `set_by` names the setting (`AgentLoop.tla` `TurnsExhausted`). Without a limit a run ends when the model finishes, when the user stops it, or when the provider fails for good.
+- **Going on after a limit.** "Continue" on work that a limit ended makes a new Task whose first run goes on from the last message of the run before, in the same folder. It counts only its own turns, against the limits of that moment. Work that ended for another reason starts over.
+- **A long run and the context window.** The transcript keeps everything. What is sent is fitted to the model: once it fills 90% of the room, the oldest steps are left out down to half of it, and a note takes their place with what the model had said at each and the ids of the executions. The task, the user's words and the newest step always stay. Where a provider still says that the prompt is too long, less is sent, up to 12 times.
 - Retries: 429 and 5xx are retried with exponential backoff. The `retry-after` header is honored.
   **Provider fallback** (the next candidate for the same alias) is a policy of the upper layer (`theseus-crew`), not this layer.
 
@@ -242,7 +245,7 @@ The Task briefing (the Task, its `serves` path, related Principles) is given as 
 
 ```
 turn:
-  transform_context(messages)            # hook: pruning, summary entries
+  transform_context(messages)            # what fits the model: oldest steps left out, with a note
   prepare_request(ctx)                   # hook: budget check, model swap
   ai.stream(...)  ──events──▶ subscribers
   no run(code) ─▶ interactive: the reply ends. Crew: SystemNote "end with report", then next turn
@@ -256,7 +259,7 @@ turn:
 - If one assistant message contains several `run` calls, they execute one at a time in call order. Parallelism happens inside the script with `Promise.all`.
 - Large intermediate results stay in script variables. Only the `return` value and the output go back to the model.
   If the output exceeds the limit, it is truncated; the full text stays in the Ledger and only a reference is returned.
-- Loop semantics (turns, result pairing, steering, abort, budget) are exactly [`AgentLoop.tla`](../../spec/AgentLoop.tla). That spec holds for any number of tools.
+- Loop semantics (turns, result pairing, steering, abort, a limit the user set) are exactly [`AgentLoop.tla`](../../spec/AgentLoop.tla). That spec holds for any number of tools.
 - What the user says to a crew at work is in the Ledger before anybody hears it (`words`), and that a run heard it is in the commit of the message that tells it (`heard`). So a crash or a change of model neither loses a word nor tells it twice. A report is not taken while a word waits ([`Words.tla`](../../spec/Words.tla)).
 
 ### 3.3 Events

@@ -156,6 +156,7 @@ A crew may split its work into parts. What was picked covers them only as far as
 - **The mode still counts.** In `ask` the card promises nothing, and a promise made before rests until the mode is another. In `yolo` parts start under the standing order, and no card asks.
 - **A pick holds until everything is stopped.** After `/stop all` the parts that had not started are on their card again, those that a pick or the promise covered with the others ([Crew Swarm](crew-swarm.md)).
 - **What is offered can start** ([`spec/DispatchAgain.tla`](../../spec/DispatchAgain.tla)). A part may wait for one that was stopped, failed or was held. Its card then says "Start again from “Ask ten readers”" and names both, and one pick starts the first again and the other after it. While something is still being stopped there is no button. `/start` with the part alone is refused before anything changes, and the reason names the line that works.
+- **Work that a limit ended goes on.** The user set that limit, so the result names it and where it is set. The button under it is "Continue" and not "Try again": the crew goes on from its last step, with the whole transcript, and is told that a limit ended the work and not they. Older work that ended at the turn limit every role had once goes on the same way.
 - **A plan tried again keeps its promise.** "Try again" under a plan says "it plans the work, and starts what it plans" where the mode lets it, and the pick covers just that. `/again` typed as a line has shown nothing, so its parts wait, and the answer says so.
 - **Every start has a source.** `part_picks` keeps what was picked: the promise, or each part by name. A dispatch names its pick, the Ledger refuses one that the pick does not cover, and `/why task/N` shows it. A pick is written before anything acts on it, so after a crash the picked parts go out when the bridge opens, and no others.
 
@@ -202,7 +203,7 @@ A picture goes with a message as a tag in its text, `[Image 1: error.png]`.
 
 | | Say something | Start an offer | Start its parts | Put it off | Stop an answer | Stop work | Go on with work cut off | Try again | Begin again | Go back |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Bridge | a plain line | `←→` and `Enter`, or `/start` | by themselves where the card said so, else the same on their card, or `/start task/3 task/4` | the same, or `/later` | `Esc` or `/stop` | Stop it, or `/stop task/N`, `/stop all` | by itself; if it could not, Continue or `/resume` | Try again, or `/again task/N` | `/new` | `/back` |
+| Bridge | a plain line | `←→` and `Enter`, or `/start` | by themselves where the card said so, else the same on their card, or `/start task/3 task/4` | the same, or `/later` | `Esc` or `/stop` | Stop it, or `/stop task/N`, `/stop all` | by itself; if it could not, Continue or `/resume`; after a limit, Continue or `/again task/N` | Try again, or `/again task/N` | `/new` | `/back` |
 | Command line | `theseus say` | `theseus start task/N` | `theseus dispatch` | | `Ctrl+C` | `theseus stop task/N` | `theseus resume` | | `theseus say --new` | |
 
 `/task <goal>` on the bridge still sets a goal without talking first.

@@ -799,7 +799,7 @@ pub static ACTIONS: &[Action] = &[
         line: "/again {}",
         button: "Try again",
         says: "Try {} once more",
-        note: "It starts over. What was done before stays.",
+        note: "It starts over, or goes on from where a limit ended it. What was done before stays.",
         look: false,
     },
     Action {

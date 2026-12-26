@@ -71,14 +71,18 @@ If the file has a mistake, Theseus names the file, the line and what is wrong, o
 
 ## Spending limits
 
-There is no limit until you set one. For a day's limit in dollars, say so ("at most 2 dollars a day") and pick it, or type `/budget day 2`; `/budget day none` takes it away. It holds until the file changes. To cap more than that, add a `[budget]` table to `.theseus/config.toml` (beside the Ledger, or pass `--config`). Each cap takes `tokens`, `cost` in USD, or both:
+There is no limit until you set one: not on money, not on tokens, not on how many turns a piece of work takes. For a day's limit in dollars, say so ("at most 2 dollars a day") and pick it, or type `/budget day 2`; `/budget day none` takes it away. It holds until the file changes. To cap more than that, add a `[budget]` table to `.theseus/config.toml` (beside the Ledger, or pass `--config`). Each cap takes `tokens`, `cost` in USD, or both, and `run` also `turns`:
 
 ```toml
 [budget]
 daily = { tokens = 2000000, cost = 20.0 }
 task = { cost = 5.0 }
-run = { tokens = 400000 }
+run = { tokens = 400000, turns = 200 }
 ```
+
+A turn is one answer of the model with the steps it asks for. A role can have a limit of its own, `turns: 40` under `theseus.role` in the header of `crew/<role>.md` in the World. The lower of the two holds, and `--max-turns` goes before both. An answer of Theseus is a run too.
+
+**Work that a limit ends** says which limit it was and where it is set. "Continue" under it, or `/again task/N`, goes on from where it stopped, with all it had done and a fresh count of turns. So does older work that was ended by a limit nobody had set, which Theseus had then.
 
 Caps for every project go in `~/.config/theseus/config.toml`. A project's own file overrides them key by key. The daily cap counts each project on its own. Theseus does not open with a mistake in one of these files: it names the file and the line, since going on would mean guessing what it may spend. The bridge shows today's spend above the talk once something is spent or a daily cap is set.
 
@@ -113,7 +117,7 @@ The bridge is the screen that `theseus` opens. Just type. Theseus answers, looks
 
 While `theseus` is open, or `theseus watch` runs, Theseus goes over past work when you are away: around 03:00, or after 30 idle minutes once 20 or more runs of code have piled up, and at most every 6 hours. It uses the model for this. It looks for what went wrong more than once and for what it keeps doing, proposes what it learned as changes that wait for you, and leaves a morning report. When you come back it stops at once and goes on another time.
 
-The dreams of a day may use 10% of the daily limit, or of 2,000,000 tokens where no daily limit is set. Say "stop dreaming", type `/dream off` or run `theseus dream off` to end it. To have it off from the start:
+Dreams have no limit of their own: each stage runs once, and then the sleep is over. If you set a daily limit, the dreams of a day may use 10% of it (`budget_share` under `[dreaming]` changes that). To limit dreams alone, set `daily_budget = 2000000` there: they may use the same share of those tokens. Say "stop dreaming", type `/dream off` or run `theseus dream off` to end it. To have it off from the start:
 
 ```toml
 [dreaming]
@@ -136,7 +140,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 | `theseus stop task/N` | Stops one Task that is being worked on, in whatever process, with the commands it runs, and waits until its crew is back. What it had done stays, the other Tasks go on, and nothing takes it up again. |
 | `theseus run <goal>` | Creates a Task that serves a Goal (default: the Vision, what the project is for; the bridge calls it its purpose) and runs one crew role on it. `--role`, `--model` (alias, `provider/id` or `mock:<file>`), `--max-turns`, `--json`. |
 | `theseus dispatch` | Sends proposed Tasks whose dependencies are done to crews of their roles, at most `--max` (default 4) at once, gated by `--autonomy ask\|pilot\|auto` (or L0, L1, L2; default pilot). |
-| `theseus crew [role]` | Lists the roles: what each may call, its models, its turn budget, and where it is defined. |
+| `theseus crew [role]` | Lists the roles: what each may call, its models, its limit on turns if it has one, and where it is defined. |
 | `theseus models [filter]` | Lists the models Theseus knows and whether each can be called now. `--provider`, `--ready`, `--json`. |
 | `theseus model [alias provider/id]` | Shows the aliases and how they stand, or gives one a model. |
 | `theseus login [provider]` | Signs in, or stores an API key (`--key`). Without a provider, lists them. `theseus logout <provider>` forgets what was stored. |
@@ -148,7 +152,7 @@ Every command takes `--world`, `--db`, `--config` and `--events <file>` (every e
 | `theseus resume` | Continues every run that has not ended, that you did not stop and that no other process is working on, falling back to the next model where a provider failed, and reruns lone executions that crashed or whose Petition was answered. |
 | `theseus exec <file>` | Runs a TypeScript file as one execution, outside any run. |
 | `theseus why <ref>` | Follows `task/N`, `exec/N`, `exec/N#SEQ`, `petition/N`, `log/N`, `proposal/N`, `word/N` or `offer/N` back to its purpose; `<plank>@vN` (e.g. `procedure/honestSh@v1`) traces an applied plank back through its improvement, gates and rehearsals to the waking runs that motivated it. |
-| `theseus budget` | Prints the budgets in force and a day's spend (`--date`) by origin, role and model. |
+| `theseus budget` | Prints the limits in force, or that there are none, and a day's spend (`--date`) by origin, role and model. |
 | `theseus log` | Prints the logbook (`--date`). `theseus log seal --date <YYYY-MM-DD>` seals that day into `<world>/logbook/<date>.md`. |
-| `theseus dream now\|off\|on\|status` | Orders the dream keeper: sleep now (and wait for the morning report), stop or resume dreaming, or show its state, pressure and dream budget. If another process keeps the ship, the order goes to it through the ledger. |
+| `theseus dream now\|off\|on\|status` | Orders the dream keeper: sleep now (and wait for the morning report), stop or resume dreaming, or show its state, its pressure and what dreams spent today. If another process keeps the ship, the order goes to it through the ledger. |
 | `theseus watch` | Keeps the ship headless: runs the dream keeper and a dispatch round every `--every` seconds (default 600), and takes `theseus dream` orders from other processes. |

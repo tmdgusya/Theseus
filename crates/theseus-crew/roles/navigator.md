@@ -7,7 +7,6 @@ theseus:
     model: deep
     fallback: [fast]
     grant: [canon.read, canon.search, canon.related, canon.why, canon.propose, thread.propose, petition.ask]
-    turns: 20
     keywords: [plan, chart, split, break, decompose, organize, schedule]
 ---
 

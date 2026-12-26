@@ -144,7 +144,7 @@ What you say "from now on" can hold for all work to come: pick Always on its car
 ## Before you rely on it
 
 - **There is no sandbox.** Work runs commands and writes files with your rights, and does not ask before each one. That reaches Theseus's own records too: your rules are safe from a page or a commit an agent writes, not from one that sets out to forge the records. Keep the project in git, and give Theseus no access that you would not give a new colleague.
-- **It dreams.** While it is open and you are away, it goes over past work with the model and leaves you a report. That may cost up to a tenth of the daily limit, or 200,000 tokens a day if you set none. "Stop dreaming" ends it.
+- **It dreams.** While it is open and you are away, it goes over past work with the model and leaves you a report. Nothing limits what that costs unless you [set a daily limit](docs/reference.md#spending-limits); then it may use a tenth of it. "Stop dreaming" ends it.
 - **Not built yet.** Theseus does not look for new goals by itself; you say what comes next. Nobody but you reviews what it wants to add to the World. Its agents have no web search of their own. The [full list](docs/development.md#not-built-yet) is longer.
 
 ## More

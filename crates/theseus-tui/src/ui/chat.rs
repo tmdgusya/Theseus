@@ -28,7 +28,7 @@ use crate::attach::{is_tag, spaced};
 use crate::connect::Typed;
 use crate::mode;
 use crate::pictures::Shown;
-use crate::sea::Standing;
+use crate::sea::{Standing, again_word};
 use crate::talk::{Offer, Reply, What};
 
 /// The parts a card gives a row each.
@@ -1234,6 +1234,7 @@ impl Tui {
                     stopped,
                     report,
                     again,
+                    cut_short,
                 } => {
                     let (knot, style) = match status {
                         TaskStatus::Done => (span("░", s.base), s.base),
@@ -1260,11 +1261,7 @@ impl Tui {
                     if live.contains(&Choice::Again(*task)) && self.promises(*task) {
                         self.block(&mut out, span("│", s.dim), PLANS, s.base, w, s);
                     }
-                    let again = if *stopped {
-                        "Start it again"
-                    } else {
-                        "Try again"
-                    };
+                    let again = again_word(*stopped, *cut_short);
                     let choices = [
                         (Choice::Again(*task), again),
                         (Choice::TalkOver(*task), "Talk it over"),

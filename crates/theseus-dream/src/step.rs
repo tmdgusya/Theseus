@@ -6,6 +6,7 @@
 //! that yielded runs again from the top, and the calls it already made are answered from the
 //! journal instead of acting, or spending, twice.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -110,6 +111,28 @@ pub enum Proposed {
 /// Tokens a request costs beyond its text: roles and framing.
 const FRAMING: u64 = 64;
 
+/// As much of `prompt` as `model` takes beside `system` and an answer of `answer` tokens: of a
+/// longer one the lines at both ends.
+fn fitting<'p>(model: &Model, system: &str, answer: u32, prompt: &'p str) -> Cow<'p, str> {
+    /// Few enough bytes to a token for any script and any model's way to count.
+    const BYTES: u64 = 2;
+    let window = u64::from(model.context_window);
+    let tokens = window.saturating_sub(u64::from(answer) + FRAMING);
+    let room = (tokens * BYTES).saturating_sub(system.len() as u64) as usize;
+    if window == 0 || prompt.len() <= room {
+        return Cow::Borrowed(prompt);
+    }
+    let half = room.saturating_sub(120) / 2;
+    let head = &prompt[..prompt.floor_char_boundary(half)];
+    let tail = &prompt[prompt.ceil_char_boundary(prompt.len() - half)..];
+    let head = head.rfind('\n').map_or(head, |at| &head[..at]);
+    let tail = tail.find('\n').map_or(tail, |at| &tail[at + 1..]);
+    let left_out = prompt.len() - head.len() - tail.len();
+    Cow::Owned(format!(
+        "{head}\n[{left_out} bytes from here on are left out: there is no room for them.]\n{tail}"
+    ))
+}
+
 /// The planks a dream execution carries: the dream's version, its crew role, its model.
 pub(crate) fn planks(role: &str, model: &str) -> PlankSet {
     let mut planks = PlankSet::default();
@@ -134,8 +157,8 @@ pub struct Cx<'c> {
     execution: &'c Execution,
     mind: Option<&'c Mind>,
     preempt: &'c CancellationToken,
-    /// Budget this phase may spend, and what it has spent.
-    left: u64,
+    /// Budget this phase may spend, if anyone limits that, and what it has spent.
+    left: Option<u64>,
     used: u64,
 }
 
@@ -176,7 +199,7 @@ impl<'c> Cx<'c> {
         execution: &'c Execution,
         mind: Option<&'c Mind>,
         preempt: &'c CancellationToken,
-        left: u64,
+        left: Option<u64>,
     ) -> Self {
         Cx {
             ledger,
@@ -209,9 +232,9 @@ impl<'c> Cx<'c> {
         self.preempt.is_cancelled()
     }
 
-    /// Budget this phase may still spend.
-    pub fn left(&self) -> u64 {
-        self.left - self.used
+    /// Budget this phase may still spend; `None`: as much as it takes.
+    pub fn left(&self) -> Option<u64> {
+        self.left.map(|left| left - self.used)
     }
 
     /// Budget this phase has spent, counting calls answered from the journal.
@@ -220,7 +243,7 @@ impl<'c> Cx<'c> {
     }
 
     fn charge(&mut self, tokens: u64) {
-        self.used += tokens.min(self.left());
+        self.used += self.left().map_or(tokens, |left| tokens.min(left));
     }
 
     fn lookup(&self, on: ExecutionId, key: &CallKey) -> Result<Lookup, DreamError> {
@@ -289,15 +312,17 @@ impl<'c> Cx<'c> {
     }
 
     /// Asks the model, within this phase's budget and what dreams may still spend today
-    /// ([`Allowance`]). A request goes out only if its largest possible cost (its text, framing,
-    /// and the output cap) fits both; it is recorded in the ledger's spend as a call of this
-    /// phase's execution, and charged to the phase what the provider reports, never more than
-    /// that ceiling.
+    /// ([`Allowance`]), where either is limited. A request goes out only if its largest possible
+    /// cost (its text, framing, and the output cap) fits both; it is recorded in the ledger's spend
+    /// as a call of this phase's execution, and charged to the phase what the provider reports,
+    /// of a budget never more than that ceiling. Of a prompt that is longer than the model can take it gets
+    /// both ends: more than one night's evidence would else be put off every night.
     pub async fn ask(&mut self, system: &str, prompt: &str) -> Result<Asked, DreamError> {
         let Some(mind) = self.mind else {
             return Ok(Asked::NoMind);
         };
-        self.request(self.execution.id, mind, system, prompt).await
+        let prompt = fitting(&mind.model, system, self.config.max_output, prompt);
+        self.request(self.execution.id, mind, system, &prompt).await
     }
 
     /// Asks another crew role of the dream, on a model of its own: the request is the one call of
@@ -380,7 +405,8 @@ impl<'c> Cx<'c> {
             Lookup::New(seq) => (seq, true),
         };
         let allowance = Allowance::today(self.ledger, self.config)?;
-        if ceiling > self.left().min(allowance.left()) {
+        let fits = |left: Option<u64>| left.is_none_or(|left| ceiling <= left);
+        if !fits(self.left()) || !fits(allowance.left()) {
             return Ok(Asked::OverBudget);
         }
         self.begin(on, &key, seq, fresh)?;
@@ -421,7 +447,7 @@ impl<'c> Cx<'c> {
             }
             AiStop::Stop | AiStop::Length | AiStop::ToolUse => {
                 let reported = u.input + u.output + u.cache_read + u.cache_write;
-                let tokens = reported.min(ceiling);
+                let tokens = self.left.map_or(reported, |_| reported.min(ceiling));
                 let text = reply.text();
                 let value = json!({ "text": text, "tokens": tokens, "reported": reported });
                 self.end(on, seq, &CallResult::Ok(value))?;
