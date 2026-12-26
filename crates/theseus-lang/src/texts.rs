@@ -503,6 +503,11 @@ texts! {
 
     /// What a key does, on the last row.
     keys: Keys {
+        other_talk,
+        other_result,
+        original_talk,
+        report_missing,
+        report_error,
         read_it,
         approve,
         try_again,

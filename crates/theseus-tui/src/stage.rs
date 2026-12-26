@@ -603,6 +603,84 @@ mod tests {
     }
 
     #[test]
+    fn another_talks_result_waits_outside_the_draft() {
+        let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
+        let (mut tui, _told) = staged(dir.path(), &engine);
+        let l = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
+        let source = l.conversation().unwrap().unwrap();
+        let start = |talk| {
+            let task = l
+                .order_task(talk, "Homepage 홈페이지 확인", "world.md", "crew")
+                .unwrap();
+            (task, l.create_run(&sails(task)).unwrap())
+        };
+        let finish = |(task, run)| {
+            let report = serde_json::json!({"status":"done", "summary":"The ship is visible."});
+            let stop = serde_json::json!({"reason":"concluded", "value":{"report":report}});
+            l.append_session(run, &[(EntryKind::End, stop)]).unwrap();
+            l.set_task_status(task, TaskStatus::Done).unwrap();
+        };
+        let away = start(source);
+        let here = l.open_conversation("Philosophy", "world.md").unwrap();
+        for _ in 0..15 {
+            l.say(here, "What is our philosophy?", None).unwrap();
+        }
+        tui.refresh();
+        tui.go(View::Chat);
+        tui.console.line = Typed::new("draft".into());
+        tui.chat.top = Some(2);
+        let show = |tui: &mut Tui| {
+            let mut seen = Terminal::new(TestBackend::new(40, 12)).unwrap();
+            seen.draw(|f| tui.render(f)).unwrap();
+            seen.backend().to_string()
+        };
+        show(&mut tui);
+        let before = (tui.chat.top, tui.console.line.cursor, tui.console.prompt);
+        finish(away);
+        tui.refresh();
+        let seen = show(&mut tui);
+        assert!(seen.contains("Other talk · done · Homepage"), "{seen}");
+        assert!(!seen.contains("ship is visible"));
+        assert_eq!(seen.matches("Homepage").count(), 1, "{seen}");
+        assert_eq!(
+            before,
+            (tui.chat.top, tui.console.line.cursor, tui.console.prompt)
+        );
+        tui.key(KeyCode::F(6).into());
+        assert_eq!(tui.report_source(), Some(source));
+        let seen = show(&mut tui);
+        assert!(seen.contains("The ship is visible."), "{seen}");
+        tui.key(KeyCode::Esc.into());
+        assert_eq!(tui.console.line.text, "draft");
+        assert_eq!(tui.chat.top, before.0);
+        assert_eq!(l.conversation().unwrap(), Some(here));
+        finish(start(here));
+        tui.refresh();
+        assert!(tui.results.is_empty());
+        finish(start(source));
+        tui.refresh();
+        assert_eq!(tui.results.len(), 1);
+        finish(start(source));
+        tui.refresh();
+        assert_eq!(tui.results.len(), 2);
+        tui.key(KeyCode::F(6).into());
+        assert!(show(&mut tui).contains("open original talk"));
+        tui.key(KeyCode::F(7).into());
+        assert_eq!(
+            engine.took.lock().unwrap().last(),
+            Some(&format!("/back {source}"))
+        );
+        assert_eq!(tui.console.line.text, "draft");
+        assert_eq!(tui.results.len(), 1);
+        l.reopen_conversation(source).unwrap();
+        tui.refresh();
+        assert!(tui.results.is_empty());
+        l.reopen_conversation(here).unwrap();
+        tui.refresh();
+        assert!(tui.results.is_empty());
+    }
+
+    #[test]
     fn an_open_page_reads_on_and_back_beside_the_rest() {
         let (dir, engine) = (tempfile::tempdir().unwrap(), Slow::default());
         let (mut tui, _told) = staged(dir.path(), &engine);

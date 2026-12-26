@@ -62,6 +62,12 @@ pub(crate) enum Page {
     Why(Cite),
     /// A piece of work, as it goes (`session.rs`).
     Work(TaskId),
+    /// A result opened without leaving the current draft.
+    Report {
+        source: TaskId,
+        title: String,
+        text: String,
+    },
     /// The talk that a piece of work came from (`behind.rs`).
     Talk(Box<Behind>),
     /// The files that work changed.
@@ -194,6 +200,13 @@ impl Tui {
                     *text = read.into();
                 }
             }
+        }
+    }
+
+    pub(crate) fn report_source(&self) -> Option<TaskId> {
+        match self.sheet()?.page {
+            Page::Report { source, .. } => Some(source),
+            _ => None,
         }
     }
 
