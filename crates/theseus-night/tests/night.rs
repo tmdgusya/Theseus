@@ -350,7 +350,7 @@ fn open_with(
     crew: &Arc<Crew>,
     now: DateTime<Utc>,
     intrude: bool,
-    daily_budget: u64,
+    daily_budget: Option<u64>,
 ) -> (DreamKeeper, KeeperHandle, Rc<Cell<usize>>) {
     let config = DreamConfig {
         risk_after: 2,
@@ -478,7 +478,7 @@ async fn a_night_turns_a_recurring_failure_into_an_applied_plank_traceable_to_th
     );
     let tokens = &rehearse["fantasy_tokens"];
     assert!(tokens["spent"].as_u64().unwrap() > 0);
-    assert!(tokens["spent"].as_u64().unwrap() <= tokens["allowance"].as_u64().unwrap());
+    assert!(tokens["allowance"].is_null(), "nobody set a limit");
 
     // The guard is proposed with the waking builds for motive and its rehearsals for practice.
     let guard = improvement(&store, PLANK);
@@ -737,7 +737,7 @@ async fn fantasies_never_spend_more_than_their_share_of_rehearse() {
     let now = Utc::now();
     // A sleep of 4000 tokens: enough for Replay's reading and the Shipwright's candidate, but
     // 30% of what is left for Rehearse does not cover one solve of a fantasy.
-    let (mut keeper, _handle, _) = open_with(&w, &crew, now, false, 40_000);
+    let (mut keeper, _handle, _) = open_with(&w, &crew, now, false, Some(40_000));
     let record = woke(dream_now(&mut keeper, now).await);
 
     let rehearse = summary(&record, Phase::Rehearse);

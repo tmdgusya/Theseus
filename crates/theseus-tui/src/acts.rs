@@ -25,6 +25,14 @@ pub enum State {
     Chosen(usize, Option<Result<String, String>>),
 }
 
+/// What an option does, in a line: with the words it passes on, when it does.
+pub(crate) fn says(o: &ActOption) -> String {
+    match &o.tells {
+        Some(t) => format!("{}: {}", o.says, t.brief.line()),
+        None => o.says.clone(),
+    }
+}
+
 /// The execution whose script put a card in the conversation.
 pub fn offered_by(conn: &Connection, offer: OfferId) -> Option<ExecutionId> {
     let sql = "SELECT execution FROM action_offers WHERE id = ?1";
@@ -47,7 +55,7 @@ pub fn told(conn: &Connection, execution: ExecutionId) -> Vec<String> {
             [execution.0],
             |r| {
                 let options = parse_options(1, &r.get::<_, String>(1)?)?;
-                let all: Vec<&str> = options.iter().map(|o| o.says.as_str()).collect();
+                let all: Vec<String> = options.iter().map(says).collect();
                 let chosen = r.get::<_, Option<usize>>(4)?.and_then(|n| options.get(n));
                 let came = match (r.get::<_, Option<String>>(5)?, r.get::<_, Option<bool>>(6)?) {
                     (None, _) => "nobody knows how it went".to_owned(),
@@ -57,6 +65,7 @@ pub fn told(conn: &Connection, execution: ExecutionId) -> Vec<String> {
                 };
                 let then = match chosen {
                     _ if r.get(2)? => "to look at".to_owned(),
+                    Some(o) if o.tells.is_some() => format!("you chose “{}” · {came}", o.button),
                     Some(o) => format!("you chose “{}” ({}) · {came}", o.button, o.line),
                     None if r.get(3)? => "you said not now".into(),
                     None => "not decided".into(),

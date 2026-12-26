@@ -28,7 +28,7 @@ use crate::attach::{is_tag, spaced};
 use crate::connect::Typed;
 use crate::mode;
 use crate::pictures::Shown;
-use crate::sea::Standing;
+use crate::sea::{Standing, again_word};
 use crate::talk::{Offer, Reply, What};
 
 /// The parts a card gives a row each.
@@ -120,7 +120,12 @@ fn typed(input: &str, cursor: usize, max: usize) -> (Vec<String>, (usize, usize)
 
 /// How many rows `text` takes in the box, without its frame.
 pub(super) fn box_rows(text: &str, cursor: usize, area: Rect) -> u16 {
-    let max = usize::from(column(area).width.saturating_sub(6)).max(1);
+    rows_in(text, cursor, column(area).width)
+}
+
+/// The same for a box `width` columns wide.
+fn rows_in(text: &str, cursor: usize, width: u16) -> u16 {
+    let max = usize::from(width.saturating_sub(6)).max(1);
     typed(text, cursor, max).0.len() as u16
 }
 
@@ -617,6 +622,8 @@ impl Tui {
         self.chat.home_sky = 0;
         // a long message takes the rows of the greeting, last ones first
         let top = (greet + said + above).min(area.y + room.saturating_sub(bh));
+        // the question before yolo lies on top of them, and needs its room
+        let top = top.max(area.y + self.before_yolo_height(area, bh));
         if drawn {
             let sky = Rect {
                 height: greet - 2 - area.y,
@@ -1227,6 +1234,7 @@ impl Tui {
                     stopped,
                     report,
                     again,
+                    cut_short,
                 } => {
                     let (knot, style) = match status {
                         TaskStatus::Done => (span("░", s.base), s.base),
@@ -1253,11 +1261,7 @@ impl Tui {
                     if live.contains(&Choice::Again(*task)) && self.promises(*task) {
                         self.block(&mut out, span("│", s.dim), PLANS, s.base, w, s);
                     }
-                    let again = if *stopped {
-                        "Start it again"
-                    } else {
-                        "Try again"
-                    };
+                    let again = again_word(*stopped, *cut_short);
                     let choices = [
                         (Choice::Again(*task), again),
                         (Choice::TalkOver(*task), "Talk it over"),
@@ -1416,7 +1420,7 @@ impl Tui {
         }
     }
 
-    /// What its crew is told besides the title: the sovereign's words, and apart from them what
+    /// What a crew is told besides a title: the sovereign's words, and apart from them what
     /// Theseus added (Briefing.tla `AgreedIsTold`).
     pub(super) fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
         for line in agreed_lines(brief) {
@@ -1567,10 +1571,18 @@ impl Tui {
         out
     }
 
-    /// The box: a heavy frame, a title that says what it is for, and what is typed. `joined`:
-    /// a thread comes down into its corner. Returns the cursor.
+    /// The box, on the last rows of `area`, and the question before yolo above it: a heavy frame,
+    /// a title that says what it is for, and what is typed. `joined`: a thread comes down into its
+    /// corner. Returns the cursor.
     pub(super) fn talk_box(&self, buf: &mut Buffer, area: Rect, joined: bool, s: Sty) -> Position {
         let c = &self.console;
+        let line = self.box_line();
+        let bh = rows_in(&line.text, line.cursor, area.width) + 2;
+        let area = Rect {
+            y: area.y + area.height.saturating_sub(bh),
+            height: bh.min(area.height),
+            ..area
+        };
         let asked = |p| {
             let question = self.snap.petition(p).map_or("", |p| p.question.as_str());
             md::flat(question)
@@ -1661,6 +1673,7 @@ impl Tui {
         };
         let at = self.field(buf, area, &field, s);
         self.command_list(buf, area, s);
+        self.ask_before_yolo_at(buf, area, s);
         at
     }
 

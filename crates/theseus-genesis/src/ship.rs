@@ -5,7 +5,7 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use theseus_canon::{Approver, Author, Bundle, Canon, Change, Concept, ConceptId, Verifier, Vouch};
-use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus};
+use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus, files};
 use theseus_shield::Shield;
 
 use crate::machine::{Found, Genesis, Line, Plank, World, planks};
@@ -85,7 +85,7 @@ impl Ship {
 
     /// Nobody has written this World here. Another branch may have it ([`Ship::elsewhere`]).
     pub fn is_blank(world: &Path) -> bool {
-        match std::fs::read_to_string(world.join(WORLD)) {
+        match files::read_to_string(world.join(WORLD)) {
             Ok(t) => t == STARTER,
             // a World may keep its Vision elsewhere than in `world.md`
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => match Bundle::load(world) {
@@ -272,7 +272,7 @@ fn elsewhere(at: &Path, world: &Path) -> Vec<String> {
 
 impl World for Ship {
     fn find(&self, g: &Genesis, p: Plank) -> Result<Found> {
-        let text = match std::fs::read_to_string(self.world.join(p.path(g))) {
+        let text = match files::read_to_string(self.world.join(p.path(g))) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Found::Blank),
             Err(e) => return Err(e.into()),

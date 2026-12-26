@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use theseus_ledger::files;
+
 /// Who decides, and what they last said.
 pub(crate) struct Setting {
     file: Option<PathBuf>,
@@ -91,7 +93,7 @@ enum Flaw {
 
 fn look(file: &Path) -> Result<bool, Flaw> {
     let ours = |why: &str| Flaw::Ours(format!("{}: {why}", file.display()));
-    let text = match std::fs::read_to_string(file) {
+    let text = match files::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(ours(&e.to_string())),

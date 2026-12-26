@@ -3678,6 +3678,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "theseus-ledger",
  "theseus-shield",
  "thiserror 2.0.21",
 ]
@@ -3845,6 +3846,7 @@ dependencies = [
  "rusqlite",
  "rustix 1.1.6",
  "tempfile",
+ "theseus-ledger",
  "toml",
 ]
 

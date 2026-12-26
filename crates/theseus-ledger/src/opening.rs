@@ -98,6 +98,7 @@ pub(crate) fn busy(conn: &Connection) -> Error {
 /// ledger and for a crate whose own tables are there.
 pub fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
+    crate::files::opened(path);
     // First of all: whatever follows may have to wait.
     conn.busy_timeout(patience())?;
     conn.pragma_update(None, "synchronous", "FULL")?;

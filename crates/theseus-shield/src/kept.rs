@@ -7,6 +7,8 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use theseus_ledger::files;
+
 /// The files of the settings folder that anyone may read. Whatever else is in there is kept secret:
 /// the sign-ins, and the names under which they are written anew.
 const SHOWN: [&str; 2] = ["config.toml", "models.toml"];
@@ -224,8 +226,7 @@ fn ledger(db: &Path, out: &mut Vec<Keep>) {
     out.extend(crews.canonicalize().ok().map(Keep::Folder));
     let beside = BESIDE.map(|end| with(&real, end));
     let pen = real.with_extension("genesis.lock");
-    let files = std::iter::once(real.clone()).chain(beside).chain([pen]);
-    for file in files {
+    for file in std::iter::once(real.clone()).chain(beside).chain([pen]) {
         make(&file);
         out.push(Keep::File(file.canonicalize().unwrap_or(file)));
     }
@@ -316,7 +317,7 @@ impl Way {
             false => dir,
         };
         // a folder that is not there is for the call to stumble over
-        let Ok(open) = File::open(here) else {
+        let Ok(open) = files::open(here) else {
             return Ok(Way::plain(path));
         };
         let (way, held) = match held(&open) {

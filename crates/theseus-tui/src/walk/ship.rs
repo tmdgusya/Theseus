@@ -16,8 +16,8 @@ use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
     Grade, Hold, Inscription, Ledger, MessageId, Mode, NewChange, NewExecution, NewLogEntry,
     NewProposal, NewRun, NewSpend, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet,
-    ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId, TaskStatus, Tokens, VERDICTS,
-    Verdict, Word,
+    ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId, TaskStatus, Tells, Tokens,
+    VERDICTS, Verdict, Word,
 };
 
 use super::{Call, Dice, Ship, Step, Walker, press, seeds, steps, told};
@@ -28,8 +28,11 @@ use crate::{
     Speaking, TuiOptions, WithPictures,
 };
 
+/// The buttons that have work done once more.
+const AGAIN: [&str; 3] = ["Try again", "Start it again", "Continue"];
+
 /// What people type that leads somewhere, and what looks as if it did.
-const LINES: [&str; 44] = [
+const LINES: [&str; 45] = [
     "/",
     "/h",
     "/help",
@@ -55,6 +58,7 @@ const LINES: [&str; 44] = [
     "/history charter",
     "/changes",
     "/changes task/2",
+    "/talk task/2",
     "/proposals",
     "/proposals proposal/2",
     "/new",
@@ -169,7 +173,7 @@ impl Bridge for Engine {
                 Ok(String::new())
             }
             ("/again", Some(t)) => {
-                self.decided(line.into(), &["Try again", "Start it again"]);
+                self.decided(line.into(), &AGAIN);
                 l.try_again(t, false).map_err(fail)?;
                 Ok(String::new())
             }
@@ -243,7 +247,7 @@ impl Bridge for Engine {
     }
 
     fn again(&mut self, work: TaskId, plans: bool) -> Reply {
-        self.decided(format!("/again {work}"), &["Try again", "Start it again"]);
+        self.decided(format!("/again {work}"), &AGAIN);
         self.ledger()?.try_again(work, plans).map_err(fail)?;
         Ok(String::new())
     }
@@ -261,6 +265,10 @@ impl Bridge for Engine {
             None => "Not now".into(),
         };
         self.decided(format!("{offer} {option:?}"), &[&word]);
+        if let Some(n) = option.filter(|n| card.options[*n].tells.is_some()) {
+            let _ = l.pass_on(offer, n, "told").map_err(fail)?;
+            return Ok(String::new());
+        }
         l.choose_act(offer, option).map_err(fail)?;
         if option.is_some() {
             l.act_came(offer, &Ok("it is done".into())).map_err(fail)?;
@@ -363,7 +371,10 @@ impl Bridge for Engine {
         self.0.borrow().mode
     }
 
-    fn set_mode(&mut self, mode: Mode, _how: &str) -> Reply {
+    fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
+        if mode == Mode::Yolo && how == "Shift+Tab" {
+            self.decided("yolo".into(), &["Switch to yolo"]);
+        }
         self.0.borrow_mut().mode = Some(mode);
         Ok(format!("{mode}: that is how it goes on from now"))
     }
@@ -656,7 +667,7 @@ impl Crew {
                     "/models",
                 ];
                 let look = dice.one_in(4);
-                let options: Vec<ActOption> = (0..=dice.below(4))
+                let mut options: Vec<ActOption> = (0..=dice.below(4))
                     .map(|_| ActOption {
                         name: "dream.now".into(),
                         line: (*dice.pick(&lines[if look { 2..5 } else { 0..2 }])).into(),
@@ -665,8 +676,21 @@ impl Crew {
                         note: some_long(dice.text()),
                         look,
                         keeps: None,
+                        tells: None,
                     })
                     .collect();
+                // some pass something on to a crew; which ones takes no dice either
+                let active = self.l.tasks(TaskStatus::Active).unwrap_or_default();
+                let crew = active.iter().rev().find(|t| t.id != talk(&self.l));
+                if let Some(t) = crew.filter(|_| !look && options.len() == 1) {
+                    let o = &mut options[0];
+                    let added = vec![some_long(o.says.clone())];
+                    (o.name, o.line) = ("tell".into(), format!("/tell {} {}", t.id, o.says));
+                    o.says = format!("Tell the crew of “{}”", t.title);
+                    let said = Vec::new();
+                    let brief = Brief { said, added };
+                    o.tells = Some(Tells { task: t.id, brief });
+                }
                 self.l.offer_acts(e, 1, &options).ok()?;
             }
             6 => {

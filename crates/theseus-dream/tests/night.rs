@@ -180,6 +180,18 @@ impl Seeder<'_> {
     }
 }
 
+fn another_voyage(ledger: &Ledger) -> TaskId {
+    ledger
+        .create_task(&NewTask {
+            title: "Sail another voyage".into(),
+            serves: GOAL.into(),
+            status: TaskStatus::Active,
+            parent: None,
+            created_by: None,
+        })
+        .unwrap()
+}
+
 struct Seeded {
     waking: Vec<ExecutionId>,
     dream: Vec<ExecutionId>,
@@ -283,7 +295,7 @@ fn mock_mind(turns: usize) -> (Arc<MockApi>, Mind) {
 
 fn config(daily_budget: u64) -> DreamConfig {
     DreamConfig {
-        daily_budget,
+        daily_budget: Some(daily_budget),
         risk_after: 2,
         ..DreamConfig::default()
     }
@@ -368,7 +380,7 @@ async fn a_night_digests_only_waking_experience_and_ends_with_a_morning_report()
             Phase::Anticipate
         ]
     );
-    assert!(record.spent <= record.cap);
+    assert!(record.cap.is_some_and(|cap| record.spent <= cap));
     assert_eq!(
         record.spent,
         record.phases.iter().map(|p| p.cost).sum::<u64>()
@@ -553,7 +565,7 @@ async fn a_tiny_budget_still_ends_in_a_report_that_lists_what_was_cut() {
         .with_mind(mind);
 
     let record = woke(dream_now(&mut keeper, now).await);
-    assert_eq!(record.cap, 1);
+    assert_eq!(record.cap, Some(1));
     assert_eq!(record.spent, 1);
     assert_eq!(record.outcome, Outcome::Cut);
     assert!(
@@ -654,7 +666,8 @@ async fn dreams_spend_from_the_ledger_within_their_share_of_the_day_and_stop_whe
 
     let first = woke(dream_now(&mut keeper, now).await);
     assert_eq!(
-        first.cap, 2_000,
+        first.cap,
+        Some(2_000),
         "dreamt within the share of [budget], not dreaming.daily_budget"
     );
     // Every request it made is a spend row of origin `dream`, a call of one of its phases.
@@ -679,7 +692,7 @@ async fn dreams_spend_from_the_ledger_within_their_share_of_the_day_and_stop_whe
         assert_eq!((row.origin, row.run), (Origin::Dream, Some(first.run)));
     }
     let allowance = Allowance::today(&ledger, &config(2_000_000)).unwrap();
-    assert_eq!(allowance.left(), 2_000 - 340 * asked);
+    assert_eq!(allowance.left(), Some(2_000 - 340 * asked));
 
     // Applied, and fresh experience: the second sleep of the day gets what the first left.
     assert_eq!(keeper.step(now).await.unwrap(), Stepped::Awake);
@@ -687,7 +700,7 @@ async fn dreams_spend_from_the_ledger_within_their_share_of_the_day_and_stop_whe
     Seeder::new(&ledger, task, Origin::Waking).success("return 2;\n");
     assert_eq!(keeper.step(Utc::now()).await.unwrap(), Stepped::Awake);
     let second = woke(dream_now(&mut keeper, Utc::now()).await);
-    assert_eq!(second.cap, 2_000 - 340 * asked);
+    assert_eq!(second.cap, Some(2_000 - 340 * asked));
 
     // The crew overran the day's budget: the next sleep spends nothing and says why.
     assert_eq!(keeper.step(Utc::now()).await.unwrap(), Stepped::Awake);
@@ -716,7 +729,7 @@ async fn dreams_spend_from_the_ledger_within_their_share_of_the_day_and_stop_whe
     assert_eq!(keeper.step(Utc::now()).await.unwrap(), Stepped::Awake);
     let before = mock.requests().len();
     let third = woke(dream_now(&mut keeper, Utc::now()).await);
-    assert_eq!((third.cap, third.spent), (0, 0));
+    assert_eq!((third.cap, third.spent), (Some(0), 0));
     assert_eq!(
         mock.requests().len(),
         before,
@@ -838,6 +851,194 @@ async fn a_dream_yields_to_the_user_and_resumes_at_the_same_phase() {
         gave_way.text.contains("the captain during rehearse"),
         "{}",
         gave_way.text
+    );
+}
+
+/// Where the user set no limit: each phase runs once, whatever that takes, and the sleep ends.
+#[tokio::test(flavor = "current_thread")]
+async fn with_no_limit_set_a_sleep_does_all_its_work_and_ends_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world(dir.path());
+    let path = dir.path().join("ledger.db");
+    let ledger = Ledger::open(&path).unwrap();
+    let seeded = seed(&ledger);
+    // More evidence of one failure than the tenth of 2,000,000 tokens that was the default once.
+    let mut awake = Seeder::new(&ledger, another_voyage(&ledger), Origin::Waking);
+    awake.reported_failure(&"the linker ran out of memory; ".repeat(10_000));
+    let mock = MockApi::new((0..12).map(|i| {
+        MockTurn::new().text(format!("Reading {i}.")).usage(Usage {
+            input: 900_000,
+            output: 100,
+            ..Usage::default()
+        })
+    }));
+    let mind = Mind {
+        client: Client::new().with(mock.clone()),
+        model: MockApi::model(),
+        alias: "mock".into(),
+    };
+    let unlimited = DreamConfig {
+        risk_after: 2,
+        ..DreamConfig::default()
+    };
+    let now = Utc::now();
+    let mut keeper = DreamKeeper::open(&path, &world, unlimited.clone(), now)
+        .unwrap()
+        .with_mind(mind);
+
+    let first = woke(dream_now(&mut keeper, now).await);
+    assert_eq!((first.cap, first.outcome), (None, Outcome::Complete));
+    assert!(first.cut.is_empty(), "{:#?}", first.cut);
+    assert_eq!(first.phases.len(), 4, "each phase once");
+    assert_eq!(first.digested.len(), seeded.waking.len() + 1);
+    // Three kinds of failure, three readings: that is what ends it.
+    assert_eq!(mock.requests().len(), 3);
+    assert!(first.spent >= 3 * 900_100, "{}", first.spent);
+    let asked = format!("{:?}", mock.requests());
+    assert!(asked.len() > 300_000, "it read all of the evidence");
+    let said = |text: &str| {
+        (ledger.logbook(None).unwrap().into_iter()).any(|e| e.dream && e.text.contains(text))
+    };
+    assert!(said(&format!(
+        "spent {} tokens; no limit is set.",
+        first.spent
+    )));
+    assert!(!said("budget"));
+    let brief = format!("{:?}", ledger.session(first.run).unwrap()[0].body);
+    assert!(
+        brief.contains("digest waking experience that ended by then, and end"),
+        "{brief}"
+    );
+    let allowance = Allowance::today(&ledger, &unlimited).unwrap();
+    assert!(allowance.unlimited() && !allowance.exhausted());
+    assert_eq!(allowance.left(), None);
+    assert_eq!(keeper.store().record(first.run).unwrap(), Some(first));
+
+    // The day's second sleep is not cut either.
+    assert_eq!(keeper.step(now).await.unwrap(), Stepped::Awake);
+    awake.threw("cannot read properties of null");
+    assert_eq!(keeper.step(Utc::now()).await.unwrap(), Stepped::Awake);
+    let second = woke(dream_now(&mut keeper, Utc::now()).await);
+    assert_eq!((second.cap, second.outcome), (None, Outcome::Complete));
+    assert_eq!(mock.requests().len(), 4);
+}
+
+/// Evidence longer than the model can take is read from both ends, not put off night after night.
+#[tokio::test(flavor = "current_thread")]
+async fn evidence_past_the_models_window_is_read_as_far_as_it_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world(dir.path());
+    let path = dir.path().join("ledger.db");
+    let ledger = Ledger::open(&path).unwrap();
+    let seeded = seed(&ledger);
+    let mut awake = Seeder::new(&ledger, another_voyage(&ledger), Origin::Waking);
+    for i in 0..400 {
+        awake.threw(&format!(
+            "{i}: das Mädchen hat einen ungültigen Wert übergeben ⚓"
+        ));
+    }
+    let (mock, mut mind) = mock_mind(8);
+    mind.model.context_window = 8_000;
+    let now = Utc::now();
+    let mut keeper = DreamKeeper::open(&path, &world, DreamConfig::default(), now)
+        .unwrap()
+        .with_mind(mind);
+    let record = woke(dream_now(&mut keeper, now).await);
+    assert_eq!(record.outcome, Outcome::Complete, "{:#?}", record.cut);
+    assert_eq!(record.digested.len(), seeded.waking.len() + 400);
+    let long: Vec<String> = (mock.requests().iter())
+        .map(|r| json!(r.messages[0]).to_string())
+        .filter(|t| t.contains("are left out"))
+        .collect();
+    let [long] = &long[..] else {
+        panic!("one prompt is too long, not {}", long.len());
+    };
+    assert!(long.len() <= 2 * 8_000, "{}", long.len());
+    assert!(long.contains(" 0: das Mädchen") && long.contains(" 399: das Mädchen"));
+    assert!(!long.contains(" 200: das Mädchen"));
+}
+
+/// A limit on the day's money alone holds dreams to their share of the money, and to no number of
+/// tokens that nobody set.
+#[tokio::test(flavor = "current_thread")]
+async fn a_limit_in_money_alone_stops_dreams_at_their_share_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = world(dir.path());
+    let path = dir.path().join("ledger.db");
+    let ledger = Ledger::open(&path).unwrap();
+    seed(&ledger);
+    let daily = Budgets {
+        daily: Cap {
+            tokens: None,
+            cost: Some(1.0),
+        },
+        ..Budgets::default()
+    };
+    ledger.set_budgets(&daily, "test").unwrap();
+    let (mock, mut mind) = mock_mind(8);
+    // 340 tokens a reading: 6 cents, of the 10 dreams may spend.
+    mind.model.pricing.input = 200.0;
+    let config = DreamConfig::default();
+    let now = Utc::now();
+    let mut keeper = DreamKeeper::open(&path, &world, config.clone(), now)
+        .unwrap()
+        .with_mind(mind);
+    let before = Allowance::today(&ledger, &config).unwrap();
+    assert_eq!((before.tokens, before.cost), (None, Some(0.1)));
+    assert!(!before.unlimited());
+
+    let record = woke(dream_now(&mut keeper, now).await);
+    assert_eq!(mock.requests().len(), 2, "the second went past the share");
+    assert!(Allowance::today(&ledger, &config).unwrap().exhausted());
+    assert_eq!(record.outcome, Outcome::Cut);
+    assert_eq!(record.cap, Some(record.spent), "nothing after that");
+    assert!(record.cut.iter().all(|c| c.reason == CutReason::Budget));
+}
+
+/// A dream that gave way goes on under the limit there is when it goes on: with none if there is
+/// none any more, and within one that was set in between.
+#[tokio::test(flavor = "current_thread")]
+async fn a_dream_that_gave_way_goes_on_under_the_limit_there_is_now() {
+    let night = |then: DreamConfig, now_set: DreamConfig| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let world = world(dir.path());
+        let path = dir.path().join("ledger.db");
+        seed(&Ledger::open(&path).unwrap());
+        let now = Utc::now();
+        let mut runs = 0;
+        for config in [then, now_set] {
+            let (_, mind) = mock_mind(8);
+            let keeper = DreamKeeper::open(&path, &world, config, now)
+                .unwrap()
+                .with_mind(mind);
+            let handle = keeper.handle();
+            if runs == 1 {
+                handle.act(now, Action::UserLeave).ok();
+            }
+            let intruder = Box::new(Intruder {
+                handle,
+                at: now,
+                runs: Cell::new(runs),
+            });
+            let mut keeper = keeper.with_step(intruder).unwrap();
+            match dream_now(&mut keeper, now).await {
+                Stepped::Woke(record) => return *record,
+                _ => runs = 1,
+            }
+        }
+        panic!("the dream never woke")
+    };
+    // What stood in every ledger before: 200,000 tokens that nobody had set.
+    let freed = night(config(2_000_000), DreamConfig::default()).await;
+    assert_eq!((freed.cap, freed.outcome), (None, Outcome::Complete));
+    assert_eq!(freed.phases.len(), 4);
+
+    let limited = night(DreamConfig::default(), config(10)).await;
+    assert_eq!(limited.cap, Some(limited.spent));
+    assert_eq!(limited.outcome, Outcome::Cut);
+    assert_eq!(
+        (limited.cut.iter()).map(|c| c.phase).collect::<Vec<_>>(),
+        [Phase::Rehearse, Phase::Anticipate]
     );
 }
 

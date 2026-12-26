@@ -35,6 +35,13 @@ pub(super) fn choose(helm: &mut Helm, offer: OfferId, option: Option<usize>) -> 
     if let Some(why) = helm.moot(line) {
         return Err(why);
     }
+    if picked.tells.is_some() {
+        // The pick, the word and what came of it are one commit (`spec/PassedOn.tla`), and the
+        // card shows what came of it.
+        helm.heard();
+        let _ = ledger.pass_on(offer, n, super::TOLD).map_err(text)?;
+        return Ok(String::new());
+    }
     // Nothing is written before there is a World: a goal is then the first one, and talked over.
     let ready = helm.elsewhere().is_none()
         && !helm.is_blank()

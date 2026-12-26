@@ -53,6 +53,7 @@ fn attempt(chain: &[&str], retry_of: Option<RunId>) -> Attempt {
     Attempt {
         chain: chain.iter().map(|m| (*m).to_owned()).collect(),
         retry_of,
+        goes_on: None,
     }
 }
 

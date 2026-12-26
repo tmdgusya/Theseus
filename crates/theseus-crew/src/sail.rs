@@ -22,7 +22,7 @@ use theseus_host::{
 };
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Exit, LoopEvent, Meter, MeterError, RunCall,
-    RunOutput, Spent, StopReason, ToolError, Transcript,
+    RunOutput, Spent, StopReason, ToolError, Transcript, TurnLimit,
 };
 use theseus_night::Rigging;
 
@@ -47,7 +47,7 @@ from the top and calls already made are answered from the journal, so write each
 would be content to see replayed.
 
 - Your briefing names your Task and the thread from it up to the Vision; `thread.task()` reads them \
-  again. The Canon holds the World's knowledge; nobody writes it directly.
+  again, and `thread.talk()` the talk it came from. The Canon holds the World's knowledge; nobody writes it directly.
 - You may call only the host functions declared below. Any other call is refused, and the refusal \
   is journaled.
 - Errors come back as data. Look at them; never hide one.
@@ -515,6 +515,10 @@ pub(crate) fn attempt(
     let at = Attempt {
         chain: chain.to_vec(),
         retry_of: retry_of.map(|r| r.id),
+        goes_on: match (retry_of, answers) {
+            (None, None) => taken_up(ledger, task)?,
+            _ => None,
+        },
     };
     let run = match answers {
         Some(message) => ledger.create_reply(message, &new, &at),
@@ -529,6 +533,33 @@ pub(crate) fn attempt(
         retry_of: retry_of.map(|r| r.id),
     });
     Ok(run)
+}
+
+/// The run whose work the first run of `task` goes on with: a limit ended it, and the folder it
+/// worked in is still there.
+fn taken_up(ledger: &Ledger, task: TaskId) -> Result<Option<RunId>, Failure> {
+    let Some(run) = ledger.goes_on(task).map_err(fail)? else {
+        return Ok(None);
+    };
+    let dir = ledger.run_dir(run).map_err(fail)?;
+    Ok(elsewhere(dir).is_ok().then_some(run))
+}
+
+/// The limit on the turns of a run of `role`, if somebody set one: the command line's, else the
+/// lower of what the role's page and the configuration say.
+fn turn_limit(setup: &Setup, ledger: &Ledger, role: &Role) -> Result<Option<TurnLimit>, Failure> {
+    let limit = |turns, set_by: String| TurnLimit { turns, set_by };
+    if let Some(turns) = setup.max_turns {
+        return Ok(Some(limit(turns, "`--max-turns`".into())));
+    }
+    let page = role.source.last().map_or("", String::as_str);
+    let role = role
+        .turns
+        .map(|n| limit(n, format!("{page} in the World (`turns`)")));
+    let configured = ledger.budgets().map_err(fail)?.turns;
+    let configured =
+        configured.map(|n| limit(n, "the configuration (`run.turns` under [budget])".into()));
+    Ok(role.into_iter().chain(configured).min_by_key(|l| l.turns))
 }
 
 /// The rigging in force for a run of `role`: what the night applied, read when the run sets
@@ -785,7 +816,12 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
             rig.prelude
         ));
     }
-    let begun = !ledger.session(run_id).map_err(fail)?.is_empty();
+    // What a limit ended and this work goes on with is not of this Task's own runs.
+    let line = retry_line(&ledger, &run)?;
+    let mut trunk = ledger.session(run_id).map_err(fail)?;
+    let own_from = trunk.iter().position(|e| line.contains(&e.run));
+    let begun = own_from.is_some();
+    trunk.truncate(own_from.unwrap_or(trunk.len()));
     let sees = resolved.model.accepts_images();
     let mut told = Vec::new();
     let (articles, before, prompt, own, mut pictures) = match &message {
@@ -818,10 +854,14 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
                 let held = held_to(&ledger, world)?;
                 ledger.hold_to(run_id, &held).map_err(fail)?;
             }
-            if let Some((shown, _)) = along.first() {
+            let own: Vec<_> = along
+                .iter()
+                .filter(|(p, _)| !pictures::is_in(&trunk, p))
+                .map(|(p, _)| p.clone())
+                .collect();
+            if let Some(shown) = own.first() {
                 briefing.insert_str(0, &with_pictures(&ledger, task.id, shown)?);
             }
-            let own = along.iter().map(|(p, _)| p.clone()).collect();
             (ARTICLES.to_owned(), Vec::new(), briefing, own, along)
         }
     };
@@ -837,7 +877,8 @@ async fn drive(setup: &Setup, run_id: RunId) -> Result<Exit, Failure> {
     let opening = pictures::message(&own, &prompt);
     let prompt = sight.message(opening.clone())?;
     let mut config = Config {
-        max_turns: setup.max_turns.unwrap_or(role.turns),
+        turn_limit: turn_limit(setup, &ledger, &role)?,
+        goes_on_from: trunk.len(),
         history,
         ..Config::new(system(&articles, &role, &rig), declarations)
     };
@@ -1020,8 +1061,8 @@ pub(crate) struct LedgerTranscript<'a> {
     pub run: RunId,
     pub task: TaskId,
     pub sight: Sight<'a>,
-    /// The first message of an empty transcript, its pictures by their hash, and the words of the
-    /// sovereign it tells.
+    /// The first message of a run with nothing of its own yet, its pictures by their hash, and the
+    /// words of the sovereign it tells.
     pub opening: Option<(Value, Vec<WordId>)>,
 }
 

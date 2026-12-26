@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use theseus_host::{Completion, Engine, Grant, Launch, RunOutcome};
-use theseus_ledger::{ExecutionId, Ledger, Origin, PlankSet, content_hash};
+use theseus_ledger::{ExecutionId, Ledger, Origin, PlankSet, content_hash, files};
 
 use crate::model::{Change, Improvement, ImprovementId};
 use crate::store::Store;
@@ -171,7 +171,7 @@ impl ExamSet {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let bytes = fs::read(&path)?;
+            let bytes = files::read(&path)?;
             let file: ItemFile = serde_json::from_slice(&bytes)
                 .map_err(|e| Error::Invalid(format!("exam item {id}: {e}")))?;
             if file.canary.trim().len() < MIN_CANARY {

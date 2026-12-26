@@ -41,8 +41,8 @@ use theseus_dream::Order as DreamOrder;
 use theseus_genesis::{Event, Genesis, Stage, Store, place};
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{
-    EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, RulePick,
-    Seen, TalkKind, TaskId, Verdict, answered_elsewhere,
+    ActOption, EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref,
+    RulePick, Seen, TalkKind, TaskId, Verdict, answered_elsewhere,
 };
 use theseus_host::shield::{Shield, State};
 use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
@@ -180,6 +180,9 @@ const COMMANDS: &[(&str, &str)] = &[
 /// No word from the sovereign on the bridge for this long: they have stepped away, and the
 /// keeper hears so. Its own `dreaming.idle` counts from there.
 const AWAY: Duration = Duration::from_secs(5 * 60);
+
+/// What is said when words went to a crew at work.
+const TOLD: &str = "Told. It hears this after the step it is on.";
 
 /// How the bridge stands to the ship's keeper.
 pub enum Keeping {
@@ -1083,7 +1086,7 @@ impl Context {
     /// `/tell`, typed or picked on a card.
     fn tell_by_line(&self, task: TaskId, words: &str, pasted: &[String]) -> Reply {
         self.tell_crew(task, words, pasted)?;
-        Ok("Told. It hears this after the step it is on.".into())
+        Ok(TOLD.into())
     }
 
     /// Words.tla `Say`: the crew of `task` hears it after the step it is on.
@@ -1775,6 +1778,10 @@ impl Bridge for Helm {
         Ok(said)
     }
 
+    fn yolo(&self) -> Option<ActOption> {
+        theseus_host::bridge::card("autonomy.yolo")
+    }
+
     fn refused(&self) -> BTreeMap<TaskId, String> {
         let mut why = lock(&self.ctx.refused).clone();
         for task in lock(&self.ctx.queued).iter() {
@@ -1856,6 +1863,7 @@ mod tests {
     mod crews;
     mod fonts;
     mod ground;
+    mod limits;
     mod parts;
     mod pictures;
     mod port;
@@ -3163,6 +3171,8 @@ mod tests {
         ] {
             assert!(note.contains(part), "{note}");
         }
+        // Shift+Tab asks in the same words
+        assert_eq!(helm.yolo().as_ref(), Some(&yolo.options[0]));
         assert_eq!(helm.mode(), Some(Mode::Pilot), "only offered");
         assert_eq!(l.mode_changes().unwrap(), []);
 

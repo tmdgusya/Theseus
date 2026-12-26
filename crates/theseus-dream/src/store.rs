@@ -164,7 +164,8 @@ pub struct DreamRecord {
     pub fell_asleep_at: String,
     pub woke_at: String,
     pub spent: u64,
-    pub cap: u64,
+    /// What it might spend; `None`: nobody had limited it.
+    pub cap: Option<u64>,
     /// The waking executions this dream digested.
     pub digested: Vec<ExecutionId>,
     pub outcome: Outcome,
@@ -180,7 +181,7 @@ pub(crate) struct Current {
     pub task: TaskId,
     pub window_to: String,
     pub fell_asleep_at: String,
-    pub cap: u64,
+    pub cap: Option<u64>,
     /// The scheduler's `phase` and `spent`, saved with each `DreamStep`.
     pub phase: Phase,
     pub spent: u64,

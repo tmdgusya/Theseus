@@ -3,8 +3,8 @@
 (* What was agreed reaches the work (Conversation.tla, Dispatch.tla).      *)
 (*                                                                         *)
 (* Work is offered with a brief: conditions the sovereign said, in their   *)
-(* own words, and what Theseus added. Its card shows both, apart. A crew   *)
-(* hears nothing else of the talk, so this module specifies:               *)
+(* own words, and what Theseus added. Its card shows both, apart. That is  *)
+(* all a crew is told of the talk, so this module specifies:               *)
 (*  - every run of started work is told the brief its card showed,         *)
 (*    unchanged: also after a crash, on another model, and when the work   *)
 (*    is tried again (Articles 1 and 3)                                    *)
@@ -16,7 +16,9 @@
 (*    crew adds for a part is told as the crew's (Articles 2 and 5)        *)
 (*  - what is said after the offer changes nothing about it: other terms   *)
 (*    are another offer. What is said to the crew itself, while it works,  *)
-(*    is in Words.tla                                                      *)
+(*    is in Words.tla, and what is passed on to it from the talk in        *)
+(*    PassedOn.tla. It may also read the talk, as background that changes  *)
+(*    nothing here (TalkBehind.tla)                                        *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -116,7 +118,7 @@ End(t) ==
     /\ state' = [state EXCEPT ![t] = "ended"]
     /\ UNCHANGED <<spoken, brief, tries, part, runs, shown, crashes>>
 
-\* A crew splits off a part, and may add to its brief. A crew quotes nobody: it did not hear the
+\* A crew splits off a part, and may add to its brief. A crew quotes nobody: it was not in the
 \* talk. Who sends the part's crew is Dispatch.tla's
 Split(t, u, notes) ==
     /\ t \in aboard /\ Unused(u)

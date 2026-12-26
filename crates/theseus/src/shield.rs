@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use theseus_host::ledger::Ledger;
+use theseus_host::ledger::{Ledger, files};
 use theseus_host::shield::{Shield, State, Why};
 use theseus_tui::Reply;
 use toml_edit::{DocumentMut, Item, Table, Value};
@@ -42,7 +42,7 @@ pub fn turn(on: bool, db: &Path, how: &str) -> Reply {
 }
 
 fn turn_in(file: &Path, on: bool, db: &Path, how: &str) -> Reply {
-    let text = match std::fs::read_to_string(file) {
+    let text = match files::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{}: {e}", file.display())),

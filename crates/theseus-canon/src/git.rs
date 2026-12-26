@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use theseus_ledger::files;
 use theseus_shield::Shield;
 
 use crate::Error;
@@ -201,7 +202,7 @@ pub fn git_dir(dir: &Path) -> Option<PathBuf> {
         return Some(git);
     }
     // a worktree's `.git` is a file that says where
-    let to = std::fs::read_to_string(&git).ok()?;
+    let to = files::read_to_string(&git).ok()?;
     let to = to.strip_prefix("gitdir:")?.trim().to_owned();
     Some(git.parent()?.join(to))
 }

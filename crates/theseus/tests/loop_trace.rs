@@ -30,11 +30,8 @@ use theseus_ai::{AiError, CancellationToken, Client, Message, MockApi, MockEnd, 
 use theseus_host::ledger::{EntryKind, Ledger, RunId, RunStatus};
 use theseus_loop::{
     Agent, Config, Entry, Executed, Executor, Meter, MeterError, RunCall, RunOutput, Spent,
-    StopReason, ToolError, Transcript,
+    StopReason, ToolError, Transcript, TurnLimit,
 };
-
-/// Every scenario's turn budget: `MaxTurns` in `spec/AgentLoopTrace.cfg`.
-const MAX_TURNS: u32 = 3;
 
 /// Events after which an in-process run is taken to loop forever; every scenario has fewer than 40.
 const RUNAWAY: usize = 200;
@@ -56,6 +53,10 @@ struct Trace {
     /// Loop events in order, with `{"event":"Crash"}` where a process died and `Steer` or `Abort`
     /// where the user steered or aborted.
     events: Vec<Value>,
+    /// The most turns the run was allowed; one of `Limits` in `spec/AgentLoopTrace.cfg`.
+    limit: Option<u32>,
+    /// How many of its messages a run before it wrote.
+    trunk: usize,
     /// The run's messages at the end, as the transcript stores them.
     messages: Vec<Value>,
     /// Its end entry's reason, `none` without one.
@@ -149,6 +150,8 @@ fn theseus(dir: &Path, args: &[&str], crash: Option<&str>) -> bool {
 struct Canned {
     name: &'static str,
     turns: Value,
+    /// `--max-turns`.
+    limit: Option<u32>,
 }
 
 fn canned() -> Vec<Canned> {
@@ -159,6 +162,7 @@ fn canned() -> Vec<Canned> {
                 { "run": ["return (await fs.read('notes.txt')).trim().split('\\n').length;"] },
                 { "run": ["const a = await petition.ask({ question: 'Sort them?' });\nreport({ status: 'done', summary: a });"] }
             ]),
+            limit: None,
         },
         Canned {
             name: "a petition after a finished call of the same message",
@@ -166,6 +170,7 @@ fn canned() -> Vec<Canned> {
                 { "run": ["return 1;", "return await petition.ask({ question: 'Go on?' });"] },
                 { "run": ["report({ status: 'done', summary: 'asked' });"] }
             ]),
+            limit: None,
         },
         Canned {
             name: "three calls: thrown, fine, malformed",
@@ -174,12 +179,14 @@ fn canned() -> Vec<Canned> {
                   "calls": [{ "name": "run", "arguments": {} }] },
                 { "run": ["report({ status: 'partial', summary: 'one of three' });"] }
             ]),
+            limit: None,
         },
         Canned {
             name: "a report before the last call",
             turns: json!([
                 { "run": ["report({ status: 'done', summary: 'early' });", "return 2;"] }
             ]),
+            limit: None,
         },
         Canned {
             name: "a final answer without a call",
@@ -187,19 +194,22 @@ fn canned() -> Vec<Canned> {
                 { "run": ["return 1;"] },
                 { "text": "Nothing left to do." }
             ]),
+            limit: None,
         },
         Canned {
-            name: "the turn budget runs out",
+            name: "a limit on turns is reached",
             turns: json!([
                 { "run": ["return 1;"] },
                 { "run": ["return 2;"] },
                 { "run": ["return 3;"] },
                 { "run": ["return 4;"] }
             ]),
+            limit: Some(3),
         },
         Canned {
             name: "the model fails on the second turn",
             turns: json!([{ "run": ["return 1;"] }]),
+            limit: None,
         },
     ]
 }
@@ -219,7 +229,7 @@ fn sail(c: &Canned, crash: Option<&Crash>) -> Trace {
     let d = dir.path();
     std::fs::write(d.join("turns.json"), c.turns.to_string()).unwrap();
     let model = format!("mock:{}", d.join("turns.json").display());
-    let budget = MAX_TURNS.to_string();
+    let limit = c.limit.map(|n| n.to_string());
     let name = match crash {
         None => c.name.to_owned(),
         Some(k) => format!("{}; crash after {} of process {}", c.name, k.at, k.process),
@@ -227,7 +237,7 @@ fn sail(c: &Canned, crash: Option<&Crash>) -> Trace {
     let mut events = Vec::new();
     let mut read = 0;
     for process in 0..12 {
-        let args: Vec<&str> = if process == 0 {
+        let mut args: Vec<&str> = if process == 0 {
             vec![
                 "run",
                 "Trace the loop",
@@ -235,12 +245,13 @@ fn sail(c: &Canned, crash: Option<&Crash>) -> Trace {
                 "goals/voyage.md",
                 "--model",
                 &model,
-                "--max-turns",
-                &budget,
             ]
         } else {
-            vec!["resume", "--max-turns", &budget]
+            vec!["resume"]
         };
+        if let Some(limit) = &limit {
+            args.extend(["--max-turns", limit]);
+        }
         let at = crash
             .filter(|k| k.process == process)
             .map(|k| k.at.as_str());
@@ -268,11 +279,13 @@ fn sail(c: &Canned, crash: Option<&Crash>) -> Trace {
             for e in ledger.session(RunId(1)).unwrap() {
                 match e.kind {
                     EntryKind::Message => messages.push(e.body),
-                    EntryKind::End => end = e.body["reason"].as_str().unwrap().to_owned(),
+                    EntryKind::End => end = reason(&e.body),
                 }
             }
             return Trace {
                 name,
+                limit: c.limit,
+                trunk: 0,
                 events,
                 messages,
                 end,
@@ -283,6 +296,16 @@ fn sail(c: &Canned, crash: Option<&Crash>) -> Trace {
         }
     }
     panic!("{name}: the run did not end after 12 processes");
+}
+
+/// Why a loop ended, in AgentLoop's words, which tell the two limits apart.
+fn reason(stop: &Value) -> String {
+    match stop["reason"].as_str().unwrap() {
+        "budget" if stop.get("spend").is_some() => "spend",
+        "budget" => "turns",
+        other => other,
+    }
+    .to_owned()
 }
 
 /// A crash after every loop event of every process of a clean run.
@@ -314,8 +337,12 @@ enum Act {
     Abort,
 }
 
+#[derive(Default)]
 struct InProcess {
     name: &'static str,
+    /// It goes on from a loop that a limit ended.
+    goes_on: bool,
+    limit: Option<u32>,
     turns: Vec<MockTurn>,
     /// After the n-th loop event of this name, the user does this.
     acts: Vec<(&'static str, u32, Act)>,
@@ -396,34 +423,36 @@ fn in_process_scenarios() -> Vec<InProcess> {
             name: "steer while a call runs",
             turns: vec![calls(1, &["1", "throw"]), text("noted")],
             acts: vec![("ToolExecutionStart", 1, Steer)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "steer while the model answers",
             turns: vec![text("hello"), text("noted")],
             acts: vec![("MessageStart", 1, Steer)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "a report waits for what was said",
             turns: vec![calls(1, &["conclude", "never"]), calls(3, &["conclude"])],
             acts: vec![("MessageStart", 1, Steer), ("ToolExecutionStart", 1, Steer)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "steering left over at a report on the last turn",
             turns: vec![calls(1, &["1"]), calls(2, &["2"]), calls(3, &["conclude"])],
             acts: vec![("ToolExecutionStart", 3, Steer)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "steering left over at a report that spent the last money",
             turns: vec![calls(1, &["conclude"])],
             acts: vec![("ToolExecutionStart", 1, Steer)],
             spend: Some(1),
+            ..InProcess::default()
         },
         InProcess {
-            name: "steering heard, and left over at the budget",
+            name: "steering left over at a limit on turns",
+            limit: Some(3),
             turns: vec![
                 calls(1, &["1"]),
                 calls(2, &["2"]),
@@ -431,7 +460,7 @@ fn in_process_scenarios() -> Vec<InProcess> {
                 calls(4, &["4"]),
             ],
             acts: vec![("TurnEnd", 3, Steer)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "steering left over at a provider failure",
@@ -442,38 +471,38 @@ fn in_process_scenarios() -> Vec<InProcess> {
                 })),
             ],
             acts: vec![("TurnEnd", 1, Steer)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "abort while a call runs",
             turns: vec![calls(1, &["1", "2"])],
             acts: vec![("ToolExecutionStart", 1, Abort)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "abort while the model streams",
             turns: vec![text("thinking").end(MockEnd::Hang)],
             acts: vec![("MessageUpdate", 1, Abort)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "abort between turns",
             turns: vec![calls(1, &["1"]), calls(2, &["2"])],
             acts: vec![("TurnEnd", 1, Abort)],
-            spend: None,
+            ..InProcess::default()
         },
         // The provider sends these answers in full after the abort; the loop takes neither.
         InProcess {
             name: "abort after an answer with a call has streamed",
             turns: vec![calls(1, &["1"])],
             acts: vec![("MessageUpdate", 1, Abort)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "abort after a final answer has streamed",
             turns: vec![text("done")],
             acts: vec![("MessageUpdate", 1, Abort)],
-            spend: None,
+            ..InProcess::default()
         },
         InProcess {
             name: "a spend budget runs out between turns",
@@ -482,16 +511,58 @@ fn in_process_scenarios() -> Vec<InProcess> {
                 calls(2, &["2"]),
                 text("never asked"),
             ],
-            acts: vec![],
             spend: Some(2),
+            ..InProcess::default()
         },
         InProcess {
             name: "steering left over at a spend budget",
             turns: vec![calls(1, &["1"]), text("never asked")],
             acts: vec![("ToolExecutionStart", 1, Steer)],
             spend: Some(1),
+            ..InProcess::default()
+        },
+        InProcess {
+            name: "no limit: the model finishes when it wants",
+            turns: (1..=5)
+                .map(|n| calls(n, &["1"]))
+                .chain([text("done")])
+                .collect(),
+            ..InProcess::default()
+        },
+        InProcess {
+            name: "a loop goes on from one that a limit ended, and takes its own turns",
+            turns: vec![calls(1, &["1"]), calls(2, &["2"]), text("never asked")],
+            goes_on: true,
+            limit: Some(2),
+            ..InProcess::default()
         },
     ]
+}
+
+/// What a loop that a limit ended left behind (AgentLoop.tla `Earlier`).
+fn earlier() -> Vec<Entry> {
+    let id = theseus_ai::ToolCallId("t0-1".into());
+    let call = theseus_ai::ToolCall {
+        id: id.clone(),
+        name: "run".into(),
+        arguments: json!({ "code": "0" }),
+        opaque: None,
+    };
+    let answer = theseus_ai::AssistantMessage {
+        content: vec![theseus_ai::AssistantContent::ToolCall(call.clone())],
+        stop_reason: theseus_ai::StopReason::ToolUse,
+        usage: theseus_ai::Usage::default(),
+        model: MockApi::model().reference(),
+        response_id: None,
+    };
+    [
+        Message::user("go"),
+        Message::Assistant(answer),
+        Message::tool_result(&call, "0", false),
+    ]
+    .into_iter()
+    .map(Entry::Message)
+    .collect()
 }
 
 /// Scenarios in which the loop is known to break AgentLoop.tla; TLC must reject each. Each
@@ -533,12 +604,18 @@ impl Transcript for Told {
 }
 
 fn in_process(s: InProcess) -> Trace {
+    let trunk = if s.goes_on { earlier() } else { Vec::new() };
+    let begun = trunk.len();
     let mock = MockApi::new(s.turns);
     let mut agent = Agent::new(
         Client::new().with(mock),
         MockApi::model(),
         Config {
-            max_turns: MAX_TURNS,
+            turn_limit: s.limit.map(|turns| TurnLimit {
+                turns,
+                set_by: "the trace".into(),
+            }),
+            goes_on_from: trunk.len(),
             ..Config::new("You are traced.", "")
         },
     );
@@ -584,7 +661,7 @@ fn in_process(s: InProcess) -> Trace {
         }
     });
     let mut transcript = Told {
-        entries: Vec::new(),
+        entries: trunk,
         said: said.clone(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -605,15 +682,12 @@ fn in_process(s: InProcess) -> Trace {
             Entry::Message(m) => messages.push(serde_json::to_value(m).unwrap()),
             // beside the end, and no part of the transcript (AgentLoop.tla `cut`)
             Entry::Cut(_) => {}
-            Entry::End(r) => {
-                end = serde_json::to_value(r).unwrap()["reason"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned();
-            }
+            Entry::End(r) => end = reason(&serde_json::to_value(r).unwrap()),
         }
     }
     Trace {
+        limit: s.limit,
+        trunk: begun,
         name: format!("in process: {}", s.name),
         events,
         messages,
@@ -719,11 +793,8 @@ fn tla_event(e: &Value, ids: &HashMap<String, u32>) -> String {
             if exit["exit"] == "suspended" {
                 kind = "suspended".into();
                 id = number(ids, &exit["call"]);
-            } else if exit.get("spend").is_some() {
-                // A spend budget's end, which AgentLoop tells from the turn budget's.
-                kind = "spend".into();
             } else {
-                kind = exit["reason"].as_str().unwrap().into();
+                kind = reason(exit);
             }
             n = e["left"].as_u64().unwrap_or(0);
         }
@@ -765,9 +836,17 @@ fn block(traces: &[Trace]) -> String {
         let records: Vec<String> = t.events.iter().map(|e| tla_event(e, &ids)).collect();
         events.push(format!("  <<\n    {}\n  >>", records.join(",\n    ")));
     }
+    let limits = traces.iter().map(|t| match t.limit {
+        Some(turns) => turns.to_string(),
+        None => "NoLimit".into(),
+    });
+    let limits: Vec<String> = limits.collect();
+    let trunks: Vec<String> = traces.iter().map(|t| t.trunk.to_string()).collect();
     format!(
-        "TraceNames == <<\n{}\n>>\nDurable == <<\n{}\n>>\nTraces == <<\n{}\n>>\n",
+        "TraceNames == <<\n{}\n>>\nTraceLimits == <<{}>>\nTraceTrunks == <<{}>>\nDurable == <<\n{}\n>>\nTraces == <<\n{}\n>>\n",
         names.join(",\n"),
+        limits.join(", "),
+        trunks.join(", "),
         durable.join(",\n"),
         events.join(",\n")
     )
@@ -792,13 +871,16 @@ fn full() -> Vec<Trace> {
 }
 
 /// The traces kept in `spec/AgentLoopTrace.tla`: a suspension whose resume reruns a finished
-/// call, a report before the last call, a crash between two results of one commit, steering
-/// and an abort.
+/// call, a report before the last call, a crash between two results of one commit, steering,
+/// an abort, a run past every limit the others have, and one that goes on from another.
 fn sample() -> Vec<Trace> {
     let scenarios = canned();
     let pick = |name: &str| scenarios.iter().find(|c| c.name == name).unwrap();
-    let mut scenes = in_process_scenarios().into_iter();
-    let mut take = |name: &str| in_process(scenes.find(|s| s.name == name).unwrap());
+    let mut scenes = in_process_scenarios();
+    let mut take = |name: &str| {
+        let at = scenes.iter().position(|s| s.name == name).unwrap();
+        in_process(scenes.swap_remove(at))
+    };
     vec![
         sail(
             pick("a petition after a finished call of the same message"),
@@ -814,6 +896,8 @@ fn sample() -> Vec<Trace> {
         ),
         take("steer while a call runs"),
         take("abort while a call runs"),
+        take("no limit: the model finishes when it wants"),
+        take("a loop goes on from one that a limit ended, and takes its own turns"),
     ]
 }
 

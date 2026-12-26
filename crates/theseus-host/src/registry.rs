@@ -11,7 +11,7 @@ use theseus_canon::Canon;
 use theseus_ledger::{Execution, Grade, Ledger, ProposalAuthor, Seq};
 use theseus_script::ScriptError;
 
-use crate::{bridge, effects, listing};
+use crate::{bridge, effects, listing, talk};
 
 /// What a handler may touch: the ledger, the Canon (when the engine reads a World), and which
 /// call it is.
@@ -139,6 +139,13 @@ pub static REGISTRY: &[HostFn] = &[
         name: "thread.task",
         sig: Some("(): Promise<Task>"),
         kind: Kind::Effect(Fixed(Pure), effects::thread_task),
+    },
+    HostFn {
+        name: talk::READ,
+        sig: Some(
+            "(o?: { before?: string; after?: string; limit?: number; search?: string }): Promise<TalkPage>",
+        ),
+        kind: Kind::Effect(Fixed(Pure), talk::read),
     },
     HostFn {
         name: "thread.propose",
@@ -302,7 +309,7 @@ interface Edge { from: ConceptId; rel: string; to: ConceptId }
 interface ThreadPath { start: ConceptId; hops: { rel: string; to: ConceptId; type: string | null; title: string | null }[]; end: \"vision\" | \"unreached\" | \"no_vision\"; reachesVision: boolean }
 // `role`: the crew role the Task asked for. `after`: the Tasks it waits for. `brief`: what was agreed about it; `planned`: what the crew added that split it off.
 interface Task { id: TaskId; title: string; brief: { said: string[]; added: string[]; planned: string[] }; serves: ConceptId; status: string; parent: TaskId | null; role: string | null; after: TaskId[]; run: string; why: ThreadPath | null }
-// What a Task is offered with: all that its crew hears besides the title. `said`: copied word for word from the person's messages in this talk, one condition each. `added`: what you add. A part of your own Task has the brief of the whole already: give it only `added`.
+// What a Task is offered with: all that its crew is told besides the title. `said`: copied word for word from the person's messages in this talk, one condition each. `added`: what you add. A part of your own Task has the brief of the whole already: give it only `added`.
 interface Brief { said?: string[]; added?: string[] }
 // A proposal changes nothing by itself. It is what the sovereign is asked: they read it and pick, once, so do not ask about it as well, and do not wait for it. Report that you proposed it, never that it is changed.
 type Change = { op: \"create\" | \"update\"; id: ConceptId; text: string } | { op: \"deprecate\"; id: ConceptId; supersededBy: ConceptId };
@@ -323,6 +330,9 @@ pub fn declarations(grant: &Grant, world: bool) -> String {
     let mut out = String::from(PREAMBLE);
     if matches!(grant, Grant::Only(names) if names.contains(bridge::OFFER)) {
         out.push_str(&bridge::declarations(world));
+    }
+    if lookup(talk::READ).is_some_and(|f| grant.allows(f)) {
+        out.push_str(talk::TYPES);
     }
     let mut namespace: Option<&str> = None;
     for f in REGISTRY.iter().filter(|f| !f.is_shim() && grant.allows(f)) {

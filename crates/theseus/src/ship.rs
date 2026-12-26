@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use theseus_genesis::place::{self, WORLDS};
 use theseus_genesis::{STARTER, identify};
-use theseus_host::ledger::Ledger;
+use theseus_host::ledger::{Ledger, files};
 use theseus_host::shield::Shield;
 
 use crate::budget;
@@ -141,7 +141,7 @@ pub fn home_of(var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
 /// Canon's seals and the night's improvements are git commits.
 fn lay_down(home: &Path, world: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(world)?;
-    std::fs::write(world.join("world.md"), STARTER)?;
+    files::write(world.join("world.md"), STARTER)?;
     let git = |args: &[&str]| {
         Shield::ours()
             .git_in(home)
@@ -164,7 +164,7 @@ pub fn moor(db: &Path, config: &Config) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(shown)?;
         let ignore = dir.join(".gitignore");
         if !db.exists() && !ignore.exists() && dir.file_name().is_some_and(|n| n == ".theseus") {
-            std::fs::write(ignore, "*\n").map_err(shown)?;
+            files::write(ignore, "*\n").map_err(shown)?;
         }
     }
     budget::apply(&Ledger::open(db).map_err(|e| e.to_string())?, config)

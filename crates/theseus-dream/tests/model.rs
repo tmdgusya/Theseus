@@ -1,21 +1,24 @@
 //! Model-based test of `theseus_dream::spec` against `spec/Dreaming.tla`.
 //!
-//! 1. Exhaustive: with Dreaming.cfg's constants and the spec's unit actions, the transcription's
-//!    reachable state graph is TLC's, state for state and labelled edge for edge (digests of
-//!    TLC's `-dump dot,actionlabels` output, canonicalised the same way), with every invariant and
-//!    action property checked on every state and edge.
+//! 1. Exhaustive: with the constants of Dreaming.cfg, and of DreamingUncapped.cfg where nobody set
+//!    a budget, and the spec's unit actions, the transcription's reachable state graph is TLC's,
+//!    state for state and labelled edge for edge (digests of TLC's `-dump dot,actionlabels`
+//!    output, canonicalised the same way), with every invariant and action property checked on
+//!    every state and edge.
 //! 2. Random: seeded walks through the keeper's `Clock` in real units (seconds, tokens), with the
 //!    refinement's parameters and the extensions, check every property after every step.
 //! 3. Liveness: bounded schedules, random then weakly fair (round robin over the spec's `WF`
-//!    actions), must digest full pressure and apply what a dream staged.
-//! 4. Mutants: the spec's eight seeded bugs, each caught by its property.
+//!    actions), must end every sleep, digest full pressure and apply what a dream staged, with a
+//!    budget and without one.
+//! 4. Mutants: the spec's seeded bugs, each caught by its property.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use theseus_dream::spec::{
-    Action, Constants, Mode, Phase, Vars, dream_within_budget, no_swap_while_sailing,
-    sailing_means_awake, sleep_before_autonomy, type_ok, wake_only_after_report,
+    Action, Constants, Mode, Phase, Vars, dream_within_budget, each_phase_once,
+    no_swap_while_sailing, sailing_means_awake, sleep_before_autonomy, type_ok,
+    wake_only_after_report,
 };
 use theseus_dream::{Clock, should_sleep};
 use theseus_ledger::content_hash;
@@ -25,8 +28,10 @@ const TLC: Constants = Constants {
     idle_t: 2,
     pressure: 2,
     gap: 1,
-    cap: 3,
+    cap: Some(3),
 };
+/// DreamingUncapped.cfg.
+const UNCAPPED: Constants = Constants { cap: None, ..TLC };
 const MAX_ARRIVALS: u32 = 2;
 
 /// What `tlc2.TLC -dump dot,actionlabels` reports for Dreaming.cfg: 1226 distinct states, 3402
@@ -36,6 +41,12 @@ const TLC_EDGES: usize = 3402;
 const TLC_DEPTH: usize = 33;
 const TLC_STATE_DIGEST: &str = "55c4305ac771f1d461576c7c4e89538b551e8755119e416d3644a7baba3b883e";
 const TLC_EDGE_DIGEST: &str = "6a51b3b25002064fb1c7fced00e949d2ec70d083cac5f82ff7d744ce35a9a4b4";
+/// The same of DreamingUncapped.cfg: as many states and edges, and in them a fourth phase that ran
+/// where Dreaming.cfg's budget cut it.
+const UNCAPPED_STATE_DIGEST: &str =
+    "a3d61483a1e0d3eb5ef2d72d80aab4db2f38267a1780c2416bdcd4991c357e61";
+const UNCAPPED_EDGE_DIGEST: &str =
+    "b8c0f8bfe7fd934a7d9d177f9073ba824426c1d2a558fb607715c2efd27d429d";
 
 type Next = dyn Fn(&Vars, &Constants, Action) -> Option<Vars>;
 
@@ -118,6 +129,9 @@ fn check_step(k: &Constants, before: Option<&Vars>, after: &Vars) -> Result<(), 
         if !sleep_before_autonomy(before, after, k) {
             return fail("SleepBeforeAutonomy");
         }
+        if !each_phase_once(before, after, k) {
+            return fail("EachPhaseOnce");
+        }
     }
     Ok(())
 }
@@ -142,10 +156,9 @@ struct Graph {
     depth: usize,
 }
 
-/// Breadth-first over everything reachable from `Init` under `next` with TLC's constants,
+/// Breadth-first over everything reachable from `Init` under `next` with TLC's constants `k`,
 /// checking every property on the way.
-fn explore(next: &Next) -> Result<Graph, Violation> {
-    let k = TLC;
+fn explore(next: &Next, k: Constants) -> Result<Graph, Violation> {
     let init = (Vars::init(&k), 0u32);
     check_step(&k, None, &init.0)?;
     let mut seen: HashSet<(Vars, u32)> = HashSet::from([init.clone()]);
@@ -197,12 +210,17 @@ fn digest(lines: &BTreeSet<String>) -> String {
 
 #[test]
 fn the_transcription_reaches_exactly_the_state_graph_tlc_reaches() {
-    let graph = explore(&spec_next).expect("every property holds on every reachable state");
-    assert_eq!(graph.states.len(), TLC_STATES);
-    assert_eq!(graph.edges.len(), TLC_EDGES);
-    assert_eq!(graph.depth, TLC_DEPTH);
-    assert_eq!(digest(&graph.states), TLC_STATE_DIGEST);
-    assert_eq!(digest(&graph.edges), TLC_EDGE_DIGEST);
+    for (k, states, edges) in [
+        (TLC, TLC_STATE_DIGEST, TLC_EDGE_DIGEST),
+        (UNCAPPED, UNCAPPED_STATE_DIGEST, UNCAPPED_EDGE_DIGEST),
+    ] {
+        let graph = explore(&spec_next, k).expect("every property holds on every reachable state");
+        assert_eq!(graph.states.len(), TLC_STATES, "{k:?}");
+        assert_eq!(graph.edges.len(), TLC_EDGES, "{k:?}");
+        assert_eq!(graph.depth, TLC_DEPTH, "{k:?}");
+        assert_eq!(digest(&graph.states), states, "{k:?}");
+        assert_eq!(digest(&graph.edges), edges, "{k:?}");
+    }
 }
 
 /// How a schedule fills in the refinement's parameters.
@@ -217,8 +235,10 @@ const REAL: Constants = Constants {
     idle_t: 30 * 60,
     pressure: 20,
     gap: 6 * 3600,
-    cap: 400,
+    cap: Some(400),
 };
+/// The same where nobody set a budget.
+const REAL_UNCAPPED: Constants = Constants { cap: None, ..REAL };
 
 fn concrete(p: &Profile, rng: &mut Rng, v: &Vars, a: Action, valid: bool) -> Action {
     match a {
@@ -226,7 +246,7 @@ fn concrete(p: &Profile, rng: &mut Rng, v: &Vars, a: Action, valid: bool) -> Act
             elapsed: 1 + rng.below(3 * 3600),
         },
         Action::DreamStep { .. } if !p.unit => {
-            let left = p.k.cap.saturating_sub(v.spent);
+            let left = p.k.cap.map_or(1_000, |cap| cap.saturating_sub(v.spent));
             // Outside a valid schedule, sometimes a cost the budget cannot cover: it must be refused.
             let cost = if valid {
                 1 + rng.below(left.max(1))
@@ -269,7 +289,7 @@ fn leads_to(trace: &[Vars], p: impl Fn(&Vars) -> bool, q: impl Fn(&Vars) -> bool
 
 /// One bounded schedule: `prefix` random steps (any enabled action, `UserArrive` at most
 /// `MaxArrivals` times), then the fair actions in round robin until none is enabled or `bound`
-/// steps pass. Every step is checked; then the two liveness properties on the whole behavior.
+/// steps pass. Every step is checked; then the liveness properties on the whole behavior.
 /// Returns the number of steps taken.
 fn fair_schedule(
     next: &Next,
@@ -305,6 +325,7 @@ fn fair_schedule(
         trace.push(v.clone());
     }
     let mut turn = 0;
+    let mut at_rest = false;
     for _ in 0..bound {
         let mut moved = false;
         for i in 0..FAIR.len() {
@@ -319,6 +340,7 @@ fn fair_schedule(
             }
         }
         if !moved {
+            at_rest = true;
             break;
         }
     }
@@ -328,6 +350,14 @@ fn fair_schedule(
             state: tla(trace.last().expect("a behavior has a state"), arrivals),
         })
     };
+    // The last sleep may be cut off by `bound`, but not once it had time for every fair action to
+    // come round for each of its phases.
+    let asleep = (trace.iter().rev())
+        .take_while(|v| v.mode == Mode::Dreaming)
+        .count();
+    if asleep > if at_rest { 0 } else { 6 * FAIR.len() } {
+        return fail("SleepEnds");
+    }
     if !leads_to(&trace, |v| v.pressure == k.pressure, |v| v.pressure == 0) {
         return fail("PressureIsDigested");
     }
@@ -340,12 +370,14 @@ fn fair_schedule(
 /// Every property, exhaustively where the state space is finite and over fair schedules for
 /// liveness. Returns the steps the schedules took.
 fn check(next: &Next) -> Result<usize, Violation> {
-    explore(next)?;
     let mut rng = Rng(0xD8EA_A5ED);
-    let tlc = Profile { k: TLC, unit: true };
     let mut steps = 0;
-    for _ in 0..400 {
-        steps += fair_schedule(next, &tlc, &mut rng, 40, 400)?;
+    for k in [TLC, UNCAPPED] {
+        explore(next, k)?;
+        let tlc = Profile { k, unit: true };
+        for _ in 0..400 {
+            steps += fair_schedule(next, &tlc, &mut rng, 40, 400)?;
+        }
     }
     Ok(steps)
 }
@@ -354,14 +386,13 @@ fn check(next: &Next) -> Result<usize, Violation> {
 fn bounded_fair_schedules_digest_pressure_and_apply_what_was_staged() {
     let steps = check(&spec_next).expect("the spec holds");
     let mut rng = Rng(0x5EED_D2EA);
-    let real = Profile {
-        k: REAL,
-        unit: false,
-    };
     let mut real_steps = 0;
-    for _ in 0..400 {
-        real_steps +=
-            fair_schedule(&spec_next, &real, &mut rng, 120, 2_000).expect("the refinement holds");
+    for k in [REAL, REAL_UNCAPPED] {
+        let real = Profile { k, unit: false };
+        for _ in 0..400 {
+            real_steps += fair_schedule(&spec_next, &real, &mut rng, 120, 2_000)
+                .expect("the refinement holds");
+        }
     }
     eprintln!(
         "fair schedules: {steps} steps at Dreaming.cfg's constants, {real_steps} in real units"
@@ -374,7 +405,12 @@ fn bounded_fair_schedules_digest_pressure_and_apply_what_was_staged() {
 /// what `FallAsleep` then does.
 #[test]
 fn the_clock_keeps_every_property_over_ten_thousand_random_steps() {
-    let k = REAL;
+    for k in [REAL, REAL_UNCAPPED] {
+        walk_the_clock(k);
+    }
+}
+
+fn walk_the_clock(k: Constants) {
     let t0: DateTime<Utc> = Utc.with_ymd_and_hms(2026, 12, 19, 12, 0, 0).unwrap();
     let rearm = |t: DateTime<Utc>| t + Duration::days(1);
     let mut rng = Rng(0xC10C);
@@ -431,7 +467,7 @@ fn the_clock_keeps_every_property_over_ten_thousand_random_steps() {
     );
 }
 
-// ── mutants: the spec's eight seeded bugs ──────────────────────────────────────────────────────
+// ── mutants: the spec's seeded bugs ──────────────────────────────────────────────────────
 
 fn ashore(v: &Vars) -> Vars {
     Vars {
@@ -457,7 +493,7 @@ fn sleeps_while_sailing(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
 fn ignores_the_budget(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
     if matches!(a, Action::DreamStep { .. }) {
         let loose = Constants {
-            cap: k.cap + 5,
+            cap: k.cap.map(|cap| cap + 5),
             ..*k
         };
         return v.next(&loose, a);
@@ -532,9 +568,39 @@ fn never_makes_a_crew_wait(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
     v.next(k, a)
 }
 
+/// Goes back to Replay after Rehearse: with a budget that ends once it is spent, without one never.
+fn dreams_in_circles(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
+    let n = v.next(k, a)?;
+    if n.phase == Some(Phase::Anticipate) && v.phase == Some(Phase::Rehearse) {
+        return Some(Vars {
+            phase: Some(Phase::Replay),
+            spent: v.spent,
+            ..n
+        });
+    }
+    Some(n)
+}
+
+/// Keeps to a budget where nobody set one.
+fn has_a_budget_of_its_own(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
+    let own = Constants {
+        cap: k.cap.or(Some(3)),
+        ..*k
+    };
+    v.next(&own, a)
+}
+
+/// Sleeps on after its report.
+fn never_wakes(v: &Vars, k: &Constants, a: Action) -> Option<Vars> {
+    if a == Action::Wake {
+        return None;
+    }
+    v.next(k, a)
+}
+
 #[test]
 fn each_seeded_bug_is_caught_by_its_property() {
-    let mutants: [(&str, &Next); 8] = [
+    let mutants: [(&str, &Next); 11] = [
         ("SailingMeansAwake", &sleeps_while_sailing),
         ("DreamWithinBudget", &ignores_the_budget),
         ("NoSwapWhileSailing", &swaps_while_sailing),
@@ -543,6 +609,9 @@ fn each_seeded_bug_is_caught_by_its_property() {
         ("StagedIsApplied", &never_applies),
         ("UserNeverWaits", &makes_the_user_wait),
         ("SleepBeforeAutonomy", &never_makes_a_crew_wait),
+        ("EachPhaseOnce", &dreams_in_circles),
+        ("EachPhaseOnce", &has_a_budget_of_its_own),
+        ("SleepEnds", &never_wakes),
     ];
     for (property, mutant) in mutants {
         let caught = check(mutant).expect_err(property);

@@ -18,6 +18,7 @@ use theseus_ai::{
     Standing,
 };
 use theseus_crew::{Reach, Unreachable};
+use theseus_host::ledger::files;
 use tokio::sync::mpsc::unbounded_channel;
 use toml_edit::{DocumentMut, Item, Table, Value};
 
@@ -170,7 +171,7 @@ impl Connector {
         let Some(file) = &self.file else {
             return Ok(String::new());
         };
-        match std::fs::read_to_string(file) {
+        match files::read_to_string(file) {
             Ok(text) => Ok(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(format!("{}: {e}", file.display())),

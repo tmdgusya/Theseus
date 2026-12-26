@@ -30,6 +30,8 @@ mod app;
 pub mod art;
 mod ask;
 mod attach;
+mod before_yolo;
+mod behind;
 mod changed;
 mod connect;
 mod engine;
@@ -90,7 +92,9 @@ use ratatui::crossterm::event::{
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use theseus_genesis::{Event as GenesisEvent, Genesis};
-use theseus_ledger::{EntryId, Mode, OfferId, PetitionId, ProposalId, RulePick, Seen, TaskId};
+use theseus_ledger::{
+    ActOption, EntryId, Mode, OfferId, PetitionId, ProposalId, RulePick, Seen, TaskId,
+};
 
 use engine::Engine;
 use keys::{Keys, Listener};
@@ -262,6 +266,11 @@ pub trait Bridge {
     /// in a line.
     fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
         Err("nothing to set here".into())
+    }
+    /// The words of the card that offers yolo, for the question Shift+Tab asks before it. `None`:
+    /// there are none, and the TUI has its own.
+    fn yolo(&self) -> Option<ActOption> {
+        None
     }
     /// Where the first goal stands (`spec/Genesis.tla`); `None` before one was stated. Asked at
     /// every poll.

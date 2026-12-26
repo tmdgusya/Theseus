@@ -405,6 +405,9 @@ pub struct Attempt {
     /// The run whose provider failure this one retries. Its transcript continues from that run's
     /// last message, on a new branch.
     pub retry_of: Option<RunId>,
+    /// The run of the work this Task tries again that a limit ended ([`Ledger::cut_short`]), when
+    /// this one goes on from there. Its transcript continues from that run's in the same way.
+    pub goes_on: Option<RunId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -424,7 +427,8 @@ pub struct Run {
     /// Empty for a run started before the crew (ledger version 2).
     pub chain: Vec<String>,
     pub retry_of: Option<RunId>,
-    /// The entry of `retry_of`'s transcript this run's transcript continues from.
+    /// The entry this run's transcript continues from: of the run it retries, or, without
+    /// `retry_of`, of the run that a limit ended and whose work it goes on with.
     pub branch_from: Option<i64>,
 }
 
@@ -434,7 +438,7 @@ string_enum!(EntryKind { Message = "message", End = "end" });
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionEntry {
     pub id: i64,
-    /// The run that wrote it: the run itself, or a run it retries (the shared trunk).
+    /// The run that wrote it: the run itself, or one that its transcript continues from.
     pub run: RunId,
     pub parent: Option<i64>,
     pub kind: EntryKind,
@@ -608,13 +612,75 @@ pub struct Cap {
 }
 
 /// What a UTC day may spend across everything, what one Task may spend over all its runs, and
-/// what one run may spend.
+/// what one run may spend and how many turns it may take.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "BudgetsAsSet", into = "BudgetsAsSet")]
 pub struct Budgets {
     pub daily: Cap,
     pub task: Cap,
     pub run: Cap,
+    /// `run.turns`: the most model requests a run may make.
+    pub turns: Option<u32>,
+}
+
+/// [`Budgets`] as they are written.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct BudgetsAsSet {
+    daily: Cap,
+    task: Cap,
+    run: RunCap,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RunCap {
+    tokens: Option<u64>,
+    cost: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turns: Option<u32>,
+}
+
+impl From<BudgetsAsSet> for Budgets {
+    fn from(set: BudgetsAsSet) -> Budgets {
+        Budgets {
+            daily: set.daily,
+            task: set.task,
+            run: Cap {
+                tokens: set.run.tokens,
+                cost: set.run.cost,
+            },
+            turns: set.run.turns,
+        }
+    }
+}
+
+impl From<Budgets> for BudgetsAsSet {
+    fn from(b: Budgets) -> BudgetsAsSet {
+        BudgetsAsSet {
+            daily: b.daily,
+            task: b.task,
+            run: RunCap {
+                tokens: b.run.tokens,
+                cost: b.run.cost,
+                turns: b.turns,
+            },
+        }
+    }
+}
+
+/// Why a run ended at a limit on its turns, to follow its name and a colon. `set_by`: where the
+/// limit was set. Without that nobody had set it: Theseus had limits of its own once.
+pub fn out_of_turns(turns: u64, set_by: Option<&str>) -> String {
+    let s = if turns == 1 { "" } else { "s" };
+    match set_by {
+        Some(by) => format!(
+            "it took all {turns} turn{s} that {by} allows; raise that or take it out to allow more"
+        ),
+        None => format!(
+            "it was cut off after {turns} turn{s}, by a limit that Theseus had then and has no more"
+        ),
+    }
 }
 
 /// The budgets in force and where they came from.
@@ -714,7 +780,7 @@ pub struct ActOption {
     pub line: String,
     /// The words on the button.
     pub button: String,
-    /// What will happen, in plain words.
+    /// What will happen, in plain words. Of one that [`tells`](Self::tells), who is told.
     pub says: String,
     /// What to know before choosing it; may be empty.
     #[serde(default)]
@@ -725,6 +791,17 @@ pub struct ActOption {
     /// The rule that choosing it keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keeps: Option<KeptRule>,
+    /// What choosing it passes on to a crew at work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tells: Option<Tells>,
+}
+
+/// What a card passes on from the talk to the crew of `task` (`spec/PassedOn.tla`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tells {
+    pub task: TaskId,
+    #[serde(flatten)]
+    pub brief: Brief,
 }
 
 /// A rule on a card, as it is written into the World once the sovereign picks it.
