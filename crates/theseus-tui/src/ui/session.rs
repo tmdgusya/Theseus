@@ -741,10 +741,8 @@ impl Tui {
     /// What was agreed about it.
     fn told_its_crew(&self, out: &mut Vec<Said>, session: &Session, w: usize, s: Sty) {
         self.agreed(out, &session.agreed.brief, w, s);
-        for line in &session.agreed.planned {
-            let line = self.lang.open.adds(&line);
-            self.block(out, span("│", s.dim), &line, s.base, w, s);
-        }
+        let planned = session.agreed.planned.iter().cloned();
+        self.told(out, self.lang.open.adds, ("• ", planned), w, s);
     }
 
     /// What stands at the end of the page: what goes on now, and what it asks.

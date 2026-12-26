@@ -18,7 +18,7 @@ use ratatui_image::sliced::{SignedPosition, SlicedImage, SlicedProtocol};
 use super::md::{self, Link};
 use super::*;
 
-use theseus_lang::{Lang, Phrase};
+use theseus_lang::Phrase;
 use theseus_ledger::{Attachment, Brief, Mode, OfferId, Part, TaskId, TaskStatus};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -445,16 +445,6 @@ pub(super) fn lead_to(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, to: &str)
         }
         at += w;
     }
-}
-
-/// What starting the work of a crew that only plans starts too (Parts.tla `Says`).
-/// A brief, a line each: the sovereign's words, and apart from them what Theseus added.
-pub(super) fn agreed_lines(brief: &Brief, lang: Lang) -> impl Iterator<Item = String> + '_ {
-    let said = brief.said.iter().map(move |q| match q.pasted {
-        true => lang.card.said_pasted(&q.words),
-        false => lang.card.said(&q.words),
-    });
-    said.chain(brief.added.iter().map(move |line| lang.card.added(&line)))
 }
 
 /// A bare stretch of thread.
@@ -1552,9 +1542,51 @@ impl Tui {
     /// What a crew is told besides a title: the sovereign's words, and apart from them what
     /// Theseus added (Briefing.tla `AgreedIsTold`).
     pub(super) fn agreed(&self, out: &mut Vec<Said>, brief: &Brief, w: usize, s: Sty) {
-        for line in agreed_lines(brief, self.lang) {
-            self.block(out, span("│", s.dim), &line, s.base, w, s);
+        let said = brief.said.iter().map(|q| match q.pasted {
+            true => self.lang.card.said_pasted(&q.words),
+            false => format!("“{}”", q.words),
+        });
+        self.told(out, self.lang.card.said, ("", said), w, s);
+        let added = brief.added.iter().cloned();
+        self.told(out, self.lang.card.added, ("• ", added), w, s);
+    }
+
+    /// Lines of a brief from one source: its name once, dim, and each line below it on `mark`,
+    /// its further rows under its first letter. A bare row parts them from what is above and below.
+    pub(super) fn told(
+        &self,
+        out: &mut Vec<Said>,
+        who: &str,
+        (mark, lines): (&'static str, impl Iterator<Item = String>),
+        w: usize,
+        s: Sty,
+    ) {
+        // under an opening quote there is one column, as wide as it is
+        let hang = width(mark).max(1);
+        let mut lines = lines.peekable();
+        if lines.peek().is_none() {
+            return;
         }
+        if !out.last().is_some_and(Said::is_bare) {
+            out.push(bare(s));
+        }
+        self.block(out, span("│", s.dim), who, s.dim, w, s);
+        while let Some(line) = lines.next() {
+            let rows = (self.wrapped.borrow_mut()).rows(&line, w.saturating_sub(hang).max(1));
+            for (i, row) in rows.iter().enumerate() {
+                let lead = match i {
+                    0 => mark.to_owned(),
+                    _ => " ".repeat(hang),
+                };
+                let row = vec![span(lead, s.dim), span(row.clone(), s.base)];
+                out.push(Said::new(span("│", s.dim), row));
+            }
+            // long ones in a row would read as one
+            if rows.len() > 1 && lines.peek().is_some() {
+                out.push(bare(s));
+            }
+        }
+        out.push(bare(s));
     }
 
     /// What starting `parts` starts, a line each and the last ones in one.

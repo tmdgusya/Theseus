@@ -2852,9 +2852,11 @@ fn a_card_shows_what_was_agreed_and_whose_words_they_are() {
     let s = h.screen();
     let places: Vec<_> = [
         "◇  The report uses the median",
-        "│  you said: “use the median.”",
-        "│  you said: “dont touch the old file”",
-        "│  I add: The new report goes to report-2.md,",
+        "│  you said",
+        "│  “use the median.”",
+        "│  “dont touch the old file”",
+        "│  Theseus also tells the crew",
+        "│  • The new report goes to report-2.md,",
         "Start it",
     ]
     .iter()
@@ -2864,6 +2866,61 @@ fn a_card_shows_what_was_agreed_and_whose_words_they_are() {
     h.say(&format!("/why {task}"));
     let s = h.screen();
     assert!(s.contains(&format!("“use the median.” · {message}")), "{s}");
+}
+
+/// A brief of many lines is read in two groups, each named once, and not as one block.
+#[test]
+fn a_long_brief_is_read_in_groups() {
+    let mut h = at_ease(80, 50);
+    let mut opts = TuiOptions::new(&h.fx.ledger, &h.fx.world, Box::new(h.sent.clone()));
+    opts.motion = false;
+    opts.language = theseus_lang::Setting::Always(Lang::Ko);
+    h.tui = Tui::new(opts).unwrap();
+    let talk = Talk::new(&h);
+    let message = talk.say("오케이 좋아 그러면 우리 철학에 맞게 잘 돌도록 아키텍쳐 잡아봐");
+    let run = talk.answer(message, "카드에 올렸어요.");
+    let exec = talk.script(run, "c1");
+    let orders = Orders {
+        brief: Brief {
+            said: vec![Quoted {
+                words: "오케이 좋아 그러면 우리 철학에 맞게 잘 돌도록 아키텍쳐 잡아봐".into(),
+                message,
+                pasted: false,
+            }],
+            added: vec![
+                "기억은 프로젝트 전체로 이어진다. 지금 대화의 최근 내용이 우선이고, 다른 대화의 내용은 필요할 때만 찾아온다.".into(),
+                "자동 요약은 이번 범위가 아니다.".into(),
+            ],
+        },
+        ..Orders::default()
+    };
+    let new = NewTask {
+        title: "지난 대화를 출처와 함께 찾아 답하기".into(),
+        serves: "goals/voyage-hygiene.md".into(),
+        status: TaskStatus::Proposed,
+        parent: Some(talk.id),
+        created_by: Some((exec, 1)),
+    };
+    talk.l.create_task_with(&new, &orders).unwrap();
+    talk.end(run, serde_json::json!({ "reason": "stop" }));
+    h.tui.refresh();
+    let s = h.screen();
+    let card = &s[s.find("◇  지난 대화를").unwrap_or_else(|| panic!("{s}"))..];
+    let rows: Vec<&str> = card.lines().map(str::trim).skip(2).take(12).collect();
+    let shown = [
+        "│",
+        "│  하신 말",
+        "│  “오케이 좋아 그러면 우리 철학에 맞게 잘 돌도록 아키텍쳐 잡아봐”",
+        "│",
+        "│  Theseus가 크루에게 주는 추가 지시",
+        "│  • 기억은 프로젝트 전체로 이어진다. 지금 대화의 최근 내용이 우선이고,",
+        "│    다른 대화의 내용은 필요할 때만 찾아온다.",
+        "│",
+        "│  • 자동 요약은 이번 범위가 아니다.",
+        "│",
+    ];
+    assert_eq!(rows[..shown.len()], shown, "{s}");
+    assert!(rows[shown.len()].contains("시작"), "{s}");
 }
 
 /// Enter takes the words of a card only once they were on the screen: until then it goes on to
@@ -8459,8 +8516,10 @@ fn what_is_passed_on_from_the_talk_says_whose_words_are_whose() {
     };
     let shown = [
         "◇  Tell the crew of “Sort the notes”",
-        "│  you said: “Two groups are enough”",
-        "│  I add: It is done when no note is in both groups.",
+        "│  you said",
+        "│  “Two groups are enough”",
+        "│  Theseus also tells the crew",
+        "│  • It is done when no note is in both groups.",
         " Tell them ",
         " Not now ",
     ];
@@ -8473,8 +8532,10 @@ fn what_is_passed_on_from_the_talk_says_whose_words_are_whose() {
     let s = h.screen();
     let shown = [
         "◆  Tell the crew of “Sort the notes”",
-        "│  you said: “Two groups are enough”",
-        "│  I add: It is done when no note is in both groups.",
+        "│  you said",
+        "│  “Two groups are enough”",
+        "│  Theseus also tells the crew",
+        "│  • It is done when no note is in both groups.",
         "│  told",
     ];
     in_order(&s, &shown);
@@ -8486,8 +8547,10 @@ fn what_is_passed_on_from_the_talk_says_whose_words_are_whose() {
     let shown = [
         "▸ looked up the talk it came from",
         "●  Passed on from the talk",
-        "│  you said: “Two groups are enough”",
-        "│  I add: It is done when no note is in both groups.",
+        "│  you said",
+        "│  “Two groups are enough”",
+        "│  Theseus also tells the crew",
+        "│  • It is done when no note is in both groups.",
         "│  heard at step 2",
     ];
     in_order(&h.screen(), &shown);
@@ -8540,7 +8603,7 @@ fn the_line_of_work_hides_no_word_to_its_crew() {
         let line = row_of(&s, "█  Sort the notes · ");
         let card = row_of(&s, "◇  Tell the crew of “Sort the notes”");
         assert!(line < card, "{s}");
-        assert!(row_of(&s, "│  you said: “Two groups are enough”") > card);
+        assert!(row_of(&s, "│  “Two groups are enough”") > card);
         assert!(row_of(&s, " Tell them ") > card);
         for asks in ["Waiting for you", "F3 answer", "needs you"] {
             assert!(!s.contains(asks), "{s}");
@@ -8552,7 +8615,7 @@ fn the_line_of_work_hides_no_word_to_its_crew() {
         let s = h.screen();
         assert!(s.contains("█  Sort the notes · "), "{s}");
         let card = row_of(&s, "◆  Tell the crew of “Sort the notes”");
-        assert!(row_of(&s, "│  you said: “Two groups are enough”") > card);
+        assert!(row_of(&s, "│  “Two groups are enough”") > card);
 
         // no one has heard it yet, and the page says so
         open_row(&mut h, "Sort the notes");
