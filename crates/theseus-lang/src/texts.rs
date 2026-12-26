@@ -2693,6 +2693,8 @@ texts! {
         result,
         dream,
         moment,
+        lasts(long),
+        ended,
         quiet(long),
         more(n),
         failed(n),

@@ -3895,6 +3895,8 @@ pub const TEXTS: Texts = Texts {
         result: "결과는 아래에 있어요",
         dream: "끝난 작업 돌아보기",
         moment: "1분 미만",
+        lasts: |long| format!("{long}째"),
+        ended: "끝난 작업",
         quiet: |long| format!("{long}째 조용함"),
         more: |n| format!("{n}개 더"),
         failed: |n| format!("{n}개 실패"),
