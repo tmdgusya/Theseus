@@ -99,7 +99,7 @@ impl Adapter for OpenAiCodexResponses {
         let account = |name: &String| name.eq_ignore_ascii_case("chatgpt-account-id");
         if !r.access.headers.keys().any(account) {
             return Err(AiError::Auth {
-                message: Phrase::of(|l| l.sign.no_account_id).into(),
+                message: Phrase::of(|l| l.sign.no_account_id),
             });
         }
         let dialect = Dialect {

@@ -936,7 +936,7 @@ impl Crew {
                     1 => Vec::new(),
                     _ => (0..dice.below(6)).map(|_| dice.title()).collect(),
                 };
-                self.l.park(e, 1, &dice.text(), None, &options).ok()?;
+                self.l.park(e, 1, dice.text(), None, &options).ok()?;
             }
             4 => {
                 self.holds.remove(&task);

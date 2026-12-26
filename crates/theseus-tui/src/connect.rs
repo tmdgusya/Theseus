@@ -339,7 +339,7 @@ impl Connect {
             (Step::Key { who, given }, Event::KeyGiven) => {
                 let key = Hidden::new(self.typed.text.trim());
                 if key.expose().is_empty() {
-                    self.note = Some(Phrase::of(|l| l.conn.nothing_typed).into());
+                    self.note = Some(Phrase::of(|l| l.conn.nothing_typed));
                     return None;
                 }
                 self.jobs += 1;

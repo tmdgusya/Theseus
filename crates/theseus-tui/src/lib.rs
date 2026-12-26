@@ -161,7 +161,7 @@ pub trait Bridge {
     /// A message with pictures, or one for a model picked for it alone. Like any message, it shows
     /// in the conversation through the ledger.
     fn say_with(&mut self, _said: WithPictures) -> Reply {
-        Err(Phrase::of(|l| l.cannot.send_pictures).into())
+        Err(Phrase::of(|l| l.cannot.send_pictures))
     }
     /// Which model would answer now, and whether it takes pictures. `None`: nothing would, or
     /// nobody knows.
@@ -171,17 +171,17 @@ pub trait Bridge {
     /// The sovereign talks an open petition over. It is a message like any other: the petition
     /// stays open.
     fn discuss(&mut self, _petition: PetitionId, _text: &str) -> Reply {
-        Err(Phrase::of(|l| l.cannot.answer).into())
+        Err(Phrase::of(|l| l.cannot.answer))
     }
     /// The sovereign starts a Task offered in the conversation, or (`false`) not yet. `plans`: the
     /// card they picked it on said that it also starts what it plans (Parts.tla `Start`).
     fn decide(&mut self, _offer: TaskId, _start: bool, _plans: bool) -> Reply {
-        Err(Phrase::of(|l| l.cannot.start).into())
+        Err(Phrase::of(|l| l.cannot.start))
     }
     /// The sovereign has `work`, which ended, tried again. `plans`: the card they picked it on said
     /// that this also starts what it plans (Parts.tla `Again`).
     fn again(&mut self, _work: TaskId, _plans: bool) -> Reply {
-        Err(Phrase::of(|l| l.cannot.start).into())
+        Err(Phrase::of(|l| l.cannot.start))
     }
     /// The crew that `offer` is for plans work and does none itself, so its card may say that it
     /// starts what it plans. Asked once for each offer, and for work to be tried again.
@@ -192,7 +192,7 @@ pub trait Bridge {
     /// now. Only their own key press comes here (ConversationActs.tla `Choose`). What came of it
     /// shows on the card, through the ledger.
     fn choose(&mut self, _offer: OfferId, _option: Option<usize>) -> Reply {
-        Err(Phrase::of(|l| l.cannot.do_it).into())
+        Err(Phrase::of(|l| l.cannot.do_it))
     }
     /// Why a command line makes no sense now, such as switching on what is on; `None`: it can be
     /// chosen. Asked at every poll while a card offers it.
@@ -228,16 +228,16 @@ pub trait Bridge {
     /// The sovereign decides a change a crew proposes: `approve`, `reject`, `reject <why>`, or
     /// `try again` for one that is approved and did not reach the World.
     fn decide_proposal(&mut self, _proposal: ProposalId, _answer: &str) -> Reply {
-        Err(Phrase::of(|l| l.cannot.decide_change).into())
+        Err(Phrase::of(|l| l.cannot.decide_change))
     }
     /// The sovereign picked, on one card, what is to become of pages that say a rule they did not
     /// decide (Canon.tla `HeldTo`). What comes of it is news.
     fn settle_rules(&mut self, _picks: &[(Seen, RulePick)]) -> Reply {
-        Err(Phrase::of(|l| l.cannot.keep_rules).into())
+        Err(Phrase::of(|l| l.cannot.keep_rules))
     }
     /// The sovereign talks a proposed change over with Theseus. It stays open.
     fn discuss_proposal(&mut self, _proposal: ProposalId, _text: &str) -> Reply {
-        Err(Phrase::of(|l| l.cannot.talk_over).into())
+        Err(Phrase::of(|l| l.cannot.talk_over))
     }
     /// A crew ended without a word about what the sovereign had said to it, so Theseus has the
     /// message now and gives the answer. Called once for each. Why it cannot is news.
@@ -245,7 +245,7 @@ pub trait Bridge {
     /// The sovereign says something to a piece of work: to its crew while one can hear it
     /// ([`theseus_ledger::takes_words`]), else to Theseus, who answers.
     fn discuss_work(&mut self, _work: TaskId, _text: &str) -> Reply {
-        Err(Phrase::of(|l| l.cannot.answer).into())
+        Err(Phrase::of(|l| l.cannot.answer))
     }
     /// The sovereign asks for a logbook entry to be corrected. Entries are never edited; the
     /// engine appends a correction that points back at `entry`. It is never signed by the Captain
@@ -277,7 +277,7 @@ pub trait Bridge {
     /// The sovereign sets the mode; `how` says what they did, for the record. Ok: what it means,
     /// in a line.
     fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
-        Err(Phrase::of(|l| l.cannot.set).into())
+        Err(Phrase::of(|l| l.cannot.set))
     }
     /// The words of the card that offers yolo, for the question Shift+Tab asks before it. `None`:
     /// there are none, and the TUI has its own.
@@ -301,7 +301,7 @@ pub trait Bridge {
     }
     /// What the sovereign does about the first goal: an answer, a changed line, an agreement.
     fn first_goal(&mut self, _event: GenesisEvent) -> Reply {
-        Err(Phrase::of(|l| l.cannot.first_goal).into())
+        Err(Phrase::of(|l| l.cannot.first_goal))
     }
     /// Why started work has no crew, where this engine knows: "it could not start: …". Asked at
     /// every poll.
@@ -332,7 +332,7 @@ pub trait Bridge {
     /// The sovereign picked that line, or (`false`) “Not now” on it. Ok: what to tell them in the
     /// conversation, if anything.
     fn pick_fonts(&mut self, _yes: bool) -> Reply {
-        Err(Phrase::of(|l| l.cannot.fonts).into())
+        Err(Phrase::of(|l| l.cannot.fonts))
     }
     /// The models as they stand, if that changed since the last call. Asked at every poll.
     fn roster(&mut self) -> Option<Arc<Roster>> {
@@ -360,7 +360,7 @@ pub trait Bridge {
     fn cancel(&mut self, _job: Job) {}
     /// Lets `alias` name `model` (`provider/id`), if its provider can be called right now.
     fn set_alias(&mut self, _alias: &str, _model: &str) -> Reply {
-        Err(Phrase::of(|l| l.cannot.models).into())
+        Err(Phrase::of(|l| l.cannot.models))
     }
 }
 

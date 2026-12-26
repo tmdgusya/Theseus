@@ -340,7 +340,7 @@ where
     loop {
         if Instant::now() + interval >= deadline {
             return Err(AiError::Auth {
-                message: Phrase::of(|l| l.sign.expired).into(),
+                message: Phrase::of(|l| l.sign.expired),
             });
         }
         tokio::time::sleep(interval).await;
@@ -631,7 +631,7 @@ impl Flow {
         session.show(SignInEvent::Open { url })?;
         if self.kind == Kind::Google {
             session.show(SignInEvent::Notice {
-                message: Phrase::of(|l| l.sign.google_terms).into(),
+                message: Phrase::of(|l| l.sign.google_terms),
             })?;
         }
 
@@ -654,7 +654,7 @@ impl Flow {
             typed = from_user => (typed?, None),
             _ = tokio::time::sleep(BROWSER_LIMIT) => {
                 return Err(AiError::Auth {
-                    message: Phrase::of(|l| l.sign.too_late).into(),
+                    message: Phrase::of(|l| l.sign.too_late),
                 });
             }
         };
@@ -736,7 +736,7 @@ impl Flow {
         )?;
         session.show(SignInEvent::Open { url })?;
         session.show(SignInEvent::Notice {
-            message: Phrase::of(|l| l.sign.paste_after).into(),
+            message: Phrase::of(|l| l.sign.paste_after),
         })?;
         let text = session.need(asking(Phrase::of(|l| l.sign.paste))).await?;
         let code = pasted(&text, Some(&verifier), true)?;
@@ -852,7 +852,7 @@ impl Flow {
             Kind::Codex => {
                 if chatgpt_account(reply.need("access_token")?).is_none() {
                     return Err(AiError::Auth {
-                        message: Phrase::of(|l| l.sign.no_account).into(),
+                        message: Phrase::of(|l| l.sign.no_account),
                     });
                 }
                 tokens(issuer, reply, None)?
@@ -1002,7 +1002,7 @@ async fn enable_copilot_models(session: &Session<'_>, token: &Token) -> Result<(
         Ok(reply) if reply.ok() => reply.body,
         _ => {
             return session.show(SignInEvent::Notice {
-                message: Phrase::of(|l| l.sign.copilot_unlisted).into(),
+                message: Phrase::of(|l| l.sign.copilot_unlisted),
             });
         }
     };

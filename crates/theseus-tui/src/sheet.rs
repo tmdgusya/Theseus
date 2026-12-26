@@ -316,7 +316,7 @@ impl Tui {
     fn open_concept(&mut self, read: bool, arg: &str, from: View) -> Reply {
         let verb = if read { "/read" } else { "/history" };
         if self.is_blank() {
-            return Err(Phrase::of(|l| l.pages.nothing_yet).into());
+            return Err(Phrase::of(|l| l.pages.nothing_yet));
         }
         self.refresh();
         let id = if arg.is_empty() {
@@ -347,7 +347,7 @@ impl Tui {
         }
         let id = ConceptId::new(&id).map_err(|e| Phrase::from(e.to_string()))?;
         if !self.git.kept() {
-            return Err(Phrase::of(|l| l.pages.no_git).into());
+            return Err(Phrase::of(|l| l.pages.no_git));
         }
         self.close_pages();
         self.view = View::World;

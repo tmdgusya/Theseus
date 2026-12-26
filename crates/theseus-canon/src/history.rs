@@ -355,7 +355,7 @@ impl History {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound => Error::Git(Phrase::of(|l| l.git.not_installed).into()),
+                io::ErrorKind::NotFound => Error::Git(Phrase::of(|l| l.git.not_installed)),
                 _ => e.into(),
             })?;
         if let Some(mut stdin) = child.stdin.take() {

@@ -201,7 +201,7 @@ impl Ledger {
     /// that go now are returned.
     pub fn start_parts(&self, work: TaskId, parts: &[TaskId]) -> Result<Vec<TaskId>> {
         let tx = self.write()?;
-        let mut waiting = startable(&tx, parts)?.map_err(|why| Error::Told(why))?;
+        let mut waiting = startable(&tx, parts)?.map_err(Error::Told)?;
         waiting.retain(|p| p.work == work);
         if waiting.is_empty() {
             return Err(Error::Told(Phrase::of(|l| l.records.no_part(&work))));

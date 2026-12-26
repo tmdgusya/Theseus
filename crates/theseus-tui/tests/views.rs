@@ -5091,7 +5091,7 @@ fn the_deck_s_choices_stay_on_screen_when_the_question_does_not_fit() {
     l.park(
         h.fx.ids.asking,
         2,
-        &"A question of many words. ".repeat(9),
+        "A question of many words. ".repeat(9),
         None,
         &["approve".into(), "reject".into()],
     )

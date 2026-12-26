@@ -210,7 +210,7 @@ fn shipwright(ship: &Ship, crew: &Crew, notes: &mut Vec<Phrase>) -> Result<Shipw
     }
     let auditor = minds(crew, "auditor", ship, notes);
     let auditor: Option<Box<dyn Auditor>> = if auditor.is_empty() {
-        notes.push(Phrase::of(|l| l.dream.no_auditor).into());
+        notes.push(Phrase::of(|l| l.dream.no_auditor));
         None
     } else {
         Some(Box::new(RoleAuditor {
@@ -251,7 +251,7 @@ pub fn keeper(ship: &Ship) -> Result<(DreamKeeper, Vec<Phrase>), Wrong> {
         DreamKeeper::open(&ship.db, &ship.world, config, Utc::now()).map_err(Wrong::from)?;
     match mind {
         Some(mind) => keeper = keeper.with_mind(mind),
-        None => notes.push(Phrase::of(|l| l.dream.no_reader).into()),
+        None => notes.push(Phrase::of(|l| l.dream.no_reader)),
     }
     match shipwright(ship, &crew, &mut notes) {
         Ok(wright) => keeper = install(keeper, wright).map_err(Wrong::from)?,

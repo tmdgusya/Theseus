@@ -1265,13 +1265,13 @@ pub fn no_step(bundle: &Bundle, id: &str, step: GoalStep) -> Option<Phrase> {
     let state = goal.state.as_deref();
     let retired = goal.status == Some(canon::Status::Deprecated);
     match step {
-        GoalStep::Reopen if retired => Some(Phrase::of(|l| l.scribe.dropped_for_good).into()),
-        GoalStep::Reopen if !goal.is_over() => Some(Phrase::of(|l| l.scribe.under_way).into()),
+        GoalStep::Reopen if retired => Some(Phrase::of(|l| l.scribe.dropped_for_good)),
+        GoalStep::Reopen if !goal.is_over() => Some(Phrase::of(|l| l.scribe.under_way)),
         GoalStep::Reach | GoalStep::Drop if state == Some("done") => {
-            Some(Phrase::of(|l| l.scribe.reached).into())
+            Some(Phrase::of(|l| l.scribe.reached))
         }
         GoalStep::Reach | GoalStep::Drop if goal.is_over() => {
-            Some(Phrase::of(|l| l.scribe.is_dropped).into())
+            Some(Phrase::of(|l| l.scribe.is_dropped))
         }
         _ => None,
     }

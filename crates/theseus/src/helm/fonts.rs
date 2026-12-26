@@ -92,7 +92,7 @@ fn offer(m: &Machine, lack: &Result<Lack, Why>) -> Option<Line> {
         // a guess would only be in the way
         Err(_) => return None,
     };
-    (!settled(m, &[NO_FONTS, HOW_SHOWN])).then(|| Line::Offer { text, short, yes })
+    (!settled(m, &[NO_FONTS, HOW_SHOWN])).then_some(Line::Offer { text, short, yes })
 }
 
 /// Whether Korean letters stand too far apart here, and what a yes to mending it shows.
