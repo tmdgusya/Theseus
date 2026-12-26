@@ -947,7 +947,6 @@ impl Tui {
         self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row))
             || card.is_some_and(|c| self.chat.read.unread(&rows, c).is_some());
         over.into_iter().for_each(|task| self.saw_end(task));
-        self.whole_read();
         let first = top - shown as u16;
         if sky > 0 {
             for y in body.y..first {
@@ -1172,6 +1171,12 @@ impl Tui {
                         self.block(&mut out, span("│", s.dim), line.is(self.lang), s.dim, w, s);
                     }
                     out.push(bare(s));
+                    // what was started is named over the answer that is about it
+                    for o in offers.iter().filter(|o| self.folds(o)) {
+                        let from = out.len();
+                        out.push(self.started(o, w, s));
+                        begins(&mut out, from, Spot::Work(o.task));
+                    }
                     let answer = out.len();
                     match reply {
                         Reply::Given {
@@ -1259,8 +1264,11 @@ impl Tui {
                             out.push(bare(s));
                         }
                     }
+                    if out.len() == answer && offers.iter().any(|o| self.folds(o)) {
+                        out.push(bare(s));
+                    }
                     begins(&mut out, answer, Spot::Answer(line.id));
-                    for o in offers {
+                    for o in offers.iter().filter(|o| !self.folds(o)) {
                         let from = out.len();
                         if back == Some(o) {
                             let line = self.lang.talk.card_below(&o.title);
@@ -1305,18 +1313,15 @@ impl Tui {
                     again,
                     cut_short,
                 } => {
-                    let (knot, style) = match status {
-                        TaskStatus::Done => (span("░", s.base), s.base),
-                        // as the sovereign wanted: nothing to act on
-                        _ if *stopped || *again => (span("░", s.dim), s.base),
-                        _ => (span("✗", s.red), s.red),
+                    let how = match stopped {
+                        true => self.lang.stand.stopped,
+                        false => status.said(self.lang),
                     };
-                    let head = match stopped {
-                        true => format!("{title} · {}", self.lang.stand.stopped),
-                        false => format!("{title} · {}", status.said(self.lang)),
-                    };
+                    // as the sovereign wanted: nothing to act on
+                    let calm = *status == TaskStatus::Done || *stopped || *again;
+                    let picked = self.picks_work(*task) && self.ends_last(*task, line.id);
                     let from = out.len();
-                    self.block(&mut out, knot, &head, style.patch(s.bold), w, s);
+                    out.push(self.tag(title, how, (!calm, picked), w, s));
                     out[from].over = Some(*task);
                     if let Some(report) = report {
                         self.written(
@@ -1418,16 +1423,12 @@ impl Tui {
     }
 
     /// A Task Theseus offered: what it is, what it serves, and where it stands. Once it was
-    /// started it is one line.
+    /// started it is a name over what is said about it.
     fn offer(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
         if self.folds(o) {
             return out.push(self.started(o, w, s));
         }
         self.offered(out, o, w, s);
-        // all of it is to be read before it folds
-        if let Some(last) = out.last_mut().filter(|_| self.whole.contains_key(&o.task)) {
-            last.card = Some((0, o.task.0));
-        }
     }
 
     fn offered(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
@@ -1446,6 +1447,9 @@ impl Tui {
             _ => span("◆", s.dim),
         };
         self.block(out, knot, &o.title, s.bold, w, s);
+        if o.status == TaskStatus::Active {
+            return self.not_going(out, o, w, s);
+        }
         let goal = self.called_at(&o.serves, o.told_at.as_deref());
         let mut about = self.lang.card.serves(&goal);
         if o.put_off {
@@ -1455,9 +1459,7 @@ impl Tui {
             about.push_str(self.lang.card.by_yolo);
         }
         out.push(Said::new(span("│", s.dim), span(fit(&about, w), s.dim)));
-        if matches!(o.status, TaskStatus::Proposed | TaskStatus::Active) {
-            self.agreed(out, &o.brief, w, s);
-        }
+        self.agreed(out, &o.brief, w, s);
         for line in &o.pictures {
             self.block(out, span("│", s.dim), line.is(self.lang), s.dim, w, s);
         }
@@ -1479,63 +1481,25 @@ impl Tui {
                 }
                 out.push(self.choice_row(&choices, s));
             }
-            TaskStatus::Active => {
-                let steps = |lead: String| {
-                    let n = o.steps;
-                    let now = if o.under_way { "▒" } else { "" };
-                    let planks = "█".repeat(n.min(24)) + now;
-                    match (n, o.under_way) {
-                        (0, false) => lead,
-                        (0, true) => self.lang.card.first_step(&lead, &now),
-                        _ => self.lang.card.steps_done(&lead, n, &planks),
-                    }
-                };
-                let line = match self.stands(o.task) {
-                    Standing::Asks => {
-                        let line = span(self.lang.card.waits_answer, s.dim);
-                        out.push(Said::new(span("│", s.dim), line));
-                        return out.push(self.under_way_row(o.task, s));
-                    }
-                    Standing::Works => {
-                        out.push(Said::new(
-                            span("│", s.dim),
-                            span(steps(self.lang.card.at_work(&self.oars())), s.base),
-                        ));
-                        if let Some(who) = self.away(o.task) {
-                            let line = span(self.lang.card.who_does(&who), s.dim);
-                            out.push(Said::new(span("│", s.dim), line));
-                        }
-                        return out.push(self.under_way_row(o.task, s));
-                    }
-                    Standing::Stopping => self.lang.work.stops.to_owned(),
-                    Standing::Parts => {
-                        // its end is told only with theirs, so what it said shows here
-                        if let Some(said) = &o.said {
-                            self.written(out, span("│", s.dim), said.is(self.lang), s.base, w, s);
-                        }
-                        let line = span(fit(&self.parts_so_far(o.task), w), s.dim);
-                        out.push(Said::new(span("│", s.dim), line));
-                        // its card below has the choices
-                        if !self.parts_cards().contains_key(&o.task) {
-                            out.push(self.under_way_row(o.task, s));
-                        }
-                        return;
-                    }
-                    Standing::Starting => self.lang.stand.setting_out.to_owned(),
-                    Standing::Left => return self.left(out, o.task, w, s),
-                };
-                out.push(Said::new(span("│", s.dim), span(line, s.dim)));
-            }
-            TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(o.task) => {
-                out.push(Said::new(
-                    span("│", s.dim),
-                    span(self.lang.stand.stopped, s.dim),
-                ));
-            }
-            status => out.push(Said::new(
-                span("│", s.dim),
-                span(self.lang.card.report_below(&status.said(self.lang)), s.dim),
-            )),
+            // it is a name once it was started
+            _ => {}
+        }
+    }
+
+    /// Under work that was started and does not go on by itself: why, and what can be done.
+    fn not_going(&self, out: &mut Vec<Said>, o: &Offer, w: usize, s: Sty) {
+        if self.stands(o.task) != Standing::Parts {
+            return self.left(out, o.task, w, s);
+        }
+        // its end is told only with theirs, so what it said shows here
+        if let Some(said) = &o.said {
+            self.written(out, span("│", s.dim), said.is(self.lang), s.base, w, s);
+        }
+        let line = span(fit(&self.parts_so_far(o.task), w), s.dim);
+        out.push(Said::new(span("│", s.dim), line));
+        // its card below has the choices
+        if !self.parts_cards().contains_key(&o.task) {
+            out.push(self.under_way_row(o.task, s));
         }
     }
 
@@ -1752,7 +1716,7 @@ impl Tui {
             md::flat(question)
         };
         let (title, frame) = match c.prompt {
-            Prompt::Say => (self.lang.input.say.to_owned(), s.bold),
+            Prompt::Say => (self.say_title(usize::from(area.width)), s.bold),
             Prompt::About(task) => {
                 let title = (self.snap.task(task)).map_or("", |t| t.called(self.lang));
                 let room = usize::from(area.width).saturating_sub(4);
@@ -1810,6 +1774,7 @@ impl Tui {
                 self.lang.input.no_model(&how)
             }
             Prompt::Say if area.width < 48 => self.lang.input.short.to_owned(),
+            Prompt::Say if self.crews_at_work() > 0 => self.lang.input.go_on.to_owned(),
             Prompt::Say => self.lang.input.usual.to_owned(),
             Prompt::About(_) => self.lang.input.about_work.to_owned(),
             Prompt::Discuss(_) | Prompt::DiscussChange(_) => self.lang.input.about_it.to_owned(),
@@ -1837,6 +1802,29 @@ impl Tui {
         self.command_list(buf, area, s);
         self.ask_before_yolo_at(buf, area, s);
         at
+    }
+
+    /// How many pieces of work somebody is on.
+    fn crews_at_work(&self) -> usize {
+        let works = self.underway.works();
+        works.filter(|w| w.task.is_some() && w.goes()).count()
+    }
+
+    /// The title of the box that talks to Theseus. While work goes on it says that this is beside
+    /// the talk, and once a question waits, that: nothing else ever has to be waited for.
+    fn say_title(&self, w: usize) -> String {
+        let t = &self.lang.input;
+        let asks = self.underway.asks.iter().filter(|a| !a.change).count();
+        let more = match (asks, self.crews_at_work()) {
+            (0, 0) => return t.say.to_owned(),
+            (0, n) => t.say_beside(n),
+            (n, _) => t.say_asked(n),
+        };
+        // half of it would say something else
+        match width(&more) + 4 <= w {
+            true => more,
+            false => t.say.to_owned(),
+        }
     }
 
     /// What the mode's name takes of a box's lower edge.

@@ -4,11 +4,12 @@
 //! the talk or on Work.
 
 use theseus_lang::Lang;
-use theseus_ledger::TaskStatus;
+use theseus_ledger::{TaskId, TaskStatus};
 
 use super::chat::Said;
 use super::*;
 use crate::sea::Standing;
+use crate::started::typed_of;
 use crate::talk::Offer;
 use crate::underway::{Ask, Group, How, Over, Work};
 
@@ -23,6 +24,8 @@ const ROWS: u16 = 6;
 /// The room between the parts of the line, and the least that is worth to say of a title there.
 const APART: usize = 3;
 const SOME: usize = 14;
+/// So many rows of the words that work came from stand in the panel.
+const QUOTE: usize = 4;
 
 /// Where what is under way is told: in one place on every screen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -260,43 +263,112 @@ impl Tui {
             > 0
     }
 
-    /// The card of work that was started: its sign on Work, its title, and how it stands. What it
-    /// came to is told where it ended.
+    /// Over what is said about work that was started: its name, and how it stands.
     pub(super) fn started(&self, o: &Offer, w: usize, s: Sty) -> Said {
-        let stopped = self.snap.stopped(o.task);
-        let (t, stand) = (&self.lang.panel, &self.lang.stand);
-        let (sign, how) = match o.status {
-            TaskStatus::Active => match self.stands(o.task) {
-                Standing::Asks => ("▒", t.asks.to_owned()),
-                Standing::Works => {
-                    let who = self.away(o.task).map(|who| self.lang.card.who_does(&who));
-                    ("█", who.unwrap_or_else(|| stand.working.into()))
-                }
-                Standing::Stopping => ("█", self.lang.work.stops.into()),
-                _ if self.queued(o.task) => ("▒", t.its_turn.into()),
-                _ => ("▒", stand.setting_out.into()),
-            },
-            TaskStatus::Failed | TaskStatus::Blocked if stopped => ("░", stand.stopped.into()),
-            TaskStatus::Failed => ("✗", t.result.into()),
-            TaskStatus::Blocked | TaskStatus::Partial => ("▒", t.result.into()),
-            _ => ("░", t.result.into()),
-        };
-        let how = format!(" · {how}");
-        let title = fit_title(&md::flat(&o.title), w.saturating_sub(width(&how)));
-        let picked = self.chat.pick == Some(Choice::Open(o.task));
-        let (st, rest) = match (picked, o.status) {
+        // where it ended says the same, and is what can be picked then
+        let picked = o.status == TaskStatus::Active && self.picks_work(o.task);
+        let how = self.how_it_stands(o.task, o.status);
+        let failed = o.status == TaskStatus::Failed && !self.snap.stopped(o.task);
+        self.tag(&o.title, &how, (failed, picked), w, s)
+    }
+
+    /// The name of work in one row, above whatever is about it. The same name stands wherever
+    /// something is, so that what is far apart is found together.
+    pub(super) fn tag(
+        &self,
+        title: &str,
+        how: &str,
+        (failed, picked): (bool, bool),
+        w: usize,
+        s: Sty,
+    ) -> Said {
+        let how = format!(" · {}", fit(how, w / 2));
+        let title = fit_title(&md::flat(title), w.saturating_sub(2 + width(&how)));
+        let (name, rest) = match (picked, failed) {
             (true, _) => (self.cursor(s), self.cursor(s)),
-            (_, TaskStatus::Active) => (s.base, s.dim),
-            _ => (s.dim, s.dim),
+            (_, true) => (s.red, s.red),
+            _ => (s.base, s.dim),
         };
-        let knot = if o.status == TaskStatus::Active {
-            s.base
-        } else {
-            s.dim
+        let knot = match failed {
+            true => span("✗", s.red),
+            false => span("│", s.dim),
         };
-        let mut row = Said::new(span(sign, knot), vec![span(title, st), span(how, rest)]);
+        let row = vec![span("↳ ", rest), span(title, name), span(how, rest)];
+        let mut row = Said::new(knot, row);
         row.picked = picked;
         row
+    }
+
+    pub(super) fn picks_work(&self, task: TaskId) -> bool {
+        self.chat.pick == Some(Choice::Open(task))
+    }
+
+    /// How work that was started stands: for how long somebody is on it, what it waits for, or how
+    /// it ended.
+    fn how_it_stands(&self, task: TaskId, status: TaskStatus) -> String {
+        let (t, stand) = (&self.lang.panel, &self.lang.stand);
+        match status {
+            TaskStatus::Active => match self.stands(task) {
+                Standing::Asks => t.asks.to_owned(),
+                Standing::Works => {
+                    let mut works = self.underway.works();
+                    let time = works.find(|w| w.task == Some(task));
+                    let time = time.map(|w| w.time(self.lang)).filter(|t| !t.is_empty());
+                    time.unwrap_or_else(|| stand.working.into())
+                }
+                Standing::Stopping => self.lang.work.stops.into(),
+                _ if self.queued(task) => t.its_turn.into(),
+                Standing::Left => self.lang.work.cut_off.into(),
+                _ => stand.setting_out.into(),
+            },
+            TaskStatus::Failed | TaskStatus::Blocked if self.snap.stopped(task) => {
+                stand.stopped.into()
+            }
+            _ => status.said(self.lang).into(),
+        }
+    }
+
+    /// The work that was picked in the talk, in place of the list: its name, how it stands and
+    /// what it is at, the words it came from and what ran for it. `None`: the list is there.
+    fn picked_work(&self, w: usize, h: usize, s: Sty) -> Option<Vec<Line<'static>>> {
+        let id = self.chat.shows.filter(|_| self.view == View::Chat)?;
+        let task = self.snap.task(id)?;
+        let mut rows = Vec::new();
+        let asks = self.underway.asks.len();
+        if asks > 0 {
+            let heading = span(self.lang.panel.heading(&asks), s.red);
+            rows.extend([heading.into(), Line::default()]);
+        }
+        let name = wrap(&md::flat(task.called(self.lang)), w.saturating_sub(2));
+        for (i, part) in name.into_iter().enumerate() {
+            let lead = if i == 0 { "↳ " } else { "  " };
+            rows.push(vec![span(lead, s.dim), span(part, s.bold)].into());
+        }
+        rows.push(under(&self.how_it_stands(id, task.status), w, s));
+        let mut works = self.underway.works();
+        if let Some(work) = works.find(|w| w.task == Some(id) && w.goes()) {
+            rows.push(under(work.at(self.lang), w, s));
+        }
+        let offer = self.snap.talk.offers().find(|o| o.task == id);
+        let words = offer.and_then(|o| o.brief.said.last());
+        if let Some(words) = words.and_then(|q| typed_of(&q.words)) {
+            rows.extend([Line::default(), span(self.lang.card.said, s.dim).into()]);
+            let mut words = wrap(&format!("“{words}”"), w);
+            if words.len() > QUOTE {
+                words.truncate(QUOTE);
+                if let Some(last) = words.last_mut() {
+                    *last = fit(&format!("{last} …"), w);
+                }
+            }
+            rows.extend(words.into_iter().map(|row| Line::from(span(row, s.base))));
+        }
+        rows.push(Line::default());
+        rows.extend(self.ran_for(id, w, s));
+        if rows.len() > h {
+            rows.truncate(h.saturating_sub(1));
+            rows.push(span("…", s.dim).into());
+        }
+        Some(rows)
     }
 
     /// What presses most: the oldest question, else the newest failure and then the newest end
@@ -444,7 +516,9 @@ impl Tui {
             width: PANEL,
             height: (area.y + area.height - 1).saturating_sub(top),
         };
-        let rows = self.panel_rows(usize::from(place.width), usize::from(place.height), s);
+        let (w, h) = (usize::from(place.width), usize::from(place.height));
+        let rows = self.picked_work(w, h, s);
+        let rows = rows.unwrap_or_else(|| self.panel_rows(w, h, s));
         for (dy, row) in (0..).zip(&rows) {
             put(buf, place, dy, row);
         }
@@ -1052,7 +1126,7 @@ mod tests {
         assert_eq!(panel(&mut tui, 156, 30), told);
         let all = there(&mut tui);
         assert!(
-            all.contains("▒  Write the soup chapter · waits its turn"),
+            all.contains("↳ Write the soup chapter · waits its turn"),
             "{all}"
         );
         assert!(!all.contains("Continue"), "{all}");

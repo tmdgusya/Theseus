@@ -658,6 +658,8 @@ pub const TEXTS: Texts = Texts {
         reject: "reject · it is final",
         write: "write",
         leave_it: "leave it",
+        its_page: "its page",
+        the_list: "back to the list",
         why: "why",
         choose: "choose",
         read: "read",
@@ -998,7 +1000,6 @@ pub const TEXTS: Texts = Texts {
         put_off: " · you said not yet",
         by_yolo: " · started by yolo",
         comes: |after| format!("comes {after}"),
-        first_step: |lead, now| format!("{lead} · first step {now}"),
         waits_answer: "waits for your answer",
         at_work: |oars| format!("{oars} at work"),
         who_does: |who| format!("{who} does it"),
@@ -1009,9 +1010,6 @@ pub const TEXTS: Texts = Texts {
         one_part: |title| format!("“{title}” was split up, and one part waits for you"),
         more_parts: |title, n| format!("“{title}” was split up, and {n} parts wait for you"),
         start_line: |id| format!("/start {id} starts it"),
-        steps_done: |lead, n, planks| {
-            format!("{lead} · {} done {planks}", many(n, "step", "steps"))
-        },
         you_chose_it: |button, came| format!("you chose “{button}” · {came}"),
     },
     budget: Budget {
@@ -2010,6 +2008,13 @@ pub const TEXTS: Texts = Texts {
     },
     input: Input {
         say: " Talk to Theseus ",
+        say_beside: |n| format!(" Talk to Theseus · {n} at work beside it "),
+        say_asked: |n| {
+            format!(
+                " Talk to Theseus · {} for you ",
+                many(n, "question", "questions")
+            )
+        },
         discuss: |what| format!(" Talk it over: {what} "),
         answer: |what| format!(" ⚑ Your answer to: {what} "),
         why_not: |what| format!(" ⚑ Why not: {what} "),
@@ -2021,6 +2026,7 @@ pub const TEXTS: Texts = Texts {
         no_model: |how| format!("No model · {how} connects one"),
         short: "Type, or / for commands",
         usual: "Type a message, or / for commands",
+        go_on: "Go on talking, the work goes on. / for commands",
         about_work: "Ask about it, or say what should be different",
         about_it: "Ask about it, or say what you think",
         type_answer: "Type your answer",
@@ -3507,7 +3513,6 @@ pub const TEXTS: Texts = Texts {
         thinking: "Thinking",
         its_turn: "waits its turn",
         asks: "asks below",
-        result: "its result is below",
         dream: "Looking back over finished work",
         moment: "<1 min",
         lasts: |long| long.to_string(),

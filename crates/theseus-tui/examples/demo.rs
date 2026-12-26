@@ -6,7 +6,7 @@
 //! cargo run -p theseus-tui --example demo -- --live           # the sample ledger keeps being written
 //! ```
 //! Options: `--palette aegean|labyrinth|minotaur|ariadne|athena`, `--renderer
-//! braille|block|ascii|silhouette`, `--no-motion`, `--no-splash`, `--256`, and for the sample
+//! braille|block|ascii|silhouette`, `--no-motion`, `--no-splash`, `--256`, `--korean`, and for the sample
 //! ledger `--budget under|none|over`: 820k tokens spent today (120k of them dreaming) against a
 //! daily cap of 1M (the default), no cap, or 800k.
 
@@ -52,6 +52,7 @@ fn main() -> std::io::Result<()> {
             "--no-splash" => opts.splash = false,
             "--256" => opts.color = Some(ColorMode::Ansi256),
             "--live" => live = true,
+            "--korean" => opts.language = theseus_lang::Setting::Always(theseus_lang::Lang::Ko),
             "--budget" => {
                 daily = match value().as_str() {
                     "under" => Some(1_000_000),

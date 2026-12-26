@@ -1,45 +1,71 @@
-//! The card of work that was started is one line in the talk: the sign Work has for it, its title,
-//! and how it stands. Enter opens its page, where the rest is. Nothing else folds: an offer, work
-//! that was cut off and work with parts to start stay whole, for somebody has to decide there.
-//! What may be told to a crew at work is an offer too, with a card of its own.
-//!
-//! What yolo started was agreed to by nobody. Its card stays whole until all of it was on the
-//! screen, and then until something new comes into the talk: nothing folds under the eyes of
-//! whoever reads it.
+//! Work that was started has no card in the talk. Its name stands in one row, after `↳`, over the
+//! answer that is about it, and again over what it came to, so what is far apart is found together.
+//! That row picked, Enter shows the work in the panel beside the talk, and Enter once more opens
+//! its page. An offer, work that was cut off and work with parts to start keep their cards, for
+//! somebody has to decide there. What may be told to a crew at work is an offer too.
 
-use std::collections::BTreeMap;
+use theseus_ledger::{LEFT_OUT, TaskId, TaskStatus};
 
-use theseus_ledger::{TaskId, TaskStatus};
-
-use crate::app::{Choice, Tui};
+use crate::app::Tui;
 use crate::sea::Standing;
-use crate::talk::{Conversation, Offer, What};
+use crate::talk::{Offer, What};
+use crate::ui::status::Place;
 
-/// The cards of yolo that are whole, each with the last line of the talk when all of it had been on
-/// the screen.
-pub(crate) type Whole = BTreeMap<TaskId, Option<i64>>;
-
-/// What yolo started, of the work in this talk.
-fn ordered(talk: &Conversation) -> impl Iterator<Item = &Offer> {
-    let started = |o: &&Offer| !matches!(o.status, TaskStatus::Proposed | TaskStatus::Replaced);
-    talk.offers().filter(|o| o.by_order).filter(started)
-}
-
-/// Whoever wrote a message had the talk above it before them.
-fn below_the_newest_message(talk: &Conversation, task: TaskId) -> bool {
-    let said = |l: &crate::talk::Line| matches!(l.what, What::Said { .. });
-    let from = talk.lines.iter().rposition(said).unwrap_or(0);
-    talk.lines[from..].iter().any(|l| match &l.what {
-        What::Said { offers, .. } => offers.iter().any(|o| o.task == task),
-        What::Ordered(o) | What::Again(o) => o.task == task,
-        What::Ended { .. } => false,
-    })
+/// What the sovereign typed of `words`, in one line: neither the tags of pictures nor what stood
+/// before a paste that was left out. `None`: nothing is left to know it by.
+pub(crate) fn typed_of(words: &str) -> Option<String> {
+    let typed = words.rsplit(LEFT_OUT).map(|part| {
+        let mut out = String::new();
+        let mut rest = part;
+        while let Some((before, tag)) = rest.split_once("[Image ") {
+            out.push_str(before);
+            rest = tag.split_once(']').map_or("", |(_, after)| after);
+        }
+        out.push_str(rest);
+        let line = out.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+        line.to_owned()
+    });
+    typed.into_iter().find(|line| !line.is_empty())
 }
 
 impl Tui {
-    /// The card of `o` is one line.
+    /// The end of `task` told on `line` is the newest that the talk has of it, and nobody is on it
+    /// again: there it can be picked.
+    pub(crate) fn ends_last(&self, task: TaskId, line: i64) -> bool {
+        let later = self.snap.talk.lines.iter().filter(|l| l.id > line);
+        let again = |what: &What| match what {
+            What::Ended { task: t, .. } => *t == task,
+            What::Again(o) => o.task == task,
+            _ => false,
+        };
+        !later.into_iter().any(|l| again(&l.what)) && !self.is_active(task)
+    }
+
+    fn is_active(&self, task: TaskId) -> bool {
+        let task = self.snap.task(task);
+        task.is_some_and(|t| t.status == TaskStatus::Active)
+    }
+
+    /// Shows picked work in the panel, where there is one. `false`: there is none, or it is there
+    /// already, and its page is to be opened.
+    pub(crate) fn shows_beside(&mut self, task: TaskId) -> bool {
+        let shows = self.place == Place::Panel && self.chat.shows != Some(task);
+        if shows {
+            self.chat.shows = Some(task);
+            self.dirty = true;
+        }
+        shows
+    }
+
+    /// The panel has work that was picked.
+    pub(crate) fn work_beside(&self) -> bool {
+        self.place == Place::Panel && self.chat.shows.is_some()
+    }
+
+    /// The card of `o` is its name over what is said about it.
     pub(crate) fn folds(&self, o: &Offer) -> bool {
-        let calm = match o.status {
+        match o.status {
             TaskStatus::Proposed | TaskStatus::Replaced => false,
             TaskStatus::Active => match self.stands(o.task) {
                 Standing::Parts => false,
@@ -48,34 +74,30 @@ impl Tui {
                 _ => true,
             },
             _ => true,
-        };
-        calm && !self.whole.contains_key(&o.task)
+        }
     }
+}
 
-    /// Takes in what yolo started since the talk was `was`, and lets go of what was read.
-    pub(crate) fn tell_whole(&mut self, was: Option<&Conversation>) {
-        let talk = &self.snap.talk;
-        let was = was.filter(|was| was.id == talk.id);
-        let new = ordered(talk).map(|o| o.task).filter(|task| match was {
-            Some(was) => !ordered(was).any(|o| o.task == *task),
-            None => below_the_newest_message(talk, *task),
-        });
-        let mut whole: Whole = new.map(|task| (task, None)).collect();
-        let last = talk.last();
-        let picked = self.chat.pick.map(Choice::card);
-        let stays = |task: &TaskId, read: &Option<i64>| {
-            read.is_none_or(|read| read == last) || picked == Some((0, task.0))
-        };
-        let kept = ordered(talk).filter_map(|o| Some((o.task, *self.whole.get(&o.task)?)));
-        whole.extend(kept.filter(|(task, read)| stays(task, read)));
-        self.whole = whole;
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    /// A frame of the talk was drawn: notes which of these cards were read by now.
-    pub(crate) fn whole_read(&mut self) {
-        let last = self.snap.talk.last();
-        for (task, read) in self.whole.iter_mut().filter(|(_, read)| read.is_none()) {
-            *read = self.chat.read.whole((0, task.0)).then_some(last);
+    #[test]
+    fn work_is_known_by_what_was_typed_and_not_by_what_was_pasted() {
+        for (words, line) in [
+            ("Mend the\n links", Some("Mend the links")),
+            (
+                "[Image 1: a b.png]  too many numbers",
+                Some("too many numbers"),
+            ),
+            (
+                "our memory <> […] </> do I approve this?",
+                Some("do I approve this?"),
+            ),
+            ("fix this: […]", Some("fix this:")),
+            ("[Image 1: a.png]", None),
+        ] {
+            assert_eq!(typed_of(words).as_deref(), line, "{words}");
         }
     }
 }
