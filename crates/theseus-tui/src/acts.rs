@@ -26,6 +26,15 @@ pub enum State {
     Chosen(usize, Option<Result<Phrase, Phrase>>),
 }
 
+/// What an option does, in a line: with the words it passes on, when it does.
+pub(crate) fn says(o: &ActOption, lang: Lang) -> String {
+    let says = o.says.is(lang);
+    match &o.tells {
+        Some(t) => format!("{says}: {}", t.brief.line()),
+        None => says.to_owned(),
+    }
+}
+
 /// The execution whose script put a card in the conversation.
 pub fn offered_by(conn: &Connection, offer: OfferId) -> Option<ExecutionId> {
     let sql = "SELECT execution FROM action_offers WHERE id = ?1";
@@ -52,7 +61,7 @@ pub fn told(conn: &Connection, execution: ExecutionId, lang: Lang) -> Vec<String
             [execution.0],
             |r| {
                 let options = parse_options(1, &r.get::<_, String>(1)?)?;
-                let all: Vec<&str> = options.iter().map(|o| o.says.is(lang)).collect();
+                let all: Vec<String> = options.iter().map(|o| says(o, lang)).collect();
                 let chosen = r.get::<_, Option<usize>>(4)?.and_then(|n| options.get(n));
                 let words: Option<String> = r.get(7)?;
                 let text = |text| Phrase::recorded(text, words.as_deref());
@@ -66,6 +75,9 @@ pub fn told(conn: &Connection, execution: ExecutionId, lang: Lang) -> Vec<String
                 };
                 let then = match chosen {
                     _ if r.get(2)? => lang.card.to_look_at.to_owned(),
+                    Some(o) if o.tells.is_some() => {
+                        lang.card.you_chose_it(&o.button.is(lang), &came)
+                    }
                     Some(o) => lang.card.you_chose(&o.button.is(lang), &o.line, &came),
                     None if r.get(3)? => lang.card.you_said_not_now.into(),
                     None => lang.card.undecided.into(),

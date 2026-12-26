@@ -242,6 +242,7 @@ fn a_budget_runs_out_at_its_cap_and_the_narrowest_is_named_first() {
             tokens: Some(100),
             cost: None,
         },
+        turns: None,
     };
     assert!(l.set_budgets(&budgets, "test").unwrap());
 

@@ -12,8 +12,13 @@
 //!   ([`Entry::Cut`]) and is never sent to a model as something it answered;
 //! - what the caller's transcript has waiting for the run ([`Transcript::append_heard`]) goes in
 //!   before the model is asked again, and before an answer or a report may end the loop;
-//! - the loop ends within its turn budget, and at the request step once its [`Meter`] says a
-//!   spend budget has run out (`SpendExhausted`).
+//! - the loop goes on until the model finishes, the caller aborts it or the provider fails. It ends
+//!   sooner only by a limit that somebody set: on its turns ([`Config::turn_limit`]), or on what
+//!   may be spent, once its [`Meter`] says at the request step that this ran out
+//!   (`SpendExhausted`).
+//!
+//! **Length.** A transcript may grow past what the model can take. All of it stays, and a request
+//! carries what there is room for ([`room`]).
 //!
 //! **Durability.** The loop's state is its [`Transcript`]; nothing else survives a crash. Each step
 //! is derived from what the transcript holds, so [`Agent::run`] on a transcript that already has
@@ -22,6 +27,7 @@
 //! repeated call id from its own record instead of running the code twice.
 
 mod render;
+mod room;
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -33,8 +39,11 @@ use theseus_ai::{
     AiError, AssistantMessage, CancellationToken, Client, Context, Message, Model, Options,
     Pricing, StopReason as AiStop, StreamEvent, ToolCall, ToolCallId, ToolSpec,
 };
+use theseus_lang::Phrase;
 
 pub use render::render;
+
+use room::Room;
 
 /// The one tool's name.
 pub const RUN: &str = "run";
@@ -46,8 +55,11 @@ pub struct Config {
     pub system: String,
     /// TypeScript declarations of the API scripts may call.
     pub declarations: String,
-    /// Model requests the loop may make (AgentLoop.tla `MaxTurns`).
-    pub max_turns: u32,
+    /// The most model requests the loop may make, if somebody set that (AgentLoop.tla `limit`).
+    pub turn_limit: Option<TurnLimit>,
+    /// How many entries at the start of the transcript another loop wrote, which this one goes on
+    /// from: `prompt` comes after them, and their turns count toward no limit here.
+    pub goes_on_from: usize,
     /// Console output beyond this many bytes is cut in the middle before the model sees it.
     pub console_limit: usize,
     pub options: Options,
@@ -61,7 +73,8 @@ impl Config {
         Config {
             system: system.into(),
             declarations: declarations.into(),
-            max_turns: 50,
+            turn_limit: None,
+            goes_on_from: 0,
             console_limit: 8 * 1024,
             options: Options::default(),
             history: Vec::new(),
@@ -76,6 +89,14 @@ impl Config {
             self.declarations
         )
     }
+}
+
+/// A limit on a loop's turns, which nothing sets by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnLimit {
+    pub turns: u32,
+    /// Where it was set, in words for whoever set it. It is kept with the end the limit makes.
+    pub set_by: Phrase,
 }
 
 /// The `run` tool as the model sees it.
@@ -118,12 +139,16 @@ pub enum StopReason {
         call: ToolCallId,
         value: Value,
     },
-    /// A budget ran out after `turns` turns: the turn budget, or, when `spend` says which, a
+    /// A limit was reached after `turns` turns: the one on turns, or, when `spend` says which, a
     /// spend budget the [`Meter`] reported (as it described it; the loop never reads it).
     Budget {
         turns: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spend: Option<Value>,
+        /// Where the limit on turns was set ([`TurnLimit::set_by`]). An end without this and
+        /// without `spend` was made when a loop had a limit that nobody had set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set_by: Option<Phrase>,
     },
     /// The provider failed. The failed turn is not in the transcript.
     Error {
@@ -312,6 +337,8 @@ pub struct Agent {
     cancel: CancellationToken,
     subscribers: Vec<Subscriber>,
     meter: Option<Box<dyn Meter>>,
+    /// How often the provider said that what there was room for was too much ([`Room::of`]).
+    refused: u32,
 }
 
 pub type Subscriber = Box<dyn FnMut(&LoopEvent)>;
@@ -324,13 +351,14 @@ enum Phase {
         calls: Vec<ToolCall>,
         turn: u32,
     },
-    /// Every call has a result: the next step is a model request (or the budget's end).
+    /// Every call has a result: the next step is a model request (or a limit's end).
     Requesting {
         turns: u32,
     },
 }
 
-fn phase(entries: &[Entry]) -> Phase {
+/// Where `entries` stand; the turns of the first `before` of them are not this loop's.
+fn phase(entries: &[Entry], before: usize) -> Phase {
     if let Some(Entry::End(reason)) = entries.last() {
         return Phase::Ended(reason.clone());
     }
@@ -341,9 +369,9 @@ fn phase(entries: &[Entry]) -> Phase {
             Entry::Cut(_) | Entry::End(_) => None,
         })
         .collect();
-    let turns = messages
-        .iter()
-        .filter(|m| matches!(m, Message::Assistant(_)))
+    let own = entries.get(before..).unwrap_or_default().iter();
+    let turns = own
+        .filter(|e| matches!(e, Entry::Message(Message::Assistant(_))))
         .count() as u32;
     let last_assistant = messages
         .iter()
@@ -401,7 +429,7 @@ fn parse_call(call: &ToolCall) -> Result<RunCall, ToolError> {
 /// stays as it was. Returns how the run ended.
 pub fn abort<T: Transcript>(transcript: &mut T) -> Result<StopReason, LoopError> {
     let failed = |e: T::Error| LoopError::Transcript(e.into());
-    let calls = match phase(&transcript.load().map_err(failed)?) {
+    let calls = match phase(&transcript.load().map_err(failed)?, 0) {
         Phase::Ended(reason) => return Ok(reason),
         Phase::Executing { calls, .. } => calls,
         Phase::Requesting { .. } => Vec::new(),
@@ -438,6 +466,7 @@ impl Agent {
             cancel: CancellationToken::new(),
             subscribers: Vec::new(),
             meter: None,
+            refused: 0,
         }
     }
 
@@ -467,9 +496,9 @@ impl Agent {
         }
     }
 
-    /// Runs the loop on `transcript` until it ends or a call suspends. An empty transcript starts
-    /// with `prompt` as the user message (AgentLoop.tla `AgentStart`); a non-empty one resumes and
-    /// `prompt` is ignored.
+    /// Runs the loop on `transcript` until it ends or a call suspends. One with nothing of this
+    /// loop's in it ([`Config::goes_on_from`]) starts with `prompt` as the user message
+    /// (AgentLoop.tla `AgentStart`); any other resumes and `prompt` is ignored.
     pub async fn run<T: Transcript, X: Executor>(
         &mut self,
         transcript: &mut T,
@@ -479,10 +508,10 @@ impl Agent {
         let mut entries = transcript
             .load()
             .map_err(|e| LoopError::Transcript(e.into()))?;
-        self.emit(LoopEvent::AgentStart {
-            resumed: !entries.is_empty(),
-        });
-        if entries.is_empty() {
+        let before = self.config.goes_on_from;
+        let resumed = entries.len() > before;
+        self.emit(LoopEvent::AgentStart { resumed });
+        if !resumed {
             self.commit(
                 transcript,
                 &mut entries,
@@ -492,7 +521,7 @@ impl Agent {
         // The turn this process has started and not yet ended, if any.
         let mut open: Option<u32> = None;
         let exit = loop {
-            match phase(&entries) {
+            match phase(&entries, before) {
                 Phase::Ended(reason) => break Exit::Ended(reason),
                 Phase::Executing { calls, turn } => {
                     if open != Some(turn) {
@@ -562,6 +591,52 @@ impl Agent {
         }
     }
 
+    /// The limit on turns, once `turns` turns are all it allows.
+    fn out_of_turns(&self, turns: u32) -> Option<&TurnLimit> {
+        let limit = self.config.turn_limit.as_ref();
+        limit.filter(|limit| turns >= limit.turns)
+    }
+
+    /// What the model is sent: the system prompt, the history, and what there is room for of the
+    /// transcript.
+    fn context(&self, entries: &[Entry]) -> Context {
+        let system = self.config.system_prompt();
+        let tools = vec![run_tool()];
+        let messages: Vec<&Message> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Message(m) => Some(m),
+                Entry::Cut(_) | Entry::End(_) => None,
+            })
+            .collect();
+        let history = &self.config.history;
+        let fixed = room::tokens(&system)
+            + room::tokens(&tools[0].description)
+            + room::tokens(&tools[0].parameters.to_string())
+            + history.iter().map(room::weight).sum::<u64>();
+        let shown = Room::of(&self.model, self.refused).show(fixed, &messages);
+        Context {
+            system,
+            messages: history.iter().cloned().chain(shown).collect(),
+            tools,
+        }
+    }
+
+    /// `sent` was too much for the model by the provider's own count, which this loop only
+    /// guesses: from now on it sends less. `None` when there is nothing left to leave out.
+    fn with_less(&mut self, sent: &Context, entries: &[Entry]) -> Option<Context> {
+        const LEAST: u32 = 12;
+        let weigh = |c: &Context| c.messages.iter().map(room::weight).sum::<u64>();
+        while self.refused < LEAST {
+            self.refused += 1;
+            let less = self.context(entries);
+            if weigh(&less) < weigh(sent) {
+                return Some(less);
+            }
+        }
+        None
+    }
+
     /// One model request, and the commit of its answer. Returns the turn when it stays open
     /// for the calls the model made.
     async fn request<T: Transcript>(
@@ -574,13 +649,18 @@ impl Agent {
             self.commit(transcript, entries, vec![Entry::End(StopReason::Aborted)])?;
             return Ok(None);
         }
-        // The turn budget first: a loop out of turns asks its meter nothing.
-        let spend = match turns < self.config.max_turns {
-            true => self.exhausted()?,
-            false => None,
+        // The limit on turns first: a loop out of turns asks its meter nothing.
+        let set_by = self.out_of_turns(turns).map(|limit| limit.set_by.clone());
+        let spend = match &set_by {
+            Some(_) => None,
+            None => self.exhausted()?,
         };
-        if turns >= self.config.max_turns || spend.is_some() {
-            let end = StopReason::Budget { turns, spend };
+        if set_by.is_some() || spend.is_some() {
+            let end = StopReason::Budget {
+                turns,
+                spend,
+                set_by,
+            };
             self.commit(transcript, entries, vec![Entry::End(end)])?;
             return Ok(None);
         }
@@ -588,31 +668,29 @@ impl Agent {
         let turn = turns + 1;
         self.emit(LoopEvent::TurnStart { turn });
         self.emit(LoopEvent::MessageStart { turn });
-        let context = Context {
-            system: self.config.system_prompt(),
-            messages: self
-                .config
-                .history
-                .iter()
-                .chain(entries.iter().filter_map(|e| match e {
-                    Entry::Message(m) => Some(m),
-                    Entry::Cut(_) | Entry::End(_) => None,
-                }))
-                .cloned()
-                .collect(),
-            tools: vec![run_tool()],
+        let mut context = self.context(entries);
+        let message = loop {
+            let message = self.stream(&context, turn).await;
+            if let Some(meter) = &mut self.meter {
+                let priced = self.model.pricing != Pricing::default();
+                meter
+                    .spent(&Spent {
+                        turn,
+                        message: &message,
+                        priced,
+                    })
+                    .map_err(LoopError::Meter)?;
+            }
+            // The request was never answered, so it is still the same one that goes out again.
+            let too_long = matches!(&message.stop_reason, AiStop::Failed(e) if e.is_too_long());
+            if !too_long || self.cancel.is_cancelled() {
+                break message;
+            }
+            match self.with_less(&context, entries) {
+                Some(less) => context = less,
+                None => break message,
+            }
         };
-        let message = self.stream(&context, turn).await;
-        if let Some(meter) = &mut self.meter {
-            let priced = self.model.pricing != Pricing::default();
-            meter
-                .spent(&Spent {
-                    turn,
-                    message: &message,
-                    priced,
-                })
-                .map_err(LoopError::Meter)?;
-        }
         // AgentLoop.tla takes no answer once aborted, even one the provider sent in full. The
         // token is the abort: a stream it cut short fails `Aborted`, and one that finished first
         // does not.
@@ -752,7 +830,7 @@ impl Agent {
             // A report ends the run only once it has heard what was said to it. With no turn or
             // money left to act on that, the report counts and what was said stays unheard.
             Some(end @ StopReason::Concluded { .. })
-                if turn < self.config.max_turns && self.exhausted()?.is_none() =>
+                if self.out_of_turns(turn).is_none() && self.exhausted()?.is_none() =>
             {
                 self.commit_heard(transcript, entries, &new, Some(end))?;
             }

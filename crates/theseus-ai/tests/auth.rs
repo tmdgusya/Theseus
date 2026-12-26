@@ -17,6 +17,7 @@ use theseus_ai::{
     Access, AiError, Auth, CancellationToken, Catalog, Client, Context, Credential, Keyring, Model,
     Options, Provider, ProviderId, Secret, SignInEvent, Standing,
 };
+use theseus_lang::Phrase;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::unbounded_channel;
@@ -765,7 +766,7 @@ async fn xai_signs_in_by_device_code() {
     assert_eq!(
         keyring.standing(&provider("xai")),
         Ok(Standing::Ready {
-            source: "signed in".into(),
+            source: Phrase::of(|l| l.sign.signed_in),
             stored: true
         })
     );

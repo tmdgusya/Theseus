@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use theseus_lang::Phrase;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     ExecutionId, OfferId, Origin, Proposal, ProposalId, Status, TaskId, TaskStatus, answering,
     held, kept,
@@ -21,6 +21,16 @@ use crate::talk::What;
 /// Work changes hands between a click and the crew that takes it up: only what nobody has for
 /// this long has been left.
 const BETWEEN: Duration = Duration::from_secs(1);
+/// The button that has work which ended done once more.
+pub(crate) fn again_word(stopped: bool, cut_short: bool, lang: Lang) -> &'static str {
+    let t = &lang.act;
+    match (stopped, cut_short) {
+        (true, _) => t.start_again,
+        (false, true) => t.continue_it,
+        (false, false) => t.try_again,
+    }
+}
+
 /// Work that ended undone and can be tried again from the conversation: the newest.
 const UNDONE: usize = 2;
 
@@ -269,6 +279,15 @@ impl Tui {
                 _ => None,
             });
         undone.take(UNDONE).collect()
+    }
+
+    /// A limit ended `task`, so that trying it again goes on from there.
+    pub(crate) fn was_cut_short(&self, task: TaskId) -> bool {
+        self.snap
+            .talk
+            .lines
+            .iter()
+            .any(|l| matches!(&l.what, What::Ended { task: t, cut_short: true, .. } if *t == task))
     }
 
     /// The work somebody is on now.

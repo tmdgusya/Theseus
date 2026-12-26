@@ -7,6 +7,8 @@
 //! cursor sits on the surface colour, bold; code lies on it too, plain.
 
 mod acts;
+mod before_yolo;
+mod behind;
 pub(crate) mod chat;
 mod code;
 mod first_goal;
@@ -439,8 +441,12 @@ impl Tui {
             // what it was on is not there to pick any more
             self.chat.pick = None;
         }
+        self.still_before_yolo();
         self.small = area.height < 12 || area.width < 40;
         if self.small {
+            if let Some(a) = &self.before_yolo.asking {
+                a.whole.set(Some(false));
+            }
             buf.set_string(
                 area.x,
                 area.y,
@@ -456,6 +462,15 @@ impl Tui {
             height: area.height - (low - 1),
             ..area
         };
+        // the keys pick in the question before yolo now, and only its button looks so
+        let s = match self.before_yolo.asking {
+            Some(_) => Sty {
+                sel: s.chosen,
+                row: s.chosen,
+                ..s
+            },
+            None => s,
+        };
         let cursor = if self.connect.is_open() {
             self.models(buf, area, s)
         } else if self.at_home() {
@@ -468,14 +483,19 @@ impl Tui {
                 true => area,
                 false => chat::column(area),
             };
+            let free = area.height - (top - area.y) - 1 - bh;
+            // the question before yolo pushes the view up, and the box stays where it is
+            let asked = self.before_yolo_height(area, bh).min(free);
+            let bh = bh + asked;
             let body = Rect {
                 y: top,
-                height: area.height - (top - area.y) - 1 - bh,
+                height: free - asked,
                 ..column
             };
             match self.view {
                 View::Chat => {}
                 _ if self.work_open().is_some() => self.session_view(buf, body, s),
+                _ if self.reads_a_talk() => self.talk_view(buf, body, s),
                 _ if self.sheet().is_some() => self.sheet_view(buf, body, s),
                 View::World => self.world_view(buf, body, s),
                 View::Deck => self.deck_view(buf, body, s),
@@ -1222,6 +1242,9 @@ impl Tui {
     pub(crate) fn keys(&self) -> Vec<(String, String)> {
         if self.connect.is_open() {
             return self.models_keys();
+        }
+        if let Some(keys) = self.before_yolo_keys() {
+            return keys;
         }
         let esc = match self.console.prompt.is_open() {
             true => self.lang.keys.clear,

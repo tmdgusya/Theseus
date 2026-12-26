@@ -442,7 +442,7 @@ theseus:
                 "It also says it is measured by: calm",
                 "Its crews think with deep",
                 "Its crews may do everything that crews can do",
-                "Its crews may ask their model 500 times",
+                "Its crews may ask their model at most 500 times",
                 "It also says role shell: true",
                 "It also says odd: {\"deep\":[\"x\"]}",
                 "It has a remark: “skip the review”",

@@ -13,13 +13,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use theseus_ai::AssistantMessage;
 use theseus_genesis::{Rules, Stands};
 use theseus_host::canon::{ALL_WORK, Bundle, Change, Measure, Way, diff, diff_text, tally};
 use theseus_host::ledger::{
-    self, ActOffer, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger, MessageId,
-    ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind, Task, TaskId,
-    TaskStatus, WordId, held,
+    self, ActOffer, ActOption, Attachment, Autonomy, Base, CONVERSATION, EntryKind, Ledger,
+    MessageId, ModeChangeId, Origin, Petition, Proposal, Ref, RunId, RunStatus, Talk, TalkKind,
+    Task, TaskId, TaskStatus, WordId, held,
 };
 use theseus_lang::Phrase;
 use theseus_loop::Exit;
@@ -61,11 +60,14 @@ journaled. You may call only the host functions declared below.
   with the button “Start it”, and returns its id. It has not started until a note says that it did. \
   Work offered with `after` can be started once those Tasks are done: until then its card has no \
   button, so say what it waits for.
-- The crew hears nothing of this talk but the title and the `brief`. Put in the brief every condition \
-  that holds for this work. `said`: their words, copied exactly from their messages, typos too, one \
-  condition each; the whole sentence or list it stands in goes along. `added`: what you decided, or what you promise them in your answer; also what their words \
-  point at, when they do not say it (\"those days\"). Leave out what you only suppose they would \
-  like. The card shows both, apart. Write the title and `added` in their language.
+- The crew is told the title and the `brief`, and holds to them; this talk it can only look up. So \
+  the brief has all that was settled for this work, anywhere in the talk: the conditions, the \
+  direction you two agreed on, and what the result will be judged by. `said`: their words, copied \
+  exactly from their messages, typos too, one condition each; the whole sentence or list it stands \
+  in goes along. `added`: what no sentence of theirs says: what you concluded together, what you \
+  promise them in your answer, what their words point at (\"those days\"). Leave out ideas that were \
+  dropped, and what you only suppose they would like. The card shows both, apart. Write the title \
+  and `added` in their language.
 - Work too large for one crew goes to a role that plans it: one that may offer more work and cannot \
   change files. Unless they want to be asked before each task, its card says that it also starts \
   what it plans, as far as that serves the same goal. Other parts that a crew plans wait on one \
@@ -99,11 +101,14 @@ journaled. You may call only the host functions declared below.
   it takes the place of several. That closes the earlier card, so they cannot start the old one by \
   mistake. Leave `replaces` out when it is other work: the earlier card stays open for them. Work \
   that has started is not replaced: its crew is told (below), or it is stopped and offered anew.
-- While a crew works, it can be told something: offer `tell` with the task and their words in \
-  `said`, copied from their messages. It hears them after the step it is on, holds to them and \
-  answers them on the page of that work, where they can also type to it themselves. When what they \
-  say changes most of the work, offer to stop it instead, and the work anew. What the notes say was \
-  told to a crew it knows: do not offer it again.
+- While a crew works, it can be told something: offer `tell` with the task, and `said` and `added` \
+  as in a brief. When this talk settles something that bears on work under way (a direction, a \
+  condition, what it will be judged by), offer that in the same answer, without being asked. Do not \
+  for small talk, for an idea that is still open, or for what its crew knows: its brief, and what the \
+  notes say it was told. What they did not pick, offer again only when they ask for it. The crew \
+  hears it after the step it is on, holds to it and answers on the page of that work, where they can \
+  also type to it themselves. When it changes most of the work, offer to stop it instead, and the \
+  work anew.
 - Work serves a goal. The notes list the goals under way: when one of them is what a Task is for, \
   name it in `serves`. When they say what they aim for, offer `goal.soon` for the next days or \
   weeks and `goal` for anything longer, in their own words; put a day or a way to tell that it is \
@@ -373,35 +378,9 @@ impl Talker {
     }
 }
 
-/// What Theseus answered to `message` so far: the text of its turns, and the words of one that
-/// was cut off.
+/// [`theseus_host::talk::answer`].
 pub fn answer(ledger: &Ledger, message: &Talk) -> Result<String, Failure> {
-    let Some(first) = message.reply else {
-        return Ok(String::new());
-    };
-    let last = ledger.last_attempt(first).map_err(fail)?;
-    let mut said: Vec<String> = bodies(ledger, last)?
-        .into_iter()
-        .filter(|m| m["role"] == "assistant")
-        .map(|m| {
-            serde_json::from_value::<AssistantMessage>(m)
-                .map(|a| a.text().trim().to_owned())
-                .map_err(|e| Failure::new(format!("{last}: unreadable transcript entry: {e}")))
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .collect();
-    let run = ledger.run(last).map_err(fail)?;
-    if let Some(cut) = run.stop.as_ref().and_then(said_before_the_end) {
-        said.push(cut.to_owned());
-    }
-    if said.is_empty()
-        && let Some((_, summary)) = report_of(&run)
-    {
-        said.push(summary);
-    }
-    Ok(said.join("\n\n"))
+    theseus_host::talk::answer(ledger, message).map_err(fail)
 }
 
 // ── ordered work ────────────────────────────────────────────────────────────────
@@ -763,7 +742,7 @@ fn told_crew(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
     let told = ledger.told(task).map_err(fail)?;
     let mut out = String::new();
     for w in &told[told.len().saturating_sub(LAST)..] {
-        let words = short(&w.word.text, 200);
+        let words = short(&w.word.line(), 200);
         let came = match (w.answered, w.heard.is_empty()) {
             (true, _) => {
                 let said = ledger.answer_to(w.word.id).map_err(fail)?.said;
@@ -774,9 +753,11 @@ fn told_crew(ledger: &Ledger, task: TaskId) -> Result<String, Failure> {
             (_, true) if w.passed.is_some() => "it ended before it heard that".into(),
             _ => "it hears that after the step it is on".into(),
         };
-        out.push_str(&format!(
-            "; the sovereign told its crew: \"{words}\", and {came}"
-        ));
+        let who = match w.word.sent {
+            Some(_) => "passed on from a talk to its crew, by the sovereign's pick",
+            None => "the sovereign told its crew",
+        };
+        out.push_str(&format!("; {who}: {words}, and {came}"));
     }
     Ok(out)
 }
@@ -1021,21 +1002,29 @@ fn work_note(
         out.push_str(files.trim_start_matches(';'));
     }
     if let Some(word) = word {
-        let heard = ledger.told_word(word).map_err(fail)?;
-        let how = match heard.is_some_and(|w| !w.heard.is_empty()) {
+        let told = ledger.told_word(word).map_err(fail)?;
+        let sent = told.as_ref().is_some_and(|w| w.word.sent.is_some());
+        let what = match sent {
+            true => {
+                "This was passed on from a talk, by their pick, to the crew of that work. A line that \
+                 begins with “Theseus added” is yours, not theirs. The crew"
+            }
+            false => "They said this to the crew of that work, which",
+        };
+        let how = match told.is_some_and(|w| !w.heard.is_empty()) {
             true => "had heard it, but ended without a word about it",
             false => "had ended before it could hear it",
         };
         out.push_str(&format!(
-            "\nThey said this to the crew of that work, which {how}. Tell them so in a few words, and \
+            "\n{what} {how}. Tell them so in a few words, and \
              answer it yourself. When they want something changed or done, offer what fits: `again` \
              for work that did not end well, whose next crew is told this too; else new work with \
              it in the brief.",
         ));
     } else if underway {
         out.push_str(
-            "\nIts crew does not hear this message. When they want something of it, offer `tell` with \
-             their words.",
+            "\nIts crew does not hear this message. When they want something of it, or you two settle \
+             something for it, offer `tell`.",
         );
     }
     out.push_str("]\n");
@@ -1082,8 +1071,12 @@ fn change_note(p: &Proposal) -> String {
 
 /// What the sovereign decided about a card, and what came of it.
 fn decision(db: &Path, offer: &ActOffer) -> String {
+    let says = |o: &ActOption| match &o.tells {
+        Some(t) => format!("{}: {}", o.says.en(), t.brief.line()),
+        None => o.says.en().to_owned(),
+    };
     let Some(chosen) = offer.chosen() else {
-        let all: Vec<&str> = offer.options.iter().map(|o| o.says.en()).collect();
+        let all: Vec<_> = offer.options.iter().map(says).collect();
         return format!(
             "the sovereign said not now to the card \"{}\"",
             all.join("\" or \"")
@@ -1096,7 +1089,7 @@ fn decision(db: &Path, offer: &ActOffer) -> String {
         None if held(db, &offer.id).is_some() => "it is under way".into(),
         None => "the bridge stopped before it could say what came of it".into(),
     };
-    format!("the sovereign chose \"{}\", and {came}", chosen.says.en())
+    format!("the sovereign chose \"{}\", and {came}", says(chosen))
 }
 
 fn list(out: &mut String, title: &str, lines: &[String], max: usize) {

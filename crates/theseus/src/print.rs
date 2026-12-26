@@ -6,7 +6,9 @@ use std::path::Path;
 
 use theseus_ai::{Message, ToolCallId};
 use theseus_crew::{Crew, CrewEvent, Role, Tally};
-use theseus_host::ledger::{DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId, plain};
+use theseus_host::ledger::{
+    Brief, DispatchDecision, Ledger, Petition, SpendOf, Talk, TaskId, plain,
+};
 use theseus_host::{declarations, host_api_hash};
 use theseus_lang::{Lang, padded};
 use theseus_loop::{Exit, LoopEvent, StopReason};
@@ -111,9 +113,13 @@ pub fn ending(exit: &Exit) -> String {
             )
         }
         Exit::Ended(StopReason::Stop) => "the model stopped without a report".into(),
-        Exit::Ended(StopReason::Budget { turns, spend }) => {
-            crate::budget::stopped(u64::from(*turns), spend.as_ref())
-        }
+        Exit::Ended(StopReason::Budget {
+            turns,
+            spend,
+            set_by,
+        }) => crate::budget::stopped(u64::from(*turns), spend.as_ref(), set_by.as_ref())
+            .en()
+            .to_owned(),
         Exit::Ended(StopReason::Error { error }) => error.to_string(),
         Exit::Ended(StopReason::Aborted) => "stopped".into(),
         Exit::Suspended { call } => format!("{call} waits for the sovereign"),
@@ -216,13 +222,7 @@ pub fn reply(
             .agreed(task.id)
             .map_err(|e| theseus_crew::Failure::new(e.to_string()))?;
         out.push_str(&format!("\n◇ {} {:?}\n", task.id, task.title));
-        for q in &agreed.brief.said {
-            let by = if q.pasted { " (pasted)" } else { "" };
-            out.push_str(&format!("  you said{by}: “{}”\n", q.words));
-        }
-        for line in &agreed.brief.added {
-            out.push_str(&format!("  I add: {line}\n"));
-        }
+        out.push_str(&brief(&agreed.brief));
         out.push_str(&format!("  start it with: theseus start {}\n", task.id));
     }
     let cards = ledger
@@ -231,10 +231,15 @@ pub fn reply(
     for card in cards.iter().filter(|c| c.message == message.id) {
         for o in &card.options {
             out.push_str(&format!("\n◇ {}\n", o.says.en()));
+            out.push_str(
+                &o.tells
+                    .as_ref()
+                    .map_or_else(String::new, |t| brief(&t.brief)),
+            );
             for line in o.note.en().lines() {
                 out.push_str(&format!("  {line}\n"));
             }
-            if o.keeps.is_some() {
+            if o.keeps.is_some() || o.tells.is_some() {
                 out.push_str("  pick it on the bridge: run theseus\n");
                 continue;
             }
@@ -246,6 +251,16 @@ pub fn reply(
         }
     }
     Ok(out)
+}
+
+/// What a card shows of a talk, and whose words are whose.
+fn brief(brief: &Brief) -> String {
+    let said = brief.said.iter().map(|q| {
+        let by = if q.pasted { " (pasted)" } else { "" };
+        format!("  you said{by}: “{}”\n", q.words)
+    });
+    let added = brief.added.iter().map(|line| format!("  I add: {line}\n"));
+    said.chain(added).collect()
 }
 
 /// The end of `theseus run` or of one run resumed: how the Task's last run ended.
@@ -369,7 +384,8 @@ fn role_block(out: &mut String, role: &Role, lang: Lang) {
     field(out, t.l_may, &role.may_said(lang));
     field(out, t.l_models, &models.join(" → "));
     field(out, t.l_grant, &role.grant.functions().join(" "));
-    field(out, t.l_budget, &t.turns(&role.turns));
+    let turns = role.turns.map(|n| t.at_most(&n));
+    field(out, t.l_turns, turns.as_deref().unwrap_or(t.no_limit));
     if !role.keywords.is_empty() {
         field(out, t.l_keywords, &role.keywords.join(", "));
     }

@@ -99,7 +99,7 @@ pub(crate) fn subject(conn: Option<&Connection>, cite: &Cite, lang: Lang) -> Str
         Cite::Ref(Ref::Word(id)) => theseus_ledger::told_word(conn, *id)
             .ok()
             .flatten()
-            .map(|t| t.word.text),
+            .map(|t| t.word.line()),
         _ => None,
     });
     named.unwrap_or_else(|| cite.to_string())
@@ -139,8 +139,17 @@ fn of_word(conn: &Connection, worlds: Worlds<'_>, id: WordId, lang: Lang) -> Opt
 /// What you said to work under way, and who answered.
 fn said_to_it(conn: &Connection, told: &theseus_ledger::Told, lang: Lang) -> Vec<Told> {
     let when = moment(&told.word.at);
-    let words = short(&told.word.text, QUOTE);
-    let mut out = vec![(SAID, lang.story.said_to_it(&words, &when))];
+    let said = match &told.word.sent {
+        Some(sent) => {
+            let words = short(&sent.brief.line(), QUOTE);
+            lang.story.passed_to_it(&words, &when)
+        }
+        None => {
+            let words = short(&told.word.text, QUOTE);
+            lang.story.said_to_it(&words, &when)
+        }
+    };
+    let mut out = vec![(SAID, said)];
     let answer = theseus_ledger::answer_to(conn, told.word.id).unwrap_or_default();
     out.push(match (told.heard.first(), answer.said, told.passed) {
         (Some(_), Some(said), _) => (WORK, lang.story.it_answered(&short(&said, QUOTE))),
@@ -685,6 +694,7 @@ mod tests {
             look: false,
             note: String::new().into(),
             keeps: None,
+            tells: None,
         };
         let offer = l.offer_acts(exec, 1, &[option]).unwrap();
         let conn = Connection::open(&db).unwrap();

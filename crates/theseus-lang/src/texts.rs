@@ -547,6 +547,7 @@ texts! {
         quit,
         what_changed,
         goes_with,
+        open_it,
     }
 
     /// What the header of a page says.
@@ -758,7 +759,6 @@ texts! {
         no_concept(id),
         breaks(top, visions),
         no_vision(top),
-        turns_out(turns),
         tokens_out(budget, spent, limit, turns),
         cost_out(budget, spent, limit, turns),
         spend_out(turns, spend),
@@ -776,6 +776,9 @@ texts! {
         end_budget,
         end_aborted,
         end_error,
+        sent_at(id, at),
+        picked_on(card, exec),
+        pasted_words(words, message),
     }
 
     /// How work ended that made no report.
@@ -785,7 +788,8 @@ texts! {
         last_step(error),
         without_a_word,
         budget_out,
-        turns_out(n),
+        stays_and_goes_on(task),
+        stays,
     }
 
     /// The cards of what the bridge can do.
@@ -829,6 +833,7 @@ texts! {
         more_parts(title, n),
         start_line(id),
         steps_done(lead, n: usize, planks),
+        you_chose_it(button, came),
     }
 
     /// Budgets that ran out.
@@ -848,7 +853,7 @@ texts! {
         left_none,
         left(left),
         who_spent,
-        of_dreams(spent, cap),
+        of_dreams(used),
         limits,
         a_day(most),
         a_task(most),
@@ -863,11 +868,17 @@ texts! {
         tokens_cost(tokens, cost: f64),
         tokens_at_least(tokens, cost: f64),
         tokens_unpriced(tokens),
-        none,
         tokens(n),
         tokens_or(n, cost: f64),
         tokens_and(n, cost: f64),
         mend(why),
+        turns_set(turns: usize, by),
+        turns_old(turns: usize),
+        turns(n: usize),
+        either(cap, turns),
+        within(spent, cap),
+        they_may_use(used, most),
+        none,
     }
 
     /// What went wrong with a model.
@@ -1008,7 +1019,7 @@ texts! {
         changes_says(work),
         why_says(what),
         why_note,
-        crew_of(title, words),
+        crew_of(title),
         parts_of(title, parts),
         once_more,
         for_goal(goal),
@@ -1037,6 +1048,7 @@ texts! {
         language_auto_says,
         language_auto_note,
         language_show_says,
+        talk_says(work),
     }
 
     /// What is said around an answer.
@@ -1196,6 +1208,7 @@ texts! {
         which_is_for(title),
         the_purpose,
         nothing_says,
+        passed_to_it(words, when),
     }
 
     /// What the bridge says of itself in passing.
@@ -1276,6 +1289,8 @@ texts! {
         ran(command),
         ran_until(command, end),
         it_ended(n),
+        talk_doing,
+        talk,
     }
 
     /// Pictures in the box and in the conversation.
@@ -1433,6 +1448,7 @@ texts! {
         blocked(title),
         failed(title),
         finished(title),
+        talk,
     }
 
     /// What waits for the user, in the header.
@@ -1804,6 +1820,7 @@ texts! {
         cannot_use(why),
         approved(id),
         rejected(id),
+        told_already,
     }
 
     /// What is wrong with a role of the crew.
@@ -1900,7 +1917,7 @@ texts! {
         no_auditor,
         no_reader,
         no_change(why),
-        looked_back(run, spent, cap),
+        looked_back(run, tokens),
         stopped_at(phase),
         cannot_any_more(why),
         died,
@@ -1921,8 +1938,6 @@ texts! {
         next_at(at),
         looks_after(who),
         last(at, n: usize),
-        used(spent, cap),
-        used_up(spent, cap),
         replay,
         abstract_,
         rehearse,
@@ -1930,6 +1945,11 @@ texts! {
         report,
         noted(note),
         left_out(file, why),
+        used_some(spent),
+        used_of(spent, cap),
+        and_cost(cost: f64, most: f64),
+        and_no_limit,
+        and_no_more,
     }
 
     /// What the bridge answers to what was typed or picked, and what it tells by itself.
@@ -2013,7 +2033,6 @@ texts! {
         no_report_words(words),
         ended_how(work, how),
         after_turns(why, n: usize),
-        turns_out(n: usize),
         stopped(work, why),
         is_stopped(work),
         was_stopped(work),
@@ -2025,6 +2044,7 @@ texts! {
         none_ready,
         cut_off(work, why),
         it_cut_off(why),
+        stopped_goes_on(work, why, then),
     }
 
     /// Stopping work, going on with it, and what is under way.
@@ -2324,8 +2344,9 @@ texts! {
         l_may,
         l_models,
         l_grant,
-        l_budget,
-        turns(n),
+        l_turns,
+        at_most(n),
+        no_limit,
         l_keywords,
         l_reviews,
         alone,
@@ -2439,5 +2460,38 @@ texts! {
         read_only,
         is_folder,
         no_folder,
+    }
+
+    /// The question that Shift+Tab asks before yolo.
+    before_yolo: BeforeYolo {
+        no_room,
+        pick_first,
+        enter_picks(button),
+        stay_in(mode),
+        on_to(mode),
+    }
+
+    /// The talk that a piece of work came from.
+    behind: Behind {
+        say_which,
+        no_such_work(id),
+        nothing_yet,
+        unread,
+        rest_unread,
+        no_talk,
+        offered_here,
+        offered_then_later,
+        title(work),
+        from(at, words),
+        open_it,
+        from_talk(at, words),
+        passed_on,
+        passed_on_to_all(work),
+    }
+
+    /// Where a limit on turns was set.
+    limit: Limit {
+        page(page),
+        config,
     }
 }

@@ -19,7 +19,7 @@ use crate::steps::{Detail, Step};
 use crate::talk::{self, Reply};
 
 /// The answer to a message is still to come, or being given.
-fn still_answers(said: &talk::What) -> bool {
+pub(super) fn still_answers(said: &talk::What) -> bool {
     matches!(
         said,
         talk::What::Said {
@@ -30,7 +30,7 @@ fn still_answers(said: &talk::What) -> bool {
 }
 
 /// Something it offers can still be picked, and what that does may change meanwhile.
-fn waits_for_a_pick(said: &talk::What) -> bool {
+pub(super) fn waits_for_a_pick(said: &talk::What) -> bool {
     matches!(said, talk::What::Said { offers, acts, .. }
         if offers.iter().any(|o| o.status == TaskStatus::Proposed)
             || acts.iter().any(|a| a.state == State::Open))
@@ -51,6 +51,20 @@ fn all_rows<'a>(session: &'a Session, end: &'a [Said]) -> Vec<&'a Said> {
 
 /// Most rows the title takes.
 const TITLE: usize = 2;
+
+/// `title` on top of a page, on no more than [`TITLE`] rows.
+pub(super) fn titled(title: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
+    let mut rows = wrap(title, w);
+    if rows.len() > TITLE {
+        rows.truncate(TITLE);
+        if let Some(last) = rows.last_mut() {
+            *last = format!("{}…", fit(last, w.saturating_sub(1)).trim_end_matches('…'));
+        }
+    }
+    let row = |row| Line::from(span(row, s.bold));
+    rows.into_iter().map(row).collect()
+}
+
 /// Rows a page must have for a row of air above what can be done.
 const AIR: u16 = 14;
 
@@ -74,6 +88,10 @@ impl Tui {
         for (i, line) in head.iter().enumerate() {
             put(buf, col, i as u16, line);
         }
+        // the talk it came from stands in the head
+        let choices: Vec<_> = (choices.into_iter())
+            .filter(|(c, _)| *c != Choice::Talk(task))
+            .collect();
         let words: Vec<String> = choices.iter().map(|(_, word)| word.clone()).collect();
         let rows = rows_of(&words, w, 2);
         let foot = rows.len() as u16;
@@ -105,19 +123,11 @@ impl Tui {
         self.wrapped.borrow_mut().sweep();
     }
 
-    /// What the work is, whole, and in a line how it stands and what it took.
+    /// What the work is, whole, in a line how it stands and what it took, and in another where in
+    /// the talk it came from.
     fn session_head(&self, session: &Session, w: usize, s: Sty) -> Vec<Line<'static>> {
         let title = (self.snap.task(session.task)).map_or("", |t| t.called(self.lang));
-        let mut rows = wrap(title, w);
-        if rows.len() > TITLE {
-            rows.truncate(TITLE);
-            if let Some(last) = rows.last_mut() {
-                *last = format!("{}…", fit(last, w.saturating_sub(1)).trim_end_matches('…'));
-            }
-        }
-        let mut out: Vec<Line> = (rows.into_iter())
-            .map(|row| Line::from(span(row, s.bold)))
-            .collect();
+        let mut out = titled(title, w, s);
         let mut line = self.state_of(session, s);
         if session.spend.tokens.total() > 0 {
             // how many requests it took is for the page that says why
@@ -126,6 +136,14 @@ impl Tui {
             line.push(span(format!(" · {spend}"), s.dim));
         }
         out.push(clip(line, w));
+        if let Some(from) = &session.from {
+            let picked = session.pick == Some(Choice::Talk(session.task));
+            let style = if picked { self.cursor(s) } else { s.dim };
+            let at = stamp(&from.at, self.lang);
+            let text = self.lang.behind.from_talk(&at, &md::flat(&from.text));
+            let text = format!("▸ {text}");
+            out.push(Line::from(span(fit(&text, w), style)));
+        }
         out
     }
 
@@ -278,6 +296,33 @@ impl Tui {
         let card = takes.and_then(|c| read::card_of(&cards, c.card()));
         read.drawn(&all, &cards, first..first + shown.len(), card);
         let hidden = takes.is_some_and(|c| !read.whole(c.card()));
+        self.hang(buf, body, &shown);
+        for i in 0..shown.len() {
+            if cursor == Some(first + i) && session.pick.is_none() {
+                let row = Rect {
+                    x: body.x + 2,
+                    y: body.y + i as u16,
+                    width: body.width.saturating_sub(2),
+                    height: 1,
+                };
+                buf.set_style(row, self.at(s));
+            }
+        }
+        if below > 0 && body.height > 0 {
+            let more = Line::from(vec![
+                span(format!(" {} · ", self.lang.view.below(&(below + 1))), s.dim),
+                span("End", s.bold),
+                span(format!("{} ", self.lang.view.latest), s.dim),
+            ]);
+            let mw = more.width() as u16;
+            let y = body.y + body.height - 1;
+            buf.set_line(body.x + body.width.saturating_sub(mw), y, &more, mw);
+        }
+        (session.read, session.hidden) = (read, hidden);
+    }
+
+    /// Draws `shown` from the top of `body`, each with what hangs on the thread.
+    pub(super) fn hang(&self, buf: &mut Buffer, body: Rect, shown: &[&Said]) {
         for (i, said) in shown.iter().enumerate() {
             let y = body.y + i as u16;
             buf.set_span(body.x, y, &said.knot, 1);
@@ -291,27 +336,8 @@ impl Tui {
             for (from, cols, to) in said.links() {
                 lead_to(buf, (line.x + from, y), *cols, to);
             }
-            if cursor == Some(first + i) && session.pick.is_none() {
-                let row = Rect {
-                    x: body.x + 2,
-                    width: body.width.saturating_sub(2),
-                    ..line
-                };
-                buf.set_style(row, self.at(s));
-            }
         }
-        self.draw_pictures(buf, &shown, (body.x + 3, body.y));
-        if below > 0 && body.height > 0 {
-            let more = Line::from(vec![
-                span(format!(" {} · ", self.lang.view.below(&(below + 1))), s.dim),
-                span("End", s.bold),
-                span(format!("{} ", self.lang.view.latest), s.dim),
-            ]);
-            let mw = more.width() as u16;
-            let y = body.y + body.height - 1;
-            buf.set_line(body.x + body.width.saturating_sub(mw), y, &more, mw);
-        }
-        (session.read, session.hidden) = (read, hidden);
+        self.draw_pictures(buf, shown, (body.x + 3, body.y));
     }
 
     /// The rows of an entry; returned: which of them the cursor can be on.
@@ -354,6 +380,15 @@ impl Tui {
             }
             What::Told(word, to) => {
                 out.push(bare(s));
+                if let Some(sent) = &word.word.sent {
+                    let t = &self.lang.behind;
+                    let line = to.as_ref().map(|work| t.passed_on_to_all(work));
+                    let line = line.unwrap_or_else(|| t.passed_on.into());
+                    self.block(out, span("●", s.base), &line, s.bold, w, s);
+                    self.agreed(out, &sent.brief, w, s);
+                    self.block(out, thread(), &self.word_stands(session, word), s.dim, w, s);
+                    return spots;
+                }
                 let text = match to {
                     Some(title) => self.lang.open.you_to_all(&title, &word.word.text),
                     None => self.lang.open.you(&word.word.text),
@@ -484,7 +519,7 @@ impl Tui {
 
     /// What was said about the work, what Theseus answered and what it offers. The buttons stand at
     /// the foot of the page. `crew`: somebody is at work who does not hear it.
-    fn asked_here(
+    pub(super) fn asked_here(
         &self,
         out: &mut Vec<Said>,
         said: &talk::What,
@@ -586,12 +621,14 @@ impl Tui {
                         _ => format!("{}: {}", o.button.is(self.lang), o.says.is(self.lang)),
                     };
                     self.block(out, knot, &line, s.base, w, s);
+                    if let Some(tells) = &o.tells {
+                        self.agreed(out, &tells.brief, w, s);
+                    }
                     self.block(out, thread(), o.note.is(self.lang).trim_end(), s.dim, w, s);
                 }
                 about(out, from, Choice::NotNow(a.id));
                 continue;
             }
-            let option = |o: &theseus_ledger::ActOption| o.says.is(self.lang).to_owned();
             let (which, how) = match &a.state {
                 State::Open => (None, String::new()),
                 State::Passed => (None, format!(" · {}", self.lang.card.passed)),
@@ -606,12 +643,16 @@ impl Tui {
                     (Some(*n), came)
                 }
             };
-            let says: Vec<String> = match which.and_then(|n| a.options.get(n)) {
-                Some(o) => vec![option(o)],
-                None => a.options.iter().map(option).collect(),
+            let of = match which.and_then(|n| a.options.get(n)) {
+                Some(o) => std::slice::from_ref(o),
+                None => a.options.as_slice(),
             };
+            let says: Vec<&str> = of.iter().map(|o| o.says.is(self.lang)).collect();
             let line = format!("{}{how}", says.join(" / "));
             self.block(out, span("◇", s.dim), &line, s.base, w, s);
+            for tells in of.iter().filter_map(|o| o.tells.as_ref()) {
+                self.agreed(out, &tells.brief, w, s);
+            }
         }
     }
 

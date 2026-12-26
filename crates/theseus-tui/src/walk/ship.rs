@@ -17,8 +17,8 @@ use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
     Grade, Hold, Inscription, Ledger, MessageId, Mode, NewChange, NewExecution, NewLogEntry,
     NewProposal, NewRun, NewSpend, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet,
-    ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId, TaskStatus, Tokens, VERDICTS,
-    Verdict, Word,
+    ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId, TaskStatus, Tells, Tokens,
+    VERDICTS, Verdict, Word,
 };
 
 use super::{Call, Dice, Ship, Step, Walker, of_both, press, seeds, steps, told};
@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// What people type that leads somewhere, and what looks as if it did.
-const LINES: [&str; 47] = [
+const LINES: [&str; 48] = [
     "/",
     "/h",
     "/help",
@@ -56,6 +56,7 @@ const LINES: [&str; 47] = [
     "/history charter",
     "/changes",
     "/changes task/2",
+    "/talk task/2",
     "/proposals",
     "/proposals proposal/2",
     "/new",
@@ -102,10 +103,12 @@ pub(super) struct State {
     language: Setting,
 }
 
-fn again() -> [Phrase; 2] {
+/// The buttons that have work done once more.
+fn again() -> [Phrase; 3] {
     [
         Phrase::of(|l| l.act.try_again),
         Phrase::of(|l| l.act.start_again),
+        Phrase::of(|l| l.act.continue_it),
     ]
 }
 
@@ -297,6 +300,11 @@ impl Bridge for Engine {
             None => Phrase::of(|l| l.card.not_now),
         };
         self.decided(format!("{offer} {option:?}"), &[word]);
+        if let Some(n) = option.filter(|n| card.options[*n].tells.is_some()) {
+            let told = Phrase::of(|l| l.helm.told);
+            let _ = l.pass_on(offer, n, &told).map_err(fail)?;
+            return Ok(Phrase::default());
+        }
         l.choose_act(offer, option).map_err(fail)?;
         if option.is_some() {
             l.act_came(offer, &Ok(of_both("it is done", "다 했어요").into()))
@@ -445,7 +453,10 @@ impl Bridge for Engine {
         self.0.borrow().mode
     }
 
-    fn set_mode(&mut self, mode: Mode, _how: &str) -> Reply {
+    fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
+        if mode == Mode::Yolo && how == "Shift+Tab" {
+            self.decided("yolo".into(), &[Phrase::of(|l| l.can.autonomy_yolo_button)]);
+        }
         self.0.borrow_mut().mode = Some(mode);
         Ok(of_both("That is how it goes on from now", "이제부터 그렇게 할게요").into())
     }
@@ -777,7 +788,7 @@ impl Crew {
                     "/models",
                 ];
                 let look = dice.one_in(4);
-                let options: Vec<ActOption> = (0..=dice.below(4))
+                let mut options: Vec<ActOption> = (0..=dice.below(4))
                     .map(|_| ActOption {
                         name: "dream.now".into(),
                         line: (*dice.pick(&lines[if look { 2..5 } else { 0..2 }])).into(),
@@ -786,8 +797,22 @@ impl Crew {
                         note: some_long(dice.text()).into(),
                         look,
                         keeps: None,
+                        tells: None,
                     })
                     .collect();
+                // some pass something on to a crew; which ones takes no dice either
+                let active = self.l.tasks(TaskStatus::Active).unwrap_or_default();
+                let crew = active.iter().rev().find(|t| t.id != talk(&self.l));
+                if let Some(t) = crew.filter(|_| !look && options.len() == 1) {
+                    let o = &mut options[0];
+                    let says = o.says.en().to_owned();
+                    let added = vec![some_long(says.clone())];
+                    (o.name, o.line) = ("tell".into(), format!("/tell {} {says}", t.id));
+                    o.says = Phrase::of(|l| l.can.crew_of(&t.title));
+                    let said = Vec::new();
+                    let brief = Brief { said, added };
+                    o.tells = Some(Tells { task: t.id, brief });
+                }
                 self.l.offer_acts(e, 1, &options).ok()?;
             }
             6 => {

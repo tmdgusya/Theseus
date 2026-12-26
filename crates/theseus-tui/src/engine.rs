@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 
 use theseus_genesis::Genesis;
 use theseus_lang::{Lang, Phrase, Setting};
-use theseus_ledger::{Mode, TaskId};
+use theseus_ledger::{ActOption, Mode, TaskId};
 
 use crate::app::Tui;
 use crate::connect::{Heard, Job};
@@ -78,6 +78,7 @@ pub(crate) struct Round {
     dreaming: Option<bool>,
     fonts: Option<Fonts>,
     language: Option<Setting>,
+    yolo: Option<ActOption>,
     world: Option<Inspected>,
     moot: BTreeMap<String, Option<Phrase>>,
     plans: BTreeMap<TaskId, bool>,
@@ -108,6 +109,7 @@ impl Round {
             dreaming: b.dreaming(),
             fonts: b.fonts(),
             language: b.language(),
+            yolo: b.yolo(),
             world: wants.world.map(|blank| inspect(b, blank)),
             plans: wants.plans.into_iter().map(|t| (t, b.plans(t))).collect(),
             moot: (wants.moot.into_iter())
@@ -144,6 +146,7 @@ impl Aside {
             dreaming: bridge.dreaming(),
             fonts: bridge.fonts(),
             language: bridge.language(),
+            yolo: bridge.yolo(),
             ..Round::default()
         };
         let thread = worker(ENGINE, told.clone(), move || work(bridge, &to))?;
@@ -337,6 +340,11 @@ impl Engine {
     /// The bridge speaks `lang` from now on.
     pub fn speaks(&mut self, lang: Lang) {
         self.begin(move |b| b.speaks(lang));
+    }
+
+    pub fn yolo(&self) -> Option<ActOption> {
+        self.seen()
+            .map_or_else(|a| a.last.yolo.clone(), |b| b.yolo())
     }
 
     /// `None`: it can be chosen, or nobody has asked before.

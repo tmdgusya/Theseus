@@ -253,15 +253,20 @@ impl Connector {
         })
     }
 
-    /// What a crew asks before it records anything; `words` says it for where the sovereign is.
-    pub fn reach(self: &Arc<Self>, words: fn(&Trouble) -> Phrase) -> Reach {
+    /// What a crew asks before it records anything, told for the bridge or for the command line,
+    /// wherever the sovereign is.
+    pub fn reach(self: &Arc<Self>, on_the_bridge: bool) -> Reach {
         let connector = self.clone();
         Arc::new(move |name| match connector.trouble(name) {
             None => Ok(()),
             Some(trouble) => Err(Unreachable {
-                why: words(&trouble),
+                why: match on_the_bridge {
+                    true => trouble.on_the_bridge(),
+                    false => trouble.on_the_command_line(),
+                },
                 unknown: !matches!(trouble, Trouble::Provider { .. }),
-                none: matches!(trouble, Trouble::Unset { .. }),
+                // the command line names the alias instead
+                none: on_the_bridge && matches!(trouble, Trouble::Unset { .. }),
             }),
         })
     }

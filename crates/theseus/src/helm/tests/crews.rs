@@ -384,7 +384,8 @@ fn budget_and_crew_answer_before_anything_is_started_and_write_nothing() {
     }));
     let said = helm.submit("/budget").unwrap();
     assert!(
-        said.en().starts_with("Spent today: nothing\n") && said.en().contains("  a day: none\n"),
+        said.en().starts_with("Spent today: nothing\n")
+            && said.en().contains("  a day: no limit\n"),
         "{said:?}"
     );
     assert!(

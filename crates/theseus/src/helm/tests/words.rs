@@ -62,13 +62,15 @@ fn a_word_reaches_the_crew_at_work_and_theseus_once_there_is_none() {
         entries.map(|e| e.body.to_string()).collect()
     };
     let talk = l.conversation().unwrap().unwrap();
-    assert!(transcript(&l, talk).contains("they did not say"));
+    assert!(transcript(&l, talk).contains("the person did not say"));
     let offer = card(&l);
     let sentence = "Please dont make the music any faster.";
     assert_eq!(
         offer.options[0].says.en(),
-        format!("Tell the crew of “Write a tune”: “{sentence}”")
+        "Tell the crew of “Write a tune”"
     );
+    let tells = offer.options[0].tells.as_ref().unwrap();
+    assert_eq!(tells.brief.said[0].words, sentence);
     assert_eq!(l.told(TaskId(2)).unwrap().len(), 1, "a card tells nobody");
     helm.choose(offer.id, Some(0)).unwrap();
     let told = l.told(TaskId(2)).unwrap();
@@ -306,4 +308,79 @@ fn a_word_told_by_a_line_or_a_card_keeps_what_was_pasted() {
     assert_eq!(told, ["a.md", "look at a.md first", "", "cargo fmt"]);
     helm.submit("/stop task/2").unwrap();
     quiet(&helm);
+}
+
+/// PassedOn.tla `OnlyByAPick`: what the talk settles for work under way goes to its crew by a pick
+/// alone, in yolo too. The parts of the work hear it as well, once each.
+#[test]
+fn a_conclusion_of_the_talk_goes_to_the_crew_by_a_pick_alone() {
+    let dir = world(&[
+        ("theseus", &plays("voice.json")),
+        ("crew", &plays("crew.json")),
+    ]);
+    let d = dir.path();
+    let settled = "It ends on the note it began on.";
+    let tell = "try { return await bridge.offer({ do: 'tell', task: 'task/2', said: ['Let it come home at the end'], added: ['It ends on the note it began on.'] }); } catch (e) { return e.message; }";
+    turns(
+        d,
+        "voice.json",
+        json!([
+            { "text": "Then it ends where it began." },
+            { "run": [tell] },
+            { "text": "Pick it and its crew hears that." },
+            { "run": [tell] },
+            { "text": "You did not pick it, so I leave it." },
+        ]),
+    );
+    turns(
+        d,
+        "crew.json",
+        json!([
+            { "run": [waits(d, "first", "go")] },
+            { "text": "It comes home, then.", "run": ["report({ status: 'done', summary: 'a tune' });"] },
+        ]),
+    );
+    let mut helm = helm(d, None, Mode::Pilot);
+    helm.submit("/autonomy yolo").unwrap();
+    helm.submit("/task Write a tune").unwrap();
+    until("the step runs", || d.join("first").exists());
+    let answered = |helm: &Helm| until("answered", || !lock(&helm.ctx.voice).answering);
+    helm.submit("How should it end?").unwrap();
+    answered(&helm);
+    helm.submit("Let it come home at the end").unwrap();
+    answered(&helm);
+    let l = ledger(d);
+    let offer = card(&l);
+    helm.news();
+    assert!(l.told(TaskId(2)).unwrap().is_empty(), "yolo tells nobody");
+    assert!(l.act_offer(offer.id).unwrap().choice.is_none());
+
+    // unasked, the same is not offered a second time
+    helm.submit("And how loud is it?").unwrap();
+    answered(&helm);
+    assert_eq!(card(&l).id, offer.id);
+
+    helm.choose(offer.id, Some(0)).unwrap();
+    assert!(helm.choose(offer.id, Some(0)).is_err(), "once");
+    let told = l.told(TaskId(2)).unwrap();
+    assert_eq!(told.len(), 1);
+    let sent = told[0].word.sent.as_ref().unwrap();
+    assert_eq!(
+        (sent.card, &sent.brief.added[..]),
+        (offer.id, &[settled.to_owned()][..])
+    );
+    let came = l.act_offer(offer.id).unwrap().choice.unwrap().came;
+    assert!(came.unwrap().unwrap().en().starts_with("Told."));
+
+    std::fs::write(d.join("go"), "").unwrap();
+    quiet(&helm);
+    let told = l.told(TaskId(2)).unwrap().remove(0);
+    assert!(told.answered && told.heard.len() == 1, "{told:?}");
+    assert_eq!(status(d, 2), TaskStatus::Done);
+    // nobody works on it any more: a card like it takes no pick, and nothing goes on record
+    let late = helm.moot("/tell task/2 anything");
+    assert_eq!(
+        late.as_ref().map(Phrase::en),
+        Some("nobody works on it any more")
+    );
 }

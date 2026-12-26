@@ -16,7 +16,7 @@ use theseus_lang::Lang;
 use crate::app::{Choice, DeckKey, Listed, Prompt, Tui, View};
 
 /// Nobody answers to something new on the screen sooner than this.
-const REACTS: Duration = Duration::from_millis(250);
+pub(crate) const REACTS: Duration = Duration::from_millis(250);
 
 /// What the keys that decide something would do.
 #[derive(Debug, Clone, PartialEq)]
@@ -187,6 +187,7 @@ impl Tui {
 
     /// The last frame drawn is with the terminal.
     pub(crate) fn aim_shown(&mut self) {
+        self.before_yolo_shown();
         if let Some(t) = self.turned.as_mut().filter(|t| t.drawn) {
             t.shown.get_or_insert_with(Instant::now);
         }
@@ -200,13 +201,18 @@ impl Tui {
             return true;
         }
         self.chat.went_on = None;
+        if k.code == KeyCode::Enter && self.too_soon_for_yolo(at) {
+            return true;
+        }
         let known = |t: &Turned| t.shown.is_some_and(|shown| at >= shown + REACTS);
         if self.turned.as_ref().is_some_and(known) {
             self.turned = None;
         }
         if let Some(t) = &self.turned {
             let (from, now) = (t.from.clone(), self.aim());
-            if k.code == KeyCode::Enter && !self.enter_hits(&from, &now) {
+            // the question before yolo has an Enter of its own
+            let theirs = self.before_yolo.asking.is_none();
+            if k.code == KeyCode::Enter && theirs && !self.enter_hits(&from, &now) {
                 return self.missed();
             }
         }
@@ -245,15 +251,15 @@ impl Tui {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use serde_json::json;
     use theseus_ledger::{
-        Attempt, EntryId, EntryKind, Ledger, NewExecution, NewRun, NewTask, Origin, PetitionId,
-        PlankSet, Status, TaskId, TaskStatus,
+        Attempt, EntryId, EntryKind, Ledger, Mode, NewExecution, NewRun, NewTask, Origin,
+        PetitionId, PlankSet, Status, TaskId, TaskStatus,
     };
 
     use super::*;
@@ -261,7 +267,7 @@ mod tests {
 
     /// Notes what was started, and what was said.
     #[derive(Clone, Default)]
-    struct Heard(Rc<RefCell<Vec<String>>>);
+    struct Heard(Rc<RefCell<Vec<String>>>, Rc<Cell<Option<Mode>>>);
 
     impl Bridge for Heard {
         fn submit(&mut self, line: &str) -> Reply {
@@ -277,6 +283,13 @@ mod tests {
         }
         fn request_correction(&mut self, _: EntryId, _: &str) -> Reply {
             Ok("".into())
+        }
+        fn mode(&self) -> Option<Mode> {
+            self.1.get()
+        }
+        fn set_mode(&mut self, mode: Mode, _: &str) -> Reply {
+            self.1.set(Some(mode));
+            Ok(mode.to_string().into())
         }
     }
 
@@ -547,5 +560,65 @@ mod tests {
         s.shows();
         s.press(KeyCode::Enter, long);
         assert_eq!(s.heard().len(), 1);
+    }
+
+    #[test]
+    fn an_enter_pressed_before_the_question_was_read_does_not_enter_yolo() {
+        let mut s = Ship::new();
+        s.heard.1.set(Some(Mode::Auto));
+        s.shows();
+        let mode = |s: &Ship| s.heard.1.get().unwrap();
+        // typed ahead: the question is in no frame yet, however late it is
+        let long = Instant::now() + ms(60_000);
+        for key in [KeyCode::BackTab, KeyCode::Right, KeyCode::Enter] {
+            s.press(key, long);
+        }
+        assert_eq!(mode(&s), Mode::Auto);
+        // it came a moment ago
+        s.shows();
+        s.press(KeyCode::Enter, Instant::now() + ms(20));
+        assert_eq!(mode(&s), Mode::Auto);
+        let said = s.tui.notice.clone().expect("it says why nothing happened");
+        assert!(said.0.contains("changed just now"), "{}", said.0);
+        // the question is still there, and now it was read
+        s.press(KeyCode::Enter, Instant::now() + ms(1000));
+        assert_eq!(mode(&s), Mode::Yolo);
+    }
+
+    #[test]
+    fn a_second_enter_on_the_question_sends_no_draft() {
+        for lit in [KeyCode::Left, KeyCode::Right] {
+            let mut s = Ship::new();
+            s.heard.1.set(Some(Mode::Auto));
+            s.shows();
+            for c in "a draft".chars() {
+                s.press(KeyCode::Char(c), Instant::now());
+            }
+            s.press(KeyCode::BackTab, Instant::now());
+            s.press(lit, Instant::now());
+            s.shows();
+            s.press(KeyCode::Enter, Instant::now() + ms(1000));
+            assert!(s.tui.before_yolo.asking.is_none());
+            s.shows();
+            s.press(KeyCode::Enter, Instant::now() + ms(20));
+            assert_eq!(s.heard(), [""; 0]);
+            s.press(KeyCode::Enter, Instant::now() + ms(1000));
+            assert_eq!(s.heard(), ["a draft"]);
+        }
+    }
+
+    #[test]
+    fn a_card_that_comes_while_the_question_stands_does_not_get_its_enter() {
+        let mut s = Ship::new();
+        s.heard.1.set(Some(Mode::Auto));
+        s.shows();
+        s.press(KeyCode::BackTab, Instant::now());
+        s.press(KeyCode::Right, Instant::now());
+        s.shows();
+        s.offers("Sell the ship");
+        s.hears();
+        s.press(KeyCode::Enter, Instant::now() + ms(1000));
+        assert_eq!(s.heard(), [""; 0]);
+        assert_eq!(s.heard.1.get(), Some(Mode::Yolo));
     }
 }

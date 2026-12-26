@@ -133,7 +133,7 @@ pub const LANGUAGES: &str = "takes auto, en or ko";
 /// The names in the tables read here, and what is said of a mode and a language: all of a file that is ever told
 /// in a message. (`[dreaming]` has its own.)
 const SETTINGS: &[&str] = &[
-    "budget", "daily", "task", "run", "tokens", "cost", "bridge", "autonomy", "language",
+    "budget", "daily", "task", "run", "tokens", "cost", "turns", "bridge", "autonomy", "language",
     "dreaming", MODES, LANGUAGES,
 ];
 

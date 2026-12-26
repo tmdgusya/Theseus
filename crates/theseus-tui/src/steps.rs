@@ -30,6 +30,8 @@ pub(crate) enum Did {
     /// A command, and what is to be said of its end.
     Ran(Option<String>, Option<Phrase>),
     Knowledge,
+    /// The talk the work came from.
+    Talk,
     Proposed,
     Noted(String),
     /// A call that failed: what was tried, and what was in the way.
@@ -277,6 +279,7 @@ fn did(
         }
         name if name.starts_with("canon.propose") => Did::Proposed,
         name if name.starts_with("canon.") => Did::Knowledge,
+        "thread.talk" => Did::Talk,
         _ => return None,
     })
 }
@@ -379,6 +382,7 @@ fn doing(call: &Call, words: &Words) -> Phrase {
             ("fs.write" | "fs.edit", _) => t.changing.to_owned(),
             ("sleep", _) => t.waiting.to_owned(),
             ("petition.ask", _) => t.asking.to_owned(),
+            ("thread.talk", _) => t.talk_doing.to_owned(),
             _ => t.at_work.to_owned(),
         }
     })
@@ -445,6 +449,7 @@ impl Step {
                     _ => None,
                 })),
                 Did::Knowledge => out.push(t.knowledge.into()),
+                Did::Talk => out.push(t.talk.into()),
                 Did::Proposed => out.push(t.proposed.into()),
                 Did::Noted(_) => out.extend(group.iter().filter_map(|d| match d {
                     Did::Noted(text) => Some(t.noted(text)),

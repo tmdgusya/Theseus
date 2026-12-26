@@ -92,7 +92,7 @@ The conversation is read from the Ledger, so it is there again when the bridge i
 
 ### How much Theseus does by itself
 
-The name of the mode (ask, pilot, auto, yolo) is always on the box, in its own colour, never the thread's. `Shift+Tab` goes to the next one. In yolo the whole box takes the colour. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. What each mode does is in [Conversation](conversation.md).
+The name of the mode (ask, pilot, auto, yolo) is always on the box, in its own colour, never the thread's. `Shift+Tab` goes to the next one, and [asks before yolo](conversation.md#the-question-before-yolo), above the box. In yolo the whole box takes the colour. Yolo covers only what this window's own answers offered; what another window or `theseus say` offered waits for you. What each mode does is in [Conversation](conversation.md).
 
 ### What the bridge says
 
@@ -140,6 +140,8 @@ A person who opened Goals and Work could not tell what each tab was for, nor wha
 - **A view says what it holds** in one plain sentence on top, on a small screen until five pieces of work are done. An empty one says what will stand there and how to begin.
 - **Header, page and box are one column.** There is no pane beside the list: what a row holds is on its own page, whole, on every screen size. The cursor stays on its row when others move.
 - **Opened work reads like the talk.** On top its whole title, its state now, and what it cost. Then what was asked in the user's words and what was agreed, what its crew said, each step in plain words (`read intro.md, b.md`, `changed intro.md +2 -1`, `ran make test: ended with 2`), questions with their answers in place, its parts, and at the end what it does now or what came of it. A step unfolds with `Enter`; a part opens as the work did. It goes on live, and finished work reads the same way. Ids, runs and records are behind "Why".
+- **It leads to the talk it came from.** Under its state stands when and with which words it was asked for: `▸ From the talk · 14:02: “Sort my notes by month”`. `↑` from the first row, or the last `→`, goes there, and `Enter` opens the talk at that place, to be read up and down, with a line where the work was offered. It is the same page for an earlier talk, and opens without leaving the one that is open. `Esc` goes back to the work. In the talk, "show me the talk this came from" brings it on a card, and `/talk task/N` opens it. Work that nobody offered in a talk has no such line.
+- **What was passed on to its crew** stands there as it stood [on its card](conversation.md#passed-on-from-the-talk): what the user said, and what Theseus added.
 - **The page of a proposed change** says who wants it and for which work, and tells its header in sentences. What is unusual there stands out, and what has no words is shown as it is written. Ids and the header itself are behind Why.
 - **What holds others up is listed.** Under a plan in Work, a part that was stopped or failed stands above the parts that wait for it, until it is tried again.
 - **A card does not name the role**; its Why does.

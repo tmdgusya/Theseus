@@ -29,7 +29,7 @@ use theseus_fantasy::Practice;
 use theseus_host::canon::Canon;
 use theseus_host::ledger::{Ledger, PlankSet, kept};
 use theseus_improve::{ExamSet, Repo, ScriptExaminee, Shipyard, Store};
-use theseus_lang::Phrase;
+use theseus_lang::{Lang, Phrase};
 use theseus_night::{Auditor, RoleAuditor, Shipwright, install};
 use theseus_tui::Reply;
 
@@ -301,8 +301,9 @@ pub fn start(ship: &Ship, helm: Helm) -> Result<Kept, Wrong> {
             let _ = tx.send(Ok((keeper.handle(), notes)));
             let tell = |said: Reply| lock(&heard).push(said);
             let ran = runtime.block_on(keeper.run_with(|stepped| match stepped {
-                Stepped::Woke(r) => tell(Ok(Phrase::of(|l| {
-                    l.dream.looked_back(&r.run, &r.spent, &r.cap)
+                Stepped::Woke(r) => tell(Ok(Phrase::with(|lang| {
+                    let tokens = crate::budget::within(r.spent, r.cap, lang);
+                    lang.dream.looked_back(&r.run, &tokens)
                 }))),
                 Stepped::Yielded(phase) => tell(Ok(Phrase::with(|lang| {
                     lang.dream.stopped_at(&phase.said(lang))
@@ -485,7 +486,6 @@ pub fn told(ship: &Ship) -> Came {
     };
     let a = Allowance::today(&ledger, &config)?;
     let used = grouped(a.spent.tokens.total());
-    let most = grouped(a.tokens);
     let me = format!("(pid {})", std::process::id());
     let keeper = holder(&ship.db)?.filter(|h| !h.en().contains(&me));
     let next = clock.alarm_at.with_timezone(&Local);
@@ -507,10 +507,20 @@ pub fn told(ship: &Ship) -> Came {
             let at = theseus_tui::when::moment(&last.woke_at);
             out.push(t.last(&at, last.digested.len()));
         }
-        out.push(match a.exhausted() {
-            true => t.used_up(&used, &most),
-            false => t.used(&used, &most),
-        });
+        let mut spent = match a.tokens {
+            Some(most) => t.used_of(&used, &grouped(most)),
+            None => t.used_some(&used),
+        };
+        if let Some(most) = a.cost {
+            spent.push_str(&t.and_cost(a.spent.cost, most));
+        }
+        if a.unlimited() {
+            spent.push_str(t.and_no_limit);
+        }
+        if a.exhausted() {
+            spent.push_str(t.and_no_more);
+        }
+        out.push(spent + ".");
         out.extend(keeper.as_ref().map(|h| t.looks_after(&h.is(lang))));
         out.join("\n")
     }))
@@ -578,8 +588,11 @@ pub fn status(ledger: Ledger, db: &Path, config: &Config) -> Result<String, Stri
             "applied"
         };
         out.push(format!(
-            "last      {} woke at {} · spent {} of {} tokens · {:?} · {applied}",
-            last.run, last.woke_at, last.spent, last.cap, last.outcome
+            "last      {} woke at {} · spent {} · {:?} · {applied}",
+            last.run,
+            last.woke_at,
+            crate::budget::within(last.spent, last.cap, Lang::En),
+            last.outcome
         ));
     }
     Ok(out.join("\n") + "\n")

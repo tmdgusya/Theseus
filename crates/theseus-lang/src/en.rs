@@ -88,11 +88,11 @@ pub const TEXTS: Texts = Texts {
                their choice, and work you stopped starts again only when you choose it. It \
                never answers a question that waits for you (a Petition), approves a change to \
                your principles (the Philosophy) or to my own core rules (the keel), or lifts a \
-               spending limit.\n\nShift+Tab goes to the next mode, and /autonomy yolo to the \
-               one you name. It lasts until you close Theseus. To start in one every time, put \
-               `autonomy = \"yolo\"` under `[bridge]` in ~/.config/theseus/config.toml. The \
-               same line in a project's own .theseus/config.toml can only make me ask more, \
-               never less.",
+               spending limit.\n\nShift+Tab goes to the next mode, and asks before yolo; \
+               /autonomy yolo goes to the one you name. It lasts until you close Theseus. To \
+               start in one every time, put `autonomy = \"yolo\"` under `[bridge]` in \
+               ~/.config/theseus/config.toml. The same line in a project's own \
+               .theseus/config.toml can only make me ask more, never less.",
         yolo_begins: "yolo · I now start what I offer you here, and all ready work, without \
                       asking.",
         ignored: |file, asked, level| {
@@ -692,6 +692,7 @@ pub const TEXTS: Texts = Texts {
         quit: "quit",
         what_changed: "what changed",
         goes_with: "what it goes with",
+        open_it: "open it",
     },
     page: Page {
         serves: |to| format!("It serves {to}"),
@@ -742,7 +743,7 @@ pub const TEXTS: Texts = Texts {
         role_fallback: |models| format!("Where that model fails, with {models}"),
         role_all: "Its crews may do everything that crews can do",
         role_grant: |what| format!("Its crews may use {what}"),
-        role_turns: |n| format!("Its crews may ask their model {n} times"),
+        role_turns: |n| format!("Its crews may ask their model at most {n} times"),
         role_words: |words| format!("Work goes to it by these words: {words}"),
         role: |name| format!("role {name}"),
         outside: |to| format!("“{to}” (outside the World)"),
@@ -917,7 +918,6 @@ pub const TEXTS: Texts = Texts {
             format!("the thread breaks: nothing above {top} leads to the Vision ({visions})")
         },
         no_vision: |top| format!("there is no Vision yet: the thread stops at {top}"),
-        turns_out: |turns| format!("the turn budget ran out after {turns} turns"),
         tokens_out: |budget, spent, limit, turns| {
             format!(
                 "the {budget} token budget ran out: {spent} of {limit} tokens, \
@@ -945,6 +945,9 @@ pub const TEXTS: Texts = Texts {
         end_budget: "budget",
         end_aborted: "aborted",
         end_error: "error",
+        sent_at: |id, at| format!("{id} · you sent it from a talk at {at}"),
+        picked_on: |card, exec| format!("picked on {card}: offered by {exec}"),
+        pasted_words: |words, message| format!("“{words}” (pasted) · {message}"),
     },
     ended: Ended {
         no_reason: "it gave no reason",
@@ -952,7 +955,13 @@ pub const TEXTS: Texts = Texts {
         last_step: |error| format!("it ended without a report. Its last step failed: {error}"),
         without_a_word: "it ended without a report, and without a word",
         budget_out: "a budget ran out",
-        turns_out: |n| format!("it took all {n} turns it may take"),
+        stays_and_goes_on: |task| {
+            format!(
+                "What it did stays: /again {task}, or a word to Theseus, \
+                                    takes it up from there."
+            )
+        },
+        stays: "What it did stays.",
     },
     card: Card {
         nobody_knows: "nobody knows how it went",
@@ -997,6 +1006,7 @@ pub const TEXTS: Texts = Texts {
         steps_done: |lead, n, planks| {
             format!("{lead} · {} done {planks}", many(n, "step", "steps"))
         },
+        you_chose_it: |button, came| format!("you chose “{button}” · {came}"),
     },
     budget: Budget {
         daily_tokens: |spent, limit| {
@@ -1028,9 +1038,7 @@ pub const TEXTS: Texts = Texts {
         left_none: "Left today: no limit is set",
         left: |left| format!("Left today: {left}"),
         who_spent: "Who spent it",
-        of_dreams: |spent, cap| {
-            format!("\x20 of it dreams: {spent} of the {cap} tokens they may use")
-        },
+        of_dreams: |used| format!("\x20 of it dreams: {used}"),
         limits: "Limits",
         a_day: |most| format!("\x20 a day: {most}"),
         a_task: |most| format!("\x20 a task: {most}"),
@@ -1045,11 +1053,27 @@ pub const TEXTS: Texts = Texts {
         tokens_cost: |tokens, cost| format!("{tokens} tokens, ${cost:.2}"),
         tokens_at_least: |tokens, cost| format!("{tokens} tokens, at least ${cost:.2}"),
         tokens_unpriced: |tokens| format!("{tokens} tokens, price not known"),
-        none: "none",
         tokens: |n| format!("{n} tokens"),
         tokens_or: |n, cost| format!("{n} tokens or ${cost:.2}"),
         tokens_and: |n, cost| format!("{n} tokens · ${cost:.4}"),
         mend: |why| format!("I can't read {why}\nMend it there, then try again."),
+        turns_set: |turns, by| {
+            format!(
+                "it took all {} that {by} allows; raise that or take it out to allow more",
+                many(turns, "turn", "turns")
+            )
+        },
+        turns_old: |turns| {
+            format!(
+                "it was cut off after {}, by a limit that Theseus had then and has no more",
+                many(turns, "turn", "turns")
+            )
+        },
+        turns: |n| many(n, "turn", "turns"),
+        either: |cap, turns| format!("{cap} or {turns}"),
+        within: |spent, cap| format!("{spent} of {cap} tokens"),
+        they_may_use: |used, most| format!("{used} of the {most} they may use"),
+        none: "no limit",
     },
     model: Model {
         refused: "the model refused the request",
@@ -1124,7 +1148,8 @@ pub const TEXTS: Texts = Texts {
         resume_note: "It goes on from where it was.",
         again_button: "Try again",
         again_says: |work| format!("Try {work} once more"),
-        again_note: "It starts over. What was done before stays.",
+        again_note: "It starts over, or goes on from where a limit ended it. What was done \
+                     before stays.",
         show_it: "Show it",
         show_budget_says: "What was spent today, and the limits",
         budget_day_button: "Set the limit",
@@ -1211,7 +1236,7 @@ pub const TEXTS: Texts = Texts {
         changes_says: |work| format!("The files {work} changed, line by line"),
         why_says: |what| format!("The reason behind {what}"),
         why_note: "Work that was split up also shows its parts, and what each one waits for.",
-        crew_of: |title, words| format!("the crew of “{title}”: “{words}”"),
+        crew_of: |title| format!("the crew of “{title}”"),
         parts_of: |title, parts| format!("“{title}”: {parts}"),
         once_more: "once more",
         for_goal: |goal| format!("for another goal: {goal}"),
@@ -1257,6 +1282,7 @@ pub const TEXTS: Texts = Texts {
         language_auto_says: "Show my buttons and notices in the language you write in",
         language_auto_note: "One line in another language changes nothing.",
         language_show_says: "Which language my buttons and notices are in, and why",
+        talk_says: |work| format!("The talk that {work} came from"),
     },
     talk: Talk {
         picture_waits: |blind| {
@@ -1476,6 +1502,9 @@ pub const TEXTS: Texts = Texts {
         which_is_for: |title| format!(", for “{title}”"),
         the_purpose: ", the purpose of this project",
         nothing_says: ", and nothing says yet what that is for",
+        passed_to_it: |words, when| {
+            format!("You had this passed on to it from the talk: {words} · {when}")
+        },
     },
     note: Note {
         changed_now: "that changed just now · press it again",
@@ -1555,6 +1584,8 @@ pub const TEXTS: Texts = Texts {
         ran: |command| format!("ran {command}"),
         ran_until: |command, end| format!("ran {command}: {end}"),
         it_ended: |n| format!("it ended with {n}"),
+        talk_doing: "Looking up the talk it came from",
+        talk: "looked up the talk it came from",
     },
     pic: Pic {
         cannot_send: |why| format!("cannot be sent: {why}"),
@@ -1715,6 +1746,7 @@ pub const TEXTS: Texts = Texts {
         blocked: |title| format!("Could not go on with “{title}”"),
         failed: |title| format!("Could not finish “{title}”"),
         finished: |title| format!("Finished “{title}”"),
+        talk: "Show the talk that work came from, such as /talk task/4",
     },
     waits: Waits {
         nothing_runs: |why| format!("nothing runs now: {why}"),
@@ -2073,10 +2105,10 @@ pub const TEXTS: Texts = Texts {
         knowledge: "what Theseus knows and believes about the project",
         commands: "Commands",
         views: "Views (Tab, or F1 to F5)",
-        keys: "Shift+Tab changes how much Theseus does without asking: ask, pilot, auto, \
-               yolo.\nTo send a picture, drop its file here, paste it with Ctrl+V, or type its \
-               path.\nAlt+Enter starts a new line. Ctrl+T changes the theme.\nCtrl+Z goes back \
-               to the shell until you type fg. Ctrl+C quits.",
+        keys: "Shift+Tab changes how much Theseus does without asking: ask, pilot, auto, and \
+               yolo once you pick it.\nTo send a picture, drop its file here, paste it with \
+               Ctrl+V, or type its path.\nAlt+Enter starts a new line. Ctrl+T changes the \
+               theme.\nCtrl+Z goes back to the shell until you type fg. Ctrl+C quits.",
     },
     cannot: Cannot {
         send_pictures: "no picture can be sent here",
@@ -2159,6 +2191,7 @@ pub const TEXTS: Texts = Texts {
         cannot_use: |why| format!("I cannot use my records: {why}"),
         approved: |id| format!("{id} is already approved"),
         rejected: |id| format!("{id} is already rejected"),
+        told_already: "its crew was told this already",
     },
     crew: Crew {
         no_frontmatter: "a role doc starts with `---` frontmatter",
@@ -2310,10 +2343,10 @@ pub const TEXTS: Texts = Texts {
         no_auditor: "no model can check changes to my own program, so they wait",
         no_reader: "no model reads the finished work, so it is only kept",
         no_change: |why| format!("no change to my own program is tried: {why}"),
-        looked_back: |run, spent, cap| {
+        looked_back: |run, tokens| {
             format!(
                 "I looked back over the finished work. What I learned is in the \
-                              logbook. ({run}, {spent} of {cap} tokens)"
+                              logbook. ({run}, {tokens})"
             )
         },
         stopped_at: |phase| {
@@ -2363,13 +2396,6 @@ pub const TEXTS: Texts = Texts {
                 many(n, "step", "steps")
             )
         },
-        used: |spent, cap| format!("It has used {spent} of the {cap} tokens it may use today."),
-        used_up: |spent, cap| {
-            format!(
-                "It has used {spent} of the {cap} tokens it may use today, so it \
-                          spends nothing more today."
-            )
-        },
         replay: "replay",
         abstract_: "abstract",
         rehearse: "rehearse",
@@ -2377,6 +2403,11 @@ pub const TEXTS: Texts = Texts {
         report: "report",
         noted: |note| format!("Note: {note}"),
         left_out: |file, why| format!("left out: {file}: {why}"),
+        used_some: |spent| format!("It has used {spent} tokens today"),
+        used_of: |spent, cap| format!("It has used {spent} of the {cap} tokens it may use today"),
+        and_cost: |cost, most| format!("and cost ${cost:.2} of the ${most:.2} it may"),
+        and_no_limit: ", and no limit is set",
+        and_no_more: ", so it spends nothing more today",
     },
     helm: Helm {
         task_what: "say what you want done after it, such as: /task Tidy the notes in docs",
@@ -2483,7 +2514,6 @@ pub const TEXTS: Texts = Texts {
         no_report_words: |words| format!("without a report. Its last words: “{words}”"),
         ended_how: |work, how| format!("{work} ended {how}"),
         after_turns: |why, n| format!("{why}, after {}", many(n, "turn", "turns")),
-        turns_out: |n| format!("the turn budget ran out after {}", many(n, "turn", "turns")),
         stopped: |work, why| format!("{work} stopped: {why}"),
         is_stopped: |work| format!("{work} is stopped. What it did until then stays."),
         was_stopped: |work| format!("{work} was stopped."),
@@ -2495,6 +2525,7 @@ pub const TEXTS: Texts = Texts {
         none_ready: "No work is ready to start.",
         cut_off: |work, why| format!("{work} was cut off and cannot go on yet: {why}"),
         it_cut_off: |why| format!("it was cut off and cannot go on yet: {why}"),
+        stopped_goes_on: |work, why, then| format!("{work} stopped: {why}. {then}"),
     },
     crews: Crews {
         when_back: |what| format!("{what} goes on when another crew is back"),
@@ -2958,8 +2989,9 @@ pub const TEXTS: Texts = Texts {
         l_may: "may",
         l_models: "models",
         l_grant: "grant",
-        l_budget: "budget",
-        turns: |n| format!("{n} turns"),
+        l_turns: "turns",
+        at_most: |n| format!("at most {n}"),
+        no_limit: "no limit",
         l_keywords: "keywords",
         l_reviews: "reviews",
         alone: "independently: never on a provider of the work it reviews",
@@ -3078,5 +3110,32 @@ pub const TEXTS: Texts = Texts {
         read_only: "Read-only file system",
         is_folder: "Is a directory",
         no_folder: "Not a directory",
+    },
+    before_yolo: BeforeYolo {
+        no_room: "there is no room to show this whole · make the window larger",
+        pick_first: "pick with ← → first",
+        enter_picks: |button| format!("Enter picks “{button}” · Esc leaves it"),
+        stay_in: |mode| format!("stay in {mode}"),
+        on_to: |mode| format!("on to {mode}"),
+    },
+    behind: Behind {
+        say_which: "say which work, such as /talk task/4",
+        no_such_work: |id| format!("there is no work called {id}"),
+        nothing_yet: "nothing is on record yet",
+        unread: "it could not be read. Try again",
+        rest_unread: "the rest of it could not be read. Try again",
+        no_talk: "It was not offered in a talk, so there is none to show",
+        offered_here: "Offered here",
+        offered_then_later: "Offered here. What follows was said later",
+        title: |work| format!("The talk that “{work}” came from"),
+        from: |at, words| format!("from {at}: “{words}”"),
+        open_it: "The talk it came from",
+        from_talk: |at, words| format!("From the talk · {at}: “{words}”"),
+        passed_on: "Passed on from the talk",
+        passed_on_to_all: |work| format!("Passed on from the talk, to all of “{work}”"),
+    },
+    limit: Limit {
+        page: |page| format!("{page} in the World (`turns`)"),
+        config: "the configuration (`run.turns` under [budget])",
     },
 };

@@ -141,7 +141,7 @@ The morning report shows the following (Article 5).
 
 Other limits:
 - Fantasies may make up **no more than 1/3** of practice material.
-- Fantasies may use **no more than 30%** of the Rehearse budget. The harness enforces this.
+- Where there is a dream budget, fantasies may use **no more than 30%** of what Rehearse has of it. The harness enforces this. Without one, the share of practice material and the difficulty band bound them.
 - Unfinished fantasies are discarded, not resumed, and the discarded count is reported.
 - The axes of the Pareto front are **the practice set and real failure cases** only. Fantasies are material for reflection, never a scoring axis.
 

@@ -288,7 +288,7 @@ impl Standing {
         let current = store.map(Store::current).transpose()?.flatten();
         if let Some(c) = &current {
             // A dream keeps the cap it fell asleep with, and the budget it has spent.
-            constants.cap = c.cap.max(c.spent);
+            constants.cap = c.cap.map(|cap| cap.max(c.spent));
         }
         let seen = view.finished_after(last_wake.as_deref())?;
         let mut vars = Vars::init(&constants);
@@ -478,10 +478,15 @@ impl DreamKeeper {
             }
             if inner.clock.enabled(Action::FallAsleep) {
                 // A new dream may spend what is left of the day's dream allowance, and nothing
-                // if it is gone: it goes straight to its report. One that gave way keeps its cap.
+                // if it is gone: it goes straight to its report. One that gave way keeps its cap,
+                // unless there is no limit any more, or there was none then.
+                let left = Allowance::today(&self.night.ledger, &self.night.config)?.left();
                 inner.clock.constants.cap = match self.night.store.current()? {
-                    Some(c) => c.cap.max(c.spent),
-                    None => Allowance::today(&self.night.ledger, &self.night.config)?.left(),
+                    Some(c) => left.map(|left| match c.cap {
+                        Some(cap) => cap.max(c.spent),
+                        None => c.spent.saturating_add(left),
+                    }),
+                    None => left,
                 };
                 inner.clock.apply(Action::FallAsleep)?;
                 inner.preempt = CancellationToken::new();
@@ -503,15 +508,16 @@ impl DreamKeeper {
             (inner.preempt.clone(), inner.clock.constants.cap)
         };
         let mut current = self.night.open(&canon, now, cap)?;
+        current.cap = cap;
         loop {
             // The ledger is the account: once the day's dream allowance or the day's budget is
             // gone, the sleep's cap shrinks to what it spent and the dream goes to its report.
             if Allowance::today(&self.night.ledger, &self.night.config)?.exhausted() {
                 let mut inner = self.shared.lock();
                 let spent = inner.clock.vars.spent;
-                if inner.clock.constants.cap > spent {
-                    inner.clock.constants.cap = spent;
-                    current.cap = spent;
+                if inner.clock.constants.cap.is_none_or(|cap| cap > spent) {
+                    inner.clock.constants.cap = Some(spent);
+                    current.cap = Some(spent);
                 }
             }
             let (vars, cap) = {
@@ -535,7 +541,7 @@ impl DreamKeeper {
                 self.seen = self.night.view.finished_after(self.last_wake.as_deref())?;
                 return Ok(Stepped::Woke(Box::new(record)));
             }
-            let run_it = vars.spent < cap && !vars.off;
+            let run_it = cap.is_none_or(|cap| vars.spent < cap) && !vars.off;
             let cost = if run_it {
                 match self
                     .night
@@ -543,7 +549,8 @@ impl DreamKeeper {
                     .await?
                 {
                     PhaseEnd::Yielded => continue,
-                    PhaseEnd::Done { cost } => cost,
+                    // one that ran before a limit was set may have spent more than that allows
+                    PhaseEnd::Done { cost } => cap.map_or(cost, |cap| cost.min(cap - vars.spent)),
                 }
             } else {
                 0

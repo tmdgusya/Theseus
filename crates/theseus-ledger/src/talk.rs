@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use theseus_lang::Phrase;
 
 use crate::proposals::has_table;
+use crate::words::LINE;
 use crate::{
     Attempt, Error, Ledger, MessageId, ModeChangeId, NewRun, NewTask, Orders, PetitionId,
     ProposalId, Ref, Result, RunId, TASK_COLUMNS, TASK_STATUS, Talk, TalkKind, Task, TaskId,
@@ -19,6 +20,22 @@ pub const CONVERSATION: &str = "Talk with the sovereign";
 
 const COLUMNS: &str = "t.id, t.conversation, t.kind, t.text, t.about, t.offer, t.at,
     (SELECT run_id FROM replies WHERE message = t.id), t.standing, t.proposal, t.work, t.word";
+
+/// TalkBehind.tla `Offered`: the message in whose answer `task` was offered, or the work it is a part
+/// of or tries again. `None` when nobody offered it in a talk.
+pub fn offered_in(conn: &Connection, task: TaskId) -> Result<Option<MessageId>> {
+    let sql = format!(
+        "WITH RECURSIVE {LINE}, up (run) AS (
+           SELECT c.run_id FROM line JOIN tasks t USING (id)
+           JOIN conversations v ON v.task_id = t.parent
+           JOIN run_calls c ON c.execution_id = t.created_by_execution
+           WHERE NOT EXISTS (SELECT 1 FROM tries WHERE task_id = t.id)
+           UNION SELECT r.retry_of FROM up JOIN runs r ON r.id = up.run WHERE r.retry_of IS NOT NULL)
+         SELECT p.message FROM up JOIN replies p ON p.run_id = up.run"
+    );
+    let message = conn.query_row(&sql, [task.0], |r| r.get(0).map(MessageId));
+    Ok(message.optional()?)
+}
 
 impl Ledger {
     /// Opens a conversation that serves the concept `serves`: a Task that stands as long as the
@@ -207,6 +224,11 @@ impl Ledger {
         })
     }
 
+    /// [`offered_in`].
+    pub fn offered_in(&self, task: TaskId) -> Result<Option<MessageId>> {
+        offered_in(&self.conn, task)
+    }
+
     /// The Tasks Theseus offered while answering `message`, oldest first.
     pub fn offers(&self, message: MessageId) -> Result<Vec<Task>> {
         self.task_list(
@@ -341,7 +363,8 @@ impl Ledger {
     /// The sovereign has the work of `task`, an offer that ended, tried again (Conversation.tla
     /// `Again`): a new Task of the same title, goal and role, started at once. What was agreed about
     /// the first holds for it too ([`crate::agreed`]). Refused for any
-    /// other Task, and for one that was tried again already. `plans`: its card said that the new
+    /// other Task, and for one that was tried again already. When a limit ended the work
+    /// ([`crate::cut_short`]), the new Task goes on from there. `plans`: its card said that the new
     /// try starts what it plans (Parts.tla `Again`).
     pub fn try_again(&self, task: TaskId, plans: bool) -> Result<TaskId> {
         let old = self.task(task)?;

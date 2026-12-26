@@ -65,6 +65,8 @@ pub enum What {
         report: Option<Phrase>,
         /// It is being tried again, or was.
         again: bool,
+        /// A limit ended it: tried again, it goes on from there.
+        cut_short: bool,
     },
     /// The sovereign had work that ended tried again.
     Again(Offer),
@@ -541,6 +543,7 @@ fn ended(conn: &Connection, task: i64, how: &str) -> rusqlite::Result<What> {
         status,
         stopped,
         again,
+        cut_short: theseus_ledger::cut_short(conn, TaskId(task)).is_ok_and(|run| run.is_some()),
         report: match stopped {
             true => None,
             false => report(conn, task)?,
@@ -679,6 +682,13 @@ pub(crate) fn assistant_text(message: &Value) -> String {
     text.trim().to_owned()
 }
 
+/// How `stop`, which a limit on turns made, is told.
+pub(crate) fn out_of_turns(stop: &Value) -> Phrase {
+    let turns = stop["turns"].as_u64().unwrap_or_default();
+    let set_by = serde_json::from_value::<Phrase>(stop["set_by"].clone()).ok();
+    theseus_ledger::out_of_turns(turns, set_by.as_ref())
+}
+
 /// Why a run ended without what was asked of it, in words.
 pub(crate) fn failure(stop: &Value) -> Option<Phrase> {
     match stop["reason"].as_str()? {
@@ -696,7 +706,7 @@ pub(crate) fn failure(stop: &Value) -> Option<Phrase> {
                 |o| Phrase::with(|lang| o.said(lang)),
             ),
         ),
-        "budget" => Some(Phrase::of(|l| l.ended.turns_out(&stop["turns"]))),
+        "budget" => Some(out_of_turns(stop)),
         "aborted" => Some(Phrase::of(|l| l.stand.stopped)),
         _ => None,
     }

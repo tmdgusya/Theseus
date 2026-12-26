@@ -395,7 +395,7 @@ mod tests {
             planks: PlankSet::default(),
             observer: Arc::new(|_| {}),
             harbor: None,
-            reach: Some(connector.reach(Trouble::on_the_bridge)),
+            reach: Some(connector.reach(true)),
             cancel: CancellationToken::new(),
             fleet: Default::default(),
             speaks: Default::default(),

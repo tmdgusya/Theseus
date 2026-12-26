@@ -11,15 +11,17 @@ use theseus_ledger::TaskId;
 use crate::Command;
 use crate::Reply;
 use crate::app::{Tui, View, WorldKey};
+use crate::behind::Behind;
 use crate::changed::Seen;
 use crate::git::Read;
 use crate::reader::Cite;
 use crate::why;
 
 /// The commands these pages answer, as the list `/` opens shows them.
-pub(crate) const COMMANDS: [Command; 4] = [
+pub(crate) const COMMANDS: [Command; 5] = [
     ("/changes", |l| l.pages.changes),
     ("/changes ", |l| l.pages.changes_of),
+    ("/talk ", |l| l.pages.talk),
     ("/read ", |l| l.pages.read),
     ("/history", |l| l.pages.history),
 ];
@@ -60,6 +62,8 @@ pub(crate) enum Page {
     Why(Cite),
     /// A piece of work, as it goes (`session.rs`).
     Work(TaskId),
+    /// The talk that a piece of work came from (`behind.rs`).
+    Talk(Box<Behind>),
     /// The files that work changed.
     Changes { task: TaskId, seen: Seen },
     /// Where a plank came from.
@@ -243,6 +247,7 @@ impl Tui {
             _ => return true,
         };
         sheet.top = to.min(last);
+        self.talk_goes_on(k);
         true
     }
 
@@ -289,11 +294,14 @@ impl Tui {
         }
     }
 
-    /// `/read`, `/history` and `/changes`, typed on the view `from`; `None` when `line` is none.
+    /// `/read`, `/history`, `/talk` and `/changes`, typed on the view `from`; `None` when `line` is none.
     pub(crate) fn page_command(&mut self, line: &str, from: View) -> Option<Reply> {
         let (verb, arg) = line.split_once(' ').unwrap_or((line, ""));
         if verb == "/changes" {
             return Some(self.open_changes(arg.trim()));
+        }
+        if verb == "/talk" {
+            return Some(self.open_talk(arg.trim()));
         }
         let read = match verb {
             "/read" => true,

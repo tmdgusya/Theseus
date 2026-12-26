@@ -3,7 +3,7 @@
 //! and what came of it.
 
 use super::*;
-use crate::acts::{Act, State};
+use crate::acts::{self, Act, State};
 use crate::app::Choice;
 
 use super::chat::Said;
@@ -63,6 +63,11 @@ impl Tui {
             [only] => only.says.is(lang).to_owned(),
             _ => heads.join(" / "),
         };
+        // in one row it says also what would have been passed on
+        let short = match a.options.as_slice() {
+            [only] => acts::says(only, lang),
+            _ => title.clone(),
+        };
         match &a.state {
             State::Open if a.look => {
                 if newest {
@@ -77,7 +82,7 @@ impl Tui {
                 match a.options.as_slice() {
                     [only] => {
                         if let Some(why) = moot(0) {
-                            return gone(out, &title, why);
+                            return gone(out, &short, why);
                         }
                         let note = only.note.is(lang);
                         let known: Vec<String> = note.lines().map(str::to_owned).collect();
@@ -85,7 +90,11 @@ impl Tui {
                             (Choice::Do(a.id, 0), only.button.is(lang).to_owned()),
                             (Choice::NotNow(a.id), self.lang.card.not_now.to_owned()),
                         ];
-                        self.card(out, span("◇", s.red), &title, &known, &row, w, s);
+                        self.block(out, span("◇", s.red), &title, s.bold, w, s);
+                        if let Some(tells) = &only.tells {
+                            self.agreed(out, &tells.brief, w, s);
+                        }
+                        self.under_head(out, &known, &row, w, s);
                     }
                     several => {
                         out.push(Said::new(
@@ -121,13 +130,11 @@ impl Tui {
             State::Passed if a.look => {
                 out.push(Said::new(span("◇", s.dim), span(fit(&title, w), s.dim)));
             }
-            State::Passed => gone(out, &title, self.lang.card.passed),
-            State::Declined => gone(out, &title, self.lang.card.declined),
+            State::Passed => gone(out, &short, self.lang.card.passed),
+            State::Declined => gone(out, &short, self.lang.card.declined),
             State::Chosen(n, came) => {
-                let title = a
-                    .options
-                    .get(*n)
-                    .map_or(title.as_str(), |o| o.says.is(lang));
+                let chosen = a.options.get(*n);
+                let title = chosen.map_or(title.as_str(), |o| o.says.is(lang));
                 let (knot, style, came) = match came {
                     Some(Ok(said)) if said.is_empty() => {
                         (span("◆", s.dim), s.base, self.lang.card.done)
@@ -140,6 +147,9 @@ impl Tui {
                     None => (span("✗", s.red), s.red, self.lang.card.cut_off),
                 };
                 self.block(out, knot, title, s.bold, w, s);
+                if let Some(tells) = chosen.and_then(|o| o.tells.as_ref()) {
+                    self.agreed(out, &tells.brief, w, s);
+                }
                 let rows = wrap(came, w).into_iter().take(CAME);
                 for row in rows {
                     out.push(Said::new(span("│", s.dim), span(row, style)));

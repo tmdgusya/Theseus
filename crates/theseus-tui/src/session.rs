@@ -15,6 +15,7 @@ use theseus_ledger::{
 
 use crate::acts::State;
 use crate::app::{Choice, Tui};
+use crate::behind::{self, Origin};
 use crate::changed::{self, Brief};
 use crate::reader::{self, Cite, Task, collect, json};
 use crate::sheet::Page;
@@ -113,6 +114,7 @@ type Begun = [Vec<Told>; Lang::ALL.len()];
 pub(crate) struct Opened {
     task: TaskId,
     begun: Begun,
+    from: Option<Origin>,
     agreed: Agreed,
     older: Older,
     since: Since,
@@ -122,6 +124,8 @@ pub(crate) struct Session {
     pub task: TaskId,
     /// How it came to be, and what was agreed about it.
     begun: Begun,
+    /// Where in a talk it was offered.
+    pub from: Option<Origin>,
     pub agreed: Agreed,
     pub entries: Vec<Entry>,
     /// There is more before the first entry.
@@ -195,6 +199,7 @@ impl Opened {
         Ok(Opened {
             task: task.id,
             begun: Lang::ALL.map(|lang| story::begun(conn, task, lang)),
+            from: behind::origin(conn, task.id),
             agreed: theseus_ledger::agreed(conn, task.id).unwrap_or_default(),
             since: since(conn, known)?,
             older,
@@ -283,6 +288,7 @@ impl Session {
         let mut out = Session {
             task: read.task,
             begun: read.begun,
+            from: read.from,
             agreed: read.agreed,
             entries: vec![Entry::new(BEGUN, What::Begun)],
             older: false,
@@ -482,6 +488,16 @@ impl Session {
         out
     }
 
+    /// ↑ has nowhere to go on the page any more.
+    fn at_top(&self) -> bool {
+        let spots = self.spots();
+        let next = match &self.at {
+            Some(at) => spots.first().is_some_and(|(first, _)| first != at),
+            None => spots.iter().any(|(_, row)| *row < self.height),
+        };
+        self.first == 0 && !self.older && !next
+    }
+
     /// ↑ and ↓: to the next thing that opens when it is in sight, else a row further.
     fn step(&mut self, down: bool) {
         let spots = self.spots();
@@ -607,7 +623,7 @@ fn goes_on(step: &Step) -> bool {
 }
 
 /// Nothing more comes of a message: it was answered, and nothing in the answer waits for a pick.
-fn settled(said: &talk::What) -> bool {
+pub(crate) fn settled(said: &talk::What) -> bool {
     let talk::What::Said {
         reply,
         offers,
@@ -696,6 +712,7 @@ impl Tui {
         for task in open {
             self.read_on_in(task);
         }
+        self.talk_reads_on();
     }
 
     fn read_on_in(&mut self, task: TaskId) {
@@ -763,10 +780,8 @@ impl Tui {
                 }
             }
             _ if self.undone().contains(&task) => {
-                let again = match t.was_stopped() {
-                    true => self.lang.act.start_again,
-                    false => self.lang.act.try_again,
-                };
+                let cut_short = self.was_cut_short(task);
+                let again = crate::sea::again_word(t.was_stopped(), cut_short, self.lang);
                 put(Choice::Again(task), again);
             }
             _ => {}
@@ -808,6 +823,10 @@ impl Tui {
             }
         };
         first.append(&mut out);
+        // it stands on top of the page, under the title
+        if self.sessions.get(&task).is_some_and(|s| s.from.is_some()) {
+            first.push((Choice::Talk(task), self.lang.behind.open_it.to_owned()));
+        }
         first
     }
 
@@ -896,6 +915,11 @@ impl Tui {
                     self.notice = Some((how.into(), false));
                 }
             },
+            // it lies between the title and the first row
+            KeyCode::Down if s.pick == Some(Choice::Talk(task)) => s.pick = None,
+            KeyCode::Up if s.at_top() && choices.contains(&Choice::Talk(task)) => {
+                s.pick = Some(Choice::Talk(task));
+            }
             KeyCode::Up | KeyCode::Down => {
                 s.pick = None;
                 s.step(k.code == KeyCode::Down);
@@ -924,6 +948,7 @@ impl Tui {
                 Some(Choice::Reply(..) | Choice::Send | Choice::Verdict(..)) => {
                     self.lang.keys.answer_final
                 }
+                Some(Choice::Talk(_)) => self.lang.keys.open_it,
                 _ => self.lang.keys.do_it,
             };
             let mut keys = vec![
@@ -1029,6 +1054,10 @@ impl Tui {
             Choice::Changes(task) => match self.changes_page(task) {
                 Ok(Some(page)) => return self.open_page(page),
                 Ok(None) => Ok(Phrase::of(|l| l.changes.nothing)),
+                Err(e) => Err(e),
+            },
+            Choice::Talk(task) => match self.talk_page(task) {
+                Ok(page) => return self.open_page(page),
                 Err(e) => Err(e),
             },
             Choice::WhyWork(task) => return self.read_why(Cite::Task(task)),

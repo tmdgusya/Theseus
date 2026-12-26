@@ -3813,6 +3813,7 @@ dependencies = [
  "serde",
  "serde_json",
  "theseus-ai",
+ "theseus-lang",
  "thiserror 2.0.21",
  "tokio",
 ]

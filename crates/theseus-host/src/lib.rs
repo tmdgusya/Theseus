@@ -6,6 +6,7 @@
 //! outcome is settled by its grade. Event names are the spec's action names.
 
 pub mod bridge;
+mod brief;
 mod effects;
 mod folder;
 mod goal;
@@ -14,6 +15,7 @@ mod listing;
 mod policy;
 pub mod quote;
 mod registry;
+pub mod talk;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -29,7 +31,8 @@ use theseus_ledger::{
 };
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
 
-pub use effects::{MAX_BRIEF, servable, thread_path};
+pub use brief::MAX_BRIEF;
+pub use effects::{servable, thread_path};
 pub use goal::{GoalOrder, GoalStep};
 pub use policy::{Decision, Guarded, HostCall, Policy, RunCtx, Yolo};
 pub use registry::{Grant, declarations, host_api_hash, host_functions};

@@ -89,6 +89,7 @@ fn option(name: &str) -> ActOption {
         note: Phrase::default(),
         look: false,
         keeps: None,
+        tells: None,
     }
 }
 
@@ -280,6 +281,7 @@ fn a_card_keeps_what_was_shown_and_what_came_of_it() {
     let look = ActOption {
         look: true,
         keeps: None,
+        tells: None,
         ..option("open.log")
     };
     let look = l.offer_acts(e, 3, &[look]).unwrap();

@@ -6,11 +6,11 @@ use std::fmt;
 use std::process::ExitCode;
 
 use theseus_crew::Tally;
-use theseus_host::ledger::{self, DispatchDecision, Ledger, Overrun, TaskId};
+use theseus_host::ledger::{self, DispatchDecision, Ledger, TaskId};
 use theseus_lang::{Lang, Phrase};
 use theseus_loop::{Exit, StopReason};
 
-use crate::exit_code;
+use crate::{budget, exit_code};
 
 /// What went wrong, for whoever reads it on the bridge: without the name of the part that says so.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,16 +159,16 @@ pub fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Came {
             );
             say(&|lang, work| lang.came.ended_how(&work, &how.is(lang)))
         }
-        Exit::Ended(StopReason::Budget { turns, spend }) => {
-            let over = spend.as_ref();
-            let over = over.and_then(|v| serde_json::from_value::<Overrun>(v.clone()).ok());
-            let turns = *turns as usize;
+        Exit::Ended(StopReason::Budget {
+            turns,
+            spend,
+            set_by,
+        }) => {
+            let why = budget::stopped(u64::from(*turns), spend.as_ref(), set_by.as_ref());
+            let then = go_on(ledger, task);
             say(&|lang, work| {
-                let why = match &over {
-                    Some(over) => lang.came.after_turns(&over.said(lang), turns),
-                    None => lang.came.turns_out(turns),
-                };
-                lang.came.stopped(&work, &why)
+                let (why, then) = (why.is(lang), then.is(lang));
+                lang.came.stopped_goes_on(&work, &why, &then)
             })
         }
         Exit::Ended(StopReason::Error { error }) => {
@@ -184,6 +184,17 @@ pub fn ended(ledger: &Ledger, task: TaskId, exit: &Exit) -> Came {
         Ok(said)
     } else {
         Err(said.into())
+    }
+}
+
+/// How work that a limit ended goes on.
+fn go_on(ledger: &Ledger, task: TaskId) -> Phrase {
+    let offered = (ledger.task(task).ok())
+        .and_then(|t| t.parent)
+        .is_some_and(|p| ledger.is_conversation(p).unwrap_or(false));
+    match offered {
+        true => Phrase::of(|l| l.ended.stays_and_goes_on(&task)),
+        false => Phrase::of(|l| l.ended.stays),
     }
 }
 

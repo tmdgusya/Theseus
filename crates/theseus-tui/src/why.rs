@@ -11,8 +11,8 @@ use theseus_canon::{ALL_WORK, Bundle, Concept, ThreadEnd};
 use theseus_genesis::UNDECIDED;
 use theseus_lang::Lang;
 use theseus_ledger::{
-    Base, Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId,
-    Seq, Spend, SpendOf, Verdict, revealed,
+    Base, Brief, Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref,
+    RunId, Seq, Spend, SpendOf, Verdict, revealed,
 };
 
 use theseus_genesis::Rules;
@@ -235,8 +235,17 @@ impl Why<'_> {
                     return self.push(depth, Mark::Broken, "", self.lang.why.not_here(&id));
                 };
                 let at = clock(&told.word.at);
-                self.push(depth, Mark::Head, "", self.lang.why.said_at(&id, &at));
-                self.push(depth, Mark::Field, self.lang.why.words, told.word.text);
+                match &told.word.sent {
+                    Some(sent) => {
+                        let head = self.lang.why.sent_at(&id, &at);
+                        self.push(depth, Mark::Head, "", head);
+                        self.brief(depth, sent.brief.clone());
+                    }
+                    None => {
+                        self.push(depth, Mark::Head, "", self.lang.why.said_at(&id, &at));
+                        self.push(depth, Mark::Field, self.lang.why.words, told.word.text);
+                    }
+                }
                 for h in &told.heard {
                     let how = match h.briefed {
                         true => self.lang.why.in_briefing.to_owned(),
@@ -256,6 +265,14 @@ impl Why<'_> {
                 if let Some(message) = told.passed {
                     let to = self.lang.why.theseus_as(&message);
                     self.push(depth, Mark::Field, self.lang.why.went_to, to);
+                }
+                let card = told.word.sent.map(|sent| sent.card);
+                if let Some(card) = card
+                    && let Some(exec) = self.conn.and_then(|c| acts::offered_by(c, card))
+                {
+                    let picked = self.lang.why.picked_on(&card, &exec);
+                    self.push(depth, Mark::Hop, "", picked);
+                    self.execution(exec, None, depth + 1);
                 }
                 self.push(depth, Mark::Hop, "", self.lang.why.said_to(&told.word.task));
                 self.cite(&Cite::Task(told.word.task), depth + 1);
@@ -603,6 +620,22 @@ impl Why<'_> {
         }
     }
 
+    /// What a card showed of a talk: whose words are whose, and the messages that they are from.
+    fn brief(&mut self, depth: u16, brief: Brief) {
+        let lang = self.lang;
+        let t = &lang.why;
+        for q in brief.said {
+            let said = match q.pasted {
+                true => t.pasted_words(&q.words, &q.message),
+                false => format!("“{}” · {}", q.words, q.message),
+            };
+            self.push(depth, Mark::Field, t.you_said, said);
+        }
+        for line in brief.added {
+            self.push(depth, Mark::Field, t.added, line);
+        }
+    }
+
     /// Where a Task came from, by its records: the message, the call that offered it, and what
     /// was decided about it.
     fn origin(&mut self, conn: &Connection, t: &Task, depth: u16) {
@@ -621,20 +654,9 @@ impl Why<'_> {
             );
         }
         let agreed = theseus_ledger::agreed(conn, t.id).unwrap_or_default();
-        for q in agreed.brief.said {
-            self.push(
-                depth,
-                Mark::Field,
-                self.lang.why.you_said,
-                format!("“{}” · {}", q.words, q.message),
-            );
-        }
-        let lang = self.lang;
-        let said = &lang.why;
-        let added = agreed.brief.added.into_iter().map(|l| (said.added, l));
-        let planned = agreed.planned.into_iter().map(|l| (said.planned, l));
-        for (label, line) in added.chain(planned) {
-            self.push(depth, Mark::Field, label, line);
+        self.brief(depth, agreed.brief);
+        for line in agreed.planned {
+            self.push(depth, Mark::Field, self.lang.why.planned, line);
         }
         for d in story::decisions(conn, t.id) {
             let label = if d.started {
@@ -765,7 +787,7 @@ fn ending(reason: Option<&str>, lang: Lang) -> &str {
     }
 }
 
-/// Why a run stopped for budget, and whether a spend budget ran out (rather than its turns);
+/// Why a run stopped at a limit, and whether a spend budget ran out (rather than its turns);
 /// `None` when it stopped for anything else.
 fn budget_stop(stop: &Value, lang: Lang) -> Option<(String, bool)> {
     if stop["reason"] != "budget" {
@@ -773,7 +795,7 @@ fn budget_stop(stop: &Value, lang: Lang) -> Option<(String, bool)> {
     }
     let turns = stop["turns"].as_u64().unwrap_or_default();
     let Some(spend) = stop.get("spend") else {
-        return Some((lang.why.turns_out(&turns), false));
+        return Some((talk::out_of_turns(stop).is(lang).into(), false));
     };
     let text = match serde_json::from_value::<Overrun>(spend.clone()) {
         Ok(Overrun {

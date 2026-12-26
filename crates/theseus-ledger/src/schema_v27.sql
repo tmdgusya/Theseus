@@ -1,16 +1,19 @@
--- Version 27: the bridge speaks the user's language. What Theseus itself says and the ledger keeps
--- stays in its column in English, as it was, and stands in `words` in every language of the bridge:
--- a JSON object by language code. NULL: the text says it all, as somebody's own words do and all
--- that was written before. A card keeps the words of its buttons in the same form in `options`.
-ALTER TABLE petitions ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
-ALTER TABLE action_outcomes ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
-ALTER TABLE dispatches ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
-ALTER TABLE inscriptions ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
-ALTER TABLE image_sends ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
+-- Version 27: what a talk settled, passed on to a crew at work (spec/PassedOn.tla). A word may now be
+-- sent by the sovereign's pick on a card. What such a word holds of theirs, from which message, and
+-- what Theseus added, is what the card showed: `tells` of the option they chose.
 
-DROP TRIGGER petitions_answered_once;
-CREATE TRIGGER petitions_answered_once BEFORE UPDATE ON petitions
-WHEN OLD.answer IS NOT NULL OR NEW.id IS NOT OLD.id OR NEW.execution_id IS NOT OLD.execution_id
-  OR NEW.seq IS NOT OLD.seq OR NEW.question IS NOT OLD.question OR NEW.options IS NOT OLD.options
-  OR NEW.words IS NOT OLD.words
-BEGIN SELECT RAISE(ABORT, 'petitions: only an unanswered petition may be answered, once'); END;
+-- The card whose pick sent it; NULL: they typed it to the crew themselves.
+ALTER TABLE words ADD COLUMN card INTEGER REFERENCES action_choices (offer);
+
+-- PassedOn.tla SentOnce.
+CREATE UNIQUE INDEX words_sent_once ON words (card) WHERE card IS NOT NULL;
+
+-- PassedOn.tla OnlyByAPick, whoever writes: to the work that the card named, and before it is written
+-- down what came of the pick.
+CREATE TRIGGER words_sent_by_a_pick BEFORE INSERT ON words
+WHEN NEW.card IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM action_offers o JOIN action_choices c ON c.offer = o.id
+  WHERE o.id = NEW.card AND c.option IS NOT NULL
+    AND json_extract(o.options, '$[' || c.option || '].tells.task') = NEW.task_id
+    AND NOT EXISTS (SELECT 1 FROM action_outcomes WHERE offer = NEW.card))
+BEGIN SELECT RAISE(ABORT, 'words: only what the sovereign picked on a card is passed on'); END;

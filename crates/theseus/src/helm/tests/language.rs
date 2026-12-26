@@ -92,3 +92,15 @@ fn the_bridge_speaks_as_they_write_and_still_does_when_it_is_opened_again() {
     b.say("Please say it in one line for the others");
     b.until(&footer(en));
 }
+
+/// The bridge says in the language of its reader what a role does; in English that is what the
+/// role's own page says, so neither may change without the other.
+#[test]
+fn what_a_role_does_is_told_as_its_page_says_it() {
+    let crew = Crew::builtin();
+    for role in crew.roles() {
+        assert_eq!(role.does(Lang::En), role.summary, "{}", role.name);
+        let korean = role.does(Lang::Ko);
+        assert!(korean != role.summary, "{} is not translated", role.name);
+    }
+}

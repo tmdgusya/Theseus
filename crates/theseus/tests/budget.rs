@@ -85,7 +85,7 @@ fn the_configured_budgets_are_in_force_and_a_days_spend_is_split_three_ways() {
     let l = ledger(d);
     let out = ok(d, &["budget"]);
     assert!(
-        out.contains("budgets  daily 1,000 tokens or $2.50 · task none · run 600 tokens"),
+        out.contains("budgets  daily 1,000 tokens or $2.50 · task no limit · run 600 tokens"),
         "{out}"
     );
     assert!(out.contains("from config.toml"), "{out}");
@@ -158,7 +158,15 @@ fn the_configured_budgets_are_in_force_and_a_days_spend_is_split_three_ways() {
     // So does taking it away.
     std::fs::remove_file(d.join("config.toml")).unwrap();
     let out = ok(d, &["budget"]);
-    assert!(out.contains("daily none · task none · run none"), "{out}");
+    assert!(
+        out.contains("budgets  daily no limit · task no limit · run no limit"),
+        "{out}"
+    );
+    // What dreams spent is told, and that nothing limits them either.
+    assert!(out.contains("left today unlimited"), "{out}");
+    let dreamt = out.lines().find(|l| l.contains("dreams spent")).unwrap();
+    assert!(dreamt.ends_with(" tokens; no limit is set"), "{dreamt}");
+    assert!(!dreamt.contains(" of "), "{dreamt}");
     assert!(out.contains("from config.toml does not exist"), "{out}");
 }
 

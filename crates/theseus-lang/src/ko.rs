@@ -45,13 +45,14 @@ pub const TEXTS: Texts = Texts {
                작업이 같은 목표의 세부 작업까지 이어서 시작해요. 그럴 때는 카드에 적어 둬요. \
                나머지 세부 작업은 카드 하나에 모아 기다려요.\n\nyolo는 켜신 뒤에 제안한 \
                작업부터 적용돼요. 먼저 제안한 작업은 그대로 직접 고르셔야 하고, 멈추신 작업은 \
-               다시 고르셔야만 시작해요. yolo에서도 답을 기다리는 질문(Petition)에 대신 \
-               답하거나, 프로젝트의 원칙(Philosophy)이나 제 핵심 규칙(keel)의 변경을 \
-               승인하거나, 비용 한도를 없애지 않아요.\n\nShift+Tab을 누르면 다음 모드로, \
-               /autonomy yolo처럼 입력하면 그 모드로 바뀌어요. Theseus를 닫을 때까지 이어져요. \
-               항상 같은 모드로 시작하려면 ~/.config/theseus/config.toml의 `[bridge]` 아래에 \
-               `autonomy = \"yolo\"`처럼 적어 주세요. 프로젝트의 .theseus/config.toml에 적은 \
-               값으로는 더 많이 묻게만 할 수 있어요.",
+               다시 고르셔야만 시작해요. yolo에서도 답을 기다리는 질문에 대신 답하거나, \
+               프로젝트의 원칙(Philosophy)이나 제 핵심 규칙(keel)의 변경을 승인하거나, 비용 \
+               한도를 없애지 않아요.\n\nShift+Tab을 누르면 다음 모드로 바뀌고, yolo로 바꾸기 \
+               전에는 먼저 여쭤봐요. /autonomy yolo처럼 입력하면 그 모드로 바로 바뀌어요. \
+               Theseus를 닫을 때까지 이어져요. 항상 같은 모드로 시작하려면 \
+               ~/.config/theseus/config.toml의 `[bridge]` 아래에 `autonomy = \"yolo\"`처럼 적어 \
+               주세요. 프로젝트의 .theseus/config.toml에 적은 값으로는 더 많이 묻게만 할 수 \
+               있어요.",
         yolo_begins: "yolo · 이제 제가 제안한 작업과 준비된 작업을 모두 묻지 않고 시작해요.",
         ignored: |file, asked, level| {
             format!(
@@ -661,6 +662,7 @@ pub const TEXTS: Texts = Texts {
         quit: "종료",
         what_changed: "변경 내용",
         goes_with: "관련 페이지",
+        open_it: "열기",
     },
     page: Page {
         serves: |to| format!("{to}에 기여해요"),
@@ -907,7 +909,6 @@ pub const TEXTS: Texts = Texts {
             format!("여기서 끊겨요. {top} 위로는 Vision({visions})에 이어지는 것이 없어요")
         },
         no_vision: |top| format!("아직 Vision이 없어서 {top}에서 끝나요"),
-        turns_out: |turns| format!("턴 예산을 다 썼어요: {turns}턴"),
         tokens_out: |budget, spent, limit, turns| {
             format!(
                 "{budget} 토큰 예산을 다 썼어요: {turns}턴 동안 {limit}토큰 중 \
@@ -933,6 +934,14 @@ pub const TEXTS: Texts = Texts {
         end_budget: "예산을 다 씀",
         end_aborted: "중단됨",
         end_error: "오류",
+        sent_at: |id, at| format!("{id} · {at}에 대화에서 전하신 말"),
+        picked_on: |card, exec| {
+            format!(
+                "{card}에서 고르셨고, 이 카드는 {exec}{} 제안했어요",
+                josa::i(exec)
+            )
+        },
+        pasted_words: |words, message| format!("“{words}” (붙여 넣음) · {message}"),
     },
     ended: Ended {
         no_reason: "이유는 남기지 않았어요",
@@ -940,7 +949,14 @@ pub const TEXTS: Texts = Texts {
         last_step: |error| format!("보고 없이 끝났어요. 마지막 단계가 실패했어요: {error}"),
         without_a_word: "아무 말도, 보고도 없이 끝났어요",
         budget_out: "예산을 다 썼어요",
-        turns_out: |n| format!("쓸 수 있는 턴 {n}번을 모두 썼어요"),
+        stays_and_goes_on: |task| {
+            format!(
+                "지금까지 한 일은 남아 있어요. /again {task}{} 입력하거나 \
+                                    제게 말씀하시면 거기서 이어서 해요.",
+                josa::eul(task)
+            )
+        },
+        stays: "지금까지 한 일은 남아 있어요.",
     },
     card: Card {
         nobody_knows: "결과가 기록되지 않았어요",
@@ -995,6 +1011,7 @@ pub const TEXTS: Texts = Texts {
         },
         start_line: |id| format!("/start {id}{} 시작", josa::euro(id)),
         steps_done: |lead, n, planks| format!("{lead} · {n}단계 완료 {planks}"),
+        you_chose_it: |button, came| format!("“{button}”{} 고르셨어요 · {came}", josa::eul(button)),
     },
     budget: Budget {
         daily_tokens: |spent, limit| {
@@ -1026,7 +1043,7 @@ pub const TEXTS: Texts = Texts {
         left_none: "오늘 남은 양: 한도 없음",
         left: |left| format!("오늘 남은 양: {left}"),
         who_spent: "역할별 사용량",
-        of_dreams: |spent, cap| format!("\x20 그중 돌아보기: {cap}토큰 중 {spent}토큰"),
+        of_dreams: |used| format!("\x20 그중 돌아보기: {used}"),
         limits: "한도",
         a_day: |most| format!("\x20 하루: {most}"),
         a_task: |most| format!("\x20 작업 하나: {most}"),
@@ -1043,11 +1060,27 @@ pub const TEXTS: Texts = Texts {
         tokens_cost: |tokens, cost| format!("{tokens}토큰, ${cost:.2}"),
         tokens_at_least: |tokens, cost| format!("{tokens}토큰, ${cost:.2} 이상"),
         tokens_unpriced: |tokens| format!("{tokens}토큰, 가격 모름"),
-        none: "없음",
         tokens: |n| format!("{n}토큰"),
         tokens_or: |n, cost| format!("{n}토큰 또는 ${cost:.2}"),
         tokens_and: |n, cost| format!("{n}토큰 · ${cost:.4}"),
         mend: |why| format!("설정을 읽을 수 없어요: {why}\n그 파일을 고친 뒤 다시 시도해 주세요."),
+        turns_set: |turns, by| {
+            format!(
+                "{by}에서 정한 한도 {turns}턴을 모두 썼어요. 더 쓰게 하려면 그 값을 \
+                            올리거나 지워 주세요"
+            )
+        },
+        turns_old: |turns| {
+            format!(
+                "예전에 Theseus에 있던 한도 때문에 {turns}턴 뒤에 멈췄어요. 지금은 \
+                            그 한도가 없어요"
+            )
+        },
+        turns: |n| format!("{n}턴"),
+        either: |cap, turns| format!("{cap} 또는 {turns}"),
+        within: |spent, cap| format!("{cap}토큰 중 {spent}토큰"),
+        they_may_use: |used, most| format!("쓸 수 있는 {most} 중 {used}"),
+        none: "한도 없음",
     },
     model: Model {
         refused: "모델이 요청을 거절했어요",
@@ -1125,7 +1158,8 @@ pub const TEXTS: Texts = Texts {
         resume_note: "멈췄던 곳부터 계속해요.",
         again_button: "다시 시도",
         again_says: |work| format!("{work}{} 한 번 더 해 봐요", josa::eul(work)),
-        again_note: "처음부터 다시 시작해요. 전에 한 일은 남아요.",
+        again_note: "처음부터 다시 시작해요. 한도 때문에 멈춘 작업은 멈춘 곳부터 이어 가요. \
+                     전에 한 일은 남아요.",
         show_it: "보기",
         show_budget_says: "오늘 쓴 금액과 한도를 보여 드려요",
         budget_day_button: "한도 정하기",
@@ -1204,7 +1238,7 @@ pub const TEXTS: Texts = Texts {
         changes_says: |work| format!("{work}에서 바뀐 파일을 한 줄씩 보여 드려요"),
         why_says: |what| format!("{what}의 이유를 보여 드려요"),
         why_note: "나뉜 작업이면 세부 작업과 각각 무엇을 기다리는지도 보여 드려요.",
-        crew_of: |title, words| format!("“{title}” 작업의 크루에게 전해요: “{words}”"),
+        crew_of: |title| format!("“{title}” 작업의 크루에게 전해요"),
         parts_of: |title, parts| format!("“{title}”의 세부 작업을 시작해요: {parts}"),
         once_more: "한 번 더",
         for_goal: |goal| format!("다른 목표를 위한 작업: {goal}"),
@@ -1243,6 +1277,7 @@ pub const TEXTS: Texts = Texts {
         language_auto_says: "버튼과 안내를 쓰시는 언어에 맞춰 보여 드려요",
         language_auto_note: "다른 언어로 한 줄만 쓰셨을 때는 바뀌지 않아요.",
         language_show_says: "버튼과 안내가 어떤 언어인지, 왜 그런지 보여 드려요",
+        talk_says: |work| format!("{work}{} 시작된 대화를 보여 드려요", josa::i(work)),
     },
     talk: Talk {
         picture_waits: |blind| {
@@ -1522,6 +1557,7 @@ pub const TEXTS: Texts = Texts {
         which_is_for: |title| format!(" → “{title}”"),
         the_purpose: " → 이 프로젝트의 목적",
         nothing_says: ". 그것이 무엇을 위한 것인지는 아직 적혀 있지 않아요",
+        passed_to_it: |words, when| format!("대화에서 작업에 전하신 말: {words} · {when}"),
     },
     note: Note {
         changed_now: "방금 내용이 바뀌었어요 · 한 번 더 눌러 주세요",
@@ -1602,6 +1638,8 @@ pub const TEXTS: Texts = Texts {
         ran: |command| format!("{command} 실행"),
         ran_until: |command, end| format!("{command} 실행: {end}"),
         it_ended: |n| format!("종료 코드 {n}"),
+        talk_doing: "작업이 시작된 대화 살펴보는 중",
+        talk: "작업이 시작된 대화를 살펴봄",
     },
     pic: Pic {
         cannot_send: |why| format!("보낼 수 없어요: {why}"),
@@ -1805,6 +1843,7 @@ pub const TEXTS: Texts = Texts {
         blocked: |title| format!("“{title}” 막힘"),
         failed: |title| format!("“{title}” 실패"),
         finished: |title| format!("“{title}” 완료"),
+        talk: "작업이 시작된 대화 보기 (예: /talk task/4)",
     },
     waits: Waits {
         nothing_runs: |why| format!("지금은 진행되지 않아요: {why}"),
@@ -2205,10 +2244,10 @@ pub const TEXTS: Texts = Texts {
         knowledge: "Theseus가 프로젝트에 대해 아는 것과 믿는 것",
         commands: "명령",
         views: "화면 (Tab 또는 F1~F5)",
-        keys: "Shift+Tab: 묻지 않고 어디까지 할지 바꾸기 (ask, pilot, auto, yolo)\n이미지는 \
-               파일을 끌어다 놓거나, Ctrl+V로 붙여 넣거나, 경로를 적어서 보내요.\nAlt+Enter: \
-               줄바꿈 · Ctrl+T: 테마 바꾸기\nCtrl+Z: 셸로 나가기 (fg를 입력하면 돌아와요) · \
-               Ctrl+C: 종료",
+        keys: "Shift+Tab: 묻지 않고 어디까지 할지 바꾸기 (ask, pilot, auto, 그리고 고르시면 \
+               yolo)\n이미지는 파일을 끌어다 놓거나, Ctrl+V로 붙여 넣거나, 경로를 적어서 \
+               보내요.\nAlt+Enter: 줄바꿈 · Ctrl+T: 테마 바꾸기\nCtrl+Z: 셸로 나가기 (fg를 \
+               입력하면 돌아와요) · Ctrl+C: 종료",
     },
     cannot: Cannot {
         send_pictures: "여기서는 이미지를 보낼 수 없어요",
@@ -2314,6 +2353,7 @@ pub const TEXTS: Texts = Texts {
         cannot_use: |why| format!("기록을 쓸 수 없어요: {why}"),
         approved: |id| format!("{id}{} 이미 승인하셨어요", josa::eun(id)),
         rejected: |id| format!("{id}{} 이미 거절하셨어요", josa::eun(id)),
+        told_already: "크루에게 이미 전한 말이에요",
     },
     crew: Crew {
         no_frontmatter: "역할 문서는 `---` 프런트매터로 시작해야 해요",
@@ -2499,10 +2539,10 @@ pub const TEXTS: Texts = Texts {
         no_auditor: "제 프로그램의 변경을 검토할 모델이 없어서, 그 변경은 기다리게 둘게요",
         no_reader: "끝난 작업을 읽을 모델이 없어서 기록만 남겨요",
         no_change: |why| format!("제 프로그램은 바꿔 보지 않아요: {why}"),
-        looked_back: |run, spent, cap| {
+        looked_back: |run, tokens| {
             format!(
                 "끝난 작업을 돌아봤어요. 배운 점은 로그북에 있어요. ({run}, \
-                              {cap}토큰 중 {spent}토큰 사용)"
+                              {tokens} 사용)"
             )
         },
         stopped_at: |phase| {
@@ -2550,10 +2590,6 @@ pub const TEXTS: Texts = Texts {
         },
         looks_after: |who| format!("{who}{} 맡고 있어요.", josa::i(who)),
         last: |at, n| format!("마지막으로 돌아본 것은 {at}이고, 작업 {n}단계를 살펴봤어요."),
-        used: |spent, cap| format!("오늘 쓸 수 있는 {cap}토큰 중 {spent}토큰을 썼어요."),
-        used_up: |spent, cap| {
-            format!("오늘 쓸 수 있는 {cap}토큰 중 {spent}토큰을 써서, 오늘은 더 쓰지 않아요.")
-        },
         replay: "다시 읽기",
         abstract_: "정리하기",
         rehearse: "연습하기",
@@ -2561,6 +2597,11 @@ pub const TEXTS: Texts = Texts {
         report: "보고서 쓰기",
         noted: |note| format!("참고: {note}"),
         left_out: |file, why| format!("제외한 파일 {file}: {why}"),
+        used_some: |spent| format!("오늘 {spent}토큰을 썼어요"),
+        used_of: |spent, cap| format!("오늘 쓸 수 있는 {cap}토큰 중 {spent}토큰을 썼어요"),
+        and_cost: |cost, most| format!(". 비용은 한도 ${most:.2} 중 ${cost:.2}예요"),
+        and_no_limit: ". 한도는 없어요",
+        and_no_more: ". 그래서 오늘은 더 쓰지 않아요",
     },
     helm: Helm {
         task_what: "하고 싶은 일을 이어서 적어 주세요. 예: /task Tidy the notes in docs",
@@ -2696,7 +2737,6 @@ pub const TEXTS: Texts = Texts {
         no_report_words: |words| format!("보고 없이 끝났어요. 마지막 말: “{words}”"),
         ended_how: |work, how| format!("{work}: {how}"),
         after_turns: |why, n| format!("{why} ({n}턴 진행)"),
-        turns_out: |n| format!("쓸 수 있는 턴 {n}번을 모두 썼어요"),
         stopped: |work, why| format!("{work}{} 멈췄어요: {why}", josa::i(work)),
         is_stopped: |work| {
             format!(
@@ -2720,6 +2760,9 @@ pub const TEXTS: Texts = Texts {
             )
         },
         it_cut_off: |why| format!("작업이 끊겼는데 아직 이어서 할 수 없어요: {why}"),
+        stopped_goes_on: |work, why, then| {
+            format!("{work}{} 멈췄어요: {why}. {then}", josa::i(work))
+        },
     },
     crews: Crews {
         when_back: |what| {
@@ -3335,8 +3378,9 @@ pub const TEXTS: Texts = Texts {
         l_may: "하는 일",
         l_models: "모델",
         l_grant: "권한",
-        l_budget: "한도",
-        turns: |n| format!("{n}번"),
+        l_turns: "턴",
+        at_most: |n| format!("최대 {n}번"),
+        no_limit: "한도 없음",
         l_keywords: "키워드",
         l_reviews: "검토",
         alone: "독립적으로: 검토하는 작업을 한 제공자의 모델은 쓰지 않아요",
@@ -3465,5 +3509,37 @@ pub const TEXTS: Texts = Texts {
         read_only: "읽기 전용이라 쓸 수 없어요",
         is_folder: "파일이 아니라 폴더예요",
         no_folder: "폴더가 아니라 파일이에요",
+    },
+    before_yolo: BeforeYolo {
+        no_room: "전체를 보여 드릴 자리가 없어요 · 창을 키워 주세요",
+        pick_first: "먼저 ← → 로 골라 주세요",
+        enter_picks: |button| {
+            format!(
+                "Enter를 누르면 “{button}”{} 골라요 · Esc는 그대로 두기",
+                josa::eul(button)
+            )
+        },
+        stay_in: |mode| format!("{mode} 그대로"),
+        on_to: |mode| format!("{mode}{}", josa::euro(mode)),
+    },
+    behind: Behind {
+        say_which: "어떤 작업인지 적어 주세요 (예: /talk task/4)",
+        no_such_work: |id| format!("{id}{}는 작업이 없어요", josa::ira(id)),
+        nothing_yet: "아직 기록이 없어요",
+        unread: "읽지 못했어요. 다시 시도해 주세요",
+        rest_unread: "나머지를 읽지 못했어요. 다시 시도해 주세요",
+        no_talk: "대화에서 제안한 작업이 아니라서 보여 드릴 대화가 없어요",
+        offered_here: "여기서 작업을 제안했어요",
+        offered_then_later: "여기서 작업을 제안했어요. 아래는 그 뒤에 나눈 이야기예요",
+        title: |work| format!("“{work}” 작업이 시작된 대화"),
+        from: |at, words| format!("{at}에 하신 말: “{words}”"),
+        open_it: "시작된 대화 보기",
+        from_talk: |at, words| format!("시작된 대화 · {at}: “{words}”"),
+        passed_on: "대화에서 전한 말",
+        passed_on_to_all: |work| format!("“{work}” 전체에 대화에서 전한 말"),
+    },
+    limit: Limit {
+        page: |page| format!("World의 {page}(`turns`)"),
+        config: "설정 파일(`[budget]`의 `run.turns`)",
     },
 };

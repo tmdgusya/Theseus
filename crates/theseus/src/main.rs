@@ -307,7 +307,7 @@ struct TuiArgs {
     #[arg(long, default_value_t = 4)]
     max: usize,
     /// How much Theseus may do by itself when the bridge opens: ask, pilot, auto or yolo (or L0,
-    /// L1, L2). Shift+Tab changes it. Default: `autonomy` under `[bridge]` in the configuration,
+    /// L1, L2). Shift+Tab changes it, and asks before yolo. Default: `autonomy` under `[bridge]` in the configuration,
     /// else pilot.
     #[arg(long, value_parser = Mode::named)]
     autonomy: Option<Mode>,
@@ -1127,7 +1127,7 @@ fn task_id(task: &str) -> Result<TaskId, String> {
 fn connected(setup: Setup) -> Setup {
     let connector = Arc::new(connect::Connector::new(setup.catalog.as_deref()));
     Setup {
-        reach: Some(connector.reach(connect::Trouble::on_the_command_line)),
+        reach: Some(connector.reach(false)),
         ..setup
     }
 }

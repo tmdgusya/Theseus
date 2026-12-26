@@ -37,10 +37,11 @@ As of commit `83f8488` (2026-12-19), the night runs in the product. `theseus tui
 - Built: the scheduler is `Dreaming.tla` transcribed with the same names. A BFS of the Rust transition system reaches exactly TLC's 1,226 states. `DreamConfig` holds the `dreaming.*` settings of §2. A dream is one Run of origin `dream`, with one execution per phase, journaled by key, so a resumed dream writes nothing twice. It yields when the user or a crew comes aboard and resumes at the same phase. Replay reads only waking executions and proposes draft Observations and Risks with provenance. Abstract finds repeated script shapes with oxc ASTs and stages procedure candidates. Rehearse (in `theseus-night`) practices procedure candidates, and a rigging or hull change the Shipwright writes for each failure, on the night's real failures and on fantasies anchored to them. Anticipate prepares briefings for ready Tasks that go live only after Apply. Report always runs, even when the budget cuts the rest.
 - Who keeps the ship: one process per ledger runs the dream keeper. It holds a lock on `<db>.keeper`, a file beside the ledger that names the holder. `theseus tui` keeps the ship while it is open. `theseus watch` keeps it headless and runs a dispatch round every `--every` seconds (default 600). When neither runs, `theseus dream now|off|on` keeps it for that one order, and `now` sleeps to the morning report and then applies what the dream prepared. A process that does not keep the ship writes its order to the `dream_orders` table of the Ledger file. The keeper takes each order once and records what came of it. `theseus dream status` prints the keeper, the scheduler, what the day's dreams may still spend, and the last dream.
 - The dream's model: `dreaming.model` names it, as `theseus run --model` does. Without it, the dream uses the first model of the `shipwright` crew role that resolves. The keeper names what it goes without (a model, an exam set, a hull line, an auditor) in a note at start.
-- Budget: the dreams of one UTC day share `dreaming.budget_share` (default 10%) of the ledger's daily budget. That budget is `[budget] daily.tokens`, or `dreaming.daily_budget` (default 2,000,000 tokens) when `[budget]` caps no daily tokens. A daily money cap is shared the same way. Every model request of a dream, the auditor's review included, is a spend row metered as `Spender::Call` of its execution, so one daily budget binds dreams and crews. A request goes out only if its largest possible cost fits both the phase's budget and what the day's dreams have left. When the dreams' share or the day's budget runs out during a dream, the dream goes to its report, and the record lists each skipped phase as a cut with the reason `Budget`. `theseus budget` prints the dreams' spend against their share.
+- Budget: dreams have none unless the user sets one. Then the dreams of one UTC day share `dreaming.budget_share` (default 10%) of it. It is `[budget] daily.tokens`, or `dreaming.daily_budget` when `[budget]` caps no daily tokens. A daily money cap is shared the same way, and alone it brings no cap in tokens. `dreaming.budget_share` set alone is a share of 2,000,000 tokens, as it was when it was written. A dream that gave way goes on under the limit there is when it goes on. Every model request of a dream, the auditor's review included, is a spend row metered as `Spender::Call` of its execution, so one daily budget binds dreams and crews. Where there is a limit, a request goes out only if its largest possible cost fits both the phase's budget and what the day's dreams have left. When the dreams' share or the day's budget runs out during a dream, the dream goes to its report, and the record lists each skipped phase as a cut with the reason `Budget`. `theseus budget` prints the dreams' spend, against their share if they have one.
+- What ends a sleep without a budget: every phase runs once and asks a bounded number of times. Replay reads each execution once, with one request for each kind of failure. Rehearse asks for one change against each failure, tries each fantasy as often as its difficulty band says, and has each improvement reviewed once. An answer is at most 1,024 tokens (`max_output`), and nothing is asked twice in one sleep. Evidence longer than the model's context window is read from both ends.
 - The crew gate: crews ask the keeper before they sail ([Crew Swarm](crew-swarm.md)). The first crew out is `Dreaming.tla`'s `CrewStart`, and the last one back is `CrewEnd`. While `dreaming.executions` waking executions wait to be digested and nobody is aboard, `CrewStart` is refused and the crew stays in port until Theseus sleeps or `/dream off`. While the sovereign is aboard it is never refused: work they start does not wait for a sleep. A closed Voyage counts as enough experience.
 - Presence: the TUI tells the keeper that the sovereign is aboard when they use the Console, answer a Petition, or ask for a correction. After 5 minutes with none of these, the TUI tells the keeper that the sovereign left, and `dreaming.idle` counts from there. `/dream now` also counts as leaving. `theseus watch` reports nobody aboard.
-- Built differently: the dream is a Run under the standing Task "Tend Theseus", not a Voyage "Tending Theseus" (§5). The morning report is a Dream record in the Ledger file's `dream_records` table plus night-watch logbook entries, not a `Dream` concept in the Canon. Anticipate does not rebuild the Index, because there is no Index. `dreaming.budget_share` caps the day's dreams together, not one sleep (§2): a sleep may spend what the day's dreams have left.
+- Built differently: the dream is a Run under the standing Task "Tend Theseus", not a Voyage "Tending Theseus" (§5). The morning report is a Dream record in the Ledger file's `dream_records` table plus night-watch logbook entries, not a `Dream` concept in the Canon. Anticipate does not rebuild the Index, because there is no Index. `dreaming.budget_share` caps the day's dreams together, not one sleep (§2): where there is a limit, a sleep may spend what the day's dreams have left.
 - Not built: presence from key presses (moving between views does not count as being aboard), a practice set, and a Pareto front of candidates. Crews that `theseus run` or `theseus dispatch` start do not ask the keeper. Neither do crews from a second TUI while another process keeps the ship.
 
 ## 0. Core metaphor: hippocampus and neocortex
@@ -83,7 +84,7 @@ Conditions are combined. When no one is sailing and enough time has passed since
 | Limit | Default |
 |---|---|
 | Minimum gap between two sleeps | 6 hours |
-| Budget for one sleep | 10% of the daily budget |
+| Budget for one sleep | None. 10% of the daily budget if the user sets one |
 
 - **When the user or a Crew moves, the dream yields at once.** A dream is also a Run on the engine, so its progress stays in the journal and continues in the next sleep through [journal replay](harness-engine.md).
 - **Sleep can be postponed, but not forever.** When experience has built up to the limit and the user is away, the Dispatcher lets Theseus sleep before it launches the next autonomous Crew.
@@ -94,7 +95,7 @@ Conditions are combined. When no one is sailing and enough time has passed since
 
 ```
 falls asleep ─▶ ① Replay ─▶ ② Abstract ─▶ ③ Rehearse ─▶ ④ Anticipate ─▶ ⑤ Report ─▶ wakes ─▶ (when no one is around) plank swap
-          when the budget runs out, skip the remaining stages and go straight to ⑤
+          if there is a budget and it runs out, skip the remaining stages and go straight to ⑤
 ```
 
 ### ① Replay — episodes into knowledge
@@ -145,7 +146,7 @@ falls asleep ─▶ ① Replay ─▶ ② Abstract ─▶ ③ Rehearse ─▶ �
 
 ### ⑤ Report — the morning report
 
-It **always runs**, even when the budget is cut off (Article 5). The Herald writes it.
+It **always runs**, even when a budget ran out (Article 5). The Herald writes it. This is one under a daily budget:
 
 ```
 Last night's dream (03:00–03:42, 6.1% of budget used)
@@ -185,13 +186,18 @@ The report stays in the Canon as a `Dream` concept and becomes the night watch o
 - The clock alarm and idleness
 - The budget running out mid-dream
 
-The properties below were checked across this space (1,226 states). Eight variants with deliberately injected bugs were each caught by the matching property.
+[`spec/DreamingUncapped.tla`](../../spec/DreamingUncapped.tla) explores the same without a budget, which is how it is unless the user sets one.
+
+The properties below were checked across both spaces (1,226 states each). Eleven variants with deliberately injected bugs were each caught by the matching property.
 
 | Property | Meaning |
 |---|---|
 | `SailingMeansAwake` | When the user or a Crew is active, Theseus is awake |
 | `NoSwapWhileSailing` | Planks are not swapped while sailing |
-| `DreamWithinBudget` | One sleep does not exceed its budget |
+| `DreamWithinBudget` | One sleep does not exceed its budget, if it has one |
+| `EachPhaseOnce` | Each stage runs at most once in a sleep |
+| `OnlyABudgetCuts` | Without a budget, no stage is left out |
+| `SleepEnds` | A sleep ends by itself, with a budget or without |
 | `WakeOnlyAfterReport` | When it wakes on its own, it always goes through the report |
 | `UserNeverWaits` | While the user is aboard, a Crew can set sail however much experience has piled up |
 | `SleepBeforeAutonomy` | With nobody aboard, no Crew sets sail past a full pile of experience |

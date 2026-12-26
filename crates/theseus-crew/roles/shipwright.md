@@ -7,7 +7,6 @@ theseus:
     model: deep
     fallback: [fast]
     grant: [canon.read, canon.search, canon.related, canon.why, canon.propose, fs.read, fs.list, fs.write, fs.edit, sh, petition.ask]
-    turns: 40
     keywords: [build, implement, write, fix, make, sort, refactor, ship, code]
 ---
 
