@@ -210,6 +210,10 @@ pub struct Launch {
 }
 
 pub struct Engine {
+    /// Ends with the engine, and so with the run it works for. It is over before the ledger closes
+    /// (fields end in this order): with its last connection the files beside the ledger go, and a
+    /// command that is left could put others there.
+    background: effects::Background,
     pub ledger: Ledger,
     pub policy: Box<dyn Policy>,
     pub grant: Grant,
@@ -229,8 +233,6 @@ pub struct Engine {
     subscribers: Vec<Subscriber>,
     /// What keeps Theseus's own things from the scripts and their commands, when the user has it on.
     shield: Shield,
-    /// Ends with the engine, and so with the run it works for.
-    background: effects::Background,
 }
 
 pub type Stopped = Box<dyn Fn() -> bool>;

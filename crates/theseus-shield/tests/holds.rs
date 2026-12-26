@@ -177,6 +177,46 @@ fn a_command_can_read_the_ledger_and_not_change_it() {
     }
 }
 
+/// A cover goes with the file it lies on, when somebody outside takes that away.
+#[test]
+fn a_file_that_is_exchanged_is_covered_again() {
+    let Some(mut ship) = Ship::new("my.db") else {
+        return;
+    };
+    let dir = ship.dir.path().canonicalize().unwrap();
+    let run = Run::with(&ship.shield);
+    let write = |file: &str| sh(&run, &dir, &format!("echo x >> {file}")).0;
+    let left = "sleep 7401 >/dev/null 2>&1 &";
+    sh(&run, &dir, left);
+    assert_ne!(write("my.db-wal"), Some(0));
+    assert!(sleeper("7401").is_some());
+
+    // the last connection takes the files beside it away, and the next one makes them anew
+    let ledger = rusqlite::Connection::open_in_memory().unwrap();
+    drop(std::mem::replace(&mut ship.ledger, ledger));
+    assert!(!ship.at("my.db-wal").exists());
+    ship.ledger = rusqlite::Connection::open(ship.at("my.db")).unwrap();
+    let add = "INSERT INTO picks VALUES('user')";
+    ship.ledger.execute(add, []).unwrap();
+    for file in ["my.db", "my.db-wal", "my.db-shm", "my.db-journal"] {
+        assert_ne!(write(file), Some(0), "{file}");
+    }
+    assert!(sleeper("7401").is_none(), "it saw them without a cover");
+    let read = "python3 -c 'import sqlite3; print(sqlite3.connect(\"file:my.db?mode=ro\", uri=True).execute(\"select count(*) from picks\").fetchone()[0])'";
+    if sh(&run, &dir, "command -v python3").0 == Some(0) {
+        assert_eq!(sh(&run, &dir, read), (Some(0), "2\n".into()));
+        ship.ledger.execute(add, []).unwrap();
+        assert_eq!(sh(&run, &dir, read), (Some(0), "3\n".into()));
+    }
+
+    // an upgrade puts another file in the place of the program
+    sh(&run, &dir, left);
+    std::fs::write(ship.at("new"), "records").unwrap();
+    std::fs::rename(ship.at("new"), ship.at("my.db.talk")).unwrap();
+    assert_ne!(write("my.db.talk"), Some(0));
+    assert!(sleeper("7401").is_none());
+}
+
 /// A command may hand a folder that it has open to one of another run, and its own space may end.
 #[test]
 fn a_folder_handed_to_another_run_keeps_its_covers() {

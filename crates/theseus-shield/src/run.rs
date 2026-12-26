@@ -24,6 +24,7 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{BufRead, BufReader, Read},
+    os::fd::OwnedFd,
     path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex, mpsc},
@@ -123,9 +124,11 @@ impl Run {
     fn space(&self, tools: &Tools, home: &Path) -> Result<Space, String> {
         let kept = lock(&self.shield.0.known).list();
         let mut keepers = lock(&self.keepers);
-        keepers.retain(|k| k.lives());
-        // What is kept may have changed since. What was left running goes on in the space it is in.
-        if keepers.last().is_none_or(|k| k.covers != paths(&kept)) {
+        // A cover goes with the file it lay on, when somebody outside takes that away or puts
+        // another in its place. A space that lost one is over.
+        keepers.retain(|k| k.lives() && k.covers.iter().all(|c| c.lies()));
+        // There may be more to keep than there was. What was left running goes on in its space.
+        if keepers.last().is_none_or(|k| k.covers != covers(&kept)) {
             keepers.push(Arc::new(Keeper::start(tools, &kept, home, READY)?));
         }
         let keeper = keepers.last().ok_or("there is no keeper")?;
@@ -141,8 +144,45 @@ pub(crate) fn space(tools: &Tools, kept: &[Keep], limit: Duration) -> Result<Spa
 }
 
 #[cfg(target_os = "linux")]
-fn paths(kept: &[Keep]) -> Vec<PathBuf> {
-    kept.iter().map(|k| k.path().to_path_buf()).collect()
+fn covers(kept: &[Keep]) -> Vec<Cover> {
+    kept.iter().map(|k| Cover::over(k.path())).collect()
+}
+
+/// What a cover was laid over: the path, and the file or folder that was there. That is held, or
+/// the next one could get its number. It is held by its path only: to close a file of the ledger
+/// that was opened to be read would take away SQLite's locks on it.
+#[cfg(target_os = "linux")]
+struct Cover {
+    path: PathBuf,
+    was: Option<(OwnedFd, [u64; 2])>,
+}
+
+#[cfg(target_os = "linux")]
+impl Cover {
+    fn over(path: &Path) -> Cover {
+        use rustix::fs::{Mode, OFlags, fstat, open};
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let held = open(path, flags, Mode::empty()).ok();
+        Cover {
+            path: path.to_path_buf(),
+            was: held.and_then(|fd| {
+                let is = fstat(&fd).ok()?;
+                Some((fd, [is.st_dev, is.st_ino]))
+            }),
+        }
+    }
+
+    fn lies(&self) -> bool {
+        *self == Cover::over(&self.path)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PartialEq for Cover {
+    fn eq(&self, other: &Cover) -> bool {
+        let is = |c: &Cover| c.was.as_ref().map(|(_, is)| *is);
+        self.path == other.path && is(self) == is(other)
+    }
 }
 
 /// The space of one run, as its next command finds it.
@@ -297,8 +337,8 @@ struct Keeper {
     /// The first process of the space, by the number this process knows it by.
     first: u32,
     spaces: Spaces,
-    /// The paths that were on the list when the covers were laid.
-    covers: Vec<PathBuf>,
+    /// What was on the list when they were laid.
+    covers: Vec<Cover>,
 }
 
 /// The spaces of a run, held open: of users, of files and of processes.
@@ -390,11 +430,13 @@ impl Keeper {
             home.to_path_buf(),
             std::env::current_dir().unwrap_or_default(),
         ];
-        let covers = cover::args(tools, kept, &work);
+        // looked at before they are laid, so that a change meanwhile shows
+        let covers = covers(kept);
+        let laid = cover::args(tools, kept, &work);
         let mut command = Command::new(&tools.setsid);
         command.arg(&tools.sh).args(["-c", GUARD, "sh"]);
         let inner = ["--as-pid-1", "--json-status-fd", "7"];
-        raised(&mut command, tools, covers, &inner, Path::new("/"), false);
+        raised(&mut command, tools, laid, &inner, Path::new("/"), false);
         command
             .arg(&tools.sh)
             .args(["-c", KEEP])
@@ -425,7 +467,7 @@ impl Keeper {
                 process: Mutex::new(process),
                 first,
                 spaces,
-                covers: paths(kept),
+                covers,
             }),
             Err(why) => {
                 end(&mut process, None);

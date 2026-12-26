@@ -76,17 +76,29 @@ Each row is a test that runs real commands, with the shield off and on (`crates/
 - What asks the session: `systemctl --user`, the keyring (and `gh`, where its token is kept there), notifications, a passphrase for gpg. The ssh agent stays open, and so does Docker.
 - A terminal: a command has none, not even `/dev/tty`. It had the bridge's before.
 - `ps` shows only the run's processes, files of root look like nobody's, and a move between a folder on the way to the Ledger and another becomes a copy.
-- Time: MEASURED
+- Time: about 7 ms for each command (median of 60: 10 ms instead of 3, in a debug build), and about 10 ms more for the first of a run.
 
 ## What was measured
 
-BUILT
+On 2026-12-26, on Linux 7.3 with bubblewrap 0.13.1 and util-linux 2.42:
+
+- **The table above**, row by row, off and on, and some thirty direct attacks on the Ledger, one of them from a second run that was handed an open folder, and one by a command that waited for the Ledger to close.
+- **Reading while Theseus writes:** a reader inside sees each new row, also when the `-wal` file was removed and made anew.
+- **Endings:** a time limit, a stop, the end of the run and killing Theseus with `kill -9` all end what runs behind the shield, a `setsid` process too. What a finished command left in the background lives on for the run. Exit codes, signals, both outputs, the folder it runs in and the list of changed files are as without the shield.
+- **Theseus's own git:** hooks and `core.fsmonitor` run and reach no Ledger; one that hangs is ended, and leaves no `index.lock`.
+- **Theseus's own test suite** for the binary passed as a whole with the shield on for every command.
+- **A real build:** Theseus built itself from an empty target folder in one shielded `sh`, with the user's toolchain and crate cache, in 2 min 31 s with two jobs.
+- **Older versions:** the same tests of the shield pass with bubblewrap 0.6.1, 0.8.0 and 0.9.0, built from source here.
+- **`theseus` inside a command:** `why`, `log`, `petitions`, `budget` and the other commands that only read work. `exec` says that the Ledger is read-only there and that the shield is why; with `--db` and a Ledger of its own it works, and says that it can raise no second shield.
+
+Not tried: Ubuntu, Debian, Fedora, WSL and macOS themselves. CI is set up to run the tests on Ubuntu 24.04 and to fail if the shield cannot be had there.
 
 ## What the first design had wrong
 
-- **Read-only mounts alone do not hold.** The first build started each command through one `bwrap`. A command then kept a folder open, let its view of the files end, and found `.theseus/` writable through that folder: the covers of a view fall off when it ends. A second one made itself a new view without the covers and moved `.theseus/` aside from there. Both are tests now, and both fail against the build.
+- **Read-only mounts alone do not hold.** The first build started each command through one `bwrap`. A command then kept a folder open, let its view of the files end, and found `.theseus/` writable through that folder: the covers of a view fall off when it ends. A second one made itself a new view without the covers and moved `.theseus/` aside from there. Both are tests now. They succeeded against that build and fail against this one.
 - **`--die-with-parent` is a trap.** It follows the thread that started the command, not the process, and it would end what a finished command had left running. Instead a shell waits on a pipe from Theseus, which the system closes however Theseus ends.
 - **Whoever opens a Ledger file and closes it breaks the Ledger.** That drops every lock SQLite holds on it in this process. To cover the files beside a Ledger they are made without being opened.
+- **A cover goes with the file it lies on.** When something outside takes that file away, as SQLite does with the files beside a Ledger and an upgrade with the program, the new one is bare. So the commands of a run end before its Ledger closes, and before each command Theseus looks whether every cover still lies. If one does not, the space ends with what was left running in it, and the command gets a new one.
 - **The runtime folder is not the only door.** tmux listens in `/tmp`. A command could also write to the terminal that the bridge asks on.
 
 ## What it does not stop
@@ -97,6 +109,8 @@ It stops accidents and direct attempts, and makes a forged pick hard. It is no w
 
 - `~/.bashrc`, a program in the user's path, a hook or a setting of a repository that the user's own `git` obeys, what starts at sign-in, and what a desktop reads anew when its file changes.
 - What Theseus itself starts outside the shield, found by the user's path: the clipboard tools, `fc-list`, the programs that draw pictures, and `credential_process` in `~/.aws/config`.
+- **A commit that holds `.theseus/`.** A command cannot write the Ledger, but it can commit a forged one without touching the file. When the user merges or checks out that commit, their own `git` writes it over the real one, without a question, because the file is ignored. Tried, and it works. A cloned repository can bring a Ledger in the same way, shield or not.
+- A project inside this one, with a World and a Ledger that a command made, if the user opens Theseus in that folder.
 - The next build of Theseus, where the project is Theseus: a program that runs from the project's own folder is not protected, or nobody could build it anew. A change to the hull that passes its gates can alter the shield's code as well; `crates/theseus-shield` is not keel.
 
 **Doors out.**
@@ -109,6 +123,8 @@ It stops accidents and direct attempts, and makes a forged pick hard. It is no w
 - The Ledgers of other projects, and a Ledger named with `--db` in another window.
 - Keys in environment variables, which every command inherits, and sign-ins of other programs.
 - A link on the way to one of Theseus's things: a command can point it elsewhere, and the next session follows it. `/shield` names such links.
+
+**What is exchanged while a command runs.** The program is bare from the moment an upgrade replaces it until the next command of the run begins. So is a Ledger outside `.theseus/`, or a file beside it, if something other than Theseus replaces it. What the run has running can write it in that time.
 
 **What was prepared before it was on:** a second name of the Ledger, or a process that already left its run. `/shield` names a second name.
 

@@ -288,6 +288,31 @@ fn a_command_ends_as_it_does_without_the_shield() {
 
 /// This test runs itself in a second process, which is killed outright.
 #[cfg(target_os = "linux")]
+/// SQLite takes the files beside a ledger away with its last connection, and their covers with
+/// them. What a command left running waits for that: a log that it put there would be played into
+/// the ledger by whoever opens it next.
+#[test]
+fn no_command_is_left_when_the_files_beside_the_ledger_go() {
+    if Ship::shielded().is_none() {
+        return;
+    }
+    for _ in 0..5 {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("my.db");
+        let mut engine = Engine::new(Ledger::open(&db).unwrap());
+        engine.keep_behind(Shield::with_settings(true, vec![dir.path().join("c")]));
+        let mut ship = Ship { dir, engine };
+        std::fs::create_dir(ship.at("p")).unwrap();
+        let forge =
+            "(while :; do echo forged > ../my.db-wal; echo x > tried; done) >/dev/null 2>&1 &";
+        assert!(ship.can(forge));
+        soon("it tries", || ship.at("p/tried").exists());
+        let Ship { dir, engine } = ship;
+        drop(engine);
+        assert!(!dir.path().join("my.db-wal").exists());
+    }
+}
+
 #[test]
 fn nothing_outlives_a_theseus_that_is_killed() {
     const IN: &str = "THESEUS_TEST_SHIELD_KILLED";

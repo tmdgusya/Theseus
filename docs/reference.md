@@ -132,6 +132,7 @@ What work runs has your rights, so it can change what you can, Theseus's own rec
 **What it does not stop.** It is there for accidents and direct attempts, and is no wall against a program made to break out:
 
 - What you start later runs outside. A command can still write `~/.bashrc`, a program in your path, or something that starts when you sign in.
+- A commit can hold a forged `.theseus/ledger.sqlite`, and your own `git merge` or `git checkout` would write it over yours. If a branch touches `.theseus/`, do not take it.
 - Some doors lead out: Docker, `ssh` to your own computer, and programs that take orders over a local port or from the X server.
 - The records of your other projects are open, as all other files are. So are keys in environment variables.
 
