@@ -237,7 +237,10 @@ fn a_killed_bridge_leaves_the_parts_nobody_picked() {
         until("the picked part is under way", || d.join("out/3").exists());
         bridge.kill().unwrap();
         bridge.wait().unwrap();
-        assert!(held(&d.join("ledger.db"), &TaskId(3)).is_none());
+        // what it had only just forked may have the lock until it runs a program of its own
+        until("its hold is let go", || {
+            held(&d.join("ledger.db"), &TaskId(3)).is_none()
+        });
 
         let next = helm(d, None, mode).take_up();
         std::fs::write(d.join("go"), "").unwrap();
