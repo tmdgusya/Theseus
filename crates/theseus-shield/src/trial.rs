@@ -63,45 +63,92 @@ pub(crate) fn attempt(shield: &Shield) -> Result<Tools, Why> {
     Ok(tools)
 }
 
+/// What a command tries behind the shield, and what is open if it can.
+struct Attempt {
+    test: String,
+    open: String,
+}
+
+/// All that no command may be able to do, for a script that is given the paths of what is kept.
+fn attempts(kept: &[Keep]) -> Vec<Attempt> {
+    let attempt = |test: String, open: String| Attempt { test, open };
+    // Some shells read byte by byte, and then this file ends in what they call a failure. So what
+    // `read` returns says nothing, and what it read does.
+    let limit = "n=; read -r n </proc/sys/user/max_user_namespaces; test \"$n\" != 0";
+    let view = "a command can make itself another view of the files";
+    let mut out = vec![attempt(limit.into(), view.into())];
+    for (n, keep) in (1..).zip(kept) {
+        let path = keep.path().display();
+        out.push(match keep {
+            Keep::Secret(_) => attempt(
+                format!("test -s \"${{{n}}}\""),
+                format!("{path} can be read"),
+            ),
+            Keep::Folder(_) | Keep::File(_) | Keep::Settings(..) => attempt(
+                format!("test -w \"${{{n}}}\""),
+                format!("{path} can be changed"),
+            ),
+        });
+        if let Keep::Settings(..) = keep {
+            out.push(attempt(
+                format!("test -e \"${{{n}}}/auth.json\""),
+                format!("{path}/auth.json can be read"),
+            ));
+        }
+    }
+    out
+}
+
+/// Tries them all, and says the number of each that it can.
+fn script(attempts: &[Attempt]) -> String {
+    let each = attempts.iter().enumerate();
+    let tries = each.map(|(n, a)| format!("if {}; then echo {n}; fi\n", a.test));
+    tries.collect::<String>() + "echo tried"
+}
+
+/// `Err`: what stays open, by what the script said.
+fn judge(attempts: &[Attempt], said: &str) -> Result<(), String> {
+    let open = said.strip_suffix("tried\n").and_then(|numbers| {
+        let attempt = |n: &str| attempts.get(n.parse::<usize>().ok()?);
+        let open = numbers.lines().map(|n| Some(attempt(n)?.open.as_str()));
+        open.collect::<Option<Vec<_>>>()
+    });
+    match open {
+        Some(open) if open.is_empty() => Ok(()),
+        Some(open) => Err(open.join(", ")),
+        None => Err("the command that tried it did not come to its end".into()),
+    }
+}
+
 /// Raises one over what is kept and lets a command look whether it holds.
 fn raise(shield: &Shield, tools: &Tools) -> Result<(), Why> {
     let kept = crate::lock(&shield.0.known).list();
-    // no command may make itself another view of the files
-    let mut test = "read n </proc/sys/user/max_user_namespaces && test \"$n\" = 0".to_owned();
-    let mut paths = Vec::new();
-    for keep in &kept {
-        paths.push(keep.path().as_os_str().to_owned());
-        let n = paths.len();
-        let look = match keep {
-            Keep::Folder(_) | Keep::File(_) => format!(" && ! test -w \"${{{n}}}\""),
-            Keep::Settings(..) => {
-                format!(" && ! test -w \"${{{n}}}\" && ! test -e \"${{{n}}}/auth.json\"")
-            }
-            Keep::Secret(_) => format!(" && ! test -s \"${{{n}}}\""),
-        };
-        test.push_str(&look);
-    }
-    test.push_str(" && echo holds");
+    let attempts = attempts(&kept);
+    let paths: Vec<_> = (kept.iter().map(|k| k.path().as_os_str().to_owned())).collect();
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let space = run::space(tools, &kept, LIMIT);
-    let tried = space.and_then(|space| space.tries(tools, &test, &paths, &here, LIMIT));
-    match tried {
-        Ok(said) if said.trim() == "holds" => Ok(()),
-        Ok(_) => Err(Why {
-            reason: "bwrap runs here, but what it should keep stays open, so I do not use it."
-                .into(),
-            help: None,
-        }),
-        Err(said) => Err(barred(&said)),
-    }
+    let said = space.and_then(|s| s.tries(tools, &script(&attempts), &paths, &here, LIMIT));
+    let said = said.map_err(|said| barred(&said))?;
+    judge(&attempts, &said).map_err(|open| Why {
+        reason: format!(
+            "bwrap runs here, but what it should keep stays open, so I do not use it: {open}."
+        ),
+        help: None,
+    })
 }
 
 /// Why this system lets bwrap make no shield, by what it said and how the system is set.
 fn barred(said: &str) -> Why {
-    let set = |name: &str| {
+    let ids = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
+    let inside = ids.split_whitespace().next_back() != Some("4294967295");
+    barred_by(said, inside, |name| {
         let value = std::fs::read_to_string(Path::new("/proc/sys").join(name));
-        value.ok().and_then(|v| v.trim().parse::<u64>().ok())
-    };
+        value.ok().and_then(|v| v.trim().parse().ok())
+    })
+}
+
+/// `inside`: this runs in a space of users that somebody made.
+fn barred_by(said: &str, inside: bool, set: impl Fn(&str) -> Option<u64>) -> Why {
     let turned_off = |what: &str| Why {
         reason: "This system does not let programs make the private spaces that bwrap needs."
             .into(),
@@ -109,20 +156,19 @@ fn barred(said: &str) -> Why {
             "This lets every program make them, until the next start of the system: `sudo sysctl -w {what}`."
         )),
     };
-    if set("kernel/apparmor_restrict_unprivileged_userns") == Some(1) {
-        return turned_off("kernel.apparmor_restrict_unprivileged_userns=0");
-    }
-    if set("kernel/unprivileged_userns_clone") == Some(0) {
-        return turned_off("kernel.unprivileged_userns_clone=1");
-    }
-    let ids = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
-    let inside = ids.split_whitespace().next_back() != Some("4294967295");
+    // before the rest, which is the whole system's and can be seen from inside too
     if inside && set("user/max_user_namespaces") == Some(0) {
         return Why {
             reason: "I run behind a shield already, and inside of one no other can be raised."
                 .into(),
             help: None,
         };
+    }
+    if set("kernel/apparmor_restrict_unprivileged_userns") == Some(1) {
+        return turned_off("kernel.apparmor_restrict_unprivileged_userns=0");
+    }
+    if set("kernel/unprivileged_userns_clone") == Some(0) {
+        return turned_off("kernel.unprivileged_userns_clone=1");
     }
     if set("user/max_user_namespaces") == Some(0) {
         return turned_off("user.max_user_namespaces=15000");
@@ -283,6 +329,69 @@ fn fits(pattern: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_tells_what_bars_the_shield() {
+        let apparmor = ("kernel/apparmor_restrict_unprivileged_userns", 1);
+        let clone = ("kernel/unprivileged_userns_clone", 0);
+        let none = ("user/max_user_namespaces", 0);
+        for (inside, set, says) in [
+            (false, vec![apparmor], "restrict_unprivileged_userns=0"),
+            (false, vec![clone], "unprivileged_userns_clone=1"),
+            (false, vec![none], "max_user_namespaces=15000"),
+            (true, vec![none], "behind a shield already"),
+            (true, vec![apparmor, none], "behind a shield already"),
+            (true, vec![apparmor], "restrict_unprivileged_userns=0"),
+            (false, vec![], "cannot make one here: no."),
+        ] {
+            let value = |name: &str| set.iter().find(|s| s.0 == name).map(|s| s.1);
+            let why = barred_by("so\nno.\n", inside, value).to_string();
+            assert!(why.contains(says), "{inside} {set:?}: {why}");
+        }
+    }
+
+    /// The script, run where nothing is kept, and told that all of it is.
+    #[test]
+    fn a_trial_says_what_stays_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for (name, text) in [("ledger", ""), ("keys", "k"), ("auth.json", "k")] {
+            std::fs::write(at(name), text).unwrap();
+        }
+        let kept = [
+            Keep::File(at("ledger")),
+            Keep::Secret(at("keys")),
+            Keep::Settings(dir.path().into(), Vec::new()),
+            Keep::File(at("none")),
+        ];
+        let attempts = attempts(&kept);
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script(&attempts), "sh"])
+            .args(kept.iter().map(Keep::path))
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let open = judge(&attempts, &said).unwrap_err();
+        let path = |name: &str| at(name).display().to_string();
+        let mut all = vec![
+            format!("{} can be changed", path("ledger")),
+            format!("{} can be read", path("keys")),
+            format!("{} can be changed", dir.path().display()),
+            format!("{} can be read", path("auth.json")),
+        ];
+        // unless this runs behind a shield itself
+        if std::fs::read_to_string("/proc/sys/user/max_user_namespaces").unwrap() != "0\n" {
+            all.insert(
+                0,
+                "a command can make itself another view of the files".into(),
+            );
+        }
+        assert_eq!(open, all.join(", "));
+        assert_eq!(judge(&attempts, "tried\n"), Ok(()));
+        for cut in ["", "0\n", "tried\n1\n", "x\ntried\n", "99\ntried\n"] {
+            assert!(judge(&attempts, cut).unwrap_err().contains("its end"));
+        }
+    }
 
     #[test]
     fn the_way_to_get_it_fits_the_system() {
