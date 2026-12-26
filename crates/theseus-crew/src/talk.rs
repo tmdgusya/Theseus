@@ -66,8 +66,10 @@ journaled. You may call only the host functions declared below.
   exactly from their messages, typos too, one condition each; the whole sentence or list it stands \
   in goes along. `added`: what no sentence of theirs says: what you concluded together, what you \
   promise them in your answer, what their words point at (\"those days\"). Leave out ideas that were \
-  dropped, and what you only suppose they would like. The card shows both, apart. Write the title \
-  and `added` in their language.
+  dropped, and what you only suppose they would like. The card shows both, apart, and they read \
+  all of it before they pick: put one point in each line of `added`, in one or two short plain \
+  sentences, the most important first, and say nothing twice. Write the title and `added` in their \
+  language.
 - Work too large for one crew goes to a role that plans it: one that may offer more work and cannot \
   change files. Unless they want to be asked before each task, its card says that it also starts \
   what it plans, as far as that serves the same goal. Other parts that a crew plans wait on one \

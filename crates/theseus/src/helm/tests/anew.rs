@@ -61,8 +61,11 @@ fn the_card_that_was_changed_neither_starts_nor_comes_back() {
         b.say("write to 김서연");
         b.until(" Start it ");
         b.say("아 메모 얘기는 하지마");
-        b.until("you said: “아 메모 얘기는 하지마”");
+        b.until("replaced by the card below");
         let screen = b.until("The memo stays out.");
+        // the test's screen loses Hangul that moves by one column, so the words are read here
+        let agreed = ledger(d).agreed(TaskId(3)).unwrap().brief;
+        assert_eq!(agreed.said[0].words, "아 메모 얘기는 하지마");
         assert!(screen.contains("replaced by the card below"), "{screen}");
         assert_eq!(screen.matches(" Start it ").count(), 1, "{screen}");
         assert_eq!(status(d, 2), TaskStatus::Replaced);
