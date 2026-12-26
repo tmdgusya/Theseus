@@ -1,0 +1,23 @@
+[package]
+name = "theseus-shield"
+description = "The shield: keeps Theseus's records, settings, sign-ins and program out of a crew's reach."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+theseus-lang = { path = "../theseus-lang" }
+theseus-ledger = { path = "../theseus-ledger" }
+toml = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustix = { version = "1", features = ["process"] }
+tempfile = "3"
+
+[lints]
+workspace = true

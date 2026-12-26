@@ -8,11 +8,11 @@
 //! Finding a project writes nothing to it.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use theseus_genesis::place::{self, WORLDS};
 use theseus_genesis::{STARTER, identify};
 use theseus_host::ledger::{Ledger, files};
+use theseus_host::shield::Shield;
 use theseus_lang::Phrase;
 
 use crate::budget;
@@ -123,7 +123,8 @@ fn var(k: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn home() -> Option<PathBuf> {
+/// Where the ship is that is in no project.
+pub fn home() -> Option<PathBuf> {
     home_of(var)
 }
 
@@ -140,9 +141,9 @@ fn lay_down(home: &Path, world: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(world)?;
     files::write(world.join("world.md"), STARTER)?;
     let git = |args: &[&str]| {
-        Command::new("git")
+        Shield::ours()
+            .git_in(home)
             .args(args)
-            .current_dir(home)
             .output()
             .is_ok_and(|o| o.status.success())
     };

@@ -948,6 +948,7 @@ pub const TEXTS: Texts = Texts {
         sent_at: |id, at| format!("{id} · you sent it from a talk at {at}"),
         picked_on: |card, exec| format!("picked on {card}: offered by {exec}"),
         pasted_words: |words, message| format!("“{words}” (pasted) · {message}"),
+        shield: "shield",
     },
     ended: Ended {
         no_reason: "it gave no reason",
@@ -1283,6 +1284,17 @@ pub const TEXTS: Texts = Texts {
         language_auto_note: "One line in another language changes nothing.",
         language_show_says: "Which language my buttons and notices are in, and why",
         talk_says: |work| format!("The talk that {work} came from"),
+        shield_on_button: "Turn it on",
+        shield_on_says: "Keep what crews run from changing my records, settings and program, \
+                         and from reading your sign-ins",
+        shield_on_note: "It is so for all your projects until you turn it off. What runs now \
+                         goes on as it began. sudo and your desktop session are out of their \
+                         reach then; files, builds and the network stay as they are.",
+        shield_off_button: "Turn it off",
+        shield_off_says: "Let what crews run change whatever you can, my records and settings too",
+        shield_off_note: "It is so for all your projects. What runs now goes on behind it until \
+                          it is done.",
+        shield_show_says: "Whether crews are kept from what is mine, and what stays open",
     },
     talk: Talk {
         picture_waits: |blind| {
@@ -2058,6 +2070,9 @@ pub const TEXTS: Texts = Texts {
         language_ko: "Show my buttons and notices in Korean",
         language_en: "Show my buttons and notices in English",
         language_auto: "Follow the language you write in",
+        shield: "Show whether crews are kept from what is Theseus's own",
+        shield_on: "Keep crews' commands from its records, settings and sign-ins",
+        shield_off: "Let crews' commands change all that you can",
     },
     app: App {
         theme: |name| format!("theme {name} · Ctrl+T for the next"),
@@ -3352,5 +3367,98 @@ pub const TEXTS: Texts = Texts {
         declined: |petition| format!("declined in {petition}"),
         the_habit: |name| format!("the habit {name}"),
         what_was_seen: |title| format!("Replay's \"{title}\""),
+    },
+    shield: Shield {
+        marker: "shield",
+        is_off: "The shield is off, which is how I start: what crews run can change whatever \
+                 you can.",
+        with_it: "With it on, their commands cannot change my records, my settings or my \
+                  program, and cannot read your sign-ins.",
+        limits: "It keeps accidents and direct tries out. It is no wall against a program made \
+                 to break out, and the rest of your computer is as open to crews as before.",
+        how_on: "/shield on turns it on, in every window and project of yours, until you turn \
+                 it off.",
+        is_up: "The shield is up: what crews run can read my records, and cannot change them.",
+        trying: "The shield is on, and I am still trying it.",
+        turned_off: "The shield is off. What crews run from now on can change whatever you can, \
+                     my records and settings too. A command that is running goes on behind it \
+                     until it is done.",
+        turned_on: "The shield is up. What crews run from now on cannot change my records, \
+                    settings or program, nor read your sign-ins; what runs already goes on as \
+                    it began. It stops accidents, not a program made to break out. /shield off \
+                    ends it.",
+        down: |why| {
+            format!(
+                "The shield is on, but the commands of crews run without it. {why} The \
+                       file calls of crews are kept from what is mine either way."
+            )
+        },
+        again: |why| format!("{why} When that is done, say /shield on and I try again."),
+        since: |at, how| format!("You turned it on at {at} ({how})."),
+        keeps: "It keeps:",
+        open_anyway: "This is open all the same:",
+        outside: "A program that a command puts in your path or into your shell's settings runs \
+                  outside of it when you start it.",
+        not_behind: "What does not work behind it: sudo, a program that makes a sandbox of its \
+                     own (Chrome does, unless it is started with --no-sandbox), and what asks \
+                     your session for something (systemctl --user, the keyring).",
+        how_off: "/shield off turns it off. So does `shield = false` under `[crew]` in \
+                  ~/.config/theseus/config.toml; the same line in a project's own file does \
+                  nothing.",
+        no_home: "I do not know where your settings are, for HOME is not set",
+        broken: "it is not TOML that I can read; mend it there first",
+        no_table: "`crew` is not a table",
+        unsaid: |said, why| format!("{said} It could not be written down who said so: {why}"),
+        root: "I run as root here, and nothing can be kept from what root runs.",
+        replaceable: |name, path| {
+            format!(
+                "The only {name} I find is {path}, which a crew's command could \
+                              replace, so I do not trust it. I need the one of your system."
+            )
+        },
+        no_place: |why| format!("I have no place for the shield: {why}."),
+        stays_open: |what| {
+            format!(
+                "bwrap runs here, but what it should keep stays open, so I do not \
+                             use it: {what}."
+            )
+        },
+        another_view: "a command can make itself another view of the files",
+        can_read: |path| format!("{path} can be read"),
+        can_change: |path| format!("{path} can be changed"),
+        no_end: "the command that tried it did not come to its end",
+        no_spaces: "This system does not let programs make the private spaces that bwrap needs.",
+        allow: |command| {
+            format!(
+                "This lets every program make them, until the next start of the system: \
+                        `{command}`."
+            )
+        },
+        inside: "I run behind a shield already, and inside of one no other can be raised.",
+        cannot: |said| format!("bwrap cannot make one here: {said}."),
+        cannot_silent: "bwrap cannot make one here, and does not say why.",
+        absent: |name| format!("I need the program {name} for it, and it is not installed."),
+        install_by: |command| format!("Install it with `{command}`."),
+        install: |package| format!("Install the package {package}."),
+        calls_only: |system| {
+            format!(
+                "On {system} I can keep only the file calls of a crew away from \
+                             what is mine, not its commands."
+            )
+        },
+        untold: "It is still being tried.",
+        link: |path| format!("{path} is a link that a command can point elsewhere."),
+        second_name: |path| format!("{path} has a second name somewhere, and that one is open."),
+        not_ours: |path| {
+            format!(
+                "{path} is there already, and is not a folder that only you can write \
+                           in"
+            )
+        },
+        full: |path| format!("{path} is full"),
+        told_all: |of| format!("up for all {of} commands"),
+        told_some: |up, of| format!("up for {up} of {}", many(of, "command", "commands")),
+        told_off: |told, n| format!("{told}, off for {n}"),
+        told_without: |told, n, why| format!("{told}, on without effect for {n}: {why}"),
     },
 };

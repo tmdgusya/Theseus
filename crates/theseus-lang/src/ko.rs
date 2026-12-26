@@ -942,6 +942,7 @@ pub const TEXTS: Texts = Texts {
             )
         },
         pasted_words: |words, message| format!("“{words}” (붙여 넣음) · {message}"),
+        shield: "보호막",
     },
     ended: Ended {
         no_reason: "이유는 남기지 않았어요",
@@ -1278,6 +1279,19 @@ pub const TEXTS: Texts = Texts {
         language_auto_note: "다른 언어로 한 줄만 쓰셨을 때는 바뀌지 않아요.",
         language_show_says: "버튼과 안내가 어떤 언어인지, 왜 그런지 보여 드려요",
         talk_says: |work| format!("{work}{} 시작된 대화를 보여 드려요", josa::i(work)),
+        shield_on_button: "보호막 켜기",
+        shield_on_says: "크루가 실행하는 명령이 제 기록, 설정, 프로그램을 바꾸거나 로그인 \
+                         정보를 읽지 못하게 막아요",
+        shield_on_note: "끄실 때까지 모든 프로젝트에 적용돼요. 이미 실행 중인 명령은 하던 대로 \
+                         계속돼요. 켜면 크루가 sudo와 데스크톱 세션은 쓸 수 없고, 파일, 빌드, \
+                         네트워크는 전과 같아요.",
+        shield_off_button: "보호막 끄기",
+        shield_off_says: "크루가 실행하는 명령이 제 기록과 설정까지, 사용자 권한으로 무엇이든 \
+                          바꿀 수 있게 해요",
+        shield_off_note: "모든 프로젝트에 적용돼요. 지금 실행 중인 명령은 끝날 때까지 보호막 \
+                          안에서 돌아요.",
+        shield_show_says: "크루가 제 파일을 건드리지 못하게 막고 있는지, 무엇이 열려 있는지 \
+                           보여 드려요",
     },
     talk: Talk {
         picture_waits: |blind| {
@@ -2187,6 +2201,9 @@ pub const TEXTS: Texts = Texts {
         language_ko: "버튼과 안내를 한국어로 보기",
         language_en: "버튼과 안내를 영어로 보기",
         language_auto: "쓰는 언어에 맞춰 보기",
+        shield: "크루가 제 파일을 건드리지 못하게 막고 있는지 보기",
+        shield_on: "크루의 명령이 제 기록과 설정, 로그인 정보를 건드리지 못하게 막기",
+        shield_off: "크루의 명령을 더 막지 않기",
     },
     app: App {
         theme: |name| format!("테마 {name} · Ctrl+T를 누르면 다음 테마"),
@@ -3742,5 +3759,101 @@ pub const TEXTS: Texts = Texts {
         declined: |petition| format!("{petition}에서 거절하셨어요"),
         the_habit: |name| format!("{name} 습관"),
         what_was_seen: |title| format!("돌아보며 찾은 “{title}”"),
+    },
+    shield: Shield {
+        marker: "보호막",
+        is_off: "보호막이 꺼져 있어요. 직접 켜시기 전에는 늘 꺼져 있어요. 크루가 실행하는 \
+                 명령은 사용자 권한으로 할 수 있는 것이면 무엇이든 바꿀 수 있어요.",
+        with_it: "켜면 크루의 명령이 제 기록, 설정, 프로그램을 바꾸거나 로그인 정보를 읽을 수 \
+                  없어요.",
+        limits: "실수나 대놓고 하는 시도를 막아요. 작정하고 빠져나가는 프로그램까지 막지는 \
+                 못하고, 컴퓨터의 나머지 부분은 전과 똑같이 크루에게 열려 있어요.",
+        how_on: "/shield on으로 켜요. 모든 창과 프로젝트에 적용되고, 끄실 때까지 켜져 있어요.",
+        is_up: "보호막이 켜져 있어요. 크루가 실행하는 명령은 제 기록을 읽을 수는 있지만 바꿀 \
+                수는 없어요.",
+        trying: "보호막을 켰고, 제대로 막는지 확인하고 있어요.",
+        turned_off: "보호막을 껐어요. 이제 크루가 실행하는 명령은 제 기록과 설정까지, 사용자 \
+                     권한으로 무엇이든 바꿀 수 있어요. 이미 실행 중인 명령은 끝날 때까지 보호막 \
+                     안에서 돌아요.",
+        turned_on: "보호막을 켰어요. 이제 크루가 실행하는 명령은 제 기록, 설정, 프로그램을 \
+                    바꾸거나 로그인 정보를 읽을 수 없어요. 이미 실행 중인 명령은 하던 대로 \
+                    계속돼요. 실수는 막지만 작정하고 빠져나가는 프로그램은 막지 못해요. /shield \
+                    off로 꺼요.",
+        down: |why| {
+            format!(
+                "보호막을 켜셨지만 크루의 명령은 보호막 없이 실행돼요. {why} 그래도 \
+                       크루의 파일 읽기와 쓰기 기능은 제 파일을 건드릴 수 없어요."
+            )
+        },
+        again: |why| format!("{why} 그다음 /shield on을 입력하시면 다시 해 볼게요."),
+        since: |at, how| format!("{at}에 켜셨어요 ({how})."),
+        keeps: "지키는 것:",
+        open_anyway: "그래도 열려 있는 것:",
+        outside: "명령이 PATH나 셸 설정에 넣어 둔 프로그램을 직접 실행하시면 보호막 밖에서 \
+                  돌아요.",
+        not_behind: "보호막 안에서는 sudo, 자체 샌드박스를 만드는 프로그램(Chrome은 \
+                     --no-sandbox로 실행하면 돼요), 데스크톱 세션에 요청하는 것(systemctl \
+                     --user, 키링)이 작동하지 않아요.",
+        how_off: "/shield off로 꺼요. ~/.config/theseus/config.toml의 `[crew]` 아래에 `shield = \
+                  false`를 적어도 꺼져요. 프로젝트에 있는 설정 파일에 적으면 효과가 없어요.",
+        no_home: "HOME이 정해져 있지 않아 설정 파일이 어디 있는지 알 수 없어요",
+        broken: "TOML 형식이 잘못되어 읽을 수 없어요. 그 파일을 먼저 고쳐 주세요",
+        no_table: "`crew`가 테이블이 아니에요",
+        unsaid: |said, why| format!("{said} 누가 그렇게 했는지는 기록하지 못했어요: {why}"),
+        root: "지금 root로 실행 중인데, root가 실행하는 것은 막을 방법이 없어요.",
+        replaceable: |name, path| {
+            format!(
+                "{name} 프로그램이 {path}에만 있는데, 크루의 명령이 바꿔치기할 수 \
+                              있는 자리라 쓰지 않아요. 시스템에 설치된 것이 필요해요."
+            )
+        },
+        no_place: |why| format!("보호막에 쓸 폴더를 준비하지 못했어요: {why}."),
+        stays_open: |what| {
+            format!("bwrap은 실행되지만 지켜야 할 것이 열려 있어서 쓰지 않아요: {what}.")
+        },
+        another_view: "명령이 파일에 닿는 다른 길을 만들 수 있음",
+        can_read: |path| format!("{path}{} 읽을 수 있음", josa::eul(path)),
+        can_change: |path| format!("{path}{} 바꿀 수 있음", josa::eul(path)),
+        no_end: "확인하는 명령이 끝까지 실행되지 않음",
+        no_spaces: "bwrap에 필요한 격리 공간을 프로그램이 만들지 못하게 이 시스템이 막고 있어요.",
+        allow: |command| {
+            format!(
+                "이 명령을 실행하면 시스템을 다시 시작할 때까지 모든 프로그램이 만들 수 \
+                        있어요: `{command}`."
+            )
+        },
+        inside: "이미 보호막 안에서 실행 중이라, 그 안에 보호막을 또 만들 수 없어요.",
+        cannot: |said| format!("여기서는 bwrap으로 보호막을 만들 수 없어요: {said}."),
+        cannot_silent: "여기서는 bwrap으로 보호막을 만들 수 없는데, 이유가 나오지 않았어요.",
+        absent: |name| format!("보호막에는 {name} 프로그램이 필요한데 설치되어 있지 않아요."),
+        install_by: |command| format!("`{command}` 명령으로 설치해 주세요."),
+        install: |package| format!("{package} 패키지를 설치해 주세요."),
+        calls_only: |system| {
+            format!(
+                "{system}에서는 크루의 파일 읽기와 쓰기 기능만 막을 수 있고, 크루가 \
+                             실행하는 명령은 막을 수 없어요."
+            )
+        },
+        untold: "아직 확인하고 있어요.",
+        link: |path| {
+            format!(
+                "{path}{} 명령이 다른 곳으로 돌려놓을 수 있는 링크예요.",
+                josa::eun(path)
+            )
+        },
+        second_name: |path| {
+            format!("{path} 파일에는 다른 이름이 하나 더 있는데, 그쪽은 열려 있어요.")
+        },
+        not_ours: |path| {
+            format!(
+                "{path}{} 이미 있는데, 직접 만드신 전용 폴더가 아니에요",
+                josa::i(path)
+            )
+        },
+        full: |path| format!("{path} 폴더가 가득 찼어요"),
+        told_all: |of| format!("명령 {of}개를 모두 보호막 안에서 실행"),
+        told_some: |up, of| format!("명령 {of}개 중 {up}개를 보호막 안에서 실행"),
+        told_off: |told, n| format!("{told}, {n}개는 꺼진 상태로 실행"),
+        told_without: |told, n, why| format!("{told}, {n}개는 켰지만 보호막 없이 실행: {why}"),
     },
 };

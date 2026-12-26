@@ -24,8 +24,8 @@ pub struct Config {
     pub user: Option<PathBuf>,
 }
 
-/// The user's own configuration, whatever ship they are on.
-pub fn users() -> Option<PathBuf> {
+/// The user's own file, whatever ship this is.
+pub fn users_own() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -45,7 +45,7 @@ impl Config {
     pub fn over_defaults(path: impl Into<PathBuf>) -> Config {
         Config {
             path: path.into(),
-            user: users(),
+            user: users_own(),
         }
     }
 
@@ -135,7 +135,7 @@ pub const LANGUAGES: &str = "takes auto, en or ko";
 /// in a message. (`[dreaming]` has its own.)
 const SETTINGS: &[&str] = &[
     "budget", "daily", "task", "run", "tokens", "cost", "turns", "bridge", "autonomy", "language",
-    "dreaming", MODES, LANGUAGES,
+    "dreaming", "crew", "shield", MODES, LANGUAGES,
 ];
 
 /// `text` as TOML; a mistake comes with its line.
@@ -158,7 +158,12 @@ pub enum Unedited {
 }
 
 /// `text` with `keys` of `table` set to `value`, and everything else in it as the user wrote it.
-pub fn put(text: &str, table: &str, keys: &[&str], value: &str) -> Result<String, Unedited> {
+pub fn put(
+    text: &str,
+    table: &str,
+    keys: &[&str],
+    value: impl Into<toml_edit::Value> + Clone,
+) -> Result<String, Unedited> {
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| Unedited::Broken(e.message().to_owned()))?;
@@ -168,7 +173,7 @@ pub fn put(text: &str, table: &str, keys: &[&str], value: &str) -> Result<String
         .as_table_like_mut()
         .ok_or(Unedited::NoTable)?;
     for key in keys {
-        let mut value = toml_edit::Value::from(value);
+        let mut value: toml_edit::Value = value.clone().into();
         // A comment behind the old value stays behind the new one.
         if let Some(old) = table.get(key).and_then(Item::as_value) {
             *value.decor_mut() = old.decor().clone();

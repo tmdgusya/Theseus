@@ -147,7 +147,7 @@ impl Ear {
         if self.is.is_none() || self.turning == Some(lang) {
             self.is = Some(lang);
         }
-        self.turning = Some(lang).filter(|_| self.is != Some(lang));
+        self.turning = (self.is != Some(lang)).then_some(lang);
     }
 
     /// `None`: nothing they wrote tells.

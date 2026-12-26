@@ -3,6 +3,12 @@
 ## 2026-12-26
 
 - Update: the bridge speaks the language of whoever reads it, English or Korean: buttons, hints, notices and errors ([Conversation](architecture/conversation.md#the-language-of-the-bridge)). It follows what they write, and before that their locale; `language` under `[bridge]`, a card or `/language` sets it. All texts are in one crate, `theseus-lang`, and nothing decides by one. The Ledger keeps what stood on a button in every language: schema v29.
+- Update: the [shield](decisions/2026-12-26-shield-for-crews.md) can be had on Ubuntu. Its trial misread one answer of the shell there and gave up a shield that held. It names what stays open now, and where Ubuntu forbids what `bwrap` needs, the command that allows it fits the release.
+
+- Update: the [shield](decisions/2026-12-26-shield-for-crews.md) is built, and off until the user turns it on, by saying so, with `/shield on` or in their own configuration. On Linux a run's commands go behind it, and so does Theseus's own git; elsewhere only the file calls are checked. The draft says what was measured, what the first design had wrong, what it costs the work and what it does not stop. Ledger schema v28. No protocol changed, so there is no new specification.
+
+- Creation: a draft Decision proposes [a shield around what is Theseus's own](decisions/2026-12-26-shield-for-crews.md): commands keep the user's rights except over the Ledger, the settings and the sign-ins. The user wants it built and off, and decides about the default after trying it.
+
 - Update: no path that a script, a page, a link or a person names leads Theseus to open the ledger's own files ([Harness Engine](architecture/harness-engine.md)). One `fs.read` of the ledger dropped the locks SQLite had on it, and another process could then lose what was written after. `fs.write` could replace the ledger. Both are refused now, and the script is told how to read the records.
 
 - Update: a crew can read the talk its work came from ([Conversation](architecture/conversation.md#the-talk-behind-the-work)), and what the talk settles for work under way is offered on a card and goes to its crew by a pick ([Passed on from the talk](architecture/conversation.md#passed-on-from-the-talk)). The page of a piece of work leads to its place in the talk, and back. `spec/TalkBehind.tla` and `spec/PassedOn.tla` are new and pass TLC (1,527,116 and 2,436,736 states), 24 mutations detected. Ledger schema v27.

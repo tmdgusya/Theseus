@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 /// Who opens files otherwise, and why nobody can name the ledger there.
-const OTHERWISE: [(&str, &str); 11] = [
+const OTHERWISE: [(&str, &str); 14] = [
     ("theseus-ledger/src/files.rs", "it is what the others use"),
     ("theseus-ledger/src/hold.rs", "its own files in .theseus/"),
     ("theseus-crew/src/talk.rs", "its own file in .theseus/"),
@@ -14,11 +14,14 @@ const OTHERWISE: [(&str, &str); 11] = [
     ("theseus-tui/src/screen.rs", "/sys"),
     ("theseus-tui/src/meter.rs", "a log the developer asks for"),
     (
-        "theseus/src/connect/mod.rs",
-        "the user's models.toml, written anew",
+        "theseus/src/config.rs",
+        "the user's own settings, written anew",
     ),
     ("theseus/src/fonts/", "the user's fonts and terminals"),
     ("theseus-ai/src/auth/", "the user's keys"),
+    ("theseus-shield/src/place.rs", "a folder of its own"),
+    ("theseus-shield/src/run.rs", "/proc"),
+    ("theseus-shield/src/trial.rs", "/proc and /etc"),
 ];
 
 const OPENS: [&str; 9] = [

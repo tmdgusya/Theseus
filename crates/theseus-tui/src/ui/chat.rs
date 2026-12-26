@@ -1700,8 +1700,8 @@ impl Tui {
         self.bridge.mode().map_or(0, |m| m.as_str().len() + 3)
     }
 
-    /// The mode on the lower edge of the box: its name always, and where there is room what it
-    /// means and the key that changes it.
+    /// The mode on the lower edge of the box: its name always, and where there is room that the
+    /// shield is up, what the mode means and the key that changes it.
     fn mode_line(&self, buf: &mut Buffer, (x, y): (u16, u16), room: usize, dim: Style) {
         let Some(m) = self.bridge.mode() else {
             return;
@@ -1710,10 +1710,12 @@ impl Tui {
         let name = format!(" {m} ");
         buf.set_stringn(x, y, &name, room, look);
         let mut used = width(&name);
-        for more in [
+        let shield = (self.bridge.shield()).then(|| format!("· {} ", self.lang.shield.marker));
+        let means = [
             format!("· {} ", mode::word(m, self.lang)),
             "· Shift+Tab ".to_owned(),
-        ] {
+        ];
+        for more in shield.into_iter().chain(means) {
             if used + width(&more) > room {
                 break;
             }

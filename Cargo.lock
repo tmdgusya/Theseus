@@ -3681,6 +3681,7 @@ dependencies = [
  "tempfile",
  "theseus-lang",
  "theseus-ledger",
+ "theseus-shield",
  "thiserror 2.0.21",
 ]
 
@@ -3749,6 +3750,7 @@ dependencies = [
  "theseus-canon",
  "theseus-lang",
  "theseus-ledger",
+ "theseus-shield",
  "thiserror 2.0.21",
 ]
 
@@ -3769,6 +3771,7 @@ dependencies = [
  "theseus-lang",
  "theseus-ledger",
  "theseus-script",
+ "theseus-shield",
  "unicode-width",
 ]
 
@@ -3784,6 +3787,7 @@ dependencies = [
  "theseus-host",
  "theseus-lang",
  "theseus-ledger",
+ "theseus-shield",
 ]
 
 [[package]]
@@ -3853,6 +3857,18 @@ dependencies = [
  "rquickjs",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "theseus-shield"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "rustix 1.1.6",
+ "tempfile",
+ "theseus-lang",
+ "theseus-ledger",
+ "toml",
 ]
 
 [[package]]

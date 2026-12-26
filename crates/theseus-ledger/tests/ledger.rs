@@ -2,6 +2,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use serde_json::json;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::*;
 
 fn ledger(dir: &Path) -> Ledger {
@@ -1050,4 +1051,45 @@ fn what_a_call_changed_is_told_before_it_and_never_after() {
         l.last_put("a.md").unwrap(),
         Some(theseus_ledger::content_hash(b"y"))
     );
+}
+
+#[test]
+fn how_a_command_stood_to_the_shield_is_told_by_its_last_time_and_stays_on_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let l = ledger(dir.path());
+    let id = execution(&l, Origin::Waking);
+    let told_in = |lang| l.shields_of(SpendOf::Execution(id)).unwrap().told(lang);
+    let told = || told_in(Lang::En);
+    for seq in 1..=3 {
+        l.commit_intent(id, seq, &key("sh"), Grade::Once).unwrap();
+    }
+    assert_eq!(told(), None, "it was off all the time");
+
+    l.record_shield(id, 1, None).unwrap();
+    assert_eq!(told().unwrap(), "up for 1 of 3 commands, off for 2");
+    // the second began without it, and once more after a crash
+    let why = Phrase::of(|l| l.shield.inside);
+    l.record_shield(id, 2, Some(&why)).unwrap();
+    l.record_shield(id, 3, None).unwrap();
+    for lang in Lang::ALL {
+        let t = &lang.shield;
+        let told = t.told_without(&t.told_some(2, 3), 1, &t.inside);
+        assert_eq!(told_in(lang).unwrap(), told);
+    }
+    l.record_shield(id, 2, None).unwrap();
+    assert_eq!(told().unwrap(), "up for all 3 commands");
+
+    assert_eq!(l.last_shield_turn().unwrap(), None);
+    l.record_shield_turn(true, "/shield on").unwrap();
+    l.record_shield_turn(false, "/shield off").unwrap();
+    let last = l.last_shield_turn().unwrap().unwrap();
+    assert_eq!((last.on, &*last.how), (false, "/shield off"));
+
+    let conn = raw(dir.path());
+    for table in ["command_shields", "shield_turns"] {
+        let change = rejected(&conn, &format!("UPDATE {table} SET up = 1 - up"));
+        assert!(change.contains("append-only"), "{change}");
+        let gone = rejected(&conn, &format!("DELETE FROM {table}"));
+        assert!(gone.contains("append-only"), "{gone}");
+    }
 }

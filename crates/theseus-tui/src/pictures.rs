@@ -415,7 +415,7 @@ impl Pictures {
 }
 
 fn print(path: &Path) -> Result<Print, Phrase> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let meta = std::fs::metadata(path)?;
     if !meta.is_file() {
         return Err(Phrase::of(|l| l.pic.not_a_file));
     }

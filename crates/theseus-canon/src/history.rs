@@ -11,13 +11,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 use std::{fs, io, thread};
 
 use theseus_lang::Phrase;
 use theseus_ledger::files;
+use theseus_shield::Shield;
 
 use crate::bundle::{Bundle, Concept};
 use crate::canon::Error;
@@ -338,7 +339,8 @@ impl History {
 
     /// The same, with `asked` on its standard input.
     fn run(&self, args: &[&str], max: u64, asked: String) -> Result<(Vec<u8>, bool), Error> {
-        let mut child = Command::new("git")
+        let mut child = Shield::ours()
+            .git()
             .args(["--no-optional-locks", "--literal-pathspecs"])
             .args(["-c", "core.quotePath=false", "-C"])
             .arg(&self.root)
@@ -372,12 +374,12 @@ impl History {
         let (mut out, mut whole) = match rx.recv_timeout(PATIENCE) {
             Ok(out) => (out, true),
             Err(_) => {
-                let _ = child.kill();
+                theseus_shield::kill(&mut child);
                 (rx.recv().unwrap_or_default(), false)
             }
         };
         if out.len() as u64 > max {
-            let _ = child.kill();
+            theseus_shield::kill(&mut child);
             out.truncate(max as usize);
             whole = false;
         }

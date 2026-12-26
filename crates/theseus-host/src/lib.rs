@@ -30,6 +30,7 @@ use theseus_ledger::{
     PlankSet, ProposalAuthor, Ref, RunId, Seq, Status, VERDICTS, Verdict, args_hash,
 };
 use theseus_script::{Ending, Host, Limits, QuickJs, Reply, ScriptError, ScriptRuntime, run_ts};
+use theseus_shield::Shield;
 
 pub use brief::MAX_BRIEF;
 pub use effects::{servable, thread_path};
@@ -39,6 +40,7 @@ pub use registry::{Grant, declarations, host_api_hash, host_functions};
 pub use theseus_canon as canon;
 pub use theseus_ledger as ledger;
 pub use theseus_script as script;
+pub use theseus_shield as shield;
 
 /// The name of the error an execution ends with, and a call that was cut short throws, when the run
 /// was stopped. It is the sovereign's doing and no failure of the script's.
@@ -212,6 +214,10 @@ pub struct Launch {
 }
 
 pub struct Engine {
+    /// Ends with the engine, and so with the run it works for. It is over before the ledger closes
+    /// (fields end in this order): with its last connection the files beside the ledger go, and a
+    /// command that is left could put others there.
+    background: effects::Background,
     pub ledger: Ledger,
     pub policy: Box<dyn Policy>,
     pub grant: Grant,
@@ -231,15 +237,15 @@ pub struct Engine {
     /// every call and during long ones: from then on no call starts.
     pub stopped: Stopped,
     subscribers: Vec<Subscriber>,
-    /// Ends with the engine, and so with the run it works for.
-    background: effects::Background,
+    /// What keeps Theseus's own things from the scripts and their commands, when the user has it on.
+    shield: Shield,
 }
 
 pub type Stopped = Box<dyn Fn() -> bool>;
 
 impl Engine {
     pub fn new(ledger: Ledger) -> Engine {
-        Engine {
+        let mut engine = Engine {
             ledger,
             policy: Box::new(Yolo),
             grant: Grant::All,
@@ -251,8 +257,19 @@ impl Engine {
             lang: Lang::En,
             stopped: Box::new(|| false),
             subscribers: Vec::new(),
+            shield: Shield::ours(),
             background: effects::Background::default(),
+        };
+        engine.keep_behind(Shield::ours());
+        engine
+    }
+
+    /// Puts what its scripts do behind `shield`, which keeps this engine's ledger too.
+    pub fn keep_behind(&mut self, shield: Shield) {
+        if let Some(db) = self.ledger.path() {
+            shield.ledger(db);
         }
+        self.shield = shield;
     }
 
     /// Subscribers run synchronously, in order, after the ledger write the event reports.
@@ -335,6 +352,7 @@ impl Engine {
             stopped: self.stopped.as_ref(),
             dir,
             subscribers: &mut self.subscribers,
+            shield: &self.shield,
             background: &self.background,
             execution,
             seq: 0,
@@ -600,6 +618,7 @@ struct Pass<'e> {
     stopped: &'e dyn Fn() -> bool,
     dir: Option<PathBuf>,
     subscribers: &'e mut Vec<Subscriber>,
+    shield: &'e Shield,
     background: &'e effects::Background,
     execution: Execution,
     seq: Seq,
@@ -857,6 +876,7 @@ impl Pass<'_> {
             lang: self.lang,
             stopped: self.stopped,
             dir: self.dir.as_deref(),
+            shield: self.shield,
             background: self.background,
             note: Cell::default(),
         };

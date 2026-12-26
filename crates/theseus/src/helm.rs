@@ -44,6 +44,7 @@ use theseus_host::ledger::{
     ActOption, EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref,
     RulePick, Seen, TalkKind, TaskId, Verdict, answered_elsewhere,
 };
+use theseus_host::shield::{Shield, State};
 use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
 use theseus_lang::{Lang, Phrase, Setting};
@@ -65,7 +66,7 @@ use crate::keep::{self, Kept, Ship};
 use crate::proposals::{self, Scribe};
 use crate::speech::Speech;
 use crate::words::{Came, Wrong};
-use crate::{Shared, lock, words};
+use crate::{Shared, lock, shield, words};
 use writing::{WRITING, Writing};
 
 /// Who signs what the engine runs at the operator's word outside any run: the scripts of `theseus
@@ -98,6 +99,9 @@ const COMMANDS: &[Command] = &[
     ("/autonomy pilot", |l| l.cmd.pilot),
     ("/autonomy auto", |l| l.cmd.auto),
     ("/autonomy yolo", |l| l.cmd.yolo),
+    ("/shield", |l| l.cmd.shield),
+    ("/shield on", |l| l.cmd.shield_on),
+    ("/shield off", |l| l.cmd.shield_off),
     ("/dream", |l| l.cmd.dream),
     ("/dream now", |l| l.cmd.dream_now),
     ("/dream off", |l| l.cmd.dream_off),
@@ -299,6 +303,8 @@ enum Said<'a> {
     Crews(crews::Ask<'a>),
     /// `/autonomy <mode>`; `None`: `/autonomy`, the mode in force and what each one does.
     Autonomy(Option<Mode>),
+    /// `/shield on|off`; `None`: `/shield`, how it stands and what it keeps.
+    Shield(Option<bool>),
     /// `/improve hull <mode>`; `None`: `/improve`, how Theseus may change itself.
     Improve(Option<HullMode>),
     /// `/language ko` and the like; `None`: `/language`, which one the bridge speaks.
@@ -409,6 +415,9 @@ impl Said<'_> {
                 Some(set) => Said::Language(Some(set)),
                 None => Said::Unknown(line),
             },
+            ["shield"] => Said::Shield(None),
+            ["shield", "on"] => Said::Shield(Some(true)),
+            ["shield", "off"] => Said::Shield(Some(false)),
             ["fonts"] => Said::Fonts(fonts::Ask::Show),
             ["fonts", "install"] => Said::Fonts(fonts::Ask::Install),
             ["fonts", "set"] => Said::Fonts(fonts::Ask::Set),
@@ -868,6 +877,16 @@ impl Helm {
         });
     }
 
+    /// Tries the shield if the user has it on, while the screen is drawn, and tells them once each
+    /// time that it cannot be had.
+    pub fn shielded(self) -> Helm {
+        let ctx = self.ctx.clone();
+        let shield = Shield::ours();
+        shield.when_down(move |why| ctx.tell(Reply::Ok(shield::down(why))));
+        shield.settle_aside();
+        self
+    }
+
     /// Takes up what an earlier process left: an agreement on the first goal, messages without an
     /// answer, work the sovereign started that no crew took up, and work that was cut off.
     pub fn take_up(self) -> Helm {
@@ -1291,6 +1310,10 @@ impl Live for Context {
         Some(self.orders.autonomy.mode())
     }
 
+    fn shield(&self) -> bool {
+        Shield::ours().state() == State::Up
+    }
+
     fn at_sea(&self) -> usize {
         self.aboard.load(Ordering::SeqCst)
     }
@@ -1329,6 +1352,7 @@ impl Bridge for Helm {
                     | Said::Autonomy(_)
                     | Said::Improve(None)
                     | Said::Language(_)
+                    | Said::Shield(_)
                     | Said::Fonts(_)
             )
             || matches!(&said, Said::Crews(ask) if ask.only_reads());
@@ -1400,6 +1424,8 @@ impl Bridge for Helm {
                 Ok(if begins { yolo_begins() } else { said })
             }
             Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
+            Said::Shield(Some(on)) => shield::turn(on, &self.ctx.setup.db, line.trim()),
+            Said::Shield(None) => Ok(shield::describe(&self.ctx.setup.db)),
             Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
             Said::Improve(None) => improve::status(&self.ctx.setup.db),
             Said::Language(Some(set)) => Ok(self.speech.set(set)),
@@ -1684,6 +1710,8 @@ impl Bridge for Helm {
     }
 
     fn news(&mut self) -> Vec<Reply> {
+        // the user may have turned it on or off in another window, or in the file
+        Shield::ours().settle_aside();
         let mut heard = std::mem::take(&mut *lock(&self.ctx.news));
         // the ledger has no word to take: why is said by itself, with what to do about it
         let of_it = |r: &Came| r.as_ref().is_err_and(|e| e.of_file);
@@ -1739,6 +1767,10 @@ impl Bridge for Helm {
     fn speaks(&mut self, lang: Lang) {
         self.speech.spoken = lang;
         self.ctx.setup.speaks.set(lang);
+    }
+
+    fn shield(&self) -> bool {
+        Live::shield(&self.ctx)
     }
 
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {
@@ -1843,6 +1875,7 @@ mod tests {
     mod pictures;
     mod port;
     mod rules;
+    mod shield;
     mod walk;
     mod words;
 

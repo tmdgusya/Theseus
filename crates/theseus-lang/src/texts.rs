@@ -69,7 +69,9 @@ macro_rules! texts {
                 $($(#[$note])* pub $name: text!($($(part!($($ty)?)),+)?),)*
             }
 
-            #[allow(clippy::too_many_arguments)]
+            // they are names of texts, and take as much as the text has places
+            #[allow(clippy::too_many_arguments, clippy::wrong_self_convention)]
+            #[allow(clippy::new_ret_no_self)]
             impl $Group {
                 $($(
                     pub fn $name(&self, $($arg: part!($($ty)?)),+) -> String {
@@ -779,6 +781,7 @@ texts! {
         sent_at(id, at),
         picked_on(card, exec),
         pasted_words(words, message),
+        shield,
     }
 
     /// How work ended that made no report.
@@ -1049,6 +1052,13 @@ texts! {
         language_auto_note,
         language_show_says,
         talk_says(work),
+        shield_on_button,
+        shield_on_says,
+        shield_on_note,
+        shield_off_button,
+        shield_off_says,
+        shield_off_note,
+        shield_show_says,
     }
 
     /// What is said around an answer.
@@ -1726,6 +1736,9 @@ texts! {
         language_ko,
         language_en,
         language_auto,
+        shield,
+        shield_on,
+        shield_off,
     }
 
     /// Notices about keys, quitting and what cannot be shown.
@@ -2597,5 +2610,56 @@ texts! {
         declined(petition),
         the_habit(name),
         what_was_seen(title),
+    }
+
+    /// The shield around what is Theseus's own, and why it cannot be had.
+    shield: Shield {
+        marker,
+        is_off,
+        with_it,
+        limits,
+        how_on,
+        is_up,
+        trying,
+        turned_off,
+        turned_on,
+        down(why),
+        again(why),
+        since(at, how),
+        keeps,
+        open_anyway,
+        outside,
+        not_behind,
+        how_off,
+        no_home,
+        broken,
+        no_table,
+        unsaid(said, why),
+        root,
+        replaceable(name, path),
+        no_place(why),
+        stays_open(what),
+        another_view,
+        can_read(path),
+        can_change(path),
+        no_end,
+        no_spaces,
+        allow(command),
+        inside,
+        cannot(said),
+        cannot_silent,
+        absent(name),
+        install_by(command),
+        install(package),
+        calls_only(system),
+        untold,
+        link(path),
+        second_name(path),
+        not_ours(path),
+        full(path),
+        told_all(of: usize),
+        told_some(up: usize, of: usize),
+        told_off(told, n: usize),
+        told_without(told, n: usize, why),
     }
 }

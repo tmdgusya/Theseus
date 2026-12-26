@@ -237,11 +237,9 @@ fn make_ready(bytes: &[u8]) -> Result<Ready, Phrase> {
 /// Reads a file, and what it is called: the one a link leads to, so that nobody sends another
 /// than they see.
 fn read(path: &Path) -> Result<(PathBuf, Vec<u8>), Phrase> {
-    let path = path.canonicalize().map_err(|e| e.to_string())?;
+    let path = path.canonicalize()?;
     let mut bytes = Vec::new();
-    files::open(&path)
-        .and_then(|f| f.take(FILE + 1).read_to_end(&mut bytes))
-        .map_err(|e| e.to_string())?;
+    files::open(&path).and_then(|f| f.take(FILE + 1).read_to_end(&mut bytes))?;
     Ok((path, bytes))
 }
 
