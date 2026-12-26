@@ -2,6 +2,8 @@
 
 ## 2026-12-26
 
+- Update: what is under way is told by name in one place besides the talk: a panel in the margin from 156 columns on, else a line above the box, else the header ([TUI](architecture/tui.md#what-is-under-way)). Work that was started is one line in the talk, which opens its page. Whoever scrolled up keeps their place when something above them changes. The panel is hidden and shown by saying so or with `/panel`.
+
 - Update: what the user types into work under way reaches its crew ([Conversation](architecture/conversation.md#said-to-a-crew-at-work)): on record first, heard between two steps, once and in order, also over a crash; what no crew answered goes to Theseus. A part that starts again hears what was said to the part before it. `spec/Words.tla`, `spec/WordsAgain.tla` and `spec/WordsAnswered.tla` pass TLC (3,038,276, 7,501,221 and 22,254 states), 18 mutations detected. Yolo does not start again what the user stopped: an offer that brings it back waits for a pick (`spec/StoppedWork.tla`, 511,476 states, 4 mutations detected). Ledger schema v25; v26 lets a long conversation be answered as quickly as a short one.
 
 - Update: a commit hook that rewrites the first goal's pages no longer stops the work; what it made of them is told and not signed (`spec/Genesis.tla`).
