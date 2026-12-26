@@ -66,6 +66,25 @@ pub(super) fn titled(title: &str, w: usize, s: Sty) -> Vec<Line<'static>> {
 
 /// Rows a page must have for a row of air above what can be done.
 const AIR: u16 = 14;
+/// Rows that a page keeps for what it says, however low it is: a pick that takes words counts only
+/// once they were read there. What is around them gives way.
+const SAYS: usize = 2;
+
+/// Cuts the head of a low page down to `most` rows. The title goes last, for the box names the work
+/// too. `picked`: its last row is under the cursor, and goes after all others.
+fn cut_head(head: &mut Vec<Line>, most: usize, picked: bool) {
+    while head.len() > most {
+        let last = head.len() - 1;
+        head.remove(last - usize::from(picked && last > 0));
+    }
+}
+
+/// Which `most` of `rows` rows of buttons are there, with the row `picked` among them.
+fn in_sight(rows: usize, most: usize, picked: Option<usize>) -> std::ops::Range<usize> {
+    let shown = rows.min(most);
+    let from = picked.map_or(0, |at| (at + 1).saturating_sub(shown));
+    from..from + shown
+}
 
 impl Tui {
     pub(super) fn session_view(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
@@ -83,20 +102,27 @@ impl Tui {
             ..chat::column(buf.area)
         };
         let w = usize::from(col.width.saturating_sub(4));
-        let head = self.session_head(&session, usize::from(col.width), s);
-        for (i, line) in head.iter().enumerate() {
-            put(buf, col, i as u16, line);
-        }
         // the talk it came from stands in the head
         let choices: Vec<_> = (choices.into_iter())
             .filter(|(c, _)| *c != Choice::Talk(task))
             .collect();
         let words: Vec<String> = choices.iter().map(|(_, word)| word.clone()).collect();
         let rows = rows_of(&words, w, 2);
-        let foot = rows.len() as u16;
-        for (dy, row) in rows.into_iter().enumerate() {
+        let picked = choices.iter().position(|(c, _)| session.pick == Some(*c));
+        let picked = picked.and_then(|i| rows.iter().position(|row| row.contains(&i)));
+        let high = usize::from(col.height);
+        let buttons = in_sight(rows.len(), high.saturating_sub(SAYS), picked);
+        let foot = buttons.len() as u16;
+        let mut head = self.session_head(&session, usize::from(col.width), s);
+        let on_talk = session.from.is_some() && session.pick == Some(Choice::Talk(task));
+        let most = high.saturating_sub(buttons.len() + SAYS);
+        cut_head(&mut head, most, on_talk);
+        for (i, line) in head.iter().enumerate() {
+            put(buf, col, i as u16, line);
+        }
+        for (dy, row) in rows[buttons].iter().enumerate() {
             let mut spans = Vec::new();
-            for i in row {
+            for &i in row {
                 let here = session.pick == Some(choices[i].0);
                 let style = if here { self.cursor(s) } else { s.button };
                 let word = fit(&words[i], w.saturating_sub(2));
@@ -110,8 +136,9 @@ impl Tui {
             let y = col.height.saturating_sub(foot) + dy as u16;
             put(buf, at, y, &Line::from(spans));
         }
-        let top = (head.len() as u16 + 1).min(col.height);
-        let under = top + foot + u16::from(col.height >= AIR);
+        let top = (head.len() + usize::from(head.len() < most)) as u16;
+        let air = col.height >= AIR && col.height > top + foot + SAYS as u16;
+        let under = top + foot + u16::from(air);
         let body = Rect {
             y: col.y + top,
             height: col.height.saturating_sub(under),

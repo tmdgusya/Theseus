@@ -1,7 +1,11 @@
 //! What walks found and was mended, each as the few steps that showed it.
 
 use ratatui::crossterm::event::KeyCode;
-use theseus_ledger::{ActOption, Hold, NewLogEntry, OfferId, ProposalId, Ref, TaskStatus};
+use serde_json::json;
+use theseus_ledger::{
+    ActOption, Brief, EntryKind, Hold, NewLogEntry, NewTask, OfferId, Orders, ProposalId, Ref,
+    TaskStatus,
+};
 
 use super::ship::{Crew, moored, roster};
 use super::{Call, Dice, Ship, Step, Walker, shown, steps};
@@ -338,5 +342,78 @@ fn a_window_made_smaller_while_the_ship_sails_off_is_drawn() {
         w.tui.cast_off = Some(std::time::Instant::now());
         w.tui.aside(Speaker::You, "hello".into());
         walk(&mut w, &format!("size {small}"));
+    }
+}
+
+/// The page of work in a window of few rows: what a pick takes is read there with Enter alone, and
+/// then it counts. Its title and its buttons once left no row for the words, and Enter showed
+/// nothing for ever.
+#[test]
+fn what_a_pick_takes_can_be_read_on_a_page_of_few_rows() {
+    let long = |what: &str, n: usize| -> String {
+        let words = (0..n).map(|i| format!("{what}{i}"));
+        words.collect::<Vec<_>>().join(" ")
+    };
+    for (w, h) in [(40, 12), (40, 13), (60, 12), (100, 12), (160, 12), (40, 16)] {
+        for asks in [false, true] {
+            let dice = &mut Dice::new(1);
+            let (mut crew, opts) = moored(dice, false);
+            let talk = crew.l.open_conversation("Talk", "world.md").unwrap();
+            crew.l.say(talk, "tidy up", None).unwrap();
+            let (_, run) = crew.answering().unwrap();
+            let script = crew.step(dice, run).unwrap();
+            let new = NewTask {
+                title: "Tidy up the notes and what lies beside them, one after the other".into(),
+                serves: "goals/voyage.md".into(),
+                status: TaskStatus::Proposed,
+                parent: Some(talk),
+                created_by: Some((script, 1)),
+            };
+            let brief = Brief {
+                said: Vec::new(),
+                added: vec![long("word", 40)],
+            };
+            let orders = Orders {
+                brief,
+                ..Orders::default()
+            };
+            let work = crew.l.create_task_with(&new, &orders).unwrap();
+            let stop = json!({ "reason": "stop" });
+            crew.l
+                .append_session(run, &[(EntryKind::End, stop)])
+                .unwrap();
+            let options: Vec<String> = (0..6).map(|n| format!("{n} {}", long("so", 9))).collect();
+            if asks {
+                crew.l.decide_offer(work, true).unwrap();
+                let run = crew.l.create_run(&crew.orders(work, "crew")).unwrap();
+                let step = crew.step(dice, run).unwrap();
+                let question = long("which", 30);
+                crew.l.park(step, 1, &question, None, &options).unwrap();
+            }
+            let mut walker = Walker::new(Tui::new(opts).unwrap(), crew);
+            walker.tui.refresh();
+            walker.draw();
+            let go = format!("size {w}x{h}\npress F2\npress Enter\npress Right");
+            assert_eq!(walk(&mut walker, &go), []);
+            // the last of them is as good as the first
+            for _ in 0..if asks { 5 } else { 0 } {
+                walk(&mut walker, "press Right");
+            }
+            let of = |w: &Walker<Crew>| format!("{h} rows, asks {asks}\n{}", shown(w.frame()));
+            let before = walker.heard.len();
+            for n in 0.. {
+                assert!(n < 200, "Enter leads nowhere: {}", of(&walker));
+                let found = walker.take(&steps("press Enter")[0]);
+                assert!(matches!(found, Ok(true)), "{found:?}: {}", of(&walker));
+                if walker.heard.len() > before {
+                    break;
+                }
+            }
+            let took = match asks {
+                true => options[5].clone(),
+                false => format!("{work} true"),
+            };
+            assert_eq!(walker.heard[before..], [took], "{}", of(&walker));
+        }
     }
 }
