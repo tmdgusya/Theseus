@@ -11,3 +11,4 @@
 - [2026-12-19-tla-foundation.md](2026-12-19-tla-foundation.md) — TLA+ formal specs are the foundation
 - [2026-12-25-every-model-pi-speaks-to.md](2026-12-25-every-model-pi-speaks-to.md) — Theseus speaks to every chat model pi does (draft)
 - [2026-12-26-shield-for-crews.md](2026-12-26-shield-for-crews.md) — A shield around what is Theseus's own (draft)
+- [2026-12-26-memory-is-proved.md](2026-12-26-memory-is-proved.md) — Memory is proved, not only model-checked
