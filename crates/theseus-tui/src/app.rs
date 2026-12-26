@@ -535,6 +535,8 @@ pub struct Tui {
     last_poll: Option<Instant>,
     /// Something on screen changed since the last frame.
     pub(crate) dirty: bool,
+    /// The shield as it was last looked at: it can be turned from elsewhere.
+    shielded: bool,
     /// What the clock had moved in the last frame ([`Tui::steps`]).
     drawn_steps: (u128, u128, i64),
     /// The last frame has oars in it.
@@ -720,6 +722,7 @@ impl Tui {
             started: Instant::now(),
             last_poll: None,
             dirty: true,
+            shielded: false,
             drawn_steps: Default::default(),
             oars_shown: Cell::new(false),
             loaded: false,
@@ -1135,6 +1138,8 @@ impl Tui {
 
     pub fn refresh_if_due(&mut self) {
         self.dirty |= self.pictures.arrived();
+        let shielded = self.bridge.shield();
+        self.dirty |= std::mem::replace(&mut self.shielded, shielded) != shielded;
         self.hear_voice();
         self.hear_git();
         self.hear_pictures();

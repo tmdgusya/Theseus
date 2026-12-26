@@ -506,6 +506,7 @@ impl Why<'_> {
                 n => format!("{n} calls · {}{more}", shown.join(" · ")),
             },
         );
+        self.shield(depth, SpendOf::Execution(id));
         for card in acts::told(conn, id) {
             self.push(depth, Mark::Field, "card", card);
         }
@@ -529,6 +530,7 @@ impl Why<'_> {
                     let said = format!("{id} “{}”", reader::short(&text, 80));
                     self.push(depth, Mark::Field, "answers", said);
                 }
+                self.shield(depth, SpendOf::Run(RunId(run.id)));
                 let cap = reader::budgets(conn).run;
                 self.spend(depth, SpendOf::Run(RunId(run.id)), cap);
                 if let Some((text, overrun)) = run.stop.as_ref().and_then(budget_stop) {
@@ -563,6 +565,7 @@ impl Why<'_> {
             format!("Task {} · {} · {}", t.title, t.stands(), t.id),
         );
         if let Some(conn) = self.conn {
+            self.shield(depth, SpendOf::Task(t.id));
             self.spend(depth, SpendOf::Task(t.id), reader::budgets(conn).task);
             self.origin(conn, t, depth);
             if let Some(role) = talk::role(conn, t.id) {
@@ -670,6 +673,14 @@ impl Why<'_> {
     }
 
     /// What `of` spent, against `cap` where it caps; nothing when it made no request.
+    /// Whether the commands of `of` ran behind the shield, if it was on for any of them.
+    fn shield(&mut self, depth: u16, of: SpendOf<'_>) {
+        let shields = self.conn.map(|conn| theseus_ledger::shields_of(conn, of));
+        if let Some(told) = shields.and_then(Result::ok).and_then(|s| s.told()) {
+            self.push(depth, Mark::Field, "shield", told);
+        }
+    }
+
     fn spend(&mut self, depth: u16, of: SpendOf<'_>, cap: Cap) {
         let Some(conn) = self.conn else { return };
         let s = reader::spend(conn, of);

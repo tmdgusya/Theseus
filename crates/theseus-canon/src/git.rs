@@ -11,6 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use theseus_ledger::files;
+use theseus_shield::Shield;
 
 use crate::Error;
 
@@ -35,7 +36,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
 
 /// Runs git in `dir` for at most `limit`. What it had started by then is ended too.
 pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<String, Error> {
-    let mut child = spawn(dir, args)?;
+    let (mut child, behind) = spawn(dir, args)?;
     let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
     let until = Instant::now() + limit;
     let mut pause = Duration::from_millis(1);
@@ -44,7 +45,7 @@ pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<S
             break Some(status);
         }
         if Instant::now() >= until {
-            end(&mut child);
+            end(&mut child, behind);
             break None;
         }
         thread::sleep(pause);
@@ -59,13 +60,8 @@ pub(crate) fn git_within(dir: &Path, args: &[&str], limit: Duration) -> Result<S
     }
 }
 
-fn command(program: &str, dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
-    if program != "git" {
-        command.arg("git");
-    }
-    command
-        .arg("-C")
+fn command(mut git: Command, dir: &Path, args: &[&str]) -> Command {
+    git.arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -76,28 +72,45 @@ fn command(program: &str, dir: &Path, args: &[&str]) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    command
+    git
 }
 
 /// In a session of its own, which has no terminal: `/dev/tty` cannot be opened there. Where there
 /// is no `setsid`, in a process group of its own, which may write to the terminal and not read it.
-#[cfg(unix)]
-fn spawn(dir: &Path, args: &[&str]) -> Result<Child, Error> {
-    use std::os::unix::process::CommandExt;
-    match command("setsid", dir, args).spawn() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        spawned => return Ok(spawned?),
+/// Tells whether it is behind the shield: a crew may have written the hooks it runs.
+fn spawn(dir: &Path, args: &[&str]) -> Result<(Child, bool), Error> {
+    if let Some(git) = Shield::ours().behind("git", Path::new(".")) {
+        return Ok((command(git, dir, args).spawn()?, true));
     }
-    Ok(command("git", dir, args).process_group(0).spawn()?)
-}
-
-#[cfg(not(unix))]
-fn spawn(dir: &Path, args: &[&str]) -> Result<Child, Error> {
-    Ok(command("git", dir, args).spawn()?)
+    let git = || command(Command::new("git"), dir, args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut away = Command::new("setsid");
+        away.arg("git");
+        match command(away, dir, args).spawn() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            spawned => return Ok((spawned?, false)),
+        }
+        Ok((git().process_group(0).spawn()?, false))
+    }
+    #[cfg(not(unix))]
+    Ok((git().spawn()?, false))
 }
 
 /// Asks git and what it started to end, so that it removes its lock files, then makes them.
-fn end(child: &mut Child) {
+fn end(child: &mut Child, behind: bool) {
+    if behind {
+        theseus_shield::ask(child);
+        let until = Instant::now() + GRACE;
+        // the process this one knows ends at once, and git behind the shield after it
+        while !theseus_shield::over(child) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        theseus_shield::kill(child);
+        let _ = child.wait();
+        return;
+    }
     #[cfg(unix)]
     {
         let group = format!("-{}", child.id());

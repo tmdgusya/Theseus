@@ -11,6 +11,7 @@ use theseus_genesis::{Rules, Store as Goals};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Hold, Mode, OfferId, TaskId, TaskStatus};
 use theseus_host::quote;
+use theseus_host::shield::{Shield, State};
 use theseus_improve::Store as Improvements;
 use theseus_tui::{Bridge, Reply};
 
@@ -108,6 +109,15 @@ impl Context {
             }
             Said::Panel(Some(shown)) if self.orders.panel.is_shown() == *shown => {
                 Some("it is so already".into())
+            }
+            // one that is on and cannot be had is worth another try
+            Said::Shield(Some(on)) => {
+                let shield = Shield::ours();
+                let same = match shield.wanted() {
+                    true => *on && !matches!(shield.state(), State::Down(_)),
+                    false => !on,
+                };
+                same.then(|| "it is so already".into())
             }
             Said::Improve(Some(mode)) => {
                 let now = Improvements::open(&self.setup.db).and_then(|s| s.hull_mode());
@@ -213,6 +223,15 @@ impl Context {
                     "looking back over finished work while the user is away (dreaming) is {}",
                     if on { "on" } else { "off" }
                 ));
+            }
+            match Shield::ours().settle() {
+                State::Off => {}
+                State::Down(why) => out.push(format!(
+                    "the user has the shield on, which keeps crews from Theseus's own files, but it cannot be had here, so commands run without it: {why}"
+                )),
+                State::Up | State::Trying => out.push(
+                    "the commands of crews cannot change Theseus's own records, settings or program, nor read the sign-ins (the shield is on); all else they can do as the user can".into(),
+                ),
             }
             out
         })

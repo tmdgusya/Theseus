@@ -14,6 +14,7 @@ mod print;
 mod proposals;
 mod reading;
 mod resume;
+mod shield;
 mod ship;
 mod why;
 mod words;
@@ -40,6 +41,7 @@ use theseus_host::ledger::{
     Autonomy, EntryId, ExecutionId, Hold, Ledger, Mode, Origin, PetitionId, PlankSet, Ref, RunId,
     Seq, Status, TaskId, kept, plain_json,
 };
+use theseus_host::shield::Shield;
 use theseus_host::{Engine, Event, Launch, RunOutcome};
 use theseus_loop::{Exit, StopReason};
 use theseus_tui::{Palette, Renderer, TuiOptions};
@@ -371,6 +373,11 @@ fn main() -> ExitCode {
             }
         };
     }
+    // before git is run, which may run what a crew left in the repository
+    if let Err(e) = shield::follow() {
+        complain!("theseus: {}", config::mend(e));
+        return ExitCode::FAILURE;
+    }
     cli.found = cli.world_arg.is_none() && cli.db_arg.is_none();
     let berth = ship::locate(cli.world_arg.take(), cli.db_arg.take())
         .and_then(|berth| cli.enter(berth.project.as_deref()).map(|()| berth));
@@ -384,7 +391,13 @@ fn main() -> ExitCode {
     match main_with(cli) {
         Ok(code) => code,
         Err(e) => {
+            let e = e.to_string();
             complain!("theseus: {e}");
+            if !under.is_empty() && e.to_lowercase().contains("read-only") {
+                complain!(
+                    "theseus: this is a script's command ({under}), and if the shield is on, Theseus's own files are read-only for it. What only reads works, and so does another ledger (--db)"
+                );
+            }
             ExitCode::FAILURE
         }
     }
@@ -679,6 +692,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         None if cli.found => Config::over_defaults(cli.db.with_file_name("config.toml")),
         None => Config::alone(cli.db.with_file_name("config.toml")),
     };
+    shield::keep(&cli.db);
     // Looking at a project writes nothing to it.
     if let (Some(project), false) = (&cli.project, cli.db.exists())
         && let Some(code) = nothing_yet(&command, project, &cli.world)?
@@ -687,6 +701,10 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     if let Some(read) = reading::read(&command, !cli.found, &cli.db, &cli.world, &config) {
         return Ok(read.map(|()| ExitCode::SUCCESS)?);
+    }
+    // the bridge has its own place to say it
+    if !matches!(command, Command::Tui(_)) {
+        Shield::ours().when_down(|why| complain!("theseus: {}", shield::down(why)));
     }
     match command {
         Command::Crew { .. } => {}
@@ -1094,6 +1112,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             .limits(Ok(limits))
             .with_fonts(fonts::Machine::this())
             .keep(ship, keeping)
+            .shielded()
             .take_up();
             let aboard = helm.aboard();
             let mut opts = TuiOptions::aside(&cli.db, &cli.world, Box::new(helm));

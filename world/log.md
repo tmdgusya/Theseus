@@ -4,6 +4,10 @@
 
 - Update: what is under way is told by name in one place besides the talk: a panel in the margin from 156 columns on, else a line above the box, else the header ([TUI](architecture/tui.md#what-is-under-way)). Work that was started is one line in the talk, which opens its page. Whoever scrolled up keeps their place when something above them changes. The panel is hidden and shown by saying so or with `/panel`.
 
+- Update: the [shield](decisions/2026-12-26-shield-for-crews.md) is built, and off until the user turns it on, by saying so, with `/shield on` or in their own configuration. On Linux a run's commands go behind it, and so does Theseus's own git; elsewhere only the file calls are checked. The draft says what was measured, what the first design had wrong, what it costs the work and what it does not stop. Ledger schema v28. No protocol changed, so there is no new specification.
+
+- Creation: a draft Decision proposes [a shield around what is Theseus's own](decisions/2026-12-26-shield-for-crews.md): commands keep the user's rights except over the Ledger, the settings and the sign-ins. The user wants it built and off, and decides about the default after trying it.
+
 - Update: no path that a script, a page, a link or a person names leads Theseus to open the ledger's own files ([Harness Engine](architecture/harness-engine.md)). One `fs.read` of the ledger dropped the locks SQLite had on it, and another process could then lose what was written after. `fs.write` could replace the ledger. Both are refused now, and the script is told how to read the records.
 
 - Update: a crew can read the talk its work came from ([Conversation](architecture/conversation.md#the-talk-behind-the-work)), and what the talk settles for work under way is offered on a card and goes to its crew by a pick ([Passed on from the talk](architecture/conversation.md#passed-on-from-the-talk)). The page of a piece of work leads to its place in the talk, and back. `spec/TalkBehind.tla` and `spec/PassedOn.tla` are new and pass TLC (1,527,116 and 2,436,736 states), 24 mutations detected. Ledger schema v27.
