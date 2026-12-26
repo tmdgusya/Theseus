@@ -47,7 +47,7 @@ pub use opening::{PATIENCE, Saw, Step, bring_up, bring_up_tables, connect};
 pub use parts::{picked_with, waiting_parts};
 pub use proposals::*;
 pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
-pub use shields::Shields;
+pub use shields::{ShieldTurn, Shields, shields_of};
 pub use talk::{CONVERSATION, newer_offer};
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;

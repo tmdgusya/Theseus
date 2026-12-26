@@ -2,7 +2,7 @@
 //! written by a crew, or come with a clone.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Who decides, and what they last said.
 pub(crate) struct Setting {
@@ -57,10 +57,16 @@ impl Setting {
     pub(crate) fn now(&mut self) -> (bool, bool) {
         let was = self.on;
         if let Some(file) = &self.file {
-            let is = stamp(file);
+            let mut is = stamp(file);
             if is != self.seen
-                && let Ok(on) = look(file)
+                && let Ok(mut on) = look(file)
             {
+                // an editor empties a file, or takes it away, before it writes it anew
+                if was && !on {
+                    std::thread::sleep(Duration::from_millis(50));
+                    is = stamp(file);
+                    on = look(file).unwrap_or(true);
+                }
                 (self.on, self.seen) = (on, is);
             }
         }

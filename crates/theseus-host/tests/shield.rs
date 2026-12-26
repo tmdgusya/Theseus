@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use theseus_host::ledger::{Ledger, Origin, Shields};
+use theseus_host::ledger::{Ledger, Origin, Shields, SpendOf};
 use theseus_host::shield::{Shield, State};
 use theseus_host::{Completion, Engine, Launch, RunOutcome, STOPPED};
 
@@ -91,9 +91,11 @@ impl Ship {
             if self.engine.ledger.execution(id).is_err() {
                 return all;
             }
-            let of = self.engine.ledger.shields_of(id).unwrap();
+            let of = self.engine.ledger.shields_of(SpendOf::Execution(id));
+            let of = of.unwrap();
             all.up += of.up;
             all.without += of.without;
+            all.off += of.off;
             all.why = of.why.or(all.why);
         }
         all
@@ -154,7 +156,8 @@ fn the_table_of_the_design_holds() {
     for (what, cmd, can, _) in &table {
         assert_eq!(off.can(cmd), *can, "without the shield: {what}");
     }
-    assert!(off.shields().is_empty(), "nothing is on record");
+    let shields = off.shields();
+    assert_eq!((shields.off, shields.told()), (table.len(), None));
     let Some(mut on) = Ship::shielded() else {
         return;
     };

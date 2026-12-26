@@ -334,3 +334,49 @@ fn it_is_plain_when_it_is_off() {
     assert_eq!(command.get_program(), "git");
     assert_eq!(command.get_args().count(), 0);
 }
+
+/// The list is made anew for each command and each file call, while SQLite holds its locks on the
+/// very files that are on it. Closing one of them would take those locks away.
+#[test]
+fn what_makes_the_list_leaves_the_locks_of_the_ledger_alone() {
+    const IN: &str = "THESEUS_TEST_LOCKS";
+    let begin = |db: &Path| {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.busy_timeout(Duration::ZERO).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE; INSERT INTO t VALUES (1);")
+            .map(|()| conn)
+    };
+    if let Some(db) = std::env::var_os(IN) {
+        // the second process
+        assert!(begin(Path::new(&db)).is_err(), "the lock is gone");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("my.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (n);")
+        .unwrap();
+    let shield = Shield::with_settings(true, vec![dir.path().join("config")]);
+    shield.ledger(&db);
+    let writes = begin(&db).unwrap();
+    for _ in 0..3 {
+        assert!(shield.may_write(&db).is_err());
+        assert!(shield.may_write(&dir.path().join("a")).is_ok());
+        shield.gaps();
+        shield.kept();
+        if shield.settle() == State::Up {
+            let run = Run::with(&shield);
+            let mut joined = run.sh("true", dir.path(), dir.path()).unwrap();
+            assert!(joined.as_mut().unwrap().command.status().unwrap().success());
+        }
+    }
+    let name = "what_makes_the_list_leaves_the_locks_of_the_ledger_alone";
+    let other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(IN, &db)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&other.stdout);
+    assert!(other.status.success(), "{said}");
+    writes.execute_batch("COMMIT").unwrap();
+}

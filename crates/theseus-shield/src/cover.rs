@@ -173,6 +173,10 @@ fn covers(kept: &[Keep], work: &[PathBuf]) -> Vec<(PathBuf, Cover)> {
     };
     for keep in kept {
         let path = keep.path().to_path_buf();
+        // Theseus could not make it, and with the same rights nor can a command
+        if matches!(keep, Keep::File(_)) && !path.exists() {
+            continue;
+        }
         for dir in path.ancestors().skip(1) {
             if dir.parent().is_some_and(open_to_us) {
                 put(dir.to_path_buf(), Cover::Held);

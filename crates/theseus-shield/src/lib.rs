@@ -81,6 +81,8 @@ struct Inner {
     trial: Mutex<Trial>,
     settled: Condvar,
     hears: Mutex<Option<Hears>>,
+    /// Why it cannot be had, for whoever comes to hear of it.
+    untold: Mutex<Option<Why>>,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -111,6 +113,7 @@ impl Shield {
             trial: Mutex::new(Trial::Untried),
             settled: Condvar::new(),
             hears: Mutex::new(None),
+            untold: Mutex::new(None),
         }))
     }
 
@@ -132,9 +135,14 @@ impl Shield {
         lock(&self.0.known).folder(dir);
     }
 
-    /// `hears` is told each time that the shield is wanted and cannot be had.
+    /// `hears` is told each time that the shield is wanted and cannot be had, also of the last time
+    /// if nobody was there to hear it.
     pub fn when_down(&self, hears: impl Fn(&Why) + Send + 'static) {
-        *lock(&self.0.hears) = Some(Box::new(hears));
+        let mut place = lock(&self.0.hears);
+        if let Some(why) = lock(&self.0.untold).take() {
+            hears(&why);
+        }
+        *place = Some(Box::new(hears));
     }
 
     /// Whether the user has it on. Looks at their file again if it changed.
@@ -147,7 +155,7 @@ impl Shield {
     }
 
     /// A trial that failed is worth another one: something may have been installed.
-    pub fn forget(&self) {
+    fn forget(&self) {
         let mut trial = lock(&self.0.trial);
         if matches!(*trial, Trial::Down(_)) {
             *trial = Trial::Untried;
@@ -169,14 +177,23 @@ impl Shield {
 
     /// How it stands, tried first if nobody has. This may take a moment, the first time.
     pub fn settle(&self) -> State {
-        if !self.wanted() {
-            return State::Off;
+        if self.wanted() {
+            self.tried(true);
         }
-        self.tried();
         self.state()
     }
 
-    fn tried(&self) -> Trial {
+    /// The same for who asks because the user did, and tells them the answer: nobody else hears
+    /// that it cannot be had. A trial that failed is made again.
+    pub fn settle_unheard(&self) -> State {
+        if self.wanted() {
+            self.forget();
+            self.tried(false);
+        }
+        self.state()
+    }
+
+    fn tried(&self, heard: bool) -> Trial {
         let mut trial = lock(&self.0.trial);
         loop {
             match &*trial {
@@ -192,8 +209,11 @@ impl Shield {
         let found = self.attempt();
         *lock(&self.0.trial) = found.clone();
         self.0.settled.notify_all();
-        if let (Trial::Down(why), Some(hears)) = (&found, &*lock(&self.0.hears)) {
-            hears(why);
+        if let (Trial::Down(why), true) = (&found, heard) {
+            match &*lock(&self.0.hears) {
+                Some(hears) => hears(why),
+                None => *lock(&self.0.untold) = Some(why.clone()),
+            }
         }
         found
     }
@@ -223,7 +243,7 @@ impl Shield {
 
     #[cfg(target_os = "linux")]
     fn tools(&self) -> Option<Arc<trial::Tools>> {
-        match self.wanted().then(|| self.tried()) {
+        match self.wanted().then(|| self.tried(true)) {
             Some(Trial::Up(tools)) => Some(tools),
             _ => None,
         }
@@ -272,6 +292,14 @@ impl Shield {
         let mut command = Command::new(program);
         command.current_dir(dir);
         command
+    }
+
+    /// Makes what is kept and is not there yet, while the shield is on. Whoever looks what a command
+    /// changes calls this first: these files are not of its making.
+    pub fn make_ready(&self) {
+        if self.wanted() {
+            lock(&self.0.known).list();
+        }
     }
 
     /// Whether a crew may write the file at `path`, by a call that runs inside Theseus. `Err`: it

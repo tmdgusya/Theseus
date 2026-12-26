@@ -44,6 +44,7 @@ use theseus_host::ledger::{
     EntryId, ExecutionId, Ledger, Mode, OfferId, Origin, PetitionId, ProposalId, Ref, RulePick,
     Seen, TalkKind, TaskId, Verdict, answered_elsewhere,
 };
+use theseus_host::shield::{Shield, State};
 use theseus_host::{Completion, Engine, GoalOrder, GoalStep, Grant, Launch, RunOutcome};
 use theseus_improve::HullMode;
 use theseus_loop::{Exit, LoopEvent};
@@ -61,7 +62,7 @@ use crate::autonomy::{Standing, yolo_begins};
 use crate::ground::Ground;
 use crate::keep::{self, Kept, Ship};
 use crate::proposals::{self, Scribe};
-use crate::{Shared, lock, words};
+use crate::{Shared, lock, shield, words};
 use writing::{WRITING, Writing};
 
 /// Who signs what the engine runs at the operator's word outside any run: the scripts of `theseus
@@ -130,6 +131,15 @@ const COMMANDS: &[(&str, &str)] = &[
         "As pilot, and ready work is sent out without a question",
     ),
     ("/autonomy yolo", "What Theseus offers starts by itself"),
+    (
+        "/shield",
+        "Show whether crews are kept from what is Theseus's own",
+    ),
+    (
+        "/shield on",
+        "Keep crews' commands from its records, settings and sign-ins",
+    ),
+    ("/shield off", "Let crews' commands change all that you can"),
     (
         "/dream",
         "Show whether Theseus is dreaming, and what it may spend",
@@ -323,6 +333,8 @@ enum Said<'a> {
     Crews(crews::Ask<'a>),
     /// `/autonomy <mode>`; `None`: `/autonomy`, the mode in force and what each one does.
     Autonomy(Option<Mode>),
+    /// `/shield on|off`; `None`: `/shield`, how it stands and what it keeps.
+    Shield(Option<bool>),
     /// `/improve hull <mode>`; `None`: `/improve`, how Theseus may change itself.
     Improve(Option<HullMode>),
     /// `/fonts`, `/fonts install` and the like.
@@ -430,6 +442,9 @@ impl Said<'_> {
                 Ok(mode) => Said::Autonomy(Some(mode)),
                 Err(_) => Said::Unknown(line),
             },
+            ["shield"] => Said::Shield(None),
+            ["shield", "on"] => Said::Shield(Some(true)),
+            ["shield", "off"] => Said::Shield(Some(false)),
             ["fonts"] => Said::Fonts(fonts::Ask::Show),
             ["fonts", "install"] => Said::Fonts(fonts::Ask::Install),
             ["fonts", "set"] => Said::Fonts(fonts::Ask::Set),
@@ -872,6 +887,18 @@ impl Helm {
         });
     }
 
+    /// Tries the shield if the user has it on, while the screen is drawn, and tells them once each
+    /// time that it cannot be had.
+    pub fn shielded(self) -> Helm {
+        let ctx = self.ctx.clone();
+        let shield = Shield::ours();
+        shield.when_down(move |why| ctx.tell(Ok(shield::down(why))));
+        if shield.wanted() {
+            thread::spawn(move || shield.settle());
+        }
+        self
+    }
+
     /// Takes up what an earlier process left: an agreement on the first goal, messages without an
     /// answer, work the sovereign started that no crew took up, and work that was cut off.
     pub fn take_up(self) -> Helm {
@@ -1292,6 +1319,10 @@ impl Live for Context {
         Some(self.orders.autonomy.mode())
     }
 
+    fn shield(&self) -> bool {
+        Shield::ours().state() == State::Up
+    }
+
     fn at_sea(&self) -> usize {
         self.aboard.load(Ordering::SeqCst)
     }
@@ -1326,7 +1357,11 @@ impl Bridge for Helm {
         let ready = starts
             || matches!(
                 said,
-                Said::New | Said::Autonomy(_) | Said::Improve(None) | Said::Fonts(_)
+                Said::New
+                    | Said::Autonomy(_)
+                    | Said::Shield(_)
+                    | Said::Improve(None)
+                    | Said::Fonts(_)
             )
             || matches!(&said, Said::Crews(ask) if ask.only_reads());
         if !ready && !self.ctx.setup.db.exists() {
@@ -1401,6 +1436,8 @@ impl Bridge for Helm {
                 Ok(if begins { yolo_begins() } else { said })
             }
             Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
+            Said::Shield(Some(on)) => shield::turn(on, &self.ctx.setup.db, line.trim()),
+            Said::Shield(None) => Ok(shield::describe(&self.ctx.setup.db)),
             Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
             Said::Improve(None) => improve::status(&self.ctx.setup.db),
             Said::Fonts(ask) => self.fonts_said(ask),
@@ -1723,6 +1760,10 @@ impl Bridge for Helm {
 
     fn mode(&self) -> Option<Mode> {
         Live::mode(&self.ctx)
+    }
+
+    fn shield(&self) -> bool {
+        Live::shield(&self.ctx)
     }
 
     fn set_mode(&mut self, mode: Mode, how: &str) -> Reply {

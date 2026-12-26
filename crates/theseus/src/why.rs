@@ -52,6 +52,7 @@ pub fn task(ledger: &Ledger, db: &Path, world: &Path, id: TaskId) -> Result<Stri
             format!("{} · {} · {} · {calls}", run.id, ended(run), run.role),
         );
     }
+    w.shield(0, SpendOf::Task(id))?;
     w.spend(0, SpendOf::Task(id), &id.to_string())?;
     Ok(w.out)
 }
@@ -366,6 +367,7 @@ impl Why<'_> {
             "journal",
             format!("{} calls: {shown}{more}", calls.len()),
         );
+        self.shield(depth, SpendOf::Execution(id))?;
         if let Some(outcome) = &e.outcome {
             let text = if let Some(r) = outcome.pointer("/completion/report") {
                 format!(
@@ -440,6 +442,7 @@ impl Why<'_> {
                 Some(why) => self.field(depth, "not shown", format!("{picture}: {why}")),
             }
         }
+        self.shield(depth, SpendOf::Run(run_id))?;
         self.spend(depth, SpendOf::Run(run_id), &run_id.to_string())?;
         let spec = run
             .plank_set
@@ -452,6 +455,14 @@ impl Why<'_> {
         let task = self.ledger.task(run.task).map_err(err)?;
         let world = run.world.map_or_else(|| self.world.clone(), PathBuf::from);
         self.task(&task, depth, &world)
+    }
+
+    /// Whether the commands of `of` ran behind the shield, if the user had it on for any of them.
+    fn shield(&mut self, depth: usize, of: SpendOf<'_>) -> Result<(), Failure> {
+        if let Some(told) = self.ledger.shields_of(of).map_err(err)?.told() {
+            self.field(depth, "shield", told);
+        }
+        Ok(())
     }
 
     /// What `of` spent and, but for a Task's many runs, request by request; nothing when it made

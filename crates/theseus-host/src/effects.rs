@@ -326,6 +326,8 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .map_or(SH_TIMEOUT, Duration::from_millis);
     let given = opts.get("cwd").and_then(Value::as_str).map(|c| at(call, c));
     let cwd = given.or_else(|| call.dir.map(Path::to_path_buf));
+    call.shield.make_ready();
+    let before = folder::Before::of(&home(call));
     let mut behind = shield(call, cmd, cwd.as_deref())?;
     let mut plain = Command::new("sh");
     let command = match &mut behind {
@@ -344,7 +346,6 @@ pub fn sh(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .env(crate::UNDER, call.execution.id.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let before = folder::Before::of(&home(call));
     let mut child = command.spawn().map_err(|e| io_error("sh", e))?;
     let hold = match &behind {
         Some(_) => Hold::Behind,

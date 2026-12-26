@@ -125,7 +125,8 @@ fn var(k: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn home() -> Option<PathBuf> {
+/// Where the ship is that is in no project.
+pub fn home() -> Option<PathBuf> {
     home_of(var)
 }
 

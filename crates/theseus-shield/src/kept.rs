@@ -3,7 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -190,9 +190,19 @@ fn with(path: &Path, end: &str) -> PathBuf {
 }
 
 /// There from now on, if it can be: whoever may not make it is no more able to from a command.
+///
+/// It is made without being opened. These are files that SQLite locks, and to close one takes
+/// away every lock that this process has on it, whichever connection holds it: another process
+/// would write into the middle of a transaction, and the ledger would be broken for good.
+#[cfg(target_os = "linux")]
 fn make(file: &Path) {
-    let _ = OpenOptions::new().create(true).append(true).open(file);
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+    let _ = mknodat(CWD, file, FileType::RegularFile, Mode::from(0o644), 0);
 }
+
+/// Only what is mounted over it needs it to be there.
+#[cfg(not(target_os = "linux"))]
+fn make(_: &Path) {}
 
 fn ledger(db: &Path, out: &mut Vec<Keep>) {
     let Some(named) = real_parent(db) else {
@@ -217,7 +227,7 @@ fn ledger(db: &Path, out: &mut Vec<Keep>) {
     let files = std::iter::once(real.clone()).chain(beside).chain([pen]);
     for file in files {
         make(&file);
-        out.extend(file.canonicalize().ok().map(Keep::File));
+        out.push(Keep::File(file.canonicalize().unwrap_or(file)));
     }
     // One that is not there is not made: this may be the folder of a project that has nothing to
     // do with the name.
@@ -550,7 +560,7 @@ mod tests {
             "my.genesis.lock",
         ] {
             let file = home.join("p").join(name);
-            assert!(file.is_file(), "{name}");
+            assert!(file.is_file() || cfg!(not(target_os = "linux")), "{name}");
             assert!(list.contains(&Keep::File(file)), "{name}");
         }
         assert!(list.contains(&Keep::Folder(home.join("p/my.db.crews"))));
