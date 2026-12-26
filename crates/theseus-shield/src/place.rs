@@ -5,13 +5,11 @@ use std::fs::{DirBuilder, File, TryLockError};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) struct Place {
     dir: PathBuf,
     /// Held while this process lives: whoever finds it free may clear the folder away.
     _alive: File,
-    folders: AtomicU64,
 }
 
 /// Where the places of all of this user's processes are. Not by `TMPDIR`, which one of them may
@@ -53,21 +51,9 @@ impl Place {
             let alive = File::create(&new)?;
             alive.lock()?;
             std::fs::rename(new, dir.join("alive"))?;
-            return Ok(Place {
-                dir,
-                _alive: alive,
-                folders: AtomicU64::new(0),
-            });
+            return Ok(Place { dir, _alive: alive });
         }
         Err(io::Error::other(format!("{} is full", all.display())))
-    }
-
-    /// An empty folder nobody has.
-    pub(crate) fn folder(&self) -> io::Result<PathBuf> {
-        let n = self.folders.fetch_add(1, Ordering::Relaxed);
-        let dir = self.dir.join(format!("run-{n}"));
-        folder(&dir)?;
-        Ok(dir)
     }
 
     pub(crate) fn file(&self, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {

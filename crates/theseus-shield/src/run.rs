@@ -1,12 +1,21 @@
 //! Commands behind the shield.
 //!
-//! The commands of one run share a space of processes, so that one can end or wait for what an
-//! earlier one left running. A process of its own keeps that space open, the *keeper*: when the
-//! run is over, or this process ends in whatever way, the keeper ends, and the system ends all
-//! that is in the space with it, a process that made itself a session of its own too.
+//! The commands of one run share a space: one view of the files, and one space of processes, so
+//! that one can end or wait for what an earlier one left running. A process of its own keeps it
+//! open, the *keeper*: when the run is over, or this process ends in whatever way, the keeper ends,
+//! and the system ends all that is in the space with it, a process that made itself a session of
+//! its own too. A command joins it with `nsenter`.
 //!
-//! `bwrap --die-with-parent` would not do. It follows the thread that started a command, not this
-//! process, and it ends with a command what the command left in the background.
+//! It takes two `bwrap`, one in the other, to make a space that holds. The outer one lays the covers
+//! over the files. A command that saw these covers directly could shed them: whoever keeps a folder
+//! open while the view that it is in ends finds what lay under them. The inner one makes a copy for
+//! another space of users, and in such a copy the system never parts the covers from what they
+//! cover. And who has a view without the covers can move a covered folder aside through a folder
+//! that is open in both, so nothing in the space can make itself a view of its own: that takes a
+//! space of users of its own, and the inner one ends with allowing none.
+//!
+//! `bwrap --die-with-parent` would not do to end it all. It follows the thread that started a
+//! command, not this process.
 
 use std::path::Path;
 use std::process::{Child, Command};
@@ -66,8 +75,9 @@ fn group(child: &Child) -> Option<rustix::process::Pid> {
 pub struct Run {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     shield: Shield,
+    /// The one that new commands join is the last.
     #[cfg(target_os = "linux")]
-    keeper: Mutex<Option<Arc<Keeper>>>,
+    keepers: Mutex<Vec<Arc<Keeper>>>,
 }
 
 /// A command that begins behind the shield.
@@ -82,7 +92,7 @@ impl Run {
         Run {
             shield: shield.clone(),
             #[cfg(target_os = "linux")]
-            keeper: Mutex::new(None),
+            keepers: Mutex::default(),
         }
     }
 }
@@ -111,46 +121,44 @@ impl Run {
     }
 
     fn space(&self, tools: &Tools, home: &Path) -> Result<Space, String> {
-        let mut keeper = lock(&self.keeper);
-        // a command may have ended it, and with it what the run had left running
-        if keeper.as_ref().is_none_or(|k| !k.lives()) {
-            *keeper = None;
-            *keeper = Some(Arc::new(Keeper::start(tools, &self.kept(), READY)?));
+        let kept = lock(&self.shield.0.known).list();
+        let mut keepers = lock(&self.keepers);
+        keepers.retain(|k| k.lives());
+        // What is kept may have changed since. What was left running goes on in the space it is in.
+        if keepers.last().is_none_or(|k| k.covers != paths(&kept)) {
+            keepers.push(Arc::new(Keeper::start(tools, &kept, home, READY)?));
         }
-        let keeper = keeper.as_ref().ok_or("there is no keeper")?;
-        Ok(Space {
-            keeper: keeper.clone(),
-            kept: self.kept(),
-            home: home.to_path_buf(),
-        })
-    }
-
-    fn kept(&self) -> Vec<Keep> {
-        lock(&self.shield.0.known).list()
-    }
-
-    /// The space of a run by itself, for the trial.
-    pub(crate) fn start(self, tools: &Tools, limit: Duration) -> Result<Space, String> {
-        let kept = self.kept();
-        Ok(Space {
-            keeper: Arc::new(Keeper::start(tools, &kept, limit)?),
-            kept,
-            home: std::env::current_dir().unwrap_or_default(),
-        })
+        let keeper = keepers.last().ok_or("there is no keeper")?;
+        Ok(Space(keeper.clone()))
     }
 }
 
-/// The spaces of one run, as its next command finds them.
+/// The space of a run by itself, for the trial.
 #[cfg(target_os = "linux")]
-pub(crate) struct Space {
-    keeper: Arc<Keeper>,
-    kept: Vec<Keep>,
-    home: PathBuf,
+pub(crate) fn space(tools: &Tools, kept: &[Keep], limit: Duration) -> Result<Space, String> {
+    let home = std::env::current_dir().unwrap_or_default();
+    Keeper::start(tools, kept, &home, limit).map(|k| Space(Arc::new(k)))
 }
 
-/// Opens the spaces that a command joins, for `bwrap` alone.
 #[cfg(target_os = "linux")]
-const JOIN: &str = "exec \"$@\" 4<\"$OUTER\" 5<\"$INNER\" 6<\"$PIDS\" 7>&0 </dev/null";
+fn paths(kept: &[Keep]) -> Vec<PathBuf> {
+    kept.iter().map(|k| k.path().to_path_buf()).collect()
+}
+
+/// The space of one run, as its next command finds it.
+#[cfg(target_os = "linux")]
+pub(crate) struct Space(Arc<Keeper>);
+
+/// Goes to the folder and says that the command begins. The pipe for that comes in place of the
+/// standard input.
+#[cfg(target_os = "linux")]
+const BEGIN: &str = "exec 7>&0 </dev/null
+cd -- \"$1\" || exit
+shift
+unset OLDPWD
+echo begins >&7
+exec 7>&-
+";
 
 #[cfg(target_os = "linux")]
 impl Space {
@@ -162,24 +170,19 @@ impl Space {
         args: &[OsString],
         cwd: &Path,
     ) -> Result<Joined, String> {
-        let said = |e: std::io::Error| e.to_string();
-        let whom = cover::For::Command(&self.keeper.folder);
-        let work = [self.home.clone(), std::env::current_dir().map_err(said)?];
-        let covers = cover::args(tools, &self.kept, &work, whom).map_err(said)?;
-        let (status, tells) = std::io::pipe().map_err(said)?;
+        let (status, tells) = std::io::pipe().map_err(|e| e.to_string())?;
         let mut command = Command::new(&tools.setsid);
         command
+            .arg(&tools.nsenter)
+            .args(self.0.spaces.ways())
+            // The folder it starts in is one of the space's: one from outside would lead around the
+            // covers.
+            .args(["--preserve-credentials", "--"])
+            .arg(&tools.setpriv)
+            .args(["--no-new-privs", "--"])
             .arg(&tools.sh)
-            .args(["-c", &self.keeper.spaces.open(JOIN), "sh"])
-            .arg(&tools.bwrap)
-            .args(["--userns", "4", "--userns2", "5", "--pidns", "6"])
-            .args(["--json-status-fd", "7"])
-            .args(covers)
-            .arg("--chdir")
+            .args(["-c", &format!("{BEGIN}{script}"), "sh"])
             .arg(called(cwd))
-            .args(["--", "sh", "-c"])
-            .arg(format!("exec 4<&- 5<&- 6<&-; {script}"))
-            .arg("sh")
             .args(args)
             .stdin(tells);
         Ok(Joined { command, status })
@@ -234,7 +237,7 @@ fn called(cwd: &Path) -> PathBuf {
 }
 
 impl Joined {
-    /// Whether the command began at all, once it is over; else `bwrap` said on its standard error
+    /// Whether the command began at all, once it is over; else its standard error says
     /// why not. What it left running does not keep the answer back.
     pub fn began(self) -> bool {
         #[cfg(target_os = "linux")]
@@ -248,12 +251,11 @@ impl Joined {
     }
 }
 
-/// `bwrap` tells how a command ended only if it could start it.
 #[cfg(target_os = "linux")]
 fn began(status: std::io::PipeReader) -> bool {
-    Told::by(Some(status))
+    !Told::by(Some(status))
         .text(Duration::from_secs(1))
-        .contains("\"exit-code\"")
+        .is_empty()
 }
 
 /// What comes out of a pipe, read by a thread of its own.
@@ -295,57 +297,30 @@ struct Keeper {
     /// The first process of the space, by the number this process knows it by.
     first: u32,
     spaces: Spaces,
-    /// The folders that the commands of the run find where others are hidden.
-    folder: PathBuf,
+    /// The paths that were on the list when the covers were laid.
+    covers: Vec<PathBuf>,
 }
 
-/// The spaces of a run, held open. There are two of users, one in the other: only in the outer one,
-/// where the user is root, can a command be given terminals of its own. It runs in the inner one,
-/// as the user.
+/// The spaces of a run, held open: of users, of files and of processes.
 #[cfg(target_os = "linux")]
-struct Spaces {
-    outer: File,
-    inner: File,
-    pids: File,
-}
+struct Spaces([File; 3]);
 
 #[cfg(target_os = "linux")]
 impl Spaces {
-    /// Those of the space whose first process is `first`: the inner one has the process that the
-    /// `bwrap` in there started.
-    fn of(first: u32) -> std::io::Result<Spaces> {
-        let children = |of: u32| {
-            let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-            let numbers = all.filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok());
-            numbers.filter(move |n| parent(*n) == Some(of))
-        };
-        let inner = children(first).flat_map(children).next();
-        let inner = inner.ok_or_else(|| std::io::Error::other("the keeper is gone"))?;
-        let space = |of: u32, what: &str| File::open(format!("/proc/{of}/ns/{what}"));
-        Ok(Spaces {
-            outer: space(first, "user")?,
-            inner: space(inner, "user")?,
-            pids: space(first, "pid")?,
-        })
+    fn of(process: u32) -> std::io::Result<Spaces> {
+        let space = |what: &str| File::open(format!("/proc/{process}/ns/{what}"));
+        Ok(Spaces([space("user")?, space("mnt")?, space("pid")?]))
     }
 
-    /// `script` with the ways to the three in it.
-    fn open(&self, script: &str) -> String {
+    /// The ways to them, for `nsenter`. It finds them open in this process, so a command is given
+    /// nothing that it could keep.
+    fn ways(&self) -> [String; 3] {
         use std::os::fd::AsRawFd;
-        let way = |f: &File| format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd());
-        script
-            .replace("$OUTER", &way(&self.outer))
-            .replace("$INNER", &way(&self.inner))
-            .replace("$PIDS", &way(&self.pids))
+        let us = std::process::id();
+        let [user, mount, pid] = self.0.each_ref().map(AsRawFd::as_raw_fd);
+        [("user", user), ("mount", mount), ("pid", pid)]
+            .map(|(what, fd)| format!("--{what}=/proc/{us}/fd/{fd}"))
     }
-}
-
-#[cfg(target_os = "linux")]
-fn parent(of: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{of}/stat")).ok()?;
-    // the name before it may hold anything
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// A shell beside the keeper waits on a pipe from this process, which the system closes however
@@ -356,33 +331,73 @@ const GUARD: &str = "exec 3<&0 </dev/null
 { trap '' HUP INT QUIT TERM; read -r _ <&3; kill -KILL 0; } >/dev/null 2>&1 &
 exec \"$@\" 3<&- 7>&1";
 
+/// The first process of a space: no signal from inside ends it, and it takes in what loses its
+/// parent there.
+#[cfg(target_os = "linux")]
+const KEEP: &str = "echo ready; exec >/dev/null 2>&1; while :; do sleep 2147483647; done";
+
+/// From here on nothing in the space can make a space of users, and with that any other. The one
+/// right that this takes is given up with it.
+#[cfg(target_os = "linux")]
+const LAST: &str = "echo 0 >/proc/sys/user/max_user_namespaces || exit
+setpriv=$1; shift
+exec \"$setpriv\" --ambient-caps=-all --inh-caps=-all -- \"$@\"";
+
+/// The two `bwrap`, up to the program that is to run in the space.
+#[cfg(target_os = "linux")]
+fn raised(
+    command: &mut Command,
+    tools: &Tools,
+    covers: Vec<OsString>,
+    inner: &[&str],
+    dir: &Path,
+    tied: bool,
+) {
+    let ids = [
+        rustix::process::getuid().as_raw(),
+        rustix::process::getgid().as_raw(),
+    ];
+    let [user, group] = ids.map(|id| id.to_string());
+    let tied = tied.then_some("--die-with-parent");
+    command
+        .arg(&tools.bwrap)
+        .args(tied)
+        // only as root is one given terminals of its own
+        .args(["--unshare-user", "--uid", "0", "--gid", "0"])
+        // the user of the inner space is root of the outer one, and that takes this to say
+        .args(["--cap-add", "CAP_SETFCAP"])
+        .args(covers)
+        .args(["--chdir", "/", "--"])
+        .arg(&tools.bwrap)
+        .args(tied)
+        .args(["--unshare-user", "--uid", &user, "--gid", &group])
+        .args(["--cap-drop", "ALL", "--cap-add", "CAP_SYS_RESOURCE"])
+        .args(["--unshare-pid"])
+        .args(inner)
+        .args(["--dev-bind", "/", "/", "--proc", "/proc", "--chdir"])
+        .arg(dir)
+        .arg("--")
+        .arg(&tools.sh)
+        .args(["-c", LAST, "sh"])
+        .arg(&tools.setpriv);
+}
+
 #[cfg(target_os = "linux")]
 impl Keeper {
-    fn start(tools: &Tools, kept: &[Keep], limit: Duration) -> Result<Keeper, String> {
+    fn start(tools: &Tools, kept: &[Keep], home: &Path, limit: Duration) -> Result<Keeper, String> {
         let said = |e: std::io::Error| e.to_string();
-        let covers = cover::args(tools, kept, &[], cover::For::Keeper).map_err(said)?;
-        let folder = tools.place.folder().map_err(said)?;
-        let ids = [
-            rustix::process::getuid().as_raw(),
-            rustix::process::getgid().as_raw(),
+        let work = [
+            home.to_path_buf(),
+            std::env::current_dir().unwrap_or_default(),
         ];
-        let [user, group] = ids.map(|id| id.to_string());
+        let covers = cover::args(tools, kept, &work);
         let mut command = Command::new(&tools.setsid);
+        command.arg(&tools.sh).args(["-c", GUARD, "sh"]);
+        let inner = ["--as-pid-1", "--json-status-fd", "7"];
+        raised(&mut command, tools, covers, &inner, Path::new("/"), false);
         command
             .arg(&tools.sh)
-            .args(["-c", GUARD, "sh"])
-            .arg(&tools.bwrap)
-            .args(["--unshare-user", "--uid", "0", "--gid", "0"])
-            // the user of the inner space is root of the outer one, and that takes this to say
-            .args(["--cap-add", "CAP_SETFCAP"])
-            .args(["--unshare-pid", "--json-status-fd", "7"])
-            .args(covers)
-            .args(["--chdir", "/", "--"])
-            .arg(&tools.bwrap)
-            .args(["--unshare-user", "--uid", &user, "--gid", &group])
-            .args(["--dev-bind", "/", "/", "--", "sh", "-c"])
-            // as long as anyone has ever waited
-            .arg("echo ready; exec sleep 2147483647 >/dev/null 2>&1")
+            .args(["-c", KEEP])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -410,11 +425,10 @@ impl Keeper {
                 process: Mutex::new(process),
                 first,
                 spaces,
-                folder,
+                covers: paths(kept),
             }),
             Err(why) => {
                 end(&mut process, None);
-                let _ = std::fs::remove_dir_all(&folder);
                 Err(match why.is_empty() {
                     true => err.text(Duration::from_secs(1)).trim().to_owned(),
                     false => why,
@@ -446,7 +460,6 @@ fn end(process: &mut Child, first: Option<u32>) {
 impl Drop for Keeper {
     fn drop(&mut self) {
         end(&mut lock(&self.process), Some(self.first));
-        let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
 
@@ -470,17 +483,9 @@ pub(crate) fn alone(
     let here = std::env::current_dir().unwrap_or_default();
     let at = here.join(dir);
     let kept = lock(&shield.0.known).list();
-    let covers = cover::args(tools, &kept, &[here, at.clone()], cover::For::Alone);
+    let covers = cover::args(tools, &kept, &[here, at.clone()]);
     let mut command = Command::new(&tools.setsid);
-    command
-        .arg(&tools.bwrap)
-        .args(["--unshare-user", "--unshare-pid"])
-        .args(tied.then_some("--die-with-parent"))
-        // only the folders of a run are made for it, so nothing can fail for one alone
-        .args(covers.unwrap_or_default())
-        .arg("--chdir")
-        .arg(called(&at))
-        .arg("--")
-        .arg(program);
+    raised(&mut command, tools, covers, &[], &called(&at), tied);
+    command.arg(program);
     command
 }

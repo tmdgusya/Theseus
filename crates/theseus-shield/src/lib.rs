@@ -183,6 +183,15 @@ impl Shield {
         self.state()
     }
 
+    /// Looks whether the user has it on, and tries it on a thread of its own if nobody has. For a
+    /// screen that goes on meanwhile.
+    pub fn settle_aside(&self) {
+        if self.wanted() && matches!(*lock(&self.0.trial), Trial::Untried) {
+            let shield = self.clone();
+            std::thread::spawn(move || shield.settle());
+        }
+    }
+
     /// The same for who asks because the user did, and tells them the answer: nobody else hears
     /// that it cannot be had. A trial that failed is made again.
     pub fn settle_unheard(&self) -> State {

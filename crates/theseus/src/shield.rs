@@ -38,13 +38,17 @@ pub fn keep(db: &Path) {
 /// every project of theirs, and stays so until they say otherwise.
 pub fn turn(on: bool, db: &Path, how: &str) -> Reply {
     let file = users_own().ok_or("I do not know where your settings are, for HOME is not set")?;
-    let text = match std::fs::read_to_string(&file) {
+    turn_in(&file, on, db, how)
+}
+
+fn turn_in(file: &Path, on: bool, db: &Path, how: &str) -> Reply {
+    let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{}: {e}", file.display())),
     };
     let set = set(&text, on).map_err(|why| format!("{}: {why}", file.display()))?;
-    replace(&file, &set).map_err(|e| format!("{}: {e}", file.display()))?;
+    replace(file, &set).map_err(|e| format!("{}: {e}", file.display()))?;
     if db.exists() {
         let ledger = Ledger::open(db).map_err(|e| e.to_string());
         let kept = ledger.and_then(|l| l.record_shield_turn(on, how).map_err(|e| e.to_string()));
@@ -87,11 +91,12 @@ fn said(on: bool) -> String {
     }
     // it is said here why not, so nobody else has to
     match shield.settle_unheard() {
-        State::Up => format!(
-            "The shield is up. What crews run from now on cannot change my records, my settings or \
-             my program, and cannot read your sign-ins. A command that is running goes on as it \
-             began. {LIMITS} It stays on until you say otherwise: /shield off."
-        ),
+        // a card has room for three lines
+        State::Up => "The shield is up. What crews run from now on cannot change my records, \
+                      settings or program, nor read your sign-ins; what runs already goes on as it \
+                      began. It stops accidents, not a program made to break out. /shield off ends \
+                      it."
+        .into(),
         State::Down(why) => down(&why),
         State::Trying | State::Off => "The shield is on, and I am still trying it.".into(),
     }
@@ -99,9 +104,13 @@ fn said(on: bool) -> String {
 
 /// What the user hears once when it is on and cannot be had.
 pub fn down(why: &Why) -> String {
+    let again = match why.help {
+        Some(_) => " When that is done, say /shield on and I try again.",
+        None => "",
+    };
     format!(
-        "The shield is on, but the commands of crews run without it. {why} When that is done, say \
-         /shield on and I try again. The file calls of crews are kept from what is mine either way."
+        "The shield is on, but the commands of crews run without it. {why}{again} The file calls of \
+         crews are kept from what is mine either way."
     )
 }
 
@@ -128,7 +137,10 @@ pub fn describe(db: &Path) -> String {
         .and_then(|l| l.last_shield_turn().ok().flatten())
         .filter(|turn| turn.on)
         .map_or_else(String::new, |t| {
-            format!(" You turned it on at {} ({}).", t.at, t.how)
+            let at = chrono::DateTime::parse_from_rfc3339(&t.at);
+            let at = at.map(|at| at.with_timezone(&chrono::Local));
+            let at = at.map_or(t.at, |at| at.format("%Y-%m-%d %H:%M").to_string());
+            format!(" You turned it on at {at} ({}).", t.how)
         });
     let mut out = format!("{state}{since}\n\nIt keeps:\n");
     for path in shield.kept() {
@@ -145,7 +157,9 @@ pub fn describe(db: &Path) -> String {
         "\n{LIMITS} A program that a command puts in your path or into your shell's settings runs \
          outside of it when you start it.\n\n\
          sudo, and what asks your session for something (systemctl --user, the keyring), does not \
-         work behind it. /shield off turns it off."
+         work behind it.\n\n\
+         /shield off turns it off. So does `shield = false` under `[crew]` in \
+         ~/.config/theseus/config.toml; the same line in a project's own file does nothing."
     ));
     out
 }
@@ -178,5 +192,25 @@ mod tests {
         }
         assert!(set("[crew\n", true).unwrap_err().contains("mend it"));
         assert!(set("crew = 3\n", true).is_err());
+    }
+
+    #[test]
+    fn who_turned_it_is_on_record_and_a_broken_file_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, db) = (dir.path().join("t/config.toml"), dir.path().join("l.db"));
+        let says = || theseus_host::shield::read_setting(&file).unwrap();
+        // before there is a ledger there is nowhere to write who said so
+        turn_in(&file, true, &db, "/shield on").unwrap();
+        assert!(says() && !db.exists());
+        drop(Ledger::open(&db).unwrap());
+        turn_in(&file, false, &db, "/shield off").unwrap();
+        assert!(!says());
+        let last = Ledger::open(&db).unwrap().last_shield_turn().unwrap();
+        let last = last.unwrap();
+        assert_eq!((last.on, last.how.as_str()), (false, "/shield off"));
+        std::fs::write(&file, "[crew\n").unwrap();
+        let why = turn_in(&file, true, &db, "/shield on").unwrap_err();
+        assert!(why.contains("mend it"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[crew\n");
     }
 }

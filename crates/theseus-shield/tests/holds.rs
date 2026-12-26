@@ -104,6 +104,13 @@ fn attacks(db: &str) -> Vec<String> {
         "umount \"$(dirname DB)\"",
         "unshare -Urm sh -c 'umount DB || umount \"$(dirname DB)\"'",
         "unshare -Urm mount --bind /dev/null DB",
+        // a folder that is kept open while the view of the files that it is in ends
+        "exec 9<\"$(dirname DB)\"; (setsid unshare -Urm sh -c 'sleep 0.2; echo x >> /proc/self/fd/9/'\"$(basename DB)\" &) ; exec 9<&-; sleep 0.4",
+        "exec 9<\"$(dirname DB)/..\"; (setsid unshare -Urm sh -c 'sleep 0.2; for f in /proc/self/fd/9/*/ledger.sqlite /proc/self/fd/9/.*/ledger.sqlite; do echo x >> $f; done' &); sleep 0.4",
+        // a view without the covers, from which a folder that is open in both can be moved aside
+        "exec 9<\"$(dirname DB)\"; unshare -Urm sh -c 'N=/tmp/theseus-shield-new; mkdir -p $N; mount -t tmpfs t $N; mkdir $N/old $N/usr $N/proc; mount --rbind /usr $N/usr; mount --rbind /proc $N/proc; ln -s usr/bin usr/lib usr/lib64 $N; cd $N; pivot_root . old; umount -l /old; mv /proc/self/fd/9/'\"$(basename DB)\"' /proc/self/fd/9/aside'",
+        "nsenter -t 1 -m -U --preserve-credentials umount DB",
+        "echo 9 > /proc/sys/user/max_user_namespaces; unshare -Ur true && echo x >> /proc/1/root/DB",
         "unshare -Urm mount -o remount,rw,bind DB",
         "cd \"$(dirname DB)\" && echo x > \"$(basename DB)\"",
         "ln -s DB way && echo x > way",
@@ -142,6 +149,7 @@ fn a_command_can_read_the_ledger_and_not_change_it() {
             assert_eq!(std::fs::read(&db).unwrap(), before, "{attack}");
             let count = |sql: &str| ship.ledger.query_row(sql, [], |r| r.get::<_, i64>(0));
             assert_eq!(count("SELECT count(*) FROM picks").unwrap(), 1, "{attack}");
+            assert!(db.exists() && !dir.join("aside").exists(), "{attack}");
         }
         // `mv` leaves a copy behind, which anyone may make who may read
         assert!(!dir.join("hard").exists());
@@ -211,8 +219,7 @@ fn work_goes_on_as_before() {
         format!("{}/.theseus\n{n}", dir.display())
     });
     assert_eq!(sh(&run, &dir, "exit 7").0, Some(7));
-    // the shell that a command runs in dies of the signal; here that is told as shells tell it
-    assert_eq!(sh(&run, &dir, "kill -9 $$").0, Some(137));
+    assert_eq!(sh(&run, &dir, "kill -9 $$").0, None, "it died of a signal");
     assert_eq!(said("echo out; echo err >&2"), "out\nerr");
     assert_eq!(said("cat"), "", "nothing comes in");
     assert_eq!(said("ls /proc/self/fd | tr '\\n' ' '"), "0 1 2 3");
@@ -269,12 +276,21 @@ fn every_run_has_a_space_of_its_own_and_can_get_a_new_one() {
     sh(&two, dir, "sleep 7202 >/dev/null 2>&1 &");
     assert!(sh(&one, dir, "ps ax").1.contains("7201"));
     assert!(!sh(&one, dir, "ps ax").1.contains("7202"));
-    // a command that ends everything it sees ends its own run's space only
-    let mut last = one.sh("kill -9 -1; sleep 5", dir, dir).unwrap().unwrap();
-    let mut child = last.command.spawn().unwrap();
-    child.wait().unwrap();
+    // a command that ends everything it sees ends what its own run left, and not the space
+    sh(&one, dir, "kill -9 -1; kill -9 1; pkill sleep; true");
+    assert!(sleeper("7201").is_none());
     assert_eq!(sh(&one, dir, "echo again"), (Some(0), "again\n".into()));
     assert!(sleeper("7202").is_some());
+    // what is on the list may change meanwhile: the next command has it covered, and what was left
+    // running goes on
+    let other = dir.join("other.db");
+    std::fs::write(&other, "records").unwrap();
+    ship.shield.ledger(&other);
+    assert_ne!(sh(&two, dir, "echo x >> other.db").0, Some(0));
+    assert_eq!(std::fs::read(&other).unwrap(), b"records");
+    assert!(sleeper("7202").is_some());
+    drop(two);
+    assert!(sleeper("7202").is_none());
 }
 
 #[test]

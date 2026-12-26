@@ -893,9 +893,7 @@ impl Helm {
         let ctx = self.ctx.clone();
         let shield = Shield::ours();
         shield.when_down(move |why| ctx.tell(Ok(shield::down(why))));
-        if shield.wanted() {
-            thread::spawn(move || shield.settle());
-        }
+        shield.settle_aside();
         self
     }
 
@@ -1714,6 +1712,8 @@ impl Bridge for Helm {
     }
 
     fn news(&mut self) -> Vec<Reply> {
+        // the user may have turned it on or off in another window, or in the file
+        Shield::ours().settle_aside();
         let mut heard = std::mem::take(&mut *lock(&self.ctx.news));
         // the ledger has no word to take: why is said by itself, with what to do about it
         let of_it = |r: &Reply| r.as_ref().is_err_and(|e| e.starts_with("ledger: "));

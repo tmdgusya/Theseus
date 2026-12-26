@@ -23,54 +23,27 @@ enum Cover {
     Fixed,
     /// Nothing. A command that connects to a socket there finds none.
     Gone,
-    /// An empty folder.
+    /// An empty folder, which the commands of a run share.
     Empty,
     /// An empty folder with these files in it, which do not change.
     Settings(Vec<(&'static str, PathBuf)>),
 }
 
-/// For whom the covers are.
-#[derive(Clone, Copy)]
-pub(crate) enum For<'a> {
-    /// The process that keeps a run's space open. Its view can be reached from the run's commands,
-    /// through `/proc`, and so nothing may change in it at all.
-    Keeper,
-    /// A command of a run. The run's commands share what they put into the emptied folders.
-    Command(&'a Path),
-    /// A command by itself.
-    Alone,
-}
-
-/// The arguments for `bwrap` up to the program. `work`: the folders the command has work in.
-pub(crate) fn args(
-    tools: &Tools,
-    kept: &[Keep],
-    work: &[PathBuf],
-    whom: For<'_>,
-) -> std::io::Result<Vec<OsString>> {
+/// The arguments for `bwrap` that lay the covers. `work`: the folders that there is work in.
+pub(crate) fn args(tools: &Tools, kept: &[Keep], work: &[PathBuf]) -> Vec<OsString> {
     let mut out = Args(Vec::new());
-    match whom {
-        For::Keeper => out.add(["--ro-bind", "/", "/"]),
-        _ => out.add(["--dev-bind", "/", "/"]),
-    }
+    out.add(["--dev-bind", "/", "/"]);
     devices(&mut out);
-    out.add(["--proc", "/proc"]);
     let mut settings = Vec::new();
     for (path, cover) in covers(kept, work) {
         match cover {
-            // nothing changes there anyway
-            Cover::Held | Cover::Open | Cover::Fixed if matches!(whom, For::Keeper) => {}
             Cover::Held | Cover::Open => out.over("--dev-bind", &path, &path),
             Cover::Fixed => out.over("--ro-bind", &path, &path),
             Cover::Gone => out.over("--ro-bind-try", Path::new("/dev/null"), &path),
-            Cover::Empty => match whom {
-                For::Command(folders) => {
-                    let folder = folders.join(flat(&path));
-                    private(&folder)?;
-                    out.over("--bind", &folder, &path);
-                }
-                _ => out.on("--tmpfs", &path),
-            },
+            Cover::Empty => {
+                out.add(["--perms", "0700"]);
+                out.on("--tmpfs", &path);
+            }
             Cover::Settings(shown) => {
                 out.on("--tmpfs", &path);
                 for (name, file) in shown {
@@ -86,7 +59,7 @@ pub(crate) fn args(
     for dir in settings {
         out.on("--remount-ro", &dir);
     }
-    Ok(out.0)
+    out.0
 }
 
 struct Args(Vec<OsString>);
@@ -102,24 +75,6 @@ impl Args {
 
     fn over(&mut self, what: &str, from: &Path, to: &Path) {
         self.0.extend([what.into(), from.into(), to.into()]);
-    }
-}
-
-/// A name for the folder that stands in for `path`: the same for every command of a run.
-fn flat(path: &Path) -> String {
-    let name = path.to_string_lossy();
-    name.chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .take(80)
-        .collect()
-}
-
-fn private(folder: &Path) -> std::io::Result<()> {
-    let mut maker = std::fs::DirBuilder::new();
-    std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
-    match maker.create(folder) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
-        _ => Ok(()),
     }
 }
 

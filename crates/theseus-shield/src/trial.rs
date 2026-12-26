@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::kept::{Keep, open_to_us};
 use crate::place::Place;
-use crate::run::Run;
+use crate::run;
 use crate::{Shield, Why};
 
 /// Longest a trial may take.
@@ -18,10 +18,13 @@ const LIMIT: Duration = Duration::from_secs(5);
 pub(crate) struct Tools {
     pub bwrap: PathBuf,
     pub setsid: PathBuf,
+    pub nsenter: PathBuf,
+    pub setpriv: PathBuf,
     pub sh: PathBuf,
-    pub place: Place,
     /// Copies of the system's ssh settings, and where each goes.
     pub ssh: Vec<(PathBuf, PathBuf)>,
+    /// The folder the copies are in, as long as this is held.
+    _place: Place,
 }
 
 pub(crate) fn attempt(shield: &Shield) -> Result<Tools, Why> {
@@ -37,15 +40,18 @@ pub(crate) fn attempt(shield: &Shield) -> Result<Tools, Why> {
         })
     };
     let bwrap = need("bwrap")?;
-    let (setsid, sh) = (need("setsid")?, need("sh")?);
+    let [setsid, nsenter, setpriv, sh] = ["setsid", "nsenter", "setpriv", "sh"].map(need);
+    let (setsid, nsenter, setpriv, sh) = (setsid?, nsenter?, setpriv?, sh?);
     let place = Place::make().map_err(|e| only(format!("I have no place for the shield: {e}.")))?;
     let ssh = ssh(&place).map_err(|e| only(format!("I have no place for the shield: {e}.")))?;
     let tools = Tools {
         bwrap,
         setsid,
+        nsenter,
+        setpriv,
         sh,
-        place,
         ssh,
+        _place: place,
     };
     raise(shield, &tools)?;
     Ok(tools)
@@ -54,7 +60,8 @@ pub(crate) fn attempt(shield: &Shield) -> Result<Tools, Why> {
 /// Raises one over what is kept and lets a command look whether it holds.
 fn raise(shield: &Shield, tools: &Tools) -> Result<(), Why> {
     let kept = crate::lock(&shield.0.known).list();
-    let mut test = "true".to_owned();
+    // no command may make itself another view of the files
+    let mut test = "read n </proc/sys/user/max_user_namespaces && test \"$n\" = 0".to_owned();
     let mut paths = Vec::new();
     for keep in &kept {
         paths.push(keep.path().as_os_str().to_owned());
@@ -70,8 +77,8 @@ fn raise(shield: &Shield, tools: &Tools) -> Result<(), Why> {
     }
     test.push_str(" && echo holds");
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let run = Run::with(shield).start(tools, LIMIT);
-    let tried = run.and_then(|run| run.tries(tools, &test, &paths, &here, LIMIT));
+    let space = run::space(tools, &kept, LIMIT);
+    let tried = space.and_then(|space| space.tries(tools, &test, &paths, &here, LIMIT));
     match tried {
         Ok(said) if said.trim() == "holds" => Ok(()),
         Ok(_) => Err(Why {
@@ -101,6 +108,15 @@ fn barred(said: &str) -> Why {
     }
     if set("kernel/unprivileged_userns_clone") == Some(0) {
         return turned_off("kernel.unprivileged_userns_clone=1");
+    }
+    let ids = std::fs::read_to_string("/proc/self/uid_map").unwrap_or_default();
+    let inside = ids.split_whitespace().next_back() != Some("4294967295");
+    if inside && set("user/max_user_namespaces") == Some(0) {
+        return Why {
+            reason: "I run behind a shield already, and inside of one no other can be raised."
+                .into(),
+            help: None,
+        };
     }
     if set("user/max_user_namespaces") == Some(0) {
         return turned_off("user.max_user_namespaces=15000");

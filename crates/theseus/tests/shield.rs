@@ -177,10 +177,12 @@ fn a_command_inside_can_ask_theseus_what_only_reads() {
     assert!(said.contains("if the shield is on"), "{said}");
     let got = home.sh(&format!("{theseus} approve proposal/1"));
     assert!(got["stderr"].as_str().unwrap().contains("for the user"));
-    // a ledger of its own, and a shield inside the shield
+    // A ledger of its own. No second shield can be raised in there, and the first one holds.
     home.write("inner.ts", "return (await sh('touch .theseus/mark')).code;");
     let got = home.sh(&format!("{theseus} exec --db own.sqlite ../inner.ts"));
     assert_eq!(got["code"], 0, "{got}");
+    let said = got["stderr"].as_str().unwrap();
+    assert!(said.contains("behind a shield already"), "{said}");
     assert!(!home.at("project/.theseus/mark").exists());
 }
 
