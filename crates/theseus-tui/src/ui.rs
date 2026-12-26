@@ -1148,7 +1148,7 @@ impl Tui {
             let text = format!(
                 "{}{}",
                 "\u{a0}".repeat(lead_w),
-                plain.as_ref().map_or(&e.text, |p| &p.text)
+                plain.as_ref().map_or(e.text.is(self.lang), |p| &p.text)
             );
             let mut text_lines = md::lines(&text, text_style, room, s);
             // the forward link to the correction goes on the last line, or on a line of its own

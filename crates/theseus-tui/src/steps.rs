@@ -33,7 +33,7 @@ pub(crate) enum Did {
     /// The talk the work came from.
     Talk,
     Proposed,
-    Noted(String),
+    Noted(Phrase),
     /// A call that failed: what was tried, and what was in the way.
     Could(Tried, Phrase),
 }
@@ -320,13 +320,18 @@ pub(crate) fn read(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Step>
             changed = c.files.iter().map(named).collect();
         }
     }
-    let mut noted: Vec<String> = match calls.iter().any(|c| c.name == "log.write") {
-        true => collect(
-            conn,
-            "SELECT text FROM logbook WHERE execution_id = ?1 ORDER BY id",
-            [id.0],
-            |r| r.get(0),
-        )?,
+    let noted: Vec<Phrase> = match calls.iter().any(|c| c.name == "log.write") {
+        true => {
+            let words = theseus_ledger::words_column(conn, "logbook")?;
+            let sql =
+                format!("SELECT text, {words} FROM logbook WHERE execution_id = ?1 ORDER BY id");
+            collect(conn, &sql, [id.0], |r| {
+                Ok(Phrase::recorded(
+                    r.get(0)?,
+                    r.get::<_, Option<String>>(1)?.as_deref(),
+                ))
+            })?
+        }
         false => Vec::new(),
     };
     let speaks =
@@ -340,7 +345,11 @@ pub(crate) fn read(conn: &Connection, id: ExecutionId) -> rusqlite::Result<Step>
             out.push(one);
         }
     }
-    out.extend(noted.drain(..).map(|t| Did::Noted(line(&t))));
+    out.extend(
+        noted
+            .iter()
+            .map(|t| Did::Noted(Phrase::with(|lang| line(t.is(lang))))),
+    );
     let now = calls
         .last()
         .filter(|c| !c.done && status == Status::Running);
@@ -452,7 +461,7 @@ impl Step {
                 Did::Talk => out.push(t.talk.into()),
                 Did::Proposed => out.push(t.proposed.into()),
                 Did::Noted(_) => out.extend(group.iter().filter_map(|d| match d {
-                    Did::Noted(text) => Some(t.noted(text)),
+                    Did::Noted(text) => Some(t.noted(&text.is(lang))),
                     _ => None,
                 })),
                 Did::Could(..) => out.extend(group.iter().filter_map(|d| match d {
@@ -554,7 +563,9 @@ pub(crate) fn details(conn: &Connection, step: &Step) -> rusqlite::Result<Vec<De
             Did::Could(what, why) => Some(Detail::Did(Phrase::with(|lang| {
                 could_not(*what, why, lang)
             }))),
-            Did::Noted(text) => Some(Detail::Did(Phrase::of(|l| l.step.noted(text)))),
+            Did::Noted(text) => Some(Detail::Did(Phrase::with(|lang| {
+                lang.step.noted(&text.is(lang))
+            }))),
             _ => None,
         });
     }

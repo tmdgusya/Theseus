@@ -305,7 +305,7 @@ impl Why<'_> {
                         e.kind
                     ),
                 );
-                self.push(depth, Mark::Field, self.lang.why.text, e.text.clone());
+                self.push(depth, Mark::Field, self.lang.why.text, e.text.is(self.lang));
                 if let Some(of) = e.corrects {
                     self.push(depth, Mark::Field, self.lang.why.corrects, of.to_string());
                 }

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::json;
 use theseus_canon::{Change, ConceptId};
 use theseus_host::{Completion, ReportStatus, RunOutcome, STOPPED};
-use theseus_lang::Lang;
+use theseus_lang::{Lang, Phrase, seen};
 use theseus_ledger::{ExecutionId, Ref};
 
 use crate::DreamError;
@@ -235,14 +235,11 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             return Ok(StepEnd::Yielded);
         }
         let title = kind.title();
-        let defer = |why: String, reason, deferred: &mut BTreeSet<ExecutionId>| {
+        let defer = |why: &dyn Fn(Lang) -> String, reason, deferred: &mut BTreeSet<ExecutionId>| {
             deferred.extend(group.iter().map(|s| s.execution));
             Cut {
                 phase: Phase::Replay,
-                what: format!(
-                    "{title} ({}) deferred to the next sleep: {why}",
-                    plural(group.len(), "record")
-                ),
+                what: Phrase::with(|l| l.night.deferred(&seen(&title, l), group.len(), &why(l))),
                 reason,
             }
         };
@@ -260,7 +257,7 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             Asked::Preempted => return Ok(StepEnd::Yielded),
             Asked::OverBudget => {
                 cut.push(defer(
-                    "the sleep's budget could not cover reading it".into(),
+                    &|l| l.night.no_budget_to_read.into(),
                     CutReason::Budget,
                     &mut deferred,
                 ));
@@ -268,7 +265,7 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             }
             Asked::Failed(why) => {
                 cut.push(defer(
-                    format!("the model failed: {why}"),
+                    &|l| l.night.model_failed(&why),
                     CutReason::Failed,
                     &mut deferred,
                 ));
@@ -307,7 +304,7 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
             }
             Proposed::Refused(why) => cut.push(Cut {
                 phase: Phase::Replay,
-                what: format!("{title}: the Canon refused the proposal: {why}"),
+                what: Phrase::with(|l| l.night.canon_refused(&seen(&title, l), &why)),
                 reason: CutReason::Refused,
             }),
         }
@@ -319,12 +316,7 @@ async fn replay(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
         .collect();
     cx.store.digest(cx.dream.run, &digested)?;
     cites.extend(digested.iter().map(|id| Ref::Exec(*id)));
-    let line = format!(
-        "Digested {}: {} and {} proposed to the Canon.",
-        plural(digested.len(), "waking execution"),
-        plural(observations, "Observation"),
-        plural(risks, "Risk")
-    );
+    let line = Phrase::of(|l| l.night.digested(digested.len(), observations, risks));
     Ok(StepEnd::Done(Done {
         summary: json!({
             "line": line,

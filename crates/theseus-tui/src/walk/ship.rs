@@ -1016,7 +1016,10 @@ impl Crew {
                 seq: 1,
                 watch: if dream { "night" } else { "day" }.into(),
                 kind: "event".into(),
-                text: dice.text(),
+                text: match dream {
+                    true => Phrase::of(|l| l.night.asleep(3)),
+                    false => dice.text().into(),
+                },
                 template: None,
                 cites,
                 signer: format!("{} (deep)", dice.title()),

@@ -764,7 +764,7 @@ async fn fantasies_never_spend_more_than_their_share_of_rehearse() {
         .find(|c| c.phase == Phase::Rehearse)
         .expect("the report says what was cut");
     assert_eq!(starved.reason, theseus_dream::CutReason::Budget);
-    assert!(starved.what.contains("2 fantasies were not admitted"));
+    assert!(starved.what.en().contains("2 fantasies were not admitted"));
 
     // Real failures are practice material all the same.
     let store = Store::open(&w.db).unwrap();

@@ -410,7 +410,7 @@ fn append_log(
             .to_owned(),
             kind: kind.to_owned(),
             template: (filled != text).then(|| text.to_owned()),
-            text: filled,
+            text: filled.into(),
             cites,
             signer: match &e.model {
                 Some(model) => format!("{} ({model})", e.role),

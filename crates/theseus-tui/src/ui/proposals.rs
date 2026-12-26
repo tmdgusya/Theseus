@@ -39,7 +39,7 @@ impl Tui {
         let known = known.as_deref();
         let t = &self.lang.change;
         let named = |title: Option<&str>| match title {
-            Some(title) => record::seen(title, self.lang).into_owned(),
+            Some(title) => theseus_lang::seen(title, self.lang).into_owned(),
             None => p.target.clone(),
         };
         match p.op() {
@@ -163,8 +163,9 @@ impl Tui {
 
     /// The logbook tells that git's hooks wrote `p` differently.
     fn altered(&self, p: &Proposal) -> bool {
-        let told =
-            |e: &Entry| e.cites == [Cite::Ref(Ref::Proposal(p.id))] && e.text.contains(ALTERED);
+        let told = |e: &Entry| {
+            e.cites == [Cite::Ref(Ref::Proposal(p.id))] && e.text.en().contains(ALTERED)
+        };
         self.snap.log.iter().any(told)
     }
 

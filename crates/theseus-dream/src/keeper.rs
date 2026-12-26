@@ -571,7 +571,7 @@ impl DreamKeeper {
                 };
                 current.cut.extend(skipped_from.and_rest().map(|p| Cut {
                     phase: p,
-                    what: format!("{p} did not run"),
+                    what: Phrase::with(|l| l.night.did_not_run(&p.said(l))),
                     reason,
                 }));
             }

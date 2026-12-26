@@ -344,6 +344,8 @@ mod tests {
             "in the World since {at}, commit ",
         ),
         ("theseus/src/proposals.rs", "the sovereign"),
+        // the one file that is opened with a command of that name
+        ("theseus-lang/src/en.rs", "this file belongs to the ledger"),
         // two pages of the World, by the names it gives them
         (
             "theseus-lang/src/en.rs",
@@ -352,7 +354,7 @@ mod tests {
     ];
 
     /// Texts of the bridge that tell a record in its own words: `/why`, and the steps of a crew.
-    const RECORDS: [&str; 6] = ["why", "story", "sent", "lineage", "log", "reason"];
+    const RECORDS: [&str; 7] = ["why", "story", "sent", "lineage", "log", "reason", "night"];
 
     /// `table` without the groups in [`RECORDS`].
     fn without_records(table: &str) -> String {

@@ -110,7 +110,7 @@ fn write_watch(fx: &common::Fixture) {
             seq,
             watch: "night".into(),
             kind: "event".into(),
-            text,
+            text: text.into(),
             template: None,
             cites: vec![Ref::Exec(e)],
             signer: "herald (opus-5.5)".into(),

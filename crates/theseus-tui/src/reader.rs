@@ -72,7 +72,7 @@ pub struct Entry {
     pub at: String,
     pub watch: Watch,
     pub kind: String,
-    pub text: String,
+    pub text: Phrase,
     pub cites: Vec<Cite>,
     pub signer: Signer,
     pub dream: bool,
@@ -556,7 +556,7 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
         )?),
         log: collect(
             &tx,
-            &format!("SELECT {LOG_COLUMNS} FROM logbook ORDER BY id"),
+            &format!("SELECT {} FROM logbook ORDER BY id", log_columns(&tx)?),
             [],
             entry_row,
         )?,
@@ -874,7 +874,12 @@ fn petition_row(r: &Row) -> rusqlite::Result<Petition> {
     })
 }
 
-const LOG_COLUMNS: &str = "id, at, watch, kind, text, cites, signer, dream, corrects";
+fn log_columns(conn: &Connection) -> rusqlite::Result<String> {
+    let words = theseus_ledger::words_column(conn, "logbook")?;
+    Ok(format!(
+        "id, at, watch, kind, text, cites, signer, dream, corrects, {words}"
+    ))
+}
 
 fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
     let cites: Vec<String> = json(5, Some(r.get(5)?))?
@@ -893,7 +898,7 @@ fn entry_row(r: &Row) -> rusqlite::Result<Entry> {
             Watch::Day
         },
         kind: r.get(3)?,
-        text: r.get(4)?,
+        text: Phrase::recorded(r.get(4)?, r.get::<_, Option<String>>(9)?.as_deref()),
         cites: cites.iter().map(|c| Cite::parse(c)).collect(),
         signer: if signer == theseus_ledger::CAPTAIN {
             Signer::Captain
@@ -1101,8 +1106,9 @@ pub fn petition(conn: &Connection, id: PetitionId) -> Option<Petition> {
 }
 
 pub fn entry(conn: &Connection, id: EntryId) -> Option<Entry> {
+    let columns = log_columns(conn).ok()?;
     conn.query_row(
-        &format!("SELECT {LOG_COLUMNS} FROM logbook WHERE id = ?1"),
+        &format!("SELECT {columns} FROM logbook WHERE id = ?1"),
         [id.0],
         entry_row,
     )

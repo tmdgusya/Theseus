@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use std::fmt::Display;
 
 use theseus_canon::Bundle;
-use theseus_lang::Lang;
-use theseus_ledger::{ALTERED, ProposalId, Ref, TaskStatus};
+use theseus_lang::{Lang, retold, seen};
+use theseus_ledger::{ALTERED, ProposalId, Ref};
 
 use crate::reader::{Cite, Entry, Signer, Snapshot};
 use crate::why;
@@ -36,6 +36,7 @@ pub(crate) fn plainly(e: &Entry, snap: &Snapshot, bundle: &Bundle, lang: Lang) -
     match of {
         Ref::Petition(id) => {
             e.text
+                .en()
                 .strip_prefix(&format!("Captain's decision on {id} "))?;
             let p = snap.petition(*id)?;
             let answer = p.answer.as_deref()?;
@@ -51,7 +52,7 @@ pub(crate) fn plainly(e: &Entry, snap: &Snapshot, bundle: &Bundle, lang: Lang) -
                 own.or_else(|| Some(why::title(bundle.read(page)?)))
                     .map(|title| format!("“{title}”"))
             };
-            change(*id, &e.text, &called, lang)
+            change(*id, e.text.en(), &called, lang)
         }
         _ => None,
     }
@@ -94,52 +95,6 @@ pub(crate) fn reason(why: &str, lang: Lang) -> Cow<'_, str> {
         Some((what, rest)) => format!("{}: {rest}", seen(what, lang)).into(),
         None => known.into(),
     }
-}
-
-/// What a dream saw in the records of the day, by the title it gives the page about it.
-pub(crate) fn seen(title: &str, lang: Lang) -> Cow<'_, str> {
-    if title == Lang::En.reason.diverged {
-        return lang.reason.diverged.into();
-    }
-    if title == Lang::En.reason.declined {
-        return lang.reason.declined.into();
-    }
-    let status = |said: &str| {
-        let known = said.parse::<TaskStatus>();
-        known.map_or(said.to_owned(), |s| s.said(lang).to_owned())
-    };
-    retold(title, lang, |l, [name, error]| {
-        l.reason.call_failed(name, error)
-    })
-    .or_else(|| retold(title, lang, |l, [error]| l.reason.threw(error)))
-    .or_else(|| {
-        let said = title.strip_prefix(&Lang::En.reason.reported(&""))?;
-        Some(lang.reason.reported(&status(said)))
-    })
-    .map_or(title.into(), Cow::from)
-}
-
-/// `text` in `lang`, if it is what `say` makes in English of some words put into it, each once and
-/// in that order.
-fn retold<const N: usize>(
-    text: &str,
-    lang: Lang,
-    say: impl Fn(Lang, [&dyn Display; N]) -> String,
-) -> Option<String> {
-    let gaps: [char; N] = std::array::from_fn(|i| char::from(i as u8 + 1));
-    let form = say(Lang::En, gaps.each_ref().map(|gap| gap as &dyn Display));
-    let mut fixed = form.split(gaps);
-    let mut rest = text.strip_prefix(fixed.next()?)?;
-    let mut words = [""; N];
-    for (i, word) in words.iter_mut().enumerate() {
-        let after = fixed.next()?;
-        let (said, more) = match i + 1 == N {
-            true => (rest.strip_suffix(after)?, ""),
-            false => rest.split_once(after)?,
-        };
-        (*word, rest) = (said, more);
-    }
-    Some(say(lang, words.each_ref().map(|word| word as &dyn Display)))
 }
 
 /// `to update goals/a.md, …`: what is done, to which page, and the rest.

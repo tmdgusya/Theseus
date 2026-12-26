@@ -6,6 +6,7 @@ ALTER TABLE petitions ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(w
 ALTER TABLE action_outcomes ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
 ALTER TABLE dispatches ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
 ALTER TABLE inscriptions ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
+ALTER TABLE logbook ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
 ALTER TABLE image_sends ADD COLUMN words TEXT CHECK (words IS NULL OR json_valid(words));
 
 DROP TRIGGER petitions_answered_once;

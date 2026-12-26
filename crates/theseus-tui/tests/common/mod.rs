@@ -135,7 +135,7 @@ fn log(
         seq,
         watch: watch.to_owned(),
         kind: "event".to_owned(),
-        text: text.to_owned(),
+        text: text.to_owned().into(),
         template: None,
         cites,
         signer: signer.to_owned(),

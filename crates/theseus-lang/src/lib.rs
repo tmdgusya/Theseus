@@ -19,6 +19,7 @@ mod josa;
 mod ko;
 mod letters;
 mod phrase;
+mod retold;
 mod texts;
 
 use std::fmt;
@@ -27,6 +28,7 @@ use std::ops::Deref;
 pub use ear::{Ear, heard};
 pub use letters::{columns, padded};
 pub use phrase::Phrase;
+pub use retold::{retold, seen};
 pub use texts::Texts;
 
 /// A language of the bridge.
@@ -150,6 +152,7 @@ mod tests {
         "lineage.tlc_is",
         "mode.now",
         "model.http",
+        "night.rigging",
         "open.heard_when",
         "pages.by",
         "pages.then",

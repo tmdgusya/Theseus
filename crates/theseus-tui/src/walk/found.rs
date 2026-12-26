@@ -242,7 +242,7 @@ fn a_long_entry_of_history_is_read_to_its_end() {
         seq: 1,
         watch: "day".into(),
         kind: "event".into(),
-        text: lines.join("\n\n"),
+        text: lines.join("\n\n").into(),
         template: None,
         cites: vec![Ref::Exec(e); 9],
         signer: "Herald (deep)".into(),

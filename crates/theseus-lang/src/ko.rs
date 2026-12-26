@@ -3576,4 +3576,171 @@ pub const TEXTS: Texts = Texts {
         reported: |status| format!("크루가 보고한 결과: {status}"),
         declined: "거절된 요청",
     },
+    night: Night {
+        asleep: |n| format!("끝난 작업을 돌아보기 시작했어요. 살펴볼 기록은 {n}개예요."),
+        nothing_kept: |phase, what| format!("{phase}: {what}. 이 단계에서 남긴 것은 없어요."),
+        gave_way_alone: |phase| format!("{phase} 단계가 이유 없이 멈췄어요"),
+        phase_failed: |phase, why| format!("{phase} 단계에 실패했어요: {why}"),
+        did_not_run: |phase| format!("{phase} 단계를 하지 못했어요"),
+        last_night: |from, to, spent| format!("지난 돌아보기(UTC {from}–{to}): {spent}."),
+        spent_of: |spent, cap, percent| {
+            format!("한도 {cap}토큰 중 {spent}토큰을 썼어요({percent:.1}%)")
+        },
+        spent: |spent| format!("{spent}토큰을 썼고, 정해 둔 한도는 없어요"),
+        gave_way: |times| format!("도중에 자리를 비켰다가 멈춘 곳부터 이어서 했어요: {times}."),
+        to_captain: |phase, time| format!("UTC {time} {phase} 단계에서 말씀을 들으려고"),
+        to_crew: |phase, time| format!("UTC {time} {phase} 단계에서 크루가 일하도록"),
+        cut_off: |what| format!("끝까지 하지 못한 일: {what}."),
+        cut_budget: "한도 부족",
+        cut_off_by: "돌아보기를 끔",
+        cut_refused: "받아들이지 않음",
+        cut_failed: "실패",
+        woke: |time| {
+            format!(
+                "UTC {time}에 돌아보기를 마쳤어요. 준비한 것은 진행 중인 작업이 없을 때 \
+                       적용해요."
+            )
+        },
+        digested: |n, observations, risks| {
+            format!(
+                "작업 기록 {n}개를 돌아보고, 관찰 {observations}건과 위험 {risks}건을 \
+                           World에 더하자고 제안했어요."
+            )
+        },
+        deferred: |what, n, why| format!("{what}(기록 {n}개): 다음 돌아보기로 미뤘어요. {why}"),
+        no_budget_to_read: "남은 한도로는 읽을 수 없었어요",
+        model_failed: |why| format!("모델이 답하지 못했어요: {why}"),
+        canon_refused: |what, why| format!("{what}: World에 더할 수 없는 제안이었어요: {why}"),
+        no_habit: |times, scripts| {
+            format!("습관: 성공한 스크립트 {scripts}개 중에 {times}번 되풀이된 것은 없어요.")
+        },
+        habits: |n, names, scripts| {
+            format!(
+                "습관: 성공한 스크립트 {scripts}개에서 절차로 만들 만한 것을 {n}개 \
+                         찾았어요({names})."
+            )
+        },
+        no_rehearser: "연습: 연습을 맡을 역할이 없어서 건너뛰었어요.",
+        nothing_next: "내다보기: 다음에 바로 시작할 수 있는 작업이 없어요.",
+        briefed_one: |task| format!("내다보기: {task} 작업에 필요한 내용을 미리 모아 두었어요."),
+        briefed: |n, tasks| {
+            format!("내다보기: 작업 {n}개에 필요한 내용을 미리 모아 두었어요({tasks}).")
+        },
+        not_admitted_of: |n, most| {
+            format!(
+                "연습 문제 {n}개를 쓰지 못했어요: 문제에 쓸 수 있는 \
+                                  {most}토큰을 다 썼어요"
+            )
+        },
+        not_admitted: |n| {
+            format!(
+                "연습 문제 {n}개를 쓰지 못했어요: 문제에 쓸 수 있는 토큰을 다 \
+                               썼어요"
+            )
+        },
+        unanswered: |n| {
+            format!(
+                "연습 문제 {n}개를 쓰지 못했어요: 난이도를 재 줄 모델이 답하지 \
+                             않았어요"
+            )
+        },
+        rehearsed: |n, failures, fantasies, rejected, passed, attempts| {
+            format!(
+                "연습: 후보 {n}개를 실제 실패 {failures}건과 연습 문제 \
+                            {fantasies}개로 시험했어요(쓰지 않은 문제 {rejected}개). \
+                            {attempts}번 중 {passed}번 제대로 끝났어요."
+            )
+        },
+        fantasies_of: |spent, most| {
+            format!("연습 문제에는 한도 {most}토큰 중 {spent}토큰을 썼어요.")
+        },
+        fantasies: |spent| format!("연습 문제에는 {spent}토큰을 썼고, 정해 둔 한도는 없어요."),
+        known: |n| format!("후보 {n}개는 이미 쓰고 있거나 전에 제안한 것이에요."),
+        discarded: |n| format!("갑자기 멈춰서 끝내지 못한 연습 {n}번은 버렸어요."),
+        no_motive: |source| format!("{source}: 근거가 되는 작업 기록이 없어요"),
+        proposed_nothing: "이번에는 새로 제안할 것이 없었어요.",
+        proposed: |id, title, what, motives, practice, gates, next| {
+            format!(
+                "{id} “{title}” 변경을 제안했어요({what}). 근거는 {motives}이고, \
+                           {practice}. {gates}{next}"
+            )
+        },
+        rigging: |plank| format!("rigging, {plank}"),
+        patch: |layer| format!("{layer}, 패치"),
+        not_rehearsed: "연습해 볼 거리가 없어서 연습은 하지 않았어요",
+        rehearsed_it: |n, passed| format!("{n}번 연습해서 {passed}번 제대로 끝났어요"),
+        gates_ran: "관문은 전에 거쳤어요",
+        gates_wait: |why| format!("관문은 아직 거치지 못했어요: {why}"),
+        gates_passed: |exam, baseline| format!("관문을 통과했어요(시험 {exam}, 기준 {baseline})"),
+        quarantined: "시험 문제의 표식이 들어 있어서 격리했어요",
+        gates_broke: |why| format!("관문을 거치게 하지 못했어요: {why}"),
+        gates_failed: |gates, exam, baseline| {
+            format!("관문을 통과하지 못했어요({gates}, 시험 {exam}, 기준 {baseline})")
+        },
+        then_approval: ". 승인하시면 적용할게요.",
+        then_applied: ". 곧 알아서 적용할게요.",
+        no_auditor: "검토를 맡을 역할이 없어요",
+        no_other_model: |role, author| {
+            format!("{role} 역할에 {author} 말고 다른 제공자의 모델이 없어요")
+        },
+        no_reviewer: "검토할 모델이 없어요",
+        no_budget_to_review: "남은 한도로는 검토할 수 없었어요",
+        review_failed: |why| format!("검토하지 못했어요: {why}"),
+        review_stopped: "검토하는 중에 돌아오셨어요",
+        bad_review: |answer| {
+            format!(
+                "검토한 모델이 APPROVE나 REJECT 대신 {answer}{}고 답했어요",
+                josa::ira(answer)
+            )
+        },
+        no_writer: "고칠 방법을 써 줄 모델이 없어요",
+        no_budget_to_write: "남은 한도로는 고칠 방법을 쓸 수 없었어요",
+        no_change: |why| format!("모델의 답이 변경의 형식에 맞지 않아요: {why}"),
+        no_author: |why| format!("서명할 작성자를 알 수 없어요: {why}"),
+        kept: |id, post, baseline| {
+            format!(
+                "{id} 변경을 그대로 두었어요. 실제 작업의 성공률은 {post}, 그전에는 \
+                       {baseline}였어요."
+            )
+        },
+        regressed: |id, post, baseline| {
+            format!(
+                "{id} 변경을 되돌렸어요. 실제 작업의 성공률은 {post}, 그전에는 \
+                            {baseline}였어요."
+            )
+        },
+        regressed_to: |id, post, baseline, plank| {
+            format!(
+                "{id} 변경을 되돌렸어요. 실제 작업의 성공률은 {post}, 그전에는 \
+                               {baseline}였어요. {plank}에서 예전 내용을 되살렸어요."
+            )
+        },
+        asks_rollback: |id, post, baseline, petition| {
+            format!(
+                "{id} 변경 뒤로 결과가 나빠졌어요({baseline}에서 {post}). \
+                                되돌려도 될지 {petition}에서 여쭤봤어요."
+            )
+        },
+        not_watched: |id, why| format!("{id} 변경의 결과를 지켜보지 못했어요: {why}."),
+        applied: |what, plank| {
+            format!(
+                "{what} 변경을 {plank}{} 적용했어요. 실제 작업의 결과를 지켜볼게요.",
+                josa::euro(plank)
+            )
+        },
+        asks_approval: |what, petition| {
+            format!("{what} 변경은 승인이 필요해서 {petition}에서 여쭤봤어요.")
+        },
+        rejected: |what, why| format!("{what} 변경은 적용하지 않기로 했어요: {why}."),
+        rolled_back: |what| format!("{what} 변경을 되돌렸어요."),
+        rolled_back_to: |what, plank| {
+            format!("{what} 변경을 {plank}{} 되돌렸어요.", josa::euro(plank))
+        },
+        not_advanced: |what, why| format!("{what} 변경을 진행하지 못했어요: {why}."),
+        gate_failed: "관문을 통과하지 못했어요",
+        in_quarantine: "시험 문제의 표식이 들어 있어요",
+        declined: |petition| format!("{petition}에서 거절하셨어요"),
+        the_habit: |name| format!("{name} 습관"),
+        what_was_seen: |title| format!("돌아보며 찾은 “{title}”"),
+    },
 };

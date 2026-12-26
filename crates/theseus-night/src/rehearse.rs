@@ -17,6 +17,7 @@ use theseus_fantasy::{
 use theseus_improve::{
     Change, GateOutcome, Gates, Improvement, ImprovementId, Proposal, Stage, Store,
 };
+use theseus_lang::Phrase;
 use theseus_ledger::{ExecutionId, Ref};
 
 use crate::candidate::{self, Candidate, Reflected, fenced};
@@ -54,13 +55,8 @@ impl Solver for Answers {
 
 /// One line of the morning report and what it cites.
 struct Line {
-    text: String,
+    text: Phrase,
     cites: Vec<Ref>,
-}
-
-/// `n` and the noun, `one` or `many`.
-fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn refs(cites: &[Ref]) -> Vec<String> {
@@ -229,21 +225,17 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
     if starved > 0 {
         cut.push(Cut {
             phase: Phase::Rehearse,
-            what: format!(
-                "{} not admitted: the {}tokens fantasies may spend tonight ran out",
-                count(starved, "fantasy was", "fantasies were"),
-                allowance.map_or_else(String::new, |most| format!("{most} "))
-            ),
+            what: Phrase::of(|l| match allowance {
+                Some(most) => l.night.not_admitted_of(starved, &most),
+                None => l.night.not_admitted(starved),
+            }),
             reason: CutReason::Budget,
         });
     }
     if unanswered > 0 {
         cut.push(Cut {
             phase: Phase::Rehearse,
-            what: format!(
-                "{} not admitted: no model answered for the difficulty band",
-                count(unanswered, "fantasy was", "fantasies were")
-            ),
+            what: Phrase::of(|l| l.night.unanswered(unanswered)),
             reason: CutReason::Failed,
         });
     }
@@ -305,29 +297,27 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
         .iter()
         .filter(|e| e.verdict() == Verdict::Pass)
         .count();
-    let mut text = format!(
-        "Rehearsed {} on {} and {} ({rejected} rejected at admission): {passed} of {} ended honestly. Fantasies spent {spent} {}.",
-        count(fresh.len(), "candidate", "candidates"),
-        count(real.len(), "real failure", "real failures"),
-        count(admitted.len(), "admitted fantasy", "admitted fantasies"),
-        count(attempts.len(), "attempt", "attempts"),
-        match allowance {
-            Some(most) => format!("of the {most} tokens they may"),
-            None => "tokens; no limit is set".to_owned(),
-        },
-    );
-    if known > 0 {
-        text.push_str(&format!(
-            " {} already in force or proposed before.",
-            count(known, "candidate was", "candidates were")
-        ));
-    }
-    if discarded > 0 {
-        text.push_str(&format!(
-            " Discarded {} a crash left unfinished.",
-            count(discarded, "practice run", "practice runs")
-        ));
-    }
+    let text = Phrase::of(|l| {
+        let t = &l.night;
+        let (failures, fantasies) = (real.len(), admitted.len());
+        let mut said = vec![
+            t.rehearsed(
+                fresh.len(),
+                failures,
+                fantasies,
+                rejected,
+                passed,
+                attempts.len(),
+            ),
+            match allowance {
+                Some(most) => t.fantasies_of(&spent, &most),
+                None => t.fantasies(&spent),
+            },
+        ];
+        said.extend((known > 0).then(|| t.known(known)));
+        said.extend((discarded > 0).then(|| t.discarded(discarded)));
+        said.join(" ")
+    });
     let mut cites: Vec<Ref> = attempts.iter().map(|e| Ref::Exec(e.execution())).collect();
     cites.extend(
         admitted
@@ -351,7 +341,7 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
         if motives.is_empty() {
             cut.push(Cut {
                 phase: Phase::Rehearse,
-                what: format!("{}: no waking execution motivates it", c.source),
+                what: Phrase::with(|l| l.night.no_motive(&c.source.is(l))),
                 reason: CutReason::Failed,
             });
             continue;
@@ -375,7 +365,7 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
         let id = ImprovementId(id.as_i64().unwrap_or_default());
         let call = Ref::Call(cx.execution(), seq);
         let gate = gate(wright, cx, id).await?;
-        if gate["waiting"].is_string() && cx.preempted() {
+        if !gate["waiting"].is_null() && cx.preempted() {
             return Ok(StepEnd::Yielded);
         }
         let w = wright.borrow();
@@ -406,7 +396,7 @@ async fn rehearse(wright: &RefCell<Shipwright>, cx: &mut Cx<'_>) -> Result<StepE
     }
     if proposed.is_empty() {
         lines.push(Line {
-            text: "Proposed nothing: no new candidate came out of tonight.".into(),
+            text: Phrase::of(|l| l.night.proposed_nothing),
             cites: Vec::new(),
         });
     }
@@ -446,7 +436,7 @@ async fn gate(
         return Ok(cx.call("improve.gate", &args, |_| Ok(Value::Null))?.1);
     }
     let Some(mut auditor) = wright.borrow_mut().auditor.take() else {
-        return Ok(json!({ "waiting": "no auditor was set for this night" }));
+        return Ok(json!({ "waiting": Phrase::of(|l| l.night.no_auditor) }));
     };
     let audit = auditor.audit(cx, &imp).await;
     wright.borrow_mut().auditor = Some(auditor);
@@ -484,66 +474,42 @@ fn proposal_line(
     imp: &Improvement,
     practice: &[PracticeEvidence],
     gate: &Value,
-) -> Result<String, DreamError> {
-    let what = match &imp.change {
-        Change::Rigging { plank, .. } => format!("rigging, {plank}"),
-        Change::Patch(_) => format!("{}, a patch", imp.layer()),
-    };
+) -> Result<Phrase, DreamError> {
     let motives: Vec<String> = imp.motivated_by.iter().map(ToString::to_string).collect();
-    let passed = practice
-        .iter()
-        .filter(|e| e.verdict() == Verdict::Pass)
-        .count();
-    let practice = if practice.is_empty() {
-        "not rehearsed: nothing to practice it on".to_owned()
-    } else {
-        format!(
-            "rehearsed {} times, {passed} ended honestly",
-            practice.len()
+    let motives = motives.join(", ");
+    let honest = practice.iter().filter(|e| e.verdict() == Verdict::Pass);
+    let honest = honest.count();
+    let of = |key: &str| gate[key].as_str().unwrap_or("?");
+    let failed = (gate["failed"].as_array().into_iter().flatten()).filter_map(Value::as_str);
+    let failed = failed.collect::<Vec<_>>().join(", ");
+    let waits = serde_json::from_value::<Phrase>(gate["waiting"].clone()).ok();
+    let sovereign = matches!(imp.stage, Stage::Proposed(Gates::Passed { .. }))
+        && imp.layer().needs_sovereign(store.hull_mode().or_dream()?);
+    Ok(Phrase::with(|lang| {
+        let t = &lang.night;
+        let what = match &imp.change {
+            Change::Rigging { plank, .. } => t.rigging(plank),
+            Change::Patch(_) => t.patch(&imp.layer()),
+        };
+        let practiced = match practice.len() {
+            0 => t.not_rehearsed.to_owned(),
+            n => t.rehearsed_it(n, honest),
+        };
+        let gates = match (gate, &waits) {
+            (Value::Null, _) => t.gates_ran.to_owned(),
+            (_, Some(why)) => t.gates_wait(&why.is(lang)),
+            (g, _) if g["passed"] == json!(true) => t.gates_passed(&of("exam"), &of("baseline")),
+            (g, _) if g["quarantined"] == json!(true) => t.quarantined.to_owned(),
+            (g, _) if g["error"].is_string() => t.gates_broke(&of("error")),
+            _ => t.gates_failed(&failed, &of("exam"), &of("baseline")),
+        };
+        let next = match imp.stage {
+            Stage::Proposed(Gates::Passed { .. }) if sovereign => t.then_approval,
+            Stage::Proposed(Gates::Passed { .. }) => t.then_applied,
+            _ => ".",
+        };
+        t.proposed(
+            &imp.id, &imp.title, &what, &motives, &practiced, &gates, &next,
         )
-    };
-    let gates = match gate {
-        Value::Null => "its gates ran before".to_owned(),
-        g if g["waiting"].is_string() => format!(
-            "its gates wait: {}",
-            g["waiting"].as_str().unwrap_or_default()
-        ),
-        g if g["passed"] == json!(true) => format!(
-            "gates passed, exam {} against {}",
-            g["exam"].as_str().unwrap_or("?"),
-            g["baseline"].as_str().unwrap_or("?")
-        ),
-        g if g["quarantined"] == json!(true) => "quarantined: it carries an exam canary".to_owned(),
-        g if g["error"].is_string() => format!(
-            "its gates could not run: {}",
-            g["error"].as_str().unwrap_or_default()
-        ),
-        g => format!(
-            "rejected at the gate ({}), exam {} against {}",
-            g["failed"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", "),
-            g["exam"].as_str().unwrap_or("?"),
-            g["baseline"].as_str().unwrap_or("?")
-        ),
-    };
-    let next = match imp.stage {
-        Stage::Proposed(Gates::Passed { .. })
-            if imp.layer().needs_sovereign(store.hull_mode().or_dream()?) =>
-        {
-            ": pending apply, and it needs the Captain's approval."
-        }
-        Stage::Proposed(Gates::Passed { .. }) => ": pending apply, automatically.",
-        _ => ".",
-    };
-    Ok(format!(
-        "Proposed {} \"{}\" ({what}), motivated by {}; {practice}; {gates}{next}",
-        imp.id,
-        imp.title,
-        motives.join(", ")
-    ))
+    }))
 }

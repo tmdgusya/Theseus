@@ -7,6 +7,7 @@
 
 use serde_json::{Value, json};
 use theseus_host::thread_path;
+use theseus_lang::Phrase;
 use theseus_ledger::{TaskId, TaskStatus};
 
 use crate::DreamError;
@@ -29,7 +30,7 @@ impl Step for NoRehearsal {
         Box::pin(async {
             Ok(StepEnd::Done(Done {
                 summary: json!({
-                    "line": "Rehearse: no rehearser is installed, so nothing was rehearsed.",
+                    "line": Phrase::of(|l| l.night.no_rehearser),
                     "rehearsed": 0,
                 }),
                 cut: Vec::new(),
@@ -130,14 +131,11 @@ fn anticipate(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
         briefed.push(id);
     }
     let ids: Vec<String> = briefed.iter().map(ToString::to_string).collect();
-    let line = match ids.len() {
-        0 => "Anticipated: no Task is ready to sail next.".to_owned(),
-        1 => format!("Anticipated: a briefing is ready for {}.", ids[0]),
-        n => format!(
-            "Anticipated: briefings are ready for {n} Tasks ({}).",
-            ids.join(", ")
-        ),
-    };
+    let line = Phrase::of(|l| match ids.as_slice() {
+        [] => l.night.nothing_next.to_owned(),
+        [one] => l.night.briefed_one(one),
+        _ => l.night.briefed(ids.len(), &ids.join(", ")),
+    });
     Ok(StepEnd::Done(Done {
         summary: json!({ "line": line, "briefed": ids }),
         cut: Vec::new(),

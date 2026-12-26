@@ -13,7 +13,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use theseus_lang::Phrase;
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{ExecutionId, RunId, TaskId};
 
 use crate::DreamError;
@@ -121,11 +121,22 @@ pub enum CutReason {
     Failed,
 }
 
+impl CutReason {
+    pub fn said(self, lang: Lang) -> &'static str {
+        match self {
+            CutReason::Budget => lang.night.cut_budget,
+            CutReason::Off => lang.night.cut_off_by,
+            CutReason::Refused => lang.night.cut_refused,
+            CutReason::Failed => lang.night.cut_failed,
+        }
+    }
+}
+
 /// Something a dream did not do. Deferred work is digested by a later sleep.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cut {
     pub phase: Phase,
-    pub what: String,
+    pub what: Phrase,
     pub reason: CutReason,
 }
 

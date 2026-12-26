@@ -13,6 +13,7 @@ use oxc::ast_visit::Visit;
 use oxc::parser::{ParseOptions, Parser};
 use oxc::span::{GetSpan, SourceType};
 use serde_json::json;
+use theseus_lang::Phrase;
 use theseus_ledger::{Ref, content_hash};
 
 use crate::DreamError;
@@ -387,19 +388,10 @@ fn abstract_habits(cx: &mut Cx<'_>) -> Result<StepEnd, DreamError> {
         .iter()
         .filter_map(|c| c["name"].as_str())
         .collect();
-    let line = match staged.len() {
-        0 => format!(
-            "Habits: no script shape repeated {} times among {} successful waking scripts.",
-            cx.config.repeats,
-            shaped.len()
-        ),
-        n => format!(
-            "Habits: {n} procedure candidate{} staged ({}), from {} successful waking scripts.",
-            if n == 1 { "" } else { "s" },
-            staged.join(", "),
-            shaped.len()
-        ),
-    };
+    let line = Phrase::of(|l| match staged.len() {
+        0 => l.night.no_habit(cx.config.repeats, shaped.len()),
+        n => l.night.habits(n, &staged.join(", "), shaped.len()),
+    });
     Ok(StepEnd::Done(Done {
         summary: json!({ "line": line, "cites": cites, "scripts": shaped.len(), "candidates": candidates }),
         cut: Vec::new(),

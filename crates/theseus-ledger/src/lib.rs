@@ -663,9 +663,9 @@ impl Ledger {
     pub fn append_log(&self, e: &NewLogEntry) -> Result<EntryId> {
         let cites = serde_json::to_string(&e.cites)?;
         self.conn.execute(
-            "INSERT OR IGNORE INTO logbook (watch, kind, text, template, cites, signer, dream, corrects, execution_id, seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![e.watch, e.kind, e.text, e.template, cites, e.signer, e.dream, e.corrects.map(|c| c.0), e.execution.0, e.seq],
+            "INSERT OR IGNORE INTO logbook (watch, kind, text, template, cites, signer, dream, corrects, execution_id, seq, words)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![e.watch, e.kind, e.text.en(), e.template, cites, e.signer, e.dream, e.corrects.map(|c| c.0), e.execution.0, e.seq, e.text.record()],
         )?;
         let id = self.conn.query_row(
             "SELECT id FROM logbook WHERE execution_id = ?1 AND seq = ?2",

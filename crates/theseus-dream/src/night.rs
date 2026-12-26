@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use theseus_ai::{CancellationToken, Message, ToolCallId};
 use theseus_canon::Canon;
 use theseus_host::{Completion, RunOutcome};
+use theseus_lang::{Lang, Phrase};
 use theseus_ledger::{
     EntryKind, Execution, ExecutionId, Ledger, NewExecution, NewRun, NewTask, Origin, PlankSet,
     Ref, RunId, RunStatus, Status, TEND, TaskId, TaskStatus,
@@ -21,7 +22,9 @@ use crate::config::DreamConfig;
 use crate::keeper::Applier;
 use crate::spec::Phase;
 use crate::step::{Cx, Done, DreamInfo, Mind, Step, StepEnd};
-use crate::store::{Current, Cut, CutReason, DreamRecord, Outcome, PhaseRecord, Store, stamp};
+use crate::store::{
+    Current, Cut, CutReason, DreamRecord, Outcome, PhaseRecord, Sailor, Store, stamp,
+};
 use crate::view::LedgerView;
 
 /// The role a dream's run sails under; each phase's execution has its own crew role.
@@ -84,15 +87,16 @@ fn log_summary(
     execution: ExecutionId,
     summary: &Value,
 ) -> Result<(), DreamError> {
-    let lines: Vec<(String, &Value)> = match summary["lines"].as_array() {
+    let said = |text: &Value| serde_json::from_value::<Phrase>(text.clone()).ok();
+    let lines: Vec<(Phrase, &Value)> = match summary["lines"].as_array() {
         Some(lines) => lines
             .iter()
-            .filter_map(|l| Some((l["text"].as_str()?.to_owned(), l)))
+            .filter_map(|l| Some((said(&l["text"])?, l)))
             .collect(),
-        None => match summary["line"].as_str() {
-            Some(line) => vec![(line.to_owned(), summary)],
-            None => Vec::new(),
-        },
+        None => said(&summary["line"])
+            .map(|line| (line, summary))
+            .into_iter()
+            .collect(),
     };
     let many = lines.len() > 1;
     for (i, (text, with)) in lines.into_iter().enumerate() {
@@ -284,7 +288,7 @@ impl Night {
             cx.log(
                 "asleep",
                 "event",
-                &format!("Fell asleep. {waiting} waking executions to digest."),
+                &Phrase::of(|l| l.night.asleep(waiting)),
                 &[Ref::Exec(execution.id)],
             )?;
         }
@@ -293,8 +297,10 @@ impl Night {
         }
         // A step that fails, or gives way with nobody aboard, costs the night that phase and
         // nothing more: the dream moves on toward its report with the failure on record.
-        let failed = |what: String| Done {
-            summary: json!({ "line": format!("{phase}: {what}; nothing from it was kept.") }),
+        let failed = |what: Phrase| Done {
+            summary: json!({
+                "line": Phrase::with(|l| l.night.nothing_kept(&phase.said(l), &what.is(l))),
+            }),
             cut: vec![Cut {
                 phase,
                 what,
@@ -303,9 +309,11 @@ impl Night {
         };
         let done = match step.run(&mut cx).await {
             Ok(StepEnd::Yielded) if cx.preempted() => return Ok(PhaseEnd::Yielded),
-            Ok(StepEnd::Yielded) => failed(format!("{phase} gave way with nobody aboard")),
+            Ok(StepEnd::Yielded) => {
+                failed(Phrase::with(|l| l.night.gave_way_alone(&phase.said(l))))
+            }
             Ok(StepEnd::Done(done)) => done,
-            Err(e) => failed(format!("{phase} failed: {e}")),
+            Err(e) => failed(Phrase::with(|l| l.night.phase_failed(&phase.said(l), &e))),
         };
         // Every phase costs at least one unit, so a dream always moves toward its report.
         let cost = cx.used().max(1);
@@ -428,72 +436,60 @@ impl Night {
         let me = Ref::Exec(execution.id);
         let mut all = vec![me];
         all.extend(record.phases.iter().map(|p| Ref::Exec(p.execution)));
-        let spent = match record.cap {
+        let spent = |l: Lang| match record.cap {
             Some(cap) => {
                 let percent = record.spent as f64 * 100.0 / cap.max(1) as f64;
-                let spent = record.spent;
-                format!("spent {spent} of {cap} tokens ({percent:.1}% of the sleep's budget)")
+                l.night.spent_of(&record.spent, &cap, percent)
             }
-            None => format!("spent {} tokens; no limit is set", record.spent),
+            None => l.night.spent(&record.spent),
         };
         cx.log(
             "summary",
             "event",
-            &format!(
-                "Last night's dream ({}–{} UTC): {spent}.",
-                hhmm(&record.fell_asleep_at),
-                hhmm(&record.woke_at),
-            ),
+            &Phrase::with(|l| {
+                let (from, to) = (hhmm(&record.fell_asleep_at), hhmm(&record.woke_at));
+                l.night.last_night(&from, &to, &spent(l))
+            }),
             &all,
         )?;
         for p in &record.phases {
             log_summary(&mut cx, p.phase.as_str(), p.execution, &p.summary)?;
         }
         if !record.yields.is_empty() {
-            let gave: Vec<String> = record
-                .yields
-                .iter()
-                .map(|y| {
-                    let who = match y.to {
-                        crate::store::Sailor::User => "the captain",
-                        crate::store::Sailor::Crew => "a Crew",
-                    };
-                    format!("to {who} during {} at {}", y.phase, hhmm(&y.at))
-                })
-                .collect();
+            let gave = |l: Lang| {
+                let to = record.yields.iter().map(|y| {
+                    let (phase, at) = (y.phase.said(l), hhmm(&y.at));
+                    match y.to {
+                        Sailor::User => l.night.to_captain(&phase, &at),
+                        Sailor::Crew => l.night.to_crew(&phase, &at),
+                    }
+                });
+                to.collect::<Vec<_>>().join(", ")
+            };
             cx.log(
                 "yields",
                 "note",
-                &format!("Gave way {}; resumed where it stopped.", gave.join(", ")),
+                &Phrase::with(|l| l.night.gave_way(&gave(l))),
                 &[me],
             )?;
         }
         if !record.cut.is_empty() {
-            let items: Vec<String> = record
-                .cut
-                .iter()
-                .map(|c| {
-                    let why = serde_json::to_value(c.reason)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .unwrap_or_default();
-                    format!("{} ({why})", c.what)
-                })
-                .collect();
+            let items = |l: Lang| {
+                let all =
+                    (record.cut.iter()).map(|c| format!("{} ({})", c.what.is(l), c.reason.said(l)));
+                all.collect::<Vec<_>>().join("; ")
+            };
             cx.log(
                 "cut",
                 "note",
-                &format!("Cut off: {}.", items.join("; ")),
+                &Phrase::with(|l| l.night.cut_off(&items(l))),
                 &[me],
             )?;
         }
         cx.log(
             "woke",
             "event",
-            &format!(
-                "Woke at {} UTC. What the dream prepared is applied once nobody is sailing.",
-                hhmm(&record.woke_at)
-            ),
+            &Phrase::of(|l| l.night.woke(&hhmm(&record.woke_at))),
             &[me],
         )?;
 

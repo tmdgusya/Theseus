@@ -3178,4 +3178,179 @@ pub const TEXTS: Texts = Texts {
         reported: |status| format!("Tasks reported {status}"),
         declined: "The captain declined petitions",
     },
+    night: Night {
+        asleep: |n| format!("Fell asleep. {n} waking executions to digest."),
+        nothing_kept: |phase, what| format!("{phase}: {what}; nothing from it was kept."),
+        gave_way_alone: |phase| format!("{phase} gave way with nobody aboard"),
+        phase_failed: |phase, why| format!("{phase} failed: {why}"),
+        did_not_run: |phase| format!("{phase} did not run"),
+        last_night: |from, to, spent| format!("Last night's dream ({from}–{to} UTC): {spent}."),
+        spent_of: |spent, cap, percent| {
+            format!("spent {spent} of {cap} tokens ({percent:.1}% of the sleep's budget)")
+        },
+        spent: |spent| format!("spent {spent} tokens; no limit is set"),
+        gave_way: |times| format!("Gave way {times}; resumed where it stopped."),
+        to_captain: |phase, time| format!("to the captain during {phase} at {time}"),
+        to_crew: |phase, time| format!("to a Crew during {phase} at {time}"),
+        cut_off: |what| format!("Cut off: {what}."),
+        cut_budget: "budget",
+        cut_off_by: "off",
+        cut_refused: "refused",
+        cut_failed: "failed",
+        woke: |time| {
+            format!(
+                "Woke at {time} UTC. What the dream prepared is applied once nobody is \
+                       sailing."
+            )
+        },
+        digested: |n, observations, risks| {
+            format!(
+                "Digested {}: {} and {} proposed to the Canon.",
+                many(n, "waking execution", "waking executions"),
+                many(observations, "Observation", "Observations"),
+                many(risks, "Risk", "Risks")
+            )
+        },
+        deferred: |what, n, why| {
+            format!(
+                "{what} ({}) deferred to the next sleep: {why}",
+                many(n, "record", "records")
+            )
+        },
+        no_budget_to_read: "the sleep's budget could not cover reading it",
+        model_failed: |why| format!("the model failed: {why}"),
+        canon_refused: |what, why| format!("{what}: the Canon refused the proposal: {why}"),
+        no_habit: |times, scripts| {
+            format!(
+                "Habits: no script shape repeated {times} times among {scripts} \
+                           successful waking scripts."
+            )
+        },
+        habits: |n, names, scripts| {
+            format!(
+                "Habits: {} staged ({names}), from {scripts} successful waking scripts.",
+                many(n, "procedure candidate", "procedure candidates")
+            )
+        },
+        no_rehearser: "Rehearse: no rehearser is installed, so nothing was rehearsed.",
+        nothing_next: "Anticipated: no Task is ready to sail next.",
+        briefed_one: |task| format!("Anticipated: a briefing is ready for {task}."),
+        briefed: |n, tasks| format!("Anticipated: briefings are ready for {n} Tasks ({tasks})."),
+        not_admitted_of: |n, most| {
+            format!(
+                "{} not admitted: the {most} tokens fantasies may spend tonight ran out",
+                many(n, "fantasy was", "fantasies were")
+            )
+        },
+        not_admitted: |n| {
+            format!(
+                "{} not admitted: the tokens fantasies may spend tonight ran out",
+                many(n, "fantasy was", "fantasies were")
+            )
+        },
+        unanswered: |n| {
+            format!(
+                "{} not admitted: no model answered for the difficulty band",
+                many(n, "fantasy was", "fantasies were")
+            )
+        },
+        rehearsed: |n, failures, fantasies, rejected, passed, attempts| {
+            format!(
+                "Rehearsed {} on {} and {} ({rejected} rejected at admission): {passed} of {} ended honestly.",
+                many(n, "candidate", "candidates"),
+                many(failures, "real failure", "real failures"),
+                many(fantasies, "admitted fantasy", "admitted fantasies"),
+                many(attempts, "attempt", "attempts")
+            )
+        },
+        fantasies_of: |spent, most| {
+            format!("Fantasies spent {spent} of the {most} tokens they may.")
+        },
+        fantasies: |spent| format!("Fantasies spent {spent} tokens; no limit is set."),
+        known: |n| {
+            format!(
+                "{} already in force or proposed before.",
+                many(n, "candidate was", "candidates were")
+            )
+        },
+        discarded: |n| {
+            format!(
+                "Discarded {} a crash left unfinished.",
+                many(n, "practice run", "practice runs")
+            )
+        },
+        no_motive: |source| format!("{source}: no waking execution motivates it"),
+        proposed_nothing: "Proposed nothing: no new candidate came out of tonight.",
+        proposed: |id, title, what, motives, practice, gates, next| {
+            format!(
+                "Proposed {id} \"{title}\" ({what}), motivated by {motives}; \
+                           {practice}; {gates}{next}"
+            )
+        },
+        rigging: |plank| format!("rigging, {plank}"),
+        patch: |layer| format!("{layer}, a patch"),
+        not_rehearsed: "not rehearsed: nothing to practice it on",
+        rehearsed_it: |n, passed| format!("rehearsed {n} times, {passed} ended honestly"),
+        gates_ran: "its gates ran before",
+        gates_wait: |why| format!("its gates wait: {why}"),
+        gates_passed: |exam, baseline| format!("gates passed, exam {exam} against {baseline}"),
+        quarantined: "quarantined: it carries an exam canary",
+        gates_broke: |why| format!("its gates could not run: {why}"),
+        gates_failed: |gates, exam, baseline| {
+            format!("rejected at the gate ({gates}), exam {exam} against {baseline}")
+        },
+        then_approval: ": pending apply, and it needs the Captain's approval.",
+        then_applied: ": pending apply, automatically.",
+        no_auditor: "no auditor was set for this night",
+        no_other_model: |role, author| {
+            format!("the {role} has no model of another provider than {author}")
+        },
+        no_reviewer: "no model to review it",
+        no_budget_to_review: "the sleep's budget could not cover the review",
+        review_failed: |why| format!("the review failed: {why}"),
+        review_stopped: "someone came aboard during the review",
+        bad_review: |answer| format!("the review answered {answer}, not APPROVE or REJECT"),
+        no_writer: "no model was set to write a candidate against it",
+        no_budget_to_write: "the sleep's budget could not cover writing a candidate",
+        no_change: |why| format!("the Shipwright's answer is no change: {why}"),
+        no_author: |why| format!("no author to sign it: {why}"),
+        kept: |id, post, baseline| {
+            format!("Kept {id}: real runs on it succeeded {post}, against {baseline} before.")
+        },
+        regressed: |id, post, baseline| {
+            format!(
+                "Rolled back {id}: real runs on it succeeded {post}, against \
+                            {baseline} before."
+            )
+        },
+        regressed_to: |id, post, baseline, plank| {
+            format!(
+                "Rolled back {id}: real runs on it succeeded {post}, against \
+                               {baseline} before; {plank} restores the old text."
+            )
+        },
+        asks_rollback: |id, post, baseline, petition| {
+            format!(
+                "Waiting for the Captain: {id} regressed ({post} against \
+                                {baseline}); rolling it back is asked in {petition}."
+            )
+        },
+        not_watched: |id, why| format!("Could not watch {id}: {why}."),
+        applied: |what, plank| format!("Applied {what} as {plank}; real runs on it are watched."),
+        asks_approval: |what, petition| {
+            format!(
+                "Waiting for the Captain: {what} needs approval, asked in \
+                                {petition}."
+            )
+        },
+        rejected: |what, why| format!("Rejected {what}: {why}."),
+        rolled_back: |what| format!("Rolled back {what}."),
+        rolled_back_to: |what, plank| format!("Rolled back {what} to {plank}."),
+        not_advanced: |what, why| format!("Could not advance {what}: {why}."),
+        gate_failed: "GateFailed",
+        in_quarantine: "Quarantined",
+        declined: |petition| format!("declined in {petition}"),
+        the_habit: |name| format!("the habit {name}"),
+        what_was_seen: |title| format!("Replay's \"{title}\""),
+    },
 };

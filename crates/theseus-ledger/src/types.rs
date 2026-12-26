@@ -347,7 +347,7 @@ pub struct NewLogEntry {
     pub seq: Seq,
     pub watch: String,
     pub kind: String,
-    pub text: String,
+    pub text: Phrase,
     /// The text as the script wrote it, when the engine filled `{ref.field}` placeholders.
     pub template: Option<String>,
     pub cites: Vec<Ref>,

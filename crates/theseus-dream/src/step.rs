@@ -19,6 +19,7 @@ use theseus_ai::{
 use theseus_canon::{Canon, Change};
 use theseus_host::script::ScriptError;
 use theseus_host::{CallResult, Completion, RunOutcome};
+use theseus_lang::Phrase;
 use theseus_ledger::{
     CallKey, EntryId, Execution, ExecutionId, Grade, JournalState, Ledger, NewExecution,
     NewLogEntry, NewProposal, NewSpend, Origin, PlankSet, ProposalAuthor, Ref, RunId, Seq, Spender,
@@ -526,11 +527,11 @@ impl<'c> Cx<'c> {
         &mut self,
         label: &str,
         kind: &str,
-        text: &str,
+        text: &Phrase,
         cites: &[Ref],
     ) -> Result<EntryId, DreamError> {
         if cites.is_empty() {
-            return Err(DreamError::Uncited(text.to_owned()));
+            return Err(DreamError::Uncited(text.en().to_owned()));
         }
         let mut dream = false;
         for r in cites {
