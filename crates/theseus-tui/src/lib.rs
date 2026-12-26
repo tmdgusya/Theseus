@@ -493,11 +493,10 @@ fn bridge(tui: &mut Tui) -> io::Result<()> {
     let _keys = Listener::new(Keys::after(&typed), told.clone())?;
     let _signals = Heeds::new(told.clone())?;
     tui.go_aside(told)?;
-    tui.stage = Some(Box::new(Stage::new(
-        terminal,
-        woke,
-        Pace::new(place, answered),
-    )));
+    let mut stage = Stage::new(terminal, woke, Pace::new(place, answered));
+    // nobody has heard until now whether the window changed under what stands there already
+    stage.whole()?;
+    tui.stage = Some(Box::new(stage));
     let result = turns(tui);
     // the terminal has the last frame before anything else is written to it
     tui.stage = None;
