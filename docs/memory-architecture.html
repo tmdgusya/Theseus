@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theseus 기억 구조 (설계안, 구현 전)</title>
+<meta name="description" content="지난 대화를 찾아 근거와 함께 답하는 Theseus 기억 구조의 설계안. 아직 구현하지 않았습니다.">
+<style>
+/* 색, 글꼴, 붉은 실은 docs/landing/tokens.css와 page.css를 따른다. */
+:root {
+  color-scheme: dark;
+  --bg: #05070c; --surface: #10141d; --raised: #262d3d;
+  --thread: #e8352f; --ink: #eef1f6; --dim: #8d94a2; --line: #6b7384;
+  --title: Georgia, 'Times New Roman', 'Noto Serif KR', 'Noto Serif CJK KR', 'Nanum Myeongjo', AppleMyungjo, Batang, serif;
+  --body: system-ui, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', sans-serif;
+  --terminal: ui-monospace, 'SFMono-Regular', Consolas, 'Noto Sans Mono CJK KR', 'Noto Sans CJK KR', monospace;
+  --gutter: clamp(1rem, 5vw, 5rem);
+  --gap: 1.75rem;
+  --strand: 2px solid var(--thread);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f4efe6; --surface: #e8e1d4; --raised: #cfc4b0;
+    --thread: #c8202f; --ink: #16140f; --dim: #625f58; --line: #857d6e;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 1rem/1.65 var(--body);
+  margin: auto; width: min(72rem, 100% - 2 * var(--gutter));
+  word-break: keep-all; overflow-wrap: anywhere;
+}
+p, ol, ul, dl, dd, figure { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+h1, h2, h3 { font-family: var(--title); font-weight: normal; letter-spacing: -.035em; line-height: 1.25; margin: 0; }
+h2 { font-size: clamp(2rem, 3.6vw, 3rem); }
+h3 { font-size: 1.5rem; }
+em { font-style: normal; text-decoration: underline var(--thread) 3px; text-underline-offset: .16em; }
+code { font-family: var(--terminal); }
+.label { font: .84rem/1.6 var(--terminal); letter-spacing: .03em; color: var(--dim); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+header, footer { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1.35rem 0; }
+header { border-bottom: 1px solid var(--raised); }
+.brand { display: flex; align-items: center; gap: .65rem; font: 2rem/1 var(--title); letter-spacing: -.045em; }
+.state { border: 1px solid var(--ink); border-radius: .5rem; padding: .3rem .8rem; font-weight: 600; white-space: nowrap; }
+
+/* 배에서 내려온 실이 네 번째 층(답변)에 닿고, 거기서 원본까지 이어진다. */
+.hero { position: relative; min-height: 25rem; padding: 4.25rem 0 3.5rem; }
+.intro { width: calc(75% - 11.5rem); }
+h1 { font-size: clamp(2.7rem, 4.9vw, 4.4rem); line-height: 1.16; letter-spacing: -.055em; margin: .3em 0 .42em; }
+.intro p { font-size: 1.12rem; max-width: 34em; }
+.ship { position: absolute; bottom: 0; width: 24rem; padding-bottom: 5rem; left: calc((100% - 3 * var(--gap)) * .75 + 3 * var(--gap) + 6px - 12rem); }
+.ship img { display: block; width: 100%; height: auto; }
+.ship::after { content: ''; position: absolute; left: calc(50% - 1px); bottom: 0; height: 9rem; border-left: var(--strand); }
+
+.flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: auto auto auto; column-gap: var(--gap); }
+.layer { position: relative; display: grid; grid-row: span 3; grid-template-rows: subgrid; min-width: 0; padding-top: 1.9rem; }
+.layer::before { content: ''; position: absolute; top: 0; left: 6px; width: calc(100% + var(--gap)); border-top: var(--strand); }
+.layer:last-child::before { display: none; }
+.layer::after, .steps > li::after { content: ''; position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--thread); }
+.layer::after { left: 0; top: -5px; }
+/* 자료가 흐르는 방향 */
+.arrow { position: absolute; top: -5px; right: .15rem; width: 11px; height: 11px; border: solid var(--thread); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.head h3 { margin: .1rem 0 1rem; }
+.box { background: var(--surface); border: 1px solid var(--raised); padding: 1.15rem; display: flex; flex-direction: column; gap: 1.1rem; }
+.box > p { margin-top: auto; font-size: .97rem; }
+.draw { min-height: 10.5rem; display: flex; flex-direction: column; justify-content: center; }
+
+.sheets li { border: 1px solid var(--line); background: var(--bg); padding: .32rem .75rem; margin-top: -1px; display: flex; align-items: center; gap: .8rem; }
+.sheets li::after, .bar { content: ''; flex: 1; height: 5px; background: var(--raised); }
+.copy { border-style: dashed; border-color: var(--line); }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; white-space: nowrap; }
+th { font-weight: normal; color: var(--dim); }
+th, td { text-align: left; padding: .38rem .3rem .38rem 0; border-bottom: 1px solid var(--raised); }
+.read { gap: .55rem; }
+.around { display: flex; align-items: center; gap: .6rem; color: var(--dim); font-size: .9rem; }
+.bar { display: block; }
+.hit { border-left: var(--strand); background: var(--bg); padding: .5rem .75rem; font-weight: 600; }
+.mix { gap: .35rem; }
+.mix li { border: 1px solid var(--line); background: var(--bg); padding: .25rem .75rem; }
+.mix ul { display: grid; gap: .35rem; }
+.down { width: 2px; height: 1.1rem; background: var(--line); margin-inline: auto; position: relative; }
+.down::after { content: ''; position: absolute; left: -3px; bottom: 1px; width: 8px; height: 8px; border: solid var(--line); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.solid { background: var(--ink); color: var(--bg); font-weight: 600; text-align: center; padding: .3rem .75rem; }
+
+.edge { position: relative; padding: 2.9rem 0 0 0; }
+.edge::before { content: ''; position: absolute; top: 0; left: 1.5rem; height: 2.4rem; border-left: 2px dashed var(--line); }
+.edge h4 { font: 600 1rem/1.5 var(--body); margin: 0 0 .3rem; }
+.edge p, .edge li { font-size: .97rem; }
+.out::after { content: '×'; position: absolute; left: calc(1.5rem - .55rem + 1px); top: .45rem; width: 1.1rem; text-align: center; background: var(--bg); font: 700 1.35rem/1.1rem var(--body); }
+.out li::before { content: '×'; color: var(--dim); margin-right: .5rem; }
+.note { color: var(--dim); margin-top: .45rem; }
+.gate { display: flex; align-items: center; gap: .5rem; margin: .55rem 0 .6rem; white-space: nowrap; font-size: .95rem; }
+.gate b { background: var(--ink); color: var(--bg); padding: .22rem .6rem; border-radius: .5rem; font-weight: 600; }
+.gate i { flex: 0 1 1.4rem; min-width: .7rem; height: 2px; background: var(--line); }
+
+.later { margin: 3.5rem 0 0; border: 1px dashed var(--line); padding: 1rem 1.4rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 2rem; }
+.later strong { margin-right: auto; }
+.later li { color: var(--dim); }
+.later ul { display: flex; flex-wrap: wrap; gap: .3rem 1.75rem; }
+
+section { border-top: 1px solid var(--raised); padding-block: clamp(3rem, 6vw, 5rem); }
+.flow-section { border: 0; padding-top: 0; }
+.title { display: flex; justify-content: space-between; align-items: end; gap: 1rem 3rem; flex-wrap: wrap; margin-bottom: 2.5rem; }
+.title p { max-width: 31rem; color: var(--dim); }
+.tag { display: inline-block; border: 1px solid var(--ink); border-radius: .5rem; padding: .1rem .65rem; color: var(--ink); font-size: .9rem; font-weight: 600; margin-bottom: .6rem; }
+
+.steps > li { position: relative; display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); gap: .75rem 2.5rem; padding: 0 0 2.75rem 2.25rem; }
+.steps > li::before { content: ''; position: absolute; left: 5px; top: .9rem; bottom: -.9rem; border-left: var(--strand); }
+.steps > li:last-child { padding-bottom: 0; }
+.steps > li:last-child::before { display: none; }
+.steps > li::after { left: 0; top: .62rem; }
+.steps h3 { margin-bottom: .3rem; }
+.steps .say { color: var(--dim); font-size: .97rem; }
+.prompt { background: var(--surface); border-left: var(--strand); padding: 1rem 1.2rem; font: 1.08rem/1.6 var(--terminal); }
+.prompt::before { content: '› '; font-weight: bold; }
+.finds { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.finds li { background: var(--surface); padding: .95rem 1.2rem 1.1rem; }
+.finds .label { display: block; margin-bottom: .35rem; }
+mark { background: none; color: inherit; font-weight: 700; text-decoration: underline var(--thread) 2px; text-underline-offset: .22em; }
+.trail { display: grid; grid-template-columns: repeat(4, 1fr); }
+.trail li { position: relative; padding: 1.5rem 1rem 0 0; }
+.trail li::before { content: ''; position: absolute; left: 5px; top: 6px; width: 100%; border-top: 2px solid var(--line); }
+.trail li:nth-child(3)::before { border-top-style: dashed; }
+.trail li:last-child::before { display: none; }
+.trail li::after { content: ''; position: absolute; left: 0; top: 1px; width: 12px; height: 12px; border-radius: 50%; background: var(--ink); }
+.trail li:last-child::after { background: var(--bg); border: 2px solid var(--ink); }
+.trail b { display: block; }
+.trail span { color: var(--dim); font-size: .94rem; }
+.answer { background: var(--surface); border: 1px solid var(--raised); padding: 1.4rem 1.5rem; }
+.status { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1.2rem; }
+.status div { border: 2px solid var(--ink); padding: .6rem 1rem; }
+.status .open { border-style: dashed; border-color: var(--line); }
+.status dt { color: var(--dim); font-size: .92rem; }
+.status dd { font: 1.4rem/1.35 var(--title); letter-spacing: -.03em; }
+.source { margin-top: 1.1rem; padding-top: .9rem; border-top: 1px solid var(--raised); display: grid; grid-template-columns: auto 1fr; gap: .15rem 1rem; font-size: .95rem; }
+.source dt { color: var(--dim); }
+
+.why { display: grid; grid-template-columns: 15.5rem minmax(0, 1fr); gap: 2rem 4.75rem; }
+.why dl > div { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: .2rem 2rem; padding: 1.05rem 0; border-top: 1px solid var(--raised); align-items: baseline; }
+.why dl > div:first-child { border-top: 0; padding-top: .3rem; }
+.why dt { font: 1.25rem/1.4 var(--title); letter-spacing: -.03em; }
+footer { border-top: 1px solid var(--raised); color: var(--dim); font-size: .95rem; }
+
+@media (max-width: 68rem) {
+  .hero { padding: 2.5rem 0 0; min-height: 0; }
+  .intro { width: auto; }
+  .ship { position: relative; left: auto; width: min(24rem, 100%); margin: 1rem auto 0; padding-bottom: 1.5rem; }
+  .ship::after { height: 5rem; }
+  .flow { display: block; position: relative; padding-top: 2rem; }
+  /* 실이 가운데에서 왼쪽으로 꺾여 층을 따라 내려간다. */
+  .flow::before { content: ''; position: absolute; top: 0; left: 5px; width: calc(50% - 4px); height: 3rem; border: var(--strand); border-width: 2px 0 0 2px; }
+  .layer { display: grid; grid-template: 'head box' auto 'edge box' 1fr / minmax(0, 1fr) minmax(0, 1.15fr); gap: 0 2rem; padding: 0 0 3rem 2.25rem; }
+  .head { grid-area: head; } .box { grid-area: box; } .edge { grid-area: edge; }
+  .layer::before { top: .7rem; bottom: -.7rem; left: 5px; width: 0; border-top: 0; border-left: var(--strand); }
+  .layer:last-child { padding-bottom: 0; }
+  .layer::after { top: .4rem; }
+  .arrow { top: auto; bottom: .5rem; left: .5px; right: auto; transform: rotate(135deg); }
+  .draw { min-height: 0; }
+  .edge { padding-top: 0; border-left: 2px dashed var(--line); padding-left: 1rem; align-self: start; }
+  .edge::before, .out::after { display: none; }
+  .later { margin-top: 3rem; }
+  .steps > li { grid-template-columns: minmax(0, 1fr); }
+  .why { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+}
+@media (max-width: 40rem) {
+  .brand { font-size: 1.7rem; gap: .5rem; }
+  .state { font-size: .92rem; padding: .25rem .6rem; }
+  h1 { font-size: clamp(2.2rem, 10.6vw, 3.6rem); }
+  .layer { display: block; padding-left: 1.9rem; }
+  .edge { margin-top: 1.1rem; }
+  .steps > li { padding-left: 1.9rem; }
+  .finds { grid-template-columns: minmax(0, 1fr); }
+  .trail { grid-template-columns: minmax(0, 1fr); }
+  .trail li { padding: 0 0 1rem 1.6rem; }
+  .trail li::before { left: 5px; top: .8rem; width: 0; height: 100%; border-top: 0; border-left: 2px solid var(--line); }
+  .trail li:nth-child(3)::before { border-left-style: dashed; }
+  .trail li:last-child { padding-bottom: 0; }
+  .trail li::after { top: .45rem; }
+  .answer { padding: 1.1rem; }
+  .status { gap: .6rem; }
+  .status div { padding: .5rem .75rem; }
+  .status dd { font-size: 1.2rem; }
+  .source { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .source dd + dt { margin-top: .5rem; }
+  .later { padding: 1rem 1.1rem; }
+  .why dl > div { grid-template-columns: minmax(0, 1fr); }
+  footer { flex-direction: column; align-items: start; gap: .2rem; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><svg aria-hidden="true" width="30" height="32" viewBox="0 0 30 32"><path fill="none" stroke="var(--thread)" stroke-width="2" d="M15 32V15h4v6H7V9h18v18H1V3h28"/></svg>Theseus</div>
+  <p class="state">설계안, 구현 전</p>
+</header>
+<main>
+  <div class="hero">
+    <div class="intro">
+      <p class="label">Theseus의 기억 구조</p>
+      <h1>지난 대화를 찾아<br><em>근거</em>와 함께 답하기</h1>
+      <p>기록은 원본 그대로 두고, 필요할 때만 찾아 읽어요. 붉은 실을 거꾸로 따라가면 답변에서 원래 대화까지 되짚을 수 있어요.</p>
+    </div>
+    <picture class="ship">
+      <source media="(prefers-color-scheme: light)" srcset="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAjEAAAGGAgMAAAD3Jjg3AAAACVBMVEX07+ZmY1zIIC9S9FB1AAAEdUlEQVR42u2dXXKrIBhASWf60nc3kVWkO+iDC+rclfiYZV5RUP5EDBqFnvPQmlTtmQkCHx8QIbZw+9l0+sFcywYAwrRnC2ADAAAAAABwKo38MQ7jNDIS6g8/H86hcUICOWNC2ECNDCMMfYERlxhswAYKxKyAm9tP+/n903w+5OFULQtdkrA50wZKwurYCBHq42BzCRuA0tAxUrBxamWLpA+td/VTJlJDK2zgLzKXh0Ye9iVEvysPvSELbE6zgYszlgOjqp0P1QluXdwfHlZ8sIE6WBg5H/s3saF1bN5sA1Ac8lmZs3SBZigeT7kjpZlZOmygKuwgKg0VcB2Q0cMGykZ++E79unpNOLTC5lgbKAY3RkooN/25fWExL8PmDTYAxTIl7PwYKeFq1U80L8tK42ED1TANbo6pOfmp+5/8/es3cFljZ/SwOdYGSqANB0Z2uXl+/ev6cvO8e5e6l2UWH2ygApx8nIyRnMGGj+7Z/7yPh9a1U+y1WxoPG4D6iCbs7GfqLh+kj6Gd6l897btE0njY7GIDhRGYEeoNbt5l3+9XHj3nw/Hqbzeeyss1YANls7Bywa2Lh8KijmX/zys3ofko2OxpAyXhJez8ATzdqRnG/frQyi43+rJd0njYAFSJ6qotzv2cz3SeqYR2amjpNk0ZxQbqwE7Y6ZVSXjuV1PeLRmTYZNpAISzXpFZdbBSW8BjF+sghNkyn/SPYCbuleMoYS5evzLF0L55auAM2mTYAxRKZHDruINAE5wpI7vZcgXhEltYFxAaqoQ3GU8Of7L6fWJrTJrELy+tTRrGBslna6UboXTnSoqHEkUNsXreBkmiD8ZTe+TttjZAQe8VT2ABUiYqnFpoW4/Fao9XPXyyeWrsRNlANZrpNRUPCbrJS7iB/+/FUs3n+NTZQNu2WutjZp02/Pc8mie7ehk2WDZREYHLoEE8ZoVVs70NVbsQYewXiqe0tAzYA1dEstlPmM5W416qIbdGq/hs2L9pAYThTO6cQ6BYvN2IuYwvlJju6wwbKI1Z9TvsXq+km5sKE+aWZ58uO7rCB8nEWIhqdGjHMG5HnTOUmRKDc+MsTscm3ASib+Dd4bL3bWjuVEt1hA+XThHJ3W3faWBi52P5tH9hA8ax809RWDovusIFiWI6nxrG8RKy9D4+I7rABKJ5YO5W6UmPtDunBGTZQAXM8ZYRAbiszLo9yrjSXMqrGSUxDqa1x3w3rfLGBOrAnp02jgeM6Q6EKgJqPohN20/ZuwjhXZ8mNOv7l3XiwgZK5zV9vY3RqbvpTV0sOhZ6AZdTQYphwLYJ1sZFRx2YnG6iU7myBE2y8LME0e83u+9k2C0EUNgfapNJl3wGb/QnNsu7SdhvA5nS6swWwWUeXm7M9sEmiO1sAG2ywwQabt9vEM2+ejbP6EJv32cTpsu+ATT63lcS2jqfeswMkNnl0p/xXbIKslBtsLmMTBZsCbd46ao5Nhs0FwAabLbh9vwc2F7XRdGcLYLPOtfIM2KzQnS2ADTbYYFOyzX/VAVDE09a24wAAAABJRU5ErkJggg==">
+      <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAjEAAAGGAgMAAAD3Jjg3AAAACVBMVEUFBwyNlKLoNS/LSuZNAAAEeElEQVR42u2dS3KsIBRA6VRlkrmb6FV0dpCBC0q9lTjsZT5RUH4iNtoKOWeQZ/LEnKpcgcuvhdjC7WfT7QdzLRsACNOeLYANAAAAAADAqTTyyziM08hMqL/8fDiXxg0J5IwJYQM1Moww9AEjLjHYgA0UiFkBN7ef9vP7p/l8yMupWhY6krA50wZKwurYCBHq42BzCRuA0tA5UrBxamWLpC+tn+q3TKSmVtjAX2SOh0Ze9hGifyovvSELbE6zgYszxoFR1c6X6ga3Lu4vDwsfbKAOFkbOx/5NbGgdmzfbABSHfFfmWbpAMxTPp9yR0sxZOmygKuwkKg2VcB0wo4cNlI384zv162qZcGqFzbE2UAxujpQQN/29fbCYxbB5gw1AsUwTdn6OlFBa9RPNYlnTeNhANUyDm+PUnPyr+3/5+9dvoFhjz+hhc6wNlEAbTozsuHl+/ev6uHnevaJusczwwQYqwJmPkzmSM9jw0T37r/fx0io75V67TeNhA1Af0Qk7+526yxfpY2in+u+e9lMi03jY7GIDhRFYEeoNbt5l3+9XXj3ny7H0t5tP5c01YANls7Bzwa2Lh2BR17L/58VNaD0KNnvaQEl4E3b+AJ7u1Azjfn1qZceNLrbLNB42AFWiumqLaz/nO513KqGdGlq6TUtGsYE6sCfs9E4pr51K6vtFMzJsMm2gEJZrUqsuNoIlPEaxPnKIDctp/wj2hN1SPmWMpcvvzLF0L59aeAI2mTYAxRJZHDqeINAE1wpI7vZagXhGltYFxAaqoQ3mU8N/2X0/sbSmTWIHy+tLRrGBslk66UboUznSsqHEkUNsXreBkmiD+ZQ++Tttj5AQe+VT2ABUicqnFpoW4/Vao9XvXyyfWnsQNlAN5nSbyoaE3WSlPEH+6+dTzeb119hA2bRb6mLnnDb943k1SfT0NmyybKAkAotDh3zKSK1iZx+quBFj7hXIp7a3DNgAVEez2E6Z71TiWasidkSr+m3YvGgDheEs7ZxSoFs8bsQcYwtxk53dYQPlEas+p/OL1XITc2PC/K05z5ed3WED5eNsRDQ6NWJYNyLvmeImRCBu/O2J2OTbAJRN/BM8tj5trZ1Kye6wgfJpQnN3W0/aWBi52P5pH9hA8ax80tRWDsvusIFiWM6nxrG8RKyzD4/I7rABKJ5YO5W6U2PtCenJGTZQAXM+5QSL2cqM26OckuZWRtU4iWkotTWeu2GfLzZQB+biNOPY1XGfoVABoNaj6Am76Xg3YdyrZ8mNOv7l03iwgZK5zR9vM9fFOlimLYdCL8BS1bKqqFUxvy7WJ4Vjs58NVEp3tsAJNt4swbR6zR6E6WLFjJWm2Bxlk0qX/QRs9ie0yroT0wE52FzGJkR3tgA26+i4OdsDmyS6swWwwQYbbLB5u018KY5n4+w+xOZ9NnG67Cdgk89tZWJ7zqfecQIkNnl0p/xWbBaIxg02F7KJgE2BNm8dNccmw+YCYIPNFty+3wObi9pourMFsFnnWvMM2KzQnS2ADTbYYFOyzX/WVlGuXl6J6gAAAABJRU5ErkJggg==" width="561" height="390" alt="검은 돛을 단 배에서 붉은 실이 내려와 아래 그림으로 이어진다.">
+    </picture>
+  </div>
+
+  <section class="flow-section" aria-labelledby="flow-title">
+    <h2 class="sr" id="flow-title">네 층의 흐름: 원본, 색인, 찾기, 답변</h2>
+    <ol class="flow">
+      <li class="layer">
+        <span class="arrow" aria-hidden="true"></span>
+        <div class="head"><p class="label">1층</p><h3>원본</h3></div>
+        <div class="box">
+          <ul class="draw sheets"><li>대화</li><li>제안</li><li>선택</li><li>결과</li></ul>
+          <p><code>ledger.sqlite</code>에 이미 쌓여 있는 기록이에요. <strong>읽기만 해요.</strong></p>
+        </div>
+        <div class="edge out">
+          <h4>색인에서 빼는 것</h4>
+          <ul><li>작업이 읽은 파일</li><li>명령 출력</li><li>실행한 스크립트</li></ul>
+        </div>
+      </li>
+      <li class="layer">
+        <span class="arrow" aria-hidden="true"></span>
+        <div class="head"><p class="label">2층</p><h3>색인</h3></div>
+        <div class="box copy">
+          <div class="draw"><table>
+            <thead><tr><th scope="col">종류</th><th scope="col">날짜</th><th scope="col">출처</th></tr></thead>
+            <tbody><tr><td>대화</td><td>12.26</td><td>원래 대화</td></tr><tr><td>선택</td><td>12.26</td><td>제안 카드</td></tr><tr><td>결과</td><td>12.26</td><td>작업 보고</td></tr></tbody>
+          </table></div>
+          <p>찾기 쉽게 종류, 날짜, 출처를 붙인 <strong>사본</strong>이에요.</p>
+        </div>
+        <div class="edge">
+          <h4>지워도 괜찮아요</h4>
+          <p>원본에서 언제든 다시 만들 수 있어요.</p>
+        </div>
+      </li>
+      <li class="layer">
+        <span class="arrow" aria-hidden="true"></span>
+        <div class="head"><p class="label">3층</p><h3>찾기</h3></div>
+        <div class="box">
+          <div class="draw read">
+            <div class="around">앞<span class="bar"></span></div>
+            <p class="hit">찾은 짧은 발췌</p>
+            <div class="around">뒤<span class="bar"></span></div>
+          </div>
+          <p>짧은 발췌를 검색하고, <strong>필요한 부분만</strong> 앞뒤로 읽어요.</p>
+        </div>
+        <div class="edge">
+          <h4>못 찾으면</h4>
+          <p>짐작으로 채우지 않고 못 찾았다고 답해요.</p>
+        </div>
+      </li>
+      <li class="layer">
+        <div class="head"><p class="label">4층</p><h3>답변</h3></div>
+        <div class="box">
+          <div class="draw mix">
+            <ul><li>최근 대화</li><li>찾은 기록</li><li>World</li></ul>
+            <span class="down" aria-hidden="true"></span>
+            <p class="solid">출처가 붙은 답</p>
+          </div>
+          <p>세 가지를 함께 보고 답해요. World는 승인된 프로젝트 지식이에요.</p>
+        </div>
+        <div class="edge">
+          <h4>World에는 자동으로 쓰지 않아요</h4>
+          <p class="gate"><span>제안</span><i aria-hidden="true"></i><b>사용자 승인</b><i aria-hidden="true"></i><span>World</span></p>
+        </div>
+      </li>
+    </ol>
+    <div class="later"><strong>이번 범위가 아닌 것</strong><ul><li>자동 요약</li><li>주제별 기억</li><li>의미 기반 검색</li></ul></div>
+  </section>
+
+  <section aria-labelledby="example-title">
+    <div class="title">
+      <div><span class="tag">예시</span><h2 id="example-title">질문 하나를 따라가 보면</h2></div>
+      <p>지난 클릭 지원 검토를 소재로 꾸민 예시예요. 아직 실제로 작동하는 화면은 아니에요.</p>
+    </div>
+    <ol class="steps">
+      <li>
+        <div><h3>묻기</h3><p class="say">언제, 어느 대화였는지 몰라도 돼요.</p></div>
+        <p class="prompt">그때 마우스 클릭 어떻게 하기로 했지?</p>
+      </li>
+      <li>
+        <div><h3>발췌 찾기</h3><p class="say">색인에서 ‘클릭’이 나오는 짧은 부분을 찾아요.</p></div>
+        <ul class="finds">
+          <li><span class="label">대화 · 2026.12.26</span>“TUI 요소들 <mark>클릭</mark>되게 만드는건 어렵지? 그냥 검토만 해줘봐”</li>
+          <li><span class="label">결과 · 2026.12.26</span>“하단 ‘Tab 화면’만 먼저 <mark>클릭</mark> 가능하게 해 보는 걸 추천해요.”</li>
+        </ul>
+      </li>
+      <li>
+        <div><h3>앞뒤로 읽기</h3><p class="say">추천한 것과 실제로 고른 것을 가려요.</p></div>
+        <ol class="trail">
+          <li><b>검토 요청</b><span>사용자가 말함</span></li>
+          <li><b>검토 시작</b><span>사용자가 고름</span></li>
+          <li><b>검토 결과</b><span>시범 적용을 추천함</span></li>
+          <li><b>구현 결정</b><span>고른 기록 없음</span></li>
+        </ol>
+      </li>
+      <li>
+        <div><h3>출처를 붙여 답하기</h3><p class="say">끝난 일과 정하지 않은 일을 나눠 말해요.</p></div>
+        <div class="answer">
+          <dl class="status"><div><dt>검토</dt><dd>끝났어요</dd></div><div class="open"><dt>구현</dt><dd>아직 미정이에요</dd></div></dl>
+          <p>검토만 했고, 구현하기로 정하지는 않았어요. 하단 ‘Tab 화면’부터 시범으로 해 보자는 건 제 추천이었어요.</p>
+          <dl class="source"><dt>날짜</dt><dd>2026년 12월 26일</dd><dt>원래 대화</dt><dd>“그냥 검토만 해줘봐 어느정도 리소스가 드는지”</dd><dt>검토 결과</dt><dd>TUI 클릭 지원 범위별 구현 난이도와 소요 공수 검토</dd></dl>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section class="why" aria-labelledby="why-title">
+    <h2 id="why-title">왜 이렇게<br>설계했나</h2>
+    <dl>
+      <div><dt>결정은 사용자가 한다</dt><dd>직접 고른 것만 결정으로 표시해요. World도 승인해야 바뀌어요.</dd></div>
+      <div><dt>이유까지 되짚을 수 있다</dt><dd>찾은 내용마다 날짜와 원래 대화나 작업을 붙여요.</dd></div>
+      <div><dt>바뀐 것도 기록에 남는다</dt><dd>원본은 고치지 않아요. 바뀐 제안은 무엇으로 바뀌었는지 함께 보여요.</dd></div>
+      <div><dt>모르는 것은 모른다고 한다</dt><dd>기록을 못 찾으면 못 찾았다고 답해요.</dd></div>
+      <div><dt>명세가 코드보다 먼저다</dt><dd>이 규칙들을 TLA+ 명세로 먼저 검사한 뒤 구현해요.</dd></div>
+    </dl>
+  </section>
+</main>
+<footer><span>Theseus 기억 구조</span><span>설계안, 구현 전</span></footer>
+</body>
+</html>
