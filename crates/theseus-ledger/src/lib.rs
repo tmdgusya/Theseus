@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use theseus_lang::{Lang, Phrase};
 
-pub use brief::{Agreed, Brief, Quoted, Spoken, agreed, is_own, pasted};
+pub use brief::{Agreed, Brief, LEFT_OUT, Quoted, Spoken, agreed, is_own, pasted};
 pub use changes::{Changes, FileChange, LeftOut, Look, NewChange, Rewrite, changes_in, changes_of};
 pub use ground::{Refusal, be_brief, patience, try_write};
 pub use hold::{Hold, answered_elsewhere, answering, held, kept};

@@ -437,6 +437,8 @@ pub(crate) fn now() -> i64 {
 pub(crate) struct ChatScroll {
     /// The first row on screen; `None` follows the newest.
     pub top: Option<usize>,
+    /// The work that was picked, which the panel shows in place of its list.
+    pub shows: Option<TaskId>,
     /// The first row the last frame drew, how many it had room for, and how many there are.
     pub at: usize,
     pub height: usize,
@@ -620,8 +622,6 @@ pub struct Tui {
     /// Something of that is new since the engine was last heard.
     news: bool,
     pub(crate) seen_ends: BTreeSet<TaskId>,
-    /// The cards of yolo that did not fold yet.
-    pub(crate) whole: crate::started::Whole,
 
     /// When the thread began to run from the ship to the box. `None`: it is there.
     pub(crate) opening: Option<(Instant, Duration)>,
@@ -777,7 +777,6 @@ impl Tui {
             place: Place::default(),
             news: false,
             seen_ends: BTreeSet::new(),
-            whole: Default::default(),
             world_root: opts.world,
             bundle,
             world_error: None,
@@ -1426,11 +1425,10 @@ impl Tui {
                     self.chat = ChatScroll::default();
                 }
             }
-            let was = std::mem::replace(&mut self.snap, snap);
+            self.snap = snap;
             if !self.loaded {
                 self.seen_ends = known(&self.snap);
             }
-            self.tell_whole(self.loaded.then_some(&was.talk));
             self.changed = read.changed;
             self.read_on();
             if let Some(group) = tail {
@@ -1930,8 +1928,9 @@ impl Tui {
             }
             KeyCode::Enter if at.is_some() && !self.seen_lit() => return,
             KeyCode::Enter if at.is_some() => return self.choose(choices[at.unwrap_or(0)]),
-            KeyCode::Esc if at.is_some() => {
+            KeyCode::Esc if at.is_some() || self.work_beside() => {
                 self.chat.pick = None;
+                self.chat.shows = None;
                 return;
             }
             KeyCode::Esc if self.speaking.is_some() => {
@@ -2015,7 +2014,11 @@ impl Tui {
         newest
             .or_else(|| {
                 let card = last?;
-                choices.iter().position(|c| c.reads() && c.card() == card)
+                let of = |c: &Choice| c.reads() && c.card() == card;
+                // what is there to read says more than the name over it
+                let more = |c: &Choice| of(c) && !matches!(c, Choice::Open(_));
+                let more = choices.iter().position(more);
+                more.or_else(|| choices.iter().position(of))
             })
             .unwrap_or(0)
     }
@@ -2048,6 +2051,9 @@ impl Tui {
                 What::Said { offers, acts, .. } => (offers.as_slice(), acts.as_slice()),
                 What::Again(offer) | What::Ordered(offer) => (std::slice::from_ref(offer), &[][..]),
                 What::Ended { task, .. } => {
+                    if self.ends_last(*task, line.id) {
+                        out.push(Choice::Open(*task));
+                    }
                     if undone.contains(task) {
                         out.extend([Choice::Again(*task), Choice::TalkOver(*task)]);
                     }
@@ -2056,12 +2062,17 @@ impl Tui {
                     continue;
                 }
             };
+            // their names stand over the answer
+            let named = here
+                .iter()
+                .filter(|o| o.status == TaskStatus::Active && self.folds(o));
+            out.extend(named.map(|o| Choice::Open(o.task)));
             for o in here {
                 if offers.contains(&o.task) && back != Some(o) {
                     start(&mut out, o);
                 } else if o.status == TaskStatus::Active {
                     match self.folds(o) {
-                        true => out.push(Choice::Open(o.task)),
+                        true => {}
                         // its parts have a card of their own
                         false if parts.contains_key(&o.task) => {}
                         false => out.extend(self.under_way(o.task)),
@@ -2191,6 +2202,12 @@ impl Tui {
     }
 
     fn choose(&mut self, choice: Choice) {
+        // the talk stays where it is, and so does the cursor
+        if let Choice::Open(task) = choice
+            && self.shows_beside(task)
+        {
+            return;
+        }
         self.chat.pick = None;
         self.chat.top = None;
         let (task, start) = match choice {
