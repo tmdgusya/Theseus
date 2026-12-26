@@ -119,7 +119,7 @@ impl Work {
         let since = self.since.filter(|_| self.goes());
         since.map_or_else(String::new, |since| match app::now() - since {
             secs if secs < 60 => lang.panel.moment.into(),
-            secs => session::lasted(secs, lang),
+            secs => lang.panel.lasts(&session::lasted(secs, lang)),
         })
     }
 
@@ -135,8 +135,22 @@ impl Work {
         }
     }
 
-    /// Under the title of its goal, if it has one.
-    fn rows(&self, goal: Option<&str>, fully: bool, w: usize, (lang, s): (Lang, Sty)) -> Block {
+    /// Somebody is on it, and it was heard of not long ago. A script and a dream have no row for
+    /// oars.
+    fn rows_on(&self) -> bool {
+        self.task.is_some() && self.goes() && self.quiet().is_none()
+    }
+
+    /// Under the title of its goal, if it has one. `oars`: how they stand in this frame, for work
+    /// that somebody is on.
+    fn rows(
+        &self,
+        goal: Option<&str>,
+        oars: Option<&'static str>,
+        fully: bool,
+        w: usize,
+        (lang, s): (Lang, Sty),
+    ) -> Block {
         let title = match goal == Some(&*self.title) {
             true => lang.work.work_on_it,
             false => &self.title,
@@ -144,7 +158,14 @@ impl Work {
         let mut rows = vec![titled(self.sign(), title, self.time(lang), s.base, w, s)];
         // a script and a dream say what they are by their name
         if fully && self.task.is_some() {
-            rows.push(under(self.at(lang), w, s));
+            rows.push(match oars {
+                Some(oars) => {
+                    let at = fit(self.at(lang), w.saturating_sub(3 + width(oars)));
+                    let oars = span(format!("  {oars} "), s.bold);
+                    Line::from(vec![oars, span(at, s.dim)])
+                }
+                None => under(self.at(lang), w, s),
+            });
         }
         Block::of(rows)
     }
@@ -438,8 +459,13 @@ impl Tui {
         }
         let failed = |o: &&Over| o.news && o.how == How::Failed;
         let ended = self.underway.ended.iter().filter(|o| !failed(o));
-        let room = h.saturating_sub(height(&told) + 1);
-        let ended: Vec<Block> = ended.take(room).map(|o| o.row(w, (self.lang, s))).collect();
+        // an empty row and the heading go before them
+        let room = h.saturating_sub(height(&told) + 2);
+        let mut ended: Vec<Block> = ended.take(room).map(|o| o.row(w, (self.lang, s))).collect();
+        if let Some(first) = ended.first_mut() {
+            let heading = span(self.lang.panel.ended, s.dim);
+            first.rows.insert(0, heading.into());
+        }
         if !told.is_empty() && !ended.is_empty() {
             told.push(Block::bare());
         }
@@ -467,6 +493,36 @@ impl Tui {
         rows
     }
 
+    /// The oars of `work` in this frame. They rest where nothing was heard of it for long, and
+    /// what nobody is on has none.
+    fn oars_of(&self, work: &Work) -> Option<&'static str> {
+        match work.rows_on() {
+            true => Some(self.oars()),
+            false => work.goes().then_some(app::OARS_REST),
+        }
+    }
+
+    /// Over the work that has not ended: how much of it somebody is on, and how much waits. Where
+    /// the rows with the oars had no room, they are here.
+    fn heading_of_work(&self, fully: bool, s: Sty) -> Line<'static> {
+        let now = &self.underway;
+        let working = now.works().filter(|w| w.goes()).count();
+        let waiting = now.works().count() - working;
+        let mut spans = Vec::new();
+        if !fully && now.works().any(Work::rows_on) {
+            spans.push(span(format!("{} ", self.oars()), s.bold));
+        }
+        if working > 0 {
+            spans.push(span(self.lang.view.working(&working), s.base));
+        }
+        if waiting > 0 {
+            let gap = if working > 0 { " · " } else { "" };
+            let waits = self.lang.panel.waits(&waiting);
+            spans.push(span(format!("{gap}{waits}"), s.dim));
+        }
+        spans.into()
+    }
+
     /// What waits, what failed and was not seen, and the work under each goal, with an empty row
     /// between them. `fully`: with what each piece of work is at.
     fn open_blocks(&self, fully: bool, w: usize, s: Sty) -> Vec<Block> {
@@ -491,7 +547,7 @@ impl Tui {
             let works = g
                 .works
                 .iter()
-                .map(|at| at.rows(goal, fully, w, (self.lang, s)));
+                .map(|at| at.rows(goal, self.oars_of(at), fully, w, (self.lang, s)));
             let mut works: Vec<Block> = works.collect();
             let other = many.then_some(self.lang.panel.other);
             let heading = goal.or(other);
@@ -501,7 +557,11 @@ impl Tui {
             }
             works
         };
-        parts.extend(now.goals.iter().map(group));
+        let mut works: Vec<Vec<Block>> = now.goals.iter().map(group).collect();
+        if let Some(first) = works.iter_mut().flatten().next() {
+            first.rows.insert(0, self.heading_of_work(fully, s));
+        }
+        parts.extend(works);
         parts.retain(|p| !p.is_empty());
         let mut out = Vec::new();
         for part in parts {
@@ -626,14 +686,16 @@ mod tests {
             "",
             &format!("✗ Print it        failed {failed}"),
             "",
+            "1 working · 1 waiting",
             "A book of recipes",
             "█ Give every recipe me… <1 min",
-            "  Running make check",
+            "  │││ Running make check",
             "",
             "No dead links",
             "▒ Mend the links",
             "  setting out",
             "",
+            "Ended",
             &format!("░ Polish the opening     {done}"),
         ];
         assert_eq!(panel(&mut tui, 160, 40), whole);
@@ -655,7 +717,7 @@ mod tests {
         assert_eq!(tui.place, Place::Line);
         for view in [View::Deck, View::Log, View::World] {
             tui.go(view);
-            assert!(panel(&mut tui, 156, 40).contains(&whole[7].to_owned()));
+            assert!(panel(&mut tui, 156, 40).contains(&whole[8].to_owned()));
         }
     }
 
@@ -692,19 +754,19 @@ mod tests {
         assert!(all.last().unwrap().contains("Polish the opening"));
         let ended = |rows: &[String]| rows.iter().any(|r| r.contains("Polish"));
         let at = |rows: &[String]| rows.iter().any(|r| r.contains("setting out"));
-        // 11 pieces of work of two rows under two goals, and 6 rows above them
-        let some = rows(36, &mut tui);
+        // 11 pieces of work of two rows under two goals and a heading, and 6 rows above them
+        let some = rows(37, &mut tui);
         assert!(!ended(&some) && at(&some), "{some:#?}");
         let some = rows(26, &mut tui);
         assert!(!ended(&some) && !at(&some), "{some:#?}");
         assert_eq!(some.last().unwrap(), "▒ Mend the links");
         let some = rows(20, &mut tui);
-        assert_eq!(some.last().unwrap(), "4 more · Tab Work", "{some:#?}");
+        assert_eq!(some.last().unwrap(), "5 more · Tab Work", "{some:#?}");
         assert_eq!(some[1], "⚑ Do we cover fresh pasta too…");
         tui.go(View::Log);
-        assert_eq!(rows(20, &mut tui).last().unwrap(), "4 more · F3 Work");
+        assert_eq!(rows(20, &mut tui).last().unwrap(), "5 more · F3 Work");
         tui.go(View::Deck);
-        assert_eq!(rows(20, &mut tui).last().unwrap(), "4 more");
+        assert_eq!(rows(20, &mut tui).last().unwrap(), "5 more");
     }
 
     #[test]
@@ -954,8 +1016,8 @@ mod tests {
         tui.refresh();
         let there = |rows: &[String], what: &str| rows.iter().any(|r| r.contains(what));
         let beside = panel(&mut tui, 156, 40);
-        assert_eq!(beside[0], "A book of recipes", "{beside:?}");
-        assert!(beside[1].starts_with("█ The work on it"), "{beside:?}");
+        assert_eq!(beside[1], "A book of recipes", "{beside:?}");
+        assert!(beside[2].starts_with("█ The work on it"), "{beside:?}");
         let narrow = part(&drawn(&mut tui, 100, 30), 0, 100);
         assert!(there(&narrow, "█  A book of recipes · "), "{narrow:#?}");
         s.ends(run, book, TaskStatus::Failed);
@@ -982,6 +1044,7 @@ mod tests {
         tui.refresh();
         let there = |tui: &mut Tui| part(&drawn(tui, 156, 30), 0, 156).join("\n");
         let told = [
+            "1 waiting",
             "A book of recipes",
             "▒ Write the soup chapter",
             "  waits its turn",
@@ -996,10 +1059,63 @@ mod tests {
 
         engine.queued.borrow_mut().clear();
         tui.refresh();
-        assert_eq!(panel(&mut tui, 156, 30)[2], "  cut off");
+        assert_eq!(panel(&mut tui, 156, 30)[3], "  cut off");
         let all = there(&mut tui);
         assert!(all.contains("│  nobody works on it now"), "{all}");
         assert!(all.contains("│   Continue "), "{all}");
+    }
+
+    #[test]
+    fn in_korean_the_panel_says_how_long_work_has_been_going_on() {
+        let mut tui = busy().bridge();
+        tui.lang = Lang::Ko;
+        tui.tell_underway(true);
+        let works = tui.underway.goals.iter_mut().flat_map(|g| &mut g.works);
+        let work = works.filter(|w| w.goes()).last().unwrap();
+        work.since = Some(app::now() - 185);
+        // a letter of two columns has an empty one behind it in the buffer
+        let told = panel(&mut tui, 156, 40).join("\n").replace(' ', "");
+        for what in ["1개진행중·1개대기중", "3분째", "끝난작업\n░"] {
+            assert!(told.contains(what), "{what}: {told}");
+        }
+    }
+
+    /// Whether work goes on is seen at a glance, and nothing rows that nobody was heard of.
+    #[test]
+    fn oars_row_beside_what_a_crew_is_on_and_rest_when_it_went_quiet() {
+        let s = busy();
+        let mut tui = s.bridge();
+        tui.motion = true;
+        let rowing = |tui: &mut Tui| {
+            let mut seen = BTreeSet::new();
+            for _ in 0..12 {
+                let rows = panel(tui, 156, 40);
+                let at = rows.iter().find(|r| r.contains("Running make check"));
+                seen.insert(at.unwrap().clone());
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            seen.len()
+        };
+        assert_eq!(rowing(&mut tui), 3);
+        assert!(tui.oars_shown.get());
+        let told = panel(&mut tui, 156, 40);
+        let links = told.iter().position(|r| r.contains("Mend the links"));
+        assert_eq!(told[links.unwrap() + 1], "  setting out");
+        // too few rows for what each is at: the oars are over all of it
+        for n in 0..9 {
+            s.task(&format!("Write chapter {n}"), "book", None);
+        }
+        tui.refresh();
+        let short = panel(&mut tui, 156, 26);
+        let heading = short.iter().find(|r| r.contains("1 working")).unwrap();
+        assert!(heading.starts_with(['╲', '│', '╱']), "{short:#?}");
+
+        let works = tui.underway.goals.iter_mut().flat_map(|g| &mut g.works);
+        for work in works.filter(|w| w.goes()) {
+            work.last = Some(app::now() - 725);
+        }
+        assert_eq!(rowing(&mut tui), 1);
+        assert!(!tui.oars_shown.get(), "a screen at rest is not drawn");
     }
 
     #[test]

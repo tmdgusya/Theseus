@@ -3507,6 +3507,8 @@ pub const TEXTS: Texts = Texts {
         result: "its result is below",
         dream: "Looking back over finished work",
         moment: "<1 min",
+        lasts: |long| long.to_string(),
+        ended: "Ended",
         quiet: |long| format!("quiet {long}"),
         more: |n| format!("{n} more"),
         failed: |n| format!("{n} failed"),

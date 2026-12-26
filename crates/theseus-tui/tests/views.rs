@@ -8052,12 +8052,23 @@ fn worked(h: &Harness) -> (Talk, TaskId, RunId) {
 
 /// The cursor is on the row of `title`, whatever the header says.
 fn on_row(buf: &Buffer, title: &str) -> bool {
+    // the panel, right of the column, may name the same work at the same height
+    let end = match buf.area.width {
+        w if w >= 156 => (w - 88) / 2 + 88,
+        w => w,
+    };
     let rows = text(buf);
     let mut rows = rows.lines().enumerate().skip(4);
     rows.any(|(y, row)| {
         let raised = |x: u16| buf[(x, y as u16)].bg != buf[(0, 0)].bg;
+        let mut at = 0;
+        let row = row.chars().take_while(|c| {
+            at += unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0);
+            at <= usize::from(end)
+        });
+        let row: String = row.collect();
         // the second half of a wide letter has no look of its own
-        row.contains(title) && (0..buf.area.width).filter(|x| raised(*x)).count() > 20
+        row.contains(title) && (0..end).filter(|x| raised(*x)).count() > 20
     })
 }
 
@@ -8671,7 +8682,10 @@ fn what_is_under_way_and_the_question_before_yolo_have_rows_of_their_own() {
             "above" => assert_eq!(row_of(&s, told) + 2, asks, "{s}"),
             _ => assert!(row_of(&s, "1 working") < head && !s.contains(told), "{s}"),
         }
-        assert_eq!(s.contains("1 working"), place == "header", "{s}");
+        // the panel has it as its heading
+        let counts = s.lines().position(|l| l.contains("1 working"));
+        assert_eq!(counts.is_some(), place != "above", "{s}");
+        assert_eq!(counts.is_some_and(|y| y < head), place == "header", "{s}");
     }
 }
 

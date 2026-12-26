@@ -413,6 +413,8 @@ const SETTLE: Duration = Duration::from_millis(1200);
 const MARK: Duration = Duration::from_millis(300);
 /// How long the frame lasts that clears the last step of something that moved.
 const FRAME: Duration = Duration::from_millis(100);
+/// The oars when nobody rows.
+pub(crate) const OARS_REST: &str = "│││";
 /// How long the oars stay in one place.
 const BEAT: Duration = Duration::from_millis(250);
 /// How often to ask after what does not say that it is done.
@@ -883,7 +885,7 @@ impl Tui {
     /// The oars beside what is running: they row only while a crew does.
     pub(crate) fn oars(&self) -> &'static str {
         if !(self.motion && (self.rowing() || self.speaking.is_some())) {
-            return "│││";
+            return OARS_REST;
         }
         self.oars_shown.set(true);
         let beat = self.started.elapsed().as_millis() / BEAT.as_millis() % 4;
