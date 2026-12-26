@@ -10,6 +10,7 @@ mod acts;
 mod before_yolo;
 mod behind;
 pub(crate) mod chat;
+pub(crate) mod cites;
 mod code;
 mod first_goal;
 mod fonts;
@@ -980,6 +981,12 @@ impl Tui {
         if let Some(item) = sel {
             self.select_item(&watches[wi], item);
         }
+        self.log.width = usize::from(area.width);
+        self.log.rows = cites::rows_in(h);
+        if let Some(Item::Entry(i)) = sel {
+            // nothing is chosen that does not show
+            self.log.cite = self.log.cite.min(self.last_cite(i));
+        }
         let rows = self.rows_around(&watches, wi, sel, (usize::from(area.width), h), s);
         let here = |(_, e): &(Line, Option<Item>)| sel.is_some() && *e == sel;
         let first = rows.iter().position(here).unwrap_or(0);
@@ -1255,6 +1262,10 @@ impl Tui {
                 }
                 rows.push((Line::from(spans), Some(item)));
             }
+            if let Some(under) = self.cited(e, selected, &bar, w, s) {
+                rows.extend(under.into_iter().map(|l| (l, Some(item))));
+                continue;
+            }
             // citations, then who signed it, beside them
             let mut cites = vec![bar.clone(), span("       ", s.base)];
             let mut used = 8;
@@ -1516,7 +1527,14 @@ impl Tui {
                     out.truncate(1);
                 }
                 if let Item::Entry(i) = item {
-                    if self.snap.log[i].cites.len() > 1 {
+                    if self.cites_fold(i) {
+                        let does = match self.log.unfolded {
+                            true => self.lang.keys.fold,
+                            false => self.lang.keys.unfold,
+                        };
+                        out.splice(1..1, pairs(&[("Ctrl+O", does)]));
+                    }
+                    if self.last_cite(i) > 0 {
                         out.extend(pairs(&[("←→", self.lang.keys.which_record)]));
                     }
                     out.extend(pairs(&[("Ctrl+E", self.lang.keys.correct)]));

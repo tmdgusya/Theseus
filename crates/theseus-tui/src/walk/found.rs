@@ -272,7 +272,8 @@ fn a_long_entry_of_history_is_read_to_its_end() {
     for line in &lines {
         assert!(seen.contains(line), "{line}");
     }
-    // each of its citations is there, on as many rows as they need
+    // each of its citations is there once they are unfolded
+    walk(&mut w, "press Ctrl+\"o\"");
     let screen = shown(w.frame());
     assert_eq!(screen.matches("[exec/").count(), 9, "{screen}");
 }

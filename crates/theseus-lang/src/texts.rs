@@ -1583,6 +1583,8 @@ texts! {
         corrected(ids),
         why,
         by_you,
+        records(n),
+        record_at(k, n),
         working(n),
         wants_you(n: usize),
         say_work,
