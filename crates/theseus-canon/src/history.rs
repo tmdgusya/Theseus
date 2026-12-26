@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 use std::{fs, io, thread};
 
+use theseus_ledger::files;
+
 use crate::bundle::{Bundle, Concept};
 use crate::canon::Error;
 use crate::git;
@@ -219,13 +221,13 @@ impl History {
     /// and runs nothing, so it can be asked often.
     pub fn head(&self) -> Option<Head> {
         let dir = git_dir(&self.root)?;
-        let common = fs::read_to_string(dir.join("commondir"))
+        let common = files::read_to_string(dir.join("commondir"))
             .map_or_else(|_| dir.clone(), |to| dir.join(to.trim()));
-        let head = fs::read_to_string(dir.join("HEAD")).ok()?;
+        let head = files::read_to_string(dir.join("HEAD")).ok()?;
         let at = head.strip_prefix("ref: ").and_then(|name| {
             [&dir, &common]
                 .iter()
-                .find_map(|d| fs::read_to_string(d.join(name.trim())).ok())
+                .find_map(|d| files::read_to_string(d.join(name.trim())).ok())
         });
         let time = |file: &str| fs::metadata(common.join(file)).ok()?.modified().ok();
         Some(Head {
@@ -426,7 +428,7 @@ fn commit(record: &str) -> Option<Commit> {
 fn git_dir(root: &Path) -> Option<PathBuf> {
     root.canonicalize().ok()?.ancestors().find_map(|dir| {
         let dot = dir.join(".git");
-        let at = match fs::read_to_string(&dot) {
+        let at = match files::read_to_string(&dot) {
             Ok(file) => dir.join(file.strip_prefix("gitdir:")?.trim()),
             Err(_) => dot,
         };

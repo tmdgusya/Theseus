@@ -428,6 +428,7 @@ impl Reader {
                 &self.path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?;
+            theseus_ledger::files::opened(&self.path);
             conn.busy_timeout(Duration::from_millis(250))?;
             self.conn = Some(conn);
             self.seen = None;
