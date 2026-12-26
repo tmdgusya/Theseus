@@ -4,6 +4,8 @@
 
 - Update: what is under way is told by name in one place besides the talk: a panel in the margin from 156 columns on, else a line above the box, else the header ([TUI](architecture/tui.md#what-is-under-way)). Work that was started is one line in the talk, which opens its page. Whoever scrolled up keeps their place when something above them changes. The panel is hidden and shown by saying so or with `/panel`.
 
+- Update: the [shield](decisions/2026-12-26-shield-for-crews.md) can be had on Ubuntu. Its trial misread one answer of the shell there and gave up a shield that held. It names what stays open now, and where Ubuntu forbids what `bwrap` needs, the command that allows it fits the release.
+
 - Update: the [shield](decisions/2026-12-26-shield-for-crews.md) is built, and off until the user turns it on, by saying so, with `/shield on` or in their own configuration. On Linux a run's commands go behind it, and so does Theseus's own git; elsewhere only the file calls are checked. The draft says what was measured, what the first design had wrong, what it costs the work and what it does not stop. Ledger schema v28. No protocol changed, so there is no new specification.
 
 - Creation: a draft Decision proposes [a shield around what is Theseus's own](decisions/2026-12-26-shield-for-crews.md): commands keep the user's rights except over the Ledger, the settings and the sign-ins. The user wants it built and off, and decides about the default after trying it.
