@@ -20,6 +20,10 @@ pub const UNIVERSAL: [&str; 5] = [
     "report",
 ];
 
+/// Every role of a crew has these too, and [`VOICE`] does not: what its work came from is the talk
+/// it is in.
+pub const CREWS: [&str; 1] = [theseus_host::talk::READ];
+
 /// The role a Task gets when it names none and no keyword matches.
 pub const DEFAULT_ROLE: &str = "shipwright";
 
@@ -57,11 +61,11 @@ pub struct Role {
     pub model: String,
     /// The models to retry on, in order, when the one before fails at the provider.
     pub fallback: Vec<String>,
-    /// The host functions bound for the role, [`UNIVERSAL`] included.
+    /// The host functions bound for the role, [`UNIVERSAL`] and [`CREWS`] included.
     #[serde(serialize_with = "grant_names")]
     pub grant: Grant,
-    /// Model requests a run of this role may make.
-    pub turns: u32,
+    /// The most model requests a run of this role may make, if a World doc says so.
+    pub turns: Option<u32>,
     /// Title words that send an unassigned Task to this role.
     pub keywords: Vec<String>,
     /// Its runs must use a provider other than the runs whose work it reviews (charter
@@ -181,7 +185,8 @@ fn parse(source: &str, text: &str) -> Result<Doc, Failure> {
     })
 }
 
-fn grant(source: &str, field: GrantField) -> Result<Grant, Failure> {
+/// The grant of the role `name`, as the doc `source` gives it.
+fn grant(name: &str, source: &str, field: GrantField) -> Result<Grant, Failure> {
     match field {
         GrantField::Word(w) if w == "all" => Ok(Grant::All),
         GrantField::Word(w) => Err(Failure(format!(
@@ -199,6 +204,7 @@ fn grant(source: &str, field: GrantField) -> Result<Grant, Failure> {
                     .iter()
                     .map(String::as_str)
                     .chain(UNIVERSAL)
+                    .chain(CREWS.into_iter().filter(|_| name != VOICE))
                     .collect::<Vec<_>>(),
             ))
         }
@@ -223,12 +229,13 @@ impl Role {
                 .ok_or_else(|| missing("`theseus.role.model`"))?,
             fallback: fields.fallback.unwrap_or_default(),
             grant: grant(
+                name,
                 source,
                 fields
                     .grant
                     .ok_or_else(|| missing("`theseus.role.grant`"))?,
             )?,
-            turns: fields.turns.unwrap_or(30),
+            turns: fields.turns,
             keywords: fields.keywords.unwrap_or_default(),
             independent: fields.independent.unwrap_or(false),
             source: vec![source.to_owned()],
@@ -254,10 +261,10 @@ impl Role {
             self.fallback = fallback;
         }
         if let Some(g) = fields.grant {
-            self.grant = grant(source, g)?;
+            self.grant = grant(&self.name, source, g)?;
         }
-        if let Some(turns) = fields.turns {
-            self.turns = turns;
+        if fields.turns.is_some() {
+            self.turns = fields.turns;
         }
         if let Some(keywords) = fields.keywords {
             self.keywords = keywords;

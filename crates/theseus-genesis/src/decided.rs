@@ -9,7 +9,7 @@ use std::fmt;
 
 use rusqlite::Connection;
 use theseus_canon::{Bundle, Change, Concept, ConceptId, Way};
-use theseus_ledger::{self as ledger, ProposalId, RulePick, Seen, content_hash};
+use theseus_ledger::{self as ledger, ProposalId, RulePick, Seen, content_hash, files};
 
 use crate::machine::Genesis;
 use crate::{Result, recall, ship};
@@ -283,7 +283,7 @@ fn rule(path: &str, decision: &Decision, world: &Bundle) -> Option<HeldRule> {
     // a page that cannot be read is told by the file itself
     let bytes = match page {
         Stands::Gone => None,
-        _ => std::fs::read(world.root().join(path)).ok(),
+        _ => files::read(world.root().join(path)).ok(),
     };
     Some(HeldRule {
         id,

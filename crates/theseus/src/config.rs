@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use theseus_ai::toml_flaw;
+use theseus_host::ledger::files;
 use toml::{Table, Value};
 
 use crate::autonomy::Named;
@@ -96,7 +97,7 @@ impl Config {
             line.map_or(why, |(_, reason)| reason).to_owned()
         };
         for path in [Some(&self.path), self.user.as_ref()].into_iter().flatten() {
-            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let text = files::read_to_string(path).unwrap_or_default();
             if let Err(own) = read(&text)
                 && reason(&own) == reason(&why)
             {
@@ -118,8 +119,8 @@ pub const MODES: &str = "takes ask, pilot, auto or yolo";
 /// The names in the tables read here, and what is said of a mode: all of a file that is ever told
 /// in a message. (`[dreaming]` has its own.)
 const SETTINGS: &[&str] = &[
-    "budget", "daily", "task", "run", "tokens", "cost", "bridge", "autonomy", "panel", "dreaming",
-    MODES,
+    "budget", "daily", "task", "run", "tokens", "cost", "turns", "bridge", "autonomy", "panel",
+    "dreaming", MODES,
 ];
 
 /// `text` as TOML; a mistake comes with its line.
@@ -134,7 +135,7 @@ fn at(path: &Path, why: &str) -> String {
 }
 
 fn file(path: &Path) -> Result<Option<Table>, String> {
-    match std::fs::read_to_string(path) {
+    match files::read_to_string(path) {
         Ok(text) => typed(&text).map(Some).map_err(|why| at(path, &why)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),

@@ -16,11 +16,11 @@ fn defaults_are_the_documented_settings() {
     assert_eq!(c.idle, std::time::Duration::from_secs(30 * 60));
     assert_eq!(c.executions, 20);
     assert_eq!(c.gap, std::time::Duration::from_secs(6 * 3600));
-    assert_eq!(c.cap(), 200_000, "10% of the day's budget");
+    assert_eq!(c.cap(), None, "nobody set a limit");
     let k = c.constants().unwrap();
     assert_eq!(
         (k.idle_t, k.pressure, k.gap, k.cap),
-        (1800, 20, 21_600, 200_000)
+        (1800, 20, 21_600, None)
     );
 }
 
@@ -32,13 +32,25 @@ fn the_dreaming_table_overrides_defaults_and_refuses_what_breaks_the_spec() {
     .unwrap();
     assert_eq!(c.time, NaiveTime::from_hms_opt(4, 30, 0).unwrap());
     assert_eq!(c.idle, std::time::Duration::from_secs(45 * 60));
-    assert_eq!((c.executions, c.cap(), c.enabled), (8, 200, false));
+    assert_eq!((c.executions, c.cap(), c.enabled), (8, Some(200), false));
     assert_eq!(c.gap, std::time::Duration::from_secs(12 * 3600));
     assert_eq!(DreamConfig::from_toml("").unwrap(), DreamConfig::default());
+    // A limit in tokens is the user's: a budget, of which a tenth where they say no other share,
+    // or a share, of the budget there was before when they wrote it.
+    for (set, cap) in [
+        ("daily_budget = 1000", Some(100)),
+        ("budget_share = 0.2", Some(400_000)),
+        ("idle_minutes = 45", None),
+    ] {
+        let c = DreamConfig::from_toml(&format!("[dreaming]\n{set}\n")).unwrap();
+        assert_eq!((c.cap(), c.constants().unwrap().cap), (cap, cap), "{set}");
+    }
     for bad in [
         "[dreaming]\ntime = \"3am\"",
         "[dreaming]\nbudget_share = 1.5",
         "[dreaming]\ndaily_budget = 5",
+        "[dreaming]\ndaily_budget = 0",
+        "[dreaming]\nbudget_share = 0.0",
         "[dreaming]\nexecutions = 0",
         "[dreaming]\nsleepy = true",
     ] {

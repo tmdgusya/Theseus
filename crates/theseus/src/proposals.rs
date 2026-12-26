@@ -23,6 +23,7 @@ use theseus_host::canon::{
     self, Approver, Author, Bundle, Canon, Change, ConceptId, Error as CanonError, Kept,
     ProposalState, Verifier, Vouch, Way,
 };
+use theseus_host::ledger::files;
 use theseus_host::ledger::{
     ALTERED, Base, CAPTAIN, Decider, Execution, Hold, Inscription, KeptRule, Ledger, OfferId,
     Origin, PickedPage, Proposal, ProposalAuthor, ProposalId, RulePick, RuleWords, Seen, Verdict,
@@ -1064,7 +1065,7 @@ fn mend(ledger: &Ledger, canon: &Canon) -> Result<(), String> {
         }
         for (file, hash) in ledger.begun(p.id).map_err(text)?.into_iter().flatten() {
             let id = ConceptId::new(&file).map_err(text)?;
-            let ours = std::fs::read(canon.bundle().root().join(&file))
+            let ours = files::read(canon.bundle().root().join(&file))
                 .is_ok_and(|bytes| content_hash(&bytes) == hash);
             if ours && canon.require_clean(&id).is_err() {
                 canon.put_back(&id).map_err(text)?;

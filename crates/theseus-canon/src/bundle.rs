@@ -4,6 +4,7 @@ use std::{fmt, fs, io};
 
 use serde::Deserialize;
 use serde_yaml_ng::Value;
+use theseus_ledger::files;
 
 use crate::id::{ConceptId, Resolved};
 use crate::measure::{self, Measure};
@@ -235,7 +236,7 @@ impl Bundle {
         let mut markdown = BTreeMap::new();
         let mut unread = Vec::new();
         for id in files.iter().filter(|id| id.as_str().ends_with(".md")) {
-            match fs::read_to_string(root.join(id.as_str())) {
+            match files::read_to_string(root.join(id.as_str())) {
                 Ok(text) => {
                     markdown.insert(id.clone(), text);
                 }
@@ -771,5 +772,23 @@ mod tests {
         assert!(broken().unwrap().contains("UTF-8"));
         fs::write(&page, "---\ntype: World\ntitle: Shop\n---\n").unwrap();
         assert_eq!(broken(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_page_that_leads_to_the_ledger_is_not_opened_and_the_others_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::create_dir(at("world")).unwrap();
+        fs::write(at("world/world.md"), "---\ntype: World\n---\n").unwrap();
+        fs::write(at("l.db"), "---\ntype: Rule\n---\n").unwrap();
+        std::os::unix::fs::symlink(at("l.db"), at("world/rule.md")).unwrap();
+        files::opened(&at("l.db"));
+        let bundle = Bundle::load(at("world")).unwrap();
+        assert!(bundle.markdown("world.md").is_some());
+        let unread: Vec<_> = bundle.unreadable().collect();
+        assert_eq!(unread.len(), 1);
+        assert_eq!(unread[0].0.as_str(), "rule.md");
+        assert!(unread[0].1.contains("belongs to the ledger"));
     }
 }

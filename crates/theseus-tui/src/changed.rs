@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, OptionalExtension};
 use theseus_canon::{DiffLine, diff, tally};
 use theseus_ledger::{
-    Changes, FileChange, LeftOut, Look, Rewrite, TaskId, changes_of, content_hash, revealed,
+    Changes, FileChange, LeftOut, Look, Rewrite, TaskId, changes_of, content_hash, files, revealed,
 };
 
 use crate::Reply;
@@ -212,7 +212,7 @@ fn since(f: &FileChange, folder: Option<&PathBuf>) -> Option<&'static str> {
     match std::fs::metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some("It is not there any more."),
         Ok(m) if m.is_file() && m.len() < 16 << 20 => {
-            let now = std::fs::read(&path).ok()?;
+            let now = files::read(&path).ok()?;
             (content_hash(&now) != *last).then_some("It was changed again since.")
         }
         _ => None,

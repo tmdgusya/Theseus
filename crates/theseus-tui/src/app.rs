@@ -23,6 +23,7 @@ use crate::acts::State;
 use crate::aim::Turned;
 use crate::art::{ColorMode, Ink, Palette, Renderer};
 use crate::attach::{self, Attachments};
+use crate::before_yolo::BeforeYolo;
 use crate::changed::Changed;
 use crate::connect::{Connect, Effect, Event as Did, Step, Typed, Way};
 use crate::engine::{BROKE, ENGINE, Engine};
@@ -190,6 +191,8 @@ pub(crate) enum Choice {
     Changes(TaskId),
     /// The parts of work, each with what it waits for.
     ShowParts(TaskId),
+    /// The talk that work came from.
+    Talk(TaskId),
     /// Why work was done, and where a card led.
     WhyWork(TaskId),
     WhyCard(OfferId),
@@ -232,6 +235,7 @@ impl Choice {
             | Choice::TalkOver(t)
             | Choice::Changes(t)
             | Choice::ShowParts(t)
+            | Choice::Talk(t)
             | Choice::WhyWork(t) => (0, t.0),
             Choice::Do(o, _) | Choice::NotNow(o) | Choice::Look(o) | Choice::WhyCard(o) => (1, o.0),
             Choice::Resend | Choice::Rewrite => (5, 0),
@@ -285,6 +289,7 @@ impl Choice {
             Choice::Open(_)
                 | Choice::Changes(_)
                 | Choice::ShowParts(_)
+                | Choice::Talk(_)
                 | Choice::WhyWork(_)
                 | Choice::WhyCard(_)
         )
@@ -684,6 +689,8 @@ pub struct Tui {
     pub(crate) pictures: Pictures,
     /// Something from outside changed what a key does (`aim.rs`).
     pub(crate) turned: Option<Turned>,
+    /// The question Shift+Tab asks before yolo.
+    pub(crate) before_yolo: BeforeYolo,
     /// The terminal, while the bridge runs on one and nobody is at it.
     pub(crate) stage: Option<Box<Stage>>,
     /// The words in the box are on their way.
@@ -808,6 +815,7 @@ impl Tui {
             ground: Ground::default(),
             pictures,
             turned: None,
+            before_yolo: BeforeYolo::default(),
             stage: None,
             sending: false,
             kept_watches: RefCell::default(),
@@ -890,6 +898,10 @@ impl Tui {
     /// The commands that match what is typed, while a command is being typed.
     pub(crate) fn commands(&self) -> Vec<(&'static str, &'static str)> {
         let c = &self.console;
+        // the question before yolo stands where they would
+        if self.before_yolo.asking.is_some() {
+            return Vec::new();
+        }
         if self.before_models().is_some() {
             return vec![MODELS_COMMAND];
         }
@@ -1508,8 +1520,10 @@ impl Tui {
 
     /// Handles one key. `false`: the operator quit.
     pub fn key(&mut self, k: KeyEvent) -> bool {
+        let was = self.box_before_yolo();
         let goes_on = self.press(k);
         self.box_follows();
+        self.before_yolo_follows(was);
         goes_on
     }
 
@@ -1546,6 +1560,9 @@ impl Tui {
                 KeyCode::Esc => self.console.wiped = Some(wiped),
                 _ => {}
             }
+        }
+        if self.before_yolo_key(k) {
+            return true;
         }
         if k.modifiers.contains(KeyModifiers::CONTROL) {
             match k.code {
@@ -1616,6 +1633,7 @@ impl Tui {
     /// with it: a line break in it is never an Enter. While `/models` is open it goes on one line
     /// into the one that asks for it, or nowhere: it may be a key.
     pub fn paste(&mut self, text: &str) {
+        let was = self.box_before_yolo();
         self.dirty = true;
         self.opening = None;
         if self.connect.is_open() {
@@ -1628,6 +1646,7 @@ impl Tui {
             // some tools that write down what is spoken end it with a line break
             self.pasted.push(text.trim().to_owned());
         }
+        self.before_yolo_follows(was);
     }
 
     fn insert(&mut self, text: &str) {
@@ -1671,18 +1690,6 @@ impl Tui {
     fn turn(&mut self, by: usize) {
         let at = VIEWS.iter().position(|v| *v == self.view).unwrap_or(0);
         self.go(VIEWS[(at + by) % VIEWS.len()]);
-    }
-
-    /// Shift+Tab: the next autonomy mode, and on the footer what it means.
-    fn next_mode(&mut self) {
-        let Some(mode) = self.bridge.mode() else {
-            return;
-        };
-        let set = self.has_engine(move |b| b.set_mode(mode.next(), "Shift+Tab"));
-        self.notice = Some(match set {
-            Ok(said) => (format!("{said} · /autonomy explains"), false),
-            Err(why) => (format!("✗ {why}"), true),
-        });
     }
 
     /// Theseus starts by itself what it offers.
@@ -2104,6 +2111,7 @@ impl Tui {
             Choice::Rule(shown, pick) => return self.pick_rule(shown, pick),
             Choice::Changes(t) => return self.show(&format!("/changes {t}")),
             Choice::ShowParts(t) | Choice::Open(t) => return self.open_from_the_talk(t),
+            Choice::Talk(t) => return self.show(&format!("/talk {t}")),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
             Choice::WhyCard(o) => return self.show(&format!("/why {o}")),
             Choice::AllHelp => return self.hear(Ok(self.all_help())),
@@ -2340,6 +2348,9 @@ impl Tui {
             return;
         }
         self.unpick();
+        if self.console.prompt.is_open() && self.nods_to_yolo(&text) {
+            return;
+        }
         if self.pictures_wait(command) {
             return;
         }
@@ -2490,7 +2501,15 @@ impl Tui {
         // whoever waits longer than this sees that something goes on
         const MOST: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 150 });
         let verb = text.split(' ').next().unwrap_or_default();
-        let opens = ["/changes", "/history", "/proposals", "/read", "/why"].contains(&verb);
+        let opens = [
+            "/changes",
+            "/history",
+            "/proposals",
+            "/read",
+            "/talk",
+            "/why",
+        ]
+        .contains(&verb);
         let passes = command && opens && from != View::Chat;
         self.still = passes.then(|| Instant::now() + MOST);
         let reply = self.converse(text, from);
@@ -2636,7 +2655,8 @@ impl Tui {
             out.push_str(&format!("{:<11} {what}\n", view.name()));
         }
         out.push_str(
-            "\nShift+Tab changes how much Theseus does without asking: ask, pilot, auto, yolo.\n\
+            "\nShift+Tab changes how much Theseus does without asking: ask, pilot, auto, and \
+             yolo once you pick it.\n\
              To send a picture, drop its file here, paste it with Ctrl+V, or type its path.\n\
              Alt+Enter starts a new line. Ctrl+T changes the theme.\n\
              Ctrl+Z goes back to the shell until you type fg. Ctrl+C quits.",

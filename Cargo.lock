@@ -3678,6 +3678,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "theseus-ledger",
  "thiserror 2.0.21",
 ]
 

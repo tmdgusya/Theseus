@@ -260,9 +260,11 @@ impl Tui {
         if self.bridge.panel() && area.width >= WIDE {
             return Place::Panel;
         }
-        // the header, its rule and the footer
+        // the header, its rule and the footer, and the box with the question before yolo on it
         let rest = 2 + u16::from(!self.is_short(area)) + 1 + 1;
-        let free = area.height.saturating_sub(rest + self.box_height(area));
+        let boxed = self.box_height(area);
+        let boxed = boxed + self.before_yolo_height(area, boxed);
+        let free = area.height.saturating_sub(rest + boxed);
         match self.view != View::Deck && free >= ROWS && self.underway.is_open() {
             true => Place::Line,
             false => Place::Header,

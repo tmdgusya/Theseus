@@ -12,14 +12,16 @@
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use theseus_ledger::{ActOption, KeptRule, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus};
+use theseus_ledger::{
+    ActOption, KeptRule, MAX_WORD, ProposalId, Ref, TalkKind, Task, TaskId, TaskStatus, Tells,
+};
 use theseus_script::ScriptError;
 
 use theseus_canon::Status;
 
+use crate::brief;
 use crate::goal::GoalOrder;
 use crate::keep;
-use crate::quote;
 use crate::registry::Call;
 
 /// The one function that puts a card in the conversation. Only the role that talks with the
@@ -39,6 +41,7 @@ pub(crate) struct Arg {
     /// What to know before choosing, in place of the action's own note.
     pub note: Option<String>,
     pub keeps: Option<KeptRule>,
+    pub tells: Option<Tells>,
 }
 
 /// What an action needs to be told in `with`.
@@ -116,13 +119,16 @@ pub static WORK: Wants = Wants {
     },
 };
 
-/// Words of the sovereign's for the crew of work under way. The whole sentence goes, for what was
-/// quoted may leave out the "not" in it.
+/// What the talk settled, for the crew of work under way (`spec/PassedOn.tla` `Offer`): words of the
+/// sovereign's, whole sentences of them, and what Theseus adds, apart.
 pub static TELL: Wants = Wants {
-    ts: "task: TaskId; said: string",
+    ts: "task: TaskId; said?: string[]; added?: string[]; again?: true",
     fields: true,
     read: |call, asked| {
-        let e = |e: theseus_ledger::Error| e.to_string();
+        let e = |e: theseus_ledger::Error| match e {
+            theseus_ledger::Error::Invalid(why) => why,
+            e => e.to_string(),
+        };
         let t = task(call, &asked["task"])?;
         if !call.ledger.takes_words(t.id).map_err(e)? {
             return Err(match t.status {
@@ -133,18 +139,37 @@ pub static TELL: Wants = Wants {
                 _ => format!("{} has ended; offer `again`, or new work", t.id),
             });
         }
-        let said = asked["said"].as_str().ok_or("needs `said`, their words")?;
+        let lines = |key| {
+            let given = asked.as_object().and_then(|a| brief::lines(a, key));
+            given.ok_or_else(|| format!("`{key}` is a list of strings"))
+        };
+        let (quotes, added) = (lines("said")?, lines("added")?);
+        if quotes.is_empty() && added.is_empty() {
+            return Err("needs `said`, their words, or `added`, what you add".into());
+        }
+        brief::fits(quotes.iter().map(String::as_str), &added, MAX_WORD)?;
         let spoken = call.ledger.spoken(keep::conversation(call)?).map_err(e)?;
-        let quote = quote::find(&spoken, said).ok_or_else(|| {
-            let near = quote::nearest(&spoken, said);
-            let near =
-                near.map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
-            format!("they did not say {said:?} in this talk.{near} Copy their words exactly")
-        })?;
+        let said = brief::quoted(&spoken, &quotes)?;
+        brief::fits(said.iter().map(|q| q.sentence.as_str()), &added, MAX_WORD)?;
+        let pasted: Vec<_> = said.iter().filter_map(|q| q.pasted.as_ref()).collect();
+        let pasted: Vec<_> = pasted
+            .iter()
+            .map(|p| format!("You pasted “{p}”.\n"))
+            .collect();
+        let tells = Tells {
+            task: t.id,
+            brief: brief::brief(said, added),
+        };
+        let again = asked["again"] == true;
+        call.ledger
+            .can_offer_to_tell(call.execution.id, call.seq, &tells, again)
+            .map_err(e)?;
         Ok(Arg {
-            typed: format!("{} {}", t.id, quote.sentence),
-            called: format!("the crew of “{}”: “{}”", t.title, quote.sentence),
-            note: quote.pasted.map(|p| format!("You pasted “{p}”.\n{TOLD}")),
+            typed: format!("{} {}", t.id, tells.brief.line()),
+            // its card shows the rest apart: whose words are whose
+            called: format!("the crew of “{}”", t.title),
+            note: (!pasted.is_empty()).then(|| pasted.concat() + TOLD),
+            tells: Some(tells),
             ..Arg::default()
         })
     },
@@ -799,7 +824,7 @@ pub static ACTIONS: &[Action] = &[
         line: "/again {}",
         button: "Try again",
         says: "Try {} once more",
-        note: "It starts over. What was done before stays.",
+        note: "It starts over, or goes on from where a limit ended it. What was done before stays.",
         look: false,
     },
     Action {
@@ -1091,6 +1116,15 @@ pub static ACTIONS: &[Action] = &[
         look: true,
     },
     Action {
+        name: "open.talk",
+        wants: Some(&WORK),
+        line: "/talk {}",
+        button: "Open it",
+        says: "The talk that {} came from",
+        note: "",
+        look: true,
+    },
+    Action {
         name: "why",
         wants: Some(&RECORD),
         line: "/why {}",
@@ -1128,13 +1162,20 @@ impl Action {
                 .unwrap_or_else(|| self.note.replace(MIDNIGHT, &day_begins())),
             look: self.look,
             keeps: with.and_then(|a| a.keeps.clone()),
+            tells: with.and_then(|a| a.tells.clone()),
         }
     }
 }
 
+/// What the card says that offers `name`, an action that takes nothing along.
+pub fn card(name: &str) -> Option<ActOption> {
+    let action = ACTIONS.iter().find(|a| a.name == name)?;
+    action.wants.is_none().then(|| action.option(None))
+}
+
 /// What is done to one piece of work: never a choice between two of them, so each is on a card of
 /// its own and picking one leaves the other open.
-const APART: [&str; 4] = ["start", "start.parts", "stop", "again"];
+const APART: [&str; 5] = ["start", "start.parts", "stop", "again", "tell"];
 
 fn read(call: &Call<'_>, asked: &Value) -> Result<ActOption, String> {
     let name = asked["do"]

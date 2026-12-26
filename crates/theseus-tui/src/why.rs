@@ -10,8 +10,8 @@ use serde_json::Value;
 use theseus_canon::{ALL_WORK, Bundle, Concept, ThreadEnd};
 use theseus_genesis::UNDECIDED;
 use theseus_ledger::{
-    Base, Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref, RunId,
-    Seq, Spend, SpendOf, Verdict, revealed,
+    Base, Brief, Cap, Decider, ExecutionId, Inscription, Measure, Origin, Overrun, Proposal, Ref,
+    RunId, Seq, Spend, SpendOf, Verdict, revealed,
 };
 
 use theseus_genesis::Rules;
@@ -248,8 +248,17 @@ impl Why<'_> {
                     );
                 };
                 let at = clock(&told.word.at);
-                self.push(depth, Mark::Head, "", format!("{id} · you said it at {at}"));
-                self.push(depth, Mark::Field, "words", told.word.text);
+                match &told.word.sent {
+                    Some(sent) => {
+                        let head = format!("{id} · you sent it from a talk at {at}");
+                        self.push(depth, Mark::Head, "", head);
+                        self.brief(depth, sent.brief.clone());
+                    }
+                    None => {
+                        self.push(depth, Mark::Head, "", format!("{id} · you said it at {at}"));
+                        self.push(depth, Mark::Field, "words", told.word.text);
+                    }
+                }
                 for h in &told.heard {
                     let how = match h.briefed {
                         true => "in its briefing".to_owned(),
@@ -269,6 +278,14 @@ impl Why<'_> {
                 if let Some(message) = told.passed {
                     let to = format!("Theseus, as {message}");
                     self.push(depth, Mark::Field, "went to", to);
+                }
+                let card = told.word.sent.map(|sent| sent.card);
+                if let Some(card) = card
+                    && let Some(exec) = self.conn.and_then(|c| acts::offered_by(c, card))
+                {
+                    let picked = format!("picked on {card}: offered by {exec}");
+                    self.push(depth, Mark::Hop, "", picked);
+                    self.execution(exec, None, depth + 1);
                 }
                 self.push(depth, Mark::Hop, "", format!("said to {}", told.word.task));
                 self.cite(&Cite::Task(told.word.task), depth + 1);
@@ -596,6 +613,18 @@ impl Why<'_> {
         }
     }
 
+    /// What a card showed of a talk: whose words are whose, and the messages that they are from.
+    fn brief(&mut self, depth: u16, brief: Brief) {
+        for q in brief.said {
+            let by = if q.pasted { " (pasted)" } else { "" };
+            let said = format!("“{}”{by} · {}", q.words, q.message);
+            self.push(depth, Mark::Field, "you said", said);
+        }
+        for line in brief.added {
+            self.push(depth, Mark::Field, "added", line);
+        }
+    }
+
     /// Where a Task came from, by its records: the message, the call that offered it, and what
     /// was decided about it.
     fn origin(&mut self, conn: &Connection, t: &Task, depth: u16) {
@@ -609,17 +638,9 @@ impl Why<'_> {
             self.push(depth, Mark::Field, "offered", format!("{exec}#{seq}{by}"));
         }
         let agreed = theseus_ledger::agreed(conn, t.id).unwrap_or_default();
-        for q in agreed.brief.said {
-            self.push(
-                depth,
-                Mark::Field,
-                "you said",
-                format!("“{}” · {}", q.words, q.message),
-            );
-        }
-        let added = agreed.brief.added.into_iter().map(|l| ("added", l));
-        for (label, line) in added.chain(agreed.planned.into_iter().map(|l| ("planned", l))) {
-            self.push(depth, Mark::Field, label, line);
+        self.brief(depth, agreed.brief);
+        for line in agreed.planned {
+            self.push(depth, Mark::Field, "planned", line);
         }
         for d in story::decisions(conn, t.id) {
             let label = if d.started { "started" } else { "not yet" };
@@ -733,7 +754,7 @@ fn same_dir(path: &str, bundle: &Bundle) -> bool {
     canon(std::path::Path::new(path)).is_some_and(|a| Some(a) == canon(bundle.root()))
 }
 
-/// Why a run stopped for budget, and whether a spend budget ran out (rather than its turns);
+/// Why a run stopped at a limit, and whether a spend budget ran out (rather than its turns);
 /// `None` when it stopped for anything else.
 fn budget_stop(stop: &Value) -> Option<(String, bool)> {
     if stop["reason"] != "budget" {
@@ -741,10 +762,7 @@ fn budget_stop(stop: &Value) -> Option<(String, bool)> {
     }
     let turns = stop["turns"].as_u64().unwrap_or_default();
     let Some(spend) = stop.get("spend") else {
-        return Some((
-            format!("the turn budget ran out after {turns} turns"),
-            false,
-        ));
+        return Some((talk::out_of_turns(stop), false));
     };
     let text = match serde_json::from_value::<Overrun>(spend.clone()) {
         Ok(Overrun {

@@ -23,6 +23,15 @@ const BETWEEN: Duration = Duration::from_secs(1);
 /// What goes on beside all work, by name.
 pub(crate) const SCRIPT: &str = "A script of its own";
 const DREAM: &str = "Looking back over finished work";
+/// The button that has work which ended done once more.
+pub(crate) fn again_word(stopped: bool, cut_short: bool) -> &'static str {
+    match (stopped, cut_short) {
+        (true, _) => "Start it again",
+        (false, true) => "Continue",
+        (false, false) => "Try again",
+    }
+}
+
 /// Work that ended undone and can be tried again from the conversation: the newest.
 const UNDONE: usize = 2;
 
@@ -291,6 +300,15 @@ impl Tui {
                 _ => None,
             });
         undone.take(UNDONE).collect()
+    }
+
+    /// A limit ended `task`, so that trying it again goes on from there.
+    pub(crate) fn was_cut_short(&self, task: TaskId) -> bool {
+        self.snap
+            .talk
+            .lines
+            .iter()
+            .any(|l| matches!(&l.what, What::Ended { task: t, cut_short: true, .. } if *t == task))
     }
 
     /// The work somebody is on now.

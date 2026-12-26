@@ -128,6 +128,7 @@ pub(crate) fn keep(call: &Call<'_>, asked: &Value) -> Result<Arg, String> {
             when: way.when,
             replaces: replaces.map(|h| (h.id.to_string(), h.text.clone())),
         }),
+        tells: None,
     })
 }
 

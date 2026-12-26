@@ -17,6 +17,7 @@ use theseus_ai::{
     Usage,
 };
 use theseus_host::ledger::content_hash;
+use theseus_host::ledger::files;
 
 /// A model ready to call, and the planks that say which one it is.
 pub struct Resolved {
@@ -97,7 +98,7 @@ pub fn canonical_spec(spec: &str, base: &Path) -> Result<String, String> {
 /// already holds them, and the model is asked only for the turns after.
 pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Resolved, String> {
     if let Some(file) = spec.strip_prefix("mock:") {
-        let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        let text = files::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         let (provider, pricing, images, turns) =
             match serde_json::from_str(&text).map_err(|e| format!("{file}: canned turns: {e}"))? {
                 CannedFile::Turns(turns) => (None, None, true, turns),
@@ -133,7 +134,7 @@ pub fn resolve(spec: &str, catalog: Option<&Path>, answered: usize) -> Result<Re
     let path = catalog_path(catalog);
     let user = match &path {
         Some(p) if p.exists() => {
-            std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?
+            files::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?
         }
         Some(p) if catalog.is_some() => return Err(format!("{}: no such catalog", p.display())),
         _ => String::new(),

@@ -12,12 +12,12 @@ use serde_json::{Value, json};
 use theseus_canon::{Bundle, Canon, Change, Concept, Status, ThreadEnd, Why};
 use theseus_ledger::{
     Brief, EntryId, Ledger, NewChange, NewLogEntry, NewProposal, NewTask, Orders, Origin,
-    ProposalAuthor, Quoted, Ref, Task, TaskId, TaskStatus,
+    ProposalAuthor, Ref, Task, TaskId, TaskStatus, files,
 };
 use theseus_script::ScriptError;
 
+use crate::brief::{self, MAX_BRIEF};
 use crate::folder;
-use crate::quote;
 use crate::registry::Call;
 
 const SH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -29,7 +29,7 @@ pub(crate) fn type_error(message: impl Into<String>) -> ScriptError {
     ScriptError::new("TypeError", message)
 }
 
-fn ledger_error(e: theseus_ledger::Error) -> ScriptError {
+pub(crate) fn ledger_error(e: theseus_ledger::Error) -> ScriptError {
     ScriptError::new("LedgerError", e.to_string())
 }
 
@@ -59,11 +59,12 @@ fn write_recorded(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptE
     let name = target
         .file_name()
         .ok_or_else(|| type_error(format!("{path} is not a file path")))?;
+    files::apart(target).map_err(|e| io_error(path, e))?;
     let meta = std::fs::metadata(target);
     let size = meta.as_ref().map_or(0, |m| m.len());
     // nothing is read of a pipe or a device, nor all of a file too big to be kept
     let small = size <= folder::TEXT || size == text.len() as u64;
-    let was = (small && meta.as_ref().is_ok_and(|m| m.is_file())).then(|| std::fs::read(target));
+    let was = (small && meta.as_ref().is_ok_and(|m| m.is_file())).then(|| files::read(target));
     let was = was.and_then(Result::ok);
     let change = NewChange {
         path: &folder::called(&home(call), Path::new(path)),
@@ -81,7 +82,7 @@ fn write_recorded(path: &str, text: &str, call: &Call<'_>) -> Result<(), ScriptE
         call.execution.id.0,
         call.seq
     ));
-    std::fs::write(&tmp, text).map_err(|e| io_error(path, e))?;
+    files::write(&tmp, text).map_err(|e| io_error(path, e))?;
     std::fs::rename(&tmp, target).map_err(|e| io_error(path, e))
 }
 
@@ -93,7 +94,7 @@ fn home(call: &Call<'_>) -> PathBuf {
 
 pub fn fs_read(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
     let path = str_arg(args, 0, "fs.read(path)")?;
-    std::fs::read_to_string(at(call, path))
+    files::read_to_string(at(call, path))
         .map(Value::String)
         .map_err(|e| io_error(path, e))
 }
@@ -111,7 +112,7 @@ pub fn fs_edit(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptError> {
         .get(1)
         .and_then(Value::as_array)
         .ok_or_else(|| type_error("fs.edit(_, edits) must be an array"))?;
-    let mut text = std::fs::read_to_string(at(call, path)).map_err(|e| io_error(path, e))?;
+    let mut text = files::read_to_string(at(call, path)).map_err(|e| io_error(path, e))?;
     for (i, edit) in edits.iter().enumerate() {
         let old = edit
             .get("old")
@@ -745,7 +746,7 @@ pub fn canon_propose(call: &Call<'_>, args: &[Value]) -> Result<Value, ScriptErr
 // ── thread ──────────────────────────────────────────────────────────────────────
 
 /// The Task the calling execution serves: execution → run → task.
-fn current_task(
+pub(crate) fn current_task(
     call: &Call<'_>,
 ) -> Result<(theseus_ledger::Run, theseus_ledger::Task), ScriptError> {
     let id = call.execution.id;
@@ -793,10 +794,6 @@ fn task_ref(v: &Value) -> Option<TaskId> {
     v.as_str()?.strip_prefix("task/")?.parse().ok().map(TaskId)
 }
 
-/// Longest brief a Task may be offered with, in characters. Its crew is told all of it, so what
-/// does not fit is refused here and never cut there.
-pub const MAX_BRIEF: usize = 6_000;
-
 /// The `brief` of a Task offered by a run of `parent` (Briefing.tla `Offer` and `Split`).
 fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, ScriptError> {
     let shape = || type_error("brief must be { said?: string[], added?: string[] }");
@@ -807,74 +804,26 @@ fn brief(call: &Call<'_>, parent: TaskId, given: &Value) -> Result<Brief, Script
     if given.keys().any(|k| k != "said" && k != "added") {
         return Err(shape());
     }
-    let list = |key: &str| -> Result<Vec<String>, ScriptError> {
-        let mut out = Vec::new();
-        match given.get(key) {
-            None | Some(Value::Null) => {}
-            Some(Value::Array(lines)) => {
-                for line in lines {
-                    let line = line.as_str().ok_or_else(shape)?;
-                    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-                    if !line.is_empty() && !out.contains(&line) {
-                        out.push(line);
-                    }
-                }
-            }
-            Some(_) => return Err(shape()),
-        }
-        Ok(out)
-    };
+    let list = |key| brief::lines(given, key).ok_or_else(shape);
     let (quotes, added) = (list("said")?, list("added")?);
-    let too_long = |size: usize| {
-        type_error(format!(
-            "the brief is {size} characters long, and at most {MAX_BRIEF} fit: keep the conditions and leave the rest out. A quote brings the whole sentence or list it stands in; when that is too long, ask them to say it by itself"
-        ))
-    };
-    let size = |lines: &[String]| lines.iter().map(|l| l.chars().count()).sum::<usize>();
+    let too_long = |why| type_error(format!("brief: {why}"));
     // before anything is looked up, however much a script sends
-    let given = size(&quotes) + size(&added);
-    if given > MAX_BRIEF {
-        return Err(too_long(given));
-    }
-    let mut said: Vec<quote::Quote> = Vec::new();
+    let words = quotes.iter().map(String::as_str);
+    brief::fits(words, &added, MAX_BRIEF).map_err(too_long)?;
+    let mut said = Vec::new();
     if !quotes.is_empty() {
         if !call.ledger.is_conversation(parent).map_err(ledger_error)? {
             return Err(type_error(
-                "brief.said: you did not hear the talk, and what the person said goes along with every part by itself; put what you add in brief.added",
+                "brief.said: you were not in the talk, and what the person said goes along with every part by itself; put what you add in brief.added",
             ));
         }
         let spoken = call.ledger.spoken(parent).map_err(ledger_error)?;
-        for words in quotes {
-            let q = quote::find(&spoken, &words).ok_or_else(|| {
-                let near = quote::nearest(&spoken, &words)
-                    .map_or_else(String::new, |s| format!(" The nearest they said is {s:?}."));
-                type_error(format!(
-                    "brief.said: the person did not say {words:?} in this talk.{near} Copy their words exactly, one piece each, or put it in brief.added as yours"
-                ))
-            })?;
-            // One line for each sentence or list, whole: a part of it may say the opposite.
-            let within = |a: &quote::Quote, b: &quote::Quote| {
-                a.message == b.message && b.at.0 <= a.at.0 && a.at.1 <= b.at.1
-            };
-            if !said.iter().any(|s| within(&q, s)) {
-                said.retain(|s| !within(s, &q));
-                said.push(q);
-            }
-        }
+        said = brief::quoted(&spoken, &quotes)
+            .map_err(|why| type_error(format!("brief.said: {why}")))?;
     }
-    let said: Vec<Quoted> = said
-        .into_iter()
-        .map(|q| Quoted {
-            pasted: q.pasted.is_some(),
-            words: q.sentence,
-            message: q.message,
-        })
-        .collect();
-    let all = said.iter().map(|q| q.words.chars().count()).sum::<usize>() + size(&added);
-    if all > MAX_BRIEF {
-        return Err(too_long(all));
-    }
-    Ok(Brief { said, added })
+    let sentences = said.iter().map(|q| q.sentence.as_str());
+    brief::fits(sentences, &added, MAX_BRIEF).map_err(too_long)?;
+    Ok(brief::brief(said, added))
 }
 
 /// What the model is told of the other cards, once `new` is offered in the conversation `talk`: those

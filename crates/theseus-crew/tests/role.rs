@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use theseus_crew::{Crew, DEFAULT_ROLE, Rule, UNIVERSAL, rollup};
+use theseus_crew::{CREWS, Crew, DEFAULT_ROLE, Rule, UNIVERSAL, VOICE, rollup};
 use theseus_host::canon::Bundle;
 use theseus_host::ledger::{Task, TaskId, TaskStatus};
 
@@ -65,6 +65,10 @@ fn the_builtin_crew_has_every_role_with_least_privilege_grants() {
         for f in UNIVERSAL {
             assert!(functions.contains(&f), "{} lacks {f}", role.name);
         }
+        // the voice is in the talk itself
+        for f in CREWS {
+            assert_eq!(functions.contains(&f), role.name != VOICE, "{}", role.name);
+        }
         assert!(!role.prompt.is_empty() && !role.model.is_empty());
     }
     // Who plans or builds may ask the sovereign; the others report what they could not settle.
@@ -120,9 +124,10 @@ fn a_world_doc_overrides_what_it_sets_and_can_add_a_role() {
     );
     let cook = crew.role("cook").unwrap();
     assert_eq!(cook.title, "Cook");
-    assert_eq!(cook.turns, 30);
+    assert_eq!(cook.turns, None, "no limit unless its page sets one");
     let mut expected = vec!["fs.read"];
     expected.extend(UNIVERSAL);
+    expected.extend(CREWS);
     let mut got = cook.grant.functions();
     got.sort_unstable();
     expected.sort_unstable();

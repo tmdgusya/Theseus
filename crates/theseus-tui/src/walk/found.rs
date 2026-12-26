@@ -25,6 +25,7 @@ fn with_a_card(lines: usize) -> (Walker<Crew>, OfferId) {
         note: String::new(),
         look: false,
         keeps: None,
+        tells: None,
     };
     let card = crew
         .l

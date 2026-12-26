@@ -31,7 +31,7 @@ As of commit `2d68708` (2026-12-19), `theseus-ai`, `theseus-loop`, `theseus-scri
 - §2.7 Cost: always estimated from catalog prices, with their tiers for long inputs. A cost the provider reports is not read.
 - §0 and §4.5 Budget: budgets are not a `Deny` policy on every host call. The loop checks the meter between turns and ends the run with a budget stop (§2.7). Scripts read `budget.remaining()`.
 - §3.4 Session tree: each run's session is one linear chain, because a trigger refuses an entry whose parent is not the run's last entry. A retry on the next model is a new run of the same Task.
-- §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task` and `propose`; `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
+- §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task`, `propose` and `talk` ([the talk behind the work](conversation.md#the-talk-behind-the-work)); `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
 - `fs.list` leaves out what git and Theseus keep for themselves (`.git`, `.theseus`) and what a `.gitignore` names, unless the glob begins with its path. What was left out is on the script's console, journaled beside the result, so a resumed run is told the same.
 - §4.5 Policies: `Yolo` is the default. `Guarded` exists, but no option or setting selects it.
 - §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator, the Shipwright and the generic `crew` role have `petition.ask`. It takes `{ question, options? }`, with two to six short options the user can pick from.
@@ -47,7 +47,7 @@ Every engine rule comes from the three principles and the Charter. Each rule is 
 | | Append, do not modify | Committed messages and journal entries are immutable. Retries and forks are kept as new branches |
 | [Ariadne's Thread](../philosophy/ariadnes-thread.md) | Make the plan visible | The model's action is always a **script**. The script is the record of the plan |
 | | Every action hangs on the Thread | An Execution hangs on Run → Task → Voyage, and every host call has a sequence number (seq) |
-| | The model can see the Thread too | `canon.why(id)` reads the path up to the Vision; `thread.task()` reads the goal currently being served |
+| | The model can see the Thread too | `canon.why(id)` reads the path up to the Vision; `thread.task()` reads the goal currently being served, `thread.talk()` the talk it came from |
 | [Daedalus' Blueprint](../philosophy/daedalus-blueprint.md) | The spec defines the semantics | The loop is [`AgentLoop.tla`](../../spec/AgentLoop.tla); durable execution is [`Journal.tla`](../../spec/Journal.tla) |
 | | Event names are the spec's action names | `JournalIntent`, `JournalEffect`, `JournalOutcome`, `JournalReplay`, … |
 | | Deterministic skeleton, probabilistic judgment | Only the model and `model.ask` make judgments. Replay, policy, and budget are deterministic code |
@@ -219,7 +219,10 @@ The cache hit rate also depends on this invariant.
 - `Usage { input, output, cache_read, cache_write, cost: Cost, cost_source: Reported | Estimated }`.
   If the provider reports cost, that value is used; otherwise it is estimated from catalog prices. The budget hook uses this value.
 - **Metering.** Every model request that goes out is one append-only `spend` row in the Ledger, written by whoever made it: the loop's `Meter` for a run's turn (answered, failed or aborted), the caller of a host call such as a dream's `model.ask`. The Ledger stamps origin and role from the run or execution, so spend is attributed run → Task, origin, role and the model that answered. Cost is recorded only when the model has a price; otherwise it is unknown, not zero.
-- **Budgets.** `[budget]` in the ship's configuration (`.theseus/config.toml` beside the Ledger) caps tokens and USD per UTC day, per Task (all its runs) and per run. The Ledger keeps every change with its source. Before each request the loop asks its meter; once a binding budget has run out the run ends with `StopReason::Budget { turns, spend }`, `spend` naming the budget (`AgentLoop.tla` `SpendExhausted`). `budget.remaining()` returns what is left of the tightest binding budget.
+- **Budgets.** Nothing is limited until the user limits it. `[budget]` in the ship's configuration (`.theseus/config.toml` beside the Ledger) caps tokens and USD per UTC day, per Task (all its runs) and per run. The Ledger keeps every change with its source. Before each request the loop asks its meter; once a binding budget has run out the run ends with `StopReason::Budget { turns, spend }`, `spend` naming the budget (`AgentLoop.tla` `SpendExhausted`). `budget.remaining()` returns what is left of the tightest binding budget.
+- **Turns.** A run takes as many as it needs. The user may limit them: `--max-turns`, or else the lower of `turns` in a World's `crew/<role>.md` and `[budget] run = { turns = N }`. A run that reaches the limit ends with `StopReason::Budget { turns, set_by }`, and `set_by` names the setting (`AgentLoop.tla` `TurnsExhausted`). Without a limit a run ends when the model finishes, when the user stops it, or when the provider fails for good.
+- **Going on after a limit.** "Continue" on work that a limit ended makes a new Task whose first run goes on from the last message of the run before, in the same folder. It counts only its own turns, against the limits of that moment. Work that ended for another reason starts over.
+- **A long run and the context window.** The transcript keeps everything. What is sent is fitted to the model: once it fills 90% of the room, the oldest steps are left out down to half of it, and a note takes their place with what the model had said at each and the ids of the executions. The task, the user's words and the newest step always stay. Where a provider still says that the prompt is too long, less is sent, up to 12 times.
 - Retries: 429 and 5xx are retried with exponential backoff. The `retry-after` header is honored.
   **Provider fallback** (the next candidate for the same alias) is a policy of the upper layer (`theseus-crew`), not this layer.
 
@@ -242,7 +245,7 @@ The Task briefing (the Task, its `serves` path, related Principles) is given as 
 
 ```
 turn:
-  transform_context(messages)            # hook: pruning, summary entries
+  transform_context(messages)            # what fits the model: oldest steps left out, with a note
   prepare_request(ctx)                   # hook: budget check, model swap
   ai.stream(...)  ──events──▶ subscribers
   no run(code) ─▶ interactive: the reply ends. Crew: SystemNote "end with report", then next turn
@@ -256,7 +259,7 @@ turn:
 - If one assistant message contains several `run` calls, they execute one at a time in call order. Parallelism happens inside the script with `Promise.all`.
 - Large intermediate results stay in script variables. Only the `return` value and the output go back to the model.
   If the output exceeds the limit, it is truncated; the full text stays in the Ledger and only a reference is returned.
-- Loop semantics (turns, result pairing, steering, abort, budget) are exactly [`AgentLoop.tla`](../../spec/AgentLoop.tla). That spec holds for any number of tools.
+- Loop semantics (turns, result pairing, steering, abort, a limit the user set) are exactly [`AgentLoop.tla`](../../spec/AgentLoop.tla). That spec holds for any number of tools.
 - What the user says to a crew at work is in the Ledger before anybody hears it (`words`), and that a run heard it is in the commit of the message that tells it (`heard`). So a crash or a change of model neither loses a word nor tells it twice. A report is not taken while a word waits ([`Words.tla`](../../spec/Words.tla)).
 
 ### 3.3 Events
@@ -383,6 +386,7 @@ When calls go out concurrently, as with `Promise.all`, seq numbers follow **the 
 Crews share one folder with each other, with their commands and with the user, so the folder alone cannot say who changed what. The Ledger says it, in the order of [`spec/Changes.tla`](../../spec/Changes.tla).
 
 - **A write is recorded before it is made.** `fs.write` and `fs.edit` commit what the file holds and what they put there (`file_changes`, with each text kept once by its hash), and only then write. When a write runs again after a crash and finds its own text, the first record stands. Whether the call came to pass is the journal's word: a refused or failed call changed nothing, and one cut off while writing is told as unsure.
+- **No call opens the ledger's own files.** SQLite's locks belong to the process: closing any other handle on the ledger, its `-wal` or its `-shm` drops them all, and another process may then write into the middle of a commit. So `fs.read`, `fs.write` and `fs.edit` refuse a path that is, or leads to, one of them, and say how to read the records: `theseus log` and `theseus why` in a shell, which is a process of its own. Whatever else Theseus opens by a name somebody gave it (attachments, pages, `.gitignore` files) goes the same way (`theseus_ledger::files`).
 - **What a work changed** is the recorded calls of its Task and its parts, file by file. Calls that follow on each other are one change. When something else changed the file in between, that is said, and its lines are not shown as the work's own.
 - **What a command changed nobody sees.** After `sh`, the files of the folder that changed while it ran are named (`command_looks`), except those that hold what a recorded call put there. A deleted file leaves nothing to see, so the names in the folder are taken before the command as well, and one that is there no more is named as deleted. Nobody is said to have done it.
 - **Not known, and said so:** files that git is told to leave out, what tools fetch or build (`node_modules`, `target` and the like), files outside the folder, commands cut off by a crash, and a folder too large to look over in half a second (a quarter before the command).
@@ -453,7 +457,7 @@ pub struct AgentSpec {
 | Herald | `canon` (read), `thread.task` |
 | Logician | `canon`, `fs`, `sh` (TLC, Apalache) |
 
-Every role has `report`, `budget.remaining`, and `log`. The engine stamps the signature on each log entry with the role and model alias ([Logbook](logbook.md)). Only the Captain and the Navigator have `petition`. Policy turns other Crews' Sovereignty questions into `Park`.
+Every role has `report`, `budget.remaining`, and `log`; every role but the one that talks with the user has `thread.talk`. The engine stamps the signature on each log entry with the role and model alias ([Logbook](logbook.md)). Only the Captain and the Navigator have `petition`. Policy turns other Crews' Sovereignty questions into `Park`.
 
 - **Swarm**: Task DAG → `JoinSet` + `Semaphore`. One Crew run is one independent loop instance.
 - **fallback**: on `Error` or `Refusal`, retry with the `fallback` alias on a new branch of the same session tree. The journal starts with a new Execution.
