@@ -29,6 +29,12 @@ pub(crate) struct Tools {
 
 pub(crate) fn attempt(shield: &Shield) -> Result<Tools, Why> {
     let only = |reason: String| Why { reason, help: None };
+    // it owns the disks and what the covers are made of
+    if rustix::process::geteuid().is_root() {
+        return Err(only(
+            "I run as root here, and nothing can be kept from what root runs.".into(),
+        ));
+    }
     let need = |name: &str| {
         trusted(name).map_err(|theirs| match theirs {
             None => absent(name),
@@ -188,13 +194,12 @@ fn in_path(name: &str) -> impl Iterator<Item = PathBuf> {
 /// `name` from the user's path, by its real path: the first that nobody with the user's rights can
 /// replace. `Err`: there is none, or only ones that can be.
 fn trusted(name: &str) -> Result<PathBuf, Option<PathBuf>> {
-    let root = rustix::process::geteuid().is_root();
     let mut theirs = None;
     for file in in_path(name) {
         let Ok(real) = file.canonicalize() else {
             continue;
         };
-        if root || !real.ancestors().any(open_to_us) {
+        if !real.ancestors().any(open_to_us) {
             // a program that goes by several names finds out by which it was called
             let own = real.file_name() == Some(OsStr::new(name));
             let fixed = !own && !file.ancestors().any(open_to_us);
