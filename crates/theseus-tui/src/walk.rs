@@ -392,7 +392,9 @@ pub fn plan(dice: &mut Dice, n: usize, lines: &[&str]) -> Vec<Step> {
             }),
             18 => {
                 let code = match dice.below(4) {
-                    0 => KeyCode::Char(*dice.pick(&['c', 't', 'u', 'e', 'a', 'w', 'h', 'j', 'z'])),
+                    0 => KeyCode::Char(
+                        *dice.pick(&['c', 't', 'u', 'e', 'o', 'a', 'w', 'h', 'j', 'z']),
+                    ),
                     1 => KeyCode::F(1 + dice.below(12) as u8),
                     _ => dice.pick(&CODES).0,
                 };
@@ -1419,6 +1421,15 @@ impl<S: Ship> Walker<S> {
             return fault("the log's cursor is on nothing", format!("{id}"));
         }
         let watches = tui.watches();
+        if tui.view == View::Log
+            && tui.sheet().is_none()
+            && !self.small()
+            && let Some(day) = tui.watch_index(&watches)
+            && let Some(Item::Entry(i)) = tui.item_at(&watches[day])
+            && tui.log.cite > tui.last_cite(i)
+        {
+            return fault("a citation is chosen that does not show", format!("{i}"));
+        }
         for g in watches.iter() {
             for item in &g.items {
                 let there = match item {
@@ -1503,6 +1514,10 @@ impl<S: Ship> Walker<S> {
                 "Alt+Enter" => vec![Step::Press(KeyEvent::new(
                     KeyCode::Enter,
                     KeyModifiers::ALT,
+                ))],
+                "Ctrl+O" => vec![Step::Press(KeyEvent::new(
+                    KeyCode::Char('o'),
+                    KeyModifiers::CONTROL,
                 ))],
                 "Ctrl+E" => vec![Step::Press(KeyEvent::new(
                     KeyCode::Char('e'),

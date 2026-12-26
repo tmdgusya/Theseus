@@ -1032,7 +1032,11 @@ impl Crew {
         let entries = self.l.logbook(None).ok()?;
         let old = entries.last().map(|e| e.id).filter(|_| dice.one_in(4));
         let mut cites = vec![Ref::Exec(e)];
-        cites.extend((0..dice.below(4)).map(|_| Ref::Exec(ExecutionId(1 + dice.below(9) as i64))));
+        // a dream cites all that it read
+        let more = if dice.one_in(4) { 60 } else { 4 };
+        cites.extend(
+            (0..dice.below(more)).map(|_| Ref::Exec(ExecutionId(1 + dice.below(9) as i64))),
+        );
         self.l
             .append_log(&NewLogEntry {
                 execution: e,

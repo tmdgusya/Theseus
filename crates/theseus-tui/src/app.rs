@@ -48,6 +48,7 @@ use crate::sheet::{self, Sheets};
 use crate::speech::Speech;
 use crate::stage::Stage;
 use crate::talk::{Offer, What};
+use crate::ui::cites;
 use crate::ui::status::Place;
 use crate::underway::{Underway, known, silent};
 use crate::voice::Voice;
@@ -512,6 +513,11 @@ pub(crate) struct LogSel {
     pub watch: Option<(String, Watch)>,
     pub entry: Option<LogKey>,
     pub cite: usize,
+    /// All that the entry under the cursor cites can be gone through.
+    pub unfolded: bool,
+    /// The columns of the list as it was last drawn, and how many rows of citations unfold there.
+    pub width: usize,
+    pub rows: usize,
     /// How far the entry under the cursor is read, where it is longer than the window.
     pub scroll: usize,
     /// How many of its rows stand above and below the window.
@@ -1691,6 +1697,11 @@ impl Tui {
                 {
                     self.correct();
                 }
+                KeyCode::Char('o')
+                    if self.view == View::Log && !self.typing() && self.sheet().is_none() =>
+                {
+                    self.fold_cites();
+                }
                 _ => {}
             }
             return true;
@@ -2554,6 +2565,7 @@ impl Tui {
                     self.log.watch = Some((fix.day().to_owned(), fix.watch));
                     self.log.entry = Some(LogKey::Entry(fix.id));
                     self.log.cite = 0;
+                    self.log.unfolded = false;
                 }
             }
             Prompt::Change(_) => self.card_changed(),
@@ -2865,6 +2877,8 @@ impl Tui {
         self.log.watch = Some((e.day().to_owned(), e.watch));
         self.log.entry = Some(LogKey::Entry(id));
         self.log.cite = cite;
+        // it may be one that does not show while they are folded
+        self.log.unfolded = cite > 0;
         let at = self.snap.log.iter().position(|e| e.id == id);
         if let Some(i) = at {
             self.open_entry(i);
@@ -3335,9 +3349,48 @@ impl Tui {
         }
     }
 
+    /// Whether the entry `i` cites more than it shows at once.
+    pub(crate) fn cites_fold(&self, i: usize) -> bool {
+        cites::folded(&self.snap.log[i], self.log.width, self.lang).is_some()
+    }
+
+    /// The last citation of the entry `i`, which is under the cursor, that can be chosen now.
+    pub(crate) fn last_cite(&self, i: usize) -> usize {
+        let e = &self.snap.log[i];
+        let shown = match cites::folded(e, self.log.width, self.lang) {
+            Some(f) if !self.log.unfolded => f.shown,
+            _ => e.cites.len(),
+        };
+        shown.saturating_sub(1)
+    }
+
+    /// The entry under the cursor, if it cites more than it shows at once.
+    fn folding(&self) -> Option<usize> {
+        let watches = self.watches();
+        let w = self.watch_index(&watches)?;
+        match self.item_at(&watches[w])? {
+            Item::Entry(i) => self.cites_fold(i).then_some(i),
+            _ => None,
+        }
+    }
+
+    /// Unfolds what the entry under the cursor cites, or folds it again.
+    fn fold_cites(&mut self) {
+        if let Some(i) = self.folding() {
+            self.log.unfolded = !self.log.unfolded;
+            self.log.cite = self.log.cite.min(self.last_cite(i));
+            // they stand at its end
+            self.log.scroll = usize::MAX;
+        }
+    }
+
     fn log_key(&mut self, k: KeyEvent) {
+        let unfolded = self.folding().filter(|_| self.log.unfolded);
         if k.code == KeyCode::Esc {
-            return self.go(View::Chat);
+            return match unfolded {
+                Some(_) => self.fold_cites(),
+                None => self.go(View::Chat),
+            };
         }
         let watches = self.watches();
         let Some(w) = self.watch_index(&watches) else {
@@ -3347,13 +3400,25 @@ impl Tui {
             return;
         };
         let (above, below) = self.log.over;
+        // through the rows of what is unfolded, and on from its first and last
+        if let Some(i) = unfolded
+            && below == 0
+            && matches!(k.code, KeyCode::Up | KeyCode::Down)
+        {
+            let (cites, up) = (&self.snap.log[i].cites, k.code == KeyCode::Up);
+            if let Some(to) = cites::row_from(cites, self.log.cite, up, self.log.width) {
+                self.log.cite = to;
+                self.log.scroll = usize::MAX;
+                return;
+            }
+        }
         match k.code {
             // an entry longer than the window is read before the next one comes
             KeyCode::Up if above > 0 => self.log.scroll -= above.min(3),
             KeyCode::Down if below > 0 => self.log.scroll += below.min(3),
             KeyCode::Left | KeyCode::Right => {
                 if let Item::Entry(e) = item {
-                    let last = self.snap.log[e].cites.len().saturating_sub(1);
+                    let last = self.last_cite(e);
                     self.log.cite = match k.code {
                         KeyCode::Left => self.log.cite.saturating_sub(1),
                         _ => (self.log.cite + 1).min(last),
@@ -3418,6 +3483,7 @@ impl Tui {
         let key = Some(self.log_key_of(item));
         if self.log.entry != key {
             self.log.cite = 0;
+            self.log.unfolded = false;
             self.log.scroll = 0;
         }
         self.log.watch = Some((group.day.clone(), group.watch));

@@ -149,6 +149,8 @@ fn log(
 pub fn build(dir: &Path) -> Fixture {
     let world = dir.join("world");
     copy_dir(&real_world(), &world);
+    // the rules this project keeps are not the fixture's: nobody picked them there
+    fs::remove_dir_all(world.join("always")).ok();
     fs::create_dir_all(world.join("goals")).unwrap();
     fs::write(world.join("goals/epoch-maintenance.md"), EPOCH).unwrap();
     fs::write(world.join("goals/voyage-hygiene.md"), VOYAGE).unwrap();

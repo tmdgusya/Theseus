@@ -1929,6 +1929,8 @@ pub const TEXTS: Texts = Texts {
         corrected: |ids| format!("  → correction {ids}"),
         why: "[why]",
         by_you: "— you",
+        records: |n| format!("{n} records"),
+        record_at: |k, n| format!("record {k} of {n}"),
         working: |n| format!("{n} working"),
         wants_you: |n| format!("{n} {}", if n == 1 { "needs you" } else { "need you" }),
         say_work: "Tell Theseus what you want done, such as “Sum up what is in this folder”.",

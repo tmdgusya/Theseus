@@ -9144,3 +9144,167 @@ fn work_says_what_a_goal_aims_for_and_how_it_ended() {
         }
     }
 }
+
+/// History with the cursor on an entry that cites `n` calls.
+fn citing(w: u16, ht: u16, n: u32) -> Harness {
+    let mut h = opened(w, ht);
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    let dream = h.fx.ids.dream;
+    l.append_log(&NewLogEntry {
+        execution: dream,
+        seq: 2,
+        watch: "night".into(),
+        kind: "event".into(),
+        text: "Replayed what was done.".into(),
+        template: None,
+        cites: (1..=n).map(|k| Ref::Call(dream, k)).collect(),
+        signer: "herald (deep)".into(),
+        dream: true,
+        corrects: None,
+    })
+    .unwrap();
+    h.tui = again(&h);
+    h.go(View::Log);
+    h.press(KeyCode::End);
+    h.draw();
+    h
+}
+
+/// The rows from the sentence of that entry to who signed it.
+fn cited_rows(h: &mut Harness) -> Vec<String> {
+    let s = h.screen();
+    let from = s.lines().skip(row_of(&s, "Replayed what was done."));
+    let mut out = Vec::new();
+    for line in from {
+        out.push(line.trim_end().to_owned());
+        if line.contains("— herald") {
+            return out;
+        }
+    }
+    panic!("nobody signed:\n{s}");
+}
+
+/// What stands reversed: the citation Enter opens.
+fn chosen(h: &mut Harness) -> String {
+    let buf = h.draw();
+    let cells = buf.area.positions();
+    let cells = cells.filter(|p| buf[*p].bg == Color::Rgb(0xee, 0xf1, 0xf6));
+    cells.map(|p| buf[p].symbol().to_owned()).collect()
+}
+
+#[test]
+fn one_or_two_citations_show_as_they_are() {
+    for (w, ht) in [(40, 20), (80, 24), (200, 50)] {
+        for n in [1, 2] {
+            let mut h = citing(w, ht, n);
+            let rows = cited_rows(&mut h).join("\n");
+            assert_eq!(rows.matches("[exec/").count(), n as usize, "{rows}");
+            assert!(!rows.contains("records"), "{rows}");
+            assert!(!h.screen().contains("Ctrl+O"), "nothing to unfold");
+            let before = h.screen();
+            h.ctrl('o');
+            assert_eq!(before, h.screen());
+        }
+    }
+}
+
+#[test]
+fn a_few_citations_that_fit_on_the_row_all_show() {
+    let mut h = citing(120, 40, 5);
+    let rows = cited_rows(&mut h);
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[1].matches("[exec/").count(), 5, "{rows:#?}");
+    assert!(!h.screen().contains("Ctrl+O"));
+    // and fold where they do not
+    let mut h = citing(40, 20, 5);
+    let rows = cited_rows(&mut h);
+    let on: Vec<_> = rows.iter().filter(|r| r.contains("[exec/")).collect();
+    assert_eq!(on.len(), 1, "{rows:#?}");
+    assert!(on[0].contains("… 5 records"), "{rows:#?}");
+}
+
+#[test]
+fn many_citations_take_one_row_until_they_are_unfolded() {
+    for (w, ht) in [(40, 12), (40, 24), (60, 20), (80, 24), (120, 40), (240, 70)] {
+        let mut h = citing(w, ht, 289);
+        let folded = cited_rows(&mut h);
+        let on: Vec<_> = folded.iter().filter(|r| r.contains("[exec/")).collect();
+        assert_eq!(on.len(), 1, "{w}x{ht}: {folded:#?}");
+        assert!(on[0].contains("… 289 records  Ctrl+O"), "{folded:#?}");
+        assert!(h.screen().contains("Ctrl+O unfold"), "{}", h.screen());
+        let shown = on[0].matches("[exec/").count();
+
+        // → stops at the last that shows
+        for _ in 0..shown + 3 {
+            h.press(KeyCode::Right);
+        }
+        let dream = h.fx.ids.dream;
+        assert_eq!(chosen(&mut h), format!("[{dream}#{shown}]"));
+        assert_eq!(cited_rows(&mut h), folded, "nothing moves");
+
+        h.ctrl('o');
+        let open = cited_rows(&mut h);
+        assert!(open.len() * 2 <= usize::from(ht), "{w}x{ht}: {open:#?}");
+        assert!(open[1].contains(&format!("record {shown} of 289")));
+        assert!(h.screen().contains("Ctrl+O fold"), "{}", h.screen());
+        assert_eq!(chosen(&mut h), format!("[{dream}#{shown}]"));
+
+        // each of them comes under the cursor, in sight
+        for k in shown + 1..=289 {
+            h.press(KeyCode::Right);
+            assert_eq!(chosen(&mut h), format!("[{dream}#{k}]"), "{w}x{ht}");
+        }
+        h.press(KeyCode::Right);
+        let last = cited_rows(&mut h);
+        assert_eq!(last.len(), open.len(), "it keeps its height");
+        assert!(last[1].contains("record 289 of 289"), "{last:#?}");
+        // and by rows
+        h.press(KeyCode::Up);
+        assert_ne!(chosen(&mut h), format!("[{dream}#289]"));
+        h.press(KeyCode::Down);
+        assert_eq!(cited_rows(&mut h).len(), open.len());
+
+        // folded again, the cursor is on one that shows
+        h.ctrl('o');
+        assert_eq!(cited_rows(&mut h), folded);
+        assert_eq!(chosen(&mut h), format!("[{dream}#{shown}]"));
+    }
+}
+
+#[test]
+fn an_unfolded_citation_opens_and_esc_folds_before_it_leaves() {
+    let mut h = citing(100, 40, 289);
+    let dream = h.fx.ids.dream;
+    h.ctrl('o');
+    for _ in 0..40 {
+        h.press(KeyCode::Right);
+    }
+    h.press(KeyCode::Enter);
+    assert!(
+        h.screen().contains(&format!("{dream}#41")),
+        "{}",
+        h.screen()
+    );
+    h.press(KeyCode::Esc);
+    assert_eq!(chosen(&mut h), format!("[{dream}#41]"), "back where it was");
+    h.press(KeyCode::Esc);
+    assert_eq!(h.tui.view(), View::Log);
+    assert!(cited_rows(&mut h)[1].contains("… 289 records"));
+    // another entry begins folded, and so does this one when it is come back to
+    h.ctrl('o');
+    h.press(KeyCode::Home);
+    h.press(KeyCode::End);
+    assert!(cited_rows(&mut h)[1].contains("… 289 records"));
+    // a window made smaller leaves the cursor on what shows
+    for _ in 0..9 {
+        h.press(KeyCode::Right);
+    }
+    h.term = Terminal::new(TestBackend::new(40, 20)).unwrap();
+    assert_eq!(chosen(&mut h), format!("[{dream}#1]"));
+    h.press(KeyCode::Esc);
+    assert_eq!(h.tui.view(), View::Chat);
+    // all of them are still on record
+    let l = Ledger::open(&h.fx.ledger).unwrap();
+    let kept = l.logbook(None).unwrap();
+    assert_eq!(kept.last().unwrap().cites.len(), 289);
+}
