@@ -19,6 +19,7 @@ pub(crate) mod read;
 mod rules;
 mod session;
 mod sheet;
+pub(crate) mod status;
 mod work;
 
 use std::collections::BTreeSet;
@@ -40,6 +41,7 @@ use crate::reader::{self, Cite, Exec, Health, Signer, Task, Watch};
 use crate::record;
 use crate::when;
 use crate::why::{self, Mark};
+use status::Place;
 
 #[derive(Clone, Copy)]
 struct Sty {
@@ -397,10 +399,16 @@ fn why_rows(lines: &[why::Line], lead: &str, max: usize, s: Sty) -> Vec<Line<'st
 impl Tui {
     pub fn render(&mut self, f: &mut Frame) {
         // before the frame counts as drawn: what is new since the last one is in no row of it
-        if !self.only_glides() {
+        let glides = self.only_glides();
+        if !glides {
             self.chat.kept = None;
+            // so far it may have some: the frame is of this beat
+            self.oars_shown.set(true);
         }
         self.drawn();
+        if !glides {
+            self.oars_shown.set(false);
+        }
         self.shown.borrow_mut().clear();
         let area = f.area();
         let ink = self.ink();
@@ -423,7 +431,8 @@ impl Tui {
                 ),
                 s.dim,
             );
-            return;
+            self.place = Place::Header;
+            return self.beats();
         }
         // what is above the footer, and one row for it: a long notice pushes the rest up
         let whole = area;
@@ -432,6 +441,7 @@ impl Tui {
             height: area.height - (low - 1),
             ..area
         };
+        self.place = self.tells(area);
         let cursor = if self.connect.is_open() {
             self.models(buf, area, s)
         } else if self.at_home() {
@@ -457,7 +467,7 @@ impl Tui {
                 View::Deck => self.deck_view(buf, body, s),
                 View::Log => self.log_view(buf, body, s),
             }
-            if self.view == View::Chat {
+            let cursor = if self.view == View::Chat {
                 let body = Rect {
                     x: area.x,
                     width: area.width,
@@ -471,11 +481,17 @@ impl Tui {
                     ..chat::column(area)
                 };
                 self.talk_box(buf, under, false, s)
+            };
+            // over whatever of the talk or the list of commands has the whole width
+            if self.place == Place::Panel {
+                self.panel(buf, area, top, s);
             }
+            cursor
         };
         // last: what its keys do hangs on what was just laid out
         self.footer(buf, whole, s);
         undisguise(buf);
+        self.beats();
         f.set_cursor_position(cursor);
     }
 
@@ -548,27 +564,25 @@ impl Tui {
         (!out.is_empty()).then(|| Line::from(out))
     }
 
-    /// The project, what is being worked on (or what is wrong with the records), what works and
-    /// what needs you; the views; today's spend, where there is room. The oars move only while a
-    /// crew rows.
+    /// The project, or what is wrong with the records; the views; today's spend, where there is
+    /// room. Where nothing else on the screen tells of what is under way, also what is being worked
+    /// on, how many work and what needs you. The oars move only while a crew rows.
     fn header(&mut self, buf: &mut Buffer, area: Rect, s: Sty) {
         let w = usize::from(area.width);
+        let here = self.place == Place::Header;
         let mut state = Vec::new();
         let working = self.working();
-        if working > 0 {
+        if here && working > 0 {
             state.push(span(format!("{} {working} working", self.oars()), s.dim));
         }
         let open = self.needs_you();
-        if open > 0 {
-            let asked = self.snap.open_petitions().map(|p| Fresh::Petition(p.id));
-            let proposed = self.snap.proposals.iter().map(|p| Fresh::Proposal(p.id));
-            let new = asked.chain(proposed).any(|f| self.mark(f).is_some());
+        if here && open > 0 {
             if working > 0 {
                 state.push(span("   ", s.base));
             }
             state.push(span(
                 format!("⚑ {open} {}", needs(open)),
-                if new { s.flash } else { s.red },
+                if self.asks_anew() { s.flash } else { s.red },
             ));
         }
         let spent = area.height < 3 && self.snap.today.as_ref().is_some_and(over);
@@ -583,7 +597,8 @@ impl Tui {
         if let Some(wrong) = self.trouble(s) {
             top.push(span("   ", s.base));
             top.extend(wrong.spans);
-        } else if room >= 12
+        } else if here
+            && room >= 12
             && let Some(work) = self.in_hand(s, room)
         {
             top.push(span(" · ", s.dim));

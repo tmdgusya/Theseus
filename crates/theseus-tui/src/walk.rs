@@ -26,6 +26,8 @@ use crate::app::{Choice, DeckKey, LogKey, Prompt, Tui, View};
 use crate::attach::spaced;
 use crate::is_command;
 use crate::model::Item;
+use crate::ui::chat::column;
+use crate::ui::status::Place;
 use crate::ui::width;
 
 #[cfg(test)]
@@ -276,7 +278,7 @@ pub fn plan(dice: &mut Dice, n: usize, lines: &[&str]) -> Vec<Step> {
         KeyCode::End,
     ];
     // where the layout changes, and what people have
-    const SIZES: [(u16, u16); 16] = [
+    const SIZES: [(u16, u16); 19] = [
         (80, 24),
         (80, 24),
         (120, 40),
@@ -292,6 +294,9 @@ pub fn plan(dice: &mut Dice, n: usize, lines: &[&str]) -> Vec<Step> {
         (100, 12),
         (41, 60),
         (300, 100),
+        (155, 30),
+        (156, 24),
+        (170, 40),
         (1, 1),
     ];
     let mut out = Vec::new();
@@ -808,6 +813,7 @@ impl<S: Ship> Walker<S> {
         }
         self.box_and_cursor()?;
         self.body()?;
+        self.told_once()?;
         self.pick_in_sight()?;
         self.drafts_lead_back()?;
         self.counts()
@@ -1010,6 +1016,45 @@ impl<S: Ship> Walker<S> {
         let ink = rows[top + 1..foot].iter().any(|r| !letters(r).is_empty());
         if !ink {
             return fault("a view shows nothing", format!("{:?}", self.tui.view));
+        }
+        Ok(())
+    }
+
+    /// What is under way is told in one place: beside the talk, or in the header.
+    fn told_once(&self) -> Check {
+        let (tui, buf) = (&self.tui, self.frame());
+        let wide = tui.connect.is_open()
+            || tui.at_home()
+            || tui.cast_off.is_some()
+            || tui.first_goal.as_ref().is_some_and(|f| f.globe.is_some());
+        if wide {
+            return Ok(());
+        }
+        let area = buf.area;
+        let col = column(area);
+        let row = |y: u16, from: u16| -> String {
+            (from..area.right())
+                .map(|x| bare(buf[(x, y)].symbol()))
+                .collect()
+        };
+        let head = row(area.y, area.x);
+        let state = ["working", "needs you", "need you"];
+        let state = state.iter().any(|s| head.trim_end().ends_with(s));
+        let mut beside = (area.y + 1..area.bottom()).map(|y| row(y, col.right()));
+        // a narrow window has no margin to spare
+        let beside = area.width >= 60 && beside.any(|r| !r.trim().is_empty());
+        let panel = tui.place == Place::Panel;
+        if panel && state || beside && (!panel || col.right() + 34 > area.right()) {
+            return fault(
+                "what is under way is told twice",
+                format!("{:?}", tui.place),
+            );
+        }
+        if tui.needs_you() > 0 && !beside && !state {
+            return fault(
+                "nothing tells what is under way",
+                format!("{:?}", tui.place),
+            );
         }
         Ok(())
     }

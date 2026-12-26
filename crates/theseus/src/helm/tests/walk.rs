@@ -9,7 +9,7 @@ use theseus_tui::walk::{Call, Dice, Ship, Walker, seeds};
 
 use super::*;
 
-const LINES: [&str; 26] = [
+const LINES: [&str; 28] = [
     "/",
     "/help",
     "/models",
@@ -22,6 +22,8 @@ const LINES: [&str; 26] = [
     "/budget",
     "/autonomy",
     "/autonomy yolo",
+    "/panel off",
+    "/panel on",
     "/dream",
     "/genesis Sort the notes",
     "/task Sort the notes",

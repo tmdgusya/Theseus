@@ -1,7 +1,7 @@
 //! The TUI's state and what each key does to it. Selections are kept by identity (a concept
 //! path, a Task id, an entry id), so a ledger refresh never moves the cursor onto something else.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
@@ -45,6 +45,7 @@ use crate::session::{Doing, Session};
 use crate::sheet::{self, Sheets};
 use crate::stage::Stage;
 use crate::talk::{Offer, What};
+use crate::ui::status::Place;
 use crate::underway::{Underway, known, silent};
 use crate::voice::Voice;
 use crate::woke::Woke;
@@ -522,6 +523,8 @@ pub struct Tui {
     pub(crate) dirty: bool,
     /// What the clock had moved in the last frame ([`Tui::steps`]).
     drawn_steps: (u128, u128, i64),
+    /// The last frame has oars in it.
+    pub(crate) oars_shown: Cell<bool>,
     /// A readable ledger has been seen: what changes after that is news.
     loaded: bool,
     pub(crate) fresh: BTreeMap<Fresh, Instant>,
@@ -578,6 +581,8 @@ pub struct Tui {
     /// What the panel and the line beside the talk tell of, and the ends of work the sovereign has
     /// seen.
     pub(crate) underway: Underway,
+    /// Where the last frame told of it.
+    pub(crate) place: Place,
     /// Something of that is new since the engine was last heard.
     news: bool,
     pub(crate) seen_ends: BTreeSet<TaskId>,
@@ -698,6 +703,7 @@ impl Tui {
             last_poll: None,
             dirty: true,
             drawn_steps: Default::default(),
+            oars_shown: Cell::new(false),
             loaded: false,
             fresh: BTreeMap::new(),
             shown: RefCell::default(),
@@ -726,6 +732,7 @@ impl Tui {
             still: None,
             doing: Doing::new(),
             underway: Underway::default(),
+            place: Place::default(),
             news: false,
             seen_ends: BTreeSet::new(),
             world_root: opts.world,
@@ -834,6 +841,7 @@ impl Tui {
         if !(self.motion && (self.rowing() || self.speaking.is_some())) {
             return "│││";
         }
+        self.oars_shown.set(true);
         let beat = self.started.elapsed().as_millis() / BEAT.as_millis() % 4;
         ["╲╲╲", "│││", "╱╱╱", "│││"][beat as usize]
     }
@@ -961,11 +969,22 @@ impl Tui {
             && self.cast_off.is_none()
     }
 
+    /// Oars are on the screen, and they row.
+    fn beating(&self) -> bool {
+        self.oars_shown.get() && self.motion && (self.rowing() || self.speaking.is_some())
+    }
+
+    /// The frame is drawn: whether oars are in it is known only now.
+    pub(crate) fn beats(&mut self) {
+        if !self.beating() {
+            self.drawn_steps.0 = 0;
+        }
+    }
+
     /// What of the screen the clock moves in steps: the oars, the marks of what came, and the
     /// minutes that work under way has taken.
     fn steps(&self) -> (u128, u128, i64) {
-        let rows = self.motion && (self.rowing() || self.speaking.is_some());
-        let oars = match rows {
+        let oars = match self.beating() {
             true => self.started.elapsed().as_millis() / BEAT.as_millis(),
             false => 0,
         };
@@ -1053,7 +1072,7 @@ impl Tui {
             wait = wait.min(every.saturating_sub(Duration::from_micros(over)));
         };
         if self.motion {
-            if self.rowing() || self.speaking.is_some() {
+            if self.beating() {
                 step(self.started, BEAT);
             }
             self.fresh.values().for_each(|at| step(*at, MARK));

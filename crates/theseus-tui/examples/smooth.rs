@@ -801,6 +801,8 @@ fn plays() -> Vec<(&'static str, Play)> {
         ("views-8000", play(300, 8000, 0, views)),
         ("crews", play(3000, 8000, 4, scrolling)),
         ("crews-typing", play(3000, 8000, 4, typing)),
+        ("ten", play(3000, 8000, 10, scrolling)),
+        ("ten-typing", play(3000, 8000, 10, typing)),
         ("streaming", play(300, 400, 0, streaming)),
         ("streaming-crews", play(3000, 8000, 4, streaming)),
         ("streaming-long", play(300, 400, 0, long_answer)),

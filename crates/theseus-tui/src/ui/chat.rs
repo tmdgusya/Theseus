@@ -34,7 +34,7 @@ use crate::talk::{Offer, Reply, What};
 /// The parts a card gives a row each.
 const LISTED: usize = 5;
 /// Widest the conversation gets: longer lines are hard to read.
-const COLUMN: u16 = 88;
+pub(super) const COLUMN: u16 = 88;
 /// Most rows of a long message the box shows at once.
 const BOX_ROWS: usize = 4;
 /// What stands under a message that another process is answering.
@@ -48,7 +48,7 @@ const AGAIN: [(Choice, &str); 2] = [
 const SCENE: (u16, u16) = (8, 22);
 
 /// The column the box and the conversation share.
-pub(super) fn column(area: Rect) -> Rect {
+pub(crate) fn column(area: Rect) -> Rect {
     let w = COLUMN.min(area.width.saturating_sub(4));
     Rect {
         x: area.x + (area.width - w) / 2,
@@ -152,6 +152,8 @@ pub(crate) struct Said {
     apart: Vec<bool>,
     /// What is read next begins here (`ChatScroll::from`).
     begins: bool,
+    /// The first and the last row that say how this work ended.
+    pub over: Option<TaskId>,
     /// The picture it is a row of, which of them it is, and the column the picture begins at.
     picture: Option<(Rc<SlicedProtocol>, u16, u16)>,
 }
@@ -201,6 +203,7 @@ impl Said {
         let row = |(spans, picked)| Said {
             picked,
             card: self.card,
+            over: self.over,
             ..Said::new(self.knot.clone(), spans)
         };
         rows.into_iter().map(row).collect()
@@ -216,6 +219,7 @@ impl Said {
             about: None,
             apart: Vec::new(),
             begins: false,
+            over: None,
             picture: None,
         }
     }
@@ -880,9 +884,13 @@ impl Tui {
         };
         let card = picked.and_then(|row| read::card_at(&cards, row));
         let card = card.filter(|_| takes);
+        let over: Vec<TaskId> = (rows[in_sight.clone()].iter())
+            .filter_map(|r| r.over)
+            .collect();
         self.chat.read.drawn(&rows, &cards, in_sight, card);
         self.chat.hidden = picked.is_some_and(|row| row < at || below(at, row))
             || card.is_some_and(|c| self.chat.read.unread(&rows, c).is_some());
+        over.into_iter().for_each(|task| self.saw_end(task));
         let first = top - shown as u16;
         if sky > 0 {
             for y in body.y..first {
@@ -1238,7 +1246,9 @@ impl Tui {
                         true => format!("{title} · stopped"),
                         false => format!("{title} · {status}"),
                     };
+                    let from = out.len();
                     self.block(&mut out, knot, &head, style.patch(s.bold), w, s);
+                    out[from].over = Some(*task);
                     if let Some(report) = report {
                         self.written(&mut out, span("│", s.dim), report, s.base, w, s);
                     }
@@ -1264,7 +1274,10 @@ impl Tui {
                         (Choice::Changes(*task), "Show changes"),
                         (Choice::WhyWork(*task), "Why"),
                     ];
-                    out.push(self.choices_among(&live, &choices, s));
+                    out.push(Said {
+                        over: Some(*task),
+                        ..self.choices_among(&live, &choices, s)
+                    });
                     out.push(bare(s));
                 }
                 What::Again(offer) => {

@@ -99,6 +99,9 @@ impl Context {
             Said::Autonomy(Some(mode)) if self.orders.autonomy.mode() == *mode => {
                 Some("it is so already".into())
             }
+            Said::Panel(Some(shown)) if self.orders.panel.is_shown() == *shown => {
+                Some("it is so already".into())
+            }
             Said::Improve(Some(mode)) => {
                 let now = Improvements::open(&self.setup.db).and_then(|s| s.hull_mode());
                 (now.ok() == Some(*mode)).then(|| "it is so already".into())

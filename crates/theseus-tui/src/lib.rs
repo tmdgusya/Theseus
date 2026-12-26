@@ -259,6 +259,11 @@ pub trait Bridge {
     fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
         Err("nothing to set here".into())
     }
+    /// Whether what is under way may stand beside the talk where the window is wide enough. Asked
+    /// for every frame, as the mode is.
+    fn panel(&self) -> bool {
+        true
+    }
     /// Where the first goal stands (`spec/Genesis.tla`); `None` before one was stated. Asked at
     /// every poll.
     fn genesis(&mut self) -> Option<Genesis> {
@@ -349,6 +354,7 @@ pub trait Live: Send + Sync {
     fn speaking(&self) -> Option<Speaking>;
     fn hush(&self) -> bool;
     fn mode(&self) -> Option<Mode>;
+    fn panel(&self) -> bool;
     fn at_sea(&self) -> usize;
 }
 

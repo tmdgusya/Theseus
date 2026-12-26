@@ -95,6 +95,7 @@ pub(super) struct State {
     dreaming: Option<bool>,
     no_crew: BTreeMap<TaskId, String>,
     genesis: bool,
+    no_panel: bool,
 }
 
 /// The engine: it does at once what it is asked, in the same ledger.
@@ -396,6 +397,10 @@ impl Bridge for Engine {
 
     fn dreaming(&self) -> Option<bool> {
         self.0.borrow().dreaming
+    }
+
+    fn panel(&self) -> bool {
+        !self.0.borrow().no_panel
     }
 
     fn at_sea(&self) -> usize {
@@ -936,7 +941,7 @@ impl Crew {
     /// What the engine says by itself.
     fn engine(&mut self, dice: &mut Dice) {
         let mut state = self.state.borrow_mut();
-        match dice.below(13) {
+        match dice.below(14) {
             0 | 1 => {
                 state.speaking = Some(Speaking {
                     text: dice.text(),
@@ -980,6 +985,7 @@ impl Crew {
                 }
             }
             10 => state.refuses = dice.one_in(3),
+            12 => state.no_panel = dice.one_in(2),
             11 => state.dreaming = *dice.pick(&[None, Some(true), Some(false)]),
             _ => {
                 let Some(job) = state.job else { return };

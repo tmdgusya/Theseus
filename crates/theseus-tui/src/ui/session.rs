@@ -102,6 +102,7 @@ impl Tui {
         self.session_body(buf, body, &mut session, w, s);
         self.sessions.insert(task, session);
         self.wrapped.borrow_mut().sweep();
+        self.saw_end(task);
     }
 
     /// What the work is, whole, and in a line how it stands and what it took.

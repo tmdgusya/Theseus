@@ -311,6 +311,9 @@ mod tests {
         fn mode(&self) -> Option<Mode> {
             None
         }
+        fn panel(&self) -> bool {
+            true
+        }
         fn at_sea(&self) -> usize {
             0
         }

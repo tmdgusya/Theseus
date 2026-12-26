@@ -85,6 +85,26 @@ pub(crate) fn silent(last: Option<i64>) -> Option<i64> {
     last.map(|last| now() - last).filter(|s| *s >= QUIET_SECS)
 }
 
+impl Work {
+    /// Somebody is on it.
+    pub fn goes(&self) -> bool {
+        matches!(self.stands, Standing::Works | Standing::Stopping)
+    }
+
+    /// How long nothing has been heard of it, once that is long.
+    pub fn quiet(&self) -> Option<i64> {
+        silent(self.last.filter(|_| self.goes()))
+    }
+}
+
+impl Underway {
+    /// Those that failed and were not seen yet, the newest first.
+    pub fn failures(&self) -> impl Iterator<Item = &Over> {
+        let failed = |o: &&Over| o.news && o.how == How::Failed;
+        self.ended.iter().filter(failed)
+    }
+}
+
 impl How {
     fn of(task: &Task) -> Option<How> {
         Some(match task.status {
@@ -117,6 +137,31 @@ impl Tui {
             self.dirty |= now != self.underway;
             self.underway = now;
         }
+    }
+
+    /// The sovereign saw that `task` ended: its entry in the talk, or its page.
+    pub(crate) fn saw_end(&mut self, task: TaskId) {
+        let status = self.snap.task(task).map(|t| t.status);
+        if matches!(
+            status,
+            None | Some(TaskStatus::Active | TaskStatus::Proposed)
+        ) {
+            return;
+        }
+        if !self.seen_ends.insert(task) {
+            return;
+        }
+        let mut ended = std::mem::take(&mut self.underway.ended);
+        for o in &mut ended {
+            o.news &= !self.knows_end(o.task);
+        }
+        // no more of what was seen than there is of it elsewhere
+        let mut seen = 0;
+        ended.retain(|o| {
+            seen += usize::from(!o.news);
+            o.news || seen <= ENDED
+        });
+        self.underway.ended = ended;
     }
 
     /// Whoever saw that work ended knows it of its parts too: its report is about them.
@@ -249,7 +294,7 @@ impl Tui {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use serde_json::json;
@@ -263,15 +308,15 @@ mod tests {
     use crate::table::Quiet;
 
     /// A ship with two goals and a talk.
-    struct Ship {
+    pub(crate) struct Ship {
         dir: tempfile::TempDir,
-        l: Ledger,
-        talk: TaskId,
-        holds: Vec<Hold>,
+        pub l: Ledger,
+        pub talk: TaskId,
+        pub holds: Vec<Hold>,
     }
 
     impl Ship {
-        fn new() -> Ship {
+        pub fn new() -> Ship {
             let dir = tempfile::tempdir().unwrap();
             let l = Ledger::open(&dir.path().join("ledger.sqlite")).unwrap();
             let goals = dir.path().join("world/goals");
@@ -289,18 +334,29 @@ mod tests {
             }
         }
 
+        /// A question of a crew's.
+        pub fn asks(&self, run: RunId, what: &str) {
+            let e = self.script(run, what);
+            let options = ["Yes".into(), "No".into()];
+            self.l.park(e, 1, what, None, &options).unwrap();
+        }
+
         fn db(&self) -> PathBuf {
             self.dir.path().join("ledger.sqlite")
         }
 
-        fn bridge(&self) -> Tui {
+        pub fn bridge(&self) -> Tui {
+            self.bridge_of(Quiet)
+        }
+
+        pub fn bridge_of(&self, engine: impl crate::Bridge + 'static) -> Tui {
             let world = self.dir.path().join("world");
-            let mut opts = TuiOptions::new(self.db(), world, Box::new(Quiet));
+            let mut opts = TuiOptions::new(self.db(), world, Box::new(engine));
             opts.motion = false;
             Tui::new(opts).unwrap()
         }
 
-        fn task(&self, title: &str, goal: &str, whole: Option<TaskId>) -> TaskId {
+        pub fn task(&self, title: &str, goal: &str, whole: Option<TaskId>) -> TaskId {
             let task = NewTask {
                 title: title.into(),
                 serves: format!("goals/{goal}.md"),
@@ -312,7 +368,7 @@ mod tests {
         }
 
         /// Offered in the talk, and started.
-        fn offered(&self, title: &str) -> TaskId {
+        pub fn offered(&self, title: &str) -> TaskId {
             let task = NewTask {
                 title: title.into(),
                 serves: "goals/book.md".into(),
@@ -325,7 +381,7 @@ mod tests {
             task
         }
 
-        fn begins(&self, task: TaskId) -> RunId {
+        pub fn begins(&self, task: TaskId) -> RunId {
             let run = NewRun {
                 task,
                 origin: Origin::Waking,
@@ -337,7 +393,7 @@ mod tests {
             self.l.create_run(&run).unwrap()
         }
 
-        fn script(&self, run: RunId, code: &str) -> ExecutionId {
+        pub fn script(&self, run: RunId, code: &str) -> ExecutionId {
             let script = NewExecution {
                 run_id: None,
                 code: code.into(),
@@ -350,12 +406,12 @@ mod tests {
             self.l.create_call_execution(run, &call, &script).unwrap()
         }
 
-        fn holds(&mut self, task: TaskId) {
+        pub fn holds(&mut self, task: TaskId) {
             let hold = Hold::take(&self.db(), &task).unwrap().unwrap();
             self.holds.push(hold);
         }
 
-        fn ends(&self, run: RunId, task: TaskId, how: TaskStatus) {
+        pub fn ends(&self, run: RunId, task: TaskId, how: TaskStatus) {
             let stop = json!({"reason": "stop", "turns": 1});
             let end = [(EntryKind::End, stop)];
             self.l.append_session(run, &end).unwrap();
@@ -384,10 +440,7 @@ mod tests {
         let links = s.task("Mend the links", "links", None);
         s.task("Write the soup chapter", "book", None);
         let run = s.begins(pasta);
-        let asks = s.script(run, "petition.ask");
-        let options = ["Yes".into(), "No".into()];
-        s.l.park(asks, 1, "Fresh **pasta** too?", None, &options)
-            .unwrap();
+        s.asks(run, "Fresh **pasta** too?");
         s.begins(links);
         s.holds(links);
         tui.refresh();
@@ -452,6 +505,7 @@ mod tests {
         let two = s.task("Write the second", "book", Some(whole));
         s.ends(s.begins(one), one, TaskStatus::Done);
         s.ends(s.begins(two), two, TaskStatus::Failed);
+        std::thread::sleep(std::time::Duration::from_millis(3));
         s.ends(s.begins(whole), whole, TaskStatus::Partial);
         tui.refresh();
         let news = |tui: &Tui| -> Vec<String> {
