@@ -32,6 +32,7 @@ toml_edit = "0.25"
 theseus-tui = { path = "../theseus-tui", features = ["walk"] }
 ratatui = "0.30"
 rusqlite = { version = "0.37", features = ["bundled"] }
+rustix = { version = "1", features = ["pty", "termios"] }
 tempfile = "3"
 
 [lints]

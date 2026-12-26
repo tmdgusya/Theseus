@@ -14,10 +14,10 @@ use tempfile::TempDir;
 use theseus_genesis::{Event, Genesis, STARTER, Store};
 use theseus_ledger::{
     ActOption, Attempt, Brief, Budgets, CallKey, Cap, Decider, EntryId, EntryKind, ExecutionId,
-    Grade, Hold, Inscription, Ledger, MessageId, Mode, NewChange, NewExecution, NewLogEntry,
-    NewProposal, NewRun, NewSpend, NewTask, OfferId, Orders, Origin, PetitionId, PlankSet,
-    ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId, TaskStatus, Tells, Tokens,
-    VERDICTS, Verdict, Word,
+    Grade, Hold, Inscription, Ledger, MessageId, Mode, ModeChangeId, NewChange, NewExecution,
+    NewLogEntry, NewModeChange, NewProposal, NewRun, NewSpend, NewTask, OfferId, Orders, Origin,
+    PetitionId, PlankSet, ProposalAuthor, ProposalId, Ref, RunId, Spender, Status, TaskId,
+    TaskStatus, Tells, Tokens, VERDICTS, Verdict, Word,
 };
 
 use super::{Call, Dice, Ship, Step, Walker, press, seeds, steps, told};
@@ -28,6 +28,8 @@ use crate::{
     Speaking, TuiOptions, WithPictures,
 };
 
+/// The bridge that answers, as the ledger names it.
+const BRIDGE: &str = "this bridge";
 /// The buttons that have work done once more.
 const AGAIN: [&str; 3] = ["Try again", "Start it again", "Continue"];
 
@@ -99,6 +101,7 @@ pub(super) struct State {
     dreaming: Option<bool>,
     no_crew: BTreeMap<TaskId, String>,
     genesis: bool,
+    no_panel: bool,
 }
 
 /// The engine: it does at once what it is asked, in the same ledger.
@@ -260,11 +263,15 @@ impl Bridge for Engine {
     fn choose(&mut self, offer: OfferId, option: Option<usize>) -> Reply {
         let l = self.ledger()?;
         let card = l.act_offer(offer).map_err(fail)?;
-        let word = match option {
-            Some(n) => card.options[n].button.clone(),
+        let words = match option.map(|n| &card.options[n]) {
+            Some(o) => {
+                // two buttons with one word on them say what they do
+                let same = card.options.iter().filter(|x| x.button == o.button);
+                [&o.button, &o.says][usize::from(same.count() > 1)].clone()
+            }
             None => "Not now".into(),
         };
-        self.decided(format!("{offer} {option:?}"), &[&word]);
+        self.decided(format!("{offer} {option:?}"), &[&words]);
         if let Some(n) = option.filter(|n| card.options[*n].tells.is_some()) {
             let _ = l.pass_on(offer, n, "told").map_err(fail)?;
             return Ok(String::new());
@@ -409,6 +416,10 @@ impl Bridge for Engine {
         self.0.borrow().dreaming
     }
 
+    fn panel(&self) -> bool {
+        !self.0.borrow().no_panel
+    }
+
     fn at_sea(&self) -> usize {
         self.0.borrow().at_sea
     }
@@ -514,6 +525,8 @@ pub(super) struct Crew {
     pub l: Ledger,
     pub world: PathBuf,
     holds: BTreeMap<TaskId, Hold>,
+    /// The standing order of yolo.
+    order: ModeChangeId,
     seq: u32,
     _dir: TempDir,
 }
@@ -606,7 +619,9 @@ impl Crew {
         let waits = self.l.waiting_message(talk).ok()??;
         let run = self.orders(talk, "theseus");
         let run = self.l.create_reply(waits.id, &run, &Attempt::default());
-        Some((waits.id, run.ok()?))
+        let run = run.ok()?;
+        let _ = self.l.record_answerer(run, Some(BRIDGE));
+        Some((waits.id, run))
     }
 
     pub fn said(&self, run: RunId, text: &str) {
@@ -708,6 +723,13 @@ impl Crew {
                 };
                 self.l.append_session(run, &[(EntryKind::End, stop)]).ok()?;
                 self.state.borrow_mut().speaking = None;
+                // yolo starts what the answer offered
+                if dice.one_in(3) {
+                    let covered = self.l.covered_offers(self.order).ok()?;
+                    for task in covered {
+                        let _ = self.l.start_by_order(task, self.order);
+                    }
+                }
             }
         }
         Some(())
@@ -960,7 +982,7 @@ impl Crew {
     /// What the engine says by itself.
     fn engine(&mut self, dice: &mut Dice) {
         let mut state = self.state.borrow_mut();
-        match dice.below(13) {
+        match dice.below(14) {
             0 | 1 => {
                 state.speaking = Some(Speaking {
                     text: dice.text(),
@@ -1004,6 +1026,7 @@ impl Crew {
                 }
             }
             10 => state.refuses = dice.one_in(3),
+            12 => state.no_panel = dice.one_in(2),
             11 => state.dreaming = *dice.pick(&[None, Some(true), Some(false)]),
             _ => {
                 let Some(job) = state.job else { return };
@@ -1166,8 +1189,17 @@ pub(super) fn moored(dice: &mut Dice, blank: bool) -> (Crew, TuiOptions) {
     opts.motion = false;
     // it looks when it is told to
     opts.poll = std::time::Duration::from_secs(3600);
+    let yolo = NewModeChange {
+        session: None,
+        was: None,
+        mode: Mode::Yolo,
+        how: "Shift+Tab".into(),
+        at: "2026-12-25T10:30:00.000Z".into(),
+    };
+    let order = l.record_mode_in(Some(BRIDGE), &yolo);
     let crew = Crew {
         state,
+        order: order.expect("a standing order"),
         l,
         world,
         holds: BTreeMap::new(),

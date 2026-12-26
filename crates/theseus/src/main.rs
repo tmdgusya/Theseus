@@ -8,6 +8,7 @@ mod helm;
 mod keep;
 mod literals;
 mod logbook;
+mod panel;
 mod pictures;
 mod print;
 mod proposals;
@@ -1085,6 +1086,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             let autonomy =
                 autonomy::Standing::open(args.autonomy, &config).map_err(config::mend)?;
             autonomy.record(&cli.db)?;
+            let panel = panel::Panel::open(&config).map_err(config::mend)?;
             let mut setup = setup(&cli.db, args.models, observer(&sink, Show::Nothing));
             // Before there is a World there is nothing to keep; the bridge takes the keeper's
             // place once there is.
@@ -1103,6 +1105,7 @@ fn main_with(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
                     model: args.model,
                     max: args.max,
                     autonomy,
+                    panel,
                 },
                 connector,
             )

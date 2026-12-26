@@ -64,12 +64,14 @@ mod session;
 mod sheet;
 mod signals;
 mod stage;
+mod started;
 mod steps;
 mod story;
 mod svg;
 mod table;
 mod talk;
 mod ui;
+mod underway;
 mod voice;
 mod waits;
 #[cfg(any(test, feature = "walk"))]
@@ -79,7 +81,7 @@ mod why;
 mod woke;
 mod worlds;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -267,6 +269,11 @@ pub trait Bridge {
     fn set_mode(&mut self, _mode: Mode, _how: &str) -> Reply {
         Err("nothing to set here".into())
     }
+    /// Whether what is under way may stand beside the talk where the window is wide enough. Asked
+    /// for every frame, as the mode is.
+    fn panel(&self) -> bool {
+        true
+    }
     /// The words of the card that offers yolo, for the question Shift+Tab asks before it. `None`:
     /// there are none, and the TUI has its own.
     fn yolo(&self) -> Option<ActOption> {
@@ -295,6 +302,10 @@ pub trait Bridge {
     /// every poll.
     fn refused(&self) -> BTreeMap<TaskId, String> {
         BTreeMap::new()
+    }
+    /// Those of them that nothing is wrong with: they go on as soon as there is a place for them.
+    fn queued(&self) -> BTreeSet<TaskId> {
+        BTreeSet::new()
     }
     /// Whether Theseus dreams right now: in the ledger a dream that gave way looks the same.
     /// `None`: this engine does not know.
@@ -358,6 +369,7 @@ pub trait Live: Send + Sync {
     fn speaking(&self) -> Option<Speaking>;
     fn hush(&self) -> bool;
     fn mode(&self) -> Option<Mode>;
+    fn panel(&self) -> bool;
     fn shield(&self) -> bool {
         false
     }
@@ -481,11 +493,10 @@ fn bridge(tui: &mut Tui) -> io::Result<()> {
     let _keys = Listener::new(Keys::after(&typed), told.clone())?;
     let _signals = Heeds::new(told.clone())?;
     tui.go_aside(told)?;
-    tui.stage = Some(Box::new(Stage::new(
-        terminal,
-        woke,
-        Pace::new(place, answered),
-    )));
+    let mut stage = Stage::new(terminal, woke, Pace::new(place, answered));
+    // nobody has heard until now whether the window changed under what stands there already
+    stage.whole()?;
+    tui.stage = Some(Box::new(stage));
     let result = turns(tui);
     // the terminal has the last frame before anything else is written to it
     tui.stage = None;

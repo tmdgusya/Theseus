@@ -92,7 +92,16 @@ impl Stage {
     /// The next frame is the whole screen, after `takes`.
     pub fn anew(&mut self, takes: Vec<u8>) -> io::Result<()> {
         self.terminal.backend_mut().anew(takes);
-        self.terminal.clear()
+        self.whole()
+    }
+
+    /// The next frame is the whole screen. ratatui does that by itself only where the window is of
+    /// another size than at the last frame, but one that was made smaller and as large again may
+    /// have lost what stood in it. Not `Terminal::clear`: it asks the terminal for the cursor, and
+    /// one that never answers would end the bridge.
+    pub fn whole(&mut self) -> io::Result<()> {
+        let area = self.terminal.get_frame().area();
+        self.terminal.resize(area)
     }
 
     /// Waits until something came, the next frame may be drawn, or `rest` is over.
@@ -179,7 +188,12 @@ impl Tui {
             Woke::Stop => self.steps_aside()?,
             Woke::Back => self.comes_back()?,
             Woke::Event(Event::Paste(text), _) => self.paste(&text),
-            Woke::Event(Event::Resize(..), _) => self.touch(),
+            Woke::Event(Event::Resize(..), _) => {
+                if let Some(stage) = &mut self.stage {
+                    stage.whole()?;
+                }
+                self.touch();
+            }
             Woke::Deaf(e) => return Err(e),
             Woke::Died(name) if ![LEDGER, ENGINE, PAGES].contains(&name) => {
                 return Err(io::Error::other(format!(
@@ -310,6 +324,9 @@ mod tests {
         }
         fn mode(&self) -> Option<Mode> {
             None
+        }
+        fn panel(&self) -> bool {
+            true
         }
         fn at_sea(&self) -> usize {
             0

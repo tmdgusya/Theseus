@@ -330,6 +330,8 @@ impl Tui {
             && f.globe.as_ref().is_some_and(|s| s.gone() >= 1.0)
         {
             f.globe = None;
+            // its sky is free for what is told beside the talk
+            self.dirty = true;
         }
         let Some(g) = self.bridge.genesis() else {
             if self.first_goal.as_ref().is_some_and(|f| f.g.is_open()) {

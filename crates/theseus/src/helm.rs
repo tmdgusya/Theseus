@@ -61,6 +61,7 @@ mod acts;
 use crate::autonomy::{Standing, yolo_begins};
 use crate::ground::Ground;
 use crate::keep::{self, Kept, Ship};
+use crate::panel::Panel;
 use crate::proposals::{self, Scribe};
 use crate::{Shared, lock, shield, words};
 use writing::{WRITING, Writing};
@@ -131,6 +132,18 @@ const COMMANDS: &[(&str, &str)] = &[
         "As pilot, and ready work is sent out without a question",
     ),
     ("/autonomy yolo", "What Theseus offers starts by itself"),
+    (
+        "/panel",
+        "Show whether what is under way stands beside the talk",
+    ),
+    (
+        "/panel off",
+        "Hide it: a line above the box tells it in short",
+    ),
+    (
+        "/panel on",
+        "Show it again, where the window is wide enough",
+    ),
     (
         "/shield",
         "Show whether crews are kept from what is Theseus's own",
@@ -246,6 +259,7 @@ pub struct Orders {
     pub model: Option<String>,
     pub max: usize,
     pub autonomy: Standing,
+    pub panel: Panel,
 }
 
 pub struct Helm {
@@ -336,6 +350,8 @@ enum Said<'a> {
     Crews(crews::Ask<'a>),
     /// `/autonomy <mode>`; `None`: `/autonomy`, the mode in force and what each one does.
     Autonomy(Option<Mode>),
+    /// `/panel on` and `/panel off`; `None`: `/panel`, how it stands.
+    Panel(Option<bool>),
     /// `/shield on|off`; `None`: `/shield`, how it stands and what it keeps.
     Shield(Option<bool>),
     /// `/improve hull <mode>`; `None`: `/improve`, how Theseus may change itself.
@@ -445,6 +461,9 @@ impl Said<'_> {
                 Ok(mode) => Said::Autonomy(Some(mode)),
                 Err(_) => Said::Unknown(line),
             },
+            ["panel"] => Said::Panel(None),
+            ["panel", "on"] => Said::Panel(Some(true)),
+            ["panel", "off"] => Said::Panel(Some(false)),
             ["shield"] => Said::Shield(None),
             ["shield", "on"] => Said::Shield(Some(true)),
             ["shield", "off"] => Said::Shield(Some(false)),
@@ -1320,6 +1339,10 @@ impl Live for Context {
         Some(self.orders.autonomy.mode())
     }
 
+    fn panel(&self) -> bool {
+        self.orders.panel.is_shown()
+    }
+
     fn shield(&self) -> bool {
         Shield::ours().state() == State::Up
     }
@@ -1354,12 +1377,13 @@ impl Bridge for Helm {
             said,
             Said::Words(_) | Said::Goal(_) | Said::SetGoal(_) | Said::Begin(_) | Said::Unknown(_)
         );
-        // the mode is kept aboard until there is a ledger, and looking needs none
+        // the mode and the panel are kept aboard, and looking needs no ledger
         let ready = starts
             || matches!(
                 said,
                 Said::New
                     | Said::Autonomy(_)
+                    | Said::Panel(_)
                     | Said::Shield(_)
                     | Said::Improve(None)
                     | Said::Fonts(_)
@@ -1437,6 +1461,8 @@ impl Bridge for Helm {
                 Ok(if begins { yolo_begins() } else { said })
             }
             Said::Autonomy(None) => Ok(self.ctx.orders.autonomy.describe()),
+            Said::Panel(Some(shown)) => Ok(self.ctx.orders.panel.show(shown)),
+            Said::Panel(None) => Ok(self.ctx.orders.panel.describe()),
             Said::Shield(Some(on)) => shield::turn(on, &self.ctx.setup.db, line.trim()),
             Said::Shield(None) => Ok(shield::describe(&self.ctx.setup.db)),
             Said::Improve(Some(mode)) => improve::set_hull(&self.ctx.setup.db, mode),
@@ -1765,6 +1791,10 @@ impl Bridge for Helm {
         Live::mode(&self.ctx)
     }
 
+    fn panel(&self) -> bool {
+        Live::panel(&self.ctx)
+    }
+
     fn shield(&self) -> bool {
         Live::shield(&self.ctx)
     }
@@ -1788,6 +1818,10 @@ impl Bridge for Helm {
             why.insert(*task, "it goes on when another crew is back".into());
         }
         why
+    }
+
+    fn queued(&self) -> BTreeSet<TaskId> {
+        lock(&self.ctx.queued).clone()
     }
 
     fn dreaming(&self) -> Option<bool> {
@@ -1967,6 +2001,7 @@ mod tests {
             model,
             max: 2,
             autonomy,
+            panel: Panel::new(true),
         };
         let home = dir.display().to_string();
         let keyring = Keyring::with_env(move |name| (name == "HOME").then(|| home.clone()));
@@ -3200,6 +3235,42 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_is_hidden_and_shown_by_asking_and_by_a_command() {
+        let offer =
+            json!({ "text": "Here.", "run": ["return await bridge.offer({ do: 'panel.hide' });"] });
+        let dir = world(&[("theseus", &plays("voice.json"))]);
+        let d = dir.path();
+        turns(
+            d,
+            "voice.json",
+            json!([offer, { "text": "Pick it if you want it." }]),
+        );
+        let mut helm = helm(d, None, Mode::Pilot);
+        // before anything was started here too
+        assert!(helm.submit("/panel").unwrap().contains("is shown"));
+        assert!(
+            helm.submit("/panel off")
+                .unwrap()
+                .contains("The panel is hidden")
+        );
+        assert!(!helm.panel());
+        helm.submit("/panel on").unwrap();
+        assert!(helm.panel());
+        assert!(helm.submit("/panel left").is_err());
+
+        helm.submit("take that list on the right away").unwrap();
+        quiet(&helm);
+        let card = card(&ledger(d));
+        assert_eq!(card.options[0].line, "/panel off");
+        assert!(helm.panel(), "only offered");
+        assert_eq!(helm.moot("/panel on").unwrap(), "it is so already");
+        helm.choose(card.id, Some(0)).unwrap();
+        assert!(!helm.panel());
+        assert_eq!(helm.moot("/panel off").unwrap(), "it is so already");
+        assert!(helm.submit("/panel").unwrap().contains("is hidden"));
+    }
+
+    #[test]
     fn work_put_off_can_be_started_from_a_later_conversation_and_left_ones_come_back() {
         let dir = world(&[
             ("theseus", &plays("voice.json")),
@@ -4168,6 +4239,7 @@ mod tests {
             model: None,
             max: 1,
             autonomy: Standing::new(Mode::Pilot, None),
+            panel: Panel::new(true),
         };
         Helm::new(setup, &d.join("world"), sink, orders, Connector::new(None))
     }

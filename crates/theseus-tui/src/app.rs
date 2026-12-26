@@ -1,7 +1,7 @@
 //! The TUI's state and what each key does to it. Selections are kept by identity (a concept
 //! path, a Task id, an entry id), so a ledger refresh never moves the cursor onto something else.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
@@ -42,10 +42,12 @@ use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
 use crate::roster::{Alias, Filter, Model, Provider, Roster};
 use crate::rules::{Kept, OnPage, Shown};
 use crate::sea::Sea;
-use crate::session::Session;
+use crate::session::{Doing, Session};
 use crate::sheet::{self, Sheets};
 use crate::stage::Stage;
 use crate::talk::{Offer, What};
+use crate::ui::status::Place;
+use crate::underway::{Underway, known, silent};
 use crate::voice::Voice;
 use crate::woke::Woke;
 use crate::{Reply, Speaking, TuiOptions, entry, is_command};
@@ -168,6 +170,8 @@ pub(crate) enum Choice {
     Continue(TaskId),
     /// Work that is under way.
     Stop(TaskId),
+    /// Its page: a card that is one line has nothing else.
+    Open(TaskId),
     /// Have work that ended undone tried again.
     Again(TaskId),
     /// Say something about work that ended undone.
@@ -226,6 +230,7 @@ impl Choice {
             | Choice::Parts(t)
             | Choice::Continue(t)
             | Choice::Stop(t)
+            | Choice::Open(t)
             | Choice::Again(t)
             | Choice::TalkOver(t)
             | Choice::Changes(t)
@@ -281,7 +286,8 @@ impl Choice {
     pub(crate) fn reads(self) -> bool {
         matches!(
             self,
-            Choice::Changes(_)
+            Choice::Open(_)
+                | Choice::Changes(_)
                 | Choice::ShowParts(_)
                 | Choice::Talk(_)
                 | Choice::WhyWork(_)
@@ -422,6 +428,8 @@ pub(crate) struct ChatScroll {
     pub at: usize,
     pub height: usize,
     pub rows: usize,
+    /// Where each part of the talk began in it.
+    pub spots: Vec<(crate::ui::chat::Spot, usize)>,
     /// The first row it showed, which is another than `at` on the way there, and where it was
     /// between two rows when.
     pub seen: usize,
@@ -531,6 +539,8 @@ pub struct Tui {
     shielded: bool,
     /// What the clock had moved in the last frame ([`Tui::steps`]).
     drawn_steps: (u128, u128, i64),
+    /// The last frame has oars in it.
+    pub(crate) oars_shown: Cell<bool>,
     /// A readable ledger has been seen: what changes after that is news.
     loaded: bool,
     pub(crate) fresh: BTreeMap<Fresh, Instant>,
@@ -583,7 +593,17 @@ pub struct Tui {
     /// that lies between would only flash.
     pub(crate) still: Option<Instant>,
     /// What each piece of work is at now, and since when.
-    pub(crate) doing: BTreeMap<TaskId, (String, i64)>,
+    pub(crate) doing: Doing,
+    /// What the panel and the line beside the talk tell of, and the ends of work the sovereign has
+    /// seen.
+    pub(crate) underway: Underway,
+    /// Where the last frame told of it.
+    pub(crate) place: Place,
+    /// Something of that is new since the engine was last heard.
+    news: bool,
+    pub(crate) seen_ends: BTreeSet<TaskId>,
+    /// The cards of yolo that did not fold yet.
+    pub(crate) whole: crate::started::Whole,
 
     /// When the thread began to run from the ship to the box. `None`: it is there.
     pub(crate) opening: Option<(Instant, Duration)>,
@@ -704,6 +724,7 @@ impl Tui {
             dirty: true,
             shielded: false,
             drawn_steps: Default::default(),
+            oars_shown: Cell::new(false),
             loaded: false,
             fresh: BTreeMap::new(),
             shown: RefCell::default(),
@@ -730,7 +751,12 @@ impl Tui {
             sessions: BTreeMap::new(),
             pages: None,
             still: None,
-            doing: BTreeMap::new(),
+            doing: Doing::new(),
+            underway: Underway::default(),
+            place: Place::default(),
+            news: false,
+            seen_ends: BTreeSet::new(),
+            whole: Default::default(),
             world_root: opts.world,
             bundle,
             world_error: None,
@@ -838,6 +864,7 @@ impl Tui {
         if !(self.motion && (self.rowing() || self.speaking.is_some())) {
             return "│││";
         }
+        self.oars_shown.set(true);
         let beat = self.started.elapsed().as_millis() / BEAT.as_millis() % 4;
         ["╲╲╲", "│││", "╱╱╱", "│││"][beat as usize]
     }
@@ -924,9 +951,7 @@ impl Tui {
     /// How long an execution at work has gone without a journal write, once that is past
     /// [`QUIET_SECS`]: it works on something long.
     pub(crate) fn quiet(&self, e: &Exec) -> Option<i64> {
-        let last = e.last_call.max(e.started)?;
-        let silent = now() - last;
-        (self.live(e) && silent >= QUIET_SECS).then_some(silent)
+        silent(e.last_call.max(e.started).filter(|_| self.live(e)))
     }
 
     pub(crate) fn rowing(&self) -> bool {
@@ -971,11 +996,22 @@ impl Tui {
             && self.cast_off.is_none()
     }
 
+    /// Oars are on the screen, and they row.
+    fn beating(&self) -> bool {
+        self.oars_shown.get() && self.motion && (self.rowing() || self.speaking.is_some())
+    }
+
+    /// The frame is drawn: whether oars are in it is known only now.
+    pub(crate) fn beats(&mut self) {
+        if !self.beating() {
+            self.drawn_steps.0 = 0;
+        }
+    }
+
     /// What of the screen the clock moves in steps: the oars, the marks of what came, and the
     /// minutes that work under way has taken.
     fn steps(&self) -> (u128, u128, i64) {
-        let rows = self.motion && (self.rowing() || self.speaking.is_some());
-        let oars = match rows {
+        let oars = match self.beating() {
             true => self.started.elapsed().as_millis() / BEAT.as_millis(),
             false => 0,
         };
@@ -1063,7 +1099,7 @@ impl Tui {
             wait = wait.min(every.saturating_sub(Duration::from_micros(over)));
         };
         if self.motion {
-            if self.rowing() || self.speaking.is_some() {
+            if self.beating() {
                 step(self.started, BEAT);
             }
             self.fresh.values().for_each(|at| step(*at, MARK));
@@ -1312,6 +1348,7 @@ impl Tui {
     /// Takes in what a look at the ledger and the World brought, and hears the engine.
     pub(crate) fn see(&mut self, seen: Seen) {
         self.came = self.came.max(seen.answers);
+        let news = seen.world.is_some() || seen.ledger.is_some() || seen.doing.is_some();
         if let Some((print, world)) = seen.world {
             self.world_print = print;
             self.dirty = true;
@@ -1348,9 +1385,12 @@ impl Tui {
                     self.chat = ChatScroll::default();
                 }
             }
-            self.snap = snap;
+            let was = std::mem::replace(&mut self.snap, snap);
+            if !self.loaded {
+                self.seen_ends = known(&self.snap);
+            }
+            self.tell_whole(self.loaded.then_some(&was.talk));
             self.changed = read.changed;
-            self.doing = read.doing;
             self.read_on();
             if let Some(group) = tail {
                 self.follow(&group);
@@ -1366,6 +1406,10 @@ impl Tui {
         } else if seen.wrote && !self.sessions.is_empty() {
             self.read_on();
         }
+        if let Some(doing) = seen.doing {
+            self.doing = doing;
+            self.dirty = true;
+        }
         self.weigh_rules(seen.rules);
         if self.ending.is_some_and(|look| look <= self.came) {
             // what was said is on record now
@@ -1373,6 +1417,7 @@ impl Tui {
         }
         self.loaded |= self.reader.health == Health::Ok;
         self.dirty |= self.reader.health != health;
+        self.news |= news;
         self.hear_engine();
     }
 
@@ -1393,7 +1438,10 @@ impl Tui {
         let elsewhere = self.speaking.is_none() && self.others;
         self.dirty |= elsewhere != self.elsewhere;
         self.elsewhere = elsewhere;
-        self.dirty |= self.look_out();
+        let turned = self.look_out();
+        self.dirty |= turned;
+        let news = std::mem::take(&mut self.news);
+        self.tell_underway(turned || news);
         self.weigh_cards();
         self.find_planners();
         self.watch_first_goal();
@@ -1912,8 +1960,13 @@ impl Tui {
             for o in here {
                 if offers.contains(&o.task) && back != Some(o) {
                     start(&mut out, o);
-                } else if o.status == TaskStatus::Active && !parts.contains_key(&o.task) {
-                    out.extend(self.under_way(o.task));
+                } else if o.status == TaskStatus::Active {
+                    match self.folds(o) {
+                        true => out.push(Choice::Open(o.task)),
+                        // its parts have a card of their own
+                        false if parts.contains_key(&o.task) => {}
+                        false => out.extend(self.under_way(o.task)),
+                    }
                 }
             }
             for a in acts {
@@ -2062,7 +2115,7 @@ impl Tui {
             Choice::Change(p, pick) => return self.pick_change(p, pick),
             Choice::Rule(shown, pick) => return self.pick_rule(shown, pick),
             Choice::Changes(t) => return self.show(&format!("/changes {t}")),
-            Choice::ShowParts(t) => return self.open_from_the_talk(t),
+            Choice::ShowParts(t) | Choice::Open(t) => return self.open_from_the_talk(t),
             Choice::Talk(t) => return self.show(&format!("/talk {t}")),
             Choice::WhyWork(t) => return self.show(&format!("/why {t}")),
             Choice::WhyCard(o) => return self.show(&format!("/why {o}")),

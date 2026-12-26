@@ -4,10 +4,13 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use theseus_ai::toml_flaw;
 use theseus_host::ledger::files;
 use toml::{Table, Value};
+
+use crate::autonomy::Named;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -15,6 +18,15 @@ pub struct Config {
     pub path: PathBuf,
     /// The user's defaults, for every key the ship's own file leaves out.
     pub user: Option<PathBuf>,
+}
+
+/// How the bridge opens: `[bridge]`.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bridge {
+    pub autonomy: Option<Named>,
+    /// Whether what is under way stands beside the talk.
+    pub panel: Option<bool>,
 }
 
 /// The user's own file, whatever ship this is.
@@ -62,6 +74,16 @@ impl Config {
         Ok((all, from))
     }
 
+    /// `[bridge]`. The other tables are other readers'.
+    pub fn bridge(&self) -> Result<Bridge, String> {
+        #[derive(Deserialize)]
+        struct File {
+            bridge: Option<Bridge>,
+        }
+        let (file, _) = self.parse("bridge", typed::<File>)?;
+        Ok(file.bridge.unwrap_or_default())
+    }
+
     /// What `read` makes of both files, which it gets as one text, and where `table` was found.
     /// For a mistake `read` made out, the message names the file that has it, and the line.
     pub fn parse<T>(
@@ -102,8 +124,8 @@ pub const MODES: &str = "takes ask, pilot, auto or yolo";
 /// The names in the tables read here, and what is said of a mode: all of a file that is ever told
 /// in a message. (`[dreaming]` has its own.)
 const SETTINGS: &[&str] = &[
-    "budget", "daily", "task", "run", "tokens", "cost", "turns", "bridge", "autonomy", "dreaming",
-    "crew", "shield", MODES,
+    "budget", "daily", "task", "run", "tokens", "cost", "turns", "bridge", "autonomy", "panel",
+    "dreaming", "crew", "shield", MODES,
 ];
 
 /// `text` as TOML; a mistake comes with its line.
