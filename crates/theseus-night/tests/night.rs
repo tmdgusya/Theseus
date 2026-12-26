@@ -200,13 +200,16 @@ struct Seeded {
     sea: RunId,
 }
 
-/// Four waking builds failing for real, three waking scripts of one shape if `habits`, and a
+/// Four waking builds failing for real, each in a Task of its own, three waking scripts of one shape if `habits`, and a
 /// dream execution that met the same failure.
 fn seed(w: &World, habits: bool) -> Seeded {
     let ledger = Ledger::open(&w.db).unwrap();
     let sea = run(&ledger, "Build the ship", Origin::Waking);
     let builds: Vec<ExecutionId> = (0..4)
-        .map(|i| launch(w, sea, &format!("build-{i}"), Origin::Waking, BUILD))
+        .map(|i| {
+            let task = run(&ledger, "Build the ship", Origin::Waking);
+            launch(w, task, &format!("build-{i}"), Origin::Waking, BUILD)
+        })
         .collect();
     let habits = if habits {
         ["reef charts", "tide tables", "harbour maps"]
