@@ -171,6 +171,9 @@ const COMMANDS: &[(&str, &str)] = &[
 /// keeper hears so. Its own `dreaming.idle` counts from there.
 const AWAY: Duration = Duration::from_secs(5 * 60);
 
+/// What is said when words went to a crew at work.
+const TOLD: &str = "Told. It hears this after the step it is on.";
+
 /// How the bridge stands to the ship's keeper.
 pub enum Keeping {
     /// This process keeps the ship: the bridge reports who is aboard, and crews ask it to sail.
@@ -1058,7 +1061,7 @@ impl Context {
     /// `/tell`, typed or picked on a card.
     fn tell_by_line(&self, task: TaskId, words: &str, pasted: &[String]) -> Reply {
         self.tell_crew(task, words, pasted)?;
-        Ok("Told. It hears this after the step it is on.".into())
+        Ok(TOLD.into())
     }
 
     /// Words.tla `Say`: the crew of `task` hears it after the step it is on.

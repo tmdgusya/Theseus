@@ -8,6 +8,7 @@
 
 mod acts;
 mod before_yolo;
+mod behind;
 pub(crate) mod chat;
 mod code;
 mod first_goal;
@@ -470,6 +471,7 @@ impl Tui {
             match self.view {
                 View::Chat => {}
                 _ if self.work_open().is_some() => self.session_view(buf, body, s),
+                _ if self.reads_a_talk() => self.talk_view(buf, body, s),
                 _ if self.sheet().is_some() => self.sheet_view(buf, body, s),
                 View::World => self.world_view(buf, body, s),
                 View::Deck => self.deck_view(buf, body, s),

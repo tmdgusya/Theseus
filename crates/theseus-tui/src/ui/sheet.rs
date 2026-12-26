@@ -401,8 +401,8 @@ impl Tui {
         let mark = self.at(s);
         let Some(sheet) = self.sheet() else { return };
         let (head, rows) = match &sheet.page {
-            // it is drawn in `ui/session.rs`
-            Page::Work(_) => return,
+            // drawn in `ui/session.rs` and `ui/behind.rs`
+            Page::Work(_) | Page::Talk(_) => return,
             Page::Concept { id, rel } => self.concept_page(id, *rel, w, s),
             Page::History { id, commits, at } => {
                 let c = self.bundle.read(id.as_str());

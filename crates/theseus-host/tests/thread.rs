@@ -284,7 +284,7 @@ fn a_brief_quotes_only_what_the_sovereign_said_in_this_talk() {
         v["refused"]
             .as_str()
             .unwrap()
-            .contains("did not hear the talk")
+            .contains("were not in the talk")
     );
     let part = e.ledger.agreed(theseus_host::ledger::TaskId(4)).unwrap();
     assert_eq!(

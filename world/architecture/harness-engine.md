@@ -31,7 +31,7 @@ As of commit `2d68708` (2026-12-19), `theseus-ai`, `theseus-loop`, `theseus-scri
 - §2.7 Cost: always estimated from catalog prices, with their tiers for long inputs. A cost the provider reports is not read.
 - §0 and §4.5 Budget: budgets are not a `Deny` policy on every host call. The loop checks the meter between turns and ends the run with a budget stop (§2.7). Scripts read `budget.remaining()`.
 - §3.4 Session tree: each run's session is one linear chain, because a trigger refuses an entry whose parent is not the run's last entry. A retry on the next model is a new run of the same Task.
-- §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task` and `propose`; `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
+- §4.2 host API: built are `canon.read`, `search`, `related`, `why` and `propose`; `thread.task`, `propose` and `talk` ([the talk behind the work](conversation.md#the-talk-behind-the-work)); `fs.read`, `list`, `write` and `edit`; `sh`; `memo.get` and `set`; `petition.ask`; `log.write` and `correct`; `budget.remaining`; `sleep`; and `report`. Not bound: `canon.history`, `web.*`, `model.ask` for crews (dream phases call `model.ask` as a journaled call), and `procedures.*`.
 - `fs.list` leaves out what git and Theseus keep for themselves (`.git`, `.theseus`) and what a `.gitignore` names, unless the glob begins with its path. What was left out is on the script's console, journaled beside the result, so a resumed run is told the same.
 - §4.5 Policies: `Yolo` is the default. `Guarded` exists, but no option or setting selects it.
 - §5 Roles: the grants differ from the table. `theseus crew` prints them. No role has a `model` namespace. The Navigator, the Shipwright and the generic `crew` role have `petition.ask`. It takes `{ question, options? }`, with two to six short options the user can pick from.
@@ -47,7 +47,7 @@ Every engine rule comes from the three principles and the Charter. Each rule is 
 | | Append, do not modify | Committed messages and journal entries are immutable. Retries and forks are kept as new branches |
 | [Ariadne's Thread](../philosophy/ariadnes-thread.md) | Make the plan visible | The model's action is always a **script**. The script is the record of the plan |
 | | Every action hangs on the Thread | An Execution hangs on Run → Task → Voyage, and every host call has a sequence number (seq) |
-| | The model can see the Thread too | `canon.why(id)` reads the path up to the Vision; `thread.task()` reads the goal currently being served |
+| | The model can see the Thread too | `canon.why(id)` reads the path up to the Vision; `thread.task()` reads the goal currently being served, `thread.talk()` the talk it came from |
 | [Daedalus' Blueprint](../philosophy/daedalus-blueprint.md) | The spec defines the semantics | The loop is [`AgentLoop.tla`](../../spec/AgentLoop.tla); durable execution is [`Journal.tla`](../../spec/Journal.tla) |
 | | Event names are the spec's action names | `JournalIntent`, `JournalEffect`, `JournalOutcome`, `JournalReplay`, … |
 | | Deterministic skeleton, probabilistic judgment | Only the model and `model.ask` make judgments. Replay, policy, and budget are deterministic code |
@@ -457,7 +457,7 @@ pub struct AgentSpec {
 | Herald | `canon` (read), `thread.task` |
 | Logician | `canon`, `fs`, `sh` (TLC, Apalache) |
 
-Every role has `report`, `budget.remaining`, and `log`. The engine stamps the signature on each log entry with the role and model alias ([Logbook](logbook.md)). Only the Captain and the Navigator have `petition`. Policy turns other Crews' Sovereignty questions into `Park`.
+Every role has `report`, `budget.remaining`, and `log`; every role but the one that talks with the user has `thread.talk`. The engine stamps the signature on each log entry with the role and model alias ([Logbook](logbook.md)). Only the Captain and the Navigator have `petition`. Policy turns other Crews' Sovereignty questions into `Park`.
 
 - **Swarm**: Task DAG → `JoinSet` + `Semaphore`. One Crew run is one independent loop instance.
 - **fallback**: on `Error` or `Refusal`, retry with the `fallback` alias on a new branch of the same session tree. The journal starts with a new Execution.

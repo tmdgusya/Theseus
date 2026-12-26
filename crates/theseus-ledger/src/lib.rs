@@ -47,18 +47,18 @@ pub use opening::{PATIENCE, Saw, Step, bring_up, bring_up_tables, connect};
 pub use parts::{picked_with, waiting_parts};
 pub use proposals::*;
 pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
-pub use talk::{CONVERSATION, newer_offer};
+pub use talk::{CONVERSATION, newer_offer, offered_in};
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
 pub use verdict::VERDICTS;
 pub use words::{
-    Answer, Hearing, MAX_WORD, MAX_WORDS, Told, Word, answer_to, takes_words, told, told_word,
-    words_to,
+    Answer, Hearing, MAX_WORD, MAX_WORDS, Sent, Told, Word, answer_to, takes_words, told,
+    told_word, words_to,
 };
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 26] = [
+const MIGRATIONS: [&str; 27] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -85,6 +85,7 @@ const MIGRATIONS: [&str; 26] = [
     include_str!("schema_v24.sql"),
     include_str!("schema_v25.sql"),
     include_str!("schema_v26.sql"),
+    include_str!("schema_v27.sql"),
 ];
 
 #[derive(Debug)]
@@ -815,6 +816,7 @@ impl Ledger {
                     "id": id.to_string(),
                     "task": told.word.task.to_string(),
                     "text": told.word.text,
+                    "card": told.word.sent.as_ref().map(|s| s.card.to_string()),
                     "at": told.word.at,
                     "heard_by": told.heard.iter().map(|h| h.run.to_string()).collect::<Vec<_>>(),
                     "answered": told.answered,

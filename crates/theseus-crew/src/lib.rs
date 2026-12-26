@@ -51,7 +51,7 @@ pub use errand::{Errand, Sender};
 pub use fleet::{Fleet, NoSeat, Seat};
 pub use model::{Resolved, canonical_spec, catalog_path, flaw, remedy, resolve};
 pub use pictures::without_bytes;
-pub use role::{Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
+pub use role::{CREWS, Crew, DEFAULT_ROLE, Role, Rule, UNIVERSAL, VOICE};
 pub use sail::{
     Order, begin, can_start, connected, model_alias, rollup, sail, settle, start, unreported,
 };

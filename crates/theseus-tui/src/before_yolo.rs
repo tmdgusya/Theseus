@@ -65,6 +65,7 @@ fn words() -> ActOption {
         note: String::new(),
         look: false,
         keeps: None,
+        tells: None,
     }
 }
 
