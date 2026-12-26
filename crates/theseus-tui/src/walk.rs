@@ -1107,6 +1107,9 @@ impl<S: Ship> Walker<S> {
         if !tui.commands().is_empty() {
             return Ok(()); // the list of commands lies over both
         }
+        // the question before yolo stands between the line and the box
+        let boxed = area.bottom() - 1 - top;
+        let top = top - tui.before_yolo_height(area, boxed);
         let signs = ["⚑", "✗", "█", "▒", "░"];
         let line = row(top - 1, col.x, col.right());
         if !signs.iter().any(|s| line.starts_with(s)) {
