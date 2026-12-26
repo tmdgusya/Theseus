@@ -2542,6 +2542,7 @@ texts! {
         diverged,
         reported(status),
         declined,
+        lessons,
     }
 
     /// What a dream writes into the logbook: what it looked back over, what it left undone, and what it did to Theseus's own program.

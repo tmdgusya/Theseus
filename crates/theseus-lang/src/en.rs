@@ -3208,6 +3208,7 @@ pub const TEXTS: Texts = Texts {
         diverged: "Executions diverged from their journal on replay",
         reported: |status| format!("Tasks reported {status}"),
         declined: "The captain declined petitions",
+        lessons: "Lessons from errors that keep coming back",
     },
     night: Night {
         asleep: |n| format!("Fell asleep. {n} waking executions to digest."),

@@ -20,9 +20,9 @@ use theseus_dream::{
 use theseus_host::script::ScriptError;
 use theseus_host::{Completion, Report, ReportStatus, RunOutcome};
 use theseus_ledger::{
-    Budgets, CallKey, Cap, EntryKind, ExecutionId, Grade, Ledger, NewExecution, NewRun, NewSpend,
-    NewTask, Origin, PlankSet, Ref, RunId, RunStatus, SpendGroup, SpendOf, Spender, Status, TaskId,
-    TaskStatus, Tokens,
+    Budgets, CallKey, Cap, Decider, EntryKind, ExecutionId, Grade, Ledger, NewExecution,
+    NewProposal, NewRun, NewSpend, NewTask, Origin, PlankSet, ProposalAuthor, Ref, RunId,
+    RunStatus, SpendGroup, SpendOf, Spender, Status, TaskId, TaskStatus, Tokens, Verdict,
 };
 
 /// Text only dream-origin records carry. No model request may ever contain it.
@@ -155,6 +155,20 @@ impl Seeder<'_> {
         e
     }
 
+    /// A host call failed, and the script went on without it.
+    fn caught(&mut self, name: &str, error: &str, message: &str) -> ExecutionId {
+        let e = self.execution("try { await act(); } catch {}\nreturn 3;\n");
+        self.failed_call(e, 1, name, error, message);
+        self.finish(
+            e,
+            RunOutcome::Done {
+                completion: Completion::Return(json!(3)),
+                console: Vec::new(),
+            },
+        );
+        e
+    }
+
     fn threw(&mut self, message: &str) -> ExecutionId {
         let e = self.execution("const hits = undefined;\nreturn hits.length;\n");
         self.finish(
@@ -190,6 +204,19 @@ fn another_voyage(ledger: &Ledger) -> TaskId {
             created_by: None,
         })
         .unwrap()
+}
+
+/// The two errors of [`seed`] in two more Tasks: each has come back in three then.
+fn recur(ledger: &Ledger) -> Vec<ExecutionId> {
+    (0..2)
+        .flat_map(|_| {
+            let mut awake = Seeder::new(ledger, another_voyage(ledger), Origin::Waking);
+            [
+                awake.caught("sh", "Timeout", "cargo build timed out after 600s"),
+                awake.threw("cannot read properties of undefined (reading 'length')"),
+            ]
+        })
+        .collect()
 }
 
 struct Seeded {
@@ -388,7 +415,7 @@ async fn a_night_digests_only_waking_experience_and_ends_with_a_morning_report()
 
     // No model request carried anything a dream produced.
     let requests = mock.requests();
-    assert_eq!(requests.len(), 3, "one reading per group of evidence");
+    assert_eq!(requests.len(), 1, "errors of one Task alone are not read");
     for r in &requests {
         assert!(
             !format!("{r:?}").contains(DREAM_ONLY),
@@ -418,7 +445,7 @@ async fn a_night_digests_only_waking_experience_and_ends_with_a_morning_report()
 
     // Proposals: incremental drafts, proposed by the dream, with waking provenance only.
     let proposals = proposals(&path);
-    assert_eq!(proposals.len(), 3);
+    assert_eq!(proposals.len(), 1, "what the Tasks reported, no error");
     for p in &proposals {
         assert!(
             night.contains(&p.execution),
@@ -552,7 +579,7 @@ async fn a_night_digests_only_waking_experience_and_ends_with_a_morning_report()
     assert_ne!(second.run, record.run);
     assert_eq!(
         mock.requests().len(),
-        3,
+        1,
         "nothing new went wrong, so nothing to read"
     );
 }
@@ -596,17 +623,16 @@ async fn a_tiny_budget_still_ends_in_a_report_that_lists_what_was_cut() {
         .collect();
     assert_eq!(
         deferred.len(),
-        3,
+        1,
         "each group of evidence deferred: {:#?}",
         record.cut
     );
     assert!(deferred.iter().all(
         |c| c.reason == CutReason::Budget && c.what.en().contains("deferred to the next sleep")
     ));
-    // The quiet executions were digested; the ones with evidence wait for the next sleep.
-    let mut habits = seeded.habits.clone();
-    habits.sort();
-    assert_eq!(record.digested, habits);
+    // The quiet executions were digested, the one with a one-off error among them; the ones with
+    // evidence wait for the next sleep.
+    assert_eq!(record.digested, seeded.waking[2..]);
     assert_eq!(record.phases.len(), 1);
     // The record is on file, and the morning report names the cuts.
     assert_eq!(
@@ -625,9 +651,7 @@ async fn a_tiny_budget_still_ends_in_a_report_that_lists_what_was_cut() {
         cut_line.text
     );
     assert!(
-        cut_line
-            .text
-            .starts_with("Cut off: `sh` failed with Timeout"),
+        cut_line.text.starts_with("Cut off: Tasks reported failed"),
         "night order: {}",
         cut_line.text
     );
@@ -644,7 +668,7 @@ async fn a_tiny_budget_still_ends_in_a_report_that_lists_what_was_cut() {
         .unwrap()
         .with_mind(mind);
     let second = woke(dream_now(&mut keeper, now).await);
-    let mut expected: Vec<ExecutionId> = seeded.waking[..3].to_vec();
+    let mut expected: Vec<ExecutionId> = seeded.waking[..2].to_vec();
     expected.push(fresh);
     expected.sort();
     assert_eq!(second.digested, expected);
@@ -871,6 +895,7 @@ async fn with_no_limit_set_a_sleep_does_all_its_work_and_ends_by_itself() {
     let path = dir.path().join("ledger.db");
     let ledger = Ledger::open(&path).unwrap();
     let seeded = seed(&ledger);
+    let again = recur(&ledger);
     // More evidence of one failure than the tenth of 2,000,000 tokens that was the default once.
     let mut awake = Seeder::new(&ledger, another_voyage(&ledger), Origin::Waking);
     awake.reported_failure(&"the linker ran out of memory; ".repeat(10_000));
@@ -899,7 +924,7 @@ async fn with_no_limit_set_a_sleep_does_all_its_work_and_ends_by_itself() {
     assert_eq!((first.cap, first.outcome), (None, Outcome::Complete));
     assert!(first.cut.is_empty(), "{:#?}", first.cut);
     assert_eq!(first.phases.len(), 4, "each phase once");
-    assert_eq!(first.digested.len(), seeded.waking.len() + 1);
+    assert_eq!(first.digested.len(), seeded.waking.len() + again.len() + 1);
     // Three kinds of failure, three readings: that is what ends it.
     assert_eq!(mock.requests().len(), 3);
     assert!(first.spent >= 3 * 900_100, "{}", first.spent);
@@ -925,7 +950,7 @@ async fn with_no_limit_set_a_sleep_does_all_its_work_and_ends_by_itself() {
 
     // The day's second sleep is not cut either.
     assert_eq!(keeper.step(now).await.unwrap(), Stepped::Awake);
-    awake.threw("cannot read properties of null");
+    awake.reported_failure("the linker ran out of memory");
     assert_eq!(keeper.step(Utc::now()).await.unwrap(), Stepped::Awake);
     let second = woke(dream_now(&mut keeper, Utc::now()).await);
     assert_eq!((second.cap, second.outcome), (None, Outcome::Complete));
@@ -940,6 +965,7 @@ async fn evidence_past_the_models_window_is_read_as_far_as_it_fits() {
     let path = dir.path().join("ledger.db");
     let ledger = Ledger::open(&path).unwrap();
     let seeded = seed(&ledger);
+    let again = recur(&ledger);
     let mut awake = Seeder::new(&ledger, another_voyage(&ledger), Origin::Waking);
     for i in 0..400 {
         awake.threw(&format!(
@@ -954,7 +980,10 @@ async fn evidence_past_the_models_window_is_read_as_far_as_it_fits() {
         .with_mind(mind);
     let record = woke(dream_now(&mut keeper, now).await);
     assert_eq!(record.outcome, Outcome::Complete, "{:#?}", record.cut);
-    assert_eq!(record.digested.len(), seeded.waking.len() + 400);
+    assert_eq!(
+        record.digested.len(),
+        seeded.waking.len() + again.len() + 400
+    );
     let long: Vec<String> = (mock.requests().iter())
         .map(|r| json!(r.messages[0]).to_string())
         .filter(|t| t.contains("are left out"))
@@ -976,6 +1005,7 @@ async fn a_limit_in_money_alone_stops_dreams_at_their_share_of_it() {
     let path = dir.path().join("ledger.db");
     let ledger = Ledger::open(&path).unwrap();
     seed(&ledger);
+    recur(&ledger);
     let daily = Budgets {
         daily: Cap {
             tokens: None,
@@ -1312,4 +1342,180 @@ fn an_answered_switch_is_already_in_the_ledger() {
         "Dreaming is on. While you are away I look back over finished work."
     );
     assert!(!store.off().unwrap());
+}
+
+/// A World of its own to fail in, one Task after another, with a sleep whenever asked for.
+struct Port {
+    _dir: tempfile::TempDir,
+    world: PathBuf,
+    path: PathBuf,
+    ledger: Ledger,
+}
+
+impl Port {
+    fn new() -> Port {
+        let dir = tempfile::tempdir().unwrap();
+        let world = world(dir.path());
+        let path = dir.path().join("ledger.db");
+        let ledger = Ledger::open(&path).unwrap();
+        Port {
+            _dir: dir,
+            world,
+            path,
+            ledger,
+        }
+    }
+
+    fn voyage(&self) -> Seeder<'_> {
+        Seeder::new(&self.ledger, another_voyage(&self.ledger), Origin::Waking)
+    }
+
+    /// Looks back over what is new. The model gives these answers and is asked for no more.
+    async fn sleep(&self, answers: &[&str]) -> DreamRecord {
+        let mock = MockApi::new(answers.iter().map(|a| MockTurn::new().text(*a)));
+        let mind = Mind {
+            client: Client::new().with(mock.clone()),
+            model: MockApi::model(),
+            alias: "mock".into(),
+        };
+        let now = Utc::now();
+        let mut keeper = DreamKeeper::open(&self.path, &self.world, DreamConfig::default(), now)
+            .unwrap()
+            .with_mind(mind);
+        let record = woke(dream_now(&mut keeper, now).await);
+        assert_eq!(record.outcome, Outcome::Complete, "{:#?}", record.cut);
+        assert_eq!(mock.requests().len(), answers.len());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        record
+    }
+}
+
+const NO_DIR: &str = "/tmp/a/b.cfg: No such file or directory (os error 2)";
+
+/// What the sovereign was asked about once: tool and script errors that happened one time.
+#[tokio::test(flavor = "current_thread")]
+async fn an_error_that_happened_once_stays_in_the_ledger_and_asks_nothing() {
+    let port = Port::new();
+    let mut awake = port.voyage();
+    let failed = awake.caught("fs.write", "IoError", NO_DIR);
+    awake.caught("sh", "Interrupted", "cut off by a crash");
+    awake.threw("cannot read properties of undefined");
+    // Often, but in one Task: it did not come back.
+    for _ in 0..5 {
+        awake.caught("sh", "IoError", "no such directory");
+    }
+    let record = port.sleep(&[]).await;
+    assert_eq!(record.digested.len(), 8);
+    assert_eq!(proposals(&port.path).len(), 0);
+    let journal = port.ledger.journal(failed).unwrap();
+    assert_eq!(
+        journal[0].result.as_ref().unwrap()["err"]["message"],
+        NO_DIR
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn errors_that_came_back_over_several_nights_are_one_proposal_asked_once() {
+    let port = Port::new();
+    for night in 0..2 {
+        let mut awake = port.voyage();
+        awake.caught("fs.write", "IoError", NO_DIR);
+        awake.threw("cannot read properties of undefined");
+        port.sleep(&[]).await;
+        assert_eq!(proposals(&port.path).len(), 0, "night {night}");
+    }
+    let mut awake = port.voyage();
+    let last = awake.caught("fs.write", "IoError", NO_DIR);
+    awake.threw("cannot read properties of undefined");
+    awake.caught("fs.read", "IoError", NO_DIR);
+    port.sleep(&["Make the directory first.", "Check for a result first."])
+        .await;
+
+    let asked = proposals(&port.path);
+    let [sheet] = &asked[..] else {
+        panic!("one proposal, not {}", asked.len());
+    };
+    assert!(sheet.target.ends_with("-lessons.md"), "{}", sheet.target);
+    let text = sheet.change["text"].as_str().unwrap();
+    for part in [
+        "title: \"Lessons from errors that keep coming back\"",
+        "## `fs.write` failed with IoError\n\nMake the directory first.\n\nSeen 3 times in 3 different tasks.",
+        "## Scripts threw TypeError\n\nCheck for a result first.",
+        &format!("- `{last}#1` {NO_DIR}"),
+    ] {
+        assert!(text.contains(part), "{part}\n--\n{text}");
+    }
+    assert!(!text.contains("fs.read"), "that one happened once");
+    assert_eq!(sheet.change["provenance"].as_array().unwrap().len(), 6);
+
+    // While it waits, the same errors are no new question, and nobody answers it but the sovereign.
+    port.voyage().caught("fs.write", "IoError", NO_DIR);
+    port.sleep(&[]).await;
+    let all = port.ledger.proposals().unwrap();
+    assert_eq!(all.len(), 1);
+    assert!(all[0].decision.is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_error_that_came_back_without_a_lesson_is_not_proposed() {
+    let port = Port::new();
+    for _ in 0..3 {
+        port.voyage().caught("fs.write", "IoError", NO_DIR);
+    }
+    port.sleep(&["None."]).await;
+    assert_eq!(proposals(&port.path).len(), 0);
+}
+
+/// A call that failed and took its script down is one error, not two.
+#[tokio::test(flavor = "current_thread")]
+async fn an_uncaught_call_error_is_one_lesson() {
+    let port = Port::new();
+    for _ in 0..3 {
+        let mut awake = port.voyage();
+        let e = awake.execution("await fs.write(p, t);\n");
+        awake.failed_call(e, 1, "fs.write", "IoError", NO_DIR);
+        let error = ScriptError::new("IoError", NO_DIR);
+        let console = Vec::new();
+        awake.finish(e, RunOutcome::Failed { error, console });
+    }
+    port.sleep(&["Make the directory first."]).await;
+    assert_eq!(proposals(&port.path).len(), 1);
+}
+
+/// Proposals of the time when each kind of error had its own count as well.
+#[tokio::test(flavor = "current_thread")]
+async fn a_kind_of_error_the_sovereign_rejected_is_not_asked_about_again() {
+    let port = Port::new();
+    let failed = port.voyage().caught("fs.write", "IoError", NO_DIR);
+    let drill = another_voyage(&port.ledger);
+    let dreamt = Seeder::new(&port.ledger, drill, Origin::Dream).execution("// replay\n");
+    let rejected = port
+        .ledger
+        .record_proposal(&NewProposal {
+            execution: dreamt,
+            seq: 1,
+            target: "observations/dream-44-call-fs-write-ioerror.md".into(),
+            change: json!({ "op": "create", "provenance": [format!("{failed}#1")] }),
+            rationale: "seen".into(),
+            sovereign: false,
+            author: ProposalAuthor::Crew,
+            base: None,
+        })
+        .unwrap();
+    port.ledger
+        .decide_proposal(rejected, Verdict::Rejected, Decider::Human, None)
+        .unwrap();
+    for _ in 0..3 {
+        let mut awake = port.voyage();
+        awake.caught("fs.write", "IoError", NO_DIR);
+        awake.caught("sh", "Timeout", "600s");
+    }
+    let record = port.sleep(&["Give a build more time."]).await;
+    let asked = proposals(&port.path);
+    assert_eq!(asked.len(), 2, "the rejected one and tonight's");
+    let text = asked[1].change["text"].as_str().unwrap();
+    assert!(text.contains("`sh` failed with Timeout") && !text.contains("fs.write"));
+    // Nor does a change to Theseus come of it.
+    let failures = record.phases[0].summary["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1);
 }
