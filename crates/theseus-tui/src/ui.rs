@@ -1388,6 +1388,11 @@ impl Tui {
                         ("Enter", self.lang.keys.answer_final),
                         ("Esc", self.lang.keys.leave_it),
                     ]),
+                    Some(Choice::Open(_)) => pairs(&[
+                        ("←→", self.lang.keys.choose),
+                        ("Enter", self.lang.keys.open),
+                        ("Esc", self.lang.keys.leave_it),
+                    ]),
                     Some(c) if c.reads() || c == Choice::AllHelp => pairs(&[
                         ("←→", self.lang.keys.choose),
                         ("Enter", self.lang.keys.read_it),

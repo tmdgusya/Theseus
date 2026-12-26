@@ -87,6 +87,7 @@ impl Tui {
                 page.forget();
             }
             tui.read_on();
+            tui.tell_underway(false);
             tui.touch();
         });
         self.bridge.speaks(lang);
