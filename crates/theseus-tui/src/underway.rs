@@ -245,7 +245,7 @@ impl Tui {
             let (began, last) = last.get(&id).copied().unwrap_or_default();
             let work = Work {
                 task: Some(id),
-                title: md::flat(self.work_title(task)),
+                title: md::flat(&task.title),
                 stands,
                 queued: self.queued(id),
                 doing: match stands {
@@ -299,7 +299,7 @@ impl Tui {
             if news || seen <= ENDED {
                 out.push(Over {
                     task: e.task,
-                    title: md::flat(self.work_title(task)),
+                    title: md::flat(&task.title),
                     how,
                     at: e.at.clone(),
                     news,

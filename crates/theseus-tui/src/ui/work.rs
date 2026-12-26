@@ -98,6 +98,9 @@ struct Shown {
     why: Option<String>,
 }
 
+/// Work that has the title of its goal, right under it.
+pub(super) const ON_IT: &str = "The work on it";
+
 impl Tui {
     /// The rows of Work, newest first.
     pub(crate) fn pieces(&self) -> Vec<Piece<'_>> {
@@ -601,12 +604,12 @@ impl Tui {
     }
 
     /// A Task by its title, unless that only says its goal's over again, right under it.
-    pub(crate) fn work_title<'a>(&self, t: &'a Task) -> &'a str {
+    fn work_title<'a>(&self, t: &'a Task) -> &'a str {
         let goal = self.bundle.read(&t.serves).filter(|c| c.is_type("Goal"));
         let same = goal.is_some_and(|g| g.title.as_deref() == Some(t.title.as_str()));
         let part = t.parent.is_some_and(|p| !self.snap.talks.contains(&p));
         match same && !part {
-            true => "The work on it",
+            true => ON_IT,
             false => &t.title,
         }
     }

@@ -181,8 +181,13 @@ impl Work {
         }
     }
 
-    fn rows(&self, fully: bool, w: usize, s: Sty) -> Block {
-        let mut rows = vec![titled(self.sign(), &self.title, self.time(), s.base, w, s)];
+    /// Under the title of its goal, if it has one.
+    fn rows(&self, goal: Option<&str>, fully: bool, w: usize, s: Sty) -> Block {
+        let title = match goal == Some(&*self.title) {
+            true => work::ON_IT,
+            false => &self.title,
+        };
+        let mut rows = vec![titled(self.sign(), title, self.time(), s.base, w, s)];
         // a script and a dream say what they are by their name
         if fully && self.task.is_some() {
             rows.push(under(self.at(), w, s));
@@ -523,9 +528,11 @@ impl Tui {
         parts.push(now.failures().map(|o| o.row(w, s)).collect());
         let many = now.goals.len() > 1;
         let group = |g: &Group| {
-            let mut works: Vec<Block> = g.works.iter().map(|at| at.rows(fully, w, s)).collect();
+            let goal = g.goal.as_deref();
+            let works = g.works.iter().map(|at| at.rows(goal, fully, w, s));
+            let mut works: Vec<Block> = works.collect();
             let other = many.then_some(say::OTHER);
-            let heading = g.goal.as_deref().or(other);
+            let heading = goal.or(other);
             if let (Some(first), Some(heading)) = (works.first_mut(), heading) {
                 let heading = span(fit_title(heading, w), s.dim);
                 first.rows.insert(0, heading.into());
@@ -960,5 +967,27 @@ mod tests {
             line.starts_with("⚑  The notes on fresh pasta say") && line.ends_with("…   F3 answer"),
             "{line}"
         );
+    }
+
+    /// The first goal and the work on it have one title. Under the goal it needs no second time.
+    #[test]
+    fn work_named_like_its_goal_is_named_where_the_goal_is_not() {
+        let mut s = Ship::new();
+        s.l.say(s.talk, "Write the book", None).unwrap();
+        let mut tui = s.bridge();
+        let book = s.task("A book of recipes", "book", None);
+        let run = s.begins(book);
+        s.holds(book);
+        tui.refresh();
+        let there = |rows: &[String], what: &str| rows.iter().any(|r| r.contains(what));
+        let beside = panel(&mut tui, 156, 40);
+        assert_eq!(beside[0], "A book of recipes", "{beside:?}");
+        assert!(beside[1].starts_with("█ The work on it"), "{beside:?}");
+        let narrow = part(&drawn(&mut tui, 100, 30), 0, 100);
+        assert!(there(&narrow, "█  A book of recipes · "), "{narrow:#?}");
+        s.ends(run, book, TaskStatus::Failed);
+        tui.refresh();
+        let beside = panel(&mut tui, 156, 40);
+        assert!(beside[0].starts_with("✗ A book of rec"), "{beside:?}");
     }
 }
