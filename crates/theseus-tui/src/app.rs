@@ -41,10 +41,11 @@ use crate::reader::{Cite, Exec, Health, Reader, Signer, Snapshot, Watch, short};
 use crate::roster::{Alias, Filter, Model, Provider, Roster};
 use crate::rules::{Kept, OnPage, Shown};
 use crate::sea::Sea;
-use crate::session::Session;
+use crate::session::{Doing, Session};
 use crate::sheet::{self, Sheets};
 use crate::stage::Stage;
 use crate::talk::{Offer, What};
+use crate::underway::{Underway, known, silent};
 use crate::voice::Voice;
 use crate::woke::Woke;
 use crate::{Reply, Speaking, TuiOptions, entry, is_command};
@@ -573,7 +574,13 @@ pub struct Tui {
     /// that lies between would only flash.
     pub(crate) still: Option<Instant>,
     /// What each piece of work is at now, and since when.
-    pub(crate) doing: BTreeMap<TaskId, (String, i64)>,
+    pub(crate) doing: Doing,
+    /// What the panel and the line beside the talk tell of, and the ends of work the sovereign has
+    /// seen.
+    pub(crate) underway: Underway,
+    /// Something of that is new since the engine was last heard.
+    news: bool,
+    pub(crate) seen_ends: BTreeSet<TaskId>,
 
     /// When the thread began to run from the ship to the box. `None`: it is there.
     pub(crate) opening: Option<(Instant, Duration)>,
@@ -717,7 +724,10 @@ impl Tui {
             sessions: BTreeMap::new(),
             pages: None,
             still: None,
-            doing: BTreeMap::new(),
+            doing: Doing::new(),
+            underway: Underway::default(),
+            news: false,
+            seen_ends: BTreeSet::new(),
             world_root: opts.world,
             bundle,
             world_error: None,
@@ -906,9 +916,7 @@ impl Tui {
     /// How long an execution at work has gone without a journal write, once that is past
     /// [`QUIET_SECS`]: it works on something long.
     pub(crate) fn quiet(&self, e: &Exec) -> Option<i64> {
-        let last = e.last_call.max(e.started)?;
-        let silent = now() - last;
-        (self.live(e) && silent >= QUIET_SECS).then_some(silent)
+        silent(e.last_call.max(e.started).filter(|_| self.live(e)))
     }
 
     pub(crate) fn rowing(&self) -> bool {
@@ -1292,6 +1300,7 @@ impl Tui {
     /// Takes in what a look at the ledger and the World brought, and hears the engine.
     pub(crate) fn see(&mut self, seen: Seen) {
         self.came = self.came.max(seen.answers);
+        let news = seen.world.is_some() || seen.ledger.is_some() || seen.doing.is_some();
         if let Some((print, world)) = seen.world {
             self.world_print = print;
             self.dirty = true;
@@ -1329,8 +1338,10 @@ impl Tui {
                 }
             }
             self.snap = snap;
+            if !self.loaded {
+                self.seen_ends = known(&self.snap);
+            }
             self.changed = read.changed;
-            self.doing = read.doing;
             self.read_on();
             if let Some(group) = tail {
                 self.follow(&group);
@@ -1346,6 +1357,10 @@ impl Tui {
         } else if seen.wrote && !self.sessions.is_empty() {
             self.read_on();
         }
+        if let Some(doing) = seen.doing {
+            self.doing = doing;
+            self.dirty = true;
+        }
         self.weigh_rules(seen.rules);
         if self.ending.is_some_and(|look| look <= self.came) {
             // what was said is on record now
@@ -1353,6 +1368,7 @@ impl Tui {
         }
         self.loaded |= self.reader.health == Health::Ok;
         self.dirty |= self.reader.health != health;
+        self.news |= news;
         self.hear_engine();
     }
 
@@ -1373,7 +1389,10 @@ impl Tui {
         let elsewhere = self.speaking.is_none() && self.others;
         self.dirty |= elsewhere != self.elsewhere;
         self.elsewhere = elsewhere;
-        self.dirty |= self.look_out();
+        let turned = self.look_out();
+        self.dirty |= turned;
+        let news = std::mem::take(&mut self.news);
+        self.tell_underway(turned || news);
         self.weigh_cards();
         self.find_planners();
         self.watch_first_goal();

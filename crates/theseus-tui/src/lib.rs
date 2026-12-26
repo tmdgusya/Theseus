@@ -68,6 +68,7 @@ mod svg;
 mod table;
 mod talk;
 mod ui;
+mod underway;
 mod voice;
 mod waits;
 #[cfg(any(test, feature = "walk"))]
@@ -77,7 +78,7 @@ mod why;
 mod woke;
 mod worlds;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -281,6 +282,10 @@ pub trait Bridge {
     /// every poll.
     fn refused(&self) -> BTreeMap<TaskId, String> {
         BTreeMap::new()
+    }
+    /// Those of them that nothing is wrong with: they go on as soon as there is a place for them.
+    fn queued(&self) -> BTreeSet<TaskId> {
+        BTreeSet::new()
     }
     /// Whether Theseus dreams right now: in the ledger a dream that gave way looks the same.
     /// `None`: this engine does not know.

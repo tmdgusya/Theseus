@@ -1742,6 +1742,10 @@ impl Bridge for Helm {
         why
     }
 
+    fn queued(&self) -> BTreeSet<TaskId> {
+        lock(&self.ctx.queued).clone()
+    }
+
     fn dreaming(&self) -> Option<bool> {
         let Some((_, Keeping::Here(kept))) = &self.keeper else {
             return None;

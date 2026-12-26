@@ -9,7 +9,7 @@ use theseus_ledger::TaskId;
 
 use super::*;
 use crate::reader::Try;
-use crate::sea::Standing;
+use crate::sea::{SCRIPT, Standing};
 
 /// How many runs, and steps of each, stand beside a row.
 const RUNS: usize = 4;
@@ -180,7 +180,7 @@ impl Tui {
             DeckKey::Work(t) => {
                 (self.snap.task(t)).map_or_else(String::new, |t| self.work_title(t).to_owned())
             }
-            _ => "A script of its own".into(),
+            _ => SCRIPT.into(),
         }
     }
 
@@ -316,7 +316,7 @@ impl Tui {
     }
 
     /// The nearest goal that `serves` leads to; the purpose of the whole project is none.
-    fn goal_above(&self, serves: &str) -> Option<String> {
+    pub(crate) fn goal_above(&self, serves: &str) -> Option<String> {
         let goal = |id: &str| (self.bundle.read(id)).is_some_and(|c| c.is_type("Goal"));
         if goal(serves) {
             return Some(serves.to_owned());
@@ -601,7 +601,7 @@ impl Tui {
     }
 
     /// A Task by its title, unless that only says its goal's over again, right under it.
-    fn work_title<'a>(&self, t: &'a Task) -> &'a str {
+    pub(crate) fn work_title<'a>(&self, t: &'a Task) -> &'a str {
         let goal = self.bundle.read(&t.serves).filter(|c| c.is_type("Goal"));
         let same = goal.is_some_and(|g| g.title.as_deref() == Some(t.title.as_str()));
         let part = t.parent.is_some_and(|p| !self.snap.talks.contains(&p));

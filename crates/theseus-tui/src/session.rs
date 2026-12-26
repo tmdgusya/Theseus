@@ -639,12 +639,14 @@ fn turned(conn: &Connection, task: TaskId, run: i64) -> rusqlite::Result<String>
 }
 
 /// What each piece of work is at now, and since when.
-pub(crate) fn doing(conn: &Connection, snap: &reader::Snapshot) -> BTreeMap<TaskId, (String, i64)> {
+pub(crate) type Doing = BTreeMap<TaskId, (String, i64)>;
+
+pub(crate) fn doing(conn: &Connection, snap: &reader::Snapshot) -> Doing {
     let runs = |e: &&reader::Exec| e.status == Status::Running;
     (snap.execs.iter().filter(runs))
         .filter_map(|e| {
             let task = snap.exec_task.get(&e.id)?;
-            Some((*task, steps::read(conn, e.id).ok()?.now?))
+            Some((*task, steps::now(conn, e.id).ok()??))
         })
         .collect()
 }

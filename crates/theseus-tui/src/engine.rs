@@ -74,6 +74,7 @@ pub(crate) struct Round {
     roster: Option<Arc<Roster>>,
     genesis: Option<Genesis>,
     refused: BTreeMap<TaskId, String>,
+    queued: BTreeSet<TaskId>,
     dreaming: Option<bool>,
     fonts: Option<Fonts>,
     world: Option<Inspected>,
@@ -103,6 +104,7 @@ impl Round {
             news: b.news(),
             genesis: b.genesis(),
             refused: b.refused(),
+            queued: b.queued(),
             dreaming: b.dreaming(),
             fonts: b.fonts(),
             world: wants.world.map(|blank| inspect(b, blank)),
@@ -138,6 +140,7 @@ impl Aside {
         let last = Round {
             genesis: bridge.genesis(),
             refused: bridge.refused(),
+            queued: bridge.queued(),
             dreaming: bridge.dreaming(),
             fonts: bridge.fonts(),
             ..Round::default()
@@ -312,6 +315,11 @@ impl Engine {
     pub fn refused(&self) -> BTreeMap<TaskId, String> {
         self.seen()
             .map_or_else(|a| a.last.refused.clone(), |b| b.refused())
+    }
+
+    pub fn queued(&self) -> BTreeSet<TaskId> {
+        self.seen()
+            .map_or_else(|a| a.last.queued.clone(), |b| b.queued())
     }
 
     pub fn dreaming(&self) -> Option<bool> {

@@ -297,6 +297,8 @@ pub struct Snapshot {
     pub after: BTreeMap<TaskId, Vec<TaskId>>,
     /// The conversation opened last.
     pub talk: Conversation,
+    /// When the sovereign last wrote something in a talk, whichever it was.
+    pub wrote: Option<String>,
     /// `None`: the ledger predates metering.
     pub today: Option<Today>,
     /// Entries of the log that others correct, and by which.
@@ -670,6 +672,10 @@ fn snapshot(conn: &Connection) -> rusqlite::Result<Snapshot> {
     snap.ended = ended(&tx, &snap)?;
     snap.fixes = crate::model::corrections(&snap.log);
     snap.talk = talk::read(&tx)?;
+    if snap.talk.id.is_some() {
+        let last = "SELECT at FROM talk WHERE kind = 'said' ORDER BY id DESC LIMIT 1";
+        snap.wrote = tx.query_row(last, [], |r| r.get(0)).optional()?;
+    }
     snap.asked = questions::read(&tx, snap.talk.id)?;
     let first = snap.talk.lines.first().map_or(i64::MAX, |l| l.id);
     let answered = snap.petitions.iter().filter_map(|p| {
