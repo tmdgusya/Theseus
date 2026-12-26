@@ -188,9 +188,15 @@ impl Ledger {
         Ok(last.flatten())
     }
 
+    /// This ledger's file. `None`: it is in memory only.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        let path = self.conn.path().filter(|p| !p.is_empty());
+        path.map(std::path::Path::new)
+    }
+
     /// Whether `path` is this ledger's own file, or one SQLite keeps beside it.
     pub fn is_own_file(&self, path: &std::path::Path) -> bool {
-        let Some(own) = self.conn.path().map(std::path::Path::new) else {
+        let Some(own) = self.path() else {
             return false;
         };
         let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned());

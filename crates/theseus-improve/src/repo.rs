@@ -6,6 +6,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use theseus_shield::Shield;
+
 use crate::model::{ImprovementId, Patch, Refusal};
 use crate::{Error, Result};
 
@@ -213,10 +215,10 @@ impl Drop for Worktree {
 }
 
 fn git(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {
-    let mut child = std::process::Command::new("git")
+    let mut child = Shield::ours()
+        .git_in(dir)
         .args(CONFIG)
         .args(args)
-        .current_dir(dir)
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {

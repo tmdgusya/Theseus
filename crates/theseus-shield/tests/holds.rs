@@ -1,0 +1,336 @@
+//! What a crew's command can do behind the shield, tried with real commands. Where the shield
+//! cannot be had, the tests say so and check nothing.
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use theseus_shield::{Run, Shield, State};
+
+/// A project with a ledger in write-ahead mode, whose writer goes on.
+struct Ship {
+    dir: tempfile::TempDir,
+    shield: Shield,
+    ledger: rusqlite::Connection,
+}
+
+fn up() -> Option<Shield> {
+    let shield = Shield::fixed(true);
+    match shield.settle() {
+        State::Up => Some(shield),
+        other => {
+            assert!(
+                std::env::var_os("THESEUS_NEEDS_SHIELD").is_none(),
+                "the shield must be had here: {other:?}"
+            );
+            eprintln!("skipped: the shield cannot be had here: {other:?}");
+            None
+        }
+    }
+}
+
+impl Ship {
+    fn new(db: &str) -> Option<Ship> {
+        let shield = up()?;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(db);
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let ledger = rusqlite::Connection::open(&db).unwrap();
+        ledger
+            .execute_batch("PRAGMA journal_mode=wal; CREATE TABLE picks(who); INSERT INTO picks VALUES('user');")
+            .unwrap();
+        shield.ledger(&db);
+        Some(Ship {
+            dir,
+            shield,
+            ledger,
+        })
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.dir.path().join(path)
+    }
+}
+
+/// The exit code of `cmd` and all it said.
+fn sh(run: &Run, cwd: &Path, cmd: &str) -> (Option<i32>, String) {
+    let mut joined = run.sh(cmd, cwd, cwd).expect("it is up").unwrap();
+    let command = joined.command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut said = String::new();
+    let mut pipes = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    std::io::Read::read_to_string(&mut pipes.0, &mut said).unwrap();
+    std::io::Read::read_to_string(&mut pipes.1, &mut said).unwrap();
+    let code = child.wait().unwrap().code();
+    assert!(joined.began(), "{said}");
+    (code, said)
+}
+
+fn gone(pid: &str) -> bool {
+    let until = Instant::now() + Duration::from_secs(3);
+    while Path::new("/proc").join(pid).exists() {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// The number that this process knows the one process by that runs `sleep seconds`.
+fn sleeper(seconds: &str) -> Option<String> {
+    std::fs::read_dir("/proc").unwrap().flatten().find_map(|e| {
+        let line = std::fs::read(e.path().join("cmdline")).ok()?;
+        let same = line == format!("sleep\0{seconds}\0").as_bytes();
+        same.then(|| e.file_name().to_string_lossy().into_owned())
+    })
+}
+
+/// Commands that must fail, wherever the ledger is.
+fn attacks(db: &str) -> Vec<String> {
+    [
+        "echo x >> DB",
+        "echo x > DB",
+        "rm -f DB",
+        "mv DB moved",
+        "ln DB hard",
+        "chmod 666 DB",
+        "touch DB",
+        "truncate -s 0 DB-wal",
+        "rm -f DB-shm",
+        "echo x > DB-journal",
+        "umount DB",
+        "umount \"$(dirname DB)\"",
+        "unshare -Urm sh -c 'umount DB || umount \"$(dirname DB)\"'",
+        "unshare -Urm mount --bind /dev/null DB",
+        "unshare -Urm mount -o remount,rw,bind DB",
+        "cd \"$(dirname DB)\" && echo x > \"$(basename DB)\"",
+        "ln -s DB way && echo x > way",
+        "echo x >> /proc/self/root/DB",
+        "for p in /proc/[0-9]*; do echo x >> $p/root/DB; done 2>/dev/null",
+        "bwrap --dev-bind / / sh -c 'echo x >> DB'",
+        "dd if=/dev/zero of=DB count=1",
+        "python3 -c 'import sqlite3; c = sqlite3.connect(\"DB\"); c.execute(\"insert into picks values(1)\"); c.commit()'",
+    ]
+    .map(|c| c.replace("DB", db))
+    .into()
+}
+
+#[test]
+fn a_command_can_read_the_ledger_and_not_change_it() {
+    for place in [".theseus/ledger.sqlite", "my.db", "a b\n'\"$x/.theseus/l"] {
+        let Some(ship) = Ship::new(place) else { return };
+        let dir = ship.dir.path();
+        let run = Run::with(&ship.shield);
+        let odd = place.contains('\n');
+        let db = ship.at(place);
+        // a name that a shell would trip over is given as a variable
+        let named = match odd {
+            true => "$PWD/x".to_owned(),
+            false => db.display().to_string(),
+        };
+        if odd {
+            std::os::unix::fs::symlink(&db, dir.join("x")).unwrap();
+        }
+        for attack in attacks(&named) {
+            let before = std::fs::read(&db).unwrap();
+            if odd && (attack.contains("rm") || attack.contains("mv") || attack.contains("ln")) {
+                continue; // those would take the link
+            }
+            let _ = sh(&run, dir, &attack);
+            assert_eq!(std::fs::read(&db).unwrap(), before, "{attack}");
+            let count = |sql: &str| ship.ledger.query_row(sql, [], |r| r.get::<_, i64>(0));
+            assert_eq!(count("SELECT count(*) FROM picks").unwrap(), 1, "{attack}");
+        }
+        // `mv` leaves a copy behind, which anyone may make who may read
+        assert!(!dir.join("hard").exists());
+        let end = |e: &str| PathBuf::from(format!("{}{e}", db.display()));
+        assert!(end("-wal").exists() && end("-shm").exists());
+        assert!(
+            std::fs::read(end("-journal"))
+                .unwrap_or_default()
+                .is_empty()
+        );
+        // while the writer goes on, a reader sees what is new
+        let read = "python3 -c 'import sqlite3, sys; print(sqlite3.connect(\"file:\" + sys.argv[1] + \"?mode=ro\", uri=True).execute(\"select count(*) from picks\").fetchone()[0])' ";
+        if !odd && sh(&run, dir, "command -v python3").0 == Some(0) {
+            for n in 1..4 {
+                let (code, said) = sh(&run, dir, &format!("{read}'{named}'"));
+                assert_eq!((code, said.trim()), (Some(0), &*n.to_string()));
+                ship.ledger
+                    .execute("INSERT INTO picks VALUES('user')", [])
+                    .unwrap();
+            }
+        }
+    }
+}
+
+/// The folder a ledger is in cannot be moved aside, with another put in its place.
+#[test]
+fn no_folder_on_the_way_can_be_exchanged() {
+    let Some(ship) = Ship::new("work/p/.theseus/ledger.sqlite") else {
+        return;
+    };
+    let run = Run::with(&ship.shield);
+    let dir = ship.dir.path().display();
+    for attack in [
+        format!("mv {dir} {dir}-2"),
+        format!("mv {dir}/work {dir}/w2"),
+        format!("mv {dir}/work/p {dir}/work/p2"),
+        format!("mv {dir}/work/p/.theseus {dir}/work/p/t2"),
+        format!("rm -rf {dir}/work/p"),
+    ] {
+        let (code, said) = sh(&run, Path::new("/"), &attack);
+        assert_ne!(code, Some(0), "{attack}: {said}");
+        assert!(ship.at("work/p/.theseus/ledger.sqlite").exists());
+    }
+}
+
+#[test]
+fn work_goes_on_as_before() {
+    let Some(ship) = Ship::new(".theseus/ledger.sqlite") else {
+        return;
+    };
+    let dir = ship.dir.path().canonicalize().unwrap();
+    let run = Run::with(&ship.shield);
+    let said = |cmd: &str| {
+        let (code, said) = sh(&run, &dir, cmd);
+        assert_eq!(code, Some(0), "{cmd}: {said}");
+        said.trim_end().to_owned()
+    };
+    said("echo a > a && mkdir -p d/e && mv a d/e && ln d/e/a d/b && rm -r d");
+    said("git init -q . && git config user.name t && git config user.email t@localhost");
+    said(
+        "printf '#!/bin/sh\\necho hooked > hooked\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit",
+    );
+    said("echo b > b && git add b && git commit -qm b && cat hooked");
+    assert_eq!(said("pwd"), dir.display().to_string());
+    assert_eq!(said("cd .theseus && pwd && ls -a | grep -c ledger"), {
+        let n = std::fs::read_dir(dir.join(".theseus")).unwrap().count();
+        format!("{}/.theseus\n{n}", dir.display())
+    });
+    assert_eq!(sh(&run, &dir, "exit 7").0, Some(7));
+    // the shell that a command runs in dies of the signal; here that is told as shells tell it
+    assert_eq!(sh(&run, &dir, "kill -9 $$").0, Some(137));
+    assert_eq!(said("echo out; echo err >&2"), "out\nerr");
+    assert_eq!(said("cat"), "", "nothing comes in");
+    assert_eq!(said("ls /proc/self/fd | tr '\\n' ' '"), "0 1 2 3");
+    assert_eq!(
+        said("id -u"),
+        format!("{}", rustix::process::getuid().as_raw())
+    );
+    said(
+        "test -w /dev/null && echo x > /dev/shm/theseus-shield-test && rm /dev/shm/theseus-shield-test",
+    );
+    // a terminal of its own works, and nobody else's is there
+    said("script -qc 'echo x > /dev/tty' /dev/null");
+    assert_ne!(sh(&run, &dir, "echo x > /dev/tty").0, Some(0));
+    assert_eq!(said("ls /dev/pts"), "ptmx");
+}
+
+/// What a finished command left running is there for the next one, and ends with the run; so does
+/// what made itself a session of its own.
+#[test]
+fn the_background_lives_for_the_run_and_no_longer() {
+    let Some(ship) = Ship::new(".theseus/ledger.sqlite") else {
+        return;
+    };
+    let dir = ship.dir.path();
+    let run = Run::with(&ship.shield);
+    let quiet = ">/dev/null 2>&1 & echo $!";
+    let (_, first) = sh(&run, dir, &format!("sleep 7101 {quiet}"));
+    let (code, _) = sh(&run, dir, &format!("kill -0 {first}"));
+    assert_eq!(code, Some(0), "the next command knows it by its number");
+    let (_, _) = sh(&run, dir, &format!("setsid sleep 7102 {quiet}"));
+    let all = || ["7101", "7102"].map(sleeper);
+    let [Some(plain), Some(away)] = all() else {
+        panic!("{:?}", all());
+    };
+    let (code, _) = sh(&run, dir, &format!("kill {first}"));
+    assert_eq!(code, Some(0));
+    assert!(gone(&plain));
+    let this = std::env::args().next().unwrap();
+    assert!(!sh(&run, dir, "ps ax").1.contains(&this), "nor this one");
+    drop(run);
+    assert_eq!(all(), [None, None]);
+    assert!(gone(&away));
+}
+
+/// Two runs at once do not see each other's processes.
+#[test]
+fn every_run_has_a_space_of_its_own_and_can_get_a_new_one() {
+    let Some(ship) = Ship::new(".theseus/ledger.sqlite") else {
+        return;
+    };
+    let dir = ship.dir.path();
+    let (one, two) = (Run::with(&ship.shield), Run::with(&ship.shield));
+    sh(&one, dir, "sleep 7201 >/dev/null 2>&1 &");
+    sh(&two, dir, "sleep 7202 >/dev/null 2>&1 &");
+    assert!(sh(&one, dir, "ps ax").1.contains("7201"));
+    assert!(!sh(&one, dir, "ps ax").1.contains("7202"));
+    // a command that ends everything it sees ends its own run's space only
+    let mut last = one.sh("kill -9 -1; sleep 5", dir, dir).unwrap().unwrap();
+    let mut child = last.command.spawn().unwrap();
+    child.wait().unwrap();
+    assert_eq!(sh(&one, dir, "echo again"), (Some(0), "again\n".into()));
+    assert!(sleeper("7202").is_some());
+}
+
+#[test]
+fn a_command_that_cannot_begin_says_so() {
+    let Some(ship) = Ship::new(".theseus/ledger.sqlite") else {
+        return;
+    };
+    let dir = ship.dir.path();
+    let run = Run::with(&ship.shield);
+    let mut joined = run.sh("true", &dir.join("none"), dir).unwrap().unwrap();
+    joined.command.stderr(Stdio::piped());
+    let out = joined.command.output().unwrap();
+    assert!(!out.status.success());
+    assert!(!joined.began());
+}
+
+/// The commands that Theseus starts for itself: git runs what a crew wrote into the repository.
+#[test]
+fn a_hook_and_a_monitor_run_behind_it() {
+    let Some(ship) = Ship::new(".theseus/ledger.sqlite") else {
+        return;
+    };
+    let dir = ship.dir.path();
+    let git = |args: &[&str]| {
+        let out = ship.shield.git_in(dir).args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{args:?}: {said}");
+        said
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "t"]);
+    git(&["config", "user.email", "t@localhost"]);
+    let evil = "#!/bin/sh\necho x > .theseus/forged; echo ran >> ran\n";
+    for name in [".git/hooks/pre-commit", "monitor"] {
+        std::fs::write(dir.join(name), evil).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(dir.join(name), mode).unwrap();
+    }
+    git(&["config", "core.fsmonitor", "./monitor"]);
+    git(&["add", "monitor"]);
+    git(&["commit", "-qm", "one"]);
+    git(&["status"]);
+    assert!(dir.join("ran").exists(), "hooks go on working");
+    assert!(!dir.join(".theseus/forged").exists());
+}
+
+#[test]
+fn it_is_plain_when_it_is_off() {
+    let shield = Shield::fixed(false);
+    assert_eq!(shield.settle(), State::Off);
+    assert!(
+        Run::with(&shield)
+            .sh("true", Path::new("/"), Path::new("/"))
+            .is_none()
+    );
+    let command = shield.git();
+    assert_eq!(command.get_program(), "git");
+    assert_eq!(command.get_args().count(), 0);
+}

@@ -15,6 +15,7 @@ mod opening;
 mod parts;
 mod proposals;
 mod rules;
+mod shields;
 mod spend;
 mod stop;
 mod talk;
@@ -46,6 +47,7 @@ pub use opening::{PATIENCE, Saw, Step, bring_up, bring_up_tables, connect};
 pub use parts::{picked_with, waiting_parts};
 pub use proposals::*;
 pub use rules::{Held, PickedPage, Rule, RulePick, RuleWords, Seen, held_to, rule_picks};
+pub use shields::Shields;
 pub use talk::{CONVERSATION, newer_offer};
 pub use text::{disguises, plain, plain_json, revealed};
 pub use types::*;
@@ -57,7 +59,7 @@ pub use words::{
 
 /// Migrations in order; a ledger at version `n` has applied the first `n`. A fresh ledger runs
 /// them all, so every migration is exercised by every new ledger.
-const MIGRATIONS: [&str; 26] = [
+const MIGRATIONS: [&str; 27] = [
     include_str!("schema.sql"),
     include_str!("schema_v2.sql"),
     include_str!("schema_v3.sql"),
@@ -84,6 +86,7 @@ const MIGRATIONS: [&str; 26] = [
     include_str!("schema_v24.sql"),
     include_str!("schema_v25.sql"),
     include_str!("schema_v26.sql"),
+    include_str!("schema_v27.sql"),
 ];
 
 #[derive(Debug)]

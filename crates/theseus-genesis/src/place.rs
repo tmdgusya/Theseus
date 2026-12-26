@@ -4,9 +4,10 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use rusqlite::{Connection, OpenFlags};
+use theseus_shield::Shield;
 
 use crate::store::recall;
 
@@ -49,7 +50,8 @@ pub fn room(world: &Path) -> Result<(), &'static str> {
     // the nearest folder there is, for `world` itself may not be
     let at = world.ancestors().skip(1).find(|d| d.is_dir());
     let page = std::path::absolute(world.join(PAGE)).unwrap_or_else(|_| world.join(PAGE));
-    let ignored = Command::new("git")
+    let ignored = Shield::ours()
+        .git()
         .arg("-C")
         .arg(at.unwrap_or(Path::new(".")))
         .args(["check-ignore", "--quiet"])
@@ -136,7 +138,7 @@ pub fn name(world: &Path) -> String {
 /// was only deleted or damaged here, then the branches, local ones first. With each, which folder.
 pub(crate) fn in_git(at: &Path, folders: &[&Path]) -> Vec<(String, usize)> {
     let git = |args: &[&str]| {
-        let mut git = Command::new("git");
+        let mut git = Shield::ours().git();
         git.arg("-C").arg(at).args(args);
         git
     };
@@ -205,7 +207,7 @@ mod tests {
     use super::*;
 
     fn git(at: &Path, args: &[&str]) {
-        let mut git = Command::new("git");
+        let mut git = Shield::ours().git();
         git.arg("-C").arg(at);
         git.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
         assert!(

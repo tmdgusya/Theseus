@@ -3,10 +3,10 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use theseus_canon::{Approver, Author, Bundle, Canon, Change, Concept, ConceptId, Verifier, Vouch};
 use theseus_ledger::{CONVERSATION, Ledger, TaskId, TaskStatus};
+use theseus_shield::Shield;
 
 use crate::machine::{Found, Genesis, Line, Plank, World, planks};
 use crate::{Error, Result};
@@ -100,7 +100,8 @@ impl Ship {
     /// repository of the World's own ([`Ship::moor`]).
     pub fn in_git(world: &Path) -> bool {
         let at = world.ancestors().find(|d| d.is_dir());
-        Command::new("git")
+        Shield::ours()
+            .git()
             .arg("-C")
             .arg(at.unwrap_or(Path::new(".")))
             .args(["rev-parse", "--is-inside-work-tree"])
@@ -227,7 +228,8 @@ impl Ship {
     }
 
     fn git(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new("git")
+        let out = Shield::ours()
+            .git()
             .arg("-C")
             .arg(&self.world)
             .args(args)
@@ -245,7 +247,8 @@ impl Ship {
 /// repository Theseus made one of its own when the user has none.
 pub fn identify(repository: &Path) {
     let git = |args: &[&str]| {
-        Command::new("git")
+        Shield::ours()
+            .git()
             .arg("-C")
             .arg(repository)
             .args(args)
