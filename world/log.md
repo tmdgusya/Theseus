@@ -2,6 +2,8 @@
 
 ## 2026-12-26
 
+- Creation: a draft Decision proposes [a shield around what is Theseus's own](decisions/2026-12-26-shield-for-crews.md): commands keep the user's rights except over the Ledger, the settings and the sign-ins. Nothing is built; it waits for the user.
+
 - Update: what the user types into work under way reaches its crew ([Conversation](architecture/conversation.md#said-to-a-crew-at-work)): on record first, heard between two steps, once and in order, also over a crash; what no crew answered goes to Theseus. A part that starts again hears what was said to the part before it. `spec/Words.tla`, `spec/WordsAgain.tla` and `spec/WordsAnswered.tla` pass TLC (3,038,276, 7,501,221 and 22,254 states), 18 mutations detected. Yolo does not start again what the user stopped: an offer that brings it back waits for a pick (`spec/StoppedWork.tla`, 511,476 states, 4 mutations detected). Ledger schema v25; v26 lets a long conversation be answered as quickly as a short one.
 
 - Update: a commit hook that rewrites the first goal's pages no longer stops the work; what it made of them is told and not signed (`spec/Genesis.tla`).
